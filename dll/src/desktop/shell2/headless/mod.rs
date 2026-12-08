@@ -954,7 +954,11 @@ impl HeadlessWindow {
         // Phase 2: tick timers and threads
         // Use the shared PlatformWindow trait method to invoke
         // expired timer callbacks and poll background threads.
-        let needs_redraw = self.process_timers_and_threads();
+        let mut needs_redraw = self.process_timers_and_threads();
+
+        // A scroll easing that runs owes the frame that moves it, as a shell asks for redraws while one runs. The
+        // frame ([`Self::paint_cpu_frame`]) takes the step.
+        needs_redraw |= self.scroll_easing_is_running();
 
         // CPU rendering has no GPU compositor, so every visual change triggers a render. In-place
         // DOM mutations must lay out the existing StyledDom rather than calling full
@@ -1512,6 +1516,14 @@ impl HeadlessWindow {
         Ok(())
     }
 
+    /// Whether a scroll easing is running: the window owes the frame that moves it.
+    fn scroll_easing_is_running(&self) -> bool {
+        self.common
+            .layout_window
+            .as_ref()
+            .is_some_and(|lw| lw.scroll_manager.has_active_animations())
+    }
+
     fn repaint_only(&mut self) -> Result<(), String> {
         if core::mem::take(&mut self.common.display_list_dirty) {
             if let Some(lw) = self.common.layout_window.as_mut() {
@@ -1525,6 +1537,10 @@ impl HeadlessWindow {
     /// CPU-render the frame and publish its damage: the tail every headless
     /// frame path shares (full regeneration, relayout, repaint).
     fn paint_cpu_frame(&mut self) {
+        // The scroll easings (a smooth `scroll_into_view`, the glide of a key that scrolls a box) move one step before
+        // the frame is painted, as in every shell. The headless window was the one frame driver that never moved
+        // them: a scripted `wait` or `wait_settled` waited for a box that stayed where it began.
+        let _ = self.advance_scroll_easings();
         #[cfg(feature = "cpurender")]
         {
             let ws = self.common.current_window_state();
@@ -2058,9 +2074,12 @@ impl HeadlessWindow {
             // outside a callback (a test thread) has no way to signal the
             // condvar, so the wait below polls while one is registered.
             let has_hotkeys = crate::desktop::global_hotkey::needs_loop_polling();
+            // A scroll easing moves with the frames: the loop wakes once per frame while one runs.
+            let easing = root_open && self.scroll_easing_is_running();
             let has_wake_sources = has_timers
                 || root_threads
                 || has_hotkeys
+                || easing
                 || debug_enabled
                 || !self.children.is_empty();
 
@@ -2091,13 +2110,14 @@ impl HeadlessWindow {
             } else if has_timers
                 || root_threads
                 || has_hotkeys
+                || easing
                 || self.children.iter().any(HeadlessWindow::wants_polling)
             {
                 // Poll once per frame when threads, simulated hotkeys, or polling child windows are
                 // active; otherwise wait until the next timer deadline (at least one frame
                 // interval) so idle debug polls do not wake at 60 Hz.
                 let children_poll = self.children.iter().any(HeadlessWindow::wants_polling);
-                let wait = if root_threads || has_hotkeys || children_poll {
+                let wait = if root_threads || has_hotkeys || easing || children_poll {
                     poll_interval
                 } else {
                     let get_time = azul_layout::callbacks::ExternalSystemCallbacks::rust_internal()
@@ -12592,6 +12612,10 @@ mod tests {
     // Every holder of a node's data is re-pointed by a rebuild's merge
     // (`tests/every_holder_of_a_nodes_data_is_repointed.rs`).
     mod every_holder_of_a_nodes_data_is_repointed;
+
+    // A scroll easing is moved by the frame of the window, on the engine's clock: a scripted tick and a turn of the loop
+    // move it (`tests/a_scroll_easing_moves_with_the_clock_of_the_window.rs`, E129).
+    mod a_scroll_easing_moves_with_the_clock_of_the_window;
 
     // Video tiles: ChangeNodeImage updates only ImageRef in place without running layout or
     // rebuilding the display list; offscreen tiles request no frame.

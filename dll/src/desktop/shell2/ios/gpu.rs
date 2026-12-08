@@ -723,12 +723,10 @@ impl IOSWindow {
         ) else {
             return;
         };
-        // easing-based scroll animations move one step
-        let now = azul_core::task::Instant::System(Instant::now().into());
-        let tick = layout_window.scroll_manager.tick(now);
-        if tick.needs_repaint {
-            layout_window.scroll_manager.calculate_scrollbar_states();
-        }
+        // easing-based scroll animations move one step, on the engine's clock
+        let _ = layout_window
+            .scroll_manager
+            .advance_easings(azul_core::task::Instant::now);
         if display_list_dirty || !layout_window.pending_virtual_view_updates.is_empty() {
             generate_frame(layout_window, render_api, document_id, &self.common.gl_context_ptr);
             render_api.flush_scene_builder();

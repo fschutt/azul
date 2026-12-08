@@ -142,7 +142,7 @@ impl View {
 pub enum SectionKind {
     /// A plain header (none when the title is empty).
     Plain,
-    /// The overdue tasks: the header in the warning colour.
+    /// The overdue tasks: the header in the warning color.
     Overdue,
     /// A list's completed tasks: a header that folds.
     Completed,
@@ -650,6 +650,23 @@ pub fn planned_month(tasks: &[Task], days: &[NaiveDate]) -> Vec<Vec<usize>> {
     cells
 }
 
+/// The day whose tasks a phone's planned month lists under its grid: the day picked while it lies in the month
+/// shown (any day of it is `shown`), else today when the month has it, else the first of the month.
+#[must_use]
+pub fn day_listed(shown: NaiveDate, picked: Option<NaiveDate>, today: NaiveDate) -> NaiveDate {
+    let same_month = |d: NaiveDate| d.year() == shown.year() && d.month() == shown.month();
+    picked
+        .filter(|d| same_month(*d))
+        .or_else(|| Some(today).filter(|d| same_month(*d)))
+        .unwrap_or_else(|| shown.with_day(1).unwrap_or(shown))
+}
+
+/// The open tasks due on `day`, as the planned month's cell lists them (`planned_month` for one day).
+#[must_use]
+pub fn planned_day(tasks: &[Task], day: NaiveDate) -> Vec<usize> {
+    planned_month(tasks, &[day]).pop().unwrap_or_default()
+}
+
 /// Orders the tasks of one day of the planned month: the untimed first - a month cell shows
 /// its first tasks and "+N more", and an untimed task is the day's own, as an all-day event is
 /// in a calendar's month view - then by time, priority (high first) and the manual order.
@@ -848,6 +865,7 @@ mod tests {
 
     #[test]
     fn flagged_and_all_make_a_section_per_list_in_the_lists_order() {
+        crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::All), &tasks, &lists(), now(), SortMode::Manual, true);
         let keys: Vec<&str> = s.iter().map(|x| x.key.as_str()).collect();
@@ -925,6 +943,7 @@ mod tests {
 
     #[test]
     fn reorder_moves_a_task_before_another_and_renumbers_its_list() {
+        crate::l10n::in_english();
         let mut tasks = sample();
         let pos = |tasks: &[Task], id: &str| tasks.iter().position(|t| t.id == id).unwrap();
         let undated = pos(&tasks, "undated");
@@ -943,6 +962,7 @@ mod tests {
 
     #[test]
     fn move_step_swaps_a_task_with_its_neighbour() {
+        crate::l10n::in_english();
         let mut tasks = sample();
         let tomorrow = tasks.iter().position(|t| t.id == "tomorrow").unwrap();
         assert!(!move_step(&mut tasks, tomorrow, true).is_empty());
@@ -1073,7 +1093,36 @@ mod tests {
     }
 
     #[test]
+    fn a_phones_month_lists_the_picked_day_else_today_else_the_first() {
+        let shown = day(2026, 10, 17);
+        assert_eq!(day_listed(shown, Some(day(2026, 10, 8)), day(2026, 10, 1)), day(2026, 10, 8), "the picked day");
+        assert_eq!(day_listed(shown, None, day(2026, 10, 1)), day(2026, 10, 1), "today, the month has it");
+        assert_eq!(day_listed(shown, None, day(2026, 12, 5)), day(2026, 10, 1), "the first of the month");
+        assert_eq!(
+            day_listed(shown, Some(day(2026, 9, 28)), day(2026, 10, 1)),
+            day(2026, 10, 1),
+            "a picked day of another month is not listed: stepping the month leaves it"
+        );
+        assert_eq!(
+            day_listed(day(2027, 10, 17), Some(day(2026, 10, 8)), day(2026, 10, 8)),
+            day(2027, 10, 1),
+            "the same month of another year is another month"
+        );
+    }
+
+    #[test]
+    fn one_days_open_tasks_are_what_the_month_has_for_it() {
+        let tasks = sample();
+        let on = |d: NaiveDate| -> Vec<String> { planned_day(&tasks, d).iter().map(|&i| tasks[i].id.clone()).collect() };
+        assert_eq!(on(day(2026, 10, 1)), vec!["nine", "noon"], "a day's by time, as its cell");
+        assert_eq!(on(day(2026, 10, 2)), vec!["tomorrow"]);
+        assert!(on(day(2026, 9, 30)).is_empty(), "a completed task is not planned");
+        assert!(on(day(2026, 10, 20)).is_empty());
+    }
+
+    #[test]
     fn the_board_puts_a_lists_tasks_in_to_do_doing_and_done() {
+        crate::l10n::in_english();
         let mut tasks = sample();
         let started = tasks.iter().position(|t| t.id == "week-out").unwrap();
         tasks[started].set_started(true, now());

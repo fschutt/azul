@@ -41,6 +41,12 @@ pub const PAGE_HELP: AzString = AzString::from_const_str("__azmail_page_help");
 pub const ADD_ACCOUNT: AzString = AzString::from_const_str("__azmail_add_account");
 /// Info's "Account Settings" button.
 pub const ACCOUNT_SETTINGS: AzString = AzString::from_const_str("__azmail_account_settings");
+/// Info's "Move Mail" button.
+pub const INFO_MOVE_MAIL: AzString = AzString::from_const_str("__azmail_info_move_mail");
+/// Info's "Rules" button.
+pub const INFO_RULES: AzString = AzString::from_const_str("__azmail_info_rules");
+/// Info's "Spam check" button.
+pub const INFO_SPAM: AzString = AzString::from_const_str("__azmail_info_spam");
 /// Info's "Send/Receive" button.
 pub const INFO_SEND_RECEIVE: AzString = AzString::from_const_str("__azmail_info_send_receive");
 /// Print's "Print" button (to a PDF file).
@@ -67,6 +73,63 @@ pub const OPTION_PLAIN_TEXT: AzString = AzString::from_const_str("__azmail_optio
 pub const OPTION_RECENT_ONLY: AzString = AzString::from_const_str("__azmail_option_recent_only");
 pub const OPTION_THREADS: AzString = AzString::from_const_str("__azmail_option_threads");
 pub const OPTION_ISP_DATABASE: AzString = AzString::from_const_str("__azmail_option_isp_database");
+/// Options > Mail: the drop-down of the methods of moving mail.
+pub const OPTION_MIGRATION_METHOD: AzString = AzString::from_const_str("__azmail_option_migration_method");
+
+/// Options > Mail: the check box that shows the category chips over the Inbox.
+pub const OPTION_CHIPS: AzString = AzString::from_const_str("__azmail_option_chips");
+
+// ==== The category chips over the Inbox ====
+
+/// The row of chips.
+pub const CHIP_ROW: AzString = AzString::from_const_str("__azmail_chip_row");
+pub const CHIP_PRIMARY: AzString = AzString::from_const_str("__azmail_chip_primary");
+pub const CHIP_SOCIAL: AzString = AzString::from_const_str("__azmail_chip_social");
+pub const CHIP_PROMOTIONS: AzString = AzString::from_const_str("__azmail_chip_promotions");
+pub const CHIP_UPDATES: AzString = AzString::from_const_str("__azmail_chip_updates");
+pub const CHIP_FORUMS: AzString = AzString::from_const_str("__azmail_chip_forums");
+
+/// The id of the chip of `category`.
+#[must_use]
+pub fn chip(category: crate::categories::Category) -> AzString {
+    use crate::categories::Category;
+    match category {
+        Category::Primary => CHIP_PRIMARY,
+        Category::Social => CHIP_SOCIAL,
+        Category::Promotions => CHIP_PROMOTIONS,
+        Category::Updates => CHIP_UPDATES,
+        Category::Forums => CHIP_FORUMS,
+    }
+}
+
+// ==== File > Info > Move Mail ====
+
+/// The drop-down of the old account.
+pub const MIGRATE_FROM: AzString = AzString::from_const_str("__azmail_migrate_from");
+/// The drop-down of the new account.
+pub const MIGRATE_TO: AzString = AzString::from_const_str("__azmail_migrate_to");
+/// The "Start moving" button.
+pub const MIGRATE_START: AzString = AzString::from_const_str("__azmail_migrate_start");
+/// The "Stop" button.
+pub const MIGRATE_STOP: AzString = AzString::from_const_str("__azmail_migrate_stop");
+
+// ==== File > Info > Rules ====
+
+/// The text input of the address a rule looks for.
+pub const RULES_FROM: AzString = AzString::from_const_str("__azmail_rules_from");
+/// The text input of the word of the subject a rule looks for.
+pub const RULES_SUBJECT: AzString = AzString::from_const_str("__azmail_rules_subject");
+/// The drop-down of what the rule does.
+pub const RULES_ACTION: AzString = AzString::from_const_str("__azmail_rules_action");
+/// The drop-down of the folder a rule files in.
+pub const RULES_FOLDER: AzString = AzString::from_const_str("__azmail_rules_folder");
+/// The "Add rule" button.
+pub const RULES_ADD: AzString = AzString::from_const_str("__azmail_rules_add");
+
+// ==== File > Info > Spam check ====
+
+/// The "Look again" button.
+pub const SPAM_AGAIN: AzString = AzString::from_const_str("__azmail_spam_again");
 
 // ==== File > Info > Add Account / Account Settings ====
 
@@ -115,6 +178,15 @@ pub const DKIM_CHECK: AzString = AzString::from_const_str("__azmail_dkim_check")
 pub const DKIM_NAME: AzString = AzString::from_const_str("__azmail_dkim_name");
 /// The DNS record's value (`v=DKIM1; k=rsa; p=...`).
 pub const DKIM_VALUE: AzString = AzString::from_const_str("__azmail_dkim_value");
+
+/// Sending through a relay service: the service's drop-down.
+pub const RELAY_SERVICE: AzString = AzString::from_const_str("__azmail_relay_service");
+/// The service's region.
+pub const RELAY_REGION: AzString = AzString::from_const_str("__azmail_relay_region");
+/// The service's SMTP login.
+pub const RELAY_LOGIN: AzString = AzString::from_const_str("__azmail_relay_login");
+/// The service's key.
+pub const RELAY_KEY: AzString = AzString::from_const_str("__azmail_relay_key");
 
 // ==== A message window ====
 

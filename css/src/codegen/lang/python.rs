@@ -67,6 +67,10 @@ impl ExprSyntax for Python {
     }
 
     fn variant(&self, ty: &str, shape: EnumShape, variant: &str, args: Vec<Doc>, broken: bool) -> Doc {
+        // An optional text is the text or `None`: the widget methods take it as `str | None`.
+        if ty == "OptionString" && matches!(variant, "Some" | "None") {
+            return args.into_iter().next().unwrap_or_else(|| Doc::text("None"));
+        }
         let access = if KEYWORDS.contains(&variant) {
             format!("getattr({ty}, \"{variant}\")")
         } else {
@@ -148,9 +152,11 @@ impl ExprSyntax for Python {
         match e {
             Expr::Variant {
                 ty, variant, args, ..
-            } if args.iter().any(|a| matches!(a, Expr::Str(_))) => Some(format!(
-                "{ty}.{variant} has a String payload, which the Python bindings do not expose"
-            )),
+            } if ty != "OptionString" && args.iter().any(|a| matches!(a, Expr::Str(_))) => {
+                Some(format!(
+                    "{ty}.{variant} has a String payload, which the Python bindings do not expose"
+                ))
+            }
             Expr::Struct { ty, fields } => fields
                 .iter()
                 .find(|(k, _)| KEYWORDS.contains(&k.as_str()))

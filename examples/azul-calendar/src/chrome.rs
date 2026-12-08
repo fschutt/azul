@@ -859,7 +859,7 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
     match stored {
         Ok(_) => {
             s.selected = None;
-            s.notice = t_args(
+            s.notice = crate::l10n::say(
                 "azcalendar-occurrence-removed",
                 &[(
                     "day",
@@ -868,7 +868,7 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
             );
             s.undo = Some(previous);
         }
-        Err(message) => s.notice = message,
+        Err(message) => s.notice = azul_appkit::l10n::Text::plain(message),
     }
 }
 
@@ -878,7 +878,7 @@ pub(crate) extern "C" fn on_undo(mut data: RefAny, _info: CallbackInfo) -> Updat
         if let Some(previous) = s.undo.take() {
             let title = previous.title.clone();
             let _ = s.store_event(previous);
-            s.notice = t_args("azcalendar-restored-event", &[("title", Arg::from(title))]);
+            s.notice = crate::l10n::say("azcalendar-restored-event", &[("title", Arg::from(title))]);
         }
         Update::RefreshDom
     })
@@ -1119,7 +1119,7 @@ pub(crate) fn import(s: &mut CalState, path: &std::path::Path, text: &str) {
     let failed = added + updated == 0;
     report(s, failed, message);
     if let Some(day) = first {
-        s.notice = s.io_message.clone();
+        s.notice = azul_appkit::l10n::Text::plain(s.io_message.clone());
         s.backstage = None;
         s.set_anchor(day);
     }

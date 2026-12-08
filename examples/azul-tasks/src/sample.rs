@@ -151,7 +151,7 @@ pub fn sample(now: NaiveDateTime, new_id: &mut dyn FnMut() -> String) -> (Vec<Ta
     tasks[i].due = Some(days(4));
     tasks[i].flagged = true;
     tasks[i].subtasks = steps(&[("Sketches", true), ("Dark background", false), ("App icon", false)]);
-    let i = make(&design, "Pick the accent colour", &mut tasks, new_id());
+    let i = make(&design, "Pick the accent color", &mut tasks, new_id());
     tasks[i].completed = Some(now - Duration::days(2));
 
     // ---- Azlin launch: Website

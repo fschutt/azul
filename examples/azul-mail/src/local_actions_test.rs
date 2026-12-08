@@ -225,3 +225,47 @@ fn what_the_server_does_is_not_done_here() {
     assert_eq!(run_ok(&store, ImapAction::Refresh { folder: String::from("inbox") }), 0);
     assert_eq!(run_ok(&store, ImapAction::LoadOlder { folder: String::from("inbox"), count: 500 }), 0);
 }
+
+fn flags_of(store: &MailStore, folder: &str, uid: u32) -> Vec<String> {
+    read_index(store, folder).unwrap()[&uid].flags.clone()
+}
+
+#[test]
+fn keywords_are_set_in_the_lines_and_a_wrong_word_is_refused() {
+    let (_dir, store, uids) = inbox("local-keywords", 2);
+    let action = |add: &str, remove: &str| ImapAction::SetKeywords {
+        folder: String::from("inbox"),
+        uids: vec![uids[1]],
+        add: vec![add.to_string()],
+        remove: vec![remove.to_string()],
+    };
+    assert_eq!(run_ok(&store, action("azlin.cat.shop", "azlin.cat.news")), 1);
+    assert_eq!(flags_of(&store, "inbox", uids[1]), vec![String::from("azlin.cat.shop")]);
+    run_ok(&store, action("azlin.cat.news", "azlin.cat.shop"));
+    assert_eq!(flags_of(&store, "inbox", uids[1]), vec![String::from("azlin.cat.news")]);
+    assert_eq!(flags_of(&store, "inbox", uids[0]), vec![String::from("\\Seen")], "the other message is as it was");
+    let refused = run(&store, &action("two words", "x"), SEP_30);
+    assert!(matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("is no keyword")), "{refused:?}");
+}
+
+#[test]
+fn a_judgement_marks_the_message_and_moves_it_with_its_mark() {
+    let (_dir, store, uids) = inbox("local-judge", 2);
+    ensure_folders(&store).unwrap();
+    let judge = |junk: bool, to: Option<&str>| ImapAction::Judge {
+        folder: String::from("inbox"),
+        uids: vec![uids[1]],
+        junk,
+        to: to.map(str::to_string),
+    };
+    // Where it is: only the word.
+    assert_eq!(run_ok(&store, judge(false, None)), 1);
+    assert!(flags_of(&store, "inbox", uids[1]).iter().any(|f| f == "$notjunk"));
+    // To Junk: the other word goes, the new one comes, and the message is in the other folder with it.
+    assert_eq!(run_ok(&store, judge(true, Some("spam"))), 1);
+    assert_eq!(uids_of(&store, "inbox"), vec![uids[0]]);
+    let there = uids_of(&store, "spam");
+    assert_eq!(there.len(), 1);
+    let flags = flags_of(&store, "spam", there[0]);
+    assert!(flags.iter().any(|f| f == "$junk") && !flags.iter().any(|f| f == "$notjunk"), "{flags:?}");
+}

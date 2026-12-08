@@ -23,6 +23,7 @@ use azul_appkit::{
     command_bar,
     edit_line::band_button,
     home_band::{HomeBand, Row, LEAD_PX},
+    l10n::{t_args, Arg},
 };
 
 use crate::{
@@ -55,7 +56,10 @@ pub(crate) fn big_line(subject: Option<&str>, folder: &str) -> String {
 #[must_use]
 pub(crate) fn where_text(mailbox: Option<&str>, folder: &str, position: Option<(usize, usize)>) -> String {
     match position {
-        Some((at, of)) if at >= 1 && at <= of => format!("{folder} - {at} of {of}"),
+        Some((at, of)) if at >= 1 && at <= of => t_args(
+            "azmail-home-place",
+            &[("folder", Arg::from(folder)), ("at", Arg::from(at)), ("of", Arg::from(of))],
+        ),
         _ => mailbox.unwrap_or(folder).to_string(),
     }
 }

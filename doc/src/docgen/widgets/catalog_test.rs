@@ -199,7 +199,7 @@ fn every_widget_prints_in_every_language_that_prints_a_dom() {
     let catalog = load(&api);
     let languages = snippets::languages();
     assert!(languages.iter().filter(|l| l.dom).count() >= 20);
-    assert!(languages.iter().any(|l| !l.dom && !l.note.is_empty()));
+    assert!(languages.iter().all(|l| l.dom), "every shipped language prints a DOM");
     let mut limited: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
     for w in catalog.widgets.iter().filter(|w| w.gap.is_none()) {

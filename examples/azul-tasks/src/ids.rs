@@ -17,7 +17,15 @@ macro_rules! names {
 }
 
 names! {
-    // ---- the navigation pane ----
+    // ---- the window's frame (the widget family's roots) ----
+    FRAME = "frame";
+    SIDEBAR = "sidebar";
+    RIBBON = "ribbon";
+    BAND = "band";
+    PREVIEW = "preview";
+    FOOTER = "footer";
+    TODO_BAR = "todo-bar";
+    // ---- the sidebar ----
     SEARCH = "search";
     NEW_LIST = "new-list";
     // ---- the task list ----
@@ -107,7 +115,14 @@ names! {
     MONTH_TODAY = "month-today";
     /// The class of a task in a day of the planned month.
     PLANNED_TASK_CLASS = "planned-task";
+    /// A phone's planned month: the picked day's tasks under the grid of days.
+    MONTH_DAY_LIST = "month-day-list";
+    /// The class of a day of a phone's month that has planned tasks, and of today's.
+    MONTH_BUSY_CLASS = "month-busy";
+    MONTH_TODAY_CLASS = "month-today";
     BOARD = "board";
+    /// A phone's board: the switch between the columns (a column fills the screen).
+    BOARD_SWITCH = "board-switch";
     /// The class of a task's card on the board.
     BOARD_CARD_CLASS = "board-card";
 }

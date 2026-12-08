@@ -130,6 +130,5 @@
       "vs": "c2",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

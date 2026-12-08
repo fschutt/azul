@@ -1,0 +1,165 @@
+[
+  {
+    "name": "azwriter_open_cancel_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzWriter opens the big Word file and the person cancels: the first page goes, the window says 'Cancelled.' at once, and a small Word file opened right after it opens as a whole.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-writer/e2e_files/big_50k.docx"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opening big_50k.docx"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Cancel\""
+      },
+      {
+        "op": "click",
+        "text": "Cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Cancelled."
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "\"name\":\"Opening big_50k.docx"
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "Paragraph 1 of 50000"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-writer/e2e_files/marlow_review.docx"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 20000
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Imported marlow_review.docx"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Marlow Coffee Roasters: Q3 review\""
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "\"name\":\"Opening "
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -65,6 +65,21 @@
         "tolerance": 6.0
       },
       {
+        "op": "assert_layout",
+        "selector": "#__azshow_title",
+        "property": "height",
+        "expected": 34.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azshow_band_buttons > div:nth-child(4)",
+        "property": "y",
+        "expected": 0.0,
+        "tolerance": 0.5,
+        "within": "#__azshow_band_buttons"
+      },
+      {
         "op": "take_screenshot"
       },
       {

@@ -15,17 +15,20 @@ use azmail_core::testutil::LoopbackHttp;
 
 use crate::{
     account::{self, Account, AuthKind, Protocol, Secret, Security, Server},
+    folders,
     imap_actions::ImapAction,
     imap_client::ImapSource,
+    imap_watch::Waiter,
     jmap_source::JmapSource,
     listing::{flags_key, LocalFlags},
     message,
     pop3_source::Pop3Source,
+    rules::{Action, Condition, Match, Rule, RuleSet},
     search::{self, Scope},
     send::{self, JmapLink, OutgoingMail, SendRoute, SendSettings, SendStatus, TlsPolicy},
     sources,
     store::{index_from_jsonl, index_key, DriveFolder, IndexEntry, MailStore},
-    sync::{MailSource, SyncOptions, SyncReport},
+    sync::{IdleEvent, MailSource, SyncOptions, SyncReport},
     testutil::{MailFolder, TempDir},
 };
 
@@ -109,7 +112,7 @@ fn options() -> SyncOptions {
 /// Send / Receive, as the program runs it.
 fn sync(account: &Account, store: &MailStore) -> SyncReport {
     let mut source = open(account, store).unwrap_or_else(|e| panic!("{} cannot sign in: {e}", account.id));
-    sources::sync(&mut *source, account, store, &options(), &mut |_| true)
+    sources::sync(&mut *source, account, store, &options(), &Ok(crate::rules::RuleSet::default()), &mut |_| true)
         .unwrap_or_else(|e| panic!("the sync of {} failed: {e}", account.id))
 }
 
@@ -381,6 +384,405 @@ fn three_accounts_of_three_kinds_side_by_side_keep_their_own_mail() {
     for store in &stores[1..] {
         assert!(crate::read_flags(store, "inbox").unwrap().read.is_empty());
     }
+}
+
+/// A message with an ID of its own, so that no other account has it.
+fn moving_letter(n: u32) -> Vec<u8> {
+    format!(
+        "Message-ID: <moving-{n}@migrate.example.org>\r\nDate: Wed, 30 Sep 2026 10:{n:02}:00 +0200\r\n\
+         From: Ada <ada@example.net>\r\nTo: tester@example.org\r\nSubject: Moving {n}\r\n\r\nBody {n}\r\n"
+    )
+    .into_bytes()
+}
+
+/// Mail moved from an IMAP account into `new`, which another server speaks for: its folder made, its messages filed
+/// with their read marks, the Inbox the new account has already left alone, and a second run that copies nothing.
+fn moves_mail(old_kind: Kind, old_n: u32, new_kind: Kind, new_n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-move-{old_kind:?}-{new_kind:?}"));
+    let root = root_dir.folder();
+    let (old, new) = (account(old_kind, old_n), account(new_kind, new_n));
+    for a in [&old, &new] {
+        account::save(&root, a).unwrap();
+    }
+    let old_store = MailStore::new(account::mail_root(&root, &old));
+    let new_store = MailStore::new(account::mail_root(&root, &new));
+    // The old account has a folder the new one lacks, with two messages in it.
+    {
+        let mut source = open(&old, &old_store).unwrap();
+        source.create_folder("Moving").unwrap();
+        for n in [1, 2] {
+            source
+                .append("Moving", &moving_letter(n), &["\\Seen"], Some(1_790_000_000 + i64::from(n)))
+                .unwrap();
+        }
+        source.close();
+    }
+    // The new account has been read before: its own Inbox is in its local copy.
+    sync(&new, &new_store);
+    let run = || {
+        let mut from = open(&old, &old_store).unwrap();
+        let mut to = open(&new, &new_store).unwrap();
+        let existing = crate::migrate::existing_ids(&new_store);
+        let report = crate::migrate::copy_all(&mut *from, &mut *to, &new_store, &existing, &mut |_, _| true)
+            .unwrap_or_else(|e| panic!("{old_kind:?} to {new_kind:?}: {e}"));
+        from.close();
+        to.close();
+        report
+    };
+    let first = run();
+    assert!(first.failed.is_empty(), "{old_kind:?} to {new_kind:?}: {first:?}");
+    assert!(first.copied >= 2, "{old_kind:?} to {new_kind:?}: {first:?}");
+    assert!(first.skipped > 0, "the Inbox both accounts have is not copied again: {first:?}");
+    assert_eq!(first.folders_made, vec![String::from("Moving")], "{first:?}");
+    // The new account's next Send / Receive brings the folder and the two messages.
+    sync(&new, &new_store);
+    let folder = new_store
+        .folders()
+        .into_iter()
+        .find(|f| index(&new_store, f).iter().any(|e| e.subject == "Moving 1"))
+        .unwrap_or_else(|| panic!("{new_kind:?}: no folder with the moved mail: {:?}", new_store.folders()));
+    let moved = index(&new_store, &folder);
+    assert_eq!(moved.len(), 2, "{moved:?}");
+    assert!(moved.iter().all(|e| has(e, "\\Seen")), "the read marks went along: {moved:?}");
+    // A second run finds everything there.
+    let again = run();
+    assert_eq!(again.copied, 0, "{again:?}");
+    assert!(again.skipped >= 2, "{again:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn mail_is_moved_from_an_imap_account_into_another_imap_account() {
+    moves_mail(Kind::Imap, 11, Kind::Imap, 12);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn mail_is_moved_from_an_imap_account_into_a_jmap_account() {
+    moves_mail(Kind::Imap, 13, Kind::Jmap, 14);
+}
+
+/// A message for the rules to look at.
+fn rule_letter(n: u32, from: &str, subject: &str) -> Vec<u8> {
+    format!(
+        "Message-ID: <rules-{n}@rules.example.org>\r\nDate: Wed, 30 Sep 2026 11:{n:02}:00 +0200\r\n\
+         From: {from}\r\nTo: tester@example.org\r\nSubject: {subject}\r\n\r\nBody {n}\r\n"
+    )
+    .into_bytes()
+}
+
+fn rule(id: &str, condition: Condition, actions: Vec<Action>) -> Rule {
+    Rule {
+        id: id.to_string(),
+        name: id.to_string(),
+        enabled: true,
+        all: true,
+        conditions: vec![condition],
+        actions,
+        stop: false,
+    }
+}
+
+/// Send / Receive with the account's rules (`Err`: a rules file that cannot be used).
+fn sync_with_rules(account: &Account, store: &MailStore, rules: &Result<RuleSet, String>) -> SyncReport {
+    let mut source = open(account, store).unwrap_or_else(|e| panic!("{} cannot sign in: {e}", account.id));
+    sources::sync(&mut *source, account, store, &options(), rules, &mut |_| true)
+        .unwrap_or_else(|e| panic!("the sync of {} failed: {e}", account.id))
+}
+
+/// The rules of an account at work: mail that arrives after the rules are there is filed in a folder, marked read and
+/// starred, the mail that was in the Inbox before is left alone, and the next Send / Receive looks at nothing twice.
+fn rules_file_the_new_mail(kind: Kind, n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-rules-{kind:?}"));
+    let root = root_dir.folder();
+    let me = account(kind, n);
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    let ok = |rules: &RuleSet| Ok::<RuleSet, String>(rules.clone());
+    // The Inbox the account has when the rules start.
+    sync_with_rules(&me, &store, &ok(&RuleSet::default()));
+    let before = index(&store, "inbox").len();
+    assert!(before > 0, "{kind:?}: the fixture's Inbox");
+    // A folder for the invoices, and two messages that come after.
+    {
+        let mut source = open(&me, &store).unwrap();
+        let inbox = folders::local_mailboxes(&source.list().unwrap())
+            .into_iter()
+            .find(|m| m.key == "inbox")
+            .expect("an Inbox")
+            .server_name;
+        source.create_folder("Receipts").unwrap();
+        for (n, from, subject) in [(1, "Shop <billing@shop.example>", "Invoice 1"), (2, "Ada <ada@example.net>", "Hello from Ada")] {
+            source.append(&inbox, &rule_letter(n, from, subject), &[], Some(1_790_000_000 + i64::from(n))).unwrap();
+        }
+        source.close();
+    }
+    let rules = RuleSet {
+        rules: vec![
+            rule(
+                "r1",
+                Condition::From { how: Match::Contains, value: String::from("billing@shop.example") },
+                vec![Action::MoveTo { folder: String::from("Receipts") }],
+            ),
+            rule(
+                "r2",
+                Condition::Subject { how: Match::Contains, value: String::from("Hello") },
+                vec![Action::MarkRead, Action::Flag],
+            ),
+            // The mail of the Inbox from before the rules is nobody's.
+            rule("r3", Condition::Subject { how: Match::Contains, value: String::from("Garden") }, vec![Action::Delete]),
+        ],
+        ..RuleSet::default()
+    };
+    let report = sync_with_rules(&me, &store, &ok(&rules));
+    assert!(report.rules_problem.is_none(), "{kind:?}: {report:?}");
+    let outcome = report.rules.clone().unwrap_or_else(|| panic!("{kind:?}: the rules did not run: {report:?}"));
+    assert_eq!((outcome.looked_at, outcome.moved, outcome.deleted), (2, 1, 0), "{kind:?}: {outcome:?}");
+    assert!(outcome.marked >= 1, "{kind:?}: {outcome:?}");
+    // The server agrees: the next Send / Receive changes nothing and looks at nothing.
+    let again = sync_with_rules(&me, &store, &ok(&rules));
+    assert_eq!(again.rules.as_ref().map(|o| o.looked_at), Some(0), "{kind:?}: {again:?}");
+    let inbox = index(&store, "inbox");
+    assert_eq!(inbox.len(), before + 1, "{kind:?}: the invoice left, the greeting and the old mail stayed");
+    assert!(inbox.iter().any(|e| e.subject.starts_with("Garden")), "{kind:?}: the old mail is still there");
+    let hello = entry(&store, "inbox", "Hello from Ada");
+    assert!(has(&hello, "\\Seen") && has(&hello, "\\Flagged"), "{kind:?}: {hello:?}");
+    let receipts = store
+        .folders()
+        .into_iter()
+        .find(|f| index(&store, f).iter().any(|e| e.subject == "Invoice 1"))
+        .unwrap_or_else(|| panic!("{kind:?}: the invoice is in no folder: {:?}", store.folders()));
+    assert_ne!(receipts, "inbox", "{kind:?}");
+    // A rules file that cannot be used stops the rules, not the sync.
+    let broken = sync_with_rules(&me, &store, &Err(String::from("not a rules file")));
+    assert!(broken.rules.is_none(), "{kind:?}: {broken:?}");
+    assert_eq!(broken.rules_problem.as_deref(), Some("not a rules file"), "{kind:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn rules_file_the_new_mail_of_an_imap_account() {
+    rules_file_the_new_mail(Kind::Imap, 15);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn rules_file_the_new_mail_of_a_jmap_account() {
+    rules_file_the_new_mail(Kind::Jmap, 16);
+}
+
+/// The keywords AzMail sets (a category, the word on spam) are the server's: another device sees them, a change takes
+/// the old one off, and a message that is moved takes its keywords along.
+fn keywords_are_kept_by_the_server(kind: Kind, n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-keywords-{kind:?}"));
+    let root = root_dir.folder();
+    let me = account(kind, n);
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    sync(&me, &store);
+    let inbox = index(&store, "inbox");
+    assert!(inbox.len() >= 2, "{kind:?}: the fixture's Inbox");
+    let (first, second) = (inbox[0].clone(), inbox[1].clone());
+    // What another device sees: a new copy of the account each time.
+    let mut devices = Vec::new();
+    let mut elsewhere = |folder: &str, which: &IndexEntry| -> IndexEntry {
+        let dir = TempDir::new(&format!("stalwart-keywords-{kind:?}-device-{}", devices.len()));
+        let other = MailStore::new(dir.folder());
+        devices.push(dir);
+        sync(&me, &other);
+        index(&other, folder)
+            .into_iter()
+            .find(|e| e.subject == which.subject && e.date == which.date)
+            .unwrap_or_else(|| panic!("{kind:?}: {:?} is not in {folder} of the other device", which.subject))
+    };
+    let set = |uid: u32, add: &[&str], remove: &[&str]| {
+        act(
+            &me,
+            &store,
+            ImapAction::SetKeywords {
+                folder: String::from("inbox"),
+                uids: vec![uid],
+                add: add.iter().map(|k| k.to_string()).collect(),
+                remove: remove.iter().map(|k| k.to_string()).collect(),
+            },
+        )
+    };
+    // A category: set, seen by the other device, changed.
+    assert_eq!(set(first.uid, &["azlin.cat.shop"], &[]), 1, "{kind:?}");
+    assert!(has(&entry(&store, "inbox", &first.subject), "azlin.cat.shop"), "{kind:?}");
+    let there = elsewhere("inbox", &first);
+    assert!(has(&there, "azlin.cat.shop"), "{kind:?}: the other device: {there:?}");
+    assert!(!has(&elsewhere("inbox", &second), "azlin.cat.shop"), "{kind:?}: the other message has none");
+    set(first.uid, &["azlin.cat.news"], &["azlin.cat.shop"]);
+    let there = elsewhere("inbox", &first);
+    assert!(has(&there, "azlin.cat.news") && !has(&there, "azlin.cat.shop"), "{kind:?}: {there:?}");
+    // The word on spam: the message is judged to be junk and moved; both words and the category go along.
+    act(&me, &store, ImapAction::CreateFolder { name: String::from("Judged") });
+    let moved = act(
+        &me,
+        &store,
+        ImapAction::Judge {
+            folder: String::from("inbox"),
+            uids: vec![first.uid],
+            junk: true,
+            to: Some(String::from("Judged")),
+        },
+    );
+    assert_eq!(moved, 1, "{kind:?}");
+    assert!(index(&store, "inbox").iter().all(|e| e.uid != first.uid), "{kind:?}: it left the Inbox");
+    let here = entry(&store, "Judged", &first.subject);
+    assert!(has(&here, "$junk") && !has(&here, "$notjunk") && has(&here, "azlin.cat.news"), "{kind:?}: {here:?}");
+    let there = elsewhere("Judged", &first);
+    assert!(has(&there, "$junk") && has(&there, "azlin.cat.news"), "{kind:?}: the other device: {there:?}");
+    // The person leaves the other message where it is: it is marked as not junk, and stays.
+    let kept = act(
+        &me,
+        &store,
+        ImapAction::Judge {
+            folder: String::from("inbox"),
+            uids: vec![second.uid],
+            junk: false,
+            to: None,
+        },
+    );
+    assert_eq!(kept, 1, "{kind:?}");
+    assert!(has(&entry(&store, "inbox", &second.subject), "$notjunk"), "{kind:?}");
+    let there = elsewhere("inbox", &second);
+    assert!(has(&there, "$notjunk") && !has(&there, "$junk"), "{kind:?}: the other device: {there:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn keywords_and_the_word_on_spam_are_kept_by_an_imap_server() {
+    keywords_are_kept_by_the_server(Kind::Imap, 17);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn keywords_and_the_word_on_spam_are_kept_by_a_jmap_server() {
+    keywords_are_kept_by_the_server(Kind::Jmap, 18);
+}
+
+fn sieve_target<'a>(account: &'a Account, secret: &'a Secret, ca: &'a std::path::Path) -> crate::sieve_run::Target<'a> {
+    crate::sieve_run::Target {
+        account,
+        secret,
+        roots: None,
+        extra_ca: Some(ca),
+        port: port("AZMAIL_STALWART_SIEVE_PORT"),
+        transport: Arc::new(LoopbackHttp),
+    }
+}
+
+/// The rules of an account are put on the server as a Sieve script, and the server files the next mail itself: the
+/// mail comes into the folder with the mark, and the Inbox never holds it. A script of the person's own that is
+/// active is left alone.
+fn rules_on_the_server(kind: Kind, n: u32, sender_n: u32, other_n: u32) {
+    let root_dir = TempDir::new(&format!("stalwart-sieve-{kind:?}"));
+    let root = root_dir.folder();
+    let (me, sender, other) = (account(kind, n), account(Kind::Imap, sender_n), account(Kind::Imap, other_n));
+    let (secret, ca) = (secret(), ca());
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    sync(&me, &store);
+    let rules = RuleSet {
+        rules: vec![rule(
+            "r1",
+            Condition::Subject { how: Match::Contains, value: String::from("Sieve invoice") },
+            vec![Action::MoveTo { folder: String::from("Receipts") }, Action::MarkRead],
+        )],
+        ..RuleSet::default()
+    };
+    let outcome = crate::sieve_run::after_sync(&sieve_target(&me, &secret, &ca), &store, &rules)
+        .unwrap_or_else(|e| panic!("{kind:?}: the script was refused: {e}"));
+    assert!(matches!(outcome, crate::sieve_run::Outcome::Uploaded(_)), "{kind:?}: {outcome:?}");
+    // The same rules: nothing is put again.
+    let again = crate::sieve_run::after_sync(&sieve_target(&me, &secret, &ca), &store, &rules);
+    assert_eq!(again, Ok(crate::sieve_run::Outcome::Current), "{kind:?}");
+    // Mail that comes now is filed by the server (no rule runs here: this Send / Receive has none).
+    let subject = format!("Sieve invoice {kind:?}");
+    let sender_root = TempDir::new(&format!("stalwart-sieve-{kind:?}-sender"));
+    let status = send_from(&sender_root.folder(), &sender, &letter(&sender, &me, &subject));
+    assert!(matches!(status, SendStatus::Sent { .. }), "{kind:?}: {status:?}");
+    let mut filed = None;
+    for _ in 0..30 {
+        sync(&me, &store);
+        filed = store.folders().into_iter().find(|f| f != "inbox" && index(&store, f).iter().any(|e| e.subject == subject));
+        if filed.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let folder = filed.unwrap_or_else(|| panic!("{kind:?}: the server did not file the mail: {:?}", store.folders()));
+    let mail = entry(&store, &folder, &subject);
+    assert!(has(&mail, "\\Seen"), "{kind:?}: {mail:?}");
+    assert!(index(&store, "inbox").iter().all(|e| e.subject != subject), "{kind:?}: the Inbox never held it");
+
+    // Another account has a script of its own that runs: AzMail leaves it as it is.
+    account::save(&root, &other).unwrap();
+    let other_store = MailStore::new(account::mail_root(&root, &other));
+    {
+        let target = sieve_target(&other, &secret, &ca);
+        let mut session = crate::sieve_run::managesieve_session(&target)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .expect("the server has ManageSieve");
+        session.put("mine", "keep;").unwrap();
+        session.set_active("mine").unwrap();
+        session.logout();
+    }
+    let declined = crate::sieve_run::after_sync(&sieve_target(&other, &secret, &ca), &other_store, &rules);
+    assert_eq!(declined, Ok(crate::sieve_run::Outcome::Declined(String::from("mine"))), "{kind:?}");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn the_rules_of_an_imap_account_are_put_on_the_server_over_managesieve_and_it_files_the_mail() {
+    rules_on_the_server(Kind::Imap, 19, 20, 21);
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn the_rules_of_a_jmap_account_are_put_on_the_server_and_it_files_the_mail() {
+    rules_on_the_server(Kind::Jmap, 22, 23, 24);
+}
+
+/// A JMAP account that listens on the server's event stream hears of a new mail by itself: no Send / Receive runs
+/// until the stream says that mail changed, and then the mail is there.
+fn the_stream_says_that_mail_came(n: u32, sender_n: u32) {
+    let root_dir = TempDir::new("stalwart-push");
+    let root = root_dir.folder();
+    let (me, sender) = (account(Kind::Jmap, n), account(Kind::Imap, sender_n));
+    let (secret, ca) = (secret(), ca());
+    account::save(&root, &me).unwrap();
+    let store = MailStore::new(account::mail_root(&root, &me));
+    sync(&me, &store);
+    let mut push = crate::event_stream::JmapPush::connect(&me, &secret, Arc::new(LoopbackHttp), None, Some(ca.as_path()))
+        .unwrap_or_else(|e| panic!("the push cannot sign in: {e}"));
+    Waiter::open(&mut push, "").unwrap_or_else(|e| panic!("the stream cannot be opened: {e}"));
+    let subject = String::from("Push, the stream says so");
+    let sender_root = TempDir::new("stalwart-push-sender");
+    let status = send_from(&sender_root.folder(), &sender, &letter(&sender, &me, &subject));
+    assert!(matches!(status, SendStatus::Sent { .. }), "{status:?}");
+    // Only the stream's word makes the account look: no timer, no polling.
+    let started = std::time::Instant::now();
+    let mut found = false;
+    while !found && started.elapsed() < std::time::Duration::from_secs(60) {
+        match Waiter::wait(&mut push, std::time::Duration::from_secs(2)).unwrap_or_else(|e| panic!("the stream broke: {e}")) {
+            IdleEvent::Changed => {
+                sync(&me, &store);
+                found = index(&store, "inbox").iter().any(|e| e.subject == subject);
+            }
+            IdleEvent::Quiet => {}
+            IdleEvent::Unsupported => panic!("the server has no event stream"),
+        }
+    }
+    assert!(found, "the stream did not say that the mail came");
+}
+
+#[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]
+#[test]
+fn a_jmap_account_hears_of_new_mail_over_the_event_stream() {
+    the_stream_says_that_mail_came(25, 26);
 }
 
 #[cfg_attr(not(feature = "real-server"), ignore = "needs the Stalwart job (scripts/ci/mail_server_job.sh)")]

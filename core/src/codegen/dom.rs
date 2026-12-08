@@ -732,10 +732,10 @@ fn typed_value(lower: &Lower<'_, '_>, f: &ComponentDataField, raw: &str) -> Expr
 
 /// An `OptionString`: `Some(text)`, or `None` when there is no text.
 fn option_text(text: Option<Expr>) -> Expr {
-    match text {
-        Some(text) => Expr::variant("OptionString", EnumShape::Tagged, "Some", vec![text]),
-        None => Expr::unit("OptionString", EnumShape::Tagged, "None"),
-    }
+    text.map_or_else(
+        || Expr::unit("OptionString", EnumShape::Tagged, "None"),
+        |text| Expr::variant("OptionString", EnumShape::Tagged, "Some", vec![text]),
+    )
 }
 
 /// A variant of an enum without payload, by its api.json type name.

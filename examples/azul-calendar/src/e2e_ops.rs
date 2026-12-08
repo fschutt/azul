@@ -147,7 +147,7 @@ fn reset(s: &mut CalState) {
     s.goto_editing = false;
     s.goto_text.clear();
     s.undo = None;
-    s.notice.clear();
+    s.notice = azul_appkit::l10n::Text::default();
     s.open_queue.clear();
     s.ribbon_tab = 0;
     s.show_preview = true;

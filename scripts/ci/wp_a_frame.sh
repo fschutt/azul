@@ -111,6 +111,12 @@ if [ -z "$fast" ]; then
   echo "=== azul-appkit command_bar tests exit $appkit_code"
   grep -E '^test result|FAILED|panicked|^failures:' "$out/appkit-tests.txt" | head -40
   [ "$appkit_code" = 0 ] || tests_code=1
+  # the phone harness's day-grid steps (pure parts: which scroller is the grid, where it opens, what counts as moved)
+  python3 -I scripts/ci/test_mobile_e2e_grid.py > "$out/harness-tests.txt" 2>&1
+  harness_code=$?
+  echo "=== phone harness grid tests exit $harness_code"
+  tail -4 "$out/harness-tests.txt"
+  [ "$harness_code" = 0 ] || tests_code=1
 fi
 [ "$tests_code" = 0 ] || status=1
 

@@ -61,3 +61,11 @@ fn the_grid_of_a_band_holds_four_buttons_and_leaves_out_the_rest() {
         assert_eq!(grid_cells(handed_in), shown, "{handed_in} buttons");
     }
 }
+
+#[test]
+fn a_phone_and_a_touch_platform_keep_the_band_in_one_row_and_a_pointer_on_a_desktop_does_not() {
+    assert!(band_in_one_row(true, false), "a phone's form");
+    assert!(band_in_one_row(false, true), "a tablet on Android or iOS");
+    assert!(band_in_one_row(true, true));
+    assert!(!band_in_one_row(false, false), "a desktop window");
+}

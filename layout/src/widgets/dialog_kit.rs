@@ -214,6 +214,17 @@ pub(crate) fn line(
     crate::widgets::widget_p_with_text(text).with_css_props(part(base, skin))
 }
 
+/// A widget-owned icon of the icon font (`Dom::create_icon`): `base`, then `skin`. For a mark
+/// that would otherwise be a character no face an app bundles draws.
+#[must_use]
+pub(crate) fn icon_line(
+    icon: &'static str,
+    base: &[CssPropertyWithConditions],
+    skin: &[CssPropertyWithConditions],
+) -> Dom {
+    Dom::create_icon(AzString::from_const_str(icon)).with_css_props(part(base, skin))
+}
+
 /// The theme setter for the widgets a dialog widget builds for itself (its
 /// Buttons, `CheckBoxes`, TextInputs): `Some(theme)` when it is pinned;
 /// `None` follows.

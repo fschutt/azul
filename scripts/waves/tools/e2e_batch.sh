@@ -38,14 +38,12 @@ e azcalculator 240 python3 scripts/azcalculator_e2e.py --bin $B/AzCalculator --o
 e azcalendar 300 python3 scripts/azcalendar_e2e.py --bin $B/AzCalendar --out $L/azcalendar-shots
 e azclock 300 python3 scripts/azclock_e2e.py --bin $B/AzClock --out $L/azclock-shots
 e azcode 300 python3 scripts/azcode_e2e.py --bin $B/AzCode --out $L/azcode-shots
-e azcontacts 300 python3 scripts/azcontacts_e2e.py --bin $B/AzContacts --out $L/azcontacts-shots
 e azdashboard 240 python3 scripts/azdashboard_e2e.py --bin $B/AzDashboard --out $L/azdashboard-shots
 e azerp 240 python3 scripts/azerp_e2e.py --bin $B/AzERP --out $L/azerp-shots
 e azpasswordmanager 240 python3 scripts/azpasswordmanager_e2e.py --bin $B/AzPasswordManager --out $L/azpasswordmanager-shots
 e azmonitor 240 python3 scripts/azmonitor_e2e.py --bin $B/AzMonitor --out $L/azmonitor-shots
 e azmusic 300 python3 scripts/azmusic_e2e.py --bin $B/AzMusic --out $L/azmusic-shots
 e aznews 300 python3 scripts/aznews_e2e.py --bin $B/AzNews --out $L/aznews-shots
-e aznotes 300 python3 scripts/aznotes_e2e.py --bin $B/AzNotes --out $L/aznotes-shots
 e azpaint 240 python3 scripts/azpaint_e2e.py --bin $B/AzPaint --out $L/azpaint-shots
 e azphoto 300 python3 scripts/azphoto_e2e.py --bin $B/AzPhoto --out $L/azphoto-shots
 e azsetup 240 python3 scripts/azsetup_e2e.py --bin $B/AzSetup --out $L/azsetup-shots

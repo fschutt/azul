@@ -312,9 +312,16 @@ kit-office-refuse-wrong-kind = This is a { $found } file, not the kind this app 
 kit-office-refuse-sheet-missing = A sheet of this workbook points to a part that is not in the file, so the file is damaged.
 kit-office-refuse-cells = The workbook has { $count } cells. The most this app opens is { $max }.
 kit-office-refuse-formulas = The workbook has { $count } formulas. The most this app opens is { $max }.
+kit-office-refuse-sheet-size = This old workbook says its sheet has { $rows } rows and { $columns } columns. That is more than this app can hold ({ $max } cells), so the file is damaged. It was not opened.
+kit-office-refuse-work = Calculating this workbook would take far too long: its formulas read about { $reads } million cells, and the most this app calculates is { $max } million.
 kit-office-lost-intro = Not kept from this file: { $list }.
 kit-office-kept-intro = Not shown here: { $list }. They stay in the file while you change the contents of cells only.
 kit-office-legacy-note = This file was read through a conversion. Its text, tables, values and formulas are kept, its formatting only in part.
+kit-office-recovered-note = The end of this file is missing, so it was opened as far as it could be read. The file itself is not changed.
+kit-office-password-title = Password
+kit-office-password-ask = { $name } is protected with a password. Enter the password to open it.
+kit-office-password-field = Password
+kit-office-password-too-long = A password has at most { $max } characters. The rest was left out.
 kit-office-cut = The file has more paragraphs than fits: the first { $max } were opened and { $count } were left out.
 kit-office-lost-notes = { $count ->
     [one] 1 footnote or endnote

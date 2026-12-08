@@ -4,6 +4,7 @@
 //! languages (`kit-office-*`), so the three document apps say the same thing the same way.
 
 use azoffice::{
+    open::Origin,
     package::Refusal,
     report::{Dropped, Report},
 };
@@ -54,6 +55,23 @@ pub fn legacy_note() -> String {
     l10n::t("kit-office-legacy-note")
 }
 
+/// The sentence for a file whose end is missing (a download or a copy stopped early), opened as far as it could be read.
+#[must_use]
+pub fn recovered_note() -> String {
+    l10n::t("kit-office-recovered-note")
+}
+
+/// The sentence for how a file was read when it was not opened as it is: through a conversion (an old binary file) or from the parts that
+/// are in it (its end is missing). `None` for a file that is a package as it came.
+#[must_use]
+pub fn origin_note(origin: Origin) -> Option<String> {
+    match origin {
+        Origin::Legacy => Some(legacy_note()),
+        Origin::Recovered => Some(recovered_note()),
+        Origin::Package | Origin::Decrypted | Origin::Renamed => None,
+    }
+}
+
 /// The sentence for what a file has that the app does not show, when a save keeps it in the file: `None` when the file has nothing of that.
 #[must_use]
 pub fn lost_kept(report: &Report) -> Option<String> {
@@ -63,3 +81,7 @@ pub fn lost_kept(report: &Report) -> Option<String> {
     let list = report.dropped.iter().map(feature).collect::<Vec<_>>().join(", ");
     Some(l10n::t_args("kit-office-kept-intro", &[("list", Arg::from(list.as_str()))]))
 }
+
+#[cfg(test)]
+#[path = "office_test.rs"]
+mod office_test;

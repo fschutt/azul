@@ -1,0 +1,128 @@
+[
+  {
+    "name": "aznotes_desktop_files_that_arrive_become_pages_and_a_refused_one_is_named_with_its_reason",
+    "description": "Three files arrive as a drop delivers them (a Markdown note, a text list, a picture named like a note): the two text files become pages, the last one opens, and the footer names the refusal of the picture.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_arrive_files"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Trip plan"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Shopping"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "pages opened"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "picture.md is not a text file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_footer"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_note-body"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Files arrive (the same function a drop, File's Import a file and the system's Open with use): the Markdown note and the text list became pages of the shown notebook, the last one is open, the picture named like a note is refused and the status line says why"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

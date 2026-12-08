@@ -26,7 +26,7 @@ fn a_message_the_domain_disowns_and_the_server_flags_is_spam_with_its_reasons() 
         &Learned::default(),
     );
     assert_eq!(c.verdict, Verdict::Spam);
-    assert!(c.reasons.iter().any(|r| r.contains("DMARC")) && c.reasons.iter().any(|r| r.contains("marked it as spam")), "{c:?}");
+    assert!(c.reasons.contains(&Reason::DmarcFail) && c.reasons.contains(&Reason::ServerMarked), "{c:?}");
     assert_eq!(suggest(false, &c), Some(Suggestion::ToJunk));
     assert_eq!(suggest(true, &c), None, "it is in Junk already");
 }
@@ -114,4 +114,23 @@ fn a_classifier_is_behind_a_trait_and_the_heuristics_learn_from_the_persons_move
     assert_eq!(verdict_of(&heuristics, &flagged), Verdict::Ham);
     heuristics.learn(&flagged, true);
     assert_eq!(verdict_of(&heuristics, &mail("ben@example.net", &[])), Verdict::Spam);
+}
+
+#[test]
+fn every_reason_has_a_key_of_its_own() {
+    let all = [
+        Reason::SenderAllowed,
+        Reason::SenderBlocked,
+        Reason::ServerMarked,
+        Reason::ScoreVeryHigh,
+        Reason::ScoreHigh,
+        Reason::ScoreLow,
+        Reason::DmarcFail,
+        Reason::SpfFail,
+        Reason::DkimFail,
+        Reason::DomainVouches,
+    ];
+    let keys: BTreeSet<&str> = all.iter().map(|r| r.key()).collect();
+    assert_eq!(keys.len(), all.len());
+    assert!(keys.iter().all(|k| k.starts_with("azmail-spam-reason-")));
 }

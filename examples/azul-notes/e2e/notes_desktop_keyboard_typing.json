@@ -1,0 +1,285 @@
+[
+  {
+    "name": "aznotes_desktop_the_keyboard_writes_into_the_page_and_edits_it",
+    "description": "The page is a writing surface for the keyboard: a click puts the caret in it, Ctrl+End goes to the end of the page, Return opens a paragraph, typed words land in it (the block's text is read back with assert_text: typed text lives in the editor's inline text, not in the DOM the app built), Backspace takes them away one by one, Ctrl+Z undoes a change (the picture shows what). The status line counts the words of the page as they change.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "aznotes_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#__aznotes_note-body"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "End",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "End",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "text_input",
+        "text": "Typed with the keyboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__aznotes_note-body-12",
+        "expected": "Typed with the keyboard"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Typed at the end of the page: a new paragraph holds the words, the status line counts them"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "text_input",
+        "text": " and more"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__aznotes_note-body-12",
+        "expected": "Typed with the keyboard and more"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_down",
+        "key": "Backspace"
+      },
+      {
+        "op": "key_up",
+        "key": "Backspace"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_text",
+        "selector": "#__aznotes_note-body-12",
+        "expected": "Typed with the keyboard"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Nine Backspaces took ' and more' away, the typed words stay"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "key_down",
+        "key": "z",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "z",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Ctrl+Z: the last change is undone"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -130,7 +130,8 @@ pub fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, job: Job) 
 /// from here: what is edited while the write is on its way marks it changed again, and the answer
 /// (`on_storage_done`) says whether the write worked.
 pub fn save_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) {
-    let Some(d) = s.open.get_mut(index) else {
+    // the first slides of a file that is still opening are a part of the file: they are not written (`crate::opening`)
+    let Some(d) = s.open.get_mut(index).filter(|d| !d.is_loading()) else {
         return;
     };
     let deck = d.editor.deck.clone();
@@ -204,6 +205,13 @@ fn close_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usiz
     if index >= s.open.len() {
         return Update::DoNothing;
     }
+    // the first slides of a file that is still opening: closing the deck cancels the opening
+    if s.open[index].is_loading() {
+        let id = s.open[index].editor.deck.id.clone();
+        if crate::opening::cancel_deck(s, &id) {
+            return Update::RefreshDom;
+        }
+    }
     if index == s.active {
         sync_editing(s, info);
     }
@@ -232,6 +240,11 @@ pub fn open_external(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pa
     }
     if !s.can_open_more() {
         s.message = t_args("kit-doc-too-many", &[("count", Arg::from(limits::MAX_OPEN_DECKS))]);
+        return;
+    }
+    // a PowerPoint file opens in two jobs, its first slides at once and the whole file behind them (`crate::opening`)
+    if crate::storage::is_pptx(path) {
+        crate::opening::begin(s, info, app, path);
         return;
     }
     s.message = t_args("azshow-importing", &[("path", Arg::from(path.display().to_string()))]);
@@ -809,6 +822,10 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             if matches!(switch_to(s, info, app, *index), Update::DoNothing) {
                 return Update::DoNothing;
             }
+            if s.is_frozen() {
+                s.message = t("azshow-read-only-opening");
+                return Update::RefreshDom;
+            }
             return match kind {
                 Export::Pdf => export_pdf(s, app, info),
                 Export::Deck => export_deck(s, app, info),
@@ -830,6 +847,10 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
                 );
             }
             println!("AZSHOW_PRESENTER_MONITOR {}", choice.to_setting());
+            return Update::RefreshDom;
+        }
+        C::Find(_) if s.is_frozen() => {
+            s.message = t("azshow-read-only-opening");
             return Update::RefreshDom;
         }
         C::Find(replace) => {
@@ -878,6 +899,11 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
     }
     // Typing first, so every command sees the text as it is on screen.
     sync_editing(s, info);
+    // the first slides of a file that is still opening are read-only (`crate::opening`)
+    if s.is_frozen() && crate::opening::edits_the_deck(&cmd) {
+        s.message = t("azshow-read-only-opening");
+        return Update::RefreshDom;
+    }
 
     match cmd {
         C::Save => {

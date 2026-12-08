@@ -302,8 +302,10 @@ pub fn home_band(id: &str, rows: Vec<Dom>, side: Dom, search: Dom) -> Dom {
         .with_child(search)
 }
 
-/// The width and the height of one button of the band, in pixels. Every button of the band has this size. A phone's two rows of
-/// buttons are 60 px tall: with the bar's 40 px under them they fill the 106 px of the band to within 6 px.
+/// The width and the height of one button of the band, in pixels, at the normal text size. A button of the band has at least this size and
+/// grows with its icon when the text is larger (the box is a least size, not a size of its own: a fixed box made the four buttons overlap
+/// at twice the text size). A phone's two rows of buttons are 60 px tall: with the bar's 40 px under them they fill the 106 px of the
+/// band to within 6 px.
 #[must_use]
 pub const fn band_button_px(phone: bool) -> (u32, u32) {
     if phone {
@@ -325,7 +327,6 @@ pub fn band_button(
     reason: Option<&str>,
     phone: bool,
 ) -> Dom {
-    let (w, h) = band_button_px(phone);
     let mut button = Button::create(AzString::from(""))
         .with_icon(AzString::from(icon))
         .with_toggled(toggled)
@@ -334,24 +335,45 @@ pub fn band_button(
         button = button.with_disabled(label(why));
     }
     Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
-             width: {w}px; height: {h}px;"
-        ))
+        .with_css(band_button_css(phone))
         .with_child(button.dom().with_accessibility_name(label(name)).with_css("margin: 0px;"))
 }
 
-/// Four buttons of the band in a grid of two by two, the way the band shows them beside its two rows of text.
+/// The style of the box around one button of the band: the least size of [`band_button_px`], no size of its own.
 #[must_use]
-pub fn button_grid(cells: Vec<Dom>, phone: bool) -> Dom {
-    let (w, _) = band_button_px(phone);
-    let mut grid = Dom::create_div().with_css(format!(
-        "display: flex; flex-direction: row; flex-wrap: wrap; flex-grow: 0; flex-shrink: 0; width: {}px; margin-left: 6px;",
-        2 * w
-    ));
+fn band_button_css(phone: bool) -> String {
+    let (w, h) = band_button_px(phone);
+    format!(
+        "display: flex; flex-direction: row; align-items: center; justify-content: center; flex-grow: 0; flex-shrink: 0; \
+         min-width: {w}px; min-height: {h}px;"
+    )
+}
+
+/// Four buttons of the band in a grid of two by two, the way the band shows them beside its two rows of text. The two columns are as wide as
+/// the widest button and the rows as tall as the tallest, so the buttons stand apart at every text size. With `one_row` (`band_in_one_row`:
+/// a phone, a touch platform, where a button is 48 dp or 44 pt tall at the least) the four stand in one row.
+#[must_use]
+pub fn button_grid(id: &str, cells: Vec<Dom>, one_row: bool) -> Dom {
+    let mut grid = Dom::create_div().with_id(AzString::from(button_grid_id(id))).with_css(button_grid_css(one_row));
     for cell in cells {
         grid.add_child(cell);
     }
     grid
 }
 
+/// The id of the grid of the band `id`: the band's id and `_buttons`.
+#[must_use]
+pub fn button_grid_id(band: &str) -> String {
+    format!("{band}_buttons")
+}
+
+/// The style of the grid of [`button_grid`]: two columns, or four in one row.
+#[must_use]
+fn button_grid_css(one_row: bool) -> String {
+    let columns = if one_row { "auto auto auto auto" } else { "auto auto" };
+    format!("display: grid; grid-template-columns: {columns}; flex-grow: 0; flex-shrink: 0; margin-left: 6px;")
+}
+
+#[cfg(test)]
+#[path = "edit_line_test.rs"]
+mod edit_line_test;

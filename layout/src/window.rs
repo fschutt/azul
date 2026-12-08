@@ -10030,10 +10030,12 @@ impl LayoutWindow {
     ) -> azul_core::display_features::DisplayFeatures {
         let preset = window_state.flags.display_preset;
         if preset.is_simulated() {
+            // The bars the window hides are not on screen, as on the phone it simulates.
             azul_core::display_features::DisplayFeatures::simulate(
                 preset,
                 window_state.size.dimensions,
             )
+            .as_requested(&window_state.flags.system_bars)
         } else {
             self.display_features.clone()
         }
@@ -15997,7 +15999,7 @@ impl LayoutWindow {
         // Invoke the user's VirtualView callback. The widgets it builds are
         // built in this window's app theme, as the window's own DOM is, also
         // on a scroll-driven render outside the window's rebuild.
-        let callback_return = {
+        let mut callback_return = {
             let _theme = azul_core::app_theme::ThemeScope::enter(self.app_theme.clone());
             // ...and the words it says are this window's, also on a scroll.
             let _words = azul_core::host_invoker::enter_words(self.callback_words(None));
@@ -16005,6 +16007,19 @@ impl LayoutWindow {
         };
         #[cfg(feature = "std")]
         drop(measure_context);
+
+        // What the callback reports is held to the size limit before anything reads it (a
+        // `1e30` window overflowed the whole-pixel arithmetic of the scroll bounds and of the
+        // compositor).
+        let (materialized, virtual_rect) = self.hold_virtual_view_rects(
+            parent_dom_id,
+            node_id,
+            Some(callback_return.materialized),
+            Some(callback_return.virtual_rect),
+            debug_messages,
+        );
+        callback_return.materialized = materialized.unwrap_or(callback_return.materialized);
+        callback_return.virtual_rect = virtual_rect.unwrap_or(callback_return.virtual_rect);
 
         // Mark the VirtualView as invoked to prevent duplicate InitialRender calls
         self.virtual_view_manager
@@ -19016,6 +19031,10 @@ impl LayoutWindow {
     /// run on the LIVE geometry (scroll offsets, transforms, focus scope) -
     /// what the shells and the headless runner call after a key's callbacks
     /// did not `prevent_default`.
+    ///
+    /// Ctrl/Cmd+A with no focus is the engine's select-all when text can be
+    /// selected ([`Self::select_all_target`]): the key goes to the app's
+    /// handlers first, and an app that consumed it keeps it.
     #[must_use]
     pub fn keyboard_default_action(
         &self,
@@ -19024,7 +19043,7 @@ impl LayoutWindow {
         prevented: bool,
         editing: Option<&crate::default_actions::EditingQueryState>,
     ) -> azul_core::events::DefaultActionResult {
-        self.with_spatial_navigation_env(|env| {
+        let decided = self.with_spatial_navigation_env(|env| {
             crate::default_actions::determine_keyboard_default_action_with_env(
                 keyboard_state,
                 focused_node,
@@ -19032,7 +19051,23 @@ impl LayoutWindow {
                 prevented,
                 editing,
             )
-        })
+        });
+        let select_all_chord = keyboard_state.primary_down()
+            && !keyboard_state.shift_down()
+            && !keyboard_state.alt_down()
+            && keyboard_state.current_virtual_keycode.into_option()
+                == Some(azul_core::window::VirtualKeyCode::A);
+        if !prevented
+            && !decided.has_action()
+            && focused_node.is_none()
+            && select_all_chord
+            && self.select_all_target().is_some()
+        {
+            return azul_core::events::DefaultActionResult::new(
+                azul_core::events::DefaultAction::SelectAllText,
+            );
+        }
+        decided
     }
 
     /// [`crate::managers::focus_cursor::resolve_focus_target`] against this
@@ -20366,14 +20401,38 @@ impl LayoutWindow {
         true
     }
 
-    /// Ctrl+A for the window's focus (`SystemChange::SelectAllText`): [`Self::select_all_text`] on the
-    /// focused node. The one body the shells and the headless runner both apply for the shortcut.
-    /// `false` with no focus, or when no text can be selected.
+    /// Ctrl+A for the window (`SystemChange::SelectAllText`): [`Self::select_all_text`] on
+    /// [`Self::select_all_target`]. The one body the shells and the headless runner both apply for the shortcut.
+    /// `false` with no target, or when no text can be selected.
     pub fn select_all_in_focus(&mut self) -> bool {
-        let Some(focused) = self.focus_manager.get_focused_node().copied() else {
+        let Some(target) = self.select_all_target() else {
             return false;
         };
-        self.select_all_text(focused)
+        self.select_all_text(target)
+    }
+
+    /// The node Ctrl+A selects in: the focused node. With no focus it is the root of the DOM that an open text
+    /// session over static text is in (a click into selectable text opens one and takes no focus), as long as that
+    /// DOM holds text that can be selected (`user-select` is not `none`). `None` when nothing would be selected.
+    #[must_use]
+    pub fn select_all_target(&self) -> Option<DomNodeId> {
+        if let Some(focused) = self.focus_manager.get_focused_node().copied() {
+            return Some(focused);
+        }
+        let dom = self
+            .text_edit_manager
+            .get_editing_block()
+            .map(|block| block.dom())
+            .or_else(|| {
+                self.text_edit_manager
+                    .get_cross_block_selection()
+                    .map(|selection| selection.dom_id)
+            })?;
+        let root = DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::ZERO)),
+        };
+        self.select_all_extent(root).map(|_| root)
     }
 
     /// What [`Self::select_all_text`] would select for a focus on `focused`,
@@ -35568,6 +35627,45 @@ impl LayoutWindow {
         queued
     }
 
+    /// The two rects a virtual view reported (its window of rows and its document, each if it
+    /// reported one), held to the size limit of the settings (`virtual_view_limits`), with one
+    /// diagnostic per view the first time an answer of it was held.
+    fn hold_virtual_view_rects(
+        &mut self,
+        dom_id: DomId,
+        node_id: NodeId,
+        materialized: Option<LogicalRect>,
+        virtual_rect: Option<LogicalRect>,
+        debug_messages: &mut Option<Vec<LayoutDebugMessage>>,
+    ) -> (Option<LogicalRect>, Option<LogicalRect>) {
+        use crate::managers::virtual_view_limits::{held_message, held_phrase, hold_rect};
+        let limit = self.settings.window.max_virtual_view_extent;
+        let held_materialized = materialized.and_then(|rect| hold_rect(rect, limit));
+        let held_document = virtual_rect.and_then(|rect| hold_rect(rect, limit));
+        if held_materialized.is_none() && held_document.is_none() {
+            return (materialized, virtual_rect);
+        }
+        if self.virtual_view_manager.first_held_report(dom_id, node_id) {
+            let phrases: Vec<String> = [
+                ("materialized window", materialized, held_materialized),
+                ("document", virtual_rect, held_document),
+            ]
+            .into_iter()
+            .filter_map(|(what, before, after)| Some(held_phrase(what, before?, after?)))
+            .collect();
+            let message = held_message(limit, &phrases);
+            #[cfg(feature = "std")]
+            eprintln!("{message}");
+            if let Some(msgs) = debug_messages {
+                msgs.push(LayoutDebugMessage::warning(message));
+            }
+        }
+        (
+            held_materialized.or(materialized),
+            held_document.or(virtual_rect),
+        )
+    }
+
     /// Reconfigure a `VirtualView`'s geometry without invoking its callback
     /// (`CallbackChange::SetVirtualViewGeometry`): `Some` sets the
     /// materialized window or the virtual document, `None` keeps it.
@@ -35585,6 +35683,14 @@ impl LayoutWindow {
         materialized: Option<LogicalRect>,
         virtual_rect: Option<LogicalRect>,
     ) {
+        // What an app writes here is held to the same size limit as what a callback returns.
+        let (materialized, virtual_rect) = self.hold_virtual_view_rects(
+            dom_id,
+            node_id,
+            materialized,
+            virtual_rect,
+            &mut None,
+        );
         let (kept_scroll, kept_virtual) = self
             .virtual_view_manager
             .get_declared_sizes(dom_id, node_id);
@@ -42840,8 +42946,11 @@ impl LayoutWindow {
                 let empty_t = HashMap::new();
                 let empty_o = HashMap::new();
                 compositor.allocate_layers_from_display_list(dl, dpi_factor, &empty_t, &empty_o);
-                let render_state = CpuRenderState::new(zombie.frozen_scroll.clone())
-                    .with_system_style(self.system_style.clone());
+                let render_state = CpuRenderState::new(crate::cpurender::snap_scroll_offsets(
+                    &zombie.frozen_scroll,
+                    dpi_factor,
+                ))
+                .with_system_style(self.system_style.clone());
                 compositor
                     .render_layers(
                         dl,

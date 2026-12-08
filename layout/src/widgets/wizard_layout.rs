@@ -871,10 +871,11 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
         let mut side: Vec<Dom> = Vec::with_capacity(count + 1);
         side.extend(glyph(&look.side_icon));
         for (i, label) in steps.as_ref().iter().enumerate() {
+            // Icons of the icon font: no face an app bundles draws a check or a dot as text.
             let mark = match i.cmp(&current_step) {
-                core::cmp::Ordering::Less => "\u{2713}",
-                core::cmp::Ordering::Equal => "\u{25CF}",
-                core::cmp::Ordering::Greater => "\u{25CB}",
+                core::cmp::Ordering::Less => "check",
+                core::cmp::Ordering::Equal => "fiber_manual_record",
+                core::cmp::Ordering::Greater => "radio_button_unchecked",
             };
             let base = part(WIZARD_LAYOUT_SIDE_STEP_BASE, &look.side_step);
             let css = if i == current_step {
@@ -900,7 +901,8 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
                         ..AccessibilityInfo::named(label.clone(), AccessibilityRole::ListItem)
                     })
                     .with_children(DomVec::from_vec(alloc::vec![
-                        text(AzString::from_const_str(mark), WIZARD_LAYOUT_FIXED_BASE, &[]),
+                        Dom::create_icon(AzString::from_const_str(mark))
+                            .with_css_props(part(WIZARD_LAYOUT_FIXED_BASE, &[])),
                         text(label.clone(), WIZARD_LAYOUT_GROW_LABEL_BASE, &[]),
                     ])),
             );

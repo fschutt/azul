@@ -98,7 +98,6 @@ azmail-notice-read-only = Dieser Befehl ist in AzMail noch nicht enthalten.
 azmail-notice-quick-steps = Die QuickSteps von AzMail stehen fest: Verschieben nach, Team-E-Mail, Antworten und löschen, An Vorgesetzte(n), Erledigt.
 azmail-notice-whole-messages = AzMail lädt ganze Nachrichten herunter: Es gibt keine Kopfzeilen zum Markieren.
 azmail-notice-meetings = Besprechungen gehören zu AzCalendar: Plane dort eine.
-azmail-notice-categories = Kategorien kommen mit der Synchronisierung in beide Richtungen.
 azmail-notice-by-date = Die Nachrichten sind nach Datum angeordnet.
 azmail-nothing-running = Es wird nichts gesendet oder empfangen.
 
@@ -123,6 +122,30 @@ azmail-notice-outbox-remove-failed = Eine E-Mail konnte nicht aus dem Postausgan
 azmail-notice-select-first = Wähle zuerst eine Nachricht aus.
 azmail-error-download = Diese Nachricht konnte nicht heruntergeladen werden: { $why }
 azmail-notice-marks-wait = Die Lese- und Kennzeichnungsmarkierungen warten auf das nächste Senden/Empfangen: { $why }
+azmail-notice-keywords-not-set = Der Server hat die Markierung nicht angenommen: { $why }
+azmail-category-primary = Allgemein
+azmail-category-social = Soziale Netzwerke
+azmail-category-promotions = Werbung
+azmail-category-updates = Benachrichtigungen
+azmail-category-forums = Foren
+azmail-chip-unread = { $name } ({ $unread })
+azmail-option-chips = Die Kategorien über dem Posteingang zeigen (Beta)
+azmail-notice-category-select = Wähle zuerst die Nachrichten, die in eine Kategorie sollen.
+azmail-notice-category-done = { $count ->
+    [one] 1 Nachricht in „{ $category }“ gelegt.
+   *[other] { $count } Nachrichten in „{ $category }“ gelegt.
+ }
+azmail-notice-category-left-out = { $count ->
+    [one] 1 Nachricht blieb außen vor: Eine Korrektur ändert höchstens { $most } auf einmal.
+   *[other] { $count } Nachrichten blieben außen vor: Eine Korrektur ändert höchstens { $most } auf einmal.
+ }
+azmail-notice-category-failed = Die Kategorie ließ sich nicht ändern: { $why }
+azmail-notice-category-some-failed = { $count ->
+    [one] 1 Nachricht ließ sich nicht ändern: { $why }
+   *[other] { $count } Nachrichten ließen sich nicht ändern: { $why }
+ }
+azmail-notice-category-local = Die Kategorie ist auf diesem Computer gespeichert. Der Server erfährt sie, wenn du noch einmal korrigierst, während Senden/Empfangen nicht läuft.
+azmail-notice-category-full = Zu viele Korrekturen warten: Versuche es gleich noch einmal.
 azmail-notice-moved = { $count ->
     [one] 1 Nachricht nach „{ $folder }“ verschoben.
    *[other] { $count } Nachrichten nach „{ $folder }“ verschoben.
@@ -657,6 +680,148 @@ azmail-notice-not-copied = Kopieren nach { $folder } ist fehlgeschlagen: { $why 
 azmail-option-threads = Nachrichten nach Unterhaltung gruppieren
 azmail-cmd-conversation = Unterhaltung öffnen
 azmail-list-conversation = { $who } ({ $count })
+azmail-home-place = { $folder } - { $at } von { $of }
 azmail-acct-signature = Signatur
 azmail-acct-signature-hint = Unter jeder neuen Nachricht, Antwort und Weiterleitung (reiner Text)
 azmail-option-isp-database = Für eine neue Adresse, die sonst niemand kennt, Mozillas Datenbank der Mailanbieter fragen (sie erfährt die Domain)
+
+## Senden über einen Relay-Dienst (Beta)
+azmail-route-relay = Über einen Relay-Dienst (Beta)
+azmail-route-relay-described = Über { $service } (Relay-Dienst)
+azmail-relay-service = Dienst:
+azmail-relay-region = Region des Dienstes (zum Beispiel eu-west-1):
+azmail-relay-region-example = eu-west-1
+azmail-relay-login = SMTP-Login des Dienstes:
+azmail-relay-key = Schlüssel oder Token des Dienstes:
+azmail-relay-key-note = Leer lassen, um den gespeicherten Schlüssel zu behalten. Der Schlüssel kommt in den Schlüsselbund des Systems und nie in eine Datei.
+azmail-relay-note = E-Mails gehen an { $service } ({ $host }, Port { $port }), angemeldet mit dem Schlüssel oben. Die Absender-Domain muss beim Dienst bestätigt sein. Die Hilfe des Dienstes: { $docs }
+azmail-relay-secret-cloudflare = Ein Cloudflare-API-Token mit der Berechtigung Email Sending: Edit
+azmail-relay-secret-resend = Ein API-Schlüssel von Resend
+azmail-relay-secret-ses = Das SMTP-Passwort, das für den SMTP-Benutzer erzeugt wurde (nicht der IAM-Geheimschlüssel selbst)
+azmail-relay-secret-brevo = Ein SMTP-Schlüssel von Brevo (kein API-Schlüssel)
+azmail-relay-secret-postmark = Das Server-Token (es ist Benutzername und Passwort)
+azmail-relay-secret-mailgun = Das SMTP-Passwort der Absender-Domain
+azmail-relay-secret-sendgrid = Ein SendGrid-API-Schlüssel mit der Berechtigung Mail Send
+azmail-relay-secret-mandrill = Ein aktiver API-Schlüssel von Mailchimp Transactional
+azmail-relay-choose-service = Wähle den Relay-Dienst.
+azmail-relay-enter-key = Gib den Schlüssel oder das Token des Relay-Dienstes ein.
+azmail-relay-enter-region = Gib die Region des Dienstes ein, zum Beispiel eu-west-1.
+azmail-relay-bad-region = { $region } ist kein Regionsname (Buchstaben, Ziffern und Bindestriche).
+azmail-relay-enter-login = Gib den SMTP-Login des Dienstes ein.
+azmail-keyring-relay-saved = Der Schlüssel des Relay-Dienstes ist im Schlüsselbund des Systems gespeichert.
+azmail-keyring-relay-not-saved = Der Schlüssel des Relay-Dienstes konnte nicht im Schlüsselbund des Systems gespeichert werden ({ $outcome }): AzMail behält ihn nur, bis es geschlossen wird – gib ihn dann erneut ein.
+azmail-keyring-no-relay = Der Schlüsselbund des Systems hat keinen Schlüssel des Relay-Dienstes für dieses Konto ({ $outcome }): E-Mails warten im Postausgang, bis du unter Kontoeinstellungen, Senden den Schlüssel eingibst.
+azmail-reading-relay = Der Schlüssel des Relay-Dienstes wird aus dem Schlüsselbund des Systems gelesen…
+
+## Postfach von einem alten Konto umziehen (Beta)
+azmail-info-move-mail = E-Mails umziehen (Beta)
+azmail-info-move-mail-what = Die E-Mails eines alten Kontos in ein neues kopieren.
+azmail-option-migration-method = E-Mails umziehen mit (Beta)
+azmail-migrate-title = E-Mails umziehen (Beta)
+azmail-migrate-intro = AzMail liest die E-Mails eines alten Kontos und legt sie in einem neuen ab, Ordner für Ordner, mit Gelesen-Markierungen und Datum. Das alte Konto behält seine E-Mails. Du kannst jederzeit anhalten: Der nächste Lauf macht dort weiter, wo dieser endete, und E-Mails, die schon da sind, werden nicht doppelt kopiert.
+azmail-migrate-need-two = Füge zuerst das alte und das neue Konto hinzu (Datei > Informationen > Konto hinzufügen). Das neue Konto muss ein IMAP- oder ein JMAP-Konto sein. Azlin-Laufwerke werden von hier aus nicht umgezogen.
+azmail-migrate-from = E-Mails von:
+azmail-migrate-to = umziehen nach:
+azmail-migrate-method = Verfahren: { $method }. Unter Datei > Optionen > E-Mail änderst du es.
+azmail-migrate-choice-pull = Abholen (Beta)
+azmail-migrate-choice-imap-copy = IMAP-Kopie (Beta)
+azmail-migrate-choice-gmail-forwarding = Weiterleitungsregel bei Gmail (Beta)
+azmail-migrate-choice-graph-forwarding = Weiterleitungsregel bei Outlook und Microsoft 365 (Beta)
+azmail-migrate-choice-manual-forwarding = Weiterleitung von Hand eingerichtet (Beta)
+azmail-migrate-pull-what = Abholen: Solange du angemeldet bist, liest AzMail das alte Konto und legt dessen E-Mails im neuen ab. Beim alten Anbieter wird nichts eingerichtet.
+azmail-migrate-unfinished = Dieses Verfahren gibt es noch nicht: Es braucht eine App von uns, die beim Anbieter angemeldet ist. Wähle Abholen unter Datei > Optionen > E-Mail.
+azmail-migrate-start = Umzug starten
+azmail-migrate-stop = Anhalten
+azmail-migrate-waiting-key = Die Kennwörter werden aus dem Schlüsselbund des Systems gelesen…
+azmail-migrate-connecting = Verbindung mit den beiden Konten wird hergestellt…
+azmail-migrate-running = { $folder } wird kopiert: bisher { $done } Nachrichten.
+azmail-migrate-stopping = Es wird nach dem laufenden Stapel angehalten…
+azmail-migrate-done = { $copied ->
+    [one] 1 Nachricht umgezogen.
+   *[other] { $copied } Nachrichten umgezogen.
+ } { $skipped } waren schon da, { $failed } ließen sich nicht umziehen.
+azmail-migrate-done-stopped = Angehalten. { $copied ->
+    [one] 1 Nachricht umgezogen.
+   *[other] { $copied } Nachrichten umgezogen.
+ } „Umzug starten“ macht dort weiter, wo dieser endete.
+azmail-migrate-folders-made = Im neuen Konto angelegte Ordner: { $folders }
+azmail-migrate-same = Wähle zwei verschiedene Konten.
+azmail-migrate-wait-for-sync = Senden/Empfangen läuft: Warte, bis es fertig ist.
+azmail-migrate-busy = Senden/Empfangen wartet, bis der Umzug fertig ist.
+azmail-migrate-no-key = Der Schlüsselbund des Systems hat kein Kennwort für { $account } ({ $outcome }): Gib es zuerst unter Kontoeinstellungen ein.
+azmail-migrate-old-failed = Das alte Konto { $account } ließ sich nicht öffnen: { $why }
+azmail-migrate-new-failed = Das neue Konto { $account } ließ sich nicht öffnen: { $why }
+azmail-migrate-copy-failed = Das Kopieren wurde abgebrochen: { $why }
+azmail-migrate-crashed = Das Kopieren wurde unerwartet abgebrochen. „Umzug starten“ macht dort weiter, wo es endete.
+
+# ---- Datei > Informationen > Regeln (Beta) ----
+azmail-info-rules = Regeln (Beta)
+azmail-info-rules-what = Neue E-Mails beim Eintreffen nach Regeln ablegen, markieren oder löschen.
+azmail-rules-title = Regeln (Beta)
+azmail-rules-intro = Eine Regel prüft nach jedem Senden/Empfangen die neuen E-Mails im Posteingang. Sie legt passende E-Mails ab, markiert oder löscht sie. E-Mails, die schon da sind, bleiben unberührt.
+azmail-rules-no-server = Regeln brauchen ein Konto mit Ordnern auf einem Server (IMAP oder JMAP).
+azmail-rules-of = Regeln von { $account }
+azmail-rules-unreadable = Die Regeldatei lässt sich nicht verwenden: { $why } AzMail lässt sie unverändert und wendet keine Regel an, bis sie in Ordnung ist.
+azmail-rules-none = Noch keine Regel.
+azmail-rules-new = Neue Regel
+azmail-rules-from = Die Nachricht kommt von (eine Adresse oder ein Teil davon)
+azmail-rules-subject = Der Betreff enthält das Wort
+azmail-rules-do = Dann
+azmail-rules-folder = In diesen Ordner ablegen
+azmail-rules-act-move = In einen Ordner verschieben
+azmail-rules-act-read = Als gelesen markieren
+azmail-rules-act-star = Mit Stern markieren
+azmail-rules-act-delete = Löschen
+azmail-rules-add = Regel hinzufügen
+azmail-rules-delete = Löschen
+azmail-rules-need-condition = Gib eine Adresse oder ein Wort aus dem Betreff ein.
+azmail-rules-need-folder = Das Konto hat noch keinen Ordner zum Ablegen. Führe zuerst Senden/Empfangen aus.
+azmail-rules-cannot-run = Diese Regel lässt sich nicht verwenden: Ein Text ist zu lang, oder es gibt zu viele Regeln.
+azmail-rules-error-write = Die Regeln ließen sich nicht speichern: { $why }
+azmail-rules-if-from = von { $value } kommt
+azmail-rules-if-to = an { $value } gerichtet ist
+azmail-rules-if-subject = { $value } im Betreff hat
+azmail-rules-and = und
+azmail-rules-or = oder
+azmail-rules-then-move = in den Ordner { $folder } verschieben
+azmail-rules-then-read = als gelesen markieren
+azmail-rules-then-star = mit einem Stern markieren
+azmail-rules-then-tag = mit dem Stichwort { $tag } versehen
+azmail-rules-then-delete = löschen
+azmail-rules-then-forward = an { $address } weiterleiten
+azmail-rules-summary = Wenn die Nachricht { $when }: { $then }.
+azmail-rules-done = Regeln: { $moved } abgelegt, { $marked } markiert, { $deleted } gelöscht.
+azmail-rules-problem = Die Regeln liefen nicht: { $why }
+azmail-sieve-uploaded = Der Server führt deine Regeln jetzt selbst aus: Er sortiert neue Post von sich aus.
+azmail-sieve-declined = Der Server führt schon ein eigenes Skript aus ({ $name }). AzMail lässt es, wie es ist, und deine Regeln laufen auf diesem Computer.
+azmail-sieve-problem = Der Server hat deine Regeln nicht angenommen: { $why }
+
+# ---- Datei > Informationen > Spam-Prüfung (Beta) ----
+azmail-spam-reason-sender-allowed = Du hast gesagt, dass E-Mails dieses Absenders kein Spam sind.
+azmail-spam-reason-sender-blocked = Du hast gesagt, dass E-Mails dieses Absenders Spam sind.
+azmail-spam-reason-server-marked = Der Server hat die E-Mail als Spam markiert.
+azmail-spam-reason-score-very-high = Der Spam-Wert des Servers ist sehr hoch.
+azmail-spam-reason-score-high = Der Spam-Wert des Servers ist hoch.
+azmail-spam-reason-score-low = Der Spam-Wert des Servers ist niedrig.
+azmail-spam-reason-dmarc-fail = Die Domain des Absenders sagt, dass diese E-Mail nicht von ihr stammt (DMARC fehlgeschlagen).
+azmail-spam-reason-spf-fail = Der sendende Server darf für die Domain nicht senden (SPF fehlgeschlagen).
+azmail-spam-reason-dkim-fail = Die Signatur der E-Mail stimmt nicht (DKIM fehlgeschlagen).
+azmail-spam-reason-domain-vouches = Die Domain des Absenders bürgt für die E-Mail (SPF und DKIM bestanden).
+azmail-info-spam = Spam-Prüfung (Beta)
+azmail-info-spam-what = Posteingang und Junk-Ordner noch einmal ansehen und E-Mails verschieben, die der Server falsch eingeordnet hat.
+azmail-spam-title = Spam-Prüfung (Beta)
+azmail-spam-intro = AzMail sieht sich die neuesten E-Mails im Posteingang und im Junk-Ordner noch einmal an und schlägt eine Verschiebung vor, wo die Anzeichen klar sind. Nichts wird verschoben, bevor du es sagst. Was du entscheidest, merkt sich AzMail für die nächste Prüfung.
+azmail-spam-no-server = Die Spam-Prüfung braucht ein Konto mit Ordnern auf einem Server (IMAP oder JMAP).
+azmail-spam-of = Spam-Prüfung von { $account }
+azmail-spam-looking = Die E-Mails werden angesehen…
+azmail-spam-nothing = Nichts vorzuschlagen: Die E-Mails liegen dort, wo der Server sie abgelegt hat.
+azmail-spam-unreadable = Die Datei mit deinen früheren Entscheidungen lässt sich nicht verwenden: { $why } AzMail lässt sie unverändert und schlägt nichts vor, bis sie in Ordnung ist.
+azmail-spam-failed = Die E-Mails ließen sich nicht ansehen: { $why }
+azmail-spam-to-junk = In den Junk-Ordner verschieben
+azmail-spam-to-inbox = In den Posteingang verschieben
+azmail-spam-keep = Lassen, wo sie ist
+azmail-spam-row-inbox = { $from }: { $subject } (im Posteingang)
+azmail-spam-row-junk = { $from }: { $subject } (im Junk-Ordner)
+azmail-spam-send-receive-first = Führe zuerst Senden/Empfangen aus: Das Verschieben braucht ein angemeldetes Konto.
+azmail-spam-error-write = Deine Entscheidung ließ sich nicht speichern: { $why }
+azmail-spam-again = Noch einmal ansehen

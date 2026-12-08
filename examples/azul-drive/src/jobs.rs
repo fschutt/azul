@@ -2961,7 +2961,7 @@ fn finish_start(
             checkout.checkout_id
         );
         // The same price for another tier or another number of months is another order.
-        let why = match &changed.order {
+        let why = match changed.order.as_deref() {
             Some((shown, charged)) => Phrase::new("azdrive-order-changed")
                 .arg("shown", shown.to_string())
                 .arg("charged", charged.to_string()),

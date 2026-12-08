@@ -93,6 +93,8 @@ pub(crate) const SET_NEWEST_FIRST: &str = "newest_first";
 /// many messages at most (settings.json: `window_months`, `window_max`; 0 leaves a limit out).
 pub(crate) const SET_THREADS: &str = "threads";
 pub(crate) const SET_ISP_DATABASE: &str = "isp_database";
+/// The category chips over the Inbox (beta, default off).
+pub(crate) const SET_CHIPS: &str = "show_categories";
 pub(crate) const SET_RECENT_ONLY: &str = "recent_only";
 pub(crate) const SET_WINDOW_MONTHS: &str = "window_months";
 pub(crate) const SET_WINDOW_MAX: &str = "window_max";
@@ -143,6 +145,13 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
     s.plain_text = view(SET_PLAIN_TEXT, false);
     s.threads = view(SET_THREADS, true);
     s.isp_database = view(SET_ISP_DATABASE, false);
+    let chips = view(SET_CHIPS, false);
+    if chips != s.show_chips {
+        s.show_chips = chips;
+        s.category = None;
+        s.reload_messages();
+    }
+    s.migration_method = crate::ui_migrate::method_setting(settings.get(crate::ui_migrate::SET_MIGRATION_METHOD));
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),
         settings.get(SET_WINDOW_MONTHS),
@@ -518,7 +527,9 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-option-plain-text", s.plain_text, Action::PlainText, ids::OPTION_PLAIN_TEXT),
                 check("azmail-option-threads", s.threads, Action::ToggleThreads, ids::OPTION_THREADS),
                 check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
+                check("azmail-option-chips", s.show_chips, Action::ToggleChips, ids::OPTION_CHIPS),
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
+                azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
@@ -587,6 +598,12 @@ pub(crate) enum Action {
     LoadPictures,
     AddAccount,
     AccountSettings,
+    /// File > Info > Move Mail: copy an old account's mail into a new one.
+    MoveMail,
+    /// File > Info > Rules: file, mark or delete the new mail of the Inbox by rules.
+    Rules,
+    /// File > Info > Spam check: a second look at the Inbox and the Junk folder.
+    SpamCheck,
     /// The system's BACK, or Escape: closes the nearest layer over the mail view: a phone's sheet,
     /// File's pages (`nav::back_target`); the open drawer of a phone closes itself (`AppFrame`).
     Back,
@@ -632,6 +649,12 @@ pub(crate) enum Action {
     CopyMenu,
     /// Ask Mozilla's database of mail providers when nothing else knows a domain (the Mail options' switch).
     IspDatabase,
+    /// The category chips over the Inbox (the Mail options' switch, beta).
+    ToggleChips,
+    /// Home > Categorize: the menu of the categories to put the selected messages in.
+    CategorizeMenu,
+    /// Put the selected messages in this category.
+    SetCategory(crate::categories::Category),
     /// Group the messages of a folder by conversation (the Mail options' switch).
     ToggleThreads,
     /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
@@ -1050,13 +1073,7 @@ pub(crate) fn azlin_action_done(
 
 /// An IMAP account's action is done (`crate::run_imap_action`): the folders and the list as the
 /// files are now, and a line in the status bar.
-pub(crate) fn imap_action_done(
-    s: &mut MailApp,
-    _info: &mut CallbackInfo,
-    _app: RefAny,
-    action: crate::ImapAction,
-    result: Result<u64, String>,
-) -> Update {
+pub(crate) fn imap_action_done(s: &mut MailApp, action: crate::ImapAction, result: Result<u64, String>) -> Update {
     match (action, result) {
         (crate::ImapAction::CreateFolder { .. }, result) => {
             s.reload_folders();
@@ -1127,6 +1144,16 @@ pub(crate) fn imap_action_done(
         }
         (crate::ImapAction::PushMarks { .. }, Err(e)) => {
             s.notice = t_args("azmail-notice-marks-wait", &[("why", Arg::from(e))]);
+        }
+        // The messages that were moved say so like any move; a word on spam that moves nothing says only if it failed.
+        (crate::ImapAction::Judge { folder, uids, to: Some(to), .. }, result) => {
+            return imap_action_done(s, crate::ImapAction::Move { from: folder, uids, to }, result);
+        }
+        (crate::ImapAction::Judge { to: None, .. } | crate::ImapAction::SetKeywords { .. }, result) => {
+            if let Err(e) = result {
+                s.notice = t_args("azmail-notice-keywords-not-set", &[("why", Arg::from(e))]);
+            }
+            s.reload_messages();
         }
         (crate::ImapAction::Move { to, .. }, result) => {
             let label = s
@@ -1308,6 +1335,32 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
             s.isp_database = !s.isp_database;
             remember(s, info, SET_ISP_DATABASE, s.isp_database);
         }
+        Action::ToggleChips => {
+            s.show_chips = !s.show_chips;
+            s.category = None;
+            s.reload_messages();
+            remember(s, info, SET_CHIPS, s.show_chips);
+        }
+        Action::CategorizeMenu => {
+            let current = selected_uids(s)
+                .first()
+                .and_then(|uid| s.entries.iter().find(|e| e.uid == *uid))
+                .map(|e| crate::chips::category_of(e, &s.categories));
+            let items = crate::categories::Category::ALL
+                .into_iter()
+                .map(|category| {
+                    check_item(
+                        &app,
+                        &format!("azmail-category-{}", category.word()),
+                        Action::SetCategory(category),
+                        current == Some(category),
+                    )
+                })
+                .collect();
+            open_menu_below(info, items);
+            return Update::DoNothing;
+        }
+        Action::SetCategory(category) => crate::ui_chips::correct(s, info, app.clone(), category),
         Action::ToggleThreads => {
             s.threads = !s.threads;
             s.thread_open = None;
@@ -1353,6 +1406,9 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::LoadPictures => load_pictures(s, info, &app),
         Action::AddAccount => ui_account::open_wizard(s, None),
         Action::AccountSettings => ui_account::open_settings(s),
+        Action::MoveMail => crate::ui_migrate::open(s),
+        Action::Rules => crate::ui_rules::open(s),
+        Action::SpamCheck => crate::ui_spam::open(s, info, app),
         Action::Back => back(s),
         Action::Print => ui_backstage::print_now(s, info, app),
         Action::Shortcuts | Action::Options => {
@@ -1649,11 +1705,7 @@ pub(crate) fn ribbon(s: &MailApp, app: &RefAny, file_open: bool, strip: &azul_ap
         .with_group(
             RibbonGroup::create(label("azmail-group-tags"))
                 .with_item(big("mark_email_unread", "azmail-cmd-unread-read", Action::ToggleRead))
-                .with_item(big_menu(
-                    "label",
-                    "azmail-cmd-categorize",
-                    Action::Notice("azmail-notice-categories"),
-                ))
+                .with_item(big_menu("label", "azmail-cmd-categorize", Action::CategorizeMenu))
                 .with_item(RibbonItem::LargeButton(follow_up)),
         )
         .with_group(

@@ -28,6 +28,12 @@ pub fn dkim_entry(account_id: &str) -> String {
     azmail_core::send::dkim_keyring_key(account_id)
 }
 
+/// The entry of the key of a mail account's relay service: AzMail's keyring name for it.
+#[must_use]
+pub fn relay_entry(account_id: &str) -> String {
+    azmail_core::send::relay_keyring_key(account_id)
+}
+
 /// The entry of a mail account's password for signed-in submission: AzMail's keyring name.
 #[must_use]
 pub fn sign_in_entry(account_id: &str) -> String {
@@ -171,6 +177,7 @@ mod tests {
         assert_eq!(keyring.get(PASSWORD_ENTRY).unwrap(), None);
         assert_eq!(dkim_entry("ada@example.org"), "AzMail/ada@example.org/dkim");
         assert_eq!(sign_in_entry("ada@example.org"), "AzMail/ada@example.org/imap");
+        assert_eq!(relay_entry("ada@example.org"), "AzMail/ada@example.org/relay");
     }
 
     /// X-TESTFIX-AZUL2-4: the OS keyring a bridge TEST build opens (`os-keyring`: libazul linked)

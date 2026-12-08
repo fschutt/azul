@@ -5136,7 +5136,8 @@ impl CallbackInfo {
         None
     }
 
-    /// Check if a DOM has any selection (via `multi_cursor`)
+    /// Check if a DOM has any selection: a range of the editing session or a selection across
+    /// blocks (a caret is not a selection).
     ///
     /// # Arguments
     ///
@@ -5147,15 +5148,7 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_selection(&self, _dom_id: &DomId) -> bool {
-        self.get_layout_window()
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .is_some_and(|mc| {
-                mc.selections
-                    .iter()
-                    .any(|s| matches!(&s.selection, Selection::Range(_)))
-            })
+        self.get_layout_window().text_edit_manager.has_selected_text()
     }
 
     /// Get the primary cursor for a DOM (first in selection list)
@@ -6102,10 +6095,14 @@ impl CallbackInfo {
         let display_list = &layout_result.display_list;
         let dpi_factor = ws.size.get_hidpi_factor().inner.get();
 
-        // Build scroll offset map from the current ScrollManager state
-        let scroll_offsets = layout_window
-            .scroll_manager
-            .build_scroll_offset_map(dom_id, &layout_result.scroll_id_to_node_id);
+        // Build scroll offset map from the current ScrollManager state, at whole device pixels
+        // as the frames of the window are painted (`snap_scroll_offset`).
+        let scroll_offsets = crate::cpurender::snap_scroll_offsets(
+            &layout_window
+                .scroll_manager
+                .build_scroll_offset_map(dom_id, &layout_result.scroll_id_to_node_id),
+            dpi_factor,
+        );
 
         // Build CPU render state from the GpuValueCaches - provides current
         // transform values (scrollbar thumb positions, CSS transforms) and opacity
@@ -6396,7 +6393,7 @@ impl CallbackInfo {
         &self.get_layout_window().text_input_manager
     }
 
-    /// Check if `multi_cursor` has any selection ranges.
+    /// Check if any text is selected: a range of the editing session or a selection across blocks.
     ///
     /// Replaces the removed `get_selection_manager()`.
     ///
@@ -6405,15 +6402,7 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_any_selection(&self) -> bool {
-        self.get_layout_window()
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .is_some_and(|mc| {
-                mc.selections
-                    .iter()
-                    .any(|s| matches!(&s.selection, Selection::Range(_)))
-            })
+        self.get_layout_window().text_edit_manager.has_selected_text()
     }
 
     /// Check if a specific node is currently focused

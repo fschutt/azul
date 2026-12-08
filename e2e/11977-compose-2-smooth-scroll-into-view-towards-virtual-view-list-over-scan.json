@@ -139,6 +139,5 @@
       "y": 740,
       "tolerance": 1
     }
-  ],
-  "expect": "fail"
+  ]
 }

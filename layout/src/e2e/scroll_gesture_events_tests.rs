@@ -91,10 +91,15 @@ fn page(log: &Heard) -> StyledDom {
 
 /// Runs `steps` on the page and returns what the listeners heard.
 fn run(steps: serde_json::Value) -> Vec<&'static str> {
+    run_at(96, steps)
+}
+
+/// [`run`] on a window of `dpi`.
+fn run_at(dpi: u32, steps: serde_json::Value) -> Vec<&'static str> {
     let log: Heard = Arc::new(Mutex::new(Vec::new()));
     let test: super::E2eTest = serde_json::from_value(serde_json::json!({
         "name": "scroll_gesture_events",
-        "setup": { "window_width": 400, "window_height": 400, "dpi": 96 },
+        "setup": { "window_width": 400, "window_height": 400, "dpi": dpi },
         "steps": steps
     }))
     .expect("scenario json");
@@ -215,4 +220,74 @@ fn a_programmatic_scroll_is_no_gesture() {
         { "op": "wait_frame" }
     ]));
     assert!(heard.is_empty(), "{heard:?}");
+}
+
+/// The turns a long glide needs: `count` of the 50 ms steps with a frame after each.
+fn glide_of(count: usize) -> Vec<serde_json::Value> {
+    (0..count)
+        .flat_map(|_| {
+            [
+                serde_json::json!({ "op": "tick_ms", "ms": 50 }),
+                serde_json::json!({ "op": "wait_frame" }),
+            ]
+        })
+        .collect()
+}
+
+/// A wheel that asks for more than the box has (900 px of room, 1000 asked) is clamped at the end
+/// of the content, and the gesture ends there like any other.
+#[test]
+fn a_wheel_past_the_end_of_the_content_still_ends_the_gesture() {
+    let mut steps = vec![
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wheel", "x": 40.0, "y": 250.0, "delta_x": 0.0, "delta_y": -1000.0 }),
+        serde_json::json!({ "op": "wait_frame" }),
+    ];
+    steps.extend(glide_of(60));
+    steps.push(
+        serde_json::json!({ "op": "assert_scroll", "selector": "#other", "y": 900.0, "tolerance": 3.0 }),
+    );
+    let heard = run(serde_json::Value::Array(steps));
+    assert_eq!(
+        heard,
+        vec!["other start", "root start", "other end", "root end"]
+    );
+}
+
+/// The same notch on a window at 2x (a phone's scale): the box under the pointer hears the end.
+#[test]
+fn the_end_of_the_gesture_reaches_the_box_on_a_window_at_2x() {
+    let mut steps = vec![
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wheel", "x": 40.0, "y": 30.0, "delta_x": 0.0, "delta_y": -120.0 }),
+        serde_json::json!({ "op": "wait_frame" }),
+    ];
+    steps.extend(glide_of(30));
+    let heard = run_at(192, serde_json::Value::Array(steps));
+    assert_eq!(
+        heard,
+        vec!["box start", "root start", "box end", "root end"]
+    );
+}
+
+/// The same notch on a window that simulates a phone (the Pixel 8 preset: insets and a phone's
+/// surface) at 2x: the box under the pointer hears the end.
+#[test]
+fn the_end_of_the_gesture_reaches_the_box_on_a_simulated_phone() {
+    let mut steps = vec![
+        serde_json::json!({ "op": "set_display_preset", "preset": "pixel8" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "dpi_changed", "dpi": 192 }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "wheel", "x": 40.0, "y": 100.0, "delta_x": 0.0, "delta_y": -120.0 }),
+        serde_json::json!({ "op": "wait_frame" }),
+    ];
+    steps.extend(glide_of(30));
+    let heard = run(serde_json::Value::Array(steps));
+    assert_eq!(
+        heard,
+        vec!["box start", "root start", "box end", "root end"]
+    );
 }

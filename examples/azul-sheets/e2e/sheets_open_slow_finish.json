@@ -1,0 +1,143 @@
+[
+  {
+    "name": "azsheets_open_slow_finish_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzSheets opens a workbook that takes a long time to calculate and waits for it: the first picture is there at once, the window keeps drawing frames while the engine works, the status says 'Opening ...' meanwhile, and when the calculation is done the Cancel button is gone and the status no longer says 'Opening'. The status of the end ('Opened slow_calc') goes away after its time and the wait is blind, so it is not asserted here.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-sheets/e2e_files/slow_calc.xlsx"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Opening slow_calc"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Cancel\""
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Report"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Data"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "reset_frame_counters"
+      },
+      {
+        "op": "wait",
+        "ms": 2000,
+        "real": true
+      },
+      {
+        "op": "get_frame_report"
+      },
+      {
+        "op": "assert_response",
+        "path": "frames_since_reset",
+        "at_least": 1
+      },
+      {
+        "op": "wait",
+        "ms": 20000,
+        "real": true
+      },
+      {
+        "op": "wait",
+        "ms": 20000,
+        "real": true
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "get_accessibility_tree"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Report"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"name\":\"Data"
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "\"name\":\"Opening "
+      },
+      {
+        "op": "assert_response",
+        "not_contains": "\"name\":\"Cancel\""
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

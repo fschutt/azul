@@ -2610,6 +2610,16 @@ pub(crate) static DATA_TABLE_ICON_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::const_margin_right(azul_css::props::layout::LayoutMarginRight::const_px(6))),
 ];
 
+/// The arrow of a sorted column after its title: its own size, never shrinking, a small gap
+/// before it.
+pub(crate) static DATA_TABLE_SORT_ARROW_BASE: &[CssPropertyWithConditions] = &[
+    simple(CssProperty::const_flex_shrink(LayoutFlexShrink {
+        inner: FloatValue::const_new(0),
+    })),
+    simple(CssProperty::const_font_size(StyleFontSize::const_px(16))),
+    simple(CssProperty::const_margin_left(azul_css::props::layout::LayoutMarginLeft::const_px(2))),
+];
+
 pub(crate) static DATA_TABLE_CELL_BASE: &[CssPropertyWithConditions] = &[
     simple(CssProperty::const_display(LayoutDisplay::Flex)),
     simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
@@ -2908,22 +2918,22 @@ pub(crate) fn grouped(n: u32) -> String {
     crate::widgets::money_input::group_digits(&alloc::format!("{n}"), Some(','))
 }
 
-/// The header's label: the title, and for a sorted column its arrow (and
-/// its place among several keys).
-fn header_label(title: &str, sort: Option<(usize, DataTableSortDirection)>, keys: usize) -> String {
+/// The Material icon of a sort arrow: the triangle points up for an ascending order.
+const fn sort_icon(direction: DataTableSortDirection) -> &'static str {
+    match direction {
+        DataTableSortDirection::Ascending => "arrow_drop_up",
+        DataTableSortDirection::Descending => "arrow_drop_down",
+    }
+}
+
+/// The characters a sorted column's header takes beside its title, for the width that fits it: a
+/// space and the arrow, and a digit for the place of the column among several keys. The arrow
+/// is an icon, not a character of the title: no face the app bundles draws a triangle as text.
+const fn header_extra_chars(sort: Option<(usize, DataTableSortDirection)>, keys: usize) -> usize {
     match sort {
-        None => String::from(title),
-        Some((i, direction)) => {
-            let arrow = match direction {
-                DataTableSortDirection::Ascending => '\u{25B2}',
-                DataTableSortDirection::Descending => '\u{25BC}',
-            };
-            if keys > 1 {
-                alloc::format!("{title} {arrow}{}", i + 1)
-            } else {
-                alloc::format!("{title} {arrow}")
-            }
-        }
+        None => 0,
+        Some(_) if keys > 1 => 3,
+        Some(_) => 2,
     }
 }
 
@@ -3007,17 +3017,27 @@ pub(crate) fn build(resolved: DataTableResolved, look: &DataTableLook) -> Dom {
             Some((_, DataTableSortDirection::Descending)) => alloc::vec![AccessibilityState::SortedDescending],
             None => Vec::new(),
         };
-        header_cells.push(
-            Dom::create_div()
-                .with_ids_and_classes(IdOrClassVec::from_const_slice(HEADER_CLASS))
-                .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
-                .with_accessibility_info(AccessibilityInfo {
-                    column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1),
-                    states: AccessibilityStateVec::from_vec(states),
-                    ..AccessibilityInfo::named(AzString::from(title), AccessibilityRole::ColumnHeader)
-                })
-                .with_child(text_line(AzString::from(header_label(title, sort, keys)))),
-        );
+        let mut header = Dom::create_div()
+            .with_ids_and_classes(IdOrClassVec::from_const_slice(HEADER_CLASS))
+            .with_css_props(CssPropertyWithConditionsVec::from_vec(p))
+            .with_accessibility_info(AccessibilityInfo {
+                column_index: azul_css::corety::OptionUsize::Some(c.index as usize + 1),
+                states: AccessibilityStateVec::from_vec(states),
+                ..AccessibilityInfo::named(AzString::from(title), AccessibilityRole::ColumnHeader)
+            })
+            .with_child(text_line(AzString::from(title)));
+        // The arrow of a sorted column is an icon, and its place among several keys a digit.
+        if let Some((place, direction)) = sort {
+            header = header.with_child(
+                Dom::create_icon(AzString::from_const_str(sort_icon(direction))).with_css_props(
+                    CssPropertyWithConditionsVec::from_const_slice(DATA_TABLE_SORT_ARROW_BASE),
+                ),
+            );
+            if keys > 1 {
+                header = header.with_child(text_line(AzString::from(alloc::format!("{}", place + 1))));
+            }
+        }
+        header_cells.push(header);
     }
     if geo.frozen_columns == geo.columns.len() && any_frozen {
         header_cells.push(freeze(geo.header_height));
@@ -4161,7 +4181,8 @@ fn resized(mut next: DataTableView, column: u32, size: f32) -> DataTableEvent {
 #[allow(clippy::cast_precision_loss)] // a text's length in characters
 pub(crate) fn fit_width(t: &DataTable, geo: &Geometry, column: u32) -> f32 {
     let title = t.columns.get(column as usize).map_or("", |c| c.title.as_str());
-    let header = header_label(title, t.view.sort_of(column), t.view.sort.len());
+    let header_chars = title.chars().count()
+        + header_extra_chars(t.view.sort_of(column), t.view.sort.len());
     let widest = geo
         .rows
         .iter()
@@ -4173,7 +4194,7 @@ pub(crate) fn fit_width(t: &DataTable, geo: &Geometry, column: u32) -> f32 {
                 .chars()
                 .count()
         })
-        .chain(core::iter::once(header.chars().count()))
+        .chain(core::iter::once(header_chars))
         .max()
         .unwrap_or(0);
     // the text is drawn `scale_of(t)` times as big, its padding is not
@@ -4695,7 +4716,7 @@ mod fit_tests {
             "the view keeps the width"
         );
         // A column whose title is its widest text fits the title (and a
-        // sorted column's arrow): "Code \u{25B2}" (6) against "C0000" (5).
+        // sorted column's arrow): "Code" and two characters for the arrow (6) against "C0000" (5).
         let mut view = t.view.clone();
         view.click_sort(4, false);
         let sorted = t.clone().with_view(view);

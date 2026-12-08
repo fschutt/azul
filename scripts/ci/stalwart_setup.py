@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Starts Stalwart (the mail server of the self-hosted setup: IMAP, POP3, SMTP submission and JMAP in one
-binary) on a CI runner, with users t01..t24 and the fixture's Inbox, for the real-server mail job
+binary) on a CI runner, with users t01..t26 and the fixture's Inbox, for the real-server mail job
 (scripts/ci/mail_server_job.sh). Everything lives under --dir; high ports on 127.0.0.1; nothing of the machine's
 own mail setup is touched.
 
@@ -40,7 +40,7 @@ DOMAIN = 'example.org'
 PASSWORD = 'fixture-password'
 ADMIN = 'admin'
 ADMIN_PASSWORD = 'admin-test-password-0001'
-USERS = ['t%02d' % n for n in range(1, 25)]
+USERS = ['t%02d' % n for n in range(1, 27)]
 HTTP = 8080
 PORTS = {
     'smtp': 3025,
@@ -297,6 +297,7 @@ export AZMAIL_STALWART_POP3_TLS_PORT=%(pop3s)d
 export AZMAIL_STALWART_SUBMISSION_PORT=%(submission)d
 export AZMAIL_STALWART_SUBMISSIONS_PORT=%(submissions)d
 export AZMAIL_STALWART_SMTP_PORT=%(smtp)d
+export AZMAIL_STALWART_SIEVE_PORT=%(sieve)d
 export AZMAIL_STALWART_HTTP_PORT=%(http)d
 export AZMAIL_STALWART_CA=%(cert)s
 export AZMAIL_STALWART_INBOX=%(inbox)d

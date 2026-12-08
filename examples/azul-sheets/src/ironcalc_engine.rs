@@ -28,7 +28,10 @@ use ironcalc::base::{
     BorderArea, Model, UserModel,
 };
 
-use azul_appkit::l10n::{Phrase, Text};
+use azul_appkit::{
+    job::{Stop, Token},
+    l10n::{Phrase, Text},
+};
 
 use crate::engine::{
     keyed_error, BorderPreset, CellAddr, CellArea, CellBorders, CellStyle, CellValue, CondLook, CondRule,
@@ -70,18 +73,39 @@ impl IronCalcEngine {
     }
 
     /// The model of an `.xlsx` file, evaluated.
+    ///
+    /// # Errors
+    /// The importer's own error, in the app's words.
     pub fn from_xlsx_bytes(bytes: &[u8], name: &str) -> Result<Self, EngineError> {
+        Self::from_xlsx_bytes_with(bytes, name, &Token::free())
+    }
+
+    /// [`IronCalcEngine::from_xlsx_bytes`] for a job: `token` is asked between the steps, and says how far the load is. The last step,
+    /// IronCalc's evaluation of the whole workbook, is one call that cannot be interrupted: a cancel during it is seen when it ends.
+    ///
+    /// # Errors
+    /// The importer's own error, or the stop (cancelled, over the time budget) as a sentence.
+    pub fn from_xlsx_bytes_with(bytes: &[u8], name: &str, token: &Token) -> Result<Self, EngineError> {
+        let stopped = |stop: Stop| keyed_error(stop.key(), "");
+        token.progress(0.05, "kit-job-word-checking");
+        token.check().map_err(stopped)?;
         // IronCalc's importer panics on a style sheet that leaves out an optional collection: those are added first (`azoffice::xlsx`)
         let repaired = azoffice::xlsx::repair(bytes);
         let bytes = repaired.as_deref().unwrap_or(bytes);
+        token.progress(0.15, "kit-job-word-parsing");
+        token.check().map_err(stopped)?;
         let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, LOCALE, TIMEZONE)
             .map_err(|e| keyed_error("azsheets-read-workbook-failed", &e.to_string()))?;
+        token.progress(0.45, "kit-job-word-parsing");
+        token.check().map_err(stopped)?;
         let model = Model::from_workbook(workbook, LANGUAGE)
             .map_err(|e| keyed_error("azsheets-open-failed", &e.to_string()))?;
         let mut model = UserModel::from_model(model);
-        // The import keeps the cached values; recalculate once so every
-        // formula shows what IronCalc computes.
+        token.check().map_err(stopped)?;
+        // The import keeps the cached values; recalculate once so every formula shows what IronCalc computes.
+        token.working("kit-job-word-calculating");
         model.evaluate();
+        token.check().map_err(stopped)?;
         Ok(Self { model })
     }
 

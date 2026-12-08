@@ -3,7 +3,7 @@
 //!
 //! The signals are the server's own (`X-Spam-Status`, `X-Spam-Score`), the results of the checks of the sender's
 //! domain (`Authentication-Results`: SPF, DKIM, DMARC) and the person's earlier moves of mail of the same sender
-//! ([`Learned`]). Each adds or takes away points; the sum is a verdict with its reasons in words. The engine only
+//! ([`Learned`]). Each adds or takes away points; the sum is a verdict with its reasons ([`Reason`], which a program says in words). The engine only
 //! SUGGESTS a move: a program that moves mail by itself trains the server with its own mistakes, so what the person
 //! confirms is what the server is told ([`feedback_keyword`]).
 //!
@@ -32,12 +32,57 @@ pub enum Verdict {
     Unsure,
 }
 
+/// What the second look found. A program says each in the person's language ([`Reason::key`]); this module has no
+/// words of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reason {
+    /// The person said mail of this sender is not spam.
+    SenderAllowed,
+    /// The person said mail of this sender is spam.
+    SenderBlocked,
+    /// The server marked the message as spam.
+    ServerMarked,
+    /// The server's spam score is very high.
+    ScoreVeryHigh,
+    /// The server's spam score is high.
+    ScoreHigh,
+    /// The server's spam score is low.
+    ScoreLow,
+    /// The sender's domain says the message is not from it (DMARC fail).
+    DmarcFail,
+    /// The sending server may not send for the domain (SPF fail).
+    SpfFail,
+    /// The signature of the message does not match (DKIM fail).
+    DkimFail,
+    /// The sender's domain vouches for the message (SPF and DKIM pass).
+    DomainVouches,
+}
+
+impl Reason {
+    /// The key of the sentence that says the reason, in the resources of the program.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Reason::SenderAllowed => "azmail-spam-reason-sender-allowed",
+            Reason::SenderBlocked => "azmail-spam-reason-sender-blocked",
+            Reason::ServerMarked => "azmail-spam-reason-server-marked",
+            Reason::ScoreVeryHigh => "azmail-spam-reason-score-very-high",
+            Reason::ScoreHigh => "azmail-spam-reason-score-high",
+            Reason::ScoreLow => "azmail-spam-reason-score-low",
+            Reason::DmarcFail => "azmail-spam-reason-dmarc-fail",
+            Reason::SpfFail => "azmail-spam-reason-spf-fail",
+            Reason::DkimFail => "azmail-spam-reason-dkim-fail",
+            Reason::DomainVouches => "azmail-spam-reason-domain-vouches",
+        }
+    }
+}
+
 /// A verdict and its reasons.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
     pub verdict: Verdict,
     pub points: i32,
-    pub reasons: Vec<String>,
+    pub reasons: Vec<Reason>,
 }
 
 /// A move the second look suggests.
@@ -104,41 +149,41 @@ fn auth_result(results: &str, method: &str) -> Option<String> {
 pub fn check(facts: &Facts, learned: &Learned) -> Check {
     let mut points = 0i32;
     let mut reasons = Vec::new();
-    let mut add = |n: i32, why: &str| {
+    let mut add = |n: i32, why: Reason| {
         points += n;
-        reasons.push(why.to_string());
+        reasons.push(why);
     };
     if learned.allow.contains(&facts.from) {
-        add(-10, "you said mail of this sender is not spam");
+        add(-10, Reason::SenderAllowed);
     }
     if learned.block.contains(&facts.from) {
-        add(10, "you said mail of this sender is spam");
+        add(10, Reason::SenderBlocked);
     }
     let status_yes = header(facts, "x-spam-status").is_some_and(|v| v.to_lowercase().starts_with("yes"))
         || header(facts, "x-spam-flag").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
     if status_yes {
-        add(3, "the server marked it as spam");
+        add(3, Reason::ServerMarked);
     }
     match facts.spam_score {
-        Some(score) if score >= 10.0 => add(3, "the server's spam score is very high"),
-        Some(score) if score >= 5.0 => add(2, "the server's spam score is high"),
-        Some(score) if score <= 0.0 => add(-1, "the server's spam score is low"),
+        Some(score) if score >= 10.0 => add(3, Reason::ScoreVeryHigh),
+        Some(score) if score >= 5.0 => add(2, Reason::ScoreHigh),
+        Some(score) if score <= 0.0 => add(-1, Reason::ScoreLow),
         _ => {}
     }
     if let Some(results) = header(facts, "authentication-results") {
         let (spf, dkim, dmarc) = (auth_result(results, "spf"), auth_result(results, "dkim"), auth_result(results, "dmarc"));
         let word = |r: &Option<String>| r.clone().unwrap_or_default();
         if word(&dmarc) == "fail" {
-            add(3, "the sender's domain says this mail is not from it (DMARC fail)");
+            add(3, Reason::DmarcFail);
         }
         if word(&spf) == "fail" {
-            add(2, "the sending server is not allowed to send for the domain (SPF fail)");
+            add(2, Reason::SpfFail);
         }
         if word(&dkim) == "fail" {
-            add(1, "the signature of the mail does not match (DKIM fail)");
+            add(1, Reason::DkimFail);
         }
         if word(&spf) == "pass" && word(&dkim) == "pass" && word(&dmarc) != "fail" {
-            add(-2, "the sender's domain vouches for the mail (SPF and DKIM pass)");
+            add(-2, Reason::DomainVouches);
         }
     }
     let verdict = if points >= SPAM_AT {

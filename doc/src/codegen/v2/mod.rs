@@ -65,7 +65,13 @@ mod bug_classes;
 #[path = "examples_test.rs"]
 mod examples_test;
 #[cfg(test)]
+#[path = "lang_rust_lints_test.rs"]
+mod lang_rust_lints_test;
+#[cfg(test)]
 mod native_optionals;
+#[cfg(test)]
+#[path = "native_lists_test.rs"]
+mod native_lists_test;
 #[cfg(test)]
 #[path = "thread_safe_test.rs"]
 mod thread_safe_test;

@@ -1,0 +1,99 @@
+[
+  {
+    "name": "azwriter_open_big_desktop",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzWriter opens a Word file of 450 KB (600 paragraphs and a part of 400 KiB that is no text): the window draws frames from the first picture to the whole file, and when it is whole the first paragraph is on the page and neither 'Opening' nor 'Read only until the whole file is open' is on the screen. The status of the end ('Imported ...') goes away after its time and the wait is blind, so it is not asserted here (writer_open_cancel asserts it on a file it waits for). The states in between (the first page, 'Read only until the whole file is open', Cancel) are checked on a file that is too big to finish first: writer_open_cancel.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "reset_frame_counters"
+      },
+      {
+        "op": "simulate_open",
+        "files": [
+          "examples/azul-writer/e2e_files/big_pad.docx"
+        ]
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 20000,
+        "real": true
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "get_frame_report"
+      },
+      {
+        "op": "assert_response",
+        "path": "frames_since_reset",
+        "at_least": 3
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Opening big_pad.docx"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Read only until"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":false"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Paragraph 1 of 600"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

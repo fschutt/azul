@@ -137,6 +137,8 @@ azwriter-imported = { $name } importiert
 azwriter-importing = { $path } wird importiert...
 azwriter-not-importable = { $path } ist keine Datei, die importiert werden kann.
 azwriter-import-dialog = Ein Dokument importieren
+azwriter-read-only-opening = Schreibgeschützt, bis die ganze Datei geöffnet ist.
+azwriter-job-word-placing = Text wird eingesetzt
 azwriter-pdf-failed = Das PDF konnte nicht erstellt werden.
 azwriter-word-count = { $words } Wörter, { $characters } Zeichen, { $pages ->
     [one] 1 Seite

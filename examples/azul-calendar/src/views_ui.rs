@@ -15,9 +15,9 @@ use azul::{
 use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
 
 use crate::{
-    chrome, editor_ui, ids, timegrid, views, views::ViewKind, week, CalState, CLIPPED_LINE,
-    CLIPPED_TITLE, DAY_PAINT, LINE, NOTICE, NOW_LINE, OTHER_MONTH_PAINT, SECONDARY, SELECTED_RING,
-    TODAY_PAINT,
+    chrome, editor_ui, ids, timegrid, ui_frame, views, views::ViewKind, week, CalState,
+    CLIPPED_LINE, CLIPPED_TITLE, DAY_PAINT, LINE, NOTICE, NOW_LINE, OTHER_MONTH_PAINT, SECONDARY,
+    SELECTED_RING, TODAY_PAINT,
 };
 
 /// The month view's day number line and one event line, in px (what "+N more" is counted by).
@@ -93,8 +93,13 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
         );
     }
     if s.events.is_empty() {
+        let tap = ui_frame::says_tap(phone, ui_frame::touch_platform());
         pane.add_child(
-            InfoBar::create(azul_appkit::l10n::label("azcalendar-empty-calendar"))
+            InfoBar::create(azul_appkit::l10n::label(if tap {
+                "azcalendar-empty-calendar-touch"
+            } else {
+                "azcalendar-empty-calendar"
+            }))
             .with_icon("event")
             .with_kind(AlertKind::Info)
             .with_action(azul_appkit::l10n::label("azcalendar-import-more"))
@@ -106,7 +111,7 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
     if s.undo.is_some() && !s.notice.is_empty() {
         // a delete: what was deleted, and Undo
         pane.add_child(
-            InfoBar::create(s.notice.as_str())
+            InfoBar::create(azul_appkit::l10n::t_text(&s.notice).as_str())
                 .with_icon("delete")
                 .with_kind(AlertKind::Info)
                 .with_action(azul_appkit::l10n::label("azcalendar-undo"))
@@ -116,7 +121,7 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
         );
     } else if !s.notice.is_empty() {
         pane.add_child(
-            Dom::create_span_with_text(s.notice.as_str())
+            Dom::create_span_with_text(azul_appkit::l10n::t_text(&s.notice).as_str())
                 .with_id(ids::NOTICE)
                 .with_css(NOTICE),
         );

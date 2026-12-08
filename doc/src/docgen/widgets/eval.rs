@@ -319,7 +319,14 @@ pub fn eval(expr: &Expr) -> Result<Value, String> {
                 }
             };
             let args = args.iter().map(eval).collect::<Result<Vec<_>, _>>()?;
-            apply(class, method, recv, args)
+            // A widget that draws what an app hands in gets sample data just before it builds
+            // its DOM, and the box of the stage after; the code on the page stays the plain
+            // widget.
+            if method != "dom" {
+                return apply(class, method, recv, args);
+            }
+            let recv = super::fixtures::prepare(class, recv)?;
+            super::fixtures::place(class, apply(class, method, recv, args)?)
         }
         Expr::Concat(parts) => {
             let mut out = String::new();

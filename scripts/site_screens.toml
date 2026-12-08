@@ -24,6 +24,8 @@ schema = 1
 # `crop_top` and `crop_bottom` cut them from the picture.
 # They are the insets of the preset: ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs.
 # A test holds them to it.
+# `under_bars` puts the window under the status bar: the preset hides the bar and the app draws its own strip in the band.
+# The picture then keeps the band, so `crop_top` is 0. The gesture bar stays cropped.
 #
 # `quality` is the lossy WebP quality. `max_bytes` is the budget of one picture.
 [platform.mobile]
@@ -31,7 +33,8 @@ width = 412
 height = 915
 scale = 2
 preset = "pixel8"
-crop_top = 48
+under_bars = true
+crop_top = 0
 crop_bottom = 24
 quality = 75
 max_bytes = 100000
@@ -59,36 +62,33 @@ mode = "light"
 package = "AzWriter"
 slug = "docs"
 name = "Azlin Docs"
-sample = false
-# Opening the file leaves "Imported <file>" in the status bar until the next notice.
-# Switching the collaboration of the document on and off clears it. The switch is a UI-only state.
-# It is off again afterwards. A phone shows the switch in the open drawer.
-prelude_desktop = [
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-]
-prelude_mobile = [
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-]
+sample = true
+app_bytes = 750000
 
 [[app.scene]]
 platform = "mobile"
 name = "Document"
 key = "document"
-alt = "A trip plan on a phone: a title, an introduction and a table of the itinerary."
-open = "scripts/site_screens/samples/docs.md"
+alt = "A trip plan on a phone: a title, an introduction, a table of the itinerary and lists."
+steps = [
+  { op = "click", selector = ".__azul-tab-content-toggle" },
+]
 
 [[app.scene]]
 platform = "mobile"
-name = "Checklist"
-key = "checklist"
-alt = "The lists of the trip plan on a phone: what to bring and what to do before the trip."
-open = "scripts/site_screens/samples/docs.md"
+name = "Band"
+key = "band"
+alt = "The first tab of a document on a phone: where the person is, the title, four buttons and a search line."
+
+[[app.scene]]
+platform = "mobile"
+name = "Pages"
+key = "pages"
+alt = "The same plan as a preview of pages, two sheets scaled to the width of the phone."
 steps = [
-  { op = "scroll", x = 220.0, y = 500.0, delta_x = 0.0, delta_y = 700.0 },
+  { op = "click", selector = ".__azul-tab-content-toggle" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:first-child" },
+  { op = "wait", ms = 1500, real = true },
 ]
 
 [[app.scene]]
@@ -96,7 +96,6 @@ platform = "mobile"
 name = "Sidebar"
 key = "sidebar"
 alt = "The sidebar on a phone, with the open documents, the outline and the styles."
-open = "scripts/site_screens/samples/docs.md"
 steps = [
   { op = "click", selector = ".__azul-native-sidebar-toggle" },
 ]
@@ -105,15 +104,13 @@ steps = [
 platform = "desktop"
 name = "Document"
 key = "document"
-alt = "A trip plan with the outline and the styles in the sidebar and the ribbon above the page."
-open = "scripts/site_screens/samples/docs.md"
+alt = "A trip plan with the outline and the styles in the sidebar and the first tab above the page."
 
 [[app.scene]]
 platform = "desktop"
 name = "Home"
 key = "home"
-alt = "The Home tab of the ribbon with the styles gallery above the trip plan."
-open = "scripts/site_screens/samples/docs.md"
+alt = "The Home tab of the ribbon above the trip plan."
 steps = [
   { op = "click", text = "HOME" },
 ]
@@ -122,11 +119,11 @@ steps = [
 platform = "desktop"
 name = "Pages"
 key = "pages"
-alt = "The trip plan laid out as a page."
-open = "scripts/site_screens/samples/docs.md"
+alt = "The trip plan laid out as pages."
 steps = [
   { op = "click", x = 680.0, y = 14.0 },
   { op = "click", text = "Page layout" },
+  { op = "wait", ms = 1500, real = true },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -134,12 +131,13 @@ steps = [
 package = "AzSheets"
 slug = "sheets"
 name = "Azlin Sheets"
+sample = true
 
 [[app.scene]]
 platform = "mobile"
 name = "Workbook"
 key = "workbook"
-alt = "A budget workbook on a phone: a table of numbers with totals."
+alt = "A budget workbook on a phone: a table of numbers with totals and the address of the selected cell at its corner."
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
   { op = "key_down", key = "Home", modifiers = { ctrl = true } },
@@ -154,13 +152,30 @@ steps = [
 
 [[app.scene]]
 platform = "mobile"
-name = "Monthly"
-key = "monthly"
-alt = "The monthly sheet of the budget workbook on a phone."
-# A phone has no sheet tabs: its sheets are rows of the sidebar, which closes once a sheet is chosen.
+name = "Chart"
+key = "chart"
+alt = "The chart pane on a phone, with the chart of the selected range above its options."
 steps = [
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-  { op = "click", text = "Monthly" },
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Right", modifiers = { shift = true } },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
 ]
 
 [[app.scene]]
@@ -176,18 +191,7 @@ steps = [
 platform = "desktop"
 name = "Workbook"
 key = "workbook"
-alt = "A budget workbook with the sheets in the sidebar and the formula band above the grid."
-steps = [
-  { op = "click", selector = "#__azsheets_grid" },
-  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
-  { op = "key_up", key = "Home" },
-  { op = "key_down", key = "Down" },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down" },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Right" },
-  { op = "key_up", key = "Right" },
-]
+alt = "A budget workbook with the sheets in the sidebar and the first tab above the grid."
 
 [[app.scene]]
 platform = "desktop"
@@ -195,15 +199,6 @@ name = "Home"
 key = "home"
 alt = "The Home tab of the ribbon with the font, alignment and number formats above the workbook."
 steps = [
-  { op = "click", selector = "#__azsheets_grid" },
-  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
-  { op = "key_up", key = "Home" },
-  { op = "key_down", key = "Down" },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down" },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Right" },
-  { op = "key_up", key = "Right" },
   { op = "click", text = "HOME" },
 ]
 
@@ -225,10 +220,6 @@ steps = [
   { op = "key_up", key = "Down" },
   { op = "key_down", key = "Down", modifiers = { shift = true } },
   { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
-  { op = "key_down", key = "Down", modifiers = { shift = true } },
-  { op = "key_up", key = "Down" },
   { op = "key_down", key = "Right", modifiers = { shift = true } },
   { op = "key_up", key = "Right" },
   { op = "key_down", key = "Right", modifiers = { shift = true } },
@@ -243,73 +234,295 @@ steps = [
 package = "AzShow"
 slug = "present"
 name = "Azlin Present"
-sample = false
-# Opening the deck leaves "Opened <title>" in the status bar until the next notice.
-# Switching the collaboration of the deck on and off clears it. A phone shows the switch in the open drawer.
-prelude_desktop = [
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-]
-prelude_mobile = [
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-  { op = "click", selector = ".__azul-native-sidebar-collab" },
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-]
+sample = true
 
 [[app.scene]]
 platform = "mobile"
 name = "Slide"
 key = "slide"
-alt = "A slide deck on a phone: the title slide of a festival plan."
-open = "scripts/site_screens/samples/present.show"
+alt = "A slide deck on a phone: the title slide of a festival plan with the thumbnails of the other slides under it."
 
 [[app.scene]]
 platform = "mobile"
 name = "Notes"
 key = "notes"
-alt = "The speaker notes on a phone, in a pane under the slide."
-open = "scripts/site_screens/samples/present.show"
+alt = "The speaker notes of a slide in a pane under the slide on a phone."
 steps = [
-  { op = "key_down", key = "n", modifiers = { ctrl = true, meta = true, shift = true } },
-  { op = "key_up", key = "n", modifiers = { ctrl = true, meta = true, shift = true } },
+  { op = "key_down", key = "N", modifiers = { ctrl = true, shift = true } },
+  { op = "key_up", key = "N" },
 ]
 
 [[app.scene]]
 platform = "mobile"
-name = "Sidebar"
-key = "sidebar"
-alt = "The list of slides on a phone."
-open = "scripts/site_screens/samples/present.show"
-steps = [
-  { op = "click", selector = ".__azul-native-sidebar-toggle" },
-]
+name = "Sorter"
+key = "sorter"
+alt = "The slides of a deck as a grid of thumbnails on a phone."
+args = ["--screen", "sorter"]
 
 [[app.scene]]
 platform = "desktop"
 name = "Title"
 key = "title"
 alt = "A slide deck with the slide list at the left and the title slide in the middle."
-open = "scripts/site_screens/samples/present.show"
+
+[[app.scene]]
+platform = "desktop"
+name = "Slide"
+key = "slide"
+alt = "A slide with bullets and a bar chart, with the slide list at the left."
+steps = [
+  { op = "click", text = "Three days on the waterfront" },
+]
 
 [[app.scene]]
 platform = "desktop"
 name = "Notes"
 key = "notes"
 alt = "The speaker notes beside a slide, with the slide list at the left."
-open = "scripts/site_screens/samples/present.show"
 steps = [
   { op = "click", text = "Three days on the waterfront" },
   { op = "click", text = "NOTES (HIDDEN)" },
 ]
 
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzNotes"
+slug = "aznotes"
+name = "AzNotes"
+platforms = ["desktop"]
+app_bytes = 400000
+
 [[app.scene]]
 platform = "desktop"
-name = "Sorter"
-key = "sorter"
-alt = "The slides of the deck as a grid of thumbnails."
-open = "scripts/site_screens/samples/present.show"
+name = "Editor"
+key = "editor"
+strip = false
+alt = "An open note with a heading, a list and a check list, and the formatting bar above it."
+
+[[app.scene]]
+platform = "desktop"
+name = "Folders"
+key = "folders"
+strip = false
+alt = "The notes window with the notebooks and tags at the left, the pages of the chosen notebook under them and the open page."
 steps = [
-  { op = "click", text = "PRESENT" },
-  { op = "click", text = "Slide Sorter" },
+  { op = "click", text = "Meetings" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "History"
+key = "history"
+strip = false
+alt = "The version history of a note with a list of versions and the changes since the chosen one."
+data = "scripts/site_screens/samples/notes-history"
+steps = [
+  { op = "key_down", key = "f", modifiers = { ctrl = true } },
+  { op = "key_up", key = "f" },
+  { op = "text_input", text = "/history" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "click", selector = "#__aznotes_version-1" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Search"
+key = "search"
+strip = false
+alt = "The pages narrowed by a word typed in the search line, listed at the left as results for the word."
+steps = [
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "ideas" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzContacts"
+slug = "azcontacts"
+name = "AzContacts"
+platforms = ["desktop"]
+app_bytes = 400000
+
+[[app.scene]]
+platform = "desktop"
+name = "Book"
+key = "book"
+strip = false
+alt = "The address book with groups at the left, a list with an A to Z bar and a contact card."
+
+[[app.scene]]
+platform = "desktop"
+name = "Import"
+key = "import"
+strip = false
+alt = "The import preview of a CSV file with the columns, and each card marked as new or as a possible duplicate."
+args = ["scripts/site_screens/samples/contacts.csv"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Merge"
+key = "merge"
+strip = false
+alt = "The merge screen with two contacts side by side and a choice of value for each field."
+args = ["--screen", "duplicates"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMail"
+slug = "azmail"
+name = "Azlin Mail"
+# The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
+sample = true
+# Five pictures now, eight when the three wanted scenes (html-mail, outbox, todo) are in the job.
+app_bytes = 950000
+
+[[app.scene]]
+platform = "mobile"
+name = "Inbox"
+key = "inbox"
+alt = "An inbox on a phone: the first message under the list, with the search line above."
+
+[[app.scene]]
+platform = "mobile"
+name = "Attachment"
+key = "attachment"
+alt = "A message with an attached invoice, open under the list."
+steps = [
+  { op = "click", text = "Invoice 2026-11" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Inbox"
+key = "inbox"
+alt = "The mail window: folders at the left, the search line above the list, the first message at the right."
+steps = [
+  { op = "click", text = "Offer for Q4" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Attachment"
+key = "attachment"
+alt = "A message with an attached invoice, open in the reading pane."
+steps = [
+  { op = "click", text = "Invoice 2026-11" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Thread"
+key = "thread"
+alt = "A reply with its quote, in dark mode."
+mode = "dark"
+steps = [
+  { op = "click", text = "Re: Spring catalogue: proof and paper" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+# AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
+# The word {service} in the arguments is the address of a stand-in meetings service that the run starts, so the start
+# screen does not say that the service is silent. The rooms and the chat need a real service and other devices, so the
+# scenes show the screens that do not. AzMeet shows the desktop only until its phone layout has landed.
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMeet"
+slug = "azmeet"
+name = "AzMeet"
+platforms = ["desktop"]
+app_bytes = 500000
+
+[[app.scene]]
+platform = "desktop"
+name = "Start"
+key = "start"
+strip = false
+alt = "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Settings"
+key = "settings"
+strip = false
+alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
+
+# ---------------------------------------------------------------------------------------------------
+# AzCalendar shows the desktop until its phone layout has landed: on a phone the desktop layout is cut off.
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCalendar"
+slug = "azcalendar"
+name = "AzCalendar"
+platforms = ["desktop"]
+app_bytes = 500000
+
+[[app.scene]]
+platform = "desktop"
+name = "Week"
+key = "week"
+strip = false
+alt = "The week view with the date navigator and the calendars at the left, and events in colors."
+
+[[app.scene]]
+platform = "desktop"
+name = "Month"
+key = "month"
+strip = false
+alt = "The month view with two calendars in two colors and their events on each day."
+args = ["--screen", "month"]
+
+# ---------------------------------------------------------------------------------------------------
+# AzTasks: the sample has a reminder that is due at once and a notice that it added the samples. A scene clears both.
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzTasks"
+slug = "aztasks"
+name = "AzTasks"
+platforms = ["desktop"]
+app_bytes = 600000
+prelude_desktop = [
+  { op = "click", selector = "#__aztasks_dismiss-reminder" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Lists"
+key = "lists"
+strip = false
+alt = "The smart lists and the lists at the left, and the tasks of Today in sections."
+
+[[app.scene]]
+platform = "desktop"
+name = "Board"
+key = "board"
+strip = false
+alt = "A list as a board with three columns and cards in them."
+steps = [
+  { op = "click", text = "Work" },
+  { op = "click", text = "View" },
+  { op = "click", text = "Board" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Task details"
+key = "details"
+strip = false
+alt = "A task selected: its title, due day, list and tag in the pane at the right, with small buttons for its schedule, steps, notes and files."
+steps = [
+  { op = "click", text = "Prepare offsite slides" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Quick add"
+key = "sentence"
+strip = false
+alt = "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
+steps = [
+  { op = "click", selector = "#__aztasks_quick-add" },
+  { op = "text_input", text = "Pay rent tomorrow 9am #home !high" },
 ]

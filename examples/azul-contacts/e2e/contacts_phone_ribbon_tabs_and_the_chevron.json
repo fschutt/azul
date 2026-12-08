@@ -1,0 +1,266 @@
+[
+  {
+    "name": "azcontacts_phone_the_tabs_are_icons_each_band_has_icon_buttons_and_the_chevron_folds_the_band",
+    "description": "On a phone the tab headers are icon squares and a band's buttons are icons (the words are their names for a screen reader and their tooltips). The tabs are shown through the debug op (an icon has no text to tap by; the next file taps the pills). The window's one chevron at the left end of the tab row folds the band away and shows it again.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT Home on a phone: the band with the shown list and its count, the contact's name, four icon buttons (New contact, Edit, Favorite, Delete) and the bar"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcontacts_show_tab",
+        "index": 2
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 2
+      },
+      {
+        "op": "print",
+        "text": "SHOT Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export, Print"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcontacts_show_tab",
+        "index": 3
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 3
+      },
+      {
+        "op": "print",
+        "text": "SHOT View: the order, the Preview and the Sidebar"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcontacts_show_tab",
+        "index": 0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.tab",
+        "equals": 0
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-location-more"
+      },
+      {
+        "op": "print",
+        "text": "SHOT File: the location block with the ... on a phone"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcontacts_show_tab",
+        "index": 1
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"hidden\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The chevron folded the band away: the list has the room of the band"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-tab-content-toggle"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "get_tab_content"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"hidden\":false"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The chevron again: the band is back"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

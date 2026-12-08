@@ -195,7 +195,7 @@ pub(crate) extern "C" fn on_retry_server(mut data: RefAny, mut info: CallbackInf
             return Update::DoNothing;
         };
         if room.worker.is_empty() {
-            room.server_status = t_text(&no_server_notice());
+            room.server_status = no_server_notice();
             return Update::RefreshDom;
         }
         check_server(room, wall_ms())

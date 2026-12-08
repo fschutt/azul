@@ -128,3 +128,26 @@ fn the_patch_verify_dump_is_a_path() {
     );
     assert!(!asked("AZ_PATCH_VERIFY_DUMP", "/tmp/patch").patch_verify, "a dump is not the check");
 }
+
+/// A virtual view may claim 2^24 px (where an `f32` stops counting whole pixels) unless the
+/// environment says otherwise; `0` is no limit, a number is the limit, anything else is the
+/// default again.
+#[test]
+fn the_virtual_view_size_limit_is_a_number_of_pixels_with_zero_for_no_limit() {
+    assert_eq!(DEFAULT_MAX_VIRTUAL_VIEW_EXTENT, 16_777_216);
+    assert_eq!(
+        WindowSettings::from_lookup(&NoEnv).max_virtual_view_extent,
+        DEFAULT_MAX_VIRTUAL_VIEW_EXTENT
+    );
+    let asked_extent = |value: &str| asked("AZ_MAX_VIRTUAL_VIEW_EXTENT", value).max_virtual_view_extent;
+    assert_eq!(asked_extent("0"), 0);
+    assert_eq!(asked_extent("50000"), 50_000);
+    assert_eq!(asked_extent(" 50000 "), 50_000);
+    for garbage in ["", "huge", "-5", "1.5", "1e9", "99999999999"] {
+        assert_eq!(
+            asked_extent(garbage),
+            DEFAULT_MAX_VIRTUAL_VIEW_EXTENT,
+            "{garbage:?} is no number of pixels"
+        );
+    }
+}

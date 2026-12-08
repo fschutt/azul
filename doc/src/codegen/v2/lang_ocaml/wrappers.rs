@@ -57,7 +57,7 @@ use super::{
             callback_typedef_for, host_invoker_kinds, is_callback_wrapper,
             layout_callback_factory_info, smart_callback_setter_info, wrapper_name,
         },
-        managed_lang_helpers::is_refany_type,
+        managed_lang_helpers::{is_refany_type, vec_list, VecItems},
     },
     alias_is_aggregate,
     functions::ocaml_binding_name,
@@ -1570,6 +1570,112 @@ struct ClassPlan<'a> {
     tags: Vec<TagHelper>,
     /// `get_<field>` / `set_<field>` / `update_<field>` (see `fields`).
     fields: Vec<super::fields::Accessor>,
+    /// `of_list`, when the class is a Vec an OCaml list can fill.
+    of_list: Option<OfList>,
+}
+
+/// The native-list constructor of a Vec class: the `.mli` line and the `.ml` text.
+struct OfList {
+    signature: String,
+    body: Vec<String>,
+}
+
+impl OfList {
+    /// `of_list`: a Vec built from an OCaml list. `copyFromPtr` clones the items, so the caller
+    /// keeps its own. The items are `string`s, `float`s or wrapper records of a class.
+    fn build(s: &StructDef, ir: &CodegenIR, records: &BTreeSet<&str>) -> Option<OfList> {
+        let list = vec_list(s, ir)?;
+        let copy = ocaml_binding_name(&list.copy.c_name);
+        let make = if records.contains(s.name.as_str()) {
+            format!("make_{}", ocaml_wrapper_type_name(&s.name))
+        } else {
+            String::new()
+        };
+        let wrap = |raw: &str| {
+            if make.is_empty() {
+                raw.to_string()
+            } else {
+                format!("{make} ({raw})")
+            }
+        };
+        let (item_ty, body): (String, Vec<String>) = match &list.items {
+            VecItems::Str => {
+                // allow-api-name: the items of a Vec of texts are the API's String class; its
+                // delete function frees the temporaries (`copy_from_ptr` clones them).
+                let delete = ocaml_binding_name("AzString_delete");
+                (
+                    "string".to_string(),
+                    vec![
+                        "let of_list (items : string list) : t =".to_string(),
+                        "    let __n = List.length items in".to_string(),
+                        "    let __arr = Ctypes.CArray.make az_string (max 1 __n) in".to_string(),
+                        "    let __made = List.mapi (fun i s -> let a = azul_az_string s in Ctypes.CArray.set __arr i a; a) items in".to_string(),
+                        format!(
+                            "    let __ret = {} in",
+                            wrap(&format!("{copy} (Ctypes.CArray.start __arr) (Unsigned.Size_t.of_int __n)"))
+                        ),
+                        format!("    List.iter (fun a -> {delete} (Ctypes.addr a)) __made;"),
+                        "    __ret".to_string(),
+                    ],
+                )
+            }
+            VecItems::Prim(p) if p == "f32" || p == "f64" => {
+                let ctype = if p == "f32" { "Ctypes.float" } else { "Ctypes.double" };
+                (
+                    "float".to_string(),
+                    vec![
+                        "let of_list (items : float list) : t =".to_string(),
+                        format!("    let __arr = Ctypes.CArray.of_list {ctype} items in"),
+                        format!(
+                            "    {}",
+                            wrap(&format!(
+                                "{copy} (Ctypes.to_voidp (Ctypes.CArray.start __arr)) (Unsigned.Size_t.of_int (Ctypes.CArray.length __arr))"
+                            ))
+                        ),
+                    ],
+                )
+            }
+            VecItems::Wrapper(item) | VecItems::Raw(item) if !records.contains(item.as_str()) => {
+                // a plain struct has no record: the list holds the ctypes structures
+                let elem_ffi = ocaml_ffi_type_name(item);
+                (
+                    format!("{elem_ffi} Ctypes.structure"),
+                    vec![
+                        format!("let of_list (items : {elem_ffi} Ctypes.structure list) : t ="),
+                        "    let __n = List.length items in".to_string(),
+                        format!("    let __arr = Ctypes.CArray.make {elem_ffi} (max 1 __n) in"),
+                        "    List.iteri (fun i x -> Ctypes.CArray.set __arr i x) items;".to_string(),
+                        format!(
+                            "    {}",
+                            wrap(&format!("{copy} (Ctypes.CArray.start __arr) (Unsigned.Size_t.of_int __n)"))
+                        ),
+                    ],
+                )
+            }
+            VecItems::Wrapper(item) if records.contains(item.as_str()) => {
+                let rec_ty = ocaml_wrapper_type_name(item);
+                let elem_ffi = ocaml_ffi_type_name(item);
+                (
+                    rec_ty.clone(),
+                    vec![
+                        format!("let of_list (items : {rec_ty} list) : t ="),
+                        "    let __n = List.length items in".to_string(),
+                        format!("    let __arr = Ctypes.CArray.make {elem_ffi} (max 1 __n) in"),
+                        format!("    List.iteri (fun i (x : {rec_ty}) -> Ctypes.CArray.set __arr i x.raw) items;"),
+                        format!(
+                            "    {}",
+                            wrap(&format!("{copy} (Ctypes.CArray.start __arr) (Unsigned.Size_t.of_int __n)"))
+                        ),
+                    ],
+                )
+            }
+            _ => return None,
+        };
+        Some(OfList {
+            signature: format!("val of_list : {item_ty} list -> t"),
+            body,
+        })
+    }
 }
 
 impl<'a> ClassPlan<'a> {
@@ -1601,6 +1707,7 @@ impl<'a> ClassPlan<'a> {
             "compare",
             "partial_compare",
             "to_list",
+            "of_list",
             // allow-api-name: our own `to_array`.
             "to_array",
         ] {
@@ -1631,6 +1738,7 @@ impl<'a> ClassPlan<'a> {
             smart,
             tags,
             fields,
+            of_list: OfList::build(s, ir, records),
         }
     }
 
@@ -1700,6 +1808,10 @@ impl<'a> ClassPlan<'a> {
         }
         emit_ocaml_vec_to_list_signature_if_vec(builder, s, ir);
         emit_ocaml_vec_to_array_signature_if_primitive(builder, s);
+        if let Some(of_list) = &self.of_list {
+            builder.line("(* A Vec of the items of an OCaml list; the items are cloned. *)");
+            builder.line(&of_list.signature);
+        }
         builder.dedent();
         builder.line("end");
         builder.blank();
@@ -1772,6 +1884,12 @@ impl<'a> ClassPlan<'a> {
         emit_ocaml_to_string_if_supported(builder, s, ir, self.has_wrapper);
         emit_ocaml_vec_to_list_if_vec(builder, s, ir, self.has_wrapper);
         emit_ocaml_vec_to_array_if_primitive(builder, s, self.has_wrapper);
+        if let Some(of_list) = &self.of_list {
+            builder.line("(* A Vec of the items of an OCaml list; the items are cloned. *)");
+            for l in &of_list.body {
+                builder.line(l);
+            }
+        }
 
         builder.dedent();
         builder.line("end");

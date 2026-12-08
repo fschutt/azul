@@ -61,7 +61,7 @@ pub use crate::command_bar_rules::{
     Args, BarLimits, BarState, Capped, Command, Ctx, Effect, Hit, Key, Mode, Registry, SearchStatus, ACTION_HELP, ACTION_SHORTCUTS,
 };
 use crate::{
-    command_bar_rules::{popup_height, popup_width, ROW_PX_DESKTOP, ROW_PX_PHONE},
+    command_bar_rules::{popup_height, popup_width, PopupKey, ROW_PX_DESKTOP, ROW_PX_PHONE},
     l10n::{is_key, t_args, t_label, translate, Arg},
     shortcuts::display_keys,
 };
@@ -788,7 +788,8 @@ extern "C" fn on_dismissed<S: BarHost>(mut data: RefAny, mut info: CallbackInfo)
 
 /// The keys of a list reach the popup on a desktop: the shell hands a popup that leaves the focus on its field the keys that move in a
 /// list (Up, Down, Home, End, Page Up, Page Down, Enter) and the field never hears them. This runs in the popup's window and moves the
-/// highlight. A key that asks for more than that (Enter runs a command) is left for the main window and the popup closes.
+/// highlight. A key that asks for more than that (Enter runs a command) is left for the main window and the popup is dismissed: the
+/// main window hears `Dismissed` and carries it out.
 extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(code) = info.get_current_keyboard_state().current_virtual_keycode.into_option() else {
         return Update::DoNothing;
@@ -811,14 +812,12 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
     info.prevent_default();
     with_state::<S>(&mut data, &mut info, |info, _app, s| {
         let ctx = context_in(info, s);
-        match s.bar_mut().press(key, &ctx) {
-            Effect::Pass | Effect::Nothing => Update::DoNothing,
-            Effect::Redraw => Update::RefreshDom,
-            other => {
-                // The popup posts that it is dismissed and the main window runs `on_dismissed`. The bar's state still has the popup
-                // open until then: a rebuild now would close the popup by its config first, and the main window never hears that it
-                // was dismissed, so the command that waits for it would not run.
-                s.bar_mut().defer(other);
+        match s.bar_mut().list_key(key, &ctx) {
+            PopupKey::Ignore => Update::DoNothing,
+            PopupKey::Redraw => Update::RefreshDom,
+            PopupKey::Dismiss => {
+                // the engine closes the window as the user's own close and the main window hears `Dismissed` (`on_dismissed`). The state
+                // keeps the popup open until then: a rebuild that found it closed would close it first, and no `Dismissed` would come.
                 info.set_transient_window_open(popup, false);
                 Update::DoNothing
             }

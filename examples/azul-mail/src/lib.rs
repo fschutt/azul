@@ -54,7 +54,8 @@
 //!
 //! On stdout, for scripts: `AZMAIL_ACCOUNT_SAVED <file>`, `AZMAIL_SYNC_START <mail folder>`,
 //! `AZMAIL_SYNC_DONE fetched=<n> reused=<n> folders=<n> pushed=<n> removed=<n>`,
-//! `AZMAIL_SYNC_FAILED <why>`,
+//! `AZMAIL_SYNC_FAILED <why>`, `AZMAIL_RULES_DONE looked=<n> moved=<n> marked=<n> deleted=<n>` (the account's rules
+//! looked at new mail of the Inbox),
 //! `AZMAIL_KEYRING <outcome>`, `AZMAIL_OPEN <folder> <uid>`,
 //! `AZMAIL_LIST_SCROLL <first row> <end row> follow|keep` (the list stopped scrolling: the Preview
 //! follows the row at its top edge or keeps its message), `AZMAIL_COMPOSE_OPEN <window id>
@@ -81,6 +82,7 @@ pub use azmail_core::{
 pub mod azlin_sync;
 pub mod categorize;
 pub mod compose;
+pub mod event_stream;
 pub mod html;
 pub mod ids;
 pub mod imap_actions;
@@ -92,7 +94,11 @@ pub mod migrate;
 pub mod local_actions;
 mod mail_commands;
 pub mod pop3_source;
+pub mod chips;
+pub mod rules_run;
+pub mod sieve_run;
 mod sources;
+pub mod spam_run;
 mod ui_bar;
 pub mod pictures;
 pub mod sample;
@@ -130,14 +136,19 @@ mod ui_frame;
 mod ui_home;
 mod ui_location;
 mod ui_main;
+mod ui_migrate;
 mod ui_open;
 mod ui_options;
 mod ui_preview;
+mod ui_chips;
+mod ui_rules;
+mod ui_spam;
 mod ui_sheet;
 mod ui_share;
 mod ui_sidebar;
 mod ui_tick;
 mod ui_watch;
+mod writes;
 
 // The tests' helpers (a temporary folder, the SMTP sink) are azul-mail-core's `testing` ones.
 #[cfg(test)]
@@ -214,6 +225,10 @@ pub(crate) struct MailApp {
     /// DKIM private keys in memory for this run, by account id: made under Account Settings,
     /// Sending, or read from the keyring at Send / Receive; `None`: the keyring has none.
     pub(crate) dkim_keys: HashMap<String, Option<Secret>>,
+    /// The key of an account's relay service, as `dkim_keys` has the DKIM key: typed under
+    /// Account Settings, Sending, or read from the keyring at Send / Receive; `None`: the keyring
+    /// has none.
+    pub(crate) relay_keys: HashMap<String, Option<Secret>>,
     /// Where the Azlin services are for this run (the shared Azlin config, the environment,
     /// the switches): the token server a new Azlin account signs in at, an S3 override.
     pub(crate) endpoints: azlin::Endpoints,
@@ -314,6 +329,24 @@ pub(crate) struct MailApp {
     pub(crate) print: Option<ui_backstage::PrintJob>,
     /// The account being added (the wizard) or edited (Account Settings).
     pub(crate) editor: Option<ui_account::AccountEditor>,
+    /// File > Info > Move Mail: the accounts chosen and the copy's run; it stays while the page is closed.
+    pub(crate) migration: Option<ui_migrate::Page>,
+    /// How mail is moved to a new account (File > Options > Mail; Pull unless the settings say another).
+    pub(crate) migration_method: migrate::Method,
+    /// File > Info > Rules: the rules of the account being looked at, and the writes of the rules files.
+    pub(crate) rules_page: Option<ui_rules::Page>,
+    pub(crate) rules_writes: writes::Writes,
+    /// File > Info > Spam check: the suggestions of the account being looked at, and the writes of its list of senders.
+    pub(crate) spam_page: Option<ui_spam::Page>,
+    pub(crate) spam_writes: writes::Writes,
+    /// The category chips over the Inbox are shown (File > Options > Mail, beta; the setting `show_categories`).
+    pub(crate) show_chips: bool,
+    /// The chip that is selected: only the messages of its category are listed.
+    pub(crate) category: Option<categories::Category>,
+    /// The category of each message of the shown folder (`categorize::Cache`), read with the folder.
+    pub(crate) categories: categorize::Cache,
+    /// The corrections of a category: one runs at a time.
+    pub(crate) corrections: ui_chips::Corrections,
 
     // -- Send / Receive --
     pub(crate) sync: SyncState,
@@ -442,6 +475,12 @@ pub(crate) enum KeyringOp {
     StoreDkim,
     /// The DKIM private key read to sign this account's mail.
     GetDkim { account: String },
+    /// The key of a relay service stored.
+    StoreRelay,
+    /// The key of the account's relay service read to send its mail.
+    GetRelay { account: String },
+    /// A password read for File > Info > Move Mail.
+    GetMigrate { account: String },
     /// The Azlin Bridge's password, read into the clipboard (Account Settings, Other programs).
     GetBridge,
 }
@@ -536,6 +575,7 @@ impl MailApp {
             keyring: None,
             keyring_queue: std::collections::VecDeque::new(),
             dkim_keys: HashMap::new(),
+            relay_keys: HashMap::new(),
             endpoints,
             shared_keyring,
             sessions_to_store: std::collections::HashSet::new(),
@@ -577,6 +617,16 @@ impl MailApp {
             backstage: None,
             print: None,
             editor: None,
+            migration: None,
+            migration_method: migrate::Method::default(),
+            rules_page: None,
+            rules_writes: writes::Writes::default(),
+            spam_page: None,
+            spam_writes: writes::Writes::default(),
+            show_chips: false,
+            category: None,
+            categories: categorize::Cache::default(),
+            corrections: ui_chips::Corrections::default(),
             sync: SyncState::Idle,
             notice: pending_notice.unwrap_or_default(),
             bar: azul_appkit::command_bar::BarState::default(),
@@ -775,6 +825,11 @@ impl MailApp {
         };
         self.entries = entries;
         self.flags = flags;
+        // The categories the chips count (a small file; nothing is read while the chips are off).
+        self.categories = match (self.store(), self.folder.as_ref()) {
+            (Some(store), Some(folder)) if self.show_chips && !outbox => categorize::Cache::read(&store, folder),
+            _ => categorize::Cache::default(),
+        };
         // What the folder's first Send/Receive left on the server (its state file says).
         self.not_downloaded = match (self.store(), self.folder.as_ref()) {
             (Some(store), Some(folder)) if !outbox => store
@@ -799,17 +854,20 @@ impl MailApp {
     /// Searches, scopes, sorts and groups the shown folder's messages into the list's rows.
     pub(crate) fn rebuild_view(&mut self) {
         let unread_only = self.scope == 1;
+        // A chip filters while it is shown; a chip left over from another folder lets everything through.
+        let category = self.category.filter(|_| ui_chips::shown(self));
         let mut view: Vec<IndexEntry> = self
             .entries
             .iter()
             .filter(|e| listing::matches_search(e, &self.search))
             .filter(|e| !unread_only || !self.flags.is_read(e))
+            .filter(|e| category.is_none_or(|c| chips::category_of(e, &self.categories) == c))
             .cloned()
             .collect();
         // Conversations: one row each, until the user opens one. A search, the unread filter and the Outbox
         // list messages, not conversations.
         self.thread_counts.clear();
-        if self.threads && self.search.is_empty() && !unread_only && self.folder.as_deref() != Some(listing::OUTBOX_KEY) {
+        if self.threads && self.search.is_empty() && !unread_only && category.is_none() && self.folder.as_deref() != Some(listing::OUTBOX_KEY) {
             view = self.collapse_conversations(view);
         }
         listing::sort_by_date(&mut view, self.newest_first);
@@ -878,6 +936,7 @@ impl MailApp {
         self.first_row = 0;
         self.selection = ListSelection::create();
         self.open = None;
+        self.category = None;
         self.reload_messages();
     }
 
@@ -1230,6 +1289,37 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
                     .insert(account.clone(), Some(Secret::new(secret.as_str().to_string())));
                 start_sync_for(s, &mut info, app, &account);
             }
+            (Some(KeyringOp::StoreRelay), KeyringResult::Stored) => {
+                s.notice = t("azmail-keyring-relay-saved");
+            }
+            (Some(KeyringOp::StoreRelay), _) => {
+                s.notice = t_args(
+                    "azmail-keyring-relay-not-saved",
+                    &[("outcome", Arg::from(outcome_text(outcome)))],
+                );
+            }
+            (Some(KeyringOp::GetRelay { account }), KeyringResult::Retrieved(secret)) => {
+                s.relay_keys
+                    .insert(account.clone(), Some(Secret::new(secret.as_str().to_string())));
+                start_sync_for(s, &mut info, app, &account);
+            }
+            (Some(KeyringOp::GetRelay { account }), _) => {
+                // Asked once per run: mail waits in the Outbox until a key is typed under Account Settings.
+                s.relay_keys.insert(account.clone(), None);
+                s.notice = t_args(
+                    "azmail-keyring-no-relay",
+                    &[("outcome", Arg::from(outcome_text(outcome)))],
+                );
+                start_sync_for(s, &mut info, app, &account);
+            }
+            (Some(KeyringOp::GetMigrate { account }), KeyringResult::Retrieved(secret)) => {
+                s.secrets
+                    .insert(account.clone(), Secret::new(secret.as_str().to_string()));
+                ui_migrate::key_arrived(s, &mut info, app);
+            }
+            (Some(KeyringOp::GetMigrate { account }), _) => {
+                ui_migrate::key_missing(s, &account, &outcome_text(outcome));
+            }
             (Some(KeyringOp::GetBridge), KeyringResult::Retrieved(secret)) => {
                 ui_bridge::copy_password(s, &mut info, secret.as_str());
             }
@@ -1279,12 +1369,23 @@ fn keyring_next(s: &mut MailApp, info: &mut CallbackInfo) {
     s.keyring = Some(call.op);
 }
 
-/// Whether a keyring read for `account` (the sign-in secret, or with `dkim` the DKIM key) is
-/// in flight or queued.
-fn keyring_reading(s: &MailApp, account: &str, dkim: bool) -> bool {
+/// Which secret of an account a keyring read is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// The sign-in secret.
+    SignIn,
+    /// The DKIM private key.
+    Dkim,
+    /// The key of the relay service.
+    Relay,
+}
+
+/// Whether a keyring read of the `wanted` secret of `account` is in flight or queued.
+fn keyring_reading(s: &MailApp, account: &str, wanted: Wanted) -> bool {
     let reads = |op: &KeyringOp| match op {
-        KeyringOp::Get { account: a } => !dkim && a == account,
-        KeyringOp::GetDkim { account: a } => dkim && a == account,
+        KeyringOp::Get { account: a } => wanted == Wanted::SignIn && a == account,
+        KeyringOp::GetDkim { account: a } => wanted == Wanted::Dkim && a == account,
+        KeyringOp::GetRelay { account: a } => wanted == Wanted::Relay && a == account,
         _ => false,
     };
     s.keyring.as_ref().is_some_and(&reads) || s.keyring_queue.iter().any(|c| reads(&c.op))
@@ -1326,6 +1427,20 @@ pub(crate) fn remember_dkim_key(s: &mut MailApp, info: &mut CallbackInfo, accoun
     s.dkim_keys.insert(account_id.to_string(), Some(key));
 }
 
+/// Puts the key of `account_id`'s relay service into the OS keyring and keeps it in memory for this run.
+pub(crate) fn remember_relay_key(s: &mut MailApp, info: &mut CallbackInfo, account_id: &str, key: Secret) {
+    keyring_call(
+        s,
+        info,
+        KeyringCall {
+            op: KeyringOp::StoreRelay,
+            key: send::relay_keyring_key(account_id),
+            secret: Some(key.clone()),
+        },
+    );
+    s.relay_keys.insert(account_id.to_string(), Some(key));
+}
+
 // ==== Send / Receive: on an azul Thread, progress back through write-backs ====
 
 /// Starts Send / Receive for the current account: with its secret the sync thread; without one
@@ -1342,6 +1457,11 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     if matches!(s.sync, SyncState::Running { .. }) {
         return;
     }
+    // A copy of mail from one account into another owns their folders until it ends.
+    if ui_migrate::busy(s) {
+        s.sync = SyncState::Waiting(t("azmail-migrate-busy"));
+        return;
+    }
     let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() else {
         return;
     };
@@ -1353,7 +1473,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         .cloned()
         .or_else(|| (!account.is_azlin()).then(test_secret).flatten());
     let Some(secret) = secret else {
-        if !keyring_reading(s, &account.id, false) {
+        if !keyring_reading(s, &account.id, Wanted::SignIn) {
             keyring_call(
                 s,
                 info,
@@ -1375,11 +1495,10 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     };
     // An account that signs its mail (client-side DKIM) needs its key for the Outbox: read
     // once per run, after the password.
-    let signs_from_keyring = send::SendSettings::load(&s.root, &account.id)
-        .dkim
-        .is_some_and(|dkim| dkim.key_file.is_none());
+    let sending = send::SendSettings::load(&s.root, &account.id);
+    let signs_from_keyring = sending.dkim.as_ref().is_some_and(|dkim| dkim.key_file.is_none());
     if signs_from_keyring && !s.dkim_keys.contains_key(&account.id) {
-        if !keyring_reading(s, &account.id, true) {
+        if !keyring_reading(s, &account.id, Wanted::Dkim) {
             keyring_call(
                 s,
                 info,
@@ -1395,7 +1514,26 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         s.sync = SyncState::Waiting(t("azmail-reading-dkim"));
         return;
     }
+    // An account that sends through a relay service needs the service's key: read once per run too.
+    if matches!(sending.route, send::SendRoute::Relay { .. }) && !s.relay_keys.contains_key(&account.id) {
+        if !keyring_reading(s, &account.id, Wanted::Relay) {
+            keyring_call(
+                s,
+                info,
+                KeyringCall {
+                    op: KeyringOp::GetRelay {
+                        account: account.id.clone(),
+                    },
+                    key: send::relay_keyring_key(&account.id),
+                    secret: None,
+                },
+            );
+        }
+        s.sync = SyncState::Waiting(t("azmail-reading-relay"));
+        return;
+    }
     let dkim_key = s.dkim_keys.get(&account.id).cloned().flatten();
+    let relay_key = s.relay_keys.get(&account.id).cloned().flatten();
     // A session the user just gave: this thread keeps it before it spends its token.
     let store_first = s.sessions_to_store.remove(&account.id);
     let mail_root = account::mail_root(&s.root, &account);
@@ -1418,10 +1556,12 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         azmail_root: s.root.clone(),
         extra_ca: test_ca(),
         dkim_key,
+        relay_key,
         endpoints: s.endpoints.clone(),
         keyring: s.shared_keyring.clone(),
         store_first,
         window: s.window,
+        categorize: s.show_chips,
     };
     info.add_thread(thread, Thread::create(RefAny::new(init), app, sync_thread));
 }
@@ -1450,6 +1590,8 @@ struct SyncInit {
     extra_ca: Option<PathBuf>,
     /// The DKIM private key the Outbox's mail is signed with, when the account signs.
     dkim_key: Option<Secret>,
+    /// The key of the account's relay service, when it sends through one.
+    relay_key: Option<Secret>,
     /// Where the Azlin services are (an Azlin account's token server and S3 override).
     endpoints: azlin::Endpoints,
     /// The keyring and the locks an Azlin account's session is refreshed under.
@@ -1458,6 +1600,8 @@ struct SyncInit {
     store_first: bool,
     /// How much of a folder the first Send/Receive downloads.
     window: Option<sync::Window>,
+    /// The Inbox is given its categories after the sync (the chips are on).
+    categorize: bool,
 }
 
 /// What the thread reports.
@@ -1473,7 +1617,8 @@ enum SyncEvent {
         unsaved: Option<String>,
     },
     /// The sync's result, and what the outbox retry did (sent, still queued, failed).
-    Finished(Result<SyncReport, SyncError>, (usize, usize, usize)),
+    /// The report is boxed: it is large, and the other events are small.
+    Finished(Result<Box<SyncReport>, SyncError>, (usize, usize, usize)),
     /// An Azlin account's drive status said a ban (ban contract v1), or none: before the
     /// outbox and the folders.
     Ban(Option<azcloud_kit::Ban>),
@@ -1528,12 +1673,39 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
         )
     });
     let outbox = outbox_counts(&results);
+    if job.categorize && outcome.is_ok() {
+        // The chips count what the pass writes. A panic in it must not keep the window waiting for the last word.
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| categorize_inbox(&job))).is_err() {
+            eprintln!("[azmail] the pass over the categories of {} stopped unexpectedly", job.account.id);
+        }
+    }
     post(
         &mut sender,
         job.thread,
         &job.account.id,
-        SyncEvent::Finished(outcome, outbox),
+        SyncEvent::Finished(outcome.map(Box::new), outbox),
     );
+}
+
+/// After a Send / Receive: every message of the Inbox that has no category gets one ([`categorize::categorize_folder`]).
+/// What cannot be done is said on the console; the chips count what is there.
+fn categorize_inbox(job: &SyncInit) {
+    let learned = match categorize::read_learned(&job.azmail_root, &job.account.id) {
+        Ok(learned) => learned,
+        Err(why) => {
+            eprintln!("[azmail] the senders' categories of {} cannot be used: {why}", job.account.id);
+            return;
+        }
+    };
+    match categorize::categorize_folder(&MailStore::new(job.mail_root.clone()), chips::FOLDER, &learned) {
+        Ok(report) => println!(
+            "AZMAIL_CATEGORIZE_DONE written={} known={} failed={}",
+            report.written.len(),
+            report.known,
+            report.failed.len()
+        ),
+        Err(e) => eprintln!("[azmail] the categories of {} could not be written: {e}", job.account.id),
+    }
 }
 
 /// An OAuth account whose access token runs out (`oauth::Grant::needs_refresh`): a new one from
@@ -1593,6 +1765,7 @@ fn azlin_ban(job: &SyncInit) -> Option<azcloud_kit::Ban> {
 fn retry_outboxes(job: &SyncInit) -> Vec<(String, send::SendStatus)> {
     let mut settings = send::SendSettings::load(&job.azmail_root, &job.account.id);
     settings.dkim_key = job.dkim_key.clone();
+    settings.relay_secret = job.relay_key.clone();
     // Submission signs in with the secret the sync signed in with - an IMAP account's: an
     // Azlin account's secret opens its drive, it is no password of a mail server.
     settings.sign_in = (!job.account.is_azlin()).then(|| job.secret.clone());
@@ -1871,7 +2044,25 @@ fn run_sync(
         }
         delivered && !stop
     };
-    sources::sync(&mut *source, &job.account, &store, &options, &mut on_progress)
+    let rules = rules_run::read_rules(&job.azmail_root, &job.account.id);
+    let mut report = sources::sync(&mut *source, &job.account, &store, &options, &rules, &mut on_progress)?;
+    // The rules go to the server as a Sieve script, so that it files new mail itself from now on.
+    if let Ok(set) = &rules {
+        let roots = azul_appkit::ui::trusted_roots_pem();
+        let target = sieve_run::Target {
+            account: &job.account,
+            secret: &job.secret,
+            roots: Some(&roots),
+            extra_ca: job.extra_ca.as_deref(),
+            port: sieve_run::PORT,
+            transport: sources::jmap_transport(),
+        };
+        match sieve_run::after_sync(&target, &store, set) {
+            Ok(outcome) => report.sieve = Some(outcome),
+            Err(why) => report.sieve_problem = Some(why),
+        }
+    }
+    Ok(report)
 }
 
 fn post(sender: &mut ThreadSender, thread: ThreadId, account: &str, event: SyncEvent) -> bool {
@@ -1979,6 +2170,15 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
                 report.folders.len(),
                 report.fetched()
             );
+            if let Some(rules) = report.rules.as_ref().filter(|r| r.looked_at > 0) {
+                println!(
+                    "AZMAIL_RULES_DONE looked={} moved={} marked={} deleted={}",
+                    rules.looked_at, rules.moved, rules.marked, rules.deleted
+                );
+                for note in &rules.notes {
+                    eprintln!("[azmail] rules: {note}");
+                }
+            }
             // The mail held 90 days after the drive stopped listing it is swept at the end of a
             // Send/Receive; a sweep that could not read its list deleted nothing (X-DELTA-APPS3-3).
             if let Some(why) = &report.sweep_failed {
@@ -2484,6 +2684,28 @@ pub(crate) enum IoJob {
         key: String,
         bytes: Vec<u8>,
     },
+    /// File > Info > Rules: the account's `rules.json`.
+    SaveRules {
+        root: DriveFolder,
+        account_id: String,
+        json: String,
+    },
+    /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
+    SpamLook { root: DriveFolder, account: Account },
+    /// File > Info > Spam check: the account's `spam.json` (the senders the person decided about).
+    SaveSpam {
+        root: DriveFolder,
+        account_id: String,
+        json: String,
+    },
+    /// Home > Categorize: the messages `uids` of `folder` put in `category`.
+    Categorize {
+        root: DriveFolder,
+        account: Account,
+        folder: String,
+        uids: Vec<u32>,
+        category: categories::Category,
+    },
 }
 
 /// What a write did.
@@ -2526,6 +2748,28 @@ pub(crate) enum IoDone {
     PdfSaved {
         key: String,
         path: PathBuf,
+    },
+    /// The rules file of an account is written (or why not).
+    RulesSaved {
+        account_id: String,
+        result: Result<(), String>,
+    },
+    /// What the spam check found in an account's mail.
+    SpamLooked {
+        account_id: String,
+        found: spam_run::Looked,
+    },
+    /// The list of senders of an account is written (or why not).
+    SpamSaved {
+        account_id: String,
+        result: Result<(), String>,
+    },
+    /// A correction of a category is done (or why not).
+    Categorized {
+        account_id: String,
+        folder: String,
+        category: categories::Category,
+        result: Result<categorize::Corrected, String>,
     },
 }
 
@@ -2667,6 +2911,44 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
                 ),
             }
         }
+        IoJob::SaveRules {
+            root,
+            account_id,
+            json,
+        } => {
+            let result = rules_run::write_rules(&root, &account_id, &json);
+            IoDone::RulesSaved { account_id, result }
+        }
+        IoJob::SpamLook { root, account } => {
+            let found = spam_run::look(&root, &account);
+            IoDone::SpamLooked {
+                account_id: account.id,
+                found,
+            }
+        }
+        IoJob::SaveSpam {
+            root,
+            account_id,
+            json,
+        } => {
+            let result = spam_run::write_learned(&root, &account_id, &json);
+            IoDone::SpamSaved { account_id, result }
+        }
+        IoJob::Categorize {
+            root,
+            account,
+            folder,
+            uids,
+            category,
+        } => {
+            let result = categorize::correct(&root, &account, &folder, &uids, category);
+            IoDone::Categorized {
+                account_id: account.id,
+                folder,
+                category,
+                result,
+            }
+        }
     };
     sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg {
         refany: RefAny::new(done),
@@ -2751,7 +3033,7 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
                 Ok(n) => println!("AZMAIL_IMAP_DONE {} {n}", action.describe()),
                 Err(e) => println!("AZMAIL_IMAP_FAILED {} {e}", action.describe()),
             }
-            ui_main::imap_action_done(s, &mut info, app, action, result)
+            ui_main::imap_action_done(s, action, result)
         }
         IoDone::DriveCreated(result) => {
             // The page has the code now, but the marker that says it may not have been shown is the
@@ -2790,6 +3072,27 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::PdfSaved { key, path } => {
             ui_backstage::printed(s, &key, path);
+            Update::RefreshDom
+        }
+        IoDone::RulesSaved { account_id, result } => {
+            ui_rules::written(s, &mut info, app, &account_id, result);
+            Update::RefreshDom
+        }
+        IoDone::SpamLooked { account_id, found } => {
+            ui_spam::looked(s, &account_id, found);
+            Update::RefreshDom
+        }
+        IoDone::SpamSaved { account_id, result } => {
+            ui_spam::written(s, &mut info, app, &account_id, result);
+            Update::RefreshDom
+        }
+        IoDone::Categorized {
+            account_id,
+            folder,
+            category,
+            result,
+        } => {
+            ui_chips::corrected(s, &mut info, app, &account_id, &folder, category, result);
             Update::RefreshDom
         }
     })

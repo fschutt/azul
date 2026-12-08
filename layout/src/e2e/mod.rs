@@ -331,6 +331,11 @@ mod matrix_scenarios_tests;
 #[cfg(test)]
 mod cpu_view_values_tests;
 
+// A scroll step under half a pixel is held by the frame: the text painted after it is the text of
+// a fresh paint, with and without hinting.
+#[cfg(test)]
+mod scroll_frames_whole_pixel_tests;
+
 // A screenshot is copied to the folder its window's settings name (`AZ_E2E_SHOT_DIR`), by the
 // thread that encodes it, and to none when the window has no folder.
 #[cfg(test)]

@@ -33,9 +33,9 @@ use crate::{
     editor_ui,
     event::{self, Event, Meeting},
     ids,
-    root_dom, settings, views, views_ui, week, CalState, EventRef, CLIPPED_LINE, CLIPPED_TITLE,
-    DAY_PAINT, DRAFT_PAINT, DRAFT_TITLE, ERROR, LINE, NOW_LINE, POPOVER, SECONDARY, SELECTED_RING,
-    TODAY_PAINT, UNTITLED,
+    root_dom, settings, ui_frame, views, views_ui, week, CalState, EventRef, CLIPPED_LINE,
+    CLIPPED_TITLE, DAY_PAINT, DRAFT_PAINT, DRAFT_TITLE, ERROR, LINE, NOW_LINE, POPOVER, SECONDARY,
+    SELECTED_RING, TODAY_PAINT, UNTITLED,
 };
 
 /// Width of the hour labels left of the days.
@@ -819,9 +819,12 @@ extern "C" fn on_day_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
         to_y: at.y,
         dragging: false,
     });
-    // The drag goes on when the pointer leaves the column (or the window).
-    let column = info.get_hit_node();
-    info.capture_pointer(column);
+    // The drag goes on when the pointer leaves the column (or the window). A finger does not drag: it scrolls the
+    // grid, and a captured pointer would hear the lift of that pan and make an event of it.
+    if ui_frame::drag_makes_events(ui_frame::touch_platform()) {
+        let column = info.get_hit_node();
+        info.capture_pointer(column);
+    }
     Update::DoNothing
 }
 
@@ -838,6 +841,9 @@ extern "C" fn on_day_drag(mut data: RefAny, info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let s = &mut *guard;
+    if !ui_frame::drag_makes_events(ui_frame::touch_platform()) {
+        return Update::DoNothing;
+    }
     let hour_px = s.hour_px;
     let Some(press) = s.press.as_mut().filter(|p| p.day == day) else {
         return Update::DoNothing;
@@ -895,7 +901,7 @@ extern "C" fn on_day_release(mut data: RefAny, info: CallbackInfo) -> Update {
         error: String::new(),
     });
     s.selected = None;
-    s.notice.clear();
+    s.notice = azul_appkit::l10n::Text::default();
     Update::RefreshDom
 }
 
@@ -1064,11 +1070,11 @@ fn save_draft(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
     match s.store_event(event) {
         Ok(_) => {
             s.notice = match &meeting {
-                Some(m) => t_args(
+                Some(m) => crate::l10n::say(
                     "azcalendar-saved-with-link",
                     &[("title", Arg::from(&title)), ("link", Arg::from(&m.link))],
                 ),
-                None => t_args("azcalendar-saved-event", &[("title", Arg::from(&title))]),
+                None => crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]),
             };
             s.draft = None;
             reveal(s, info, date, start);

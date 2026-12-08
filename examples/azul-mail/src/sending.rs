@@ -4,7 +4,8 @@
 //! `<AzMail folder>/<account id>/sending.json` next to the account's `account.json`, with no
 //! secret in it. This module is only what the settings page shows and edits: the route (direct
 //! delivery to each receiver's mail server - the default -, one SMTP server `host:port`, or -
-//! optional - the account's own outgoing server, signed in: [`ROUTE_CHOICES`]) and STARTTLS
+//! optional - the account's own outgoing server, signed in, or a relay service such as Resend or
+//! Amazon SES (beta): [`ROUTE_CHOICES`]) and STARTTLS
 //! (`TlsPolicy`: on - required: a server without it gets nothing - or off, for a server that
 //! speaks no TLS), and client-side DKIM ([`SendingForm::apply_dkim`]:
 //! on or off, the signing domain, the selector, the public half of the key `crate::dkim`
@@ -12,12 +13,16 @@
 //! policy override, a key file named by hand) is kept as it is when the form is applied.
 
 use crate::{
-    dkim,
+    dkim, relay,
     send::{DkimSettings, SendRoute, SendSettings, TlsPolicy},
 };
 
 /// The port the form proposes for an SMTP server (submission with STARTTLS).
 pub const SUBMISSION_PORT: u16 = 587;
+
+/// The address a relay preset is checked with when the form is applied: only the region and the login are saved,
+/// and the preset names no region or login of the address.
+const PLACEHOLDER_ADDRESS: &str = "address@example.org";
 
 /// The sending settings a new account starts with. An IMAP account sends through its own outgoing
 /// server, signed in with the credentials it reads mail with: that is what every mail client does,
@@ -47,10 +52,11 @@ pub fn settings_for(azlin: bool, settings: SendSettings) -> SendSettings {
 
 /// The page's route choices, in the order it shows them ([`SendingForm::route_index`]).
 /// Keys of the resources: the page says them in the window's language.
-pub const ROUTE_CHOICES: [&str; 3] = [
+pub const ROUTE_CHOICES: [&str; 4] = [
     "azmail-route-direct",
     "azmail-route-smtp",
     "azmail-route-provider-sign-in",
+    "azmail-route-relay",
 ];
 
 /// What is wrong with signing in to the account's outgoing server `host:port` with
@@ -61,7 +67,7 @@ pub fn check_submission(settings: &SendSettings, host: &str, port: u16) -> Resul
         SendRoute::Submission => {
             crate::submit::submission_security(host, port, settings.tls).map(|_| ())
         }
-        SendRoute::Direct | SendRoute::Smtp { .. } => Ok(()),
+        SendRoute::Direct | SendRoute::Smtp { .. } | SendRoute::Relay { .. } => Ok(()),
     }
 }
 
@@ -73,6 +79,10 @@ pub fn describe(settings: &SendSettings) -> String {
     let route = match &settings.route {
         SendRoute::Direct => t("azmail-route-direct-delivery"),
         SendRoute::Submission => t("azmail-route-provider-signed-in"),
+        SendRoute::Relay { preset, .. } => {
+            let service = crate::relay::preset(preset).map_or(preset.as_str(), |p| p.name);
+            t_args("azmail-route-relay-described", &[("service", Arg::from(service))])
+        }
         SendRoute::Smtp { host, port } => {
             let tls = match settings.tls {
                 TlsPolicy::Required => t("azmail-route-tls-required"),
@@ -110,6 +120,16 @@ pub struct SendingForm {
     pub dkim_selector: String,
     /// The account's signature as typed.
     pub signature: String,
+    /// "Through a relay service" is chosen (beta).
+    pub relay: bool,
+    /// The relay service chosen, as an index into [`relay::PRESETS`].
+    pub relay_preset: usize,
+    /// The region of the service as typed (for a service that has one for each region).
+    pub relay_region: String,
+    /// The SMTP login of the service as typed (for a service that wants the person's own).
+    pub relay_login: String,
+    /// The key of the service as typed: empty keeps the saved one. Never saved with the settings.
+    pub relay_key: String,
 }
 
 impl SendingForm {
@@ -129,6 +149,19 @@ impl SendingForm {
                 smtp: true,
                 host: host.clone(),
                 port: port.to_string(),
+                starttls,
+                ..SendingForm::default()
+            },
+            SendRoute::Relay {
+                preset,
+                region,
+                login,
+            } => SendingForm {
+                relay: true,
+                relay_preset: relay::PRESETS.iter().position(|p| p.id == preset).unwrap_or(0),
+                relay_region: region.clone(),
+                relay_login: login.clone(),
+                port: SUBMISSION_PORT.to_string(),
                 starttls,
                 ..SendingForm::default()
             },
@@ -196,7 +229,9 @@ impl SendingForm {
 
     /// The chosen route as an index into [`ROUTE_CHOICES`].
     pub fn route_index(&self) -> usize {
-        if self.submission {
+        if self.relay {
+            3
+        } else if self.submission {
             2
         } else {
             usize::from(self.smtp)
@@ -207,6 +242,45 @@ impl SendingForm {
     pub fn choose_route(&mut self, index: usize) {
         self.smtp = index == 1;
         self.submission = index == 2;
+        self.relay = index == 3;
+    }
+
+    /// The relay service chosen: `None` when the index names no preset (it cannot, from the page).
+    pub fn relay_service(&self) -> Option<&'static relay::Preset> {
+        relay::PRESETS.get(self.relay_preset)
+    }
+
+    /// The route of a relay service as the form has it, or what is wrong with it: a service that has a host for each
+    /// region and none named, a region that is no region name, a login that is needed and not typed. Nothing is
+    /// saved of the key.
+    fn apply_relay(&self) -> Result<SendRoute, String> {
+        use azul_appkit::l10n::{t, t_args, Arg};
+        let Some(service) = self.relay_service() else {
+            return Err(t("azmail-relay-choose-service"));
+        };
+        // The service's own check, made for any address: the user name of the account's own address is no part of
+        // the route (the sending code reads it again from the sender of each mail).
+        match service.relay(PLACEHOLDER_ADDRESS, &self.relay_region, &self.relay_login) {
+            Ok(_) => {}
+            Err(relay::RelayError::NoRegion) => return Err(t("azmail-relay-enter-region")),
+            Err(relay::RelayError::BadRegion(region)) => {
+                return Err(t_args("azmail-relay-bad-region", &[("region", Arg::from(region.as_str()))]));
+            }
+            Err(relay::RelayError::NoLogin) => return Err(t("azmail-relay-enter-login")),
+        }
+        Ok(SendRoute::Relay {
+            preset: service.id.to_string(),
+            region: if service.regional {
+                self.relay_region.trim().to_ascii_lowercase()
+            } else {
+                String::new()
+            },
+            login: if service.login == relay::Login::Typed {
+                self.relay_login.trim().to_string()
+            } else {
+                String::new()
+            },
+        })
     }
 
     /// `settings` with the form's route and STARTTLS choice (every other setting kept), or
@@ -224,6 +298,10 @@ impl SendingForm {
         };
         if self.submission {
             applied.route = SendRoute::Submission;
+            return Ok(applied);
+        }
+        if self.relay {
+            applied.route = self.apply_relay()?;
             return Ok(applied);
         }
         if !self.smtp {
@@ -503,10 +581,11 @@ mod tests {
     // ---- submission: signed in to the account's own outgoing server (optional) ----
 
     #[test]
-    fn the_page_offers_three_routes_and_direct_stays_the_default() {
+    fn the_page_offers_four_routes_and_direct_stays_the_default() {
         crate::l10n::in_english();
-        assert_eq!(ROUTE_CHOICES.len(), 3);
+        assert_eq!(ROUTE_CHOICES.len(), 4);
         assert!(ROUTE_CHOICES[2].contains("sign-in"), "{}", ROUTE_CHOICES[2]);
+        assert!(ROUTE_CHOICES[3].contains("relay"), "{}", ROUTE_CHOICES[3]);
         let mut form = SendingForm::from_settings(&SendSettings::default());
         assert_eq!(form.route_index(), 0);
         form.choose_route(2);
@@ -586,3 +665,7 @@ mod tests {
         assert_eq!(check_submission(&direct, "smtp.example.org", 587), Ok(()));
     }
 }
+
+#[cfg(test)]
+#[path = "sending_relay_test.rs"]
+mod sending_relay_test;

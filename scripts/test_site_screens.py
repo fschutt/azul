@@ -106,7 +106,7 @@ class Data(unittest.TestCase):
         m = ss.load()
         self.assertEqual(ss.check_data(m), [])
         for app in m["app"]:
-            for p in ss.PLATFORMS:
+            for p in app.get("platforms", ss.PLATFORMS):
                 self.assertTrue([s for s in app["scene"] if s["platform"] == p], "%s has no %s scene" % (app["slug"], p))
 
     def test_ids_files_and_sizes_are_derived(self):
@@ -172,9 +172,23 @@ class Data(unittest.TestCase):
     def test_a_scene_may_not_take_its_own_picture(self):
         self.assert_refused(broken('{ op = "click", text = "INSERT" }', '{ op = "take_screenshot" }'), "the scenario's own")
 
-    def test_an_app_needs_both_platforms(self):
+    def test_an_app_needs_a_scene_on_each_platform_it_shows(self):
         text = broken('[[app.scene]]\nplatform = "mobile"\nname = "Document"\nkey = "document"\nalt = "A document on a phone."\n', "")
         self.assert_refused(text, "has no mobile scene")
+
+    def test_an_app_may_show_the_desktop_only(self):
+        text = broken('[[app.scene]]\nplatform = "mobile"\nname = "Document"\nkey = "document"\nalt = "A document on a phone."\n', "")
+        m = small(text.replace('slug = "docs"', 'slug = "docs"\nplatforms = ["desktop"]'))
+        self.assertEqual({s["platform"] for s in m["app"][0]["scene"]}, {"desktop"})
+
+    def test_a_scene_of_a_platform_the_app_does_not_show_is_refused(self):
+        self.assert_refused(broken('slug = "docs"', 'slug = "docs"\nplatforms = ["desktop"]'), "a mobile scene, and the app shows only desktop")
+
+    def test_platforms_is_a_list_of_known_platforms(self):
+        self.assert_refused(broken('slug = "docs"', 'slug = "docs"\nplatforms = ["tv"]'), "platforms is a list of mobile and desktop")
+
+    def test_a_data_folder_that_is_not_there_is_refused(self):
+        self.assert_refused(broken('args = ["--screen", "normal"]', 'args = ["--screen", "normal"]\ndata = "scripts/site_screens/samples/nothing-here"'), "data names scripts/site_screens/samples/nothing-here, which is not a folder")
 
     def test_a_slug_is_lowercase_words(self):
         self.assert_refused(broken('slug = "docs"', 'slug = "Docs_1"'), "is not lowercase words")
@@ -198,7 +212,22 @@ class Data(unittest.TestCase):
         navigation = float(__import__("re").search(r"const ANDROID_NAVIGATION: f32 = ([0-9.]+);", source).group(1))
         mobile = ss.load()["platform"]["mobile"]
         self.assertEqual(mobile["preset"], "pixel8")
-        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (status, navigation))
+        # A picture under the bars keeps the band of the status bar: the app draws its own strip there.
+        top = 0 if mobile.get("under_bars") else status
+        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (top, navigation))
+
+    def test_under_bars_goes_to_the_preset_step_and_only_when_it_is_asked_for(self):
+        m = small(broken('preset = "pixel8"\ncrop_top = 6', 'preset = "pixel8"\nunder_bars = true\ncrop_top = 0'))
+        app = m["app"][0]
+        steps = ss.scenario(m, app, app["scene"][0])[0]["steps"]
+        self.assertEqual(steps[0], {"op": "set_display_preset", "preset": "pixel8", "under_bars": True})
+        plain = small()
+        steps = ss.scenario(plain, plain["app"][0], plain["app"][0]["scene"][0])[0]["steps"]
+        self.assertNotIn("under_bars", steps[0])
+
+    def test_under_bars_needs_a_preset_and_a_boolean(self):
+        self.assert_refused(broken('[platform.desktop]\nwidth = 120', '[platform.desktop]\nunder_bars = true\nwidth = 120'), "under_bars puts the window under the bars of a preset")
+        self.assert_refused(broken('preset = "pixel8"\ncrop_top = 6', 'preset = "pixel8"\nunder_bars = "yes"\ncrop_top = 6'), "under_bars is true or false")
 
     def test_a_desktop_has_no_bands_to_crop(self):
         self.assert_refused(broken("[platform.desktop]\nwidth = 120", "[platform.desktop]\ncrop_top = 3\nwidth = 120"), "crops the bands of a preset, and it has none")
@@ -292,6 +321,12 @@ class Lint(unittest.TestCase):
         self.assertEqual(ss.lint_step({"op": "click"}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
         self.assertEqual(ss.lint_step({"op": "click", "x": 1.0}, self.schema()), ["the op click needs a selector, a text, a node_id or x and y"])
 
+    @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
+    def test_a_wait_may_ask_for_the_wall_clock(self):
+        schema = ss.op_schema()
+        self.assertEqual(ss.lint_step({"op": "wait", "ms": 1500, "real": True}, schema), [])
+        self.assertEqual(len(ss.lint_step({"op": "wait", "ms": 1500, "fast": True}, schema)), 1)
+
     def test_the_steps_of_a_scene_are_linted_with_their_place(self):
         m = small(broken('{ op = "click", text = "INSERT" }', '{ op = "clik", text = "INSERT" }'))
         errors = ss.lint_steps(m, self.schema())
@@ -302,6 +337,98 @@ class Lint(unittest.TestCase):
         schema = ss.op_schema()
         self.assertIsNotNone(schema)
         self.assertEqual(ss.lint_steps(ss.load(), schema), [])
+
+
+class StandInService(unittest.TestCase):
+    def test_it_answers_200_to_the_health_check(self):
+        import urllib.request
+        with ss.stand_in_service() as url:
+            self.assertTrue(url.startswith("http://127.0.0.1:"))
+            with urllib.request.urlopen(url + "/health", timeout=5) as answer:
+                self.assertEqual(answer.status, 200)
+
+    def test_a_new_room_comes_back_with_a_code_and_a_link(self):
+        import urllib.request
+        with ss.stand_in_service() as url:
+            request = urllib.request.Request(url + "/rooms", data=b'{"room": "abc", "kind": "chat", "invite_key": "key1"}', method="POST")
+            with urllib.request.urlopen(request, timeout=5) as answer:
+                got = json.loads(answer.read())
+        self.assertEqual((got["room"], got["code"], got["link"], got["kind"], got["invite_key"]), ("abc", ss.STAND_IN_CODE, "azlin://meet/abc", "chat", "key1"))
+
+    def test_the_peers_of_a_room_are_none(self):
+        import urllib.request
+        with ss.stand_in_service() as url:
+            request = urllib.request.Request(url + "/rooms/abc/peers", data=b'{"node_id": "n"}', method="POST")
+            with urllib.request.urlopen(request, timeout=5) as answer:
+                self.assertEqual(json.loads(answer.read()), {"peers": []})
+
+    def test_it_is_gone_when_the_run_is_over(self):
+        import urllib.error, urllib.request
+        with ss.stand_in_service() as url:
+            pass
+        with self.assertRaises(urllib.error.URLError):
+            urllib.request.urlopen(url + "/health", timeout=2)
+
+    def test_its_address_takes_the_place_of_the_word_in_the_args(self):
+        plan = [{"args": ["--worker", "{service}", "--name", "Alex"]}, {"args": ["--sample"]}]
+        out = ss.with_service(plan, "http://127.0.0.1:9")
+        self.assertEqual(out[0]["args"], ["--worker", "http://127.0.0.1:9", "--name", "Alex"])
+        self.assertEqual(out[1]["args"], ["--sample"])
+        self.assertEqual(plan[0]["args"][1], "{service}")
+
+
+class Dump(unittest.TestCase):
+    def ops(self, dump):
+        m = small()
+        app = m["app"][0]
+        scene = [c for c in app["scene"] if c.get("steps")][0]
+        return [(s["op"], s.get("text")) for s in ss.scenario(m, app, scene, dump)[0]["steps"]]
+
+    def test_without_a_dump_the_scenario_only_takes_the_picture(self):
+        ops = [op for op, _ in self.ops(None)]
+        self.assertEqual(ops[-1], "take_screenshot")
+        self.assertNotIn("get_accessibility_tree", ops)
+
+    def test_a_dump_of_the_end_prints_the_window_before_the_picture(self):
+        ops = [op for op, _ in self.ops("end")]
+        self.assertEqual(ops[-5:], ["get_html_string", "print_response", "get_accessibility_tree", "print_response", "take_screenshot"])
+        self.assertEqual(ops.count("get_accessibility_tree"), 1)
+
+    def test_a_dump_of_the_steps_names_each_step_and_prints_the_tree_after_it(self):
+        ops = self.ops("steps")
+        marks = [text for op, text in ops if op == "print"]
+        self.assertTrue(marks and marks[0].startswith("AFTER STEP 1: "))
+        self.assertEqual([op for op, _ in ops].count("get_accessibility_tree"), len(marks) + 1)
+
+    def test_the_files_of_an_open_step_are_named_from_the_root_of_the_repository(self):
+        m = small(broken('steps = [ { op = "click", text = "INSERT" } ]', 'steps = [ { op = "simulate_open", files = ["scripts/site_screens/samples/docs.md"] } ]'))
+        app = m["app"][0]
+        steps = ss.scenario(m, app, app["scene"][2])[0]["steps"]
+        files = [s["files"] for s in steps if s["op"] == "simulate_open"]
+        self.assertEqual(files, [[str(ss.ROOT / "scripts/site_screens/samples/docs.md")]])
+
+    def test_an_asking_op_is_followed_by_the_step_that_prints_its_answer(self):
+        m = small(broken('steps = [ { op = "click", text = "INSERT" } ]', 'steps = [ { op = "list_popups" }, { op = "print_response" } ]'))
+        app = m["app"][0]
+        ops = [s["op"] for s in ss.scenario(m, app, app["scene"][2], "steps")[0]["steps"]]
+        at = ops.index("list_popups")
+        self.assertEqual(ops[at + 1], "print_response")
+
+    def test_a_dump_that_is_not_known_is_refused(self):
+        with self.assertRaises(SystemExit):
+            ss.main(["site_screens.py", "list", "--dump", "all"])
+
+    def test_the_ops_of_a_dump_are_ops_of_the_runner(self):
+        schema = ss.op_schema()
+        if schema is None:
+            self.skipTest("the runner's source is not in this tree")
+        m = small()
+        for step in self.ops_full(m):
+            self.assertEqual(ss.lint_step(step, schema), [], step)
+
+    def ops_full(self, m):
+        app = m["app"][0]
+        return [s for scene in app["scene"] for s in ss.scenario(m, app, scene, "steps")[0]["steps"]]
 
 
 class Explore(unittest.TestCase):
@@ -332,6 +459,28 @@ class Explore(unittest.TestCase):
             self.assertEqual(ss.cmd_explore(small(), d, ["AzNothing", "AzSelfTest"]), 1)
         self.assertIn("AzNothing is not in scripts/demo_apps.toml", err.getvalue())
         self.assertIn("AzSelfTest is not built for linux", err.getvalue())
+
+    def test_an_app_with_a_command_line_of_its_own_gets_its_switches(self):
+        _, plan, _ = self.explore(["AzCalendar", "AzTasks", "AzMail"])
+        by_slug = {p["slug"]: p for p in plan if p["scene"] == "desktop"}
+        # AzCalendar takes no --size (the scenario's resize steps give the window) and keeps its data in --data
+        self.assertEqual(by_slug["azcalendar"]["args"], ["--sample", "--theme", "flora", "--mode", "light"])
+        self.assertEqual(by_slug["azcalendar"]["data_switch"], "--data")
+        self.assertEqual(by_slug["aztasks"]["args"][:3], ["--sample", "--size", "120x70"])
+        self.assertEqual(by_slug["aztasks"]["data_switch"], "--data")
+        self.assertEqual(by_slug["azmail"]["data_switch"], "--data-dir")
+
+    @unittest.skipUnless((ss.ROOT / "examples").is_dir(), "the apps' sources are not in this tree")
+    def test_the_command_line_table_agrees_with_the_args_of_the_apps(self):
+        listed = ss.demo_apps()
+        for package, cli in ss.APP_CLI.items():
+            source = (ss.ROOT / listed[package]["dir"] / "src" / "args.rs").read_text(encoding="utf-8")
+            self.assertIn('"%s"' % cli["data"], source, package)
+            for switch in cli["without"]:
+                self.assertNotIn('"%s"' % switch, source, package)
+            for switch in ("--size", "--theme", "--mode", "--sample"):
+                if switch not in cli["without"]:
+                    self.assertIn('"%s"' % switch, source, "%s takes %s" % (package, switch))
 
     def test_the_exploring_steps_are_ops_of_the_runner(self):
         schema = ss.op_schema()
@@ -612,6 +761,7 @@ class Runs(unittest.TestCase):
         assert os.environ["AZ_BACKEND"] == "headless"
         if "--fail" in sys.argv:
             print("the verdict of the failing step"); sys.exit(3)
+        assert sys.argv[1] == "--data-dir", sys.argv
         size = sys.argv[sys.argv.index("--size") + 1].split("x")
         scale = [s for s in scenario[0]["steps"] if s["op"] == "dpi_changed"][0]["dpi"] // 96
         w, h = int(size[0]) * scale, int(size[1]) * scale
@@ -688,6 +838,69 @@ class Runs(unittest.TestCase):
         self.assertIn("FAIL docs mobile-1: exit 3, 0 picture(s)", err)
         self.assertIn("the verdict of the failing step", out)
         self.assertIn("scene docs desktop-2: exit 0, 1 picture(s)", out)
+
+    def test_a_scene_that_fails_once_is_run_again_and_named(self):
+        # the stand-in fails its first run of the scene (a marker file outside the data folder), and passes the second
+        marker = self.tmp / "first-run-done"
+        path = self.bins / "AzWriter"
+        flaky = self.APP.format(python=sys.executable).replace(
+            'if "--fail" in sys.argv:',
+            'if "--once" in sys.argv and not os.path.exists(%r):\n    open(%r, "w").close(); print("no node yet"); sys.exit(3)\nif "--fail" in sys.argv:' % (str(marker), str(marker)), 1)
+        path.write_text(flaky, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        self.m["app"][0]["scene"][1]["args"] = ["--once"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        code, out, err = self.run_all()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("scene docs desktop-1: exit 0, 1 picture(s)", out)
+        self.assertIn("retried: the first run failed, its last line was 'no node yet'", out)
+        log = (self.shots / "docs" / "desktop-1.log").read_text(encoding="utf-8")
+        self.assertIn("---- first run: exit 3 ----", log)
+        self.assertIn("no node yet", log)
+        self.assertEqual(len(list((self.shots / "docs" / "desktop-1").glob("*.png"))), 1)
+        # a scene that passes at once is not marked
+        self.assertNotIn("retried", out.split("scene docs mobile-1")[1].split("\n")[0])
+
+    def test_a_scene_that_fails_twice_fails_the_job(self):
+        self.m["app"][0]["scene"][0]["args"] = ["--fail"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        self.app()
+        code, out, err = self.run_all()
+        self.assertEqual(code, 1)
+        self.assertIn("---- first run: exit 3 ----", out)
+        self.assertIn("FAIL docs mobile-1: exit 3, 0 picture(s)", err)
+
+    def test_a_scene_starts_from_the_files_of_its_data_folder(self):
+        # the stand-in app writes its picture only when the file of the scene is in the data folder it was given
+        path = self.bins / "AzWriter"
+        path.write_text(self.APP.format(python=sys.executable).replace(
+            'size = sys.argv', 'assert os.path.isfile(os.path.join(sys.argv[2], "meet", "rooms.json")), sys.argv\nsize = sys.argv', 1), encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        sample = self.tmp / "sample-data"
+        (sample / "meet").mkdir(parents=True)
+        (sample / "meet" / "rooms.json").write_text("{}", encoding="utf-8")
+        self.m["app"][0]["scene"][1]["data"] = str(sample)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        code, out, err = self.run_all()
+        # the other scenes have no data folder and the stand-in refuses them
+        self.assertEqual(code, 1)
+        self.assertIn("scene docs desktop-1: exit 0, 1 picture(s)", out)
+        self.assertIn("FAIL docs mobile-1: exit 1", err)
+
+    def test_a_scene_that_names_the_service_gets_its_address(self):
+        path = self.bins / "AzWriter"
+        path.write_text(self.APP.format(python=sys.executable).replace(
+            'size = sys.argv', 'assert sys.argv[sys.argv.index("--worker") + 1].startswith("http://127.0.0.1:"), sys.argv\nsize = sys.argv', 1), encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+        for scene in self.m["app"][0]["scene"]:
+            scene["args"] = ["--worker", "{service}"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            ss.cmd_scenarios(self.m, self.out)
+        code, out, err = self.run_all()
+        self.assertEqual(code, 0, out + err)
 
     def test_an_app_without_a_binary_is_named(self):
         code, _, err = self.run_all()

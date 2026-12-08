@@ -8,7 +8,8 @@
 //! - An old binary file is read by `office_oxide` and written as the package of the current kind, which the readers then take. Text,
 //!   tables and basic formatting survive. Embedded objects, comments and macros do not.
 //! - A password-protected file is decrypted when the person gave the password (feature `crypto`). Office's own default passwords are tried
-//!   without asking.
+//!   without asking. An old workbook (`.xls`, Excel 5 to 2003) is deciphered record by record (XOR, RC4 and RC4
+//!   CryptoAPI) and then read as the plain workbook it was.
 //! - A file of another family (OpenDocument, RTF, an Excel binary workbook) is refused with its name.
 
 use crate::package::{self, Kind, Limits, Package, Refusal, OLE_MAGIC};
@@ -40,11 +41,14 @@ pub enum Origin {
     Package,
     /// The file was protected with a password and is decrypted.
     Decrypted,
-    /// The file is an old binary file, written again as a package of the current kind.
+    /// The file is an old binary file or an OpenDocument file, written again as a package of the current kind.
     Legacy,
     /// The file is a package whose part names broke a rule of the standard (backslashes, another case, a main part in another place): the
     /// package has the standard names, the file has not.
     Renamed,
+    /// The end of the file is missing or its list of parts is damaged: the package is made of the whole parts that are in the file
+    /// ([`crate::recover`]). The file is not the package, and a part that was cut off is not in it.
+    Recovered,
 }
 
 /// An Office file ready for the readers.
@@ -130,6 +134,19 @@ fn not_a_zip(bytes: &[u8]) -> Refusal {
     }
 }
 
+/// The file at `bytes` read from the start, when its list of parts is missing or damaged and the parts that are whole make an Office package.
+fn recovered(bytes: &[u8], limits: &Limits) -> Option<Result<Opened, Refusal>> {
+    let package = crate::recover::rebuild(bytes, limits.max_entries)?;
+    let info = match package::open(&package, limits) {
+        Ok(info) => info,
+        // a bomb or a part over a limit stays what it is
+        Err(refusal @ (Refusal::Bomb { .. } | Refusal::PartTooLarge { .. } | Refusal::TotalTooLarge { .. } | Refusal::TooManyEntries { .. })) => return Some(Err(refusal)),
+        Err(_) => return None,
+    };
+    let family = family_of(info.kind())?;
+    Some(Ok(Opened { family, package, info, origin: Origin::Recovered }))
+}
+
 /// Opens the file at `bytes` as an Office package of the current kind.
 ///
 /// `password` is what the person typed for a protected file; `None` tries only Office's default passwords.
@@ -148,7 +165,7 @@ pub fn open(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
     }
     let package = match package::open(bytes, limits) {
         Ok(package) => package,
-        Err(Refusal::NotAZip) => return Err(not_a_zip(bytes)),
+        Err(Refusal::NotAZip) => return recovered(bytes, limits).unwrap_or_else(|| Err(not_a_zip(bytes))),
         Err(other) => return Err(other),
     };
     match family_of(package.kind()) {
@@ -162,9 +179,23 @@ pub fn open(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
                     }
                 }
             }
+            // an OpenDocument text file or presentation is converted to the package of the family it is
+            #[cfg(feature = "odf")]
+            {
+                if let Some(kind) = crate::odf::kind(bytes) {
+                    let made = crate::odf::convert(bytes, kind, limits)?;
+                    let info = package::open(&made, limits)?;
+                    let family = family_of(info.kind()).ok_or_else(|| Refusal::WrongKind { found: info.kind() })?;
+                    return Ok(Opened { family, package: made, info, origin: Origin::Legacy });
+                }
+            }
             #[cfg(feature = "calamine")]
             {
                 if package.has("xl/workbook.bin") || is_ods(bytes) {
+                    // the reader of OpenDocument spreadsheets waits for the end tag of a table and never stops at the end of the text
+                    if is_ods(bytes) {
+                        check_ods(bytes, limits)?;
+                    }
                     return from_calamine(bytes, limits).map_err(|r| match r {
                         // calamine's own words ("Cannot detect file format") say nothing to a person
                         Refusal::Unreadable(_) if is_ods(bytes) => Refusal::Unreadable("this OpenDocument spreadsheet could not be read: it may be protected with a password or damaged".to_string()),
@@ -183,12 +214,30 @@ fn is_ods(bytes: &[u8]) -> bool {
     package::read_part(bytes, "mimetype", 1 << 10).is_some_and(|m| String::from_utf8_lossy(&m).contains("opendocument.spreadsheet"))
 }
 
+/// The XML parts of an OpenDocument spreadsheet, checked for their shape before calamine reads them: its reader loops without end on a
+/// table that is never closed, so a file whose elements do not close is refused here, with the part and the element, and is never given
+/// to it.
+#[cfg(feature = "calamine")]
+fn check_ods(bytes: &[u8], limits: &Limits) -> Result<(), Refusal> {
+    for part in ["content.xml", "styles.xml", "meta.xml"] {
+        let Some(raw) = package::read_part(bytes, part, limits.max_xml_bytes) else {
+            continue;
+        };
+        crate::xml_lite::balance(&String::from_utf8_lossy(&raw)).map_err(|why| Refusal::Unreadable(format!("the OpenDocument spreadsheet is damaged: {part}: {why}")))?;
+    }
+    Ok(())
+}
+
 /// A spreadsheet that calamine reads (`.xls`, `.xlsb`, `.ods`), as the package the engine reads.
 #[cfg(feature = "calamine")]
 fn from_calamine(bytes: &[u8], limits: &Limits) -> Result<Opened, Refusal> {
     // the reader keeps every cell in memory: a big old workbook is refused before it is read
     if !is_ods(bytes) && bytes.len() as u64 > limits.max_legacy_sheet_bytes {
         return Err(Refusal::FileTooLarge { bytes: bytes.len() as u64, max: limits.max_legacy_sheet_bytes });
+    }
+    // the reader reserves memory for the sheet size the file claims: a claim no sheet has is refused before it is believed
+    if bytes.starts_with(&OLE_MAGIC) {
+        crate::biff_dims::check_xls(bytes, limits)?;
     }
     let made = crate::sheets_import::to_xlsx_within(bytes, limits.max_xml_bytes)?;
     let info = package::open(&made, limits)?;
@@ -237,12 +286,23 @@ fn open_ole(_bytes: &[u8], _limits: &Limits, _password: Option<&str>) -> Result<
 fn open_ole(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Opened, Refusal> {
     match sniff_ole(bytes)? {
         Ole::Encrypted => decrypt(bytes, limits, password),
-        Ole::Old(format) => match convert_old(bytes, format, limits) {
-            Err(Refusal::Unreadable(why)) if why.to_ascii_lowercase().contains("encrypt") || why.to_ascii_lowercase().contains("password") => {
-                decrypt(bytes, limits, password)
+        Ole::Old(format) => {
+            // a workbook with a password to open is deciphered first: neither reader of workbooks does it
+            #[cfg(feature = "crypto")]
+            {
+                if format == office_oxide::DocumentFormat::Xls {
+                    if let Some(opened) = open_protected_workbook(bytes, limits, password)? {
+                        return Ok(opened);
+                    }
+                }
             }
-            other => other,
-        },
+            match convert_old(bytes, format, limits) {
+                Err(Refusal::Unreadable(why)) if why.to_ascii_lowercase().contains("encrypt") || why.to_ascii_lowercase().contains("password") => {
+                    decrypt(bytes, limits, password)
+                }
+                other => other,
+            }
+        }
         Ole::PowerPoint4 => Err(Refusal::Unsupported { what: "a PowerPoint 4.0 presentation (1994)".to_string() }),
         Ole::Unknown => Err(Refusal::OleContainer),
     }
@@ -282,6 +342,20 @@ fn directory_is_named(bytes: &[u8]) -> bool {
         next.extend([entry.child, entry.left_sibling, entry.right_sibling]);
     }
     true
+}
+
+/// A workbook of Excel 5 to 2003 that has a password to open: deciphered with the password of the person (or with the two of Office when
+/// there is none) and read as the plain workbook it was. `None` when it has no password to open.
+#[cfg(feature = "crypto")]
+fn open_protected_workbook(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Option<Opened>, Refusal> {
+    use crate::xls_crypt::{unlock_with, Failure};
+    match unlock_with(bytes, password) {
+        Ok(None) => Ok(None),
+        Ok(Some(plain)) => convert_old(&plain, office_oxide::DocumentFormat::Xls, limits).map(Some),
+        Err(Failure::NeedsPassword) => Err(if password.is_some() { Refusal::WrongPassword } else { Refusal::Encrypted }),
+        Err(Failure::Unsupported(_)) => Err(Refusal::Unsupported { what: "protected with an encryption this app does not know".to_string() }),
+        Err(Failure::Damaged(why)) => Err(Refusal::Unreadable(why.to_string())),
+    }
 }
 
 #[cfg(feature = "crypto")]
@@ -345,7 +419,7 @@ fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limi
             match from_calamine(bytes, limits) {
                 Ok(opened) => return Ok(opened),
                 // too big for this reader is too big for the second one as well
-                Err(big @ Refusal::FileTooLarge { .. }) => return Err(big),
+                Err(big @ (Refusal::FileTooLarge { .. } | Refusal::SheetTooBig { .. })) => return Err(big),
                 Err(_) => {}
             }
         }

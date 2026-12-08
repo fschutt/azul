@@ -6607,19 +6607,10 @@ impl WaylandWindow {
                 self.common.render_api.as_mut(),
                 self.common.document_id,
             ) {
-                // Advance easing-based scroll animations
-                {
-                    #[cfg(feature = "std")]
-                    let now = azul_core::task::Instant::System(std::time::Instant::now().into());
-                    #[cfg(not(feature = "std"))]
-                    let now = azul_core::task::Instant::Tick(azul_core::task::SystemTick {
-                        tick_counter: 0,
-                    });
-                    let tick_result = layout_window.scroll_manager.tick(now);
-                    if tick_result.needs_repaint {
-                        layout_window.scroll_manager.calculate_scrollbar_states();
-                    }
-                }
+                // Advance easing-based scroll animations: one frame, on the engine's clock.
+                let _ = layout_window
+                    .scroll_manager
+                    .advance_easings(azul_core::task::Instant::now);
 
                 // Process pending VirtualView updates (queued by ScrollTo →
                 // check_and_queue_virtual_view_reinvoke). If present, we need a

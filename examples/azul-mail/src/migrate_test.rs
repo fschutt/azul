@@ -165,6 +165,39 @@ fn mail_the_new_folder_has_already_is_not_copied() {
 }
 
 #[test]
+fn the_local_copy_of_the_new_account_says_which_messages_it_has() {
+    use crate::store::{index_key, index_to_jsonl, state_key, FolderState, IndexEntry};
+    let (_dir, store) = journal_store("migrate-existing-ids");
+    let keep = |folder: &str, entries: &[IndexEntry]| {
+        store.put(&state_key(folder), FolderState::create(folder, folder, 1).to_json().as_bytes()).unwrap();
+        store.put(&index_key(folder), index_to_jsonl(entries).as_bytes()).unwrap();
+    };
+    let entry = |uid: u32, id: &str| IndexEntry {
+        uid,
+        message_id: id.to_string(),
+        path: format!("mail/inbox/2026/09/{uid}.eml"),
+        ..IndexEntry::default()
+    };
+    keep("inbox", &[entry(1, "a@example.org"), entry(2, ""), entry(3, "b@example.org")]);
+    keep("sent", &[entry(1, "")]);
+    // The message without an ID is known by its bytes, as the copy keys it; the file of the other folder's is not there.
+    let bare = message(2, false);
+    store.put("mail/inbox/2026/09/2.eml", &bare).unwrap();
+    let existing = existing_ids(&store);
+    assert_eq!(
+        existing.get("inbox").cloned().unwrap_or_default(),
+        BTreeSet::from([
+            String::from("id:a@example.org"),
+            String::from("id:b@example.org"),
+            message_key(&bare)
+        ]),
+        "a message is known by the key the copy uses: {existing:?}"
+    );
+    assert!(!existing.contains_key("sent"), "a message whose file is gone says nothing: {existing:?}");
+    assert!(existing_ids(&journal_store("migrate-existing-none").1).is_empty());
+}
+
+#[test]
 fn a_run_that_is_stopped_is_picked_up_where_it_ended() {
     let (_dir, store) = journal_store("migrate-stop");
     let many: Vec<(u32, bool)> = (1..=60).map(|n| (n, true)).collect();

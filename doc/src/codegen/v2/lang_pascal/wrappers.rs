@@ -71,6 +71,7 @@ use super::{
         generator::CodeBuilder,
         ir::{ArgRefKind, CodegenIR, FunctionArg, FunctionDef, FunctionKind, StructDef, TypeCategory},
         managed_host_invoker::{host_invoker_kinds, smart_callback_setter_info, wrapper_name},
+        managed_lang_helpers::{vec_list, VecItems},
     },
     ffi_type_name, managed, map_type_to_pascal, record_type_name, sanitize_bare_identifier,
     sanitize_identifier, to_pascal_case,
@@ -363,6 +364,10 @@ fn emit_wrapper_class_decl(
                 builder.line(managed::FUNCREF_GUARD_END);
             }
         }
+    }
+
+    if let Some(decl) = vec_from_list_decl(s, ir, targets) {
+        builder.line(&decl);
     }
 
     // Field properties: the accessors are protected, the property public.
@@ -746,9 +751,115 @@ fn emit_wrapper_class_impl(
         emit_smart_setter_impl(builder, &class_name, &name, func, &sig, &kind);
     }
 
+    emit_vec_from_list_impl(builder, s, ir, targets);
+
     for p in field_props(s, ir, config, targets) {
         emit_field_prop_impls(builder, &class_name, &p, ir);
     }
+}
+
+/// The Pascal item type of the open array `FromList` takes, and the Pascal prefix of the
+/// raw record its items copy from.
+fn vec_from_list_item_type(s: &StructDef, ir: &CodegenIR, targets: &BTreeSet<String>) -> Option<String> {
+    let list = vec_list(s, ir)?;
+    Some(match &list.items {
+        VecItems::Str => "string".to_string(),
+        VecItems::Prim(p) => match p.as_str() {
+            "u8" => "Byte",
+            "i8" => "ShortInt",
+            "u16" => "Word",
+            "i16" => "SmallInt",
+            "u32" => "Cardinal",
+            "i32" => "LongInt",
+            "u64" => "QWord",
+            "i64" => "Int64",
+            "f32" => "Single",
+            "f64" => "Double",
+            _ => return None,
+        }
+        .to_string(),
+        VecItems::Wrapper(item) if targets.contains(item.as_str()) => pascal_class_name(item),
+        // a class without a `_delete` has no wrapper: the list holds its raw records
+        VecItems::Wrapper(item) | VecItems::Raw(item) => record_type_name(item),
+    })
+}
+
+/// `class function FromList(const Items: array of T): TVec;`, the native-list constructor of a
+/// Vec class (the items are cloned by `copyFromPtr`, the caller keeps its own).
+fn vec_from_list_decl(s: &StructDef, ir: &CodegenIR, targets: &BTreeSet<String>) -> Option<String> {
+    let item = vec_from_list_item_type(s, ir, targets)?;
+    Some(format!(
+        "class function FromList(const Items: array of {item}): {};",
+        pascal_class_name(&s.name)
+    ))
+}
+
+fn emit_vec_from_list_impl(
+    builder: &mut CodeBuilder,
+    s: &StructDef,
+    ir: &CodegenIR,
+    targets: &BTreeSet<String>,
+) {
+    let Some(item) = vec_from_list_item_type(s, ir, targets) else {
+        return;
+    };
+    let Some(list) = vec_list(s, ir) else {
+        return;
+    };
+    let class_name = pascal_class_name(&s.name);
+    let copy = &list.copy.c_name;
+    builder.line(&format!(
+        "class function {class_name}.FromList(const Items: array of {item}): {class_name};"
+    ));
+    match &list.items {
+        VecItems::Prim(_) => {
+            builder.line("begin");
+            builder.indent();
+            builder.line("if Length(Items) = 0 then");
+            builder.line(&format!("  Result := {class_name}.Wrap({copy}(nil, 0))"));
+            builder.line("else");
+            builder.line(&format!(
+                "  Result := {class_name}.Wrap({copy}(@Items[0], Length(Items)));"
+            ));
+            builder.dedent();
+            builder.line("end;");
+        }
+        VecItems::Str => {
+            builder.line("var");
+            builder.line("  Buf: array of TAzString;");
+            builder.line("  I: Integer;");
+            builder.line("begin");
+            builder.indent();
+            builder.line("SetLength(Buf, Length(Items) + 1);");
+            builder.line("for I := 0 to High(Items) do");
+            builder.line("  Buf[I] := azul_string_from(Items[I]);");
+            builder.line(&format!(
+                "Result := {class_name}.Wrap({copy}(@Buf[0], Length(Items)));"
+            ));
+            builder.line("for I := 0 to High(Items) do");
+            builder.line("  AzString_delete(@Buf[I]);");
+            builder.dedent();
+            builder.line("end;");
+        }
+        VecItems::Wrapper(elem) | VecItems::Raw(elem) => {
+            let raw = record_type_name(elem);
+            let wrapped = targets.contains(elem.as_str());
+            builder.line("var");
+            builder.line(&format!("  Buf: array of {raw};"));
+            builder.line("  I: Integer;");
+            builder.line("begin");
+            builder.indent();
+            builder.line("SetLength(Buf, Length(Items) + 1);");
+            builder.line("for I := 0 to High(Items) do");
+            builder.line(if wrapped { "  Buf[I] := Items[I].FRaw;" } else { "  Buf[I] := Items[I];" });
+            builder.line(&format!(
+                "Result := {class_name}.Wrap({copy}(@Buf[0], Length(Items)));"
+            ));
+            builder.dedent();
+            builder.line("end;");
+        }
+    }
+    builder.blank();
 }
 
 fn emit_constructor_impl(

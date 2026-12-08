@@ -29,7 +29,8 @@ exclude = [
     "benches",
     "examples",
     "fuzz",
-    # Two test modules read scenarios of the repository's e2e/ directory, which is not part of the package.
+    # Three test modules read scenarios of the repository's e2e/ directory, which is not part of the package.
+    "src/e2e/scroll_frames_whole_pixel_tests.rs",
     "src/e2e/select_all_ops_tests.rs",
     "src/e2e/selection_drag_tests.rs",
     # The two ~5 KiB mock fonts (azul-mock-mono/wide) under assets/fonts/test/ are NOT

@@ -33,11 +33,18 @@ pub fn from_docx_bytes(data: &[u8]) -> Result<Imported, String> {
     }
     let read = azoffice::docx_read::read(&opened.package, &STANDARD).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
     let (doc, pictures) = crate::office::from_office(&read.document);
-    let cut = (read.blocks_cut > 0).then(|| azul_appkit::office::cut(read.blocks_cut, azoffice::docx_read::MAX_BLOCKS));
     let old = (opened.origin == Origin::Legacy).then(azul_appkit::office::legacy_note);
-    let lost = [cut, azul_appkit::office::lost(&read.report), old].into_iter().flatten().collect::<Vec<_>>().join(" ");
     let original = (opened.origin == Origin::Package).then(|| data.to_vec());
-    Ok(Imported { doc, pictures, original, lost: (!lost.is_empty()).then_some(lost) })
+    Ok(Imported { doc, pictures, original, lost: lost_of(&read, old) })
+}
+
+/// The sentence that says what a Word file has and the document does not keep, how many blocks were left out for the limit, and (`old`)
+/// that the file is an old binary file read through a conversion; `None` when nothing is lost.
+#[must_use]
+pub fn lost_of(read: &azoffice::docx_read::Read, old: Option<String>) -> Option<String> {
+    let cut = (read.blocks_cut > 0).then(|| azul_appkit::office::cut(read.blocks_cut, azoffice::docx_read::MAX_BLOCKS));
+    let lost = [cut, azul_appkit::office::lost(&read.report), old].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    (!lost.is_empty()).then_some(lost)
 }
 
 /// The changes of text that turn the document `before` (as it was made from a Word file) into `after`, when that is all that changed: the same

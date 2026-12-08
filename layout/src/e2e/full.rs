@@ -3304,9 +3304,20 @@ pub enum DebugEvent {
     /// reports. The same file of a scenario then runs on a desktop and on a phone. Refuses any
     /// other name.
     ///
+    /// `under_bars` (optional) also puts the window the way a phone's shell does for an app that draws
+    /// under the system bars: `true` sets `extend_into_safe_area`, hides the status bar
+    /// (`system_bars.status = HiddenTransient`) and sets `system_bars.draw_into_cutout`; `false` gives
+    /// the window back to the engine's insets. Absent leaves the three flags as they are. A simulated
+    /// display then reports the status bar as not on screen, and an app that keeps its tab strip in that
+    /// band (`shell::window_draws_under_the_bars`) draws it there, as on a phone.
+    ///
     /// `curl -s -X POST localhost:8765/ -d '{"op":"set_display_preset","preset":"pixel8"}'`
+    ///
+    /// `curl -s -X POST localhost:8765/ -d '{"op":"set_display_preset","preset":"pixel8","under_bars":true}'`
     SetDisplayPreset {
         preset: String,
+        #[serde(default)]
+        under_bars: Option<bool>,
     },
     /// Put the on-screen keyboard up, `height` logical px tall from the window's bottom edge; `0` takes it away.
     ///
@@ -10122,6 +10133,23 @@ mod audit_a9_report_tests {
         assert!(json.get("rss_bytes").is_some() && json.get("peak_rss_bytes").is_some());
     }
 
+    /// `assert_memory_growth` counts what the process holds, not what its allocator keeps free. The
+    /// allocator keeps part of the memory it was given back, and the footprint counts it until the
+    /// allocator is asked to hand the pages back. The same 1000 font reloads read as 80 MiB of
+    /// growth in one run of the shared corpus process and as 0.2 MiB with the pages handed back. So
+    /// the reading, the snapshot's and the assertion's alike, asks the allocator first.
+    #[test]
+    #[cfg(all(feature = "probe", not(feature = "web_lift")))]
+    fn the_resident_reading_asks_the_allocator_for_its_free_pages_first() {
+        let asked_before = azul_layout::probe::allocator_purges_on_this_thread();
+        let _ = resident_bytes_now();
+        assert_eq!(
+            azul_layout::probe::allocator_purges_on_this_thread(),
+            asked_before + 1,
+            "one reading of the resident memory is one request to hand the free pages back"
+        );
+    }
+
     /// The idle-redraw audit reads how many frames the window presented, on any shell: the frame report
     /// carries the window's presented-frame counter, in its JSON as `presented_frames`.
     #[test]
@@ -12045,11 +12073,16 @@ fn eval_assert_work_bounded(
 }
 
 /// The process's resident memory now, bytes (`probe::current_rss_bytes`: the physical footprint on
-/// macOS, `VmRSS` on Linux, the working set on Windows); 0 where the build has no reader.
+/// macOS, `VmRSS` on Linux, the working set on Windows); 0 where the build has no reader. The
+/// allocator is asked to hand its free pages back first, so the figure is what the process holds.
 #[cfg(feature = "std")]
 fn resident_bytes_now() -> u64 {
     #[cfg(all(feature = "probe", not(feature = "web_lift")))]
     {
+        // The allocator keeps part of the memory it was given back, and the footprint counts it
+        // until the allocator is asked to hand the pages back. A reading taken as it is depends on
+        // every scenario the process ran before, not on the scenario being measured.
+        azul_layout::probe::hint_purge_allocator();
         azul_layout::probe::current_rss_bytes().0
     }
     #[cfg(not(all(feature = "probe", not(feature = "web_lift"))))]
@@ -12753,6 +12786,12 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
         "not a manager: the folder the copies of a share are staged in (plain file operations on a path the shell \
          names) and the rule that maps a provider's URI back to one of them; no window state, no queue. Pinned by its \
          own unit tests",
+    ),
+    (
+        "virtual_view_limits",
+        "not a manager: two pure functions that hold the rects a virtual view's callback reported to the limit of the \
+         window's settings (`WindowSettings::max_virtual_view_extent`); no state of its own. What they held shows in \
+         the virtual view's own manager and in the one diagnostic they raise. Pinned by its own unit tests",
     ),
     (
         "window_activation",
@@ -13930,6 +13969,11 @@ fn not_fingerprintable() -> Vec<(&'static str, &'static str)> {
             "not a manager — files on disk and a path rule; see the matching entry in UNOBSERVABLE_MANAGERS",
         ),
         (
+            "virtual_view_limits",
+            "not a manager — two pure functions that hold a reported rect to a limit; see the matching entry in \
+             UNOBSERVABLE_MANAGERS",
+        ),
+        (
             "scroll_into_view",
             "stateless — free functions that compute ScrollAdjustments, write them into \
              ScrollManager and return; there is no state of its own to move. Its effect shows up \
@@ -14640,6 +14684,8 @@ fn accessibility_tree_json(lw: &crate::window::LayoutWindow) -> serde_json::Valu
             parents.insert(child.0, id.0);
         }
     }
+    // the tree is read once for the bounds of every node: reading it for each node made the dump of a big document quadratic
+    let window = crate::managers::a11y::WindowBounds::new(&update);
     let nodes: Vec<serde_json::Value> = update
         .nodes
         .iter()
@@ -14665,8 +14711,7 @@ fn accessibility_tree_json(lw: &crate::window::LayoutWindow) -> serde_json::Valu
                 "clickable": n.supports_action(Action::Click),
                 "clips_children": n.clips_children(),
                 // Window space: a node's own bounds are in its parent's space.
-                "bounds": crate::managers::a11y::window_bounds_of(&update, *id)
-                    .map(|r| [r.x0, r.y0, r.x1, r.y1]),
+                "bounds": window.of(*id).map(|r| [r.x0, r.y0, r.x1, r.y1]),
                 "children": n.children().iter().map(|c| c.0).collect::<Vec<_>>(),
                 "parent": parents.get(&id.0),
             })
@@ -15615,6 +15660,48 @@ pub fn e2e_presented_frame(
 /// `max_overpaint_ratio` (default 4.0), `forbid_full` (default false),
 /// `threshold` (default 2), `slack_px` (default 1), `pixel_identity` (default
 /// false).
+/// What `AZ_E2E_DUMP` prints after the first divergent pixel of `assert_damage_sound`: one line
+/// per row that holds a divergent pixel (the first 150 rows), with the count of its pixels, the
+/// span of their columns and the largest signed difference (incremental minus fresh) of their
+/// channels. `incremental` and `fresh` are RGBA buffers of `width` x `height`.
+#[cfg(all(feature = "std", feature = "cpurender"))]
+fn print_divergent_rows(
+    incremental: &[u8],
+    fresh: &[u8],
+    width: usize,
+    height: usize,
+    threshold: u8,
+) {
+    let mut rows_shown = 0usize;
+    for row in 0..height {
+        let (mut count, mut first_col, mut last_col) = (0usize, width, 0usize);
+        let (mut lowest, mut highest) = (0i16, 0i16);
+        for col in 0..width {
+            let at = (row * width + col) * 4;
+            let mut differs = false;
+            for channel in 0..4 {
+                if incremental[at + channel].abs_diff(fresh[at + channel]) > threshold {
+                    differs = true;
+                    let signed = i16::from(incremental[at + channel]) - i16::from(fresh[at + channel]);
+                    lowest = lowest.min(signed);
+                    highest = highest.max(signed);
+                }
+            }
+            if differs {
+                count += 1;
+                first_col = first_col.min(col);
+                last_col = last_col.max(col);
+            }
+        }
+        if count > 0 && rows_shown < 150 {
+            rows_shown += 1;
+            eprintln!(
+                "[dsound] row {row}: {count} px in x {first_col}..={last_col}, incr minus fresh {lowest}..{highest}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "std")]
 #[allow(clippy::too_many_lines)]
 fn eval_assert_damage_sound(
@@ -15903,6 +15990,7 @@ fn eval_assert_damage_sound(
                             );
                         }
                     }
+                    print_divergent_rows(&data, ad2, w, h, threshold);
                 }
                 return AssertionResult::fail_with(
                     "assert_damage_sound: the incrementally-repainted buffer does NOT match an \
@@ -19655,7 +19743,7 @@ fn serve_debug_event(
             );
         }
 
-        DebugEvent::SetDisplayPreset { preset } => {
+        DebugEvent::SetDisplayPreset { preset, under_bars } => {
             match azul_core::display_features::DisplayPreset::from_name(preset) {
                 None => send_err(
                     request,
@@ -19676,6 +19764,17 @@ fn serve_debug_event(
                     // layout is built again for them.
                     let mut new_state = callback_info.get_current_window_state().clone();
                     new_state.flags.display_preset = wanted;
+                    if let Some(on) = under_bars {
+                        // The flags of a phone's shell for an app that draws under the bars
+                        // (`shell::phone_flags` in azul-appkit).
+                        new_state.flags.extend_into_safe_area = *on;
+                        new_state.flags.system_bars.status = if *on {
+                            azul_core::display_features::SystemBarMode::HiddenTransient
+                        } else {
+                            azul_core::display_features::SystemBarMode::Visible
+                        };
+                        new_state.flags.system_bars.draw_into_cutout = *on;
+                    }
                     callback_info.modify_window_state(new_state);
                     // A phone is a window with one surface: the popups of the app's DOM are shown
                     // inside it, framed by the Dom pass of the engine. The pass runs where the DOM is
@@ -26651,8 +26750,11 @@ pub fn window_still_moving(layout_window: &azul_layout::window::LayoutWindow) ->
         lw.zombies.iter().filter(|z| !z.tracks.is_empty()).count(),
         "exiting node(s)",
     );
-    if lw.scroll_manager.has_active_animations() {
-        moving.push(String::from("a scroll easing"));
+    let easing = lw.scroll_manager.animating_keys();
+    if !easing.is_empty() {
+        // the nodes are named, so that a scenario that never settles says WHICH box is still moving
+        let nodes: Vec<String> = easing.iter().map(|(dom, node)| format!("{}:{}", dom.inner, node.index())).collect();
+        moving.push(format!("a scroll easing (dom:node {})", nodes.join(", ")));
     }
     // A bar is on its way out while the clock has not reached the end of its fade
     // (`scrollbar_fade_left`: counted down by the window's own clock, so it is right with no

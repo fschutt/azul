@@ -166,6 +166,8 @@ fn editor_at(app: &RefAny, doc: &crate::model::DocumentModel, scale: f32, exact:
         // The body is 11 pt (FONT_PX at 100 %): a run's own size in points scales with it.
         .with_body_points(crate::ribbon::DEFAULT_FONT_SIZE)
         .with_paragraph_spacing(px(paginate::SPACING_PX))
+        // the first page of a file that is still opening cannot be typed into (`crate::opening`)
+        .with_read_only(doc.is_read_only())
         .with_on_change(app.clone(), on_editor_change as RichTextEditorOnChangeCallbackType)
 }
 
@@ -326,15 +328,16 @@ extern "C" fn on_zoom_slider(mut data: RefAny, _info: CallbackInfo, slider: Slid
 
 /// The status bar, the frame's footer: the caret's page, the words, the notice; the views and the zoom on a desktop. A phone has none: where
 /// the person is stands in the File band, the view switch is the rail's, and the zoom is the system's text size. What the app has to say (a
-/// notice) is still said, in a bar that exists only while there is something to say.
+/// notice, a job that runs) is still said, in a bar that exists only while there is something to say.
 #[must_use]
 pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     if phone {
-        return if st.notice.is_empty() {
-            Dom::create_div()
-        } else {
-            StatusBar::create(vec![StatusBarSegment::create(s(&st.notice))]).dom()
-        };
+        // the line of a job that runs (with Cancel) and the notice
+        let mut segments = crate::jobs::job_segments(app, st);
+        if !st.notice.is_empty() {
+            segments.push(StatusBarSegment::create(s(&st.notice)));
+        }
+        return if segments.is_empty() { Dom::create_div() } else { StatusBar::create(segments).dom() };
     }
     let (page_label, words) = match st.doc() {
         Some(doc) => {
@@ -368,6 +371,7 @@ pub fn status_bar(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     if st.is_saving() {
         segments.push(StatusBarSegment::create(s("azwriter-status-saving")).with_icon(AzString::from("cloud_upload")));
     }
+    segments.extend(crate::jobs::job_segments(app, st));
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(s(&st.notice)));
     }

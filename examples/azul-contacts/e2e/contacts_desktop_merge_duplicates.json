@@ -1,0 +1,278 @@
+[
+  {
+    "name": "azcontacts_desktop_the_merge_screen_merges_a_pair_and_not_a_duplicate_dismisses_one",
+    "description": "Merge duplicates (and the status line's link) opens the merge screen at the first of the three pairs of possible duplicates of the sample: the Left / Right pickers stand in one column; Merge writes one contact and removes the other (299 contacts, two pairs left); Not a duplicate dismisses a pair for good.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "Merge duplicates"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "merge"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.merge_pairs",
+        "equals": 3
+      },
+      {
+        "op": "assert_response",
+        "path": "result.duplicates",
+        "equals": 3
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_contact-merge"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_merge-pair"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_merge-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_merge-run"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_merge-ignore"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_merge-next"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_merge-prev"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_merge-position"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "1 of "
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The merge screen: the first pair, a Left / Right choice per field, Merge and Not a duplicate"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_merge-next"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "2 of "
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The next pair"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_merge-prev"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "1 of "
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_merge-run"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 299
+      },
+      {
+        "op": "assert_response",
+        "path": "result.duplicates",
+        "equals": 2
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "contains": "Merged into"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Merged: one contact fewer, the status line names the one that stayed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcontacts_merge-ignore"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.duplicates",
+        "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.contacts",
+        "equals": 299
+      },
+      {
+        "op": "print",
+        "text": "SHOT Not a duplicate: the pair is dismissed for good"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

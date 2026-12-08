@@ -49,6 +49,9 @@ pub struct DocumentModel {
     pub save_failed: bool,
     /// The Word file the document was made from in this session, `None` for a document made here or opened from the data tree.
     pub docx_origin: Option<DocxOrigin>,
+    /// The number of the opening (`crate::opening`) whose whole file has not replaced this document yet: the document is the first page of
+    /// a Word file that is still being read. Such a document is read-only, is not saved, and counts as clean.
+    pub opening: Option<u64>,
 }
 
 impl DocumentModel {
@@ -83,7 +86,15 @@ impl DocumentModel {
             collab: false,
             save_failed: false,
             docx_origin: None,
+            opening: None,
         }
+    }
+
+    /// Whether the document is the first page of a file that is still opening: nothing may change it until the whole file replaces it
+    /// (what is typed now would be lost at that moment, and what is saved now would be a part of the file).
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.opening.is_some()
     }
 
     /// The document (the editor's).
@@ -102,6 +113,9 @@ impl DocumentModel {
     /// once it has text).
     #[must_use]
     pub fn is_dirty(&self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         if self.saved.is_empty() {
             return !self.editor.doc.is_blank();
         }

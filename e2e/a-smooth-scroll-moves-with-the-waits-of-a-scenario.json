@@ -1,0 +1,93 @@
+{
+  "name": "a_smooth_scroll_moves_with_the_waits_of_a_scenario",
+  "description": "A smooth scroll_into_view is an easing of the scroll manager over 300 ms, and the frame of the window moves it. A plain wait moves the engine's clock and yields one turn of the loop, so the scroller is where the clock puts it: 70 % of the way after 100 ms, 96 % after 200 ms, on its target after 300 ms, with no easing left for wait_settled to name. The scenario never uses tick_ms: a wait alone has to be enough.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "<div id=\"filler\"></div>",
+        "<div id=\"target\"></div>",
+        "<div id=\"tail\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#scroller { width: 300px; height: 200px; overflow: auto; background: white; }",
+        "#filler { height: 900px; background: #3070d0; }",
+        "#target { height: 40px; background: #d07030; }",
+        "#tail { height: 800px; background: #3070d0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 0,
+      "tolerance": 0.5
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 0,
+      "tolerance": 1
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 633.3,
+      "tolerance": 2
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 866.7,
+      "tolerance": 2
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 900,
+      "tolerance": 0.5
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 900,
+      "tolerance": 0.5
+    }
+  ]
+}

@@ -37,6 +37,8 @@ struct Server {
     uidvalidity: u32,
     /// Refuse every command that changes mail.
     refuse: bool,
+    /// Refuse the commands that set or take off a flag, and no other.
+    refuse_flags: bool,
     /// What was asked to change mail: `select_rw INBOX`, `move INBOX [2] Archive`, ...
     calls: Vec<String>,
 }
@@ -155,7 +157,11 @@ impl MailSource for Server {
     }
 
     fn store_flags(&mut self, uids: &[u32], flag: &str, on: bool) -> Result<(), SyncError> {
-        self.changeable(format!("store {} {uids:?} {flag} {on}", self.open))
+        self.changeable(format!("store {} {uids:?} {flag} {on}", self.open))?;
+        if self.refuse_flags {
+            return Err(SyncError::Protocol(String::from("NO [CANNOT] no new keywords")));
+        }
+        Ok(())
     }
 
     fn move_messages(&mut self, uids: &[u32], to: &str) -> Result<(), SyncError> {
@@ -419,6 +425,173 @@ fn pushing_the_marks_sets_them_on_the_server_and_counts_them() {
     .unwrap();
     assert_eq!(pushed, 1);
     assert!(server.calls.contains(&String::from("store INBOX [1] \\Seen false")));
+}
+
+fn keywords(folder: &str, uids: &[u32], add: &[&str], remove: &[&str]) -> ImapAction {
+    ImapAction::SetKeywords {
+        folder: folder.to_string(),
+        uids: uids.to_vec(),
+        add: add.iter().map(|k| k.to_string()).collect(),
+        remove: remove.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
+fn judge(folder: &str, uids: &[u32], junk: bool, to: Option<&str>) -> ImapAction {
+    ImapAction::Judge {
+        folder: folder.to_string(),
+        uids: uids.to_vec(),
+        junk,
+        to: to.map(str::to_string),
+    }
+}
+
+/// The flags of the lines of `folder` here, by UID.
+fn flags_here(store: &MailStore, folder: &str) -> BTreeMap<u32, Vec<String>> {
+    match store.get(&index_key(folder)) {
+        Ok(bytes) => index_from_jsonl(&String::from_utf8(bytes).unwrap())
+            .into_iter()
+            .map(|e| (e.uid, e.flags))
+            .collect(),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+#[test]
+fn keywords_are_set_and_taken_off_on_the_server_then_in_the_lines_here() {
+    let mut server = Server::new().with("INBOX", &[], &[1, 2]);
+    let (_dir, store) = synced("imap-keywords", &mut server);
+    let first = keywords("inbox", &[2], &["azlin.cat.shop"], &[]);
+    assert_eq!(run(&mut server, &store, &first, SEP_30).unwrap(), 1);
+    let second = keywords("inbox", &[2], &["azlin.cat.news"], &["AZLIN.CAT.SHOP"]);
+    assert_eq!(run(&mut server, &store, &second, SEP_30).unwrap(), 1);
+    assert_eq!(
+        server.calls,
+        vec![
+            String::from("select_rw INBOX"),
+            String::from("store INBOX [2] azlin.cat.shop true"),
+            String::from("select_rw INBOX"),
+            String::from("store INBOX [2] AZLIN.CAT.SHOP false"),
+            String::from("store INBOX [2] azlin.cat.news true"),
+        ]
+    );
+    let flags = flags_here(&store, "inbox");
+    assert_eq!(flags[&2], vec![String::from("\\Seen"), String::from("azlin.cat.news")]);
+    assert_eq!(flags[&1], vec![String::from("\\Seen")], "the other message is as it was");
+    // The same word twice is one word.
+    run(&mut server, &store, &keywords("inbox", &[2], &["azlin.cat.news"], &[]), SEP_30).unwrap();
+    assert_eq!(flags_here(&store, "inbox")[&2].len(), 2);
+}
+
+#[test]
+fn a_keyword_the_server_refuses_changes_nothing_here() {
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (_dir, store) = synced("imap-keywords-refused", &mut server);
+    server.refuse_flags = true;
+    let refused = run(&mut server, &store, &keywords("inbox", &[1], &["$junk"], &[]), SEP_30);
+    assert!(matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("CANNOT")), "{refused:?}");
+    assert_eq!(flags_here(&store, "inbox")[&1], vec![String::from("\\Seen")]);
+}
+
+#[test]
+fn a_word_that_is_no_keyword_is_refused_before_the_server_is_asked() {
+    for good in ["$junk", "$notjunk", "azlin.cat.updates", "a", "Work-2027_x"] {
+        assert!(valid_keyword(good), "{good}");
+    }
+    let too_long = "k".repeat(MAX_KEYWORD + 1);
+    for bad in ["", "two words", "a(b", "a)b", "a{b", "a]b", "a%b", "a*b", "a\"b", "\\Seen", "tab\there", "umlaut\u{e4}", &too_long] {
+        assert!(!valid_keyword(bad), "{bad:?}");
+    }
+    assert!(valid_keyword(&"k".repeat(MAX_KEYWORD)));
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (_dir, store) = synced("imap-keywords-bad", &mut server);
+    let refused = run(&mut server, &store, &keywords("inbox", &[1], &["two words"], &[]), SEP_30);
+    assert!(matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("is no keyword")), "{refused:?}");
+    let many: Vec<String> = (0..=MAX_KEYWORDS).map(|n| format!("k{n}")).collect();
+    let many = ImapAction::SetKeywords {
+        folder: String::from("inbox"),
+        uids: vec![1],
+        add: many,
+        remove: Vec::new(),
+    };
+    let refused = run(&mut server, &store, &many, SEP_30);
+    assert!(matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("at most")), "{refused:?}");
+    assert!(server.calls.is_empty(), "the server was asked nothing: {:?}", server.calls);
+}
+
+#[test]
+fn mail_written_here_gets_its_keyword_in_the_line_and_the_server_is_not_asked() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Sent", &["\\Sent"], &[]);
+    let (dir, store) = synced("imap-keywords-local", &mut server);
+    let copy = crate::send::file_message(&dir.folder(), "sent", &message(9), &[], SEP_30).unwrap();
+    let local = copy.uid;
+    assert!(local >= LOCAL_UID_FLOOR);
+    run(&mut server, &store, &keywords("sent", &[local], &["$notjunk"], &[]), SEP_30).unwrap();
+    assert!(server.calls.is_empty(), "{:?}", server.calls);
+    assert!(flags_here(&store, "sent")[&local].iter().any(|f| f == "$notjunk"));
+}
+
+#[test]
+fn a_judgement_sets_the_word_for_the_new_folder_takes_off_the_other_and_moves() {
+    let mut server = Server::new().with("INBOX", &[], &[1, 2]).with("Junk", &["\\Junk"], &[]);
+    let (_dir, store) = synced("imap-judge-move", &mut server);
+    run(&mut server, &store, &keywords("inbox", &[1], &["$notjunk"], &[]), SEP_30).unwrap();
+    server.calls.clear();
+    let moved = run(&mut server, &store, &judge("inbox", &[1], true, Some("spam")), SEP_30).unwrap();
+    assert_eq!(moved, 1);
+    assert_eq!(
+        server.calls,
+        vec![
+            String::from("select_rw INBOX"),
+            String::from("store INBOX [1] $notjunk false"),
+            String::from("store INBOX [1] $junk true"),
+            String::from("select_rw INBOX"),
+            String::from("move INBOX [1] Junk"),
+        ]
+    );
+    assert_eq!(server.uids("INBOX"), vec![2]);
+    assert_eq!(uids_here(&store, "spam"), vec![1]);
+    assert_eq!(uids_here(&store, "inbox"), vec![2]);
+}
+
+#[test]
+fn a_server_that_takes_no_keyword_does_not_stop_the_move() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Junk", &["\\Junk"], &[]);
+    let (_dir, store) = synced("imap-judge-nokeyword", &mut server);
+    server.refuse_flags = true;
+    let moved = run(&mut server, &store, &judge("inbox", &[1], true, Some("spam")), SEP_30).unwrap();
+    assert_eq!(moved, 1);
+    assert_eq!(server.uids("Junk"), vec![1]);
+    // Without a move the refusal is the answer: nothing else was asked.
+    let mut server = Server::new().with("INBOX", &[], &[1]);
+    let (_dir, store) = synced("imap-judge-nokeyword-keep", &mut server);
+    server.refuse_flags = true;
+    let kept = run(&mut server, &store, &judge("inbox", &[1], false, None), SEP_30);
+    assert!(matches!(&kept, Err(SyncError::Protocol(why)) if why.contains("CANNOT")), "{kept:?}");
+}
+
+#[test]
+fn a_judgement_without_a_move_marks_the_message_where_it_is() {
+    let mut server = Server::new().with("INBOX", &[], &[1, 2]);
+    let (_dir, store) = synced("imap-judge-keep", &mut server);
+    assert_eq!(run(&mut server, &store, &judge("inbox", &[2], false, None), SEP_30).unwrap(), 1);
+    assert_eq!(server.uids("INBOX"), vec![1, 2]);
+    assert_eq!(
+        server.calls,
+        vec![
+            String::from("select_rw INBOX"),
+            String::from("store INBOX [2] $junk false"),
+            String::from("store INBOX [2] $notjunk true"),
+        ]
+    );
+    assert!(flags_here(&store, "inbox")[&2].iter().any(|f| f == "$notjunk"));
+    assert!(!flags_here(&store, "inbox")[&1].iter().any(|f| f == "$notjunk"));
+}
+
+#[test]
+fn the_actions_read_as_a_line_in_a_script() {
+    assert_eq!(keywords("inbox", &[1], &["a", "b"], &["c"]).describe(), "keywords inbox +a,b -c");
+    assert_eq!(judge("inbox", &[1], true, Some("spam")).describe(), "judge inbox $junk spam");
+    assert_eq!(judge("spam", &[1], false, None).describe(), "judge spam $notjunk");
 }
 
 #[test]

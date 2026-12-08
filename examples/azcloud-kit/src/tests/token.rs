@@ -1195,7 +1195,7 @@ fn x_delta_azdrive_money_10_a_charge_for_another_tier_or_period_at_the_same_pric
         .check_checkout(&other_tier)
         .expect_err("another tier");
     assert_eq!((changed.shown.amount, changed.charged.amount), (99, 99));
-    let (shown, charged) = changed.order.expect("what each is for");
+    let (shown, charged) = *changed.order.expect("what each is for");
     assert_eq!((shown.tier.as_str(), shown.months), ("100GB", 1));
     assert_eq!((charged.tier.as_str(), charged.months), ("1TB", 1));
     // Another period at the same amount.
@@ -1203,7 +1203,7 @@ fn x_delta_azdrive_money_10_a_charge_for_another_tier_or_period_at_the_same_pric
     let changed = quote(false)
         .check_checkout(&other_months)
         .expect_err("another period");
-    assert_eq!(changed.order.map(|(_, charged)| charged.months), Some(12));
+    assert_eq!(changed.order.map(|pair| pair.1.months), Some(12));
     // Another order at another price: both are said.
     let both = answered(r#""tier": "1TB", "months": 12,"#, 4990);
     let changed = quote(false).check_checkout(&both).expect_err("both");
@@ -1222,6 +1222,16 @@ fn x_delta_azdrive_money_10_a_charge_for_another_tier_or_period_at_the_same_pric
     assert!(quote(false).check_checkout(&unnamed).is_ok());
     let dearer = answered("", 100);
     assert!(quote(false).check_checkout(&dearer).is_err());
+}
+
+/// `Quote::check` and `Quote::check_checkout` return a `Result` of `PriceChanged` for every checkout. The error stays under
+/// the 128 bytes at which clippy's `result_large_err` speaks: the two orders of a changed order are boxed, so a price that is
+/// as shown, and one that only differs in its amount, carry none of them.
+#[test]
+fn a_price_change_is_small_enough_to_be_returned_by_value() {
+    use crate::token::PriceChanged;
+    let size = std::mem::size_of::<PriceChanged>();
+    assert!(size < 128, "PriceChanged is {size} bytes");
 }
 
 /// AZ-P3: the payment page of a v1 checkout is built (`{token}/v1/pay/{id}`) and an answer's

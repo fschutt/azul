@@ -490,6 +490,7 @@ fn emit_wrapper_class(
             // than per-element iteration for primitive buffers.
             emit_jvm_vec_primitive_array(builder, s, elem);
         }
+        emit_jvm_vec_of(builder, s, elem, ir);
     }
 
     // close() / AutoCloseable.
@@ -1742,6 +1743,143 @@ fn emit_jvm_vec_iterator(
     builder.dedent();
     builder.line("}");
     builder.blank();
+}
+
+/// `of(T... items)`: a Vec built from native items. The items are copied into one native
+/// buffer and `copyFromPtr` clones them, so the caller keeps its own items.
+///
+/// Items are `java.lang.String`s, the Java primitive of a number, or a wrapper class. A Vec
+/// without a `copyFromPtr` export has no `of`.
+fn emit_jvm_vec_of(builder: &mut CodeBuilder, s: &StructDef, elem: &str, ir: &CodegenIR) {
+    let Some(copy) = ir.functions.iter().find(|f| {
+        f.class_name == s.name
+            && f.method_name
+                .chars()
+                .filter(|c| *c != '_')
+                .collect::<String>()
+                .eq_ignore_ascii_case("copyfromptr")
+    }) else {
+        return;
+    };
+    let native = super::functions::native_class_for_func(copy, ir);
+    let class = wrapper_class_name(&s.name);
+    let vec_ffi = ffi_type_name(&s.name);
+    let call = format!("{native}.INSTANCE.{}", copy.c_name);
+    let is_string = ir
+        .find_struct(elem)
+        .is_some_and(|e| matches!(e.category, TypeCategory::String));
+    let prim = match elem.trim() {
+        "u8" | "i8" | "bool" => Some(("byte", 1)),
+        "u16" | "i16" => Some(("short", 2)),
+        "u32" | "i32" => Some(("int", 4)),
+        "u64" | "i64" | "usize" | "isize" => Some(("long", 8)),
+        "f32" => Some(("float", 4)),
+        "f64" => Some(("double", 8)),
+        _ => None,
+    };
+    if let Some((ty, size)) = prim {
+        builder.line("/**");
+        builder.line(&format!(" * A `{}` of the items (one copy into native memory, then `copyFromPtr`).", s.name));
+        builder.line(" */");
+        builder.line(&format!("public static {class} of({ty}... items) {{"));
+        builder.indent();
+        builder.line(&format!(
+            "com.sun.jna.Memory __buf = new com.sun.jna.Memory(Math.max(1L, (long) items.length * {size}));"
+        ));
+        builder.line("__buf.write(0, items, 0, items.length);");
+        builder.line(&format!("{vec_ffi}.ByValue __raw = {call}(__buf, items.length);"));
+        builder.line(&format!("return new {class}(__raw.getPointer());"));
+        builder.dedent();
+        builder.line("}");
+        builder.blank();
+    } else if is_string {
+        builder.line("/**");
+        builder.line(&format!(" * A `{}` of the strings (copied into native memory, then `copyFromPtr` clones them).", s.name));
+        builder.line(" */");
+        builder.line(&format!("public static {class} of(java.lang.String... items) {{"));
+        builder.indent();
+        builder.line("final int __n = items.length;");
+        builder.line("final int __sz = Structure.newInstance(AzString.class).size();");
+        builder.line("com.sun.jna.Memory __buf = new com.sun.jna.Memory(Math.max(1L, (long) __n * __sz));");
+        builder.line("AzString.ByValue[] __made = new AzString.ByValue[__n];");
+        builder.line("try {");
+        builder.indent();
+        builder.line("for (int __i = 0; __i < __n; __i++) {");
+        builder.indent();
+        builder.line("byte[] __bytes = items[__i].getBytes(java.nio.charset.StandardCharsets.UTF_8);");
+        builder.line("com.sun.jna.Memory __mem = new com.sun.jna.Memory(Math.max(1, __bytes.length));");
+        builder.line("__mem.write(0, __bytes, 0, __bytes.length);");
+        builder.line("__made[__i] = AzulNativeStr.INSTANCE.AzString_fromUtf8(__mem, __bytes.length);");
+        builder.line("__made[__i].write();");
+        builder.line("__buf.write((long) __i * __sz, __made[__i].getPointer().getByteArray(0, __sz), 0, __sz);");
+        builder.dedent();
+        builder.line("}");
+        builder.line(&format!("{vec_ffi}.ByValue __raw = {call}(__buf, __n);"));
+        builder.line(&format!("return new {class}(__raw.getPointer());"));
+        builder.dedent();
+        builder.line("} finally {");
+        builder.indent();
+        builder.line("for (AzString.ByValue __m : __made) {");
+        builder.indent();
+        builder.line("if (__m != null) AzulNativeStr.INSTANCE.AzString_delete(__m.getPointer());");
+        builder.dedent();
+        builder.line("}");
+        builder.dedent();
+        builder.line("}");
+        builder.dedent();
+        builder.line("}");
+        builder.blank();
+    } else if super::super::managed_lang_helpers::vec_list(s, ir)
+        .is_some_and(|l| matches!(l.items, super::super::managed_lang_helpers::VecItems::Raw(_)))
+        && !ir.find_struct(elem).is_some_and(|e| has_only_static_api(e, ir))
+    {
+        // a plain struct without any class: the raw JNA value
+        let elem_ffi = ffi_type_name(elem);
+        builder.line("/**");
+        builder.line(&format!(" * A `{}` of clones of the items (the caller keeps its own).", s.name));
+        builder.line(" */");
+        builder.line(&format!("public static {class} of({elem_ffi}.ByValue... items) {{"));
+        builder.indent();
+        builder.line("final int __n = items.length;");
+        builder.line(&format!("final int __sz = Structure.newInstance({elem_ffi}.class).size();"));
+        builder.line("com.sun.jna.Memory __buf = new com.sun.jna.Memory(Math.max(1L, (long) __n * __sz));");
+        builder.line("for (int __i = 0; __i < __n; __i++) {");
+        builder.indent();
+        builder.line("items[__i].write();");
+        builder.line("__buf.write((long) __i * __sz, items[__i].getPointer().getByteArray(0, __sz), 0, __sz);");
+        builder.dedent();
+        builder.line("}");
+        builder.line(&format!("{vec_ffi}.ByValue __raw = {call}(__buf, __n);"));
+        builder.line(&format!("return new {class}(__raw.getPointer());"));
+        builder.dedent();
+        builder.line("}");
+        builder.blank();
+    } else if has_wrapper_class(elem, ir)
+        || ir.find_struct(elem).is_some_and(|e| has_only_static_api(e, ir))
+    {
+        // a class with instance methods, or one that only hosts the builders of a plain struct
+        let item = wrapper_class_name(elem);
+        let elem_ffi = ffi_type_name(elem);
+        builder.line("/**");
+        builder.line(&format!(" * A `{}` of clones of the items (the caller keeps its own).", s.name));
+        builder.line(" */");
+        builder.line(&format!("public static {class} of({item}... items) {{"));
+        builder.indent();
+        builder.line("final int __n = items.length;");
+        builder.line(&format!("final int __sz = Structure.newInstance({elem_ffi}.class).size();"));
+        builder.line("com.sun.jna.Memory __buf = new com.sun.jna.Memory(Math.max(1L, (long) __n * __sz));");
+        builder.line("for (int __i = 0; __i < __n; __i++) {");
+        builder.indent();
+        builder.line("if (!items[__i].__isOpen()) throw new IllegalStateException(\"closed\");");
+        builder.line("__buf.write((long) __i * __sz, items[__i].rawPointer().getByteArray(0, __sz), 0, __sz);");
+        builder.dedent();
+        builder.line("}");
+        builder.line(&format!("{vec_ffi}.ByValue __raw = {call}(__buf, __n);"));
+        builder.line(&format!("return new {class}(__raw.getPointer());"));
+        builder.dedent();
+        builder.line("}");
+        builder.blank();
+    }
 }
 
 /// Primitive-element Vecs get a `toXxxArray()` sibling method that

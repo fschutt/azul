@@ -470,7 +470,7 @@ struct RoomSession {
     /// focus.
     server_text: String,
     /// Under the field: whether the meeting server answers.
-    server_status: String,
+    server_status: Text,
     /// The meeting server answered its last check.
     server_ok: bool,
     /// The meeting server has not answered the check of its address yet (at the start, or
@@ -486,7 +486,7 @@ struct RoomSession {
     /// `relay_status` why what was typed is no relay address.
     relay_text: String,
     relay_custom: bool,
-    relay_status: String,
+    relay_status: Text,
     /// The meeting the waiting room shows (`Stage::Waiting`), entered with "Join now".
     waiting: Option<RoomInfo>,
     /// Who is in the waiting room's meeting already (its peers list, read every poll while
@@ -561,8 +561,8 @@ impl RoomSession {
                 _ => String::new(),
             },
             relay_custom: false,
-            relay_status: String::new(),
-            server_status: String::new(),
+            relay_status: Text::default(),
+            server_status: Text::default(),
             server_ok: false,
             server_pending: false,
             checks: 0,
@@ -1723,7 +1723,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
                 .filter(|worker| !worker.is_empty())
                 .unwrap_or_else(|| t("azmeet-server-none-set")),
             server_text: s.room.as_ref().map(|room| room.server_text.clone()).unwrap_or_default(),
-            server_status: s.room.as_ref().map(|room| room.server_status.clone()).unwrap_or_default(),
+            server_status: s.room.as_ref().map(|room| t_text(&room.server_status)).unwrap_or_default(),
             server_ok: s.room.as_ref().is_some_and(|room| room.server_ok),
             server_unset: s.room.as_ref().is_none_or(|room| room.worker.is_empty()),
             server_editable: s.room.as_ref().is_some_and(|room| room.stage == Stage::Start),
@@ -1736,7 +1736,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             }),
             relay_off: s.room.as_ref().is_some_and(|room| room.relay == Relay::Off),
             relay_text: s.room.as_ref().map(|room| room.relay_text.clone()).unwrap_or_default(),
-            relay_status: s.room.as_ref().map(|room| room.relay_status.clone()).unwrap_or_default(),
+            relay_status: s.room.as_ref().map(|room| t_text(&room.relay_status)).unwrap_or_default(),
             relay_shown: s.room.as_ref().map_or_else(String::new, |room| relay_words(&room.relay)),
             name: s.name.clone(),
             codec: codec_status(s),
@@ -2924,12 +2924,9 @@ fn room_at_start(worker: String, relay: Relay, from: &str) -> RoomSession {
     room.checked_at = 0;
     room.server_pending = !room.worker.is_empty();
     room.server_status = if room.worker.is_empty() {
-        t_text(&no_server_notice())
+        no_server_notice()
     } else {
-        t_args(
-            "azmeet-asking-server-from",
-            &[("server", Arg::from(room.worker.as_str())), ("from", Arg::from(from))],
-        )
+        say("azmeet-asking-server-from", &[("server", Arg::from(room.worker.as_str())), ("from", Arg::from(from))])
     };
     room
 }

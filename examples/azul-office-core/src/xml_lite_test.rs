@@ -78,3 +78,50 @@ fn text_that_is_no_xml_gives_nothing_and_no_panic() {
     assert_eq!(attr("<a b='open", "b"), None);
     assert_eq!(plain("<a><b/>text</a>"), "text");
 }
+
+#[test]
+fn a_text_whose_elements_all_close_is_balanced() {
+    assert_eq!(balance(""), Ok(()));
+    assert_eq!(balance("text only"), Ok(()));
+    assert_eq!(balance(r#"<?xml version="1.0"?><a x="1"><b/><c y='>'>t &gt; u</c></a>"#), Ok(()), "a > in a value or in text closes nothing");
+    assert_eq!(balance("<a><!-- <b> --><![CDATA[ <c> ]]></a>"), Ok(()), "comments and CDATA hold no tags");
+    assert_eq!(balance("<!DOCTYPE a [ <!ENTITY e \"v\"> ]><a>&e;</a>"), Ok(()));
+    assert_eq!(balance("<w:p><w:r></w:r ></w:p>"), Ok(()), "an end tag may have a space before its >");
+}
+
+#[test]
+fn the_first_thing_that_does_not_close_is_named() {
+    assert_eq!(balance("<a><b></a>"), Err("b is closed by a".to_string()));
+    assert_eq!(balance("<a><table:table><t:row/></a>"), Err("table:table is closed by a".to_string()));
+    assert_eq!(balance("<a>"), Err("a is not closed".to_string()));
+    assert_eq!(balance("<a><b></b>"), Err("a is not closed".to_string()));
+    assert_eq!(balance("</a>"), Err("a closes nothing".to_string()));
+    assert_eq!(balance("<a></a></a>"), Err("a closes nothing".to_string()));
+    assert_eq!(balance("<a><b"), Err("the text ends inside a tag".to_string()));
+    assert_eq!(balance("<a><!-- never ended"), Err("the text ends inside a tag".to_string()));
+}
+
+#[test]
+fn nesting_deeper_than_any_file_is_refused_and_not_followed() {
+    let deep = "<a>".repeat(5_000);
+    assert!(balance(&deep).expect_err("too deep").contains("deep"));
+    let fine = format!("{}{}", "<a>".repeat(4_000), "</a>".repeat(4_000));
+    assert_eq!(balance(&fine), Ok(()));
+}
+
+#[test]
+fn a_text_cut_or_bent_anywhere_is_a_result_and_never_a_panic() {
+    let xml = r#"<?xml version="1.0"?><a x="1"><!-- c --><b y='2'>t</b><![CDATA[ x ]]><c/></a>"#;
+    for len in 0..=xml.len() {
+        if let Some(cut) = xml.get(..len) {
+            let _ = balance(cut);
+        }
+    }
+    for at in 0..xml.len() {
+        let mut bytes = xml.as_bytes().to_vec();
+        bytes[at] = b'<';
+        let _ = balance(&String::from_utf8_lossy(&bytes));
+        bytes[at] = b'>';
+        let _ = balance(&String::from_utf8_lossy(&bytes));
+    }
+}

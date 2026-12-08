@@ -134,6 +134,7 @@ azcalendar-agenda-today = Heute, { $day }
 azcalendar-agenda-tomorrow = Morgen, { $day }
 azcalendar-dismiss = Schließen
 azcalendar-empty-calendar = Dieser Kalender hat noch keine Termine: Klicke auf eine Uhrzeit, um einen anzulegen, oder importiere eine iCalendar-Datei (.ics).
+azcalendar-empty-calendar-touch = Dieser Kalender hat noch keine Termine: Tippe auf eine Uhrzeit, um einen anzulegen, oder importiere eine iCalendar-Datei (.ics).
 azcalendar-import-more = Importieren…
 azcalendar-back = Zurück
 azcalendar-forward = Vor

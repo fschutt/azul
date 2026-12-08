@@ -164,3 +164,75 @@ fn a_blit_carries_each_mover_whatever_order_the_list_names_them_in() {
     assert_eq!(pixel(&frame, 25, 10), BLUE, "the blue item, 20..80");
     assert_eq!(pixel(&frame, 70, 10), BLUE);
 }
+
+// ============================== scroll_shift_region with a hostile offset ====================
+
+/// A scroll offset an app wrote as `1e30` saturates the whole-pixel shift at the ends of the
+/// `i32` range: `abs` of `i32::MIN` and the difference of the two ends overflowed (a dev build
+/// panicked). A shift that large is larger than any clip: the clip is repainted whole and
+/// nothing is moved.
+#[test]
+fn a_hostile_scroll_offset_repaints_the_clip_and_moves_nothing() {
+    let clip = rect(0.0, 0.0, 40.0, 30.0);
+    // (delta, new offset): the shift is new minus (new minus delta), each end on its own.
+    let cases: [((f32, f32), (f32, f32)); 7] = [
+        ((0.0, -1e30), (0.0, -1e30)),
+        ((-1e30, 0.0), (-1e30, 0.0)),
+        ((0.0, 2e30), (0.0, 1e30)),
+        ((0.0, -2e30), (0.0, -1e30)),
+        ((2e30, 2e30), (1e30, 1e30)),
+        ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN)),
+        ((f32::INFINITY, f32::NEG_INFINITY), (0.0, 0.0)),
+    ];
+    for (delta, new_offset) in cases {
+        let mut pixmap = AzulPixmap::new(40, 30).expect("a pixmap");
+        let (strips, moved) = scroll_shift_region_moved(&mut pixmap, &clip, delta, new_offset, 2.0);
+        assert_eq!(strips, vec![clip], "delta {delta:?} to {new_offset:?}: the clip is repainted");
+        assert_eq!(moved, None, "delta {delta:?} to {new_offset:?}: no pixel is moved");
+    }
+}
+
+// ============================== snap_scroll_offset ====================
+
+/// A frame is painted at a whole device pixel. At a dpi of 1 that is a whole logical pixel, at
+/// 2 a half one.
+#[test]
+fn a_scroll_offset_is_rounded_to_a_whole_device_pixel() {
+    assert_eq!(snap_scroll_offset((59.6, 0.4), 1.0), (60.0, 0.0));
+    assert_eq!(snap_scroll_offset((59.4, 0.6), 1.0), (59.0, 1.0));
+    assert_eq!(snap_scroll_offset((59.6, 0.2), 2.0), (59.5, 0.0));
+    assert_eq!(snap_scroll_offset((59.8, 0.3), 2.0), (60.0, 0.5));
+    assert_eq!(snap_scroll_offset((-59.6, -0.4), 1.0), (-60.0, 0.0));
+}
+
+/// Two offsets inside one device pixel snap to the same value, at any dpi, and snapping again
+/// changes nothing. That is what makes the paint of a held frame the paint of a fresh one.
+#[test]
+fn offsets_inside_one_device_pixel_snap_alike() {
+    for dpi in [1.0_f32, 1.25, 1.5, 2.0, 3.0] {
+        let before = snap_scroll_offset((0.0, 119.7 / dpi), dpi);
+        let after = snap_scroll_offset((0.0, 120.3 / dpi), dpi);
+        assert_eq!(before, after, "dpi {dpi}: 119.7 and 120.3 device px are one pixel");
+        assert_eq!(snap_scroll_offset(before, dpi), before, "dpi {dpi}: a second snap");
+    }
+}
+
+/// A dpi that is zero, negative or not a number leaves the offset as it is.
+#[test]
+fn a_dpi_that_is_not_a_positive_number_leaves_the_offset_alone() {
+    for dpi in [0.0_f32, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(snap_scroll_offset((59.6, 0.4), dpi), (59.6, 0.4), "dpi {dpi}");
+    }
+}
+
+/// Every frame of a map snaps, and the keys stay.
+#[test]
+fn a_map_of_offsets_snaps_every_frame() {
+    let mut offsets = ScrollOffsetMap::new();
+    offsets.insert(3, (0.0, 59.6));
+    offsets.insert(9, (10.4, 0.0));
+    let snapped = snap_scroll_offsets(&offsets, 1.0);
+    assert_eq!(snapped.len(), 2);
+    assert_eq!(snapped.get(&3), Some(&(0.0, 60.0)));
+    assert_eq!(snapped.get(&9), Some(&(10.0, 0.0)));
+}

@@ -65,6 +65,13 @@ for row in range(36, 42):
         ICON[at:at + 3] = bytes((31, 90, 107))
 DARK_SPLASH_WITH_ICON = bytes(ICON)
 DARK_PAGE = sig((18, 20, 22), (36, 40, 44))
+# the same window with the icon of Android 16: a plate about a tenth of the samples (run 47889673393, lab36/AzWidgets-dark/strip.png)
+BIG_ICON = bytearray(sig((0, 0, 0)))
+for row in range(32, 52):
+    for col in range(12, 28):
+        at = (row * q.COLS + col) * 3
+        BIG_ICON[at:at + 3] = bytes((250, 250, 250))
+DARK_SPLASH_WITH_BIG_ICON = bytes(BIG_ICON)
 LIGHT_PAGE = sig((238, 233, 220), (255, 255, 255))
 
 
@@ -148,6 +155,11 @@ class NightTests(unittest.TestCase):
         self.assertEqual(lab.dark_kind(DARK_SPLASH), "B")
         self.assertIsNone(lab.dark_kind(DARK_PAGE), "a page of cards is a picture")
         self.assertIsNone(lab.dark_kind(LIGHT_PAGE))
+
+    def test_the_big_icon_of_a_newer_android_is_still_the_starting_window(self):
+        self.assertEqual(lab.dark_kind(DARK_SPLASH_WITH_BIG_ICON), "S")
+        labels = lab.label_frames([LAUNCHER] * 2 + [DARK_SPLASH_WITH_BIG_ICON] * 8 + [DARK_PAGE] * 4, night=True)
+        self.assertEqual(lab.runs_text(labels), "L2 S8 2x4")
 
     def test_a_night_start_with_the_window_held_has_no_black(self):
         labels = lab.label_frames([LAUNCHER] * 2 + [DARK_SPLASH_WITH_ICON] * 8 + [DARK_PAGE] * 4, night=True)

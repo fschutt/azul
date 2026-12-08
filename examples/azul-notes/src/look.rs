@@ -1,25 +1,25 @@
-//! The colours of what AzNotes draws itself (the editor's paper and text,
+//! The colors of what AzNotes draws itself (the editor's paper and text,
 //! the sheets over the window), per app theme and mode. The shell, the list
 //! and every widget follow the app theme (flat / flora) and the mode
 //! themselves.
 //!
 //! FLAT keeps AzNotes' own palette: a white page, a blue accent, its own
-//! title row colour. FLORA is flora's (`doc/templates/flora.css`), named by
-//! the `system:` colour keywords, which the engine resolves to flora's
+//! title row color. FLORA is flora's (`doc/templates/flora.css`), named by
+//! the `system:` color keywords, which the engine resolves to flora's
 //! tokens under flora - the field paper, the ink, the rules, the stone of
 //! the theme's spin, the brass link ink - so the editor's paper and the
 //! sheets sit in the same room as the flora widgets around them and a spin
-//! recolours the accent. The few colours without a keyword (the sheets'
+//! recolors the accent. The few colors without a keyword (the sheets'
 //! dusk, the danger ink) are flora.css's by mode. Flora's text is Garamond:
 //! the editor's text inherits it from the theme scope, at flora's reading
 //! size ([`TextSize::px_for`]).
 
-/// One look's colours, as CSS colour strings.
+/// One look's colors, as CSS color strings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
     pub dark: bool,
     /// Flora: the title row and the type follow the theme; flat paints its
-    /// own title row colour.
+    /// own title row color.
     pub flora: bool,
     /// The editor's paper.
     pub paper: &'static str,
@@ -40,7 +40,7 @@ pub struct Look {
     pub error: &'static str,
     /// A sheet's corner radius (flora: nothing rounder than 5px).
     pub sheet_radius: &'static str,
-    /// The chrome's colour as RGB, for a widget that takes a ColorU; flat
+    /// The chrome's color as RGB, for a widget that takes a ColorU; flat
     /// only. Unused: the window has no title row.
     pub chrome_rgb: (u8, u8, u8),
     pub text_rgb: (u8, u8, u8),
@@ -224,10 +224,10 @@ mod tests {
     }
 
     #[test]
-    fn the_flora_look_names_the_theme_s_colours_never_a_white_field() {
+    fn the_flora_look_names_the_theme_s_colors_never_a_white_field() {
         for look in [FLORA_LIGHT, FLORA_DARK] {
-            for colour in [look.paper, look.text, look.muted, look.line, look.accent, look.link, look.sheet] {
-                assert!(colour.starts_with("system:"), "{colour}: the theme's colour, by keyword");
+            for color in [look.paper, look.text, look.muted, look.line, look.accent, look.link, look.sheet] {
+                assert!(color.starts_with("system:"), "{color}: the theme's color, by keyword");
             }
             assert_ne!(look.paper, "#ffffff");
             assert_eq!(look.sheet_radius, "5px", "nothing rounder than 5px in flora");

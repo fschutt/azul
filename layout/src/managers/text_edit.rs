@@ -1418,6 +1418,19 @@ impl TextEditManager {
         self.cross_block.as_ref()
     }
 
+    /// Whether any text is selected: a range of the editing session, or a selection across
+    /// blocks (a drag over two paragraphs, Ctrl+A over a document of several). A caret is not a
+    /// selection.
+    #[must_use]
+    pub fn has_selected_text(&self) -> bool {
+        self.cross_block.is_some()
+            || self.multi_cursor.as_ref().is_some_and(|mc| {
+                mc.selections
+                    .iter()
+                    .any(|s| matches!(&s.selection, Selection::Range(_)))
+            })
+    }
+
     /// Every range selection of the current editing session.
     ///
     /// `None` when there is no session, the session's node is detached, or the

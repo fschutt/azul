@@ -698,3 +698,26 @@ fn a_sieve_script_is_uploaded_made_and_activated_or_replaced() {
     assert_eq!(script.asked().len(), 1);
     assert!(jmap.sieve_scripts().unwrap().is_empty());
 }
+
+#[test]
+fn an_address_is_taken_apart_and_only_https_or_this_computer_is_taken() {
+    assert_eq!(
+        parse_address("https://mail.example.org/jmap/eventsource/?types=Email&ping=30#x").unwrap(),
+        Address {
+            tls: true,
+            host: String::from("mail.example.org"),
+            port: 443,
+            target: String::from("/jmap/eventsource/?types=Email&ping=30"),
+        }
+    );
+    let local = parse_address("http://127.0.0.1:8080/es").unwrap();
+    assert_eq!((local.tls, local.host.as_str(), local.port, local.target.as_str()), (false, "127.0.0.1", 8080, "/es"));
+    let v6 = parse_address("http://[::1]:9/es").unwrap();
+    assert_eq!((v6.host.as_str(), v6.port), ("::1", 9));
+    assert_eq!(parse_address("https://example.org").unwrap().target, "/");
+    assert!(parse_address("http://mail.example.org/es").is_err(), "the sign-in does not go over http");
+    assert!(parse_address("https://example.org:0/es").is_err());
+    assert!(parse_address("https://example.org:notaport/es").is_err());
+    assert!(parse_address("not an address").is_err());
+}
+

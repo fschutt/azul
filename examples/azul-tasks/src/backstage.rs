@@ -32,7 +32,7 @@ use azul_appkit::l10n::{label, t, t_args, t_label, Arg};
 
 use crate::{
     appearance,
-    chrome::Command,
+    chrome::COMMANDS,
     ids,
     state::{Page, Tasks},
     views,
@@ -53,9 +53,9 @@ const WEEK_STARTS: [(Weekday, &str); 3] = [
 ];
 
 const PAGE: &str = "display: flex; flex-direction: column; gap: 10px; padding: 24px 32px; \
-                    flex-grow: 1; min-height: 0px; overflow-y: auto;";
-const TEXT: &str = "font-size: 13px;";
-const SOFT: &str = "font-size: 12px; color: system:secondary-text;";
+                    flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto;";
+const TEXT: &str = "font-size: 0.8125rem;";
+const SOFT: &str = "font-size: 0.75rem; color: system:secondary-text;";
 
 /// Keys of the resources (or words as they are), said.
 fn strings(items: &[&str]) -> StringVec {
@@ -74,13 +74,24 @@ fn row(control: Dom, text: &str) -> Dom {
         .with_child(line(text, SOFT))
 }
 
-/// A section of the settings with its title (a key) said.
-fn section(title: &str, content: Dom) -> ShellSettingsSection {
-    ShellSettingsSection::create(label(title), content)
+/// A section of the settings: its title (a key of the resources) and what it holds. A desktop shows
+/// them as the sections of `ShellSettingsLayout`, a phone one under the other.
+struct Part {
+    title: &'static str,
+    content: Dom,
 }
 
-/// The FILE backstage on `page`; `theme` and `dark` are the window's.
+fn section(title: &'static str, content: Dom) -> Part {
+    Part { title, content }
+}
+
+/// The FILE pages on `page`; `theme` and `dark` are the window's. A desktop has the backstage (its
+/// navigation column and the page); a phone one column: a back button over the pages' names, the page
+/// under them (the settings' categories one under the other).
 pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -> Dom {
+    if s.phone {
+        return phone_page(s, app, page, theme);
+    }
     let items: Vec<BackstageNavItem> = Page::ALL
         .iter()
         .map(|p| BackstageNavItem::create(label(p.label())))
@@ -97,6 +108,64 @@ pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -
         .with_content(content)
         .dom()
         .with_id(ids::BACKSTAGE)
+}
+
+/// A phone's file page: a back button and the names of the pages in one row, the page under it.
+fn phone_page(s: &Tasks, app: &RefAny, page: Page, theme: &str) -> Dom {
+    let body = match page {
+        Page::Settings => settings_stacked(s, app, theme),
+        Page::Shortcuts => shortcuts(),
+        Page::About => about(s),
+    };
+    let names: Vec<&str> = Page::ALL.iter().map(|p| p.label()).collect();
+    let top = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 8px 12px; flex-shrink: 0;")
+        .with_child(
+            Button::create("")
+                .with_icon("arrow_back")
+                .with_on_click(app.clone(), on_back as ButtonOnClickCallbackType)
+                .dom()
+                .with_accessibility_name(label("aztasks-back")),
+        )
+        .with_child(
+            Segmented::create(strings(&names))
+                .with_selected_index(Page::ALL.iter().position(|p| *p == page).unwrap_or(0))
+                .with_on_change(app.clone(), on_page_segment as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_accessibility_name(label("aztasks-file-pages"))
+                .with_css("flex-grow: 1; min-width: 0px;"),
+        );
+    Dom::create_div()
+        .with_id(ids::BACKSTAGE)
+        .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_child(top)
+        .with_child(
+            Dom::create_div()
+                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;")
+                .with_child(body),
+        )
+}
+
+/// The settings on a phone: every category's sections, each under its title, in one column (the
+/// categories' list of the desktop has no room beside them).
+fn settings_stacked(s: &Tasks, app: &RefAny, theme: &str) -> Dom {
+    let mut column = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; gap: 10px; padding: 8px 16px 24px 16px;");
+    for parts in [
+        general(s, app),
+        reminder_settings(s, app),
+        appearance_settings(app, theme, s.appearance.mode, s.language),
+        data(s, app),
+    ] {
+        for part in parts {
+            column.add_child(
+                Dom::create_h3_with_text(label(part.title))
+                    .with_css("font-size: 0.9375rem; font-weight: bold; margin: 8px 0px 0px 0px;"),
+            );
+            column.add_child(part.content);
+        }
+    }
+    column
 }
 
 // ==== Settings ====
@@ -116,15 +185,15 @@ fn settings(s: &Tasks, app: &RefAny, theme: &str, _dark: bool) -> Dom {
         (3, data(s, app)),
     ] {
         if searching || category == s.settings_category {
-            for section in sections {
-                layout = layout.with_section(section);
+            for part in sections {
+                layout = layout.with_section(ShellSettingsSection::create(label(part.title), part.content));
             }
         }
     }
     layout.dom()
 }
 
-fn general(s: &Tasks, app: &RefAny) -> Vec<ShellSettingsSection> {
+fn general(s: &Tasks, app: &RefAny) -> Vec<Part> {
     let order = views::lists_in_nav_order(&s.lists);
     let names: Vec<AzString> = order.iter().map(|&i| AzString::from(s.lists[i].name.as_str())).collect();
     let current = s.default_list();
@@ -171,7 +240,7 @@ fn general(s: &Tasks, app: &RefAny) -> Vec<ShellSettingsSection> {
     ]
 }
 
-fn reminder_settings(s: &Tasks, app: &RefAny) -> Vec<ShellSettingsSection> {
+fn reminder_settings(s: &Tasks, app: &RefAny) -> Vec<Part> {
     let time = s.settings.reminder_time;
     let (available, why) = &s.os_notifications;
     // `why`: the system's own words.
@@ -226,7 +295,7 @@ fn appearance_settings(
     theme: &str,
     mode: ModePref,
     language: LanguagePref,
-) -> Vec<ShellSettingsSection> {
+) -> Vec<Part> {
     let languages: Vec<&str> = LanguagePref::ALL.iter().map(|l| l.key()).collect();
     vec![
         section(
@@ -259,7 +328,7 @@ fn appearance_settings(
     ]
 }
 
-fn data(s: &Tasks, app: &RefAny) -> Vec<ShellSettingsSection> {
+fn data(s: &Tasks, app: &RefAny) -> Vec<Part> {
     let mut contents = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 4px;")
         .with_child(line(
@@ -354,10 +423,9 @@ fn shortcuts() -> Dom {
     let mut page = Dom::create_div()
         .with_id(ids::SHORTCUTS)
         .with_css(PAGE)
-        .with_child(Dom::create_h2_with_text(label("aztasks-cmd-shortcuts")).with_css("font-size: 20px;"));
-    let mut rows: Vec<(String, String)> = Command::ALL
+        .with_child(Dom::create_h2_with_text(label("aztasks-cmd-shortcuts")).with_css("font-size: 1.25rem;"));
+    let mut rows: Vec<(String, String)> = COMMANDS
         .iter()
-        .chain(std::iter::once(&Command::Palette))
         .filter(|c| !c.shortcut().is_empty())
         .map(|c| (c.shown_shortcut(cfg!(target_os = "macos")), c.label()))
         .collect();
@@ -376,8 +444,8 @@ fn shortcuts() -> Dom {
     for (keys, what) in rows {
         page.add_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; gap: 16px;")
-                .with_child(Dom::create_span_with_text(keys).with_css("min-width: 220px; font-weight: bold; font-size: 13px;"))
+                .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 4px 16px;")
+                .with_child(Dom::create_span_with_text(keys).with_css("min-width: 12rem; font-weight: bold; font-size: 0.8125rem;"))
                 .with_child(Dom::create_span_with_text(what).with_css(TEXT)),
         );
     }
@@ -389,7 +457,7 @@ fn about(s: &Tasks) -> Dom {
     Dom::create_div()
         .with_id(ids::ABOUT)
         .with_css(PAGE)
-        .with_child(Dom::create_h2_with_text("AzTasks").with_css("font-size: 24px;"))
+        .with_child(Dom::create_h2_with_text("AzTasks").with_css("font-size: 1.5rem;"))
         .with_child(line(
             t_args("aztasks-about-version", &[("version", Arg::from(env!("CARGO_PKG_VERSION")))]),
             TEXT,
@@ -417,6 +485,15 @@ extern "C" fn on_nav(mut data: RefAny, _info: CallbackInfo, index: usize) -> Upd
         return Update::DoNothing;
     };
     s.page = Page::ALL.get(index).copied();
+    Update::RefreshDom
+}
+
+/// A phone's names of the pages: the page chosen.
+extern "C" fn on_page_segment(mut data: RefAny, _info: CallbackInfo, state: SegmentedState) -> Update {
+    let Some(mut s) = data.downcast_mut::<Tasks>() else {
+        return Update::DoNothing;
+    };
+    s.page = Page::ALL.get(state.selected_index).copied();
     Update::RefreshDom
 }
 
@@ -587,19 +664,9 @@ extern "C" fn on_import(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
-/// Export: the list shown into the data tree, through the write queue.
+/// Export: the list shown into the data tree, through the write queue (`chrome::export_list`).
 extern "C" fn on_export(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        let (key, count) = s.export_tasks(crate::state::now(), &crate::state::local_to_utc);
-        println!("AZTASKS_EXPORTED {count} {key}");
-        s.io_message = t_args(
-            "aztasks-exported",
-            &[
-                ("count", Arg::from(count)),
-                ("path", Arg::from(s.root.join(&key).display().to_string())),
-            ],
-        );
-    })
+    crate::with_tasks(&mut data, &mut info, crate::chrome::export_list)
 }
 
 extern "C" fn on_sample(mut data: RefAny, mut info: CallbackInfo) -> Update {

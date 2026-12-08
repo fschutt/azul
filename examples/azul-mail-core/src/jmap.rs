@@ -253,6 +253,51 @@ fn check_url(url: &str) -> Result<(), JmapError> {
     }
 }
 
+/// Where a server's stream is: what a client needs to open a connection to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    /// `https`: the connection is encrypted. `http` is only for this computer.
+    pub tls: bool,
+    pub host: String,
+    pub port: u16,
+    /// The path and the query, starting with `/`.
+    pub target: String,
+}
+
+/// The parts of the absolute address `url`, which is `https`, or `http` to this computer: the sign-in goes nowhere else.
+///
+/// # Errors
+///
+/// The address is none, is not `https`, or names a port that is none.
+pub fn parse_address(url: &str) -> Result<Address, JmapError> {
+    check_url(url)?;
+    let (scheme, authority, rest) =
+        split_url(url).ok_or_else(|| JmapError::Protocol(format!("{url:?} is not an address of a server")))?;
+    let tls = scheme.eq_ignore_ascii_case("https");
+    let host = host_of(authority);
+    let after_host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let port_text = match after_host.strip_prefix('[') {
+        Some(inner) => inner.split_once("]:").map(|(_, p)| p),
+        None => after_host.rsplit_once(':').map(|(_, p)| p),
+    };
+    let port = match port_text {
+        Some(text) => text
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| JmapError::Protocol(format!("{url:?} names a port that is none")))?,
+        None if tls => 443,
+        None => 80,
+    };
+    let rest = rest.split('#').next().unwrap_or_default();
+    let target = if rest.starts_with('/') {
+        rest.to_string()
+    } else {
+        format!("/{rest}")
+    };
+    Ok(Address { tls, host, port, target })
+}
+
 /// The URL `location` names when the call went to `from`: absolute, or an absolute path on the same server.
 fn resolve(from: &str, location: &str) -> Result<String, JmapError> {
     if location.contains("://") {
@@ -669,6 +714,19 @@ impl Jmap {
         )?;
         let list = args.get("list").and_then(Value::as_array).cloned().unwrap_or_default();
         Ok((list.iter().filter_map(parse_mailbox).collect(), text(&args, "state")))
+    }
+
+    /// The address of the server's event stream (RFC 8620 section 7.3) for the object `types` (`Email`, `Mailbox`),
+    /// with the server told to send a ping every `ping_seconds` (0: none), and the `Authorization` header to open
+    /// it with. `None`: the server has no push.
+    #[must_use]
+    pub fn event_source(&self, types: &[&str], ping_seconds: u32) -> Option<(String, String)> {
+        let template = self.session.event_source_url.as_deref()?;
+        let url = template
+            .replace("{types}", &types.join(","))
+            .replace("{closeafter}", "no")
+            .replace("{ping}", &ping_seconds.to_string());
+        Some((url, self.authorization.clone()))
     }
 
     /// What changed in the mailboxes since `state`.

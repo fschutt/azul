@@ -134,6 +134,7 @@ azcalendar-agenda-today = Today, { $day }
 azcalendar-agenda-tomorrow = Tomorrow, { $day }
 azcalendar-dismiss = Dismiss
 azcalendar-empty-calendar = This calendar has no events yet: click a time to make one, or import an iCalendar (.ics) file.
+azcalendar-empty-calendar-touch = This calendar has no events yet: tap a time to make one, or import an iCalendar (.ics) file.
 azcalendar-import-more = Import…
 azcalendar-back = Back
 azcalendar-forward = Forward

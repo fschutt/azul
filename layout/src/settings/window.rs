@@ -56,7 +56,18 @@ pub struct WindowSettings {
     pub walk_scroll_boxes: bool,
     /// `AZ_SCROLL_DEBUG=1`: a per-event and per-tick trace of the scroll pipeline.
     pub scroll_debug: bool,
+    /// `AZ_MAX_VIRTUAL_VIEW_EXTENT`: the largest extent, in logical pixels, that a virtual
+    /// view may claim for its document and for its window of rows, per axis, and how far from
+    /// the origin that window may lie. A callback that reports more is held to it, with one
+    /// diagnostic per view. The default is [`DEFAULT_MAX_VIRTUAL_VIEW_EXTENT`]; `0` is no
+    /// limit, for a library job that means it. A value that is not a whole number is the
+    /// default.
+    pub max_virtual_view_extent: u32,
 }
+
+/// Where a 32-bit float stops counting whole pixels (2^24). A document taller than this has
+/// rows that no longer sit on a pixel, so no view can mean more than this by an extent.
+pub const DEFAULT_MAX_VIRTUAL_VIEW_EXTENT: u32 = 1 << 24;
 
 impl WindowSettings {
     /// What the environment `env` asks for; an empty environment asks for the shipping paths
@@ -84,6 +95,10 @@ impl WindowSettings {
             trace_hit: env.is_set("AZ_TRACE_HIT"),
             walk_scroll_boxes: env.is_set("AZ_WALK_SCROLL_BOXES"),
             scroll_debug: env.var("AZ_SCROLL_DEBUG").is_some_and(|v| v == "1"),
+            max_virtual_view_extent: env
+                .var("AZ_MAX_VIRTUAL_VIEW_EXTENT")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(DEFAULT_MAX_VIRTUAL_VIEW_EXTENT),
         }
     }
 }

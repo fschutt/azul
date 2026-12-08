@@ -1,4 +1,4 @@
-<widget class="CellGrid" stage="540x0">
+<widget class="CellGrid" stage="724x0">
   <field name="row_count" value="10"/>
   <field name="column_count" value="6"/>
   <field name="id"/>

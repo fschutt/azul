@@ -26,13 +26,16 @@ pub mod app;
 mod backstage;
 pub mod commands;
 pub mod docx;
+pub mod exporting;
 pub mod ids;
+pub mod jobs;
 pub mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod model;
 pub mod nav;
 pub mod office;
+pub mod opening;
 pub mod pages;
 pub mod paginate;
 mod place;
@@ -121,30 +124,6 @@ pub static SHORTCUTS: [Shortcut; 16] = [
 
 // ==== Start ====
 
-/// Reads a file named on the command line as a document to import (at
-/// start, before the window - not from a callback), through the kit's one
-/// way to read a file outside the data tree.
-fn import_at_start(path: &std::path::Path) -> Option<azul::widgets::RichTextDoc> {
-    // the same cap as every file that comes in from outside (`commands::open_external`)
-    if let Some(sentence) = azul_appkit::share::open_refusal_at(path, commands::OPEN_CAP_BYTES) {
-        eprintln!("[azwriter] {sentence}");
-        return None;
-    }
-    let read = azul_appkit::files::read_outside(path).map(Some);
-    match commands::imported(&path.display().to_string(), read) {
-        Ok(imported) => {
-            if let Some(lost) = &imported.lost {
-                eprintln!("[azwriter] {lost}");
-            }
-            Some(imported.doc)
-        }
-        Err(e) => {
-            eprintln!("[azwriter] {e}");
-            None
-        }
-    }
-}
-
 pub fn start() {
     let args = match AppArgs::from_env(&SPEC) {
         Ok(a) => a,
@@ -174,10 +153,8 @@ pub fn start() {
     }
     let mut st = AppState::new(kit_ref.clone(), data_root, args.sample);
     st.open.push(DocumentModel::untitled(model::new_document_id()));
-    if let Some(doc) = args.files.first().and_then(|p| import_at_start(p)) {
-        commands::show_document(&mut st, DocumentModel::from_doc(model::new_document_id(), doc, String::new()));
-        st.save_on_start = true;
-    }
+    // A file named on the command line opens like a file the person picked, once the window is up: it is never read before the window.
+    st.start_file = args.files.first().cloned();
     match args.screen.as_deref() {
         Some("open") => {
             st.screen = Screen::Backstage;
@@ -328,14 +305,15 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let st = &mut *guard;
     kit::on_window_created(&st.kit, &mut info);
     commands::list_documents(st, &mut info, &app);
-    if st.save_on_start {
-        st.save_on_start = false;
-        commands::save(st, &mut info, &app, storage::tag::SAVE);
+    if let Some(path) = st.start_file.take() {
+        commands::open_external(st, &mut info, &app, &path);
     }
     // The pagination keeps up with the document (one at a time).
     let timer = Timer::create(app.clone(), pagination_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(400)));
     info.add_timer(TimerId::unique(), timer);
+    // What the app said stays for the time its length asks, then the timer takes it away.
+    azul_appkit::notice::watch::<AppState>(&app, &mut info);
     // The app's life: the open document is written when the app leaves the foreground.
     info.set_lifecycle_handler(app.clone(), on_lifecycle);
     // What the system hands to the app (a file shared to it, "Open with"): the files open like a file the person picked.

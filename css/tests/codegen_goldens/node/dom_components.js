@@ -15,9 +15,10 @@ function renderCard(title = "Hello", tag = "New") {
         .withChild(renderBadge(tag));
 }
 
-// not expressible with the Node bindings: Button.dom: this DOM export builds through the wrapper classes of Dom / SmallAriaInfo
 function renderUi() {
-    return undefined;
+    return azul.Dom.createBody()
+        .withChild(renderCard("Hi", "Beta"))
+        .withChild(azul.Button.create("OK").dom());
 }
 
 module.exports = { renderBadge, renderCard, renderUi };

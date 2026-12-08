@@ -5,6 +5,8 @@
 //! This crate is that edge.
 //!
 //! - [`open`]: what a file is. Packages, old binary files, files with a password and files of other families are told apart by their bytes.
+//! - [`odf`] (feature `odf`): OpenDocument text files and presentations, read into the models and written as the package of the family.
+//! - [`recover`]: a zip whose end is missing or whose list of parts is damaged, read from its start: the whole parts make the package.
 //! - [`names`]: part names written the standard way (backslashes, other case, a main part in another place), so such a file opens.
 //! - [`patch`]: a lossless save. The package is kept, only the parts that changed are written again, the others are copied byte for byte.
 //! - [`package`]: what is inside an OOXML zip, checked before anything reads it. Size, entries and zip bombs are limited.
@@ -35,6 +37,12 @@ pub mod text_patch;
 pub mod docx_peek;
 #[cfg(feature = "docx")]
 pub mod docx_read;
+#[cfg(feature = "odf")]
+pub mod odf;
+#[cfg(feature = "calamine")]
+mod biff_dims;
+#[cfg(any(feature = "crypto", feature = "calamine"))]
+mod cfb_map;
 pub mod names;
 pub mod open;
 pub mod package;
@@ -46,6 +54,7 @@ pub mod pptx;
 pub mod pptx_peek;
 #[cfg(feature = "pptx")]
 pub mod pptx_read;
+pub mod recover;
 pub mod report;
 #[cfg(feature = "calamine")]
 pub mod sheets_import;
@@ -55,4 +64,6 @@ pub mod xlsx_patch;
 pub mod xlsx_peek;
 pub mod xlsx_scan;
 pub mod xlsx_style;
+#[cfg(feature = "crypto")]
+mod xls_crypt;
 pub mod xml_lite;

@@ -1,4 +1,5 @@
-//! Waiting for the server to say that a folder changed: IMAP IDLE (RFC 2177), so that new mail shows
+//! Waiting for the server to say that a folder changed: IMAP IDLE (RFC 2177) and, for a JMAP account, the server's
+//! event stream ([`crate::event_stream`]), so that new mail shows
 //! within a second or two instead of at the next five-minute Send / Receive. No azul types: tested
 //! without a window; `ui_watch.rs` runs it on an azul Thread for the folder the window shows.
 //!
@@ -25,6 +26,34 @@ pub enum Ended {
     Unsupported,
 }
 
+/// What can be waited on for the server's word: a connection that opens a folder and then waits.
+pub trait Waiter {
+    /// Opens the folder `server_name` (IMAP) or the stream of the account (JMAP).
+    ///
+    /// # Errors
+    ///
+    /// The server refused the folder or the connection broke.
+    fn open(&mut self, server_name: &str) -> Result<(), SyncError>;
+
+    /// Waits at most `slice` for the server to say that the folder changed.
+    ///
+    /// # Errors
+    ///
+    /// The connection broke.
+    fn wait(&mut self, slice: Duration) -> Result<IdleEvent, SyncError>;
+}
+
+/// A source of mail waits with IDLE.
+impl<T: MailSource + ?Sized> Waiter for T {
+    fn open(&mut self, server_name: &str) -> Result<(), SyncError> {
+        self.select(server_name).map(|_| ())
+    }
+
+    fn wait(&mut self, slice: Duration) -> Result<IdleEvent, SyncError> {
+        self.idle_wait(slice)
+    }
+}
+
 /// Opens the folder `server_name` and waits for changes: `changed` is called for each one and
 /// answers whether anybody listens still; `stop` is asked before every slice.
 ///
@@ -32,18 +61,18 @@ pub enum Ended {
 ///
 /// The server refused the folder or the connection broke.
 pub fn watch(
-    source: &mut dyn MailSource,
+    source: &mut dyn Waiter,
     server_name: &str,
     slice: Duration,
     stop: &mut dyn FnMut() -> bool,
     changed: &mut dyn FnMut() -> bool,
 ) -> Result<Ended, SyncError> {
-    source.select(server_name)?;
+    source.open(server_name)?;
     loop {
         if stop() {
             return Ok(Ended::Stopped);
         }
-        match source.idle_wait(slice)? {
+        match source.wait(slice)? {
             IdleEvent::Unsupported => return Ok(Ended::Unsupported),
             IdleEvent::Quiet => {}
             IdleEvent::Changed => {

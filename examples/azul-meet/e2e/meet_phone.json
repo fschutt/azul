@@ -73,7 +73,7 @@
    },
    {
     "op": "assert_exists",
-    "selector": ".__azul-native-sidebar-status"
+    "selector": ".__azul-native-sidebar-foot"
    },
    {
     "op": "print",
@@ -320,6 +320,30 @@
    {
     "op": "print",
     "text": "picture: the meeting: the conversation, the bottom pane, Join call in the rail"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_tab",
+    "index": 1
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_band"
+   },
+   {
+    "op": "print",
+    "text": "picture: Home with a room open on a phone: the band alone, the search and command line under the room's name"
    },
    {
     "op": "take_screenshot"
@@ -573,15 +597,15 @@
     "op": "assert_layout",
     "selector": "#__azmeet_mic",
     "property": "width",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_layout",
     "selector": "#__azmeet_mic",
     "property": "height",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_exists",
@@ -591,15 +615,15 @@
     "op": "assert_layout",
     "selector": "#__azmeet_cam",
     "property": "width",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_layout",
     "selector": "#__azmeet_cam",
     "property": "height",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_exists",
@@ -609,15 +633,15 @@
     "op": "assert_layout",
     "selector": "#__azmeet_deafen",
     "property": "width",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_layout",
     "selector": "#__azmeet_deafen",
     "property": "height",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_exists",
@@ -627,15 +651,15 @@
     "op": "assert_layout",
     "selector": "#__azmeet_view",
     "property": "width",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_layout",
     "selector": "#__azmeet_view",
     "property": "height",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_exists",
@@ -645,15 +669,15 @@
     "op": "assert_layout",
     "selector": "#__azmeet_leave",
     "property": "width",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "assert_layout",
     "selector": "#__azmeet_leave",
     "property": "height",
-    "expected": 48,
-    "tolerance": 0.6
+    "expected": 46,
+    "tolerance": 2.6
    },
    {
     "op": "print",

@@ -860,6 +860,11 @@ mod virtual_view_text_scale_tests;
 #[cfg(test)]
 mod in_flow_probe_tests;
 
+// A terminal view measures its cell only where the face is there: a measure of a face that is not
+// loaded yet (one pixel for the whole probe text) leaves the cell at its guess.
+#[cfg(test)]
+mod terminal_view_measure_tests;
+
 // The reference frames of a display list are found in one walk, kept with the list.
 #[cfg(test)]
 mod frame_index_tests;

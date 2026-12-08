@@ -284,31 +284,84 @@ pub fn is_pptx(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| POWERPOINT_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// A PowerPoint file read as a deck of its own with the id `id`: the file is checked (`azoffice::package`), read, mapped (`office::from_office`),
-/// its pictures are written to the new deck's folder, then the deck itself (`deck.json`, last: a deck that is listed has its pictures).
-fn import_pptx(drive: &dyn Drive, path: &Path, id: String) -> Result<OfficeImport, azul_appkit::phrase::Text> {
+/// The title of a deck made from the file at `path`: the file's name without its extension.
+#[must_use]
+pub fn title_of_path(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// A PowerPoint file that was read.
+pub struct PptxRead {
+    /// The deck, made from the file.
+    pub imported: crate::office::Imported,
+    /// What the file has that the deck does not keep.
+    pub lost: azoffice::report::Report,
+    /// The file is an old binary file, read through a conversion.
+    pub legacy: bool,
+}
+
+/// A PowerPoint file in `bytes` read as a deck with the id `id` and the title `title`: the file is checked (`azoffice::open`: a package, an
+/// old binary file or one with a default password), read, and mapped (`office::from_office`). Nothing is written. The report says what the
+/// file has that the deck does not keep.
+///
+/// # Errors
+/// The sentence the person reads: the file is no PowerPoint file, too big, a bomb, protected, or damaged.
+pub fn read_pptx(bytes: &[u8], title: String, id: &str) -> Result<PptxRead, azul_appkit::phrase::Text> {
     use azul_appkit::phrase::Text;
-    let bytes = azul_appkit::files::read_outside(path).map_err(Text::plain)?;
     let phrase = |refusal: &azoffice::package::Refusal| Text::from(azul_appkit::office::refusal_phrase(refusal));
-    let opened = azoffice::open::open(&bytes, &azoffice::package::STANDARD, None).map_err(|r| phrase(&r))?;
+    let opened = azoffice::open::open(bytes, &azoffice::package::STANDARD, None).map_err(|r| phrase(&r))?;
     if opened.family != azoffice::open::Family::PowerPoint {
         return Err(phrase(&azoffice::package::Refusal::WrongKind { found: opened.family.kind() }));
     }
     let legacy = opened.origin == azoffice::open::Origin::Legacy;
     let read = azoffice::pptx_read::read(&opened.package, &azoffice::package::STANDARD).map_err(|r| phrase(&r))?;
     let mut deck_in = read.deck;
-    deck_in.title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let imported = crate::office::from_office(&deck_in, &id, &mut azul_storage::ids::new_uuid);
+    deck_in.title = title;
+    Ok(PptxRead { imported: crate::office::from_office(&deck_in, id, &mut azul_storage::ids::new_uuid), lost: read.report, legacy })
+}
+
+/// Writes an imported deck into the data tree: its pictures first, then (`original`) the file itself and the deck as it was made, then
+/// `deck.json` (a deck that is listed has its pictures). The file itself is for a save that loses nothing; an old binary file has none (it
+/// was written again as a package, which is not the file to give back). The token is looked at between the files: a job that was cancelled
+/// leaves no deck behind (at most some files, which no deck names).
+///
+/// # Errors
+/// [`Failure::Stopped`] after a cancel, else the drive's words.
+pub fn store_imported(
+    drive: &dyn Drive,
+    id: &str,
+    imported: &crate::office::Imported,
+    original: Option<&[u8]>,
+    token: &azul_appkit::job::Token,
+) -> Result<(), azul_appkit::job::Failure> {
+    use azul_appkit::{job::Failure, phrase::Text};
+    let put = |key: String, bytes: &[u8]| drive.put(&key, bytes).map_err(|e| Failure::from(Text::plain(why(e))));
     for (key, bytes) in &imported.media {
-        drive.put(&media_key(&id, key), bytes).map_err(|e| Text::plain(why(e)))?;
+        token.check()?;
+        put(media_key(id, key), bytes)?;
     }
-    drive.put(&deck_key(&id), imported.deck.to_json().as_bytes()).map_err(|e| Text::plain(why(e)))?;
-    // the file itself, for a save that loses nothing (an old binary file was written again as a package: it is not the file to give back)
-    if !legacy {
-        drive.put(&media_key(&id, ORIGINAL_PPTX), &bytes).map_err(|e| Text::plain(why(e)))?;
-        drive.put(&media_key(&id, IMPORTED_JSON), imported.deck.to_json().as_bytes()).map_err(|e| Text::plain(why(e)))?;
+    let json = imported.deck.to_json();
+    if let Some(file) = original {
+        token.check()?;
+        put(media_key(id, ORIGINAL_PPTX), file)?;
+        put(media_key(id, IMPORTED_JSON), json.as_bytes())?;
     }
-    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost: read.report, slides_cut: imported.slides_cut, legacy })
+    token.check()?;
+    put(deck_key(id), json.as_bytes())
+}
+
+/// A PowerPoint file read as a deck of its own with the id `id`: the file is read, checked and mapped (`read_pptx`), its pictures are
+/// written to the new deck's folder, then the deck itself (`deck.json`, last: a deck that is listed has its pictures).
+fn import_pptx(drive: &dyn Drive, path: &Path, id: String) -> Result<OfficeImport, azul_appkit::phrase::Text> {
+    use azul_appkit::{job::{Failure, Token}, phrase::Text};
+    let bytes = azul_appkit::files::read_outside(path).map_err(Text::plain)?;
+    let read = read_pptx(&bytes, title_of_path(path), &id)?;
+    store_imported(drive, &id, &read.imported, (!read.legacy).then_some(bytes.as_slice()), &Token::free()).map_err(|failure| match failure {
+        Failure::Said(text) => text,
+        Failure::Stopped(stop) => Text::plain(stop.key()),
+    })?;
+    let PptxRead { imported, lost, legacy } = read;
+    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, legacy })
 }
 
 /// The media keys a deck uses (pictures and videos, in groups too).

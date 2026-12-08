@@ -162,7 +162,7 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
             // a file the system asked the app to open has no Open page to say what became of it: the
             // window's notice does (an import that worked has set it), and the next queued file goes on
             if std::mem::take(&mut s.import_notify) && s.io_failed {
-                s.notice = s.io_message.clone();
+                s.notice = azul_appkit::l10n::Text::plain(s.io_message.clone());
             }
             crate::share::next_open(s, &mut info, &handle);
             refresh = true;
@@ -200,7 +200,7 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
                 );
             }
             if let Some((write, why)) = failed.first() {
-                s.notice = t_args(
+                s.notice = crate::l10n::say(
                     "azcalendar-write-failed",
                     &[
                         (
@@ -229,7 +229,7 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
         }
         Some(_) => {
             // Not lost without a word: the window stays, says so, and closes on the next try.
-            s.notice = t_args("azcalendar-changes-not-written", &[("count", Arg::from(failures))]);
+            s.notice = crate::l10n::say("azcalendar-changes-not-written", &[("count", Arg::from(failures))]);
             refresh = true;
         }
         None => {}

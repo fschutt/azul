@@ -2066,6 +2066,15 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        ["widget-snippets", dir] => {
+            // `widget-snippets <dir>`: the code of every widget in every language of the widgets page,
+            // one file each, for scripts/check_widget_snippets.sh.
+            let api_data = load_api_json(&api_path)?;
+            let written = docgen::widgets::snippets::write_all(&api_data, &PathBuf::from(dir))
+                .map_err(|e| anyhow::anyhow!("widget-snippets: {e}"))?;
+            println!("[widget-snippets] {written} snippets in {dir}");
+            return Ok(());
+        }
         ["deploy"]
         | ["deploy", ..]
         | ["fast-deploy-with-reftests"]

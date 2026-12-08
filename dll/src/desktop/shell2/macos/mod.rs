@@ -9520,26 +9520,17 @@ impl MacOSWindow {
         // Sync `current_window_state` to `layout_window` so WebRender receives updated sizes.
         layout_window.current_window_state = window_state;
 
-        // Advance easing-based scroll animations
-        let scroll_needs_repaint;
-        {
-            #[cfg(feature = "std")]
-            let now = azul_core::task::Instant::System(std::time::Instant::now().into());
-            #[cfg(not(feature = "std"))]
-            let now =
-                azul_core::task::Instant::Tick(azul_core::task::SystemTick { tick_counter: 0 });
-            let tick_result = layout_window.scroll_manager.tick(now);
-            scroll_needs_repaint = tick_result.needs_repaint;
-            if scroll_needs_repaint {
-                log_trace!(
-                    LogCategory::Rendering,
-                    "[build_atomic_txn] Scroll animation active, repaint needed"
-                );
-                // Keep CPU-side scrollbar geometry in sync with animated scroll offsets
-                // so that the press router (`LayoutWindow::route_press`) finds the
-                // thumb where it is painted.
-                layout_window.scroll_manager.calculate_scrollbar_states();
-            }
+        // Advance easing-based scroll animations: one frame, on the engine's clock. The scrollbar geometry
+        // is built again for the new offsets, so that the press router (`LayoutWindow::route_press`)
+        // finds the thumb where it is painted.
+        let scroll_needs_repaint = layout_window
+            .scroll_manager
+            .advance_easings(azul_core::task::Instant::now);
+        if scroll_needs_repaint {
+            log_trace!(
+                LogCategory::Rendering,
+                "[build_atomic_txn] Scroll animation active, repaint needed"
+            );
         }
 
         // Skip WebRender work when idle; `redraw_was_requested` ensures physics-timer scroll

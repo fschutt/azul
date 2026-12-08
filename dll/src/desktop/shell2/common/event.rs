@@ -3868,6 +3868,16 @@ pub trait PlatformWindow {
         work
     }
 
+    /// One frame of the scroll easings (a smooth `scroll_into_view`, the glide of a key that scrolls a box), on the
+    /// engine's clock: what every shell does before it paints a frame, and what a scripted tick does for the window
+    /// that has no frame loop of its own. Returns whether a repaint is owed.
+    fn advance_scroll_easings(&mut self) -> bool {
+        self.get_layout_window_mut().is_some_and(|lw| {
+            lw.scroll_manager
+                .advance_easings(azul_core::task::Instant::now)
+        })
+    }
+
     /// Stops the CSS animation timer once no animations remain active.
     fn disarm_css_animation_timer_if_idle(&mut self) {
         use azul_core::task::CSS_ANIMATION_TIMER_ID;
@@ -4915,6 +4925,10 @@ pub trait PlatformWindow {
                         layout_window.tick_animations(dt);
                     }
                 }
+                // The scroll easings (a smooth `scroll_into_view`, the glide of a key that scrolls a box) are
+                // one clock with the rest: a tick moves them as the frame of a shell does, or a scripted
+                // `wait_settled` waits for a box that never arrives.
+                let scroll_moved = self.advance_scroll_easings();
                 // Sample keyframe tracks once per tick (guarded against duplicate invocation).
                 let track_changes = {
                     let borrows = self.prepare_callback_invocation();
@@ -4937,7 +4951,12 @@ pub trait PlatformWindow {
                     extra = extra.max(self.apply_user_change(change));
                 }
                 // Settled steps still owe one final frame to render the identity transform.
-                return extra.max(self.take_animation_frame_work());
+                let frame_work = extra.max(self.take_animation_frame_work());
+                return if scroll_moved {
+                    frame_work.max(ProcessEventResult::ShouldReRenderCurrentWindow)
+                } else {
+                    frame_work
+                };
             }
 
             // Not executed on the desktop shell (`E2eSession` is unreachable here); StopE2eJson is a documented no-op.
@@ -11525,7 +11544,17 @@ pub trait PlatformWindow {
                                     }
                                 }
 
-                                DefaultAction::CloseModal { .. } | DefaultAction::SelectAllText => {
+                                DefaultAction::SelectAllText => {
+                                    // Ctrl/Cmd+A with no focus, over static text no callback claimed:
+                                    // the same body as the shortcut of an editing focus
+                                    // (`LayoutWindow::select_all_in_focus`).
+                                    if key_seat == azul_core::window::PRIMARY_POINTER_SEAT {
+                                        let change = SystemChange::SelectAllText;
+                                        result = result.max(self.apply_system_change(&change));
+                                    }
+                                }
+
+                                DefaultAction::CloseModal { .. } => {
                                     // Placeholder for future implementation
                                 }
                             }

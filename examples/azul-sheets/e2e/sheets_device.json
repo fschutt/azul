@@ -1,0 +1,107 @@
+[
+ {
+  "name": "azsheets_device_the_home_band_fits_and_the_bar_stays_above_the_soft_keyboard",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "description": "AzSheets on a phone, as the device is: the tab strip stands in the status bar's band (the window draws under the system bars, as in the other apps), the Home band is 106 px tall, the rows (where the person is, the selected range and the cell, the search bar) fit it, the bar is in it, and a phone has no status bar while there is nothing to say. Then a tap on the search bar brings the soft keyboard up, and the bar stays above it. Two pictures.",
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 8000
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-ribbon-tabbar",
+    "property": "y",
+    "expected": 0.0,
+    "tolerance": 0.5
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-ribbon-content",
+    "property": "height",
+    "expected": 106.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row",
+    "property": "height",
+    "expected": 103.0,
+    "tolerance": 4.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_name-box",
+    "property": "height",
+    "expected": 20.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula",
+    "property": "height",
+    "expected": 34.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
+    "property": "y",
+    "expected": 0.0,
+    "tolerance": 0.5,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 4.0
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-statusbar"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "wait",
+    "ms": 2000,
+    "real": true
+   },
+   {
+    "op": "assert_above_keyboard",
+    "selector": "#__azbar_input"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

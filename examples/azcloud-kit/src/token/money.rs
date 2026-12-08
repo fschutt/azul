@@ -85,7 +85,10 @@ pub struct PriceChanged {
     /// What the buyer was shown and what the answer is for, when the answer names another tier or
     /// another number of months - at whatever price (a charge that is the same amount in the same
     /// currency is no promise kept for a different order).
-    pub order: Option<(OrderFor, OrderFor)>,
+    ///
+    /// Boxed, so that a `Result<(), PriceChanged>` stays small: the two orders are most of the
+    /// size of the error and a price that is as shown has none of it.
+    pub order: Option<Box<(OrderFor, OrderFor)>>,
 }
 
 impl fmt::Display for PriceChanged {
@@ -95,7 +98,7 @@ impl fmt::Display for PriceChanged {
             "shown {} {}, charged {} {}",
             self.shown.currency, self.shown.amount, self.charged.currency, self.charged.amount
         )?;
-        match &self.order {
+        match self.order.as_deref() {
             Some((shown, charged)) => write!(f, "; shown {shown}, ordered {charged}"),
             None => Ok(()),
         }
@@ -144,7 +147,7 @@ impl Quote {
         let other_order = (!checkout.tier.trim().is_empty() && checkout.tier.trim() != self.tier)
             || checkout.months != self.months;
         let order = other_order.then(|| {
-            (
+            Box::new((
                 OrderFor {
                     tier: self.tier.clone(),
                     months: self.months,
@@ -153,7 +156,7 @@ impl Quote {
                     tier: checkout.tier.trim().to_string(),
                     months: checkout.months,
                 },
-            )
+            ))
         });
         match (self.check(&checkout.charge), order) {
             (Ok(()), None) => Ok(()),

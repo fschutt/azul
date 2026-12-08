@@ -14,12 +14,11 @@ pub enum Screen {
     About,
     Shortcuts,
     History,
-    Palette,
 }
 
 impl Screen {
     /// `--screen`'s names, the first the default.
-    pub const NAMES: [&'static str; 6] = ["notes", "settings", "about", "shortcuts", "history", "palette"];
+    pub const NAMES: [&'static str; 5] = ["notes", "settings", "about", "shortcuts", "history"];
 
     /// The screen `--screen <name>` names (the notes for anything else).
     #[must_use]
@@ -29,7 +28,6 @@ impl Screen {
             Some("about") => Screen::About,
             Some("shortcuts") => Screen::Shortcuts,
             Some("history") => Screen::History,
-            Some("palette") => Screen::Palette,
             _ => Screen::Notes,
         }
     }

@@ -12,9 +12,10 @@ use azul::{
 use azul_appkit::{
     docs::{self, DocRow, DocSync},
     flow_rules::Quick,
+    job::{Board, JobId},
 };
 
-use crate::{model::DocumentModel, storage::DocEntry};
+use crate::{model::DocumentModel, opening::Opening, storage::DocEntry};
 
 /// What the window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,9 +175,8 @@ pub struct AppState {
     pub pending_saves: Vec<(String, String)>,
     /// The sample document was made (`--sample`, once).
     pub sample_done: bool,
-    /// A document imported at start (a file on the command line) is saved
-    /// into the data tree once the window is up.
-    pub save_on_start: bool,
+    /// A file named on the command line: it opens like a file the person picked, once the window is up (`crate::opening`).
+    pub start_file: Option<PathBuf>,
     /// The window closes once the save on the way is done.
     pub close_after_save: bool,
     /// The "Save changes?" question is showing.
@@ -186,6 +186,25 @@ pub struct AppState {
     pub sample: bool,
     /// The status bar's word count segment (updated while typing).
     pub word_count_marker: AzString,
+    /// The jobs of the files that are opening: the status bar says "Opening ..." with the progress of the one in front, and Cancel stops it.
+    pub board: Board,
+    /// The Word files that are opening, each with its jobs and the first page its document shows meanwhile.
+    pub opening: Vec<Opening>,
+    /// The number the next opening takes.
+    pub next_opening: u64,
+    /// The jobs that write Word files (`crate::exporting`), until their results arrive.
+    pub exporting: Vec<JobId>,
+}
+
+/// The notice is taken away by the kit's timer ([`azul_appkit::notice`]) after it has stood for its time.
+impl azul_appkit::notice::NoticeHost for AppState {
+    fn notice(&self) -> &str {
+        &self.notice
+    }
+
+    fn clear_notice(&mut self) {
+        self.notice.clear();
+    }
 }
 
 impl AppState {
@@ -218,12 +237,16 @@ impl AppState {
             notice: String::new(),
             pending_saves: Vec::new(),
             sample_done: false,
-            save_on_start: false,
+            start_file: None,
             close_after_save: false,
             asking_close: false,
             about_open: false,
             sample,
             word_count_marker: azul::uuid::Uuid::short(),
+            board: Board::default(),
+            opening: Vec::new(),
+            next_opening: 0,
+            exporting: Vec::new(),
         }
     }
 

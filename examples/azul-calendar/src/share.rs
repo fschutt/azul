@@ -98,7 +98,7 @@ pub(crate) fn share_out(s: &mut CalState, info: &mut CallbackInfo, path: &Path, 
         }
         ShareStatus::Unsupported(why) | ShareStatus::Failed(why) | ShareStatus::Refused(why) => {
             eprintln!("[azcalendar] {title}: not shared ({}): kept at {}", why.as_str(), path.display());
-            s.notice = t_args(
+            s.notice = crate::l10n::say(
                 "azcalendar-share-failed",
                 &[
                     ("title", Arg::from(title)),
@@ -161,7 +161,7 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
                     None => {
                         let why = item.error.clone().into_option().map_or_else(String::new, |e| e.as_str().to_string());
                         eprintln!("[azcalendar] {:?} could not be opened: {why}", item.name.as_str());
-                        s.notice = t_args(
+                        s.notice = crate::l10n::say(
                             "azcalendar-open-failed",
                             &[("name", Arg::from(item.name.as_str().to_string())), ("why", Arg::from(why))],
                         );
@@ -175,7 +175,7 @@ pub(crate) extern "C" fn on_open(mut data: RefAny, mut info: CallbackInfo) -> Up
     }
     if files > MAX_OPEN_FILES {
         eprintln!("[azcalendar] a request holds {files} files: the first {MAX_OPEN_FILES} are opened");
-        s.notice = t_args("azcalendar-open-capped", &[("count", Arg::from(files)), ("max", Arg::from(MAX_OPEN_FILES))]);
+        s.notice = crate::l10n::say("azcalendar-open-capped", &[("count", Arg::from(files)), ("max", Arg::from(MAX_OPEN_FILES))]);
     }
     next_open(s, &mut info, &app);
     Update::RefreshDom
@@ -194,7 +194,7 @@ pub(crate) fn next_open(s: &mut CalState, info: &mut CallbackInfo, app: &RefAny)
         if s.import_pending.is_none() {
             // refused without a read: its reason is in the window now
             s.import_notify = false;
-            s.notice = s.io_message.clone();
+            s.notice = azul_appkit::l10n::Text::plain(s.io_message.clone());
         }
     }
 }

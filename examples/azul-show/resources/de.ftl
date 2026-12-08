@@ -293,6 +293,11 @@ azshow-slides-more = { $count ->
     [one] { $count } weitere Folie
    *[other] { $count } weitere Folien
  }
+azshow-slides-loading = { $count ->
+    [one] { $count } weitere Folie wird geladen...
+   *[other] { $count } weitere Folien werden geladen...
+ }
+azshow-read-only-opening = Schreibgeschützt, bis die ganze Datei geöffnet ist.
 azshow-status-slides-label = Folien
 azshow-status-slides-detail = { $count ->
     [one] Die Präsentation hat { $count } Folie.

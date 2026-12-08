@@ -2357,6 +2357,11 @@ pub(crate) const THUMB_CLASS_NAME: &str = "__azul-terminal-view-thumb";
 const PROBE_TEXT: &str = "0000000000000000000000000000000000000000";
 /// The alpha of the scroll bar's thumb (the ink, washed).
 const THUMB_ALPHA: u8 = 0x66;
+/// The least advance, over the font size, that a measure may report for the face. A monospace
+/// face is 0.5 - 0.62 em wide (a condensed one 0.4). A measure of a face that is not loaded yet
+/// answers about one pixel for the whole probe text, a fortieth of a pixel a character, and a
+/// grid of such cells puts every run of a row on the first column.
+const MIN_MEASURED_ADVANCE_EM: f32 = 0.25;
 
 /// A gesture of the pointer in progress.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2546,7 +2551,8 @@ fn boxed_text(props: Vec<CssPropertyWithConditions>, text: AzString) -> Dom {
 }
 
 /// The face's advance, measured on [`PROBE_TEXT`] (`None` where the
-/// render cannot measure).
+/// render cannot measure, or measured a face that is not there yet: the view keeps the guess of
+/// [`CELL_WIDTH_EM`] and measures again with its next render).
 fn measured_advance(info: &VirtualViewCallbackInfo, m: &Metrics) -> Option<f32> {
     // measured under the same cap as the rows it stands for: a cell is as wide as the text that is drawn in it
     let probe = boxed_text(text_props(m), AzString::from_const_str(PROBE_TEXT))
@@ -2554,7 +2560,7 @@ fn measured_advance(info: &VirtualViewCallbackInfo, m: &Metrics) -> Option<f32> 
     let size = info.measure_dom_shrink_to_fit(probe, LogicalSize::new(100_000.0, 1_000.0));
     #[allow(clippy::cast_precision_loss)] // 40
     let advance = size.width / PROBE_TEXT.len() as f32;
-    (advance.is_finite() && advance > 0.0).then_some(advance)
+    (advance.is_finite() && advance >= m.font_size * MIN_MEASURED_ADVANCE_EM).then_some(advance)
 }
 
 /// An absolute box at `x`, `y` px, as large as its text (a run that

@@ -198,9 +198,22 @@ pub struct ScrollPhysicsState {
     /// critically-damped spring toward each and removes the entry on
     /// convergence (snap to the exact target).
     pub animate_targets: BTreeMap<(DomId, NodeId), (LogicalPosition, ScrollInputDevice)>,
+    /// How many ticks in a row a node that has physics state was no scroll box.
+    ///
+    /// A page that is built again can number its nodes anew, and a box that was scrolling is
+    /// then gone or is another node. Its target (`animate_targets`) stays armed and keeps the
+    /// timer active for good: no wheel gesture of the window can settle after that, and
+    /// `ScrollEnd` is never told. A node that stays away for [`VANISHED_NODE_TICKS`] ticks is
+    /// dropped from the physics state.
+    pub vanished_ticks: BTreeMap<(DomId, NodeId), u32>,
     /// Global scroll physics configuration (from `SystemStyle`)
     pub scroll_physics: ScrollPhysics,
 }
+
+/// How many ticks in a row a node with physics state may be no scroll box before the state is
+/// dropped ([`ScrollPhysicsState::vanished_ticks`]): a page that is built again has the box back
+/// within a tick or two.
+pub const VANISHED_NODE_TICKS: u32 = 8;
 
 /// For convenience, re-export `NodeId`
 use azul_core::id::NodeId;
@@ -258,6 +271,7 @@ impl ScrollPhysicsState {
             trackpad_raw_positions: BTreeMap::new(),
             momentum_latched: BTreeMap::new(),
             animate_targets: BTreeMap::new(),
+            vanished_ticks: BTreeMap::new(),
             last_tick: None,
             scroll_physics,
         }
@@ -779,6 +793,8 @@ pub extern "C" fn scroll_physics_timer_callback(
     // mutated after the loop via `converged_targets`).
     let animate_targets = physics.animate_targets.clone();
     let mut converged_targets: Vec<(DomId, NodeId)> = Vec::new();
+    // Nodes with physics state that are no scroll box this tick.
+    let mut vanished: Vec<(DomId, NodeId)> = Vec::new();
     // Nodes the finger moved THIS tick. Both writers below end in a
     // `scroll_to_unclamped` for the same node and the velocity one is applied
     // last, so without this the spring silently overwrote the gesture's delta
@@ -794,6 +810,7 @@ pub extern "C" fn scroll_physics_timer_callback(
         }
         // Get current scroll info for clamping and per-node CSS config
         let Some(info) = timer_info.get_scroll_node_info(*dom_id, *node_id) else {
+            vanished.push((*dom_id, *node_id));
             continue;
         };
 
@@ -1064,6 +1081,19 @@ pub extern "C" fn scroll_physics_timer_callback(
     // Retire converged AnimateTo targets (snapped exactly this tick).
     for key in converged_targets {
         physics.animate_targets.remove(&key);
+    }
+
+    // A node that is no scroll box keeps its state for a few ticks (the page may be on its way
+    // back), then loses it: a target that nobody can reach would hold the timer active for good.
+    physics.vanished_ticks.retain(|key, _| vanished.contains(key));
+    for key in vanished {
+        let ticks = physics.vanished_ticks.entry(key).or_insert(0);
+        *ticks += 1;
+        if *ticks > VANISHED_NODE_TICKS {
+            physics.vanished_ticks.remove(&key);
+            physics.animate_targets.remove(&key);
+            physics.node_velocities.remove(&key);
+        }
     }
 
     // Clean up nodes with zero velocity that are neither rubber-banding nor
@@ -2359,6 +2389,58 @@ mod autotest_generated {
                 .any(|c| matches!(c, CallbackChange::ScrollTo { .. })),
             "expected no scroll movement, got {changes:?}",
         );
+    }
+
+    /// A target that names a node which is no scroll box any more must not hold the timer
+    /// active for good: no wheel gesture of the window could settle after it, and `ScrollEnd`
+    /// would never be told (a page built again numbers its nodes anew).
+    #[test]
+    fn a_target_on_a_node_that_is_no_scroll_box_is_dropped_and_the_timer_ends() {
+        let (mut data, _queue) = state_with(ScrollPhysics::default());
+        {
+            let mut state = data
+                .downcast_mut::<ScrollPhysicsState>()
+                .expect("the physics state");
+            state.animate_targets.insert(
+                key(7),
+                (LogicalPosition::new(58.0, 0.0), ScrollInputDevice::TestDriver),
+            );
+            state
+                .node_velocities
+                .insert(key(7), NodeScrollPhysics::default());
+        }
+        with_env(
+            |_| {},
+            |env| {
+                let mut ticks = 0;
+                loop {
+                    let ret = env.tick(&data);
+                    ticks += 1;
+                    if ret.should_terminate == TerminateTimer::Terminate {
+                        break;
+                    }
+                    assert!(
+                        ticks <= VANISHED_NODE_TICKS + 2,
+                        "a target nobody can reach holds the timer active"
+                    );
+                }
+                assert!(
+                    ticks > VANISHED_NODE_TICKS,
+                    "the node gets a few ticks to come back"
+                );
+                assert!(
+                    env.take_changes()
+                        .iter()
+                        .any(|c| matches!(c, CallbackChange::SettleScrollGesture)),
+                    "the timer that ends settles the wheel gesture"
+                );
+            },
+        );
+        with_state(&mut data, |state| {
+            assert!(state.animate_targets.is_empty());
+            assert!(state.node_velocities.is_empty());
+            assert!(state.vanished_ticks.is_empty());
+        });
     }
 
     #[test]

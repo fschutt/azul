@@ -8,9 +8,6 @@
 //! the user's data folder today, an `S3Drive` later), and blocks: the app
 //! calls these from an azul `Thread`, never from a callback.
 
-// the drive's error is azul-storage's own type (a few hundred bytes): every call here is a file job on a thread, none is hot
-#![allow(clippy::result_large_err)]
-
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 

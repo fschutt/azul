@@ -3905,11 +3905,15 @@ body.nav-open .fl-beta { visibility: hidden; }
 .pf-list {
     list-style: none;
     display: grid;
+    /* A column may shrink below its content: a wide picture or a long line of code must not
+       widen the page on a phone. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
     margin: 0;
     padding: 0;
-    max-width: 46em;
 }
+/* A block of words only is a narrow card. */
+.pf:not(.pf-pair) { max-width: 46em; }
 .pf {
     padding: 14px 18px 16px;
     background: var(--fl-sur);
@@ -3953,6 +3957,23 @@ body.nav-open .fl-beta { visibility: hidden; }
 .pf-items li { margin: 0 0 2px; }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
+
+/* A block with a picture or code stands in two columns on a desktop, the words on one side and the
+   picture or the code on the other, and one below the other on a phone. It is the example block of
+   /ui: .ui-example-grid, .feature-intro, .feature-image and .feature-code are drawn by
+   ui-landing.css, which a page with such a block links. Only what the product pages add is here. */
+.pf-pair { padding: 20px 22px 22px; }
+.pf-pair .feature-image img { margin: 0; }
+.pf-pair .feature-code > :last-child,
+.pf-pair .feature-intro > :last-child { margin-bottom: 0; }
+/* A picture without code takes the second column of the grid. Beside code it stands under the
+   words, as on /ui. Below 1025px the grid of ui-landing.css stacks the parts. */
+@media (min-width: 1025px) {
+    .pf-image-only.ui-example-grid {
+        grid-template-rows: auto;
+        grid-template-areas: "intro image";
+    }
+}
 
 /* ==========================================================================
    THE APPS - the index of the demo list, the page of an app and the strip of

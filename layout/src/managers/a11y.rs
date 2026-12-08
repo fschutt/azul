@@ -470,38 +470,72 @@ pub enum A11yUpdateError {
     FocusNotInTree(A11yNodeId),
 }
 
-/// Where a screen reader draws node `id` of the whole tree `tree`
-/// ([`A11yManager::full_tree`]): its bounds through its own transform and
-/// every ancestor's, in window physical px. A node's bounds are in its
-/// parent's space (see `A11yPlacement`); this is the window-space rect a
-/// consumer computes (`accesskit_consumer::Node::bounding_box`). `None` for
-/// a node without bounds, or not in `tree`.
+/// Where a screen reader draws the nodes of the whole tree `tree` ([`A11yManager::full_tree`]): the tree is read ONCE (which node is
+/// whose child), and [`Self::of`] answers for any node by walking up from it. A dump of every node asks for every node, so a tree of
+/// 15,000 nodes was read 15,000 times by the one-shot [`window_bounds_of`], and the e2e `get_accessibility_tree` of a 6,000 paragraph
+/// document took minutes in a debug build.
+#[cfg(feature = "a11y")]
+pub struct WindowBounds<'a> {
+    parent_of: HashMap<A11yNodeId, A11yNodeId>,
+    index: HashMap<A11yNodeId, &'a Node>,
+}
+
+#[cfg(feature = "a11y")]
+impl core::fmt::Debug for WindowBounds<'_> {
+    /// The sizes only: a dump of every node of a big tree is not what a debug print of the reader wants.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WindowBounds")
+            .field("nodes", &self.index.len())
+            .field("children", &self.parent_of.len())
+            .finish()
+    }
+}
+
+#[cfg(feature = "a11y")]
+impl<'a> WindowBounds<'a> {
+    /// Reads `tree`: every node by its id, and the parent of every child.
+    #[must_use]
+    pub fn new(tree: &'a TreeUpdate) -> Self {
+        let mut parent_of: HashMap<A11yNodeId, A11yNodeId> = HashMap::with_capacity(tree.nodes.len());
+        let mut index: HashMap<A11yNodeId, &Node> = HashMap::with_capacity(tree.nodes.len());
+        for (node_id, node) in &tree.nodes {
+            index.insert(*node_id, node);
+            for child in node.children() {
+                parent_of.insert(*child, *node_id);
+            }
+        }
+        Self { parent_of, index }
+    }
+
+    /// Where a screen reader draws node `id`: its bounds through its own transform and every ancestor's, in window physical px. A
+    /// node's bounds are in its parent's space (see `A11yPlacement`); this is the window-space rect a consumer computes
+    /// (`accesskit_consumer::Node::bounding_box`). `None` for a node without bounds, or not in the tree.
+    #[must_use]
+    pub fn of(&self, id: A11yNodeId) -> Option<Rect> {
+        let bounds = self.index.get(&id)?.bounds()?;
+        let mut transform = accesskit::Affine::IDENTITY;
+        let mut current = Some(id);
+        let mut steps = 0usize;
+        while let Some(node_id) = current {
+            if let Some(t) = self.index.get(&node_id).and_then(|n| n.transform()) {
+                transform = *t * transform;
+            }
+            steps += 1;
+            if steps > 10_000 {
+                break;
+            }
+            current = self.parent_of.get(&node_id).copied();
+        }
+        Some(transform.transform_rect_bbox(bounds))
+    }
+}
+
+/// Where a screen reader draws node `id` of the whole tree `tree` ([`A11yManager::full_tree`]), in window physical px: see
+/// [`WindowBounds::of`]. It reads the whole tree for the one node; a caller that asks for many nodes makes one [`WindowBounds`].
 #[cfg(feature = "a11y")]
 #[must_use]
 pub fn window_bounds_of(tree: &TreeUpdate, id: A11yNodeId) -> Option<Rect> {
-    let mut parent_of: HashMap<A11yNodeId, A11yNodeId> = HashMap::new();
-    let mut index: HashMap<A11yNodeId, &Node> = HashMap::new();
-    for (node_id, node) in &tree.nodes {
-        index.insert(*node_id, node);
-        for child in node.children() {
-            parent_of.insert(*child, *node_id);
-        }
-    }
-    let bounds = index.get(&id)?.bounds()?;
-    let mut transform = accesskit::Affine::IDENTITY;
-    let mut current = Some(id);
-    let mut steps = 0usize;
-    while let Some(node_id) = current {
-        if let Some(t) = index.get(&node_id).and_then(|n| n.transform()) {
-            transform = *t * transform;
-        }
-        steps += 1;
-        if steps > 10_000 {
-            break;
-        }
-        current = parent_of.get(&node_id).copied();
-    }
-    Some(transform.transform_rect_bbox(bounds))
+    WindowBounds::new(tree).of(id)
 }
 
 /// The accessibility tree as the platform adapter currently holds it: every

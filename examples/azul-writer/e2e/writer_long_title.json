@@ -1,0 +1,71 @@
+[
+  {
+    "name": "azwriter_long_title_phone",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "description": "AzWriter on a Pixel 8 with a title that is longer than the room the band leaves it (about 190 px beside the four buttons): the title stays on one line and is cut with an ellipsis, the four buttons keep their row and their size, the band keeps its height. A picture.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azwriter_band_thing",
+        "property": "height",
+        "expected": 34.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azwriter_band_context",
+        "property": "height",
+        "expected": 20.0,
+        "tolerance": 3.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azwriter_band_buttons",
+        "property": "width",
+        "expected": 176.0,
+        "tolerance": 1.0
+      },
+      {
+        "op": "assert_layout",
+        "selector": "#__azwriter_band",
+        "property": "height",
+        "expected": 106.0,
+        "tolerance": 4.0
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

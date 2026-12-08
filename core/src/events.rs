@@ -1698,7 +1698,8 @@ pub enum DefaultAction {
         direction: ScrollDirection,
         amount: ScrollAmount,
     },
-    /// Select all text in the focused text input (Ctrl+A / Cmd+A)
+    /// Select all text (Ctrl+A / Cmd+A) when no callback consumed the key: with no focus, the selectable
+    /// text of the DOM an open text session over static text is in
     SelectAllText,
     /// Enter in a contenteditable host: record a structural split-block
     /// changeset for the app to apply to its model (azul never mutates the

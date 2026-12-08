@@ -5,7 +5,7 @@ use super::*;
 fn inbox<'a>() -> Shown<'a> {
     Shown {
         account: "ada@example.org",
-        imap: true,
+        pushes: true,
         has_secret: true,
         folder: "inbox",
         synced: true,
@@ -27,7 +27,7 @@ fn a_phone_a_test_run_and_an_account_that_cannot_watch_have_no_watch() {
     assert_eq!(wanted(false, false, Some(&inbox())), None, "a test or a picture run");
     assert_eq!(wanted(false, true, None), None, "no account shown");
     for shown in [
-        Shown { imap: false, ..inbox() },
+        Shown { pushes: false, ..inbox() },
         Shown { has_secret: false, ..inbox() },
         Shown { synced: false, ..inbox() },
     ] {

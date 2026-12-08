@@ -1,4 +1,4 @@
-//! Two more faces of the reading pane: a list's settings (name, group, colour, "default
+//! Two more faces of the reading pane: a list's settings (name, group, color, "default
 //! list", delete) and the commands for several selected tasks (complete, flag, move,
 //! delete). Element ids for scripts: `#list-name`, `#list-group`, `#list-default`,
 //! `#list-delete`, `#list-done`, `#bulk`, `#bulk-complete`, `#bulk-flag`, `#bulk-move`,
@@ -27,10 +27,10 @@ use crate::{
 };
 
 const PANE: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
-                    overflow-y: auto; padding: 12px 16px; gap: 12px;";
+                    min-width: 0px; overflow-y: auto; padding: 12px 16px; gap: 12px;";
 const FIELD: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; \
                      flex-wrap: wrap;";
-const LABEL: &str = "font-size: 12px; color: system:secondary-text; min-width: 72px;";
+const LABEL: &str = "font-size: 0.75rem; color: system:secondary-text; min-width: 4.5rem;";
 
 /// A field's label: a key of the resources, or words as they are.
 fn label(text: &str) -> Dom {
@@ -42,7 +42,7 @@ const KEEP: OnTextInputReturn = OnTextInputReturn {
     valid: TextInputValid::Yes,
 };
 
-/// What a colour button carries.
+/// What a color button carries.
 struct ColorRef {
     app: RefAny,
     color: ListColor,
@@ -59,7 +59,7 @@ pub fn pane(s: &Tasks, app: &RefAny, list: &str) -> Dom {
     } else {
         (l.name.as_str(), l.group.as_str())
     };
-    let mut colors = Dom::create_div().with_css(FIELD).with_child(label("aztasks-colour"));
+    let mut colors = Dom::create_div().with_css(FIELD).with_child(label("aztasks-color"));
     for color in ListColor::ALL {
         let on = color == l.color;
         colors.add_child(
@@ -83,7 +83,7 @@ pub fn pane(s: &Tasks, app: &RefAny, list: &str) -> Dom {
     Dom::create_div()
         .with_id(ids::LIST_EDIT)
         .with_css(PANE)
-        .with_child(Dom::create_h2_with_text(l10n::label("aztasks-list-settings")).with_css("font-size: 18px; font-weight: bold;"))
+        .with_child(Dom::create_h2_with_text(l10n::label("aztasks-list-settings")).with_css("font-size: 1.125rem; font-weight: bold;"))
         .with_child(
             Dom::create_div().with_css(FIELD).with_child(label("aztasks-name")).with_child(
                 TextInput::create()
@@ -158,7 +158,7 @@ pub fn bulk(s: &Tasks, app: &RefAny) -> Dom {
         .with_css(PANE)
         .with_child(
             Dom::create_h2_with_text(t_args("aztasks-selected", &[("count", Arg::from(picked.len()))]))
-                .with_css("font-size: 18px; font-weight: bold;"),
+                .with_css("font-size: 1.125rem; font-weight: bold;"),
         )
         .with_child(
             Dom::create_div()
@@ -267,6 +267,9 @@ extern "C" fn on_done(mut data: RefAny, mut info: CallbackInfo) -> Update {
     crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
         s.commit_list_drafts();
         s.editing_list = None;
+        // the Preview shows the top of the list again
+        s.ensure_selection();
+        s.sync_drafts();
     })
 }
 

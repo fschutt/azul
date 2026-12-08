@@ -293,6 +293,11 @@ azshow-slides-more = { $count ->
     [one] { $count } more slide
    *[other] { $count } more slides
  }
+azshow-slides-loading = { $count ->
+    [one] Loading { $count } more slide...
+   *[other] Loading { $count } more slides...
+ }
+azshow-read-only-opening = Read only until the whole file is open.
 azshow-status-slides-label = Slides
 azshow-status-slides-detail = { $count ->
     [one] The deck has { $count } slide.

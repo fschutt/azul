@@ -929,7 +929,7 @@ pub fn insert_formatted_text(
 #[must_use]
 /// Clamp a (possibly STALE) cursor to the given content: the run index into
 /// range, the byte to a valid char boundary of that run's text (past-the-end
-/// snaps to the end, mid-UTF-8 snaps down to the cluster start).
+/// snaps to the end, mid-UTF-8 snaps down to the start of the character).
 ///
 /// A cursor can legitimately outlive the text it was minted against - the
 /// content pipeline replaces run text underneath it (a widget resetting its
@@ -937,8 +937,12 @@ pub fn insert_formatted_text(
 /// the cursor is only re-seated on the NEXT layout pass. Between those two
 /// moments an edit used to slice `text[..stale_byte]` and ABORT the process
 /// (device crash: `AzWidgets` Backspace, 2026-08-29). An edit against a stale
-/// cursor must degrade to a clamped edit, never a panic; the `debug_asserts`
-/// keep the PRODUCER of such a cursor loud in dev builds.
+/// cursor must degrade to a clamped edit, never a panic.
+///
+/// A script, an input method or an app that counts bytes can also name a byte
+/// inside a character ([`cursor_byte_offset_in_run`] documents the same): the
+/// character it is in is the cursor's place. Both cases are LOUD in dev builds
+/// (a line on stderr) and never fatal.
 fn sanitize_cursor(content: &[InlineContent], cursor: &TextCursor) -> TextCursor {
     let mut c = *cursor;
     // An out-of-range RUN index keeps the ops' documented NO-OP semantics
@@ -948,19 +952,11 @@ fn sanitize_cursor(content: &[InlineContent], cursor: &TextCursor) -> TextCursor
         let byte = c.cluster_id.start_byte_in_run as usize;
         let len = run.text.len();
         if byte > len {
-            // LOUD, BUT NOT FATAL. This was `debug_assert!(false, ..)`, which
-            // made the documented degradation path ABORT in dev builds -
-            // including the three `insert_text_*_past_the_end_*` tests below,
-            // which exist to pin the 2026-08-29 contract that a stale past-end
-            // cursor CLAMPS so the keystroke lands instead of being dropped.
-            // It also contradicted this function's own sentence: an edit
-            // against a stale cursor "must degrade to a clamped edit, never a
-            // panic". Past-the-end is a SUPPORTED input; the producer is still
-            // worth naming, so dev builds say so and carry on.
-            //
-            // The char-boundary arm below keeps its `debug_assert!`: a cursor
-            // pointing INTO a UTF-8 sequence is malformed rather than merely
-            // stale, and nothing documents it as supported.
+            // Past-the-end is a SUPPORTED input: the three
+            // `insert_text_*_past_the_end_*` tests pin the 2026-08-29 contract
+            // that a stale past-end cursor CLAMPS so the keystroke lands
+            // instead of being dropped. The producer is still worth naming, so
+            // dev builds say so and carry on.
             #[cfg(debug_assertions)]
             {
                 eprintln!(
@@ -970,14 +966,20 @@ fn sanitize_cursor(content: &[InlineContent], cursor: &TextCursor) -> TextCursor
             }
             c.cluster_id.start_byte_in_run = len as u32;
         } else if !run.text.is_char_boundary(byte) {
-            debug_assert!(
-                false,
-                "cursor byte {byte} is not a char boundary of the run text - a stale cursor \
-                 survived a content swap",
-            );
+            // Inside a character: the start of that character. A dev build
+            // used to stop here on a failed assertion, which made a caret that
+            // an app placed by byte count (the generated scenarios place one
+            // inside a joined emoji) a crash of the test run.
             let mut b = byte;
             while b > 0 && !run.text.is_char_boundary(b) {
                 b -= 1;
+            }
+            #[cfg(debug_assertions)]
+            {
+                eprintln!(
+                    "[azul][text] cursor byte {byte} is inside a character of the run text - \
+                     taking the start of the character, byte {b}"
+                );
             }
             c.cluster_id.start_byte_in_run = b as u32;
         }
@@ -2866,3 +2868,7 @@ mod edit_outcome_tests {
         assert_eq!(&*r.text, "abc");
     }
 }
+
+#[cfg(test)]
+#[path = "edit_test.rs"]
+mod tests;

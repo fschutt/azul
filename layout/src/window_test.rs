@@ -285,3 +285,25 @@ fn a_layout_pass_lands_all_its_edits_before_it_builds_the_list() {
         "the list the pass leaves is the list of a build of the whole page from the same layout"
     );
 }
+
+/// A window on a simulated phone reports the bars the window hid as not on screen, as a phone's shell does
+/// (`LayoutWindow::effective_display_features`): an app that hides the status bar reads a bar that is
+/// gone and puts its tab strip in the band.
+///
+/// Mutation: the simulation that ignores the request reports the status bar as visible in the second
+/// assertion.
+#[test]
+fn a_simulated_phone_reports_the_status_bar_the_window_hid_as_not_on_screen() {
+    let lw = window();
+    let mut state = crate::window_state::FullWindowState::default();
+    state.flags.display_preset = azul_core::display_features::DisplayPreset::Pixel8;
+    state.size.dimensions = azul_core::geom::LogicalSize::new(412.0, 915.0);
+    let status = |state: &crate::window_state::FullWindowState| {
+        lw.effective_display_features(state).bars.status.into_option().map(|bar| bar.visible)
+    };
+    assert_eq!(status(&state), Some(true), "the simulation shows the status bar until the window asks");
+    state.flags.system_bars.status = azul_core::display_features::SystemBarMode::HiddenTransient;
+    assert_eq!(status(&state), Some(false), "the window hid it");
+    state.flags.display_preset = azul_core::display_features::DisplayPreset::Off;
+    assert_eq!(status(&state), None, "a window with no preset reports what the shell reported: no bars on a host");
+}

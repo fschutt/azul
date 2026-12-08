@@ -74,6 +74,21 @@ pub(crate) fn is_phone(form: FormFactor, width: f32, touch: bool) -> bool {
     }
 }
 
+/// Whether a press that moves over the time grid makes an event. A pointer's does. A finger that
+/// moves over the grid scrolls it, and the lift of that pan must not make an event: a captured
+/// pointer would still hear the lift, so a touch platform neither captures nor follows the move.
+#[must_use]
+pub(crate) const fn drag_makes_events(touch: bool) -> bool {
+    !touch
+}
+
+/// Whether a text tells the person to tap, not to click. A phone's window taps. A wide window on a touch platform
+/// (a phone turned to landscape, a tablet) is pressed by a finger as well.
+#[must_use]
+pub(crate) const fn says_tap(phone: bool, touch: bool) -> bool {
+    phone || touch
+}
+
 /// Whether the window is a phone's now (what an event handler asks: the width is the last
 /// layout's).
 #[must_use]

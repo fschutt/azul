@@ -94,6 +94,10 @@ extern "C" fn on_find_event(mut data: RefAny, _info: CallbackInfo, event: Standa
     if s.find.as_ref().is_some_and(|f| f.text.is_empty()) && kind != StandardDialogEventKind::Cancel {
         return Update::DoNothing;
     }
+    // the first slides of a file that is still opening are read-only: the pane finds, it does not replace (`crate::opening`)
+    if s.is_frozen() && matches!(kind, StandardDialogEventKind::Replace | StandardDialogEventKind::ReplaceAll) {
+        return Update::DoNothing;
+    }
     match kind {
         StandardDialogEventKind::OptionToggled => {
             if let Some(f) = s.find.as_mut() {

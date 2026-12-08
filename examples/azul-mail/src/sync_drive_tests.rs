@@ -118,6 +118,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         azmail_root: local.folder(),
         extra_ca: None,
         dkim_key: None,
+        relay_key: None,
         window: None,
         endpoints: azlin::Endpoints::default(),
         keyring: azcloud_kit::SharedKeyring::with_lock_root(
@@ -126,6 +127,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             &locks.0,
         ),
         store_first: false,
+        categorize: false,
     };
     (job, AzlinSession::with_token(DRIVE, "dt_f.6.older"))
 }
