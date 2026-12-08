@@ -80,6 +80,8 @@ pub enum Unpatchable {
     Malformed(String),
     /// A value that Excel cannot hold: not a number, or a name that is no error.
     BadValue(String),
+    /// The sheet stores the conditions of a filter: rows shown or hidden by hand would no longer be the rows the conditions pick.
+    FilterConditions(String),
 }
 
 impl std::fmt::Display for Unpatchable {
@@ -741,6 +743,9 @@ pub fn patch_all(original: &[u8], edits: &[Edit], restyles: &[Restyle], layouts:
             text = widen_dimension(&patched, max);
         }
         for layout in layouts.iter().filter(|l| l.sheet == name) {
+            if !layout.hidden_rows.is_empty() && stores_filter(original, &part, &text) {
+                return Err(Unpatchable::FilterConditions(name.to_string()));
+            }
             text = xlsx_layout::apply(&text, layout)?;
         }
         patch.set(&part, text.into_bytes(), &info);
@@ -755,6 +760,32 @@ pub fn patch_all(original: &[u8], edits: &[Edit], restyles: &[Restyle], layouts:
         drop_calc_chain(original, &info, &mut patch);
     }
     patch::apply(original, &patch).map_err(Unpatchable::Malformed)
+}
+
+/// Whether the sheet `part` (its text is `xml`) stores the conditions of a filter, in the sheet itself or in a table of it. A filter that has
+/// none is only the buttons in the header: the rows it hides are rows of their own.
+fn stores_filter(original: &[u8], part: &str, xml: &str) -> bool {
+    let has_conditions = |text: &str| {
+        let mut found = false;
+        let _ = scan(text, |t| found |= t.local() == "filterColumn");
+        found
+    };
+    if has_conditions(xml) {
+        return true;
+    }
+    let dir = xlsx::folder(part);
+    let file = part.rsplit('/').next().unwrap_or(part);
+    let rels_part = if dir.is_empty() { format!("_rels/{file}.rels") } else { format!("{dir}/_rels/{file}.rels") };
+    let Some(rels) = read_part(original, &rels_part, 16 << 20).and_then(|bytes| String::from_utf8(bytes).ok()) else { return false };
+    let mut tables: Vec<String> = Vec::new();
+    let _ = scan(&rels, |t| {
+        if t.local() == "Relationship" && t.attribute("Type").is_some_and(|kind| kind.ends_with("/table")) {
+            if let Some(target) = t.attribute("Target") {
+                tables.push(xlsx::resolve(dir, &target));
+            }
+        }
+    });
+    tables.iter().any(|table| read_part(original, table, 16 << 20).and_then(|bytes| String::from_utf8(bytes).ok()).is_some_and(|text| has_conditions(&text)))
 }
 
 /// The content type of a style sheet, and the relationship from the workbook to it.
@@ -812,3 +843,7 @@ mod xlsx_patch_test;
 #[cfg(test)]
 #[path = "xlsx_patch_styles_test.rs"]
 mod xlsx_patch_styles_test;
+
+#[cfg(test)]
+#[path = "xlsx_patch_filter_test.rs"]
+mod xlsx_patch_filter_test;

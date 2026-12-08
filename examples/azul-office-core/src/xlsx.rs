@@ -425,13 +425,13 @@ fn numbered(xml: &str) -> Option<String> {
 }
 
 /// The folder of a part name (`xl/sheet1.xml` is in `xl`; a part at the top of the package is in the folder `""`).
-fn folder(name: &str) -> &str {
+pub(crate) fn folder(name: &str) -> &str {
     name.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// The name of the part that the `target` of a relationship points to, for a relationship of a part in the folder `dir`: a target that
 /// starts with a slash is from the top of the package, any other starts in `dir`.
-fn resolve(dir: &str, target: &str) -> String {
+pub(crate) fn resolve(dir: &str, target: &str) -> String {
     let target = target.replace('\\', "/");
     let joined = match target.strip_prefix('/') {
         Some(absolute) => absolute.to_string(),

@@ -1,7 +1,7 @@
-//! The sizes, merged cells, frozen panes, grid lines and tab colour of an Excel sheet, changed without writing the file again.
+//! The sizes, hidden rows, merged cells, frozen panes, grid lines and tab colour of an Excel sheet, changed without writing the file again.
 //!
 //! [`crate::xlsx_patch`] changes the cells of a sheet. What the engine keeps about the sheet itself has its own places in the sheet part: the
-//! widths in `<cols>`, the heights as attributes of `<row>`, the merged areas in `<mergeCells>`, the panes and the grid lines in
+//! widths in `<cols>`, the heights and the hidden state as attributes of `<row>`, the merged areas in `<mergeCells>`, the panes and the grid lines in
 //! `<sheetViews>`, the colour of the tab in `<sheetPr>`. [`apply`] writes the state the engine has now into those places and leaves the rest of the part as it is.
 //!
 //! A width or a height that is not named keeps what the file says, and so does everything between the elements this touches.
@@ -29,6 +29,14 @@ pub struct RowSize {
     pub height: f64,
 }
 
+/// Whether one row is hidden, as a filter or the person leaves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowHidden {
+    /// 1-based.
+    pub row: u32,
+    pub hidden: bool,
+}
+
 /// A merged area: its first and last cell, 1-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Merge {
@@ -47,6 +55,8 @@ pub struct Layout {
     pub columns: Vec<ColumnSize>,
     /// The rows that have these heights now.
     pub rows: Vec<RowSize>,
+    /// The rows that are hidden or shown now. A row the file does not hold and that is shown needs no element.
+    pub hidden_rows: Vec<RowHidden>,
     /// The merged areas the sheet has now, all of them: `Some(vec![])` leaves none; `None` keeps what the file says.
     pub merges: Option<Vec<Merge>>,
     /// The rows and columns that are frozen now; `(0, 0)` is none. `None` keeps what the file says.
@@ -106,6 +116,8 @@ struct RowAt {
     r: u32,
     start: usize,
     open_end: usize,
+    /// The row says `hidden="1"`.
+    hidden: bool,
 }
 
 struct ViewAt {
@@ -164,9 +176,11 @@ fn read(xml: &str, wants_rows: bool) -> Result<Seen, Unpatchable> {
                     }
                 }
                 if depth == 2 && under("sheetData", 1) && local == "row" && wants_rows {
-                    let r = attributes(t.attrs).iter().find(|(k, _)| k == "r").and_then(|(_, v)| v.parse().ok());
+                    let attrs = attributes(t.attrs);
+                    let r = attrs.iter().find(|(k, _)| k == "r").and_then(|(_, v)| v.parse().ok());
                     let r = r.unwrap_or_else(|| seen.rows.last().map_or(1, |x: &RowAt| x.r + 1));
-                    seen.rows.push(RowAt { r, start: t.start, open_end: t.end });
+                    let hidden = attrs.iter().any(|(k, v)| k == "hidden" && matches!(v.as_str(), "1" | "true"));
+                    seen.rows.push(RowAt { r, start: t.start, open_end: t.end, hidden });
                 }
                 if depth == 2 && under("sheetViews", 1) && local == "sheetView" && seen.view.is_none() {
                     seen.view = Some(ViewAt { start: t.start, open_end: t.end, self_closing: t.kind == Kind::SelfClosing, children: Vec::new() });
@@ -376,7 +390,8 @@ fn merges_xml(p: &str, merges: &[Merge]) -> String {
 /// # Errors
 /// [`Unpatchable::Malformed`] when the part is no sheet this reads (no `sheetData`, a tag that is not closed).
 pub(crate) fn apply(xml: &str, layout: &Layout) -> Result<String, Unpatchable> {
-    let seen = read(xml, !layout.rows.is_empty())?;
+    let wants_rows = !layout.rows.is_empty() || !layout.hidden_rows.is_empty();
+    let seen = read(xml, wants_rows)?;
     let p = seen.prefix.as_str();
     let data = seen.tops.iter().find(|t| t.local == "sheetData").ok_or_else(|| Unpatchable::Malformed("the sheet has no sheetData".into()))?;
     let mut splices: Vec<Splice> = Vec::new();
@@ -394,7 +409,7 @@ pub(crate) fn apply(xml: &str, layout: &Layout) -> Result<String, Unpatchable> {
             None => splices.push(Splice { start: data.start, end: data.start, text }),
         }
     }
-    if !layout.rows.is_empty() {
+    if wants_rows {
         rows(xml, &seen, data, layout, &mut splices);
     }
     if let Some(merges) = &layout.merges {
@@ -441,24 +456,49 @@ fn tab_color(xml: &str, seen: &Seen, color: Option<&str>, splices: &mut Vec<Spli
     Ok(())
 }
 
-/// The heights: the start tag of a row that is there gets the height, a row that is not there is added in its place.
+/// The heights and the hidden state of rows: the start tag of a row that is there gets them, a row that is not there is added in its place.
 fn rows(xml: &str, seen: &Seen, data: &Top, layout: &Layout, splices: &mut Vec<Splice>) {
     let p = seen.prefix.as_str();
-    let mut heights: BTreeMap<u32, f64> = BTreeMap::new();
+    // the height and the hidden state each row gets; the last of two settings of one row wins
+    let mut settings: BTreeMap<u32, (Option<f64>, Option<bool>)> = BTreeMap::new();
     for size in &layout.rows {
-        heights.insert(size.row, size.height);
+        settings.entry(size.row).or_default().0 = Some(size.height);
+    }
+    for state in &layout.hidden_rows {
+        settings.entry(state.row).or_default().1 = Some(state.hidden);
     }
     let have: BTreeMap<u32, &RowAt> = seen.rows.iter().map(|r| (r.r, r)).collect();
     let mut tail = String::new();
-    for (row, height) in heights {
-        let text = number(height);
+    for (row, (height, hidden)) in settings {
         match have.get(&row) {
             Some(at) => {
-                let tag = with_attribute(&xml[at.start..at.open_end], "ht", Some(&text));
-                splices.push(Splice { start: at.start, end: at.open_end, text: with_attribute(&tag, "customHeight", Some("1")) });
+                let old = &xml[at.start..at.open_end];
+                let mut tag = old.to_string();
+                if let Some(height) = height {
+                    tag = with_attribute(&tag, "ht", Some(&number(height)));
+                    tag = with_attribute(&tag, "customHeight", Some("1"));
+                }
+                match hidden {
+                    Some(true) if !at.hidden => tag = with_attribute(&tag, "hidden", Some("1")),
+                    Some(false) if at.hidden => tag = with_attribute(&tag, "hidden", None),
+                    _ => {}
+                }
+                if tag != old {
+                    splices.push(Splice { start: at.start, end: at.open_end, text: tag });
+                }
             }
             None => {
-                let element = format!("<{p}row r=\"{row}\" ht=\"{}\" customHeight=\"1\"/>", quoted(&text));
+                let mut element = format!("<{p}row r=\"{row}\"");
+                if let Some(height) = height {
+                    element.push_str(&format!(" ht=\"{}\" customHeight=\"1\"", quoted(&number(height))));
+                }
+                if hidden == Some(true) {
+                    element.push_str(" hidden=\"1\"");
+                }
+                if height.is_none() && hidden != Some(true) {
+                    continue;
+                }
+                element.push_str("/>");
                 match have.range(row + 1..).next() {
                     Some((_, later)) => splices.push(Splice { start: later.start, end: later.start, text: element }),
                     None => tail.push_str(&element),
@@ -486,3 +526,7 @@ mod xlsx_layout_test;
 #[cfg(test)]
 #[path = "xlsx_layout_tab_test.rs"]
 mod xlsx_layout_tab_test;
+
+#[cfg(test)]
+#[path = "xlsx_layout_hidden_test.rs"]
+mod xlsx_layout_hidden_test;

@@ -13,7 +13,7 @@
 //! - [`sheets_import`] (feature `calamine`): old `.xls`, `.xlsb` and `.ods` spreadsheets, read by calamine and written as a small `.xlsx`.
 //! - [`report`]: what a file has that the apps do not keep, counted from the package.
 //! - [`xlsx_patch`]: changes cells in the sheet parts of an Excel file and copies the rest.
-//! - [`xlsx_layout`]: writes the widths and heights, the merged cells, the frozen panes and the grid lines of a sheet into its part.
+//! - [`xlsx_layout`]: writes the widths and heights, the hidden rows, the merged cells, the frozen panes, the grid lines and the tab colour of a sheet into its part.
 //! - [`sheet_track`]: which sheet of the file each sheet of the open workbook is, after sheets were added, deleted, renamed or moved.
 //! - [`xlsx_structure`]: writes the sheets (new, deleted, renamed, moved) and the defined names of a workbook into `xl/workbook.xml`.
 //! - [`xlsx_style`]: adds cell formats to the style sheet of an Excel file, for cells that look another way.
