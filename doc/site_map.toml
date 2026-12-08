@@ -177,7 +177,25 @@ to = "/"
 
 # ---------------------------------------------------------------------------------------------
 # The apps with a card on the front page. `name` is the name on the card, `package` the app in
-# scripts/demo_apps.toml, `slug` the address under /apps.
+# scripts/demo_apps.toml, `slug` the address under /apps. The slug is the folder the screenshot job
+# writes the pictures of the app to. The name decides the address of the web version: `Azlin Docs` is
+# docs.azlin.io, `Meet` is meet.azlin.io.
+# The cards stand in the order of the menu.
+[[front_app]]
+name = "Drive"
+package = "AzDrive"
+slug = "azdrive"
+
+[[front_app]]
+name = "Mail"
+package = "AzMail"
+slug = "azmail"
+
+[[front_app]]
+name = "Meet"
+package = "AzMeet"
+slug = "azmeet"
+
 [[front_app]]
 name = "Azlin Docs"
 package = "AzWriter"
@@ -192,3 +210,23 @@ slug = "sheets"
 name = "Azlin Present"
 package = "AzShow"
 slug = "present"
+
+[[front_app]]
+name = "Calendar"
+package = "AzCalendar"
+slug = "azcalendar"
+
+[[front_app]]
+name = "Notes"
+package = "AzNotes"
+slug = "aznotes"
+
+[[front_app]]
+name = "Tasks"
+package = "AzTasks"
+slug = "aztasks"
+
+[[front_app]]
+name = "Contacts"
+package = "AzContacts"
+slug = "azcontacts"

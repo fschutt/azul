@@ -82,7 +82,7 @@ fn an_app_that_exists_only_as_a_qa_build_is_on_no_page() {
 fn the_index_lists_every_app_under_its_group_with_the_demo_label() {
     let map = site_map();
     let m = manifest();
-    let html = index_html(&map, &m);
+    let html = index_html(&map, &m, &IndexMap::new());
     for group in GROUPS {
         assert!(html.contains(&format!("<h2>{group}</h2>")), "{group}");
     }
@@ -222,7 +222,12 @@ fn the_screens_file_of_the_job_is_read_and_a_missing_one_is_no_screens() {
 }
 
 fn cards(text: &dyn Fn(&str) -> String) -> String {
-    front_cards_html(&site_map(), Path::new("/nonexistent"), "0.2.0", text)
+    front_cards_html(&site_map(), Path::new("/nonexistent"), "0.2.0", text, &|_| None)
+}
+
+/// The heading of a card: the name and the Beta marker of the product.
+fn heading(name: &str) -> String {
+    format!("<h3>{name} <span class=\"pill\">Beta</span></h3>")
 }
 
 #[test]
@@ -233,10 +238,10 @@ fn an_entry_of_the_front_page_is_one_card_and_its_buttons_below_it() {
         ("Azlin Sheets", "sheets"),
         ("Azlin Present", "present"),
     ] {
-        assert!(html.contains(&format!("<h3>{name}</h3>")), "{name}");
+        assert!(html.contains(&heading(name)), "{name}");
         let entry = html
             .split("<div class=\"app-entry\">")
-            .find(|e| e.contains(&format!("<h3>{name}</h3>")))
+            .find(|e| e.contains(&heading(name)))
             .unwrap();
         let card_end = entry.find("</article>").unwrap();
         let (card, below) = entry.split_at(card_end);
@@ -271,6 +276,120 @@ fn the_text_of_a_card_stands_above_its_strip() {
     }
 }
 
+/// The address of the web version by the rule of the data: `https://<name>.azlin.io`.
+fn web_of_package(map: &SiteMap, package: &str) -> Option<String> {
+    Some(crate::docgen::app_copy::web_address(map, package))
+}
+
+#[test]
+fn every_app_that_exists_has_a_card_with_the_beta_marker_its_page_and_its_web_link() {
+    let map = site_map();
+    let html = front_cards_html(
+        &map,
+        Path::new("/nonexistent"),
+        "0.2.0",
+        &|_| String::new(),
+        &|package| web_of_package(&map, package),
+    );
+    let names: Vec<&str> = map.front_apps.iter().map(|f| f.name.as_str()).collect();
+    for name in [
+        "Azlin Docs", "Azlin Sheets", "Azlin Present", "Meet", "Calendar", "Drive", "Mail", "Notes",
+        "Tasks", "Contacts",
+    ] {
+        assert!(names.contains(&name), "{name} has no card");
+    }
+    assert_eq!(html.matches("<div class=\"app-entry\">").count(), map.front_apps.len());
+    for front in &map.front_apps {
+        let entry = html
+            .split("<div class=\"app-entry\">")
+            .find(|e| e.contains(&heading(&front.name)))
+            .unwrap_or_else(|| panic!("{}: no card", front.name));
+        assert!(
+            entry.contains(&format!(
+                "<a class=\"btn btn-primary\" href=\"/apps/{}\">Download</a>",
+                front.slug
+            )),
+            "{}: the link to its page",
+            front.name
+        );
+        let href = crate::docgen::app_copy::web_address(&map, &front.package);
+        assert!(
+            entry.contains(&format!(
+                "<a class=\"app-web\" href=\"{href}\" target=\"_blank\" rel=\"noopener\" aria-label=\"Open {} on the web (external link)\"",
+                front.name
+            )),
+            "{}: the Web link to {href}",
+            front.name
+        );
+        assert!(!entry.contains("Coming soon"), "{}", front.name);
+    }
+    assert!(html.contains("href=\"https://meet.azlin.io\""));
+}
+
+/// The Web link is an external link, it has an accessible name and a tooltip, and its arrow is an
+/// icon: the screen reader skips it and no arrow letter stands in the text.
+#[test]
+fn the_web_link_is_external_has_a_name_and_a_tooltip_and_its_arrow_is_an_icon() {
+    let link = crate::docgen::app_copy::web_link_html("Meet", "https://meet.azlin.io");
+    assert!(link.contains("href=\"https://meet.azlin.io\""), "{link}");
+    assert!(link.contains("target=\"_blank\" rel=\"noopener\""), "{link}");
+    assert!(
+        link.contains("aria-label=\"Open Meet on the web (external link)\""),
+        "{link}"
+    );
+    assert!(link.contains("title=\"Open Meet on the web (external link)\""), "{link}");
+    assert!(link.contains(">Web<svg"), "the word, then the icon: {link}");
+    assert!(link.contains("<svg class=\"app-web-icon\"") && link.contains("aria-hidden=\"true\""));
+    assert!(!link.contains('\u{2197}') && !link.contains("&#8599;") && !link.contains("&uarr;"));
+}
+
+#[test]
+fn the_page_header_the_list_and_the_other_pages_of_an_app_carry_the_web_link() {
+    let map = site_map();
+    let m = manifest();
+    let a = app(&m, "AzReview");
+    let mut c = copy();
+    c.web = Some("https://review.azlin.io".to_string());
+    let link = "<a class=\"app-web\" href=\"https://review.azlin.io\"";
+    let page = app_html(&map, a, "0.2.0", &[], Some(&c));
+    assert!(page.contains(link), "{page}");
+    assert!(
+        page.find(link).unwrap() < page.find("<section class=\"app-section\">").unwrap(),
+        "the link is in the header, above the page"
+    );
+    assert!(releases_html(&map, a, "0.2.0", Some(&c), "").contains(link));
+    assert!(docs_html(&map, a, None, Some(&c)).contains(link));
+    let mut copies = IndexMap::new();
+    copies.insert("AzReview".to_string(), c.clone());
+    let list = index_html(&map, &m, &copies);
+    assert_eq!(list.matches("class=\"app-web\"").count(), 1, "{list}");
+    assert!(list.contains(link));
+    // no address, no link
+    assert!(!app_html(&map, a, "0.2.0", &[], None).contains("app-web"));
+    assert!(!index_html(&map, &m, &IndexMap::new()).contains("app-web"));
+}
+
+/// The cards are made from the data. The hand-written cards, the Coming soon pill and its style
+/// are gone from the template, and the FAQ says that the apps are in beta.
+#[test]
+fn the_template_of_the_front_page_holds_no_hand_written_cards_and_no_coming_soon() {
+    let template = include_str!("../../templates/azlin-index.template.html");
+    assert_eq!(template.matches("<!-- APP_CARDS -->").count(), 1);
+    for old in [
+        "pill-soon",
+        "Coming soon",
+        "feature-media",
+        "aria-label=\"Video\"",
+        "Notes and Contacts",
+        "are in development",
+        "Video",
+    ] {
+        assert!(!template.contains(old), "the template still has `{old}`");
+    }
+    assert!(template.contains("<p>Partly - Azlin Workspace and its apps (Office, Meet, Calendar, Drive, Mail and more) are in beta"));
+    assert!(!include_str!("../../templates/flora.css").contains(".pill-soon"));
+}
+
 /// The only web build the pipeline has is the Docker image of an app with `docker = true`. The
 /// button shows only there.
 #[test]
@@ -284,7 +403,7 @@ fn the_web_version_button_shows_only_for_an_app_with_a_web_build() {
     ] {
         let entry = html
             .split("<div class=\"app-entry\">")
-            .find(|e| e.contains(&format!("<h3>{name}</h3>")))
+            .find(|e| e.contains(&heading(name)))
             .unwrap();
         let has_web = entry.contains(">Web version</a>");
         assert_eq!(has_web, app(&m, package).docker, "{package}");
@@ -416,6 +535,7 @@ fn copy() -> AppCopy {
     AppCopy {
         card: vec!["A card text.".to_string()],
         description: vec!["A description of the app.".to_string(), "".to_string(), "- one thing it does".to_string()],
+        web: None,
         sections: Vec::new(),
         docs: vec!["## Getting started".to_string(), "Open a file.".to_string()],
         changelog: vec![
@@ -459,7 +579,7 @@ fn the_card_of_the_front_page_shows_the_card_text_of_the_copy() {
     });
     let entry = html
         .split("<div class=\"app-entry\">")
-        .find(|e| e.contains("<h3>Azlin Docs</h3>"))
+        .find(|e| e.contains(&heading("Azlin Docs")))
         .unwrap();
     assert!(entry.contains("<p>A card text.</p>"), "{entry}");
 }
@@ -503,10 +623,13 @@ fn the_slugs_of_the_front_page_apps_are_those_of_the_screenshot_job() {
     let scenes = scenes();
     let apps = scenes["app"].as_array().expect("[[app]] in site_screens.toml");
     for front in &site_map().front_apps {
-        let scene = apps
+        // An app the job has no scenes for yet shows the placeholders on its card.
+        let Some(scene) = apps
             .iter()
             .find(|a| a["package"].as_str() == Some(front.package.as_str()))
-            .unwrap_or_else(|| panic!("{} has no scene", front.package));
+        else {
+            continue;
+        };
         assert_eq!(scene["slug"].as_str(), Some(front.slug.as_str()), "{}", front.package);
     }
 }

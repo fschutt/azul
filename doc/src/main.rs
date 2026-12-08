@@ -2454,6 +2454,7 @@ fn main() -> anyhow::Result<()> {
                         &project_root.join("doc").join("target").join("site-screens"),
                         &latest,
                         &|package: &str| docgen::app_copy::card_html(app_copy.get(package)),
+                        &|package: &str| app_copy.get(package).and_then(|c| c.web.clone()),
                     ),
                 )
                 .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))

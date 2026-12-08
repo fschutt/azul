@@ -2693,23 +2693,12 @@ footer {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
-/* Shipped: a small stone, the same accent as a primary command.
-   Not yet: metal on the border, paper inside - promised, not given. */
+/* Shipped: a small stone, the same accent as a primary command. */
 .pill-live {
     border-color: var(--fl-deep);
     background: var(--fl-gem);
     color: var(--fl-on-acc);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
-}
-
-.pill-soon {
-    border-color: transparent;
-    background:
-        linear-gradient(var(--fl-rT), var(--fl-rB)) padding-box,
-        var(--fl-leaf-a) border-box,
-        var(--fl-leaf-b) border-box;
-    color: var(--fl-qt);
-    box-shadow: none;
 }
 
 /* On an accent panel the pill has to survive a dark ground. */
@@ -2718,15 +2707,6 @@ footer {
     background: rgba(248, 243, 230, 0.12);
     color: var(--fl-on-acc);
     box-shadow: none;
-}
-
-.has-gradient .pill-soon {
-    border-color: transparent;
-    background:
-        rgba(20, 14, 4, 0.35) padding-box,
-        var(--fl-leaf-a) border-box,
-        var(--fl-leaf-b) border-box;
-    color: #E0D9BC;
 }
 
 /* On the band the badge is read against dark blue. */
@@ -3713,8 +3693,7 @@ pre[class*="language-"] code {
 .btn-hero-primary,
 .feature-card.has-gradient,
 .feature-category.has-gradient,
-.hero-badge,
-.pill-soon {
+.hero-badge {
     /* `transform` has to stay on this list. Restating `transition` here
        replaces the whole property, and the base rule's transform timing went
        with it - which is why the cards jumped to their hover position
@@ -4081,6 +4060,18 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-section .app-links { margin-top: 20px; }
 /* The buttons of an app stand below its card. */
 .app-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
+/* The Web link of an app: an external link, the arrow is an icon. */
+.app-web {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.app-web-icon { flex: none; }
+.app-actions .app-web { margin-left: 4px; align-self: center; }
+.app-list .app-web { margin-left: 8px; font-size: 0.9em; }
 
 /* ==========================================================================
    DOWNLOAD TILES

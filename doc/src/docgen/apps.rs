@@ -100,6 +100,13 @@ fn label_html(app: &App) -> String {
     }
 }
 
+/// The `Web` link of an app from its copy: empty for an app that has no address.
+fn web_of(name: &str, copy: Option<&AppCopy>) -> String {
+    copy.and_then(|c| c.web.as_deref())
+        .map(|href| app_copy::web_link_html(name, href))
+        .unwrap_or_default()
+}
+
 // ---- the screenshots -------------------------------------------------------------------------
 
 /// One screenshot of an app, as the screenshot job writes it into `screens.json`.
@@ -276,8 +283,8 @@ fn web_version_href(version: &str, app: &App) -> Option<String> {
 }
 
 /// The two buttons of an app: `Download` to its page, and `Web version` where there is a web
-/// build.
-fn app_buttons_html(slug: &str, version: &str, app: Option<&App>) -> String {
+/// build. `web_link` is the `Web` link to the web version of the app, or empty.
+fn app_buttons_html(slug: &str, version: &str, app: Option<&App>, web_link: &str) -> String {
     let web = app
         .and_then(|a| web_version_href(version, a))
         .map(|href| {
@@ -288,32 +295,39 @@ fn app_buttons_html(slug: &str, version: &str, app: Option<&App>) -> String {
         })
         .unwrap_or_default();
     format!(
-        "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">Download</a>{web}</p>\n"
+        "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"/apps/{slug}\">Download</a>{web}{web_link}</p>\n"
     )
 }
 
 /// The entries of the front page: for each app of `front_app` in the site map one card, with its
 /// text (`text` gives it for a package), its strip of pictures, and below the card the buttons
-/// `Download` and, where the app has a web build, `Web version`.
+/// `Download` and, where the app has a web build, `Web version`, then the `Web` link to the
+/// address `web` gives for a package. A product in beta marks its cards with `Beta`.
 pub fn front_cards_html(
     map: &SiteMap,
     screens: &Path,
     version: &str,
     text: &dyn Fn(&str) -> String,
+    web: &dyn Fn(&str) -> Option<String>,
 ) -> String {
     let manifest = Manifest::embedded();
+    let beta = map.product("workspace").is_some_and(|p| p.status == "beta");
+    let marker = if beta { " <span class=\"pill\">Beta</span>" } else { "" };
     let mut out = String::new();
     for front in &map.front_apps {
+        let web_link = web(&front.package)
+            .map(|href| app_copy::web_link_html(&front.name, &href))
+            .unwrap_or_default();
         out.push_str(&format!(
             "<div class=\"app-entry\">\n<article class=\"feature-card app-card\" aria-label=\"{name}\">\n\
-             <h3>{name}</h3>\n{}{}</article>\n{}</div>\n",
+             <h3>{name}{marker}</h3>\n{}{}</article>\n{}</div>\n",
             text(&front.package),
             strip_html(
                 &front.name,
                 &front.slug,
                 &screens_or_placeholders(screens, &front.slug)
             ),
-            app_buttons_html(&front.slug, version, manifest.app(&front.package)),
+            app_buttons_html(&front.slug, version, manifest.app(&front.package), &web_link),
             name = esc(&front.name),
         ));
     }
@@ -370,7 +384,11 @@ fn section(inner: &str) -> String {
 }
 
 /// `/apps`: every app of the demo list under its group.
-pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
+pub fn index_html(
+    map: &SiteMap,
+    manifest: &Manifest,
+    copy: &IndexMap<String, AppCopy>,
+) -> String {
     let mut body = String::new();
     for group in GROUPS {
         let apps: Vec<&App> = manifest
@@ -384,10 +402,11 @@ pub fn index_html(map: &SiteMap, manifest: &Manifest) -> String {
         body.push_str(&format!("<h2>{group}</h2>\n<ul class=\"app-list\">\n"));
         for app in apps {
             body.push_str(&format!(
-                "<li><a href=\"/apps/{}\">{}</a> {}</li>\n",
+                "<li><a href=\"/apps/{}\">{}</a> {}{}</li>\n",
                 slug(map, app),
                 esc(short_name(app.display_name())),
-                label_html(app)
+                label_html(app),
+                web_of(short_name(app.display_name()), copy.get(&app.package))
             ));
         }
         body.push_str("</ul>\n");
@@ -434,7 +453,8 @@ pub fn app_html(
          <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
         app_copy::description_html(copy),
     );
-    let main = format!("{}{}", hero_html(name, &label_html(app)), section(&body));
+    let after = format!("{}{}", label_html(app), web_of(name, copy));
+    let main = format!("{}{}", hero_html(name, &after), section(&body));
     shell(
         &format!("{name} - Azlin"),
         ACCENT,
@@ -466,7 +486,10 @@ pub fn releases_html(
     );
     let main = format!(
         "{}{}",
-        hero_html(&format!("{} releases", short_name(app.display_name())), ""),
+        hero_html(
+            &format!("{} releases", short_name(app.display_name())),
+            &web_of(short_name(app.display_name()), copy)
+        ),
         section(&body)
     );
     shell(
@@ -501,7 +524,10 @@ pub fn docs_html(
     );
     let main = format!(
         "{}{}",
-        hero_html(&format!("{} documentation", short_name(app.display_name())), ""),
+        hero_html(
+            &format!("{} documentation", short_name(app.display_name())),
+            &web_of(short_name(app.display_name()), copy)
+        ),
         section(&body)
     );
     shell(
@@ -524,7 +550,7 @@ pub fn pages(
 ) -> Vec<(String, String)> {
     let map = site_map();
     let manifest = Manifest::embedded();
-    let mut out = vec![("apps".to_string(), index_html(&map, &manifest))];
+    let mut out = vec![("apps".to_string(), index_html(&map, &manifest, copy))];
     for app in &manifest.apps {
         let slug = slug(&map, app);
         let readme: Option<String> = ["README.md", "readme.md"]
