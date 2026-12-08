@@ -126,6 +126,25 @@ steps = [
   { op = "wait", ms = 1500, real = true },
 ]
 
+[[app.scene]]
+platform = "desktop"
+name = "Sidebar"
+key = "sidebar"
+alt = "Two documents in the sidebar, with the outline of the shown document below them."
+steps = [
+  { op = "click", text = "Itinerary" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Export"
+key = "export"
+alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
+steps = [
+  { op = "click", selector = ".__azul-native-location-more" },
+  { op = "click", selector = ".__azul-native-backstage-nav > :nth-child(6)" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzSheets"
@@ -229,6 +248,73 @@ steps = [
   { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
 ]
 
+[[app.scene]]
+platform = "desktop"
+name = "Sidebar"
+key = "sidebar"
+alt = "Two open workbooks in the sidebar, with their sheets and names, and the sheet tabs below the grid."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = "#__azsheets_name-box" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Rent" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "click", text = "New or open" },
+  { op = "click", selector = ".__azul-native-backstage-nav > :nth-child(3)" },
+  { op = "click", selector = "#__azsheets_new-blank" },
+  { op = "click", text = "Budget 2027" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Rules"
+key = "rules"
+alt = "The conditional formatting panel beside a budget sheet, with the cells that match a rule colored."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "click", text = "HOME" },
+  { op = "click", text = "Conditional Formatting" },
+  { op = "click", selector = "#__azsheets_side-panel .__azul-native-text-input-container" },
+  { op = "text_input", text = "250" },
+  { op = "click", text = "Apply" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzShow"
@@ -282,6 +368,25 @@ alt = "The speaker notes beside a slide, with the slide list at the left."
 steps = [
   { op = "click", text = "Three days on the waterfront" },
   { op = "click", text = "NOTES (HIDDEN)" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Sorter"
+key = "sorter"
+alt = "The slides of the deck as a grid of thumbnails."
+args = ["--screen", "sorter"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Insert"
+key = "insert"
+alt = "The Insert tab above a slide with a shape, a picture and a table."
+open = "scripts/site_screens/samples/show-insert.show"
+steps = [
+  { op = "click", text = "Harbour pavilion" },
+  { op = "click", text = "North pier" },
+  { op = "click", text = "INSERT" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -469,7 +574,7 @@ slug = "mail"
 name = "Azlin Mail"
 # The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
-# Five pictures now, eight when the three wanted scenes (html-mail, outbox, todo) are in the job.
+# Eight scenes: five desktop scenes plus html-mail, outbox and todo, and two mobile scenes.
 app_bytes = 950000
 
 [[app.scene]]
@@ -513,6 +618,51 @@ alt = "A reply with its quote, in dark mode."
 mode = "dark"
 steps = [
   { op = "click", text = "Re: Spring catalogue: proof and paper" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Mail with pictures"
+key = "html-mail"
+alt = "A mail with a picture that waits, and the bar above it with the button Download pictures."
+steps = [
+  { op = "click", text = "bulbs, frost and a sale" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Outbox"
+key = "outbox"
+alt = "The Outbox folder with a waiting mail and the reason and time of the next try."
+data = "scripts/site_screens/samples/mail-outbox"
+steps = [
+  { op = "click", text = "Outbox" },
+  { op = "click", text = "Invoice 2026-118" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "To-Do bar"
+key = "todo"
+alt = "The mail window with the To-Do bar at the right, holding three tasks."
+steps = [
+  { op = "click", text = "Offer for Q4" },
+  { op = "click", selector = ".__azul-native-todo-bar-task-input .__azul-native-text-input-container" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Book the train" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Call the dentist" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Send the invoice" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
