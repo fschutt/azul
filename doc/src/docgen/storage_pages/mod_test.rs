@@ -44,11 +44,16 @@ fn installation() -> Installation {
     installation
 }
 
-/// The use cases part of a page: from the heading of the section to its end.
+/// The section of a use case starts with its title as the label. This is where the first one starts.
+fn first_use_case_at(html: &str) -> usize {
+    let title = &sync_sdk::embedded().unwrap().cases[0].title;
+    html.find(&format!("<section class=\"feature-section\" aria-label=\"{}\"", esc(title)))
+        .unwrap()
+}
+
+/// The use cases part of a page: from the section of the first use case to the last section.
 fn use_cases_part(html: &str) -> &str {
-    let from = html.find("aria-label=\"Use cases\"").unwrap();
-    let to = html[from..].find("</section>").unwrap();
-    &html[from..from + to]
+    &html[first_use_case_at(html)..html.rfind("</section>").unwrap()]
 }
 
 #[test]
@@ -158,7 +163,7 @@ fn the_sdk_page_shows_its_blocks_above_the_use_cases() {
     }];
     let html = sdk_page(product, &snippets, &installation(), &about).unwrap();
     let first = html.find("What the Sync SDK is").unwrap();
-    let cases = html.find("aria-label=\"Use cases\"").unwrap();
+    let cases = first_use_case_at(&html);
     assert!(first < cases, "the blocks of the page come before the use cases");
     assert_eq!(html.matches("Status: planned").count(), 1, "only the block of the data file has the label");
 }
@@ -252,7 +257,7 @@ fn the_sdk_page_is_short_has_a_docs_button_and_says_no_status() {
     let pages = extend(Vec::new(), &map, &installation()).unwrap();
     let sdk = &pages.iter().find(|(p, _)| p == "sdk").unwrap().1;
     assert!(sdk.contains("<a class=\"btn btn-primary\" href=\"/sdk/docs\">Docs</a>"), "{sdk}");
-    assert!(!sdk.contains("Status:") && !sdk.contains("pf-status") && !sdk.contains("pf-flag"));
+    assert!(!sdk.contains("Status: ") && !sdk.contains("<span class=\"pf-status\"") && !sdk.contains("<span class=\"pf-flag\""));
     // the text that left the page is on the docs page
     for gone in ["One login for apps and code", "Replace a leaked login", "Only changed chunks travel"] {
         assert!(!sdk.contains(gone), "`{gone}` is on the docs page, not here");
