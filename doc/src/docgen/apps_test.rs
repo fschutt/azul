@@ -66,7 +66,14 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
 fn the_entries_of_the_suite_go_to_the_home_page_the_apps_and_the_faq() {
     let map = site_map();
     let suite = &map.product("workspace").unwrap().groups[0];
-    let hrefs: Vec<&str> = suite.pages.iter().map(|p| p.href.as_str()).collect();
+    // The app of the suite, once the map has one, is a further entry: its page is not one of these.
+    let own = map.suite_app().map(|s| format!("/apps/{}", s.slug));
+    let hrefs: Vec<&str> = suite
+        .pages
+        .iter()
+        .map(|p| p.href.as_str())
+        .filter(|h| own.as_deref() != Some(*h))
+        .collect();
     assert_eq!(hrefs, ["/", "/#apps", "/apps", "/#faq"]);
 }
 
@@ -103,12 +110,18 @@ fn an_app_in_no_group_is_a_hidden_demo_and_nothing_names_it() {
         .filter(|a| !is_listed(&map, a))
         .map(|a| a.package.as_str())
         .collect();
-    assert_eq!(hidden, HIDDEN, "the apps that are not in a group");
+    // The app of the suite, once the map has one, is listed and not hidden.
+    let expected: Vec<&str> = HIDDEN
+        .iter()
+        .copied()
+        .filter(|p| map.suite_app().is_none_or(|s| s.package != *p))
+        .collect();
+    assert_eq!(hidden, expected, "the apps that are not in a group");
     let index = index_html(&map, &m, &IndexMap::new());
     let menu = crate::docgen::azlin_nav("workspace");
     let paths = hidden_paths();
-    assert_eq!(paths.len(), HIDDEN.len());
-    for package in HIDDEN {
+    assert_eq!(paths.len(), expected.len());
+    for package in expected {
         let path = format!("/apps/{}", slug(&map, app(&m, package)));
         assert!(paths.contains(&path), "{path}");
         assert!(!index.contains(&format!("href=\"{path}\"")), "the list of apps names {path}");
@@ -405,8 +418,10 @@ fn every_app_that_exists_has_a_card_with_the_beta_marker_its_page_and_its_web_li
     ] {
         assert!(names.contains(&name), "{name} has no card");
     }
-    assert_eq!(html.matches("<div class=\"app-entry\">").count(), map.front_apps.len());
-    for front in &map.front_apps {
+    // The app of the suite has a section above the cards, not a card.
+    let cards: Vec<&FrontApp> = map.front_apps.iter().filter(|f| !f.suite).collect();
+    assert_eq!(html.matches("<div class=\"app-entry\">").count(), cards.len());
+    for front in cards {
         let entry = html
             .split("<div class=\"app-entry\">")
             .find(|e| e.contains(&heading(&front.name)))
