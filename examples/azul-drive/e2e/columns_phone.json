@@ -1,7 +1,7 @@
 [
   {
     "name": "azdrive_on_a_phone_the_list_has_no_type_column_until_add_columns_brings_it_back",
-    "description": "Built for a phone (--form phone): at 412 x 915 the list holds Name, Date modified and Size, no Type column. Then the window is as wide as a tablet, so that every column has room: the View tab (the eye) has Add columns, a phone shows its menu over the page, and a click on Type brings the column back at the end of the list.",
+    "description": "Built for a phone (--form phone) on a Pixel 8 display: at 412 x 915 the list holds Name, Date modified and Size, no Type column. Then the window is as wide as a tablet, so that every column has room: the View tab (the eye) has Add columns, a phone shows its menu over the page, and a click on Type brings the column back at the end of the list.",
     "only_on": [
       "linux",
       "windows",
@@ -20,6 +20,25 @@
       {
         "op": "set_theme",
         "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
       },
       {
         "op": "wait_frame"
