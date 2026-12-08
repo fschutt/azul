@@ -386,7 +386,10 @@ pub fn band_button(
     if let Some(why) = reason {
         button = button.with_disabled(label(why));
     }
-    let face = button.dom().with_accessibility_name(label(name)).with_css("margin: 0px;");
+    // the face stands in the middle of its cell: the margin above and below holds it there (a flex row whose height is only a least
+    // height keeps its item at the top)
+    let rim = if phone { (BAND_CELL_PX - BAND_FACE_PX) / 2 } else { 0 };
+    let face = button.dom().with_accessibility_name(label(name)).with_css(format!("margin: {rim}px 0px;"));
     let face = if phone { with_face_size(face) } else { face };
     Dom::create_div().with_css(band_button_css(phone)).with_child(face)
 }
