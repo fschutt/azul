@@ -4,20 +4,34 @@
 #
 # A feature may also carry a compact list (`items`, at most 8 lines of at most 14 words), a flag of one
 # or two words beside its heading (`flag`, for example Preliminary), a picture (`image`: `src`, `alt`,
-# `width`, `height`) and code (`code`: HTML that is already rendered). Keep the sentences short.
+# `width`, `height`), code (`code`: HTML that is already rendered), a diagram (`diagram`: see doc/src/docgen/diagram.rs) or a
+# printed terminal session (`terminal`: a line that starts with "$ " is a command, the others are output). A block
+# with one of them stands in two columns, as the blocks of /sdk do. A page may have an `intro`: what the
+# product is, in one or two sentences. It stands directly under the title. Keep the sentences short.
 # Information from the planning may be public. Keep out code, keys, secrets, host names and internal names.
 
 [[page]]
 product = "ci"
+intro = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free."
 
 [[page.button]]
 label = "Download AzDrive"
 href = "/apps/drive"
 
+# The examples are printed, not run: the program is planned, and the beta bar of the page says so. A block with
+# an example has no status label of its own. The names and flags are those of the planning (azci).
 [[page.feature]]
-name = "What WASM CI is"
-text = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free."
-status = "planned"
+name = "Send a job from your terminal"
+text = "azci run starts a job and prints its id. azci wait returns when the job is done, and azci log shows what it printed."
+terminal = [
+  "$ azci run --os linux -- 'cargo test'",
+  "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
+  "$ azci wait 0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
+  "success (exit 0) on desktop",
+  "$ azci log 0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01 -n 2",
+  "    Finished test profile in 41.3s",
+  "test result: ok. 214 passed; 0 failed",
+]
 
 [[page.feature]]
 name = "The deploy runs through AzDrive"
@@ -27,27 +41,65 @@ status = "planned"
 [[page.feature]]
 name = "Your own devices first"
 text = "Jobs run on the servers, desktops and phones of your own team. Phones take part only while they charge on Wi-Fi, and heavy steps go to desktops and servers."
-status = "planned"
+terminal = [
+  "$ azci nodes",
+  " NODE     TIER  STATE   FREE SLOTS  LAST REPORT",
+  " desktop  own   open    2 of 4      1.2 s ago",
+  " server   own   open    5 of 8      0.8 s ago",
+  " phone    own   closed  0 of 1      3.1 s ago   not charging",
+]
 
 [[page.feature]]
 name = "Cloud runners as overflow"
 text = "When none of your machines is free, a job moves to a cloud runner."
-status = "planned"
+terminal = [
+  "$ azci queue 0193a512-0d3a-7f61-b5e9-7a2c4018d9f3",
+  "waiting: 1st of 1, every machine of yours is full",
+  " NODE     FREE SLOTS  NEXT FREE",
+  " desktop  0 of 4      in 4m10",
+  " server   0 of 8      in 3m20",
+  " cloud    held back   would start in 45 s",
+  "cloud takes it if the wait is long and over twice its time",
+]
 
 [[page.feature]]
 name = "Your pipeline files, unchanged"
 text = "It reads GitHub Actions and GitLab CI files, and the CI files of both work with no change."
-status = "planned"
+terminal = [
+  "$ cat .github/workflows/rust.yml",
+  "on: [push]",
+  "jobs:",
+  "  test:",
+  "    runs-on: ubuntu-latest",
+  "    steps:",
+  "      - uses: actions/checkout@v4",
+  "      - run: cargo test",
+  "$ azci pipeline submit .github/workflows/rust.yml --event push",
+  "rust.yml: 1 job, 1 can run",
+  "  test  runs on desktop",
+]
 
 [[page.feature]]
 name = "Only what can run"
 text = "A job is offered only when every step resolves to a tool in the store. A job that needs a container image or another operating system is never offered."
-status = "planned"
+terminal = [
+  "$ azci pipeline submit .github/workflows/release.yml --event push",
+  "release.yml: 3 jobs, 2 can run",
+  "  build    can run",
+  "  package  can run, after build",
+  "  image    cannot run: a step needs a container image",
+]
 
 [[page.feature]]
 name = "How a job is placed"
 text = "The plan lists every step with the cores, memory and time it needs. A scheduler places each step by that: heavy steps on desktops and servers, light steps on phones, cloud runners last."
-status = "planned"
+terminal = [
+  "$ azci plan --os linux -- 'cargo test'",
+  " #  NODE     TIER   ETA    WHY",
+  " 1  desktop  own    2m10   cache warm, 8 of 10 cores free",
+  " 2  server   own    4m30   cache cold, 12 of 16 cores free",
+  " -  cloud    cloud  6m20   held back: a last resort",
+]
 
 [[page.feature]]
 name = "Steps can run on different machines"
@@ -57,7 +109,15 @@ status = "planned"
 [[page.feature]]
 name = "Everything at once"
 text = "Steps start together, and a step that needs a missing file or value waits with its state saved to disk. A step that read stale data runs again, so the result matches a sequential run."
-status = "planned"
+terminal = [
+  "$ azci watch 0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
+  " 41  build  started on desktop",
+  " 42  test   started on server",
+  " 43  test   waits for target/ from build, state saved",
+  " 44  build  done, target/ sent to server",
+  " 45  test   read an old target/, runs again",
+  " 46  test   done",
+]
 
 [[page.feature]]
 name = "The same result everywhere"
@@ -116,22 +176,107 @@ product = "storage"
 
 [[page]]
 product = "sdk"
+intro = "The Sync SDK adds encrypted backup and sync to your own app or service, from the language you already use. The library has a C interface and bindings for many languages."
 
-# The page of the Sync SDK says in a sentence or two what it is. The use cases with their code come from
+# The page of the Sync SDK says in its intro what it is. The use cases with their code come from
 # doc/sync_sdk, and everything else (login, keys, spaces, sync, sharing, the API, the payment) is on the docs
 # page, doc/sync_sdk/docs.md. The page shows no status label: the beta bar at the top is the status.
-[[page.feature]]
-name = "What the Sync SDK is"
-text = "The Sync SDK adds encrypted backup and sync to your own app or service, from the language you already use. The library has a C interface and bindings for many languages."
 
 # ShareDot Pages is public and planned, like WASM CI (doc/site_map.toml). Every block carries the label.
 [[page]]
 product = "pages"
+intro = "A ShareDot page is a small app. It is a zip of WebAssembly code and files."
+
+# The pictures are information about what is planned: the beta bar of the page says so. The page shows
+# diagrams where other pages show code.
+[[page.feature]]
+name = "Publish a page"
+text = "You publish a page by copying its file. The sync engine and a link do the rest."
+
+[page.feature.diagram]
+alt = "Four boxes in a column. The .sdt file is copied into the .azlin/pages folder. The sync engine syncs the folder, encrypted, to your storage. A public link points at the page."
+
+[[page.feature.diagram.column]]
+[[page.feature.diagram.column.box]]
+label = ".sdt file"
+note = "your page, in one file"
+
+[[page.feature.diagram.column.box]]
+label = ".azlin/pages"
+note = "a local folder"
+via = "copy it in"
+
+[[page.feature.diagram.column.box]]
+label = "Your storage"
+note = "keeps it encrypted"
+via = "sync, encrypted"
+
+[[page.feature.diagram.column.box]]
+label = "Public link"
+note = "the share link opens the page"
+via = "give it a link"
 
 [[page.feature]]
-name = "A small app in one file"
-text = "A ShareDot page is a small app. It is a zip of WebAssembly code and files."
-status = "planned"
+name = "A link, or a small proxy"
+text = "With no proxy, the share link is the page. For production, a small proxy on your own VM caches the page, compresses it and serves it fast."
+
+[page.feature.diagram]
+alt = "Two chains side by side. Link mode: a visitor opens the share link, and the page comes from your storage. Proxy mode: a visitor reaches a small proxy on your VM, which caches, compresses and serves the page from your storage."
+
+[[page.feature.diagram.column]]
+title = "Link mode"
+[[page.feature.diagram.column.box]]
+label = "Visitor"
+note = "opens the share link"
+
+[[page.feature.diagram.column.box]]
+label = "Share link"
+note = "the link is the page"
+
+[[page.feature.diagram.column.box]]
+label = "Your storage"
+note = "holds the page"
+
+[[page.feature.diagram.column]]
+title = "Proxy mode"
+[[page.feature.diagram.column.box]]
+label = "Visitor"
+note = "opens your domain"
+
+[[page.feature.diagram.column.box]]
+label = "Small proxy on your VM"
+note = "caches, compresses, serves"
+
+[[page.feature.diagram.column.box]]
+label = "Your storage"
+note = "holds the page"
+
+[[page.feature]]
+name = "Your domain and its certificate"
+text = "To serve a page from your own domain, the DNS records point at your VM. They are written for you where your provider allows it, or shown to copy. The proxy then gets its own certificate."
+
+[page.feature.diagram]
+alt = "Four boxes in a column. Your domain gets DNS records that point at your VM. The proxy on the VM gets its own certificate once the DNS points at it. Visitors then reach the page over HTTPS."
+
+[[page.feature.diagram.column]]
+[[page.feature.diagram.column.box]]
+label = "Your domain"
+note = "at your DNS provider"
+
+[[page.feature.diagram.column.box]]
+label = "DNS records"
+note = "point at your VM"
+via = "written for you, or shown to copy"
+
+[[page.feature.diagram.column.box]]
+label = "Certificate"
+note = "the proxy gets its own"
+via = "once the DNS points at it"
+
+[[page.feature.diagram.column.box]]
+label = "Page over HTTPS"
+note = "visitors reach it by your name"
+via = "served by the proxy"
 
 [[page.feature]]
 name = "Not an installed app"

@@ -1,7 +1,7 @@
 //! The pages of the products that are not shipped: a title, and one block for each feature.
 //!
 //! The text is in `doc/product_pages.toml`. A feature has a name and one or two short sentences. It may carry a
-//! label (`status = "planned"` shows "Status: planned"), a picture and code. The label comes off
+//! label (`status = "planned"` shows "Status: planned"), a picture, code, a diagram or a terminal session. The label comes off
 //! when the feature ships.
 //!
 //! [`feature_blocks_html`] and [`page_html`] take the features as a list, so a page can be fed
@@ -10,6 +10,8 @@
 
 use serde_derive::Deserialize;
 
+use super::diagram::{self, Diagram};
+use super::example_block;
 use super::site_map::{Product, SiteMap};
 
 /// The page shell, with markers for the parts this module fills in.
@@ -27,6 +29,10 @@ pub static STATUSES: &[&str] = &["planned"];
 /// The most items a block may list, and the most words of one item.
 pub const ITEMS_MAX: usize = 8;
 pub const ITEM_WORDS_MAX: usize = 14;
+
+/// The most lines and characters of a printed terminal session.
+pub const TERMINAL_LINES_MAX: usize = 14;
+pub const TERMINAL_CHARS_MAX: usize = 100;
 
 /// The most buttons under the title of a page.
 pub const BUTTONS_MAX: usize = 3;
@@ -54,6 +60,15 @@ pub struct Feature {
     /// Code that is already rendered as HTML.
     #[serde(default)]
     pub code: Option<String>,
+    /// A diagram for the right column, drawn as inline SVG in the colors of the product, where
+    /// other pages show code.
+    #[serde(default)]
+    pub diagram: Option<Diagram>,
+    /// A printed terminal session for the right column: a line that starts with `$ ` is a command,
+    /// every other line is output. The page says whether the program exists, so a session for a
+    /// product that is planned carries the beta bar of the page and no label of its own.
+    #[serde(default)]
+    pub terminal: Vec<String>,
 }
 
 /// A picture of a feature. The size keeps the page from jumping while it loads.
@@ -81,6 +96,10 @@ pub struct Button {
 pub struct PageData {
     /// The id of the product in the site map.
     pub product: String,
+    /// What the product is, in one or two short sentences. They stand directly under the title, in
+    /// the band at the top, as they do on the other product pages.
+    #[serde(default)]
+    pub intro: Option<String>,
     /// The buttons under the title: the first is the primary button, the others are secondary.
     #[serde(default, rename = "button")]
     pub buttons: Vec<Button>,
@@ -144,6 +163,11 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
                 ));
             }
         }
+        if let Some(intro) = &page.intro {
+            if intro.trim().is_empty() || intro.split(". ").count() > 2 || intro.split_whitespace().count() > 40 {
+                problems.push(format!("{what}: the intro is one or two sentences of at most 40 words"));
+            }
+        }
         for feature in &page.features {
             let name = &feature.name;
             if name.trim().is_empty() || feature.text.trim().is_empty() {
@@ -154,6 +178,27 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
                 problems.push(format!(
                     "{what}: `{name}` must be one or two sentences of at most 40 words"
                 ));
+            }
+            let shown = [feature.code.is_some(), feature.diagram.is_some(), !feature.terminal.is_empty()];
+            if shown.iter().filter(|s| **s).count() > 1 {
+                problems.push(format!("{what}: `{name}` has one of code, diagram and terminal"));
+            }
+            if let Some(d) = &feature.diagram {
+                for problem in diagram::validate(d) {
+                    problems.push(format!("{what}: the diagram of `{name}`: {problem}"));
+                }
+            }
+            if !feature.terminal.is_empty() {
+                if feature.terminal.len() > TERMINAL_LINES_MAX
+                    || feature.terminal.iter().any(|l| l.chars().count() > TERMINAL_CHARS_MAX)
+                {
+                    problems.push(format!(
+                        "{what}: the terminal of `{name}` has at most {TERMINAL_LINES_MAX} lines of {TERMINAL_CHARS_MAX} characters"
+                    ));
+                }
+                if !feature.terminal[0].starts_with("$ ") {
+                    problems.push(format!("{what}: the terminal of `{name}` starts with a command (`$ `)"));
+                }
             }
             if feature.items.len() > ITEMS_MAX {
                 problems.push(format!("{what}: `{name}` lists at most {ITEMS_MAX} items"));
@@ -198,7 +243,22 @@ fn esc(s: &str) -> String {
 /// /ui do: the words on one side, the picture or the code on the other. On a phone the parts stand
 /// one below the other.
 fn is_pair(feature: &Feature) -> bool {
-    feature.image.is_some() || feature.code.is_some()
+    feature.image.is_some() || right_column(feature).is_some()
+}
+
+/// The right column of a block: its code as it is, or its diagram, or the panel of its terminal
+/// session.
+fn right_column(feature: &Feature) -> Option<String> {
+    if let Some(code) = &feature.code {
+        return Some(code.clone());
+    }
+    if let Some(d) = &feature.diagram {
+        return Some(diagram::svg_html(d));
+    }
+    if !feature.terminal.is_empty() {
+        return Some(example_block::terminal_column_html(&feature.terminal));
+    }
+    None
 }
 
 /// The words of a block: the heading with its flag, the sentence and the list.
@@ -263,7 +323,8 @@ pub fn feature_blocks_html(features: &[Feature]) -> String {
 pub fn pair_section_html(feature: &Feature) -> String {
     // The picture of a block without code takes the second column. Beside code it stands under the
     // words, as the screenshot does on /ui.
-    let grid = if feature.code.is_some() { "ui-example-grid" } else { "ui-example-grid pf-image-only" };
+    let right = right_column(feature);
+    let grid = if right.is_some() { "ui-example-grid" } else { "ui-example-grid pf-image-only" };
     let flag = feature
         .flag
         .as_ref()
@@ -290,7 +351,7 @@ pub fn pair_section_html(feature: &Feature) -> String {
             image_html(image)
         ));
     }
-    if let Some(code) = &feature.code {
+    if let Some(code) = right {
         out.push_str(&format!("<div class=\"feature-code\">\n{code}\n</div>\n"));
     }
     out.push_str("</div>\n</div>\n</section>\n");
@@ -348,10 +409,27 @@ fn buttons_html(buttons: &[Button]) -> String {
     out
 }
 
+/// The sentences under the title of a page, in the band at the top: what the product is.
+pub fn intro_html(intro: &str) -> String {
+    format!("<p class=\"hero-subtitle\">{}</p>\n", esc(intro))
+}
+
 /// A whole page with buttons under the title.
 pub fn page_html_with(product: &Product, features: &[Feature], buttons: &[Button]) -> String {
+    page_html_full(product, None, features, buttons)
+}
+
+/// A whole page: the title with `intro` directly under it and the buttons after it, then the blocks.
+/// A page with a terminal session loads the script that copies its commands.
+pub fn page_html_full(product: &Product, intro: Option<&str>, features: &[Feature], buttons: &[Button]) -> String {
     let blocks = feature_sections_html(features, "Features");
-    let main = format!("{}{blocks}", hero_html(&product.name, &buttons_html(buttons)));
+    let after = format!("{}{}", intro.map(intro_html).unwrap_or_default(), buttons_html(buttons));
+    let script = if features.iter().any(|f| !f.terminal.is_empty()) {
+        example_block::commands_script_html()
+    } else {
+        String::new()
+    };
+    let main = format!("{}{blocks}{script}", hero_html(&product.name, &after));
     shell(
         &format!("{} - Azlin", product.name),
         &product.accent,
@@ -408,7 +486,7 @@ pub fn pages(map: &SiteMap) -> Vec<(String, String)> {
         };
         out.push((
             home.path().trim_matches('/').to_string(),
-            page_html_with(product, &data.features, &data.buttons),
+            page_html_full(product, data.intro.as_deref(), &data.features, &data.buttons),
         ));
     }
     out

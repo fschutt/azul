@@ -87,6 +87,7 @@ pub fn sdk_features(snippets: &Snippets, examples: &[Example], tabs: &str) -> Ve
 /// The page of the Sync SDK: the blocks that say what it is (`features`, from
 /// `doc/product_pages.toml`), then the use cases with the tabs of all languages. The panels hold
 /// the real examples (`sdk::real_examples`) and are empty where there is none.
+#[cfg(test)]
 pub fn sdk_page(
     product: &Product,
     snippets: &Snippets,
@@ -97,10 +98,23 @@ pub fn sdk_page(
 }
 
 /// [`sdk_page`] with the examples given, so that a test can show a block that has code.
+#[cfg(test)]
 pub fn sdk_page_with(
     product: &Product,
     snippets: &Snippets,
     installation: &Installation,
+    features: &[Feature],
+    examples: &[Example],
+) -> Result<String, String> {
+    sdk_page_full(product, snippets, installation, None, features, examples)
+}
+
+/// [`sdk_page_with`] with the intro of the page: what the Sync SDK is, directly under the title.
+pub fn sdk_page_full(
+    product: &Product,
+    snippets: &Snippets,
+    installation: &Installation,
+    intro: Option<&str>,
     features: &[Feature],
     examples: &[Example],
 ) -> Result<String, String> {
@@ -118,7 +132,10 @@ pub fn sdk_page_with(
         .unwrap_or_default();
     let main = format!(
         "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n",
-        hero = product_page::hero_html(&product.name, &docs_button),
+        hero = product_page::hero_html(
+            &product.name,
+            &format!("{}{docs_button}", intro.map(product_page::intro_html).unwrap_or_default())
+        ),
         blocks = product_page::feature_sections_html(&sdk_features(snippets, examples, &tabs), "Use cases"),
         picker = super::get_language_picker_script(),
         script = example_block::script_html(
@@ -202,11 +219,9 @@ pub fn extend(
 ) -> Result<Vec<(String, String)>, String> {
     let snippets = sync_sdk::embedded()?;
     let content = server::Content::parse(&server::content_text())?;
-    let about: Vec<Feature> = product_page::embedded()
-        .into_iter()
-        .find(|page| page.product == SDK_PRODUCT)
-        .map(|page| page.features)
-        .unwrap_or_default();
+    let sdk_data = product_page::embedded().into_iter().find(|page| page.product == SDK_PRODUCT);
+    let about: Vec<Feature> = sdk_data.as_ref().map(|page| page.features.clone()).unwrap_or_default();
+    let intro: Option<String> = sdk_data.and_then(|page| page.intro);
     let mut mine: Vec<(String, String)> = Vec::new();
     for (id, page) in [
         (SDK_PRODUCT, None),
@@ -220,7 +235,7 @@ pub fn extend(
             .next()
             .ok_or_else(|| format!("the product `{id}` has no page"))?;
         let html = match page {
-            None => sdk_page(product, &snippets, installation, &about)?,
+            None => sdk_page_full(product, &snippets, installation, intro.as_deref(), &about, &sdk::real_examples())?,
             Some(content) => server_page(
                 product,
                 content,

@@ -76,7 +76,42 @@ pub fn commands_output_column_html(commands: &[String], output: &str) -> String 
     )
 }
 
-/// The script that copies the command of a row of [`commands_column_html`]: a click on a Copy
+/// The right column of a block that shows a printed terminal session: the dark panel of /ui. A line
+/// that starts with `$ ` is a command, with a Copy button and without the prompt in the copy. Every
+/// other line is output, and a run of them is one row that keeps its spaces. [`commands_script_html`]
+/// copies the command.
+pub fn terminal_column_html(lines: &[String]) -> String {
+    fn flush(rows: &mut String, output: &mut Vec<String>) {
+        if !output.is_empty() {
+            rows.push_str(&format!(
+                "          <div class=\"install-step\"><pre class=\"out\">{}</pre></div>\n",
+                esc(&output.join("\n"))
+            ));
+            output.clear();
+        }
+    }
+    let mut rows = String::new();
+    let mut output: Vec<String> = Vec::new();
+    for line in lines {
+        if let Some(command) = line.strip_prefix("$ ") {
+            flush(&mut rows, &mut output);
+            let command = esc(command);
+            rows.push_str(&format!(
+                "          <div class=\"install-step\"><span class=\"command\">{command}</span>\
+                 <button class=\"copy-btn\" type=\"button\" data-copy=\"{command}\">Copy</button></div>\n"
+            ));
+        } else {
+            output.push(line.clone());
+        }
+    }
+    flush(&mut rows, &mut output);
+    format!(
+        "        <div class=\"code-panel\">\n          <div class=\"install-commands\">\n{rows}          </div>\n        </div>"
+    )
+}
+
+/// The script that copies the command of a row of [`commands_column_html`] or
+/// [`terminal_column_html`]: a click on a Copy
 /// button puts its `data-copy` on the clipboard and says "Copied!" for a moment.
 pub fn commands_script_html() -> String {
     "<script>\n(function () {\n  document.addEventListener('click', function (e) {\n    \

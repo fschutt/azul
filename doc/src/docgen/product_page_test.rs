@@ -10,7 +10,18 @@ fn page(product: &str) -> String {
         .into_iter()
         .find(|d| d.product == product)
         .unwrap();
-    page_html(m.product(product).unwrap(), &data.features)
+    page_html_full(m.product(product).unwrap(), data.intro.as_deref(), &data.features, &data.buttons)
+}
+
+fn data_of(product: &str) -> PageData {
+    embedded().into_iter().find(|d| d.product == product).unwrap_or_else(|| panic!("{product}"))
+}
+
+/// The page as `pages` writes it.
+fn written(product: &str) -> String {
+    let map = map();
+    let all = pages(&map);
+    all.iter().find(|(p, _)| p == product).unwrap_or_else(|| panic!("{product}")).1.clone()
 }
 
 fn feature(name: &str, text: &str) -> Feature {
@@ -38,12 +49,9 @@ fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
 }
 
 #[test]
-fn a_feature_is_a_name_one_sentence_and_a_label_of_its_own() {
+fn a_feature_is_a_name_one_sentence_and_a_label_where_the_data_gives_one() {
     let html = page("ci");
-    let data = embedded()
-        .into_iter()
-        .find(|d| d.product == "ci")
-        .unwrap();
+    let data = data_of("ci");
     assert!(data.features.len() >= 7, "the page has its blocks");
     for f in &data.features {
         let flag = f
@@ -51,23 +59,15 @@ fn a_feature_is_a_name_one_sentence_and_a_label_of_its_own() {
             .as_ref()
             .map(|x| format!(" <span class=\"pf-flag\">{}</span>", esc(x)))
             .unwrap_or_default();
-        assert!(
-            html.contains(&format!(
-                "<h2>{}{flag}</h2>\n<p>{}</p>",
-                esc(&f.name),
-                esc(&f.text)
-            )),
-            "{}",
-            f.name
-        );
+        let heading = if is_pair(f) { "<h2 class=\"feature-title\">" } else { "<h2>" };
+        assert!(html.contains(&format!("{heading}{}{flag}</h2>", esc(&f.name))), "{}", f.name);
+        assert!(html.contains(&format!("<p>{}</p>", esc(&f.text))), "{}", f.name);
     }
     assert_eq!(
-        html.matches("<span class=\"pf-status\">Status: planned</span>")
-            .count(),
-        data.features.len()
+        html.matches("<span class=\"pf-status\">Status: planned</span>").count(),
+        data.features.iter().filter(|f| f.status.is_some()).count()
     );
 }
-
 #[test]
 fn the_label_is_a_separate_small_element_that_a_feature_can_lose() {
     let mut f = feature("A", "One sentence.");
@@ -76,20 +76,16 @@ fn the_label_is_a_separate_small_element_that_a_feature_can_lose() {
     assert!(feature_blocks_html(&[f]).contains("<span class=\"pf-status\">Status: planned</span>"));
 }
 
-/// A page holds a title and its features. No subtitle, no summary, no section of its own.
+/// A page holds a title, the sentences that say what the product is, and its features. No summary,
+/// no section of its own.
 #[test]
-fn a_page_has_a_title_and_the_features_and_nothing_else() {
+fn a_page_has_a_title_its_intro_under_it_and_the_features_and_nothing_else() {
     let html = page("ci");
-    let blocks = embedded()
-        .into_iter()
-        .find(|d| d.product == "ci")
-        .unwrap()
-        .features
-        .len();
+    let data = data_of("ci");
     assert_eq!(html.matches("<h1 ").count(), 1);
     assert!(html.contains("<h1 id=\"hero-heading\">WASM CI</h1>"));
+    assert_eq!(html.matches("hero-subtitle").count(), 1, "the intro is the one subtitle");
     for extra in [
-        "hero-subtitle",
         "hero-badge",
         "What it is",
         "Who it is for",
@@ -100,12 +96,11 @@ fn a_page_has_a_title_and_the_features_and_nothing_else() {
         assert!(!html.contains(extra), "{extra}");
     }
     assert_eq!(
-        html.matches("<h2>").count(),
-        blocks,
+        html.matches("<h2>").count() + html.matches("<h2 class=\"feature-title\">").count(),
+        data.features.len(),
         "each feature is a heading, nothing else is"
     );
 }
-
 #[test]
 fn a_page_without_features_shows_the_title_only() {
     let html = page("storage");
@@ -264,7 +259,7 @@ fn sharedot_pages_shows_in_the_strip_the_flyover_the_drawer_the_sitemap_and_the_
 }
 
 #[test]
-fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_the_labels() {
+fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_a_label_on_each_card() {
     let map = crate::docgen::site_map::SiteMap::embedded();
     let written = pages(&map);
     let (_, html) = written.iter().find(|(p, _)| p == "pages").expect("the page is written");
@@ -275,12 +270,12 @@ fn the_page_of_sharedot_pages_is_written_in_black_with_the_beta_bar_and_the_labe
     assert!(html.contains("data-notify=\"pages\">Get notified</button>"), "{html}");
     assert!(html.contains("data-beta=\"pages\""), "{html}");
     let data = embedded().into_iter().find(|d| d.product == "pages").unwrap();
-    assert_eq!(html.matches("Status: planned").count(), data.features.len(), "a label on every block");
+    let cards = data.features.iter().filter(|f| !is_pair(f)).count();
+    assert_eq!(html.matches("Status: planned").count(), cards, "a label on every card, none on a diagram");
     // The whole orb takes the color of the product: its disc is the black of the tokens.
     let tones = crate::docgen::orb::tones(include_str!("../../templates/flora.css"), "black").unwrap();
     assert!(html.contains(&format!("stop-color=\"{}\"", tones.hi)), "the disc of the orb is black");
 }
-
 #[test]
 fn the_sign_up_takes_sharedot_pages() {
     let map = crate::docgen::site_map::SiteMap::embedded();
@@ -297,14 +292,17 @@ fn the_sign_up_takes_sharedot_pages() {
     assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
 }
 
-/// The page of ShareDot Pages is complete: a block for each feature, all of them planned.
+/// The page of ShareDot Pages is complete: a block for each feature. A card is planned. A diagram
+/// stands under the beta bar of the page and has no label.
 #[test]
 fn the_page_of_sharedot_pages_has_its_blocks() {
-    let page = embedded().into_iter().find(|d| d.product == "pages").expect("the page of ShareDot Pages");
+    let page = data_of("pages");
     assert!(page.features.len() >= 6);
-    assert!(page.features.iter().all(|f| f.status.as_deref() == Some("planned")));
+    for f in &page.features {
+        assert_eq!(f.status.as_deref() == Some("planned"), !is_pair(f), "{}", f.name);
+    }
+    assert!(page.features.iter().filter(|f| f.diagram.is_some()).count() >= 3);
 }
-
 /// The mechanism stays: a product whose pages are all planned is hidden. One line on the page of
 /// ShareDot Pages hides it again. It then has no tab, no flyover, no drawer entry, no page, no
 /// entry in the sitemap or the search, and no line in the sign-up form.
@@ -584,4 +582,151 @@ fn the_pages_of_the_site_with_two_column_blocks_all_link_the_stylesheet() {
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), blocks);
     assert_eq!(html.matches("<div class=\"feature-image\">").count(), blocks);
     assert!(html.contains("href=\"/ui-landing.css\""), "{html}");
+}
+
+
+// ---- what the product is, under the title -------------------------------------------------------
+
+/// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
+/// the top, unchanged.
+const WASM_CI_IS: &str = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free.";
+const SHAREDOT_PAGES_IS: &str = "A ShareDot page is a small app. It is a zip of WebAssembly code and files.";
+
+/// The band at the top of a page: from the title to the end of the hero section.
+fn hero_of(html: &str) -> &str {
+    let from = html.find("<section class=\"hero\"").expect("the hero");
+    &html[from..from + html[from..].find("</section>").unwrap()]
+}
+
+#[test]
+fn what_wasm_ci_is_stands_directly_under_the_headline_and_not_in_a_later_section() {
+    let html = written("ci");
+    let hero = hero_of(&html);
+    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{WASM_CI_IS}</p>")), "{hero}");
+    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
+    assert_eq!(html.matches(WASM_CI_IS).count(), 1, "once, in the hero");
+    assert!(!html.contains("What WASM CI is"), "no block of that name below");
+}
+
+#[test]
+fn what_sharedot_pages_is_stands_directly_under_the_headline_and_not_in_a_later_section() {
+    let html = written("pages");
+    let hero = hero_of(&html);
+    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{SHAREDOT_PAGES_IS}</p>")), "{hero}");
+    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
+    assert_eq!(html.matches(SHAREDOT_PAGES_IS).count(), 1, "once, in the hero");
+    assert!(!html.contains("A small app in one file"), "no block of that name below");
+}
+
+#[test]
+fn an_intro_is_one_or_two_short_sentences_and_a_page_may_go_without() {
+    let map = map();
+    let mut page = data_of("ci");
+    page.intro = Some("One sentence. Two. Three sentences are too many.".to_string());
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("intro")));
+    page.intro = Some("   ".to_string());
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("intro")));
+    page.intro = None;
+    assert!(!validate(&[page], &map).iter().any(|p| p.contains("intro")));
+    assert!(!hero_of(&page_html(map.product("ci").unwrap(), &[])).contains("hero-subtitle"));
+}
+
+// ---- printed sessions ---------------------------------------------------------------------------
+
+#[test]
+fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_planning_and_no_label() {
+    let data = data_of("ci");
+    let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
+    assert!(sessions.len() >= 5, "runner dispatch, a job file, status, a queue and a plan are shown");
+    let html = written("ci");
+    for f in &sessions {
+        assert!(f.status.is_none(), "{}: an example stands under the beta bar and has no label", f.name);
+        assert!(f.terminal[0].starts_with("$ "), "{}", f.name);
+        for line in f.terminal.iter().filter_map(|l| l.strip_prefix("$ ")) {
+            assert!(
+                line.starts_with("azci ") || line.starts_with("cat "),
+                "{}: `{line}` is a command of the planning (azci) or a file shown with cat",
+                f.name
+            );
+        }
+    }
+    let commands: usize = sessions.iter().map(|f| f.terminal.iter().filter(|l| l.starts_with("$ ")).count()).sum();
+    assert_eq!(html.matches("<span class=\"command\">").count(), commands, "one row for each command");
+    assert!(html.contains("data-copy=\"azci plan --os linux -- "), "a command has its Copy button: {html}");
+    assert!(html.contains("<script>") && html.contains("data-copy"), "the page loads the script that copies a command");
+    // no private host name, address, key or amount
+    for private in ["srv1", "srv2", "mac-mini", "gh-ubuntu", "anna-laptop", "pixel8", "10.", "EUR", "$ 0"] {
+        assert!(!html.contains(private), "{private}");
+    }
+}
+
+#[test]
+fn a_session_is_one_panel_with_the_commands_in_rows_and_the_output_under_each() {
+    let html = example_block::terminal_column_html(&[
+        "$ azci wait".to_string(),
+        "done: success".to_string(),
+        "$ azci ls".to_string(),
+    ]);
+    assert_eq!(html.matches("<div class=\"code-panel\">").count(), 1, "{html}");
+    assert_eq!(html.matches("<span class=\"command\">").count(), 2, "{html}");
+    assert_eq!(html.matches("<pre class=\"out\">").count(), 1, "{html}");
+    assert!(html.find("azci wait").unwrap() < html.find("done: success").unwrap());
+    assert!(html.find("done: success").unwrap() < html.find("azci ls").unwrap());
+    let escaped = example_block::terminal_column_html(&["$ echo <b>".to_string(), "a & b".to_string()]);
+    assert!(escaped.contains("echo &lt;b&gt;") && escaped.contains("a &amp; b"), "{escaped}");
+}
+
+#[test]
+fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_column() {
+    let map = map();
+    let mut page = data_of("ci");
+    let mut f = feature("Session", "A session.");
+    f.terminal = vec!["output first".to_string()];
+    page.features = vec![f.clone()];
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("starts with a command")));
+    f.terminal = (0..=TERMINAL_LINES_MAX).map(|i| format!("$ azci ls {i}")).collect();
+    page.features = vec![f.clone()];
+    assert!(validate(&[page.clone()], &map).iter().any(|p| p.contains("lines of")));
+    f.terminal = vec!["$ azci ls".to_string()];
+    f.code = Some("<pre>x</pre>".to_string());
+    page.features = vec![f];
+    assert!(validate(&[page], &map).iter().any(|p| p.contains("one of code, diagram and terminal")));
+}
+
+// ---- diagrams on the page of ShareDot Pages ----------------------------------------------------
+
+#[test]
+fn the_page_of_sharedot_pages_shows_diagrams_and_no_code_block() {
+    let html = written("pages");
+    for code in ["<pre", "<code", "code-panel", "install-commands", "copy-btn", "example-code", "data-copy"] {
+        assert!(!html.contains(code), "the page has no code block: {code}");
+    }
+    let data = data_of("pages");
+    let diagrams = data.features.iter().filter(|f| f.diagram.is_some()).count();
+    assert_eq!(diagrams, 3, "publish, link or proxy, domain and certificate");
+    assert_eq!(html.matches("<svg class=\"dg-svg\"").count(), diagrams);
+    assert!(html.contains("<div class=\"feature-code\">\n<svg"), "a diagram takes the right column");
+    assert!(!html.contains("navigator.clipboard"), "no script that copies a command");
+    assert!(!html.contains("AzPageProxy"), "the proxy is not named");
+}
+
+#[test]
+fn every_diagram_of_every_page_has_an_alt_text_and_its_words_on_the_page() {
+    let mut seen = 0;
+    for data in embedded() {
+        for f in data.features.iter().filter(|f| f.diagram.is_some()) {
+            let d = f.diagram.as_ref().unwrap();
+            let html = pair_section_html(f);
+            seen += 1;
+            assert!(!d.alt.trim().is_empty(), "{}", f.name);
+            assert!(html.contains(&format!("role=\"img\" aria-label=\"{}\"", esc(&d.alt))), "{}: {html}", f.name);
+            assert!(html.contains("<title>"), "{}", f.name);
+            for column in &d.columns {
+                for b in &column.boxes {
+                    assert!(b.label.split_whitespace().all(|w| html.contains(&esc(w))), "{}: {}", f.name, b.label);
+                }
+            }
+        }
+    }
+    assert!(seen >= 3);
 }

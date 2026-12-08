@@ -4,6 +4,7 @@ pub mod app_copy;
 pub mod apps;
 pub mod blog;
 pub mod blog_header;
+pub mod diagram;
 pub mod embed;
 pub mod example_block;
 pub mod notify;

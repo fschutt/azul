@@ -3972,6 +3972,16 @@ body.nav-open .fl-beta { visibility: hidden; }
 .pf img { display: block; max-width: 100%; height: auto; margin: 0 0 10px; border-radius: var(--fl-r); }
 .pf pre { margin: 0 0 10px; overflow-x: auto; }
 
+/* The diagrams of the product pages (docgen::diagram): flat boxes and arrows in the color of the
+   product. The picture is 360 units wide and takes the width of its column, so on a phone the
+   smallest text is about 13 pixels. */
+.dg-svg { display: block; width: 100%; max-width: 520px; height: auto; margin: 0 auto; }
+.dg-box { fill: var(--fl-sur); stroke: var(--tab-line, var(--fl-bd3)); stroke-width: 1.5; }
+.dg-arrow { fill: none; stroke: var(--tab-line, var(--fl-ink)); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.dg-label { fill: var(--fl-ink); font-size: 15px; font-weight: 700; }
+.dg-note, .dg-via { fill: var(--fl-ink2); font-size: 13px; }
+.dg-title { fill: var(--fl-ink); font-size: 14px; font-weight: 700; }
+
 /* A block with a picture or code is a section of its own: the example section of /ui, the words on
    one side and the picture or the code on the other on a desktop, one below the other on a phone.
    .feature-section, .ui-example-grid, .feature-intro, .feature-image and .feature-code are drawn by
