@@ -1,0 +1,98 @@
+use super::*;
+
+#[test]
+fn no_argument_leaves_both_folders_to_the_defaults() {
+    assert_eq!(parse_args(&[]).unwrap(), Options::default());
+}
+
+#[test]
+fn the_site_and_the_checkout_are_read_in_any_order() {
+    let options = parse_args(&["--checkout", "/work/azul", "--site", "/work/site"]).unwrap();
+    assert_eq!(options.site, Some(PathBuf::from("/work/site")));
+    assert_eq!(options.checkout, Some(PathBuf::from("/work/azul")));
+}
+
+#[test]
+fn an_unknown_argument_is_refused_with_the_usage() {
+    let problem = parse_args(&["--out", "x"]).unwrap_err();
+    assert!(problem.contains("unknown argument `--out`"), "{problem}");
+    assert!(problem.contains("usage: azul-doc marketing"), "{problem}");
+}
+
+#[test]
+fn a_flag_without_its_folder_is_refused() {
+    let problem = parse_args(&["--site"]).unwrap_err();
+    assert!(problem.contains("`--site` needs a folder"), "{problem}");
+}
+
+#[test]
+fn a_flag_given_twice_is_refused() {
+    let problem = parse_args(&["--site", "a", "--site", "b"]).unwrap_err();
+    assert!(problem.contains("`--site` is given twice"), "{problem}");
+}
+
+/// The checkout the tests run in, and the site written from it.
+fn written_site() -> (tempfile::TempDir, Vec<PathBuf>) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let api_data = crate::load_api_json(&root.join("api.json")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let pages = write_site(&root, dir.path(), &api_data, &settings::ToolSettings::default()).unwrap();
+    (dir, pages)
+}
+
+#[test]
+fn the_home_page_and_the_pages_of_the_products_are_written() {
+    let (dir, pages) = written_site();
+    for name in ["index.html", "ci/index.html", "sdk/index.html", "storage/index.html", "pages/index.html"] {
+        let file = dir.path().join(name);
+        assert!(pages.contains(&file), "{name} is not in the list of the pages written");
+        assert!(file.is_file(), "{name} is not written");
+    }
+    // the files that are only copied
+    for name in ["flora.css", "site-nav.js", "logo.svg", "favicon.ico", "notify.js", "storage-pages.css"] {
+        assert!(dir.path().join(name).is_file(), "{name} is not copied");
+    }
+}
+
+#[test]
+fn no_page_keeps_a_marker_of_its_template() {
+    let (_dir, pages) = written_site();
+    assert!(!pages.is_empty());
+    for page in pages {
+        let html = fs::read_to_string(&page).unwrap();
+        for marker in ["<!-- NAV -->", "<!-- FOOTER -->", "<!-- APP_CARDS -->", "<!-- HEAD -->"] {
+            assert!(!html.contains(marker), "{} keeps {marker}", page.display());
+        }
+    }
+}
+
+#[test]
+fn every_page_is_written_at_both_addresses_with_the_same_bytes() {
+    let (_dir, pages) = written_site();
+    assert!(!pages.is_empty());
+    for page in pages.iter().filter(|p| p.extension().is_some_and(|e| e == "html")) {
+        let name = page.file_name().unwrap().to_string_lossy().to_string();
+        if name == "index.html" {
+            continue;
+        }
+        let twin = page.with_extension("").join("index.html");
+        assert!(pages.contains(&twin), "{} has no twin in the list", page.display());
+        assert_eq!(fs::read(page).unwrap(), fs::read(&twin).unwrap(), "{}", page.display());
+    }
+}
+
+#[test]
+fn the_list_of_what_is_not_done_names_the_ui_pages_and_the_code() {
+    let all = NOT_DONE.join("\n");
+    assert!(all.contains("/ui"), "{all}");
+    assert!(all.contains("code"), "{all}");
+    assert!(all.contains("codegen"), "{all}");
+}
+
+#[test]
+fn a_relative_folder_is_relative_to_where_the_command_was_started() {
+    let start = Path::new("/work/azul");
+    assert_eq!(resolve(Path::new("doc/target/local-site"), Some(start)), Path::new("/work/azul/doc/target/local-site"));
+    assert_eq!(resolve(Path::new("/other/site"), Some(start)), Path::new("/other/site"), "an absolute folder stays");
+    assert_eq!(resolve(Path::new("site"), None), Path::new("site"), "no start folder: as given");
+}

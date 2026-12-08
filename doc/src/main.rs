@@ -23,6 +23,7 @@ pub mod lint_examples;
 pub mod lint_links;
 pub mod lint_orphans;
 pub mod live_templates;
+pub mod marketing;
 pub mod mobile;
 pub mod patch;
 pub mod print;
@@ -119,6 +120,9 @@ fn main() -> anyhow::Result<()> {
     let project_root = resolve_project_root(&settings);
     let manifest_path = project_root.join("doc");
     let api_path = project_root.join("api.json");
+
+    // The folder the tool was started in: a folder named on the command line is relative to it.
+    let start_dir = env::current_dir().ok();
 
     // Historically every command assumed cwd == doc/. Keep that, but only when
     // the directory is real — chdir'ing into a stale compile-time path would
@@ -2066,6 +2070,12 @@ fn main() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        ["marketing", rest @ ..] => {
+            // `marketing [--site <dir>] [--checkout <dir>]`: the pages of the root marketing
+            // site, written from the files of the checkout into a finished site, in seconds.
+            let options = marketing::parse_args(rest).map_err(anyhow::Error::msg)?;
+            return marketing::run(&options, &project_root, start_dir.as_deref(), &settings);
+        }
         ["widget-snippets", dir] => {
             // `widget-snippets <dir>`: the code of every widget in every language of the widgets page,
             // one file each, for scripts/check_widget_snippets.sh.
@@ -2370,147 +2380,8 @@ fn main() -> anyhow::Result<()> {
             // ---- Root marketing site (azlin.io style), independent of the
             // /ui docs. Its pages use root-relative links (/flora.css, /ui/,
             // /apps). The files are copied or generated into the deploy root.
-            let templates_dir = project_root.join("doc").join("templates");
-            fs::copy(templates_dir.join("flora.css"), root_dir.join("flora.css"))?;
-            // The behavior of the navigation (flyovers, drawer, beta banner). Every
-            // page loads it from the root, see docgen::azlin_nav.
-            fs::copy(
-                templates_dir.join("site-nav.js"),
-                root_dir.join("site-nav.js"),
-            )?;
-            // The sign-up of the beta banner. Its files come from another
-            // change. A page that has a banner links them, and they are copied
-            // here when they exist.
-            for name in ["notify.js", "notify.css"] {
-                let src = templates_dir.join(name);
-                if src.exists() {
-                    fs::copy(src, root_dir.join(name))?;
-                }
-            }
-            // Brand logo for the marketing nav (same asset the /ui docs use).
-            fs::copy(templates_dir.join("logo.svg"), root_dir.join("logo.svg"))?;
-            // Browsers ask for /favicon.ico whenever a page carries no icon
-            // link (the marketing landing, /os, /ws, every 404 page); the
-            // docs under /ui link their own copy.
-            fs::copy(
-                templates_dir.join("favicon.ico"),
-                root_dir.join("favicon.ico"),
-            )?;
-            // Animated foam decoration for the landing hero (copied from the
-            // erp-site design; that repo ships no hero video, so only the SVG).
-            fs::copy(templates_dir.join("foam.svg"), root_dir.join("foam.svg"))?;
-            // Native AzWriter window (the document editor in
-            // examples/azul-writer, KDE Plasma Wayland, cropped to the window)
-            // shown above the foam blob in the marketing hero.
-            // Optional so a missing capture never breaks a deploy.
-            match fs::copy(
-                templates_dir.join("azwriter-hero.png"),
-                root_dir.join("azwriter-hero.png"),
-            ) {
-                Ok(_) => {}
-                Err(e) => eprintln!(
-                    "  [WARN] azwriter-hero.png missing, hero shows foam only: {}",
-                    e
-                ),
-            }
-            // Landing-only stylesheet for the /ui docs index (debug mode links
-            // it externally; production inlines it — see get_landing_head_tags).
-            fs::copy(
-                templates_dir.join("ui-landing.css"),
-                root_dir.join("ui-landing.css"),
-            )?;
-            // The "Get notified" form: its script, its styles and /notify.html,
-            // the page for visitors whose browser runs no script.
-            docgen::notify::write_site_files(&root_dir)?;
-            // Shared docs shell stylesheet (api/guide/releases/donate/blog).
-            // Debug mode links it externally; production inlines it (see
-            // get_docs_head_tags).
-            fs::copy(
-                templates_dir.join("azul-docs.css"),
-                root_dir.join("azul-docs.css"),
-            )?;
-            // The nav strip is generated, not copied: hand-written copies in
-            // each template is how /os kept an old label after the others
-            // were renamed. The pages of the site are listed in
-            // doc/site_map.toml and every page fills its <!-- NAV --> marker
-            // through docgen::azlin_nav.
-            let site_map = docgen::site_map::SiteMap::embedded();
-            let latest = api_data.get_latest_version_str().unwrap_or("0.0.0").to_string();
-            // The text of the apps and the date of the release, from api.json.
-            let no_copy = indexmap::IndexMap::new();
-            let app_copy = api_data
-                .get_version(&latest)
-                .map(|v| &v.apps)
-                .unwrap_or(&no_copy);
-            let latest_date = api_data
-                .get_version(&latest)
-                .map(|v| v.date.clone())
-                .unwrap_or_default();
-            let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
-                .replace(
-                    "<!-- APP_CARDS -->",
-                    &docgen::apps::front_cards_html(
-                        &docgen::apps::site_map(),
-                        &project_root.join("doc").join("target").join("site-screens"),
-                        &latest,
-                        &|package: &str| docgen::app_copy::card_html(app_copy.get(package)),
-                        &|package: &str| app_copy.get(package).and_then(|c| c.web.clone()),
-                    ),
-                )
-                .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
-                .replace("<!-- FOOTER -->", &docgen::azlin_footer());
-            fs::write(root_dir.join("index.html"), page)?;
-            // The pages of the products that are not shipped, written from
-            // doc/product_pages.toml.
-            // The Sync SDK and Storage Server pages are fed from their own data:
-            // the use cases with examples in every language of the language bar, and the
-            // features of AzCtl with their pictures (docgen::storage_pages).
-            let installation = api_data
-                .get_latest_version_str()
-                .and_then(|v| api_data.get_version(v))
-                .map(|v| &v.installation)
-                .ok_or_else(|| anyhow::anyhow!("api.json lists no version"))?;
-            let product_pages = docgen::storage_pages::extend(
-                docgen::product_page::pages(&site_map),
-                &site_map,
-                installation,
-            )
-            .map_err(anyhow::Error::msg)?;
-            for (path, html) in product_pages {
-                docgen::write_page_clean_url(&root_dir, &path, &html)?;
-            }
-            docgen::storage_pages::write_assets(&project_root, &root_dir)?;
-            // The apps of the demo list: /apps and a page, a releases page and a
-            // docs page for each app. The screenshots come from the screenshot
-            // job (doc/target/site-screens), and the pages leave the strip out
-            // when it has not run.
-            for (path, html) in docgen::apps::pages(
-                &latest,
-                &latest_date,
-                &project_root,
-                &project_root.join("doc").join("target").join("site-screens"),
-                app_copy,
-            ) {
-                docgen::write_page_clean_url(&root_dir, &path, &html)?;
-            }
-            // The pictures of the apps. CI takes them from the real apps and unpacks them
-            // into doc/target/site-screens. They are copied to /apps/<slug>/. A local build
-            // has none and the pages show the placeholders. CI sets the switch of the tool's
-            // settings (`require_site_screens`), and then a missing or unfit folder fails the build.
-            docgen::site_screens::publish(&project_root, &root_dir, settings.require_site_screens)?;
-            // The placeholders of the pictures of the apps, until the screenshot job has run.
-            for (path, svg) in docgen::apps::placeholder_files() {
-                fs::write(root_dir.join(path), svg)?;
-            }
-            // The old address /ws forwards to its new home.
-            for redirect in &site_map.redirects {
-                docgen::write_page_clean_url(
-                    &root_dir,
-                    redirect.from.trim_matches('/'),
-                    &dllgen::deploy::redirect_stub_html(&redirect.to),
-                )?;
-            }
-            println!("  [OK] Generated root marketing landing, product pages, redirects + flora.css");
+            // The same function writes them for `azul-doc marketing`.
+            marketing::write_site(&project_root, &root_dir, &api_data, &settings)?;
 
             // Mirror the /ui page tree with root-level redirect stubs so links
             // from before the /ui move (and bare .html URLs) don't 404. Runs
