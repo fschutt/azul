@@ -55,9 +55,11 @@ pub struct Config {
 }
 
 impl Config {
-    /// The settings compiled into the binary. A test keeps them valid.
+    /// The settings compiled into the binary (in live mode, the file of the
+    /// checkout). A test keeps them valid.
     pub fn embedded() -> Config {
-        Config::parse(EMBEDDED).unwrap_or_else(|problem| panic!("doc/notify.toml: {problem}"))
+        Config::parse(&crate::live_templates::data("notify.toml", EMBEDDED))
+            .unwrap_or_else(|problem| panic!("doc/notify.toml: {problem}"))
     }
 
     /// Reads and checks the settings.

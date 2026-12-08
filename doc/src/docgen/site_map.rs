@@ -148,9 +148,10 @@ impl Product {
 }
 
 impl SiteMap {
-    /// The map compiled into the binary. A test keeps it valid.
+    /// The map compiled into the binary (in live mode, the file of the
+    /// checkout). A test keeps it valid.
     pub fn embedded() -> SiteMap {
-        SiteMap::parse(EMBEDDED).unwrap_or_else(|problems| {
+        SiteMap::parse(&crate::live_templates::data("site_map.toml", EMBEDDED)).unwrap_or_else(|problems| {
             panic!(
                 "doc/site_map.toml is not valid:\n  {}",
                 problems.join("\n  ")

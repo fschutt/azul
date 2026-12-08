@@ -146,7 +146,7 @@ pub fn extend(
     installation: &Installation,
 ) -> Result<Vec<(String, String)>, String> {
     let snippets = sync_sdk::embedded()?;
-    let content = server::Content::parse(server::CONTENT)?;
+    let content = server::Content::parse(&server::content_text())?;
     let about: Vec<Feature> = product_page::embedded()
         .into_iter()
         .find(|page| page.product == SDK_PRODUCT)
@@ -181,9 +181,15 @@ pub fn extend(
 /// Writes the stylesheet, the script and the pictures next to the pages.
 pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> {
     use std::fs;
-    fs::write(root_dir.join("storage-pages.css"), CSS)?;
-    fs::write(root_dir.join("storage-pages.js"), JS)?;
-    let content = server::Content::parse(server::CONTENT).map_err(anyhow::Error::msg)?;
+    fs::write(
+        root_dir.join("storage-pages.css"),
+        &*crate::live_templates::data("storage_pages/storage-pages.css", CSS),
+    )?;
+    fs::write(
+        root_dir.join("storage-pages.js"),
+        &*crate::live_templates::data("storage_pages/storage-pages.js", JS),
+    )?;
+    let content = server::Content::parse(&server::content_text()).map_err(anyhow::Error::msg)?;
     // the files the page links: the deploy marks the ones that are not published
     if let Some(settings) = &content.downloads {
         fs::write(

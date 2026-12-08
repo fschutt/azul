@@ -9,6 +9,12 @@ use serde_derive::Deserialize;
 /// The content file, compiled into the binary.
 pub static CONTENT: &str = include_str!("../../../storage_pages/storage_server.toml");
 
+/// The content file as the generator reads it: the file of the checkout in live mode, the compiled-in
+/// copy otherwise.
+pub fn content_text() -> std::borrow::Cow<'static, str> {
+    crate::live_templates::data("storage_pages/storage_server.toml", CONTENT)
+}
+
 /// The folder of the pictures on the site, below the root.
 pub const IMAGE_DIR: &str = "storage-pages/img";
 

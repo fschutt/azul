@@ -95,9 +95,9 @@ struct Content {
     pages: Vec<PageData>,
 }
 
-/// The pages of the data file. A test keeps it valid.
+/// The pages of the data file (in live mode, the file of the checkout). A test keeps it valid.
 pub fn embedded() -> Vec<PageData> {
-    parse(EMBEDDED).unwrap_or_else(|problems| {
+    parse(&crate::live_templates::data("product_pages.toml", EMBEDDED)).unwrap_or_else(|problems| {
         panic!(
             "doc/product_pages.toml is not valid:\n  {}",
             problems.join("\n  ")

@@ -40,9 +40,12 @@ pub fn build(api_text: &str, cases_text: &str) -> Result<Snippets, String> {
     Ok(Snippets { cases, rows })
 }
 
-/// The examples of the files in the repository.
+/// The examples of the files in the repository (in live mode, the files of the checkout).
 pub fn embedded() -> Result<Snippets, String> {
-    build(API_TEXT, USE_CASES_TEXT)
+    build(
+        &crate::live_templates::data("sync_sdk/api.txt", API_TEXT),
+        &crate::live_templates::data("sync_sdk/use_cases.txt", USE_CASES_TEXT),
+    )
 }
 
 #[cfg(test)]
