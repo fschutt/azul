@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use serde_derive::Deserialize;
 
 use super::{
-    apps::{placeholder_screens, Screen},
+    apps::{placeholder_screens, short_name, Screen},
     site_map::SiteMap,
 };
 use crate::{
@@ -131,6 +131,35 @@ pub fn description_html(copy: Option<&AppCopy>) -> String {
 pub fn docs_html(copy: Option<&AppCopy>) -> String {
     copy.map(|c| block("app-copy app-docs", &c.docs))
         .unwrap_or_default()
+}
+
+/// The name of an app in its web address: its name on its page without the `Az`, in lower case.
+/// An app of the front page has the name of its card without `Azlin ` (`Azlin Docs` is `docs`).
+pub fn web_name(map: &SiteMap, package: &str) -> String {
+    let name = match map.front_apps.iter().find(|f| f.package == package) {
+        Some(front) => front.name.strip_prefix("Azlin ").unwrap_or(&front.name),
+        None => short_name(package),
+    };
+    name.to_lowercase()
+}
+
+/// The address the data of an app must hold in `web`: `https://<name>.azlin.io`. The pages read
+/// the address from the data, and [`problems`] compares the data with this rule.
+pub fn web_address(map: &SiteMap, package: &str) -> String {
+    format!("https://{}.azlin.io", web_name(map, package))
+}
+
+/// The `Web` link of an app: an external link to its web version. The arrow is an icon that the
+/// screen reader skips, and the link says in its name and its tooltip that it leaves the site.
+pub fn web_link_html(name: &str, href: &str) -> String {
+    let label = esc(&format!("Open {name} on the web (external link)"));
+    format!(
+        "<a class=\"app-web\" href=\"{}\" target=\"_blank\" rel=\"noopener\" aria-label=\"{label}\" title=\"{label}\">Web\
+         <svg class=\"app-web-icon\" viewBox=\"0 0 16 16\" width=\"12\" height=\"12\" aria-hidden=\"true\" focusable=\"false\">\
+         <path d=\"M5 3h8v8M13 3 3 13\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" \
+         stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg></a>",
+        esc(href)
+    )
 }
 
 // ---- the sections ---------------------------------------------------------------------------
@@ -703,6 +732,17 @@ pub fn problems_with(
                 DESCRIPTION_WORDS.start(),
                 DESCRIPTION_WORDS.end()
             ));
+        }
+        let expected = web_address(map, package);
+        match &copy.web {
+            None => out.push(format!(
+                "{}: missing, the address of the web version is {expected}",
+                what("web")
+            )),
+            Some(web) if *web != expected => {
+                out.push(format!("{}: {web}, the rule gives {expected}", what("web")));
+            }
+            Some(_) => {}
         }
         if copy.docs.iter().all(|l| l.trim().is_empty()) {
             out.push(format!("{}: empty", what("docs")));

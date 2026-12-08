@@ -276,6 +276,11 @@ pub struct AppCopy {
     /// One or two sentences for the card of the front page. An app without a card has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub card: Vec<String>,
+    /// The address of the web version of the app, the target of its `Web` link on the cards, the
+    /// lists and the page headers: `https://<name>.azlin.io`, where the name is the name of the
+    /// app on its page without the `Az`, in lower case. The tests hold every app to that rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<String>,
     /// The page of the app: a short introduction and a bulleted list of what the app does today.
     pub description: Vec<String>,
     /// The features worth a picture, one block each, shown under the description. The side of

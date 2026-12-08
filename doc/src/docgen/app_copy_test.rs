@@ -15,6 +15,7 @@ fn filler(n: usize) -> Vec<String> {
 fn copy() -> AppCopy {
     AppCopy {
         card: lines(&["A card with one sentence."]),
+        web: None,
         description: filler(40),
         sections: ["Text that flows", "Styles", "Pages"]
             .iter()
@@ -45,10 +46,15 @@ fn manifest() -> Manifest {
 
 /// Copy for every app of the demo list, so that only the rule under test can fail.
 fn everything() -> IndexMap<String, AppCopy> {
+    let map = SiteMap::embedded();
     manifest()
         .apps
         .iter()
-        .map(|a| (a.package.clone(), copy()))
+        .map(|a| {
+            let mut c = copy();
+            c.web = Some(web_address(&map, &a.package));
+            (a.package.clone(), c)
+        })
         .collect()
 }
 
@@ -95,6 +101,69 @@ fn the_front_page_apps_have_a_card() {
         let card = copy.get(&front.package).map(|c| c.card.clone()).unwrap_or_default();
         assert!(!card.is_empty(), "{} has no card", front.package);
     }
+}
+
+/// The address of the web version is data: one field of every app, by the rule
+/// `https://<name>.azlin.io` with the name of the app on its page, without the `Az`, in lower case.
+#[test]
+fn every_app_has_the_web_address_the_rule_gives() {
+    let copy = the_real_copy();
+    let map = SiteMap::embedded();
+    for app in &manifest().apps {
+        let web = copy
+            .get(&app.package)
+            .and_then(|c| c.web.as_deref())
+            .unwrap_or_else(|| panic!("{} has no `web` in api.json", app.package));
+        assert_eq!(web, web_address(&map, &app.package), "{}", app.package);
+        assert!(web.starts_with("https://") && web.ends_with(".azlin.io"), "{web}");
+        let name = &web["https://".len()..web.len() - ".azlin.io".len()];
+        assert!(
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "{web}"
+        );
+    }
+}
+
+#[test]
+fn the_web_address_is_the_name_of_the_app_without_the_az_in_lower_case() {
+    let map = SiteMap::embedded();
+    for (package, name) in [
+        ("AzWriter", "docs"),
+        ("AzSheets", "sheets"),
+        ("AzShow", "present"),
+        ("AzNotes", "notes"),
+        ("AzContacts", "contacts"),
+        ("AzMail", "mail"),
+        ("AzMeet", "meet"),
+        ("AzCalendar", "calendar"),
+        ("AzTasks", "tasks"),
+        ("AzDrive", "drive"),
+        ("AzERP", "erp"),
+        ("AzVideoCut", "videocut"),
+    ] {
+        assert_eq!(
+            web_address(&map, package),
+            format!("https://{name}.azlin.io"),
+            "{package}"
+        );
+    }
+}
+
+#[test]
+fn a_missing_or_wrong_web_address_is_reported() {
+    let mut apps = everything();
+    apps.get_mut("AzMeet").unwrap().web = None;
+    apps.get_mut("AzMail").unwrap().web = Some("https://azmail.azlin.io".to_string());
+    let found = problems_of(&apps);
+    assert!(
+        found.iter().any(|p| p.starts_with("AzMeet web: missing") && p.contains("https://meet.azlin.io")),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().any(|p| p.starts_with("AzMail web: https://azmail.azlin.io") && p.contains("https://mail.azlin.io")),
+        "{found:?}"
+    );
+    assert_eq!(found.len(), 2, "{found:?}");
 }
 
 #[test]

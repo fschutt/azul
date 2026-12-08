@@ -6966,6 +6966,7 @@
                 "card": [
                     "Write documents that flow like a Markdown editor or sit on A4 pages. Open and save Word files, and export PDF or Markdown."
                 ],
+                "web": "https://docs.azlin.io",
                 "description": [
                     "AzWriter is a document editor.",
                     "The text flows like in a Markdown editor. A4 pages are an option in the View tab.",
@@ -7177,6 +7178,7 @@
                 "card": [
                     "A spreadsheet with formulas, formatting, sorting and filters. Open and save .xlsx workbooks, and import or export CSV."
                 ],
+                "web": "https://sheets.azlin.io",
                 "description": [
                     "AzSheets is a spreadsheet on the IronCalc engine.",
                     "Each sheet is a grid of cells with a name box and a formula bar.",
@@ -7393,6 +7395,7 @@
                 "card": [
                     "A presentation editor with slide thumbnails, speaker notes and a presenter view. Open and save PowerPoint files, and export PDF and PNG."
                 ],
+                "web": "https://present.azlin.io",
                 "description": [
                     "AzShow is a presentation editor.",
                     "A deck is a list of slides. Thumbnails sit beside the slide, in sections.",
@@ -7584,6 +7587,7 @@
                 "card": [
                     "A mail client that syncs IMAP folders to files and sends mail directly or through an SMTP server."
                 ],
+                "web": "https://mail.azlin.io",
                 "description": [
                     "AzMail is a mail client.",
                     "It syncs every folder of an IMAP account to files on your computer. Each message is an .eml file.",
@@ -7839,6 +7843,7 @@
                 "card": [
                     "A calendar with week, month and schedule views, repeating events and reminders. Import and export .ics files."
                 ],
+                "web": "https://calendar.azlin.io",
                 "description": [
                     "AzCalendar is a calendar.",
                     "Every event is a file in your data folder. A meeting can carry an AzMeet link.",
@@ -8025,6 +8030,7 @@
                 "card": [
                     "Video meetings and chat rooms with camera, microphone and screen sharing. Join with a link or a code."
                 ],
+                "web": "https://meet.azlin.io",
                 "description": [
                     "AzMeet holds video meetings and chat rooms.",
                     "The computers in a call connect to each other.",
@@ -8212,6 +8218,7 @@
                 "card": [
                     "Notes as Markdown files in folders, with tags and search as you type. Export a note as PDF or Markdown."
                 ],
+                "web": "https://notes.azlin.io",
                 "description": [
                     "AzNotes is a notes app.",
                     "Every note is a Markdown file in your data folder. Its first line is its title, and the #tags in its text are its tags.",
@@ -8386,6 +8393,7 @@
                 "card": [
                     "An address book with one vCard file per contact. Import and export vCard, import CSV, and merge duplicates."
                 ],
+                "web": "https://contacts.azlin.io",
                 "description": [
                     "AzContacts is an address book.",
                     "Every contact is a vCard file in your data folder.",
@@ -8537,6 +8545,7 @@
                 "card": [
                     "To-dos and reminders in smart lists, with tags and repeating tasks. Type a task in plain words."
                 ],
+                "web": "https://tasks.azlin.io",
                 "description": [
                     "AzTasks keeps your to-dos and reminders.",
                     "Every task is a file in your data folder. You can type a task as a sentence, such as \"Pay rent tomorrow 9am #home !high\".",
@@ -8704,6 +8713,7 @@
                 "card": [
                     "A file manager for the folders of your computer and for cloud drives, with tabs, a preview and search in file contents."
                 ],
+                "web": "https://drive.azlin.io",
                 "description": [
                     "AzDrive is a file manager with a ribbon, a sidebar and a preview.",
                     "It shows the folders of your computer and your cloud drives. A folder of any size opens at once.",
@@ -8890,6 +8900,7 @@
                 "card": [
                     "A PDF viewer with page thumbnails, an outline, zoom and search. Fill in forms and place a drawn signature, then save a copy."
                 ],
+                "web": "https://pdf.azlin.io",
                 "description": [
                     "AzPdf is a PDF viewer.",
                     "The pages sit in one scrolling column. A rail beside them shows thumbnails or the outline.",
@@ -8997,6 +9008,7 @@
                 "card": [
                     "Review code with a pen. Mark up the files of a folder as pages, dictate notes, and discuss them with an agent."
                 ],
+                "web": "https://review.azlin.io",
                 "description": [
                     "AzReview is a code review tool for a pen tablet.",
                     "The files of a folder are pages. You mark them with a pen, dictate notes and ask an agent.",
@@ -9128,6 +9140,7 @@
                 "card": [
                     "A phone remote for AzReview. Pan and zoom the page the pen is on, browse the files and press four quick buttons. It talks to your computer over the local network."
                 ],
+                "web": "https://companion.azlin.io",
                 "description": [
                     "AzReview Companion turns your phone into the touch pad of a desk with a pen tablet.",
                     "Pair it once with AzReview. Then it moves the page, lists the files and sends quick instructions.",
@@ -9215,6 +9228,7 @@
                 "card": [
                     "A drag-and-drop builder for native Azul windows. Drag components into a document, style it, keep it as a project and export code."
                 ],
+                "web": "https://builder.azlin.io",
                 "description": [
                     "AzBuilder is a visual GUI builder.",
                     "The window is the canvas. The editor opens in your browser by itself, and the window redraws after every change.",
@@ -9312,6 +9326,7 @@
                 "card": [
                     "A calculator with standard, programmer and graphing views, a date calculator and a unit converter. It uses exact decimals, so 0.1 + 0.2 is 0.3."
                 ],
+                "web": "https://calculator.azlin.io",
                 "description": [
                     "AzCalculator is one calculator that grows with its window.",
                     "A small window is the standard calculator. A wider one is the programmer calculator. A large one is the graphing calculator.",
@@ -9415,6 +9430,7 @@
                 "card": [
                     "Alarms, timers, a stopwatch with laps and a world clock. Alarms repeat as you like and ring when the app is closed, where the system can schedule them."
                 ],
+                "web": "https://clock.azlin.io",
                 "description": [
                     "AzClock is a clock in one narrow column, on a phone and on a desktop.",
                     "The time is big at the top. A bar at the bottom switches between Alarm, Clock, Timer and Stopwatch.",
@@ -9514,6 +9530,7 @@
                 "card": [
                     "A code editor for folders with an explorer, tabs, syntax colors, find and replace, search in files, source control and a terminal. It runs on phones too."
                 ],
+                "web": "https://code.azlin.io",
                 "description": [
                     "AzCode is a code editor in the shape of the editors you know.",
                     "It has a menu bar, an explorer, tabs and a bottom panel, and it opens files of a million lines.",
@@ -9631,6 +9648,7 @@
                 "card": [
                     "A system monitor with a sortable process table and history graphs of the CPU, memory, disk and network. Select a process and end it."
                 ],
+                "web": "https://monitor.azlin.io",
                 "description": [
                     "AzMonitor shows what uses your CPU, memory, disk and network, and lets you stop it.",
                     "The window has the tabs Processes, Performance, Networking and Users.",
@@ -9729,6 +9747,7 @@
                 "card": [
                     "A password manager with logins, cards, notes, identities, SSH keys and one-time codes. It has a generator, a security audit and import from browsers and other managers."
                 ],
+                "web": "https://passwordmanager.azlin.io",
                 "description": [
                     "AzPasswordManager keeps your secrets in a vault file, protected by a master password.",
                     "The vault file is one encrypted SQLite database.",
@@ -9872,6 +9891,7 @@
                 "card": [
                     "A terminal with your shell in tabs, xterm keys, 256 and true colors, a long scrollback and find in the output."
                 ],
+                "web": "https://term.azlin.io",
                 "description": [
                     "AzTerm is a terminal emulator.",
                     "Each tab runs your shell. The strip of tabs is the title bar of the window.",
@@ -9968,6 +9988,7 @@
                 "card": [
                     "A map of OpenStreetMap data with search, saved places, routes and turn-by-turn navigation."
                 ],
+                "web": "https://maps.azlin.io",
                 "description": [
                     "AzMaps is a maps app.",
                     "The map fills the window. On a desktop, a panel on the left holds the search, the place and the route. On a phone, a sheet slides up under a search bar.",
@@ -10081,6 +10102,7 @@
                 "card": [
                     "Paint with a mouse, a finger or a stylus. Export PNG or SVG."
                 ],
+                "web": "https://paint.azlin.io",
                 "description": [
                     "AzPaint is a small paint app.",
                     "You draw on a canvas with a mouse, a finger or a stylus. A stylus adds pressure, tilt and twist to the stroke.",
@@ -10179,6 +10201,7 @@
                 "card": [
                     "A music player for the albums in your music folder, with playlists and gapless playback."
                 ],
+                "web": "https://music.azlin.io",
                 "description": [
                     "AzMusic is a music player.",
                     "It scans your music folder into a library of albums, artists, genres and songs. The window is dark by default, and a light mode is available.",
@@ -10271,6 +10294,7 @@
                 "card": [
                     "A feed reader for RSS, Atom and JSON Feed, with folders and OPML import and export."
                 ],
+                "web": "https://news.azlin.io",
                 "description": [
                     "AzNews is a feed reader.",
                     "The window has three columns: your sources, the list of articles and the reading pane.",
@@ -10372,6 +10396,7 @@
                 "card": [
                     "A photo editor with layers, blend modes, brushes, selections and adjustments. Export PNG or JPEG."
                 ],
+                "web": "https://photo.azlin.io",
                 "description": [
                     "AzPhoto is a photo editor.",
                     "Each document has layers. An image opens as the first layer.",
@@ -10470,6 +10495,7 @@
                 "card": [
                     "A media center for music, pictures and slide shows, and videos from files or web addresses."
                 ],
+                "web": "https://player.azlin.io",
                 "description": [
                     "AzPlayer is a media center.",
                     "It is made for a big screen and for the keys of a remote: a start strip of categories, and a library behind each one.",
@@ -10573,6 +10599,7 @@
                 "card": [
                     "Read EPUB books, text files and HTML files on pages that fit your screen."
                 ],
+                "web": "https://reader.azlin.io",
                 "description": [
                     "AzReader is an e-reader.",
                     "It keeps a library of covers. Books reflow into pages at the font size, margins and paper you choose.",
@@ -10677,6 +10704,7 @@
                 "card": [
                     "A video editor with a timeline, two monitors and an H.264 MP4 export."
                 ],
+                "web": "https://videocut.azlin.io",
                 "description": [
                     "AzVideoCut is a video editor.",
                     "You import video and sound into a media bin, cut them on a timeline and export an MP4 file.",
@@ -10781,6 +10809,7 @@
                 "card": [
                     "Every built-in widget of the Azul toolkit in one window, with live controls."
                 ],
+                "web": "https://widgets.azlin.io",
                 "description": [
                     "AzWidgets is a showcase of the widgets in the Azul toolkit.",
                     "Every widget sits on one page in a card with live controls. A counter shows how many callbacks have fired.",
@@ -10865,6 +10894,7 @@
                 "card": [
                     "Half a million sample orders in a sortable, filterable, editable table, with charts of the same data."
                 ],
+                "web": "https://dashboard.azlin.io",
                 "description": [
                     "AzDashboard is a records dashboard.",
                     "It generates 500,000 sample orders with 25 columns on a background thread. The same orders appear every time.",
@@ -10958,6 +10988,7 @@
                 "card": [
                     "Asset management: a register of fixed assets with depreciation schedules, maintenance and check-outs."
                 ],
+                "web": "https://erp.azlin.io",
                 "description": [
                     "AzERP is the asset management section of an ERP.",
                     "It keeps a register of fixed assets. The records are files in your data folder.",
@@ -11049,6 +11080,7 @@
                 "card": [
                     "Install the Azlin apps you pick, and keep them up to date."
                 ],
+                "web": "https://installmanager.azlin.io",
                 "description": [
                     "AzInstallManager installs the Azlin apps and updates them later.",
                     "The first run is a setup wizard. Later runs show a table of the installed apps.",
@@ -11130,6 +11162,7 @@
                 "card": [
                     "A demonstration installer: wizard pages, a settings dialog and the standard dialogs. It installs nothing."
                 ],
+                "web": "https://setup.azlin.io",
                 "description": [
                     "AzSetup is a demonstration of the install wizard pages of the Azul toolkit.",
                     "It plays an installer for a program called AzOffice. It installs nothing and writes no program files.",
@@ -11203,6 +11236,7 @@
                 "card": [
                     "A gallery of the eleven app shells of the Azul toolkit, with placeholder content."
                 ],
+                "web": "https://shells.azlin.io",
                 "description": [
                     "AzShells shows the app shells of the Azul toolkit.",
                     "A picker at the top chooses one of eleven shells, or the settings layout. Each shell shows placeholder blocks in the place of its content.",
