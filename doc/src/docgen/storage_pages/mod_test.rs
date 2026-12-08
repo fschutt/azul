@@ -75,7 +75,8 @@ fn the_sdk_page_has_a_block_with_the_tabs_and_a_panel_for_every_use_case() {
 fn a_use_case_without_a_real_example_has_an_empty_panel_and_no_label() {
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
-    let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    let html =
+        sdk_page_with(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[], &[]).unwrap();
     let part = use_cases_part(&html);
     assert!(!part.contains("Status:"), "no label on a use case");
     assert!(!part.contains("copy-btn"), "nothing to copy");
@@ -247,4 +248,77 @@ fn the_sdk_blocks_of_the_product_page_data_reach_the_page() {
     let sdk = map.product(SDK_PRODUCT).unwrap().pages().next().unwrap().path();
     let html = &pages.iter().find(|(p, _)| p == sdk.trim_matches('/')).unwrap().1;
     assert!(html.contains("What the Sync SDK is"), "the data file has the block");
+}
+
+// ---- the real example ---------------------------------------------------------------------------
+
+#[test]
+fn the_real_example_has_a_program_for_every_language_of_the_bar() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let examples = sdk::real_examples();
+    assert_eq!(examples.len(), 1, "one use case has a real example");
+    assert!(snippets.cases.iter().any(|c| c.id == examples[0].id), "it is a use case of the list");
+    let want: Vec<&str> = snippets.rows.iter().map(|r| r.0).collect();
+    let have: Vec<&str> = examples[0].programs.iter().map(|(lang, _)| lang.as_str()).collect();
+    assert_eq!(have, want, "one program for each language, in the order of the bar");
+    for (lang, program) in &examples[0].programs {
+        assert!(program.lines().count() > 5, "{lang} has a program");
+    }
+}
+
+/// The files of the languages other than Rust are the programs of the printers. With
+/// `SYNC_SDK_WRITE_EXAMPLES=1` the test writes them into `examples/sync-sdk` instead of checking
+/// them, after a change of `api.txt` or `use_cases.txt`.
+#[test]
+fn the_files_of_the_other_languages_are_what_the_printers_print() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let example = sdk::real_examples().remove(0);
+    let at = snippets.cases.iter().position(|c| c.id == example.id).unwrap();
+    let write = std::env::var("SYNC_SDK_WRITE_EXAMPLES").is_ok();
+    let mut stale = Vec::new();
+    for (id, ext, programs) in &snippets.rows {
+        if *id == "rust" {
+            continue;
+        }
+        let printed = &programs[at];
+        if write {
+            let dir = manifest_dir().join("../examples/sync-sdk").join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{}.{ext}", example.id)), printed).unwrap();
+            continue;
+        }
+        let file = example.programs.iter().find(|(lang, _)| lang.as_str() == *id).map(|(_, p)| p);
+        if file != Some(printed) {
+            stale.push(*id);
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "these files are not what the printer prints, run this test with SYNC_SDK_WRITE_EXAMPLES=1: {stale:?}"
+    );
+}
+
+#[test]
+fn the_rust_example_is_the_program_that_runs_against_the_kit() {
+    let example = sdk::real_examples().remove(0);
+    let rust = example.programs.iter().find(|(lang, _)| lang.as_str() == "rust").map(|(_, p)| p.as_str()).unwrap();
+    assert!(rust.contains("cargo run -p azcloud-kit --example sync-folder"), "it says how to run it");
+    assert!(rust.contains("fn main() -> Result<(), SyncError>"));
+    // the calls of the use case, in its order
+    let mut from = 0;
+    for call in [
+        "SyncClient::connect(SERVICE, DEMO_LOGIN)",
+        "client.open_space(\"notes\")",
+        "space.add_sync_folder(",
+        "folder.status()",
+        "folder.sync()",
+        "space.add_sync_folder(",
+        "phone.sync()",
+    ] {
+        let found = rust[from..].find(call).unwrap_or_else(|| panic!("`{call}` is missing or out of order"));
+        from += found + call.len();
+    }
+    assert_eq!(rust.matches("storage.azlin.io").count(), 1, "the service is set once");
+    assert_eq!(rust.matches("demo-0000-0000").count(), 1, "the login is set once");
+    assert!(!rust.contains("DownloadOnly"), "the mode is not in the API list");
 }
