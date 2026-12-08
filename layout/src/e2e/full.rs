@@ -10133,6 +10133,23 @@ mod audit_a9_report_tests {
         assert!(json.get("rss_bytes").is_some() && json.get("peak_rss_bytes").is_some());
     }
 
+    /// `assert_memory_growth` counts what the process holds, not what its allocator keeps free. The
+    /// allocator keeps part of the memory it was given back, and the footprint counts it until the
+    /// allocator is asked to hand the pages back. The same 1000 font reloads read as 80 MiB of
+    /// growth in one run of the shared corpus process and as 0.2 MiB with the pages handed back. So
+    /// the reading, the snapshot's and the assertion's alike, asks the allocator first.
+    #[test]
+    #[cfg(all(feature = "probe", not(feature = "web_lift")))]
+    fn the_resident_reading_asks_the_allocator_for_its_free_pages_first() {
+        let asked_before = azul_layout::probe::allocator_purges_on_this_thread();
+        let _ = resident_bytes_now();
+        assert_eq!(
+            azul_layout::probe::allocator_purges_on_this_thread(),
+            asked_before + 1,
+            "one reading of the resident memory is one request to hand the free pages back"
+        );
+    }
+
     /// The idle-redraw audit reads how many frames the window presented, on any shell: the frame report
     /// carries the window's presented-frame counter, in its JSON as `presented_frames`.
     #[test]
@@ -12056,11 +12073,16 @@ fn eval_assert_work_bounded(
 }
 
 /// The process's resident memory now, bytes (`probe::current_rss_bytes`: the physical footprint on
-/// macOS, `VmRSS` on Linux, the working set on Windows); 0 where the build has no reader.
+/// macOS, `VmRSS` on Linux, the working set on Windows); 0 where the build has no reader. The
+/// allocator is asked to hand its free pages back first, so the figure is what the process holds.
 #[cfg(feature = "std")]
 fn resident_bytes_now() -> u64 {
     #[cfg(all(feature = "probe", not(feature = "web_lift")))]
     {
+        // The allocator keeps part of the memory it was given back, and the footprint counts it
+        // until the allocator is asked to hand the pages back. A reading taken as it is depends on
+        // every scenario the process ran before, not on the scenario being measured.
+        azul_layout::probe::hint_purge_allocator();
         azul_layout::probe::current_rss_bytes().0
     }
     #[cfg(not(all(feature = "probe", not(feature = "web_lift"))))]
