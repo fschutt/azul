@@ -3559,11 +3559,12 @@ fn open_items(app: &RefAny) -> Vec<MenuItem> {
     ]
 }
 
-/// Sort by: the default columns and the shown ones, then the direction.
+/// Sort by: Explorer's four columns (the Type column too while it is off) and the shown ones, then
+/// the direction.
 fn sort_items(app: &RefAny, s: &DriveState) -> Vec<MenuItem> {
-    let mut items: Vec<MenuItem> = model::ColumnLayout::default()
-        .visible()
-        .into_iter()
+    let mut items: Vec<MenuItem> = model::EXPLORER_COLUMNS
+        .iter()
+        .copied()
         .chain(s.settings.columns.visible())
         .fold(Vec::<Column>::new(), |mut all, c| {
             if !all.contains(&c) {

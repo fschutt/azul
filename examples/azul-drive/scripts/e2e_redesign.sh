@@ -48,6 +48,23 @@ for file in $files; do
             yes 'a line of a long text, longer than the preview reads' | head -c 300000 > "$dir/home/big.txt"
             ;;
     esac
+    case $stem in
+        columns*)
+            # files of other days, for the Date modified column's short dates: one of this year (15 January), two of the
+            # year before, one of today (the time alone); their names sort before the phone's file-NNN rows;
+            # touch -t reads YYYYMMDDhhmm
+            year=$(date +%Y)
+            last=$((year - 1))
+            printf 'a,b\n1,2\n' > "$dir/home/budget.csv"
+            printf 'rain all day\n' > "$dir/home/diary.txt"
+            printf '# Eggs\n' > "$dir/home/eggs.md"
+            printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' |
+                base64 -d > "$dir/home/cabin.png"
+            touch -t "${year}01150955" "$dir/home/budget.csv"
+            touch -t "${last}11301705" "$dir/home/diary.txt"
+            touch -t "${last}06031210" "$dir/home/cabin.png"
+            ;;
+    esac
     log=$logs/$stem.log
     status=0
     AZ_BACKEND=headless \
