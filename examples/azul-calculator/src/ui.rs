@@ -656,6 +656,8 @@ pub fn start() {
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
     crate::l10n::register(&mut config);
+    // The characters Garamond lacks (the radical sign, pi, the erase key): drawn by a face of the app.
+    crate::math_face::register(&mut config);
     crate::e2e_ops::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());

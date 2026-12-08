@@ -524,3 +524,48 @@ fn a_key_hint_made_for_an_app_is_icons_and_words_and_names_no_character_to_wait_
     assert_eq!(asked.len(), 1, "shift stays text: {asked:?}");
     assert!(asked[0].1.contains("U+21E7"), "the reason names the character: {:?}", asked[0].1);
 }
+
+#[test]
+fn the_math_symbols_of_a_calculators_keys_wait_for_the_system_until_an_app_face_draws_them() {
+    // AzCalculator under flora names EB Garamond, whose bundled slice is Latin. The radical sign, the cube root, pi,
+    // the superscript minus, the subscripts and the erase key are in no bundled face, so a keypad made the layout wait
+    // for the system's fonts. The app registers a small face of them (`AzCalc Math`) and its stacks name it right
+    // after Garamond.
+    use azul_layout::text3::ui_fonts::eb_garamond_ranges;
+    const MATH: &[u8] = include_bytes!("../../examples/azul-calculator/fonts/CalcMath-Regular.ttf");
+    let (pattern, _) = rust_fontconfig::FcParseFontBytes(MATH, "AzCalc Math")
+        .expect("the face parses")
+        .into_iter()
+        .next()
+        .expect("one face");
+    let tier = MemoryFontTier::Fallback;
+    let garamond = [("EB Garamond", eb_garamond_ranges())];
+    let both = [("EB Garamond", eb_garamond_ranges()), ("AzCalc Math", pattern.unicode_ranges)];
+    let hand = "font-family: \"EB Garamond\", Georgia, \"Times New Roman\", serif";
+    let hand_and_math = "font-family: \"EB Garamond\", \"AzCalc Math\", Georgia, \"Times New Roman\", serif";
+    // What Garamond has: no wait, with the face or without.
+    for key in ["7", "+/\u{2212}", "M\u{2212}", "x\u{b2}", "x\u{b3}", "\u{d7}", "\u{f7}", "sin"] {
+        assert!(asks(&garamond, tier, &page("EB Garamond", "", hand, key)).is_empty(), "{key:?}");
+        assert!(asks(&both, tier, &page("EB Garamond", "", hand_and_math, key)).is_empty(), "{key:?}");
+    }
+    // What it lacks: the layout waits and names the character, until the face draws it.
+    for (key, code) in [
+        ("\u{221a}x", "U+221A"),
+        ("\u{221b}x", "U+221B"),
+        ("\u{3c0}", "U+03C0"),
+        ("sin\u{207b}\u{b9}", "U+207B"),
+        ("log\u{2082}", "U+2082"),
+        ("\u{232b}", "U+232B"),
+        ("\u{393}(x)", "U+0393"),
+        ("1\u{202f}234", "U+202F"),
+    ] {
+        let asked = asks(&garamond, tier, &page("EB Garamond", "", hand, key));
+        assert_eq!(asked.len(), 1, "premise {key:?}: the key waits: {asked:?}");
+        assert!(asked[0].1.contains(code), "{key:?}: the reason is {:?}", asked[0].1);
+        let asked = asks(&both, tier, &page("EB Garamond", "", hand_and_math, key));
+        assert!(asked.is_empty(), "{key:?}: still waits with the app's face: {asked:?}");
+        // The face counts only where the stack names it.
+        let asked = asks(&both, tier, &page("EB Garamond", "", hand, key));
+        assert_eq!(asked.len(), 1, "{key:?}: a stack that does not name the face waits: {asked:?}");
+    }
+}

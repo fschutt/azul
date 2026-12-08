@@ -40,6 +40,8 @@ pub mod units;
 pub mod graphview;
 /// The keypads and their keys.
 pub mod keypad;
+/// The face of the characters Garamond lacks.
+pub mod math_face;
 /// The themed styles of every part.
 pub mod look;
 /// The expression typeset as nested boxes.
