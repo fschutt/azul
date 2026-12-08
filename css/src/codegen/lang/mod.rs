@@ -240,9 +240,11 @@ pub fn comment_style_of(lang: &str) -> CommentStyle {
     }
 }
 
-/// `full` with the widget part marked: the lines of `full` that its `frame` (the same program
-/// without any item) does not have, between the begin and the end marker. Without such lines (a
-/// frame that is not a prefix and a suffix of the program) `full` comes back unmarked.
+/// `full` with the widget part marked between the begin and the end marker.
+///
+/// The widget part is the lines of `full` that its `frame` (the same program without any item) does
+/// not have. Without such lines (a frame that is not a prefix and a suffix of the program) `full`
+/// comes back unmarked.
 #[must_use]
 pub fn mark_widget(style: CommentStyle, full: &str, frame: &str) -> String {
     let full_lines: Vec<&str> = full.lines().collect();

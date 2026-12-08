@@ -368,9 +368,10 @@ pub trait WrapperDomSyntax {
     }
 }
 
-/// The [`ExprSyntax`] of a [`WrapperDomSyntax`]: literals come from its base syntax, enums and
-/// lists from its own hooks, and a node the wrapper classes do not take (see
-/// [`WrapperDomSyntax::limitation`]) is a limitation instead of wrong code.
+/// The [`ExprSyntax`] of a [`WrapperDomSyntax`].
+///
+/// Literals come from its base syntax and enums and lists from its own hooks. A node the wrapper
+/// classes do not take (see [`WrapperDomSyntax::limitation`]) is a limitation, not wrong code.
 #[derive(Debug, Copy, Clone, Default)]
 pub struct WrapperDom<W>(pub W);
 

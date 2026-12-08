@@ -179,10 +179,12 @@ fn java_str(s: &str) -> String {
     format!("\"{}\"", escape_quoted(s, &[], &unicode_utf16))
 }
 
-/// The api.json classes of the DOM lowering that have no wrapper class in the Java binding (it wraps
-/// a class with a `_delete` export or an instance method): a plain struct, built by the raw
-/// function of the `AzulNative<Module>` class of its api.json module, which returns the value its
-/// methods take (`AzCodeViewPosition.ByValue`). Kotlin and Scala call the same classes.
+/// The api.json classes of the DOM lowering that have no wrapper class in the Java binding.
+///
+/// The binding wraps a class with a `_delete` export or an instance method. These are a plain
+/// struct, built by the raw function of the `AzulNative<Module>` class of its api.json module,
+/// which returns the value its methods take (`AzCodeViewPosition.ByValue`). Kotlin and Scala call
+/// the same classes.
 ///
 /// A test of the docgen (`java_wraps_exactly_the_classes_with_a_wrapper_rule`) keeps this list equal
 /// to the classes of the widgets that the shared wrapper rule gives no class.
