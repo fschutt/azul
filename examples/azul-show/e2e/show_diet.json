@@ -159,6 +159,20 @@
     "selector": ".__azul-native-sidebar-collab"
    },
    {
+    "op": "get_node_accessibility",
+    "selector": ".__azul-native-sidebar-row"
+   },
+   {
+    "op": "assert_response",
+    "path": "description",
+    "contains": ", Saved\""
+   },
+   {
+    "op": "assert_response",
+    "path": "name",
+    "not_contains": ", Saved"
+   },
+   {
     "op": "assert_not_exists",
     "selector": ".__azul-native-sidebar-row-pie"
    },

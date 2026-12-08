@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the rail holds the view switch and the three buttons the Home band's quadrant has not (the size, the marker, the ink): four, and not the eight it had; a window of 700 px holds three, one of 500 px the view switch alone, and back at 915 px all four. The drawer has no Styles section (the Home tab's gallery has them) and no row shows a pie or an invitation to share while the documents are saved and not shared; a typed letter is news, and only that row gets its pie.",
+  "description": "AzWriter on a Pixel 8: the rail holds the view switch and the three buttons the Home band's quadrant has not (the size, the marker, the ink): four, and not the eight it had; a window of 700 px holds three, one of 500 px the view switch alone, and back at 915 px all four. The drawer has no Styles section (the Home tab's gallery has them) and no row shows a pie or an invitation to share while the documents are saved and not shared; a typed letter is news, and only that row gets its pie; the row's name stays its label and its description says \"Unsaved changes\".",
   "steps": [
    {
     "op": "set_display_preset",
@@ -152,6 +152,20 @@
     "selector": ".__azul-native-sidebar-collab"
    },
    {
+    "op": "get_node_accessibility",
+    "selector": ".__azul-native-sidebar-row"
+   },
+   {
+    "op": "assert_response",
+    "path": "description",
+    "contains": ", Saved\""
+   },
+   {
+    "op": "assert_response",
+    "path": "name",
+    "not_contains": ", Saved"
+   },
+   {
     "op": "assert_not_exists",
     "selector": ".__azul-native-sidebar-row-pie"
    },
@@ -222,6 +236,20 @@
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-row-pie",
     "expected": 1
+   },
+   {
+    "op": "get_node_accessibility",
+    "selector": ".__azul-native-sidebar-row"
+   },
+   {
+    "op": "assert_response",
+    "path": "description",
+    "contains": ", Unsaved changes\""
+   },
+   {
+    "op": "assert_response",
+    "path": "name",
+    "not_contains": "Unsaved"
    },
    {
     "op": "take_screenshot"

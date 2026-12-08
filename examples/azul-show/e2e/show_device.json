@@ -305,7 +305,7 @@
    "android",
    "ios"
   ],
-  "description": "AzShow on a phone, as the device is: the rail holds what the Home band's quadrant has not (not the band's new slide, next layout, show and undo), the last button is the nearest the thumb, and the drawer has no Styles section and no invitation to share on a row. Two pictures.",
+  "description": "AzShow on a phone, as the device is: the rail holds what the Home band's quadrant has not (not the band's new slide, next layout, show and undo), the last button is the nearest the thumb, and the drawer has no Styles section and no invitation to share on a row; the name of a row is its label and the state (\"Saved\") is its description. Two pictures.",
   "steps": [
    {
     "op": "set_mode",
@@ -373,6 +373,20 @@
    {
     "op": "assert_not_exists",
     "selector": ".__azul-native-sidebar-collab"
+   },
+   {
+    "op": "get_node_accessibility",
+    "selector": ".__azul-native-sidebar-row"
+   },
+   {
+    "op": "assert_response",
+    "path": "description",
+    "contains": ", Saved\""
+   },
+   {
+    "op": "assert_response",
+    "path": "name",
+    "not_contains": ", Saved"
    },
    {
     "op": "take_screenshot"
