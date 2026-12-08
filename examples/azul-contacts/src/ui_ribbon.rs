@@ -63,7 +63,7 @@ pub(crate) fn ribbon(s: &ContactsApp, app: &RefAny, strip: &Strip, facts: &Facts
         .with_location(ui_location::location(s, app));
     let mut home = RibbonTab::create(label("azcontacts-tab-home"))
         .with_icon("home")
-        .with_location(ui_location::band(s, app, facts, strip.phone, strip.width));
+        .with_location(ui_location::band(s, app, strip.phone, strip.width));
     // A phone's Home is the band alone: Call and Mail are the long press sheet's and Import is File's.
     if !strip.phone {
         home = home

@@ -81,7 +81,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Home, the tab the window starts on: the band (the shown list and its count, the contact's name, four buttons and the bar), then New contact, the contact's Edit / Favorite / Delete, Call and Mail, Import and Merge duplicates"
+        "text": "SHOT Home, the tab the window starts on: the band (the contact's first name small over its last name big, four buttons and the bar), then New contact, the contact's Edit / Favorite / Delete, Call and Mail, Import and Merge duplicates"
       },
       {
         "op": "take_screenshot"

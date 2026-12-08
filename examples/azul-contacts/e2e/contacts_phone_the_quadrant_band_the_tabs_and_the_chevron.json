@@ -65,7 +65,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Home on a phone: the band with the shown list and its count, the contact's name, four icon buttons (New contact, Edit, Favorite, Delete) and the bar"
+        "text": "SHOT Home on a phone: the band with the contact's first name small over its last name big, four icon buttons in a quadrant (New contact, Edit, Favorite, Delete) and the bar"
       },
       {
         "op": "take_screenshot"

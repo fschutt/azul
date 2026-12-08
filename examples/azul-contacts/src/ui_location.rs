@@ -4,13 +4,15 @@
 //! the `...` beside the name (`ui_more`). There is no pen: a group has no name of its own to edit
 //! (it is a category of each member's file), and renaming it would rewrite every one of them.
 //!
-//! The Home tab shows the band (azul-appkit's `HomeBand`), the same three rows as in the other document apps:
+//! The Home tab shows the band (azul-appkit's `HomeBand`), the same rows as in the other document apps:
 //!
-//! - where the person is: the shown list and how many contacts it holds, or "Contacts" over a screen that replaced the list;
-//! - the name of the selected contact, or the name of the screen or the list, big;
+//! - the name of the selected contact: the first name small, the last name big under it. A contact with one of the two, or with
+//!   neither, shows its name as the one big line. With no contact the one big line is the name of the screen or the list;
 //! - the bar, which searches the contacts and takes `/commands` (`ui_bar.rs`).
 //!
-//! At the side of the two rows stand four buttons of one size in a grid of two by two: new contact, edit, favorite and delete. On a
+//! There is no small line of the place over the name: the list's own heading says which list and how many contacts it holds.
+//!
+//! At the side of the rows stand four buttons of one size in a grid of two by two: new contact, edit, favorite and delete. On a
 //! desktop the groups of the Home tab follow the band. On a phone the band is the whole tab.
 
 use azul::{
@@ -27,9 +29,10 @@ use azul_appkit::{
 
 use crate::{
     actions::{self, Action},
+    contact::Contact,
     ids,
     nav::{self, Need, PlaceWords, Screen},
-    ui::{self, ContactsApp, Facts, Reading},
+    ui::{self, ContactsApp, Reading},
     ui_more,
 };
 
@@ -70,14 +73,28 @@ pub(crate) fn location(s: &ContactsApp, app: &RefAny) -> Dom {
         .dom()
 }
 
-/// The two upper rows of the band: where the person is, and the thing the band is about. Over the list with a contact selected they
-/// are the shown list with its count and the contact's name. Else they are the place's parent and name ("Contacts", "All contacts" or
-/// the name of the screen).
+/// The two lines of a contact's name in the band: the first name small, the last name big under it. The first name is the given name
+/// with its prefix and the additional names, the last name the family name with the suffix. A contact with only one of the two (a
+/// company, a mononym), or with neither, has no small line: its name as the list shows it is the one big line.
 #[must_use]
-pub(crate) fn rows_of(place: &nav::Place, selected: Option<&str>, listed: usize) -> (String, String) {
-    match selected {
-        Some(name) => (format!("{} \u{b7} {listed}", place.name), name.to_string()),
-        None => (place.parent.clone(), place.name.clone()),
+pub(crate) fn names_of(contact: &Contact) -> (Option<String>, String) {
+    let join = |parts: &[&str]| parts.iter().copied().map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+    if contact.given.trim().is_empty() || contact.family.trim().is_empty() {
+        return (None, ui::shown_name(contact));
+    }
+    (
+        Some(join(&[contact.prefix.as_str(), contact.given.as_str(), contact.additional.as_str()])),
+        join(&[contact.family.as_str(), contact.suffix.as_str()]),
+    )
+}
+
+/// The lines of the band: the small line over the big one, if there is a small one. Over the list with a contact selected they are the
+/// names of the contact ([`names_of`]). Else there is the big line alone: the place's name ("All contacts", the name of a screen).
+#[must_use]
+pub(crate) fn lines_of(place: &nav::Place, contact: Option<&Contact>) -> (Option<String>, String) {
+    match contact {
+        Some(contact) => names_of(contact),
+        None => (None, place.name.clone()),
     }
 }
 
@@ -88,15 +105,15 @@ fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: bo
 
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
-pub(crate) fn band(s: &ContactsApp, app: &RefAny, facts: &Facts, phone: bool, window_width: f32) -> Dom {
+pub(crate) fn band(s: &ContactsApp, app: &RefAny, phone: bool, window_width: f32) -> Dom {
     let place = nav::place_of(&s.shown, screen_of(&s.reading), &words());
     let contact = s.selected_index().map(|i| &s.book[i]);
-    let name = contact.filter(|_| matches!(s.reading, Reading::Card)).map(ui::shown_name);
-    let (context, thing) = rows_of(&place, name.as_deref(), facts.list.view.len() + facts.list.more);
+    let (small, big) = lines_of(&place, contact.filter(|_| matches!(s.reading, Reading::Card)));
     let (has_phone, has_email) = s.reachable();
     let idle = nav::why_not(Need::Contact, contact.is_some(), has_phone, has_email);
     let favorite = contact.is_some_and(|c| c.favorite);
-    let band = HomeBand::create(ids::BAND.as_str(), Row::Text(context), Row::Text(thing), command_bar::<ContactsApp>(app, s, window_width))
+    let small = small.map_or(Row::Hidden, Row::Text);
+    let band = HomeBand::create(ids::BAND.as_str(), small, Row::Text(big), command_bar::<ContactsApp>(app, s, window_width))
         .with_buttons(vec![
             band_action(app, "person_add", "azcontacts-new-contact", Action::New, false, None, phone),
             band_action(app, "edit", "azcontacts-edit", Action::Edit, false, idle, phone),

@@ -13,11 +13,11 @@ AzContacts on a desktop (1280 x 800, flora) with the 300 sample contacts: the si
 2. The same window in dark
 3. The flat theme
 
-## contacts_desktop_tabs
+## contacts_desktop_the_four_tabs_and_the_name_band
 
 The ribbon's four tabs, each a band as tall as the others: File is the LOCATION (Contacts over the name of what the list shows, with the ... for File's old items and no pen), Home holds the contact's commands, Share the copy, export and print commands, View the order and the layout toggles.
 
-1. Home, the tab the window starts on: New contact, the contact's Edit / Favorite / Delete, Call and Mail, Import and Merge duplicates
+1. Home, the tab the window starts on: the band (the contact's first name small over its last name big, four buttons and the bar), then New contact, the contact's Edit / Favorite / Delete, Call and Mail, Import and Merge duplicates
 2. File, the first tab, is the location: Contacts as the crumb, the name of what the list shows big and bold, the ... for File's old items
 3. Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export contact and Export list, Print contact and Print list
 4. View: the order (first name, last name) and the Preview and Sidebar toggles
@@ -171,11 +171,11 @@ AzContacts with the phone's layout (AZCONTACTS_FORM=phone, 411 x 760): the tab r
 3. Favorites chosen: the drawer closed, the list shows the twelve
 4. Dark
 
-## contacts_phone_ribbon_tabs_and_the_chevron
+## contacts_phone_the_quadrant_band_the_tabs_and_the_chevron
 
 On a phone the tab headers are icon squares and a band's buttons are icons (the words are their names for a screen reader and their tooltips).
 
-1. Home on a phone: icon buttons for New contact, Edit, Favorite, Delete, Call, Mail, Import and Merge
+1. Home on a phone: the band with the contact's first name small over its last name big, four icon buttons in a quadrant (New contact, Edit, Favorite, Delete) and the bar
 2. Share: Share (where the platform has a share sheet, as a scripted run does), Copy vCard, Export, Print
 3. View: the order, the Preview and the Sidebar
 4. File: the location block with the ... on a phone
@@ -295,3 +295,9 @@ A contact's sheet has a Share row where the platform has a share sheet (a script
 
 1. The sheet of a contact: Call, Mail, Share, Favorite, Edit and, last and in red, Delete - Share is there because the platform has a share sheet
 2. Share: the card went to the system's sheet as one .vcf file titled with the contact's name, the sheet is closed
+
+## contacts_phone_the_band_has_the_first_name_over_the_last
+
+On a phone the Home band names the selected contact in two lines: the first name small, the last name big under it. There is no line of the shown list over them.
+
+0. The band on a phone: the first name small over the last name big, the quadrant of four buttons and the bar
