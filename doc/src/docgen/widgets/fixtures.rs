@@ -78,24 +78,31 @@ pub fn prepare(class: &str, widget: Box<dyn Any>) -> Result<Box<dyn Any>, String
     }
 }
 
-/// The classes whose box comes from the container: a table and a code view show as many rows as
-/// the box they stand in has height, and a box with no height of its own is the 150 px of an empty
-/// view. An app puts them in a container that fills its window; the picture puts them in the stage.
-static FILLS_ITS_CONTAINER: [&str; 2] = ["CodeView", "DataTable"];
+/// The classes whose box comes from the container, and the style that gives them the stage's box.
+/// A table and a code view show as many rows as the box they stand in has height, and a box with no
+/// height of its own is the 150 px of an empty view. A camera or screen tile has the size of its
+/// frames until an app sizes it. An app puts them in a container that fills its window; the picture
+/// puts them in the stage.
+static FILLS_ITS_CONTAINER: [(&str, &str); 4] = [
+    ("CameraWidget", "width: 100%; height: 100%;"),
+    ("CodeView", "height: 100%;"),
+    ("DataTable", "height: 100%;"),
+    ("ScreenCaptureWidget", "width: 100%; height: 100%;"),
+];
 
 /// The `Dom` of the widget of `class`, as the stage holds it: a widget that takes its box from
-/// its container fills the height of the stage.
+/// its container fills the stage.
 ///
 /// # Errors
 /// `dom` is no `Dom`.
 pub fn place(class: &str, dom: Value) -> Result<Value, String> {
-    if !FILLS_ITS_CONTAINER.contains(&class) {
+    let Some((_, style)) = FILLS_ITS_CONTAINER.iter().find(|(name, _)| *name == class) else {
         return Ok(dom);
-    }
+    };
     match dom {
         Value::Obj(object) => {
             let dom = take::<Dom>(object, "Dom")?;
-            Ok(Value::obj(dom.with_css("height: 100%;")))
+            Ok(Value::obj(dom.with_css(style)))
         }
         _ => Err("a Dom was expected".to_string()),
     }

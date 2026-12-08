@@ -172,6 +172,41 @@ fn the_picture_of_a_class_with_a_fixture_is_drawn_in_every_look() {
     );
 }
 
+#[test]
+fn a_capture_tile_without_a_frame_is_a_dark_ground_with_a_glyph_in_every_look() {
+    // The page opens no camera and captures no screen, so the tiles show what an app shows
+    // before the first frame: the ground fills the stage, and the glyph of the device is on it.
+    static GROUND: [u8; 3] = [0x1a, 0x1b, 0x1e];
+    let api = api();
+    let catalog = load(&api);
+    let renderer = Renderer::new(&ToolSettings::default()).expect("renderer");
+    for look in Look::ALL {
+        for class in ["CameraWidget", "ScreenCaptureWidget"] {
+            let w = catalog
+                .widgets
+                .iter()
+                .find(|w| w.class == class)
+                .unwrap_or_else(|| panic!("{class} has no definition"));
+            assert!(w.blank.is_none(), "{class}: the tile has a picture, so no <blank>");
+            let module = catalog.module(w, false).expect("lowers");
+            let Rendered::Picture(shot) = renderer
+                .render(&module, w.stage, w.surface, w.backdrop.as_deref(), w.frame, look)
+                .unwrap_or_else(|e| panic!("{class}: {e}"))
+            else {
+                panic!("{class} {look:?}: draws nothing");
+            };
+            let total = shot.rgba.len() / 4;
+            let ground = shot.rgba.chunks_exact(4).filter(|px| px[..3] == GROUND).count();
+            let share = ground as f32 * 100.0 / total as f32;
+            assert!(share > 85.0, "{class} {look:?}: the ground fills {share:.1}% of the stage");
+            // The glyph is the rest: a shape in a light grey, so its edge has many greys.
+            let glyph = total - ground;
+            assert!(glyph > total / 200, "{class} {look:?}: the glyph is {glyph} of {total} pixels");
+            assert!(distinct_colors(&shot) >= 8, "{class} {look:?}: the glyph has no edge");
+        }
+    }
+}
+
 /// The least number of distinct colors of the picture of a class with a fixture (the smallest
 /// measured is 3100).
 const MIN_COLORS: usize = 1_000;
