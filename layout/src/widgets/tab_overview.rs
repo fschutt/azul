@@ -1048,7 +1048,13 @@ mod tests {
 
     #[test]
     fn a_hint_with_no_key_symbol_is_the_one_text_it_was() {
-        let overview = TabOverview::create(items(1), 0).with_theme(UiTheme::Flora).with_words(
+        let plain = TabOverviewItemVec::from_vec(alloc::vec![TabOverviewItem::create(
+            AzString::from_const_str("folder"),
+            AzString::from("Folder"),
+            AzString::from("Home / Folder"),
+            AzString::from("Ctrl+1"),
+        )]);
+        let overview = TabOverview::create(plain, 0).with_theme(UiTheme::Flora).with_words(
             AzString::from("Tabs"),
             AzString::from("New tab"),
             AzString::from("Ctrl+T"),
@@ -1057,6 +1063,7 @@ mod tests {
         let (mut texts, mut icons) = (Vec::new(), Vec::new());
         drawn(&overview.dom(), &mut texts, &mut icons);
         assert!(texts.contains(&String::from("Ctrl+T")), "{texts:?}");
+        assert!(texts.contains(&String::from("Ctrl+1")), "{texts:?}");
         assert!(!icons.iter().any(|i| i.starts_with("keyboard_")), "{icons:?}");
     }
 }

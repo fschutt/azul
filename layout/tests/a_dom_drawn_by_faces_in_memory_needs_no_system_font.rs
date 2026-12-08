@@ -452,15 +452,35 @@ fn the_arrows_of_the_tab_flip_chips_are_icons_and_name_no_character_to_wait_for(
 
 #[test]
 fn the_command_key_of_an_address_bars_search_hint_is_an_icon_and_names_no_character_to_wait_for() {
-    // The hint said "\u{2318}F": the character U+2318 is in no face an app bundles.
+    // The hint said "\u{2318}F": the character U+2318 is in no face an app bundles. The bar's two text
+    // fields are set in the system UI font by design, so the whole bar waits for that: the test takes
+    // the node of the hint out of the bar and asks about it alone.
+    use azul_core::dom::IdOrClass;
     use azul_css::{AzString, StringVec};
-    use azul_layout::widgets::{address_bar::AddressBar, themes::UiTheme};
+    use azul_layout::widgets::{
+        address_bar::{AddressBar, SEARCH_HINT_CLASS},
+        themes::UiTheme,
+    };
+    fn find_class<'a>(dom: &'a Dom, class: &str) -> Option<&'a Dom> {
+        let has = dom
+            .root
+            .get_ids_and_classes()
+            .as_ref()
+            .iter()
+            .any(|c| matches!(c, IdOrClass::Class(name) if name.as_str() == class));
+        if has {
+            return Some(dom);
+        }
+        dom.children.as_ref().iter().find_map(|child| find_class(child, class))
+    }
     let crumbs = StringVec::from_vec(["This PC", "Home", "Documents"].iter().map(|c| AzString::from(*c)).collect());
     let bar = AddressBar::create(crumbs)
         .with_path(AzString::from("/Users/me/Documents"))
         .with_search_shortcut(AzString::from("\u{2318}F"))
         .with_theme(UiTheme::Flat);
-    let asked = widget_asks(bar.dom());
+    let dom = bar.dom();
+    let hint = find_class(&dom, SEARCH_HINT_CLASS).expect("the search hint is in the bar");
+    let asked = widget_asks(hint.clone());
     assert!(asked.is_empty(), "the layout waits for the system fonts: {asked:?}");
     the_character_as_text_waits_and_is_named('\u{2318}');
 }

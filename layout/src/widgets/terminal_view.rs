@@ -2074,7 +2074,7 @@ impl FollowButton {
     }
 
     /// Whether it is the round one (the arrow alone).
-    fn is_round(&self) -> bool {
+    const fn is_round(&self) -> bool {
         self.label.is_empty()
     }
 }
