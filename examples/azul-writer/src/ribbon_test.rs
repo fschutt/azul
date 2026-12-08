@@ -45,11 +45,11 @@ fn state_on(tab: usize) -> AppState {
 /// FILE, in a German window.
 #[test]
 fn the_file_tab_is_said_in_the_windows_language() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let st = state_on(0);
-    azul_appkit::l10n::set_locale("de-DE");
+    let _language = azul_appkit::l10n::set_locale("de-DE");
     let shown = texts(&ribbon(&RefAny::new(()), &st, &desktop()));
-    azul_appkit::l10n::set_locale("en-US");
+    let _language = azul_appkit::l10n::set_locale("en-US");
     assert!(shown.iter().any(|t| t == "DATEI"), "{shown:?}");
     assert!(shown.iter().any(|t| t == "START"), "the tab beside it: {shown:?}");
     assert!(!shown.iter().any(|t| t == "FILE"), "{shown:?}");
@@ -57,7 +57,7 @@ fn the_file_tab_is_said_in_the_windows_language() {
 
 #[test]
 fn the_ribbon_has_file_and_the_five_bands_of_the_card_in_order() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let shown = texts(&ribbon(&RefAny::new(()), &state_on(1), &desktop()));
     let labels = ["FILE", "HOME", "INSERT", "LAYOUT", "REVIEW", "VIEW"];
     let mut at = 0;
@@ -72,7 +72,7 @@ fn the_ribbon_has_file_and_the_five_bands_of_the_card_in_order() {
 /// Word 2010's HOME tab starts with the Clipboard group: Paste, Cut and Copy.
 #[test]
 fn the_home_tab_starts_with_the_clipboard_group() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let shown = texts(&ribbon(&RefAny::new(()), &state_on(1), &desktop()));
     for word in ["Clipboard", "Paste", "Cut", "Copy"] {
         assert!(shown.iter().any(|t| t == word), "{word} is missing: {shown:?}");
@@ -81,7 +81,7 @@ fn the_home_tab_starts_with_the_clipboard_group() {
 
 #[test]
 fn the_review_band_counts_words_and_says_why_the_rest_is_not_there() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let shown = texts(&ribbon(&RefAny::new(()), &state_on(4), &desktop()));
     assert!(shown.iter().any(|t| t.contains("Word")), "{shown:?}");
 }

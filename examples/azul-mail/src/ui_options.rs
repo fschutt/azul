@@ -75,7 +75,6 @@ extern "C" fn layout_options(mut data: RefAny, info: LayoutCallbackInfo) -> Dom 
     // Reading the mode makes a light / dark switch rebuild the window; the layout's language
     // says the words.
     let _mode = info.get_mode();
-    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<MailApp>() else {
         return Dom::create_body();

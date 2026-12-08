@@ -192,7 +192,7 @@ fn a_page_shows_the_layer_of_loops_only_while_a_loop_waits_on_it() {
 #[test]
 fn each_armed_loop_of_a_page_has_its_words_and_key_and_a_loop_that_is_gone_has_none() {
     let mut s = app_with_a_block();
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let app = RefAny::new(0u8);
     assert!(chips(&s, &app, 0, &plain(), ui::page_h()).is_empty());
     draw_fixture(&mut s, &stroke_fixtures::closed_loop(), 0).expect("ended");

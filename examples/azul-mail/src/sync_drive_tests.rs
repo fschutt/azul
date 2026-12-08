@@ -404,7 +404,7 @@ fn x_delta_keys5_4_the_sync_of_the_app_tells_the_user_that_mail_waits_for_a_drop
         Some(crate::mail_drive::DropsWait::KeyChangeUnfinished),
         "the report says that mail waits and why: {report:?}"
     );
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let said = crate::azlin_sync::drive_sentences(&report);
     assert!(
         said.iter().any(
@@ -455,7 +455,7 @@ fn x_delta_keys5_4_the_report_carries_exactly_the_wait_the_drops_reported() {
         )
         .unwrap();
         assert_eq!(report.drops_waiting, filed.waiting, "{filed:?}");
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let said = crate::azlin_sync::drive_sentences(&report);
         assert_eq!(
             said.iter()

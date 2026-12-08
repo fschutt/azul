@@ -898,7 +898,7 @@ mod tests {
 
     #[test]
     fn the_pictures_are_listed_when_loaded_and_placeholders_otherwise() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let loaded = article(PAGE, "https://example.org/blog/post.html", true, false, "");
         assert_eq!(
             loaded.images,

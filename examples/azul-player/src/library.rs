@@ -785,7 +785,7 @@ mod tests {
 
     #[test]
     fn the_scan_finds_a_librarys_files_sorted_skipping_hidden_ones_and_the_skipped_folder() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let root = std::env::temp_dir().join(format!("azplayer-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for p in [
@@ -832,7 +832,7 @@ mod tests {
     /// folders - or a library remembered from the last start - from being counted again.
     #[test]
     fn each_picture_is_found_once_whatever_reaches_it_twice() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let root = std::env::temp_dir().join(format!("azplayer-twice-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for p in [
@@ -917,7 +917,7 @@ mod tests {
 
     #[test]
     fn a_videos_length_is_read_from_its_mvhd_box_past_a_big_media_box() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         // mvhd version 0: version+flags, creation, modification, timescale 600, duration 3000.
         let mut mvhd = vec![0, 0, 0, 0];
         mvhd.extend_from_slice(&[0; 8]);
@@ -955,7 +955,7 @@ mod tests {
 
     #[test]
     fn songs_group_into_albums_artists_and_genres_in_track_order() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut items = vec![
             song("Second", "Band", "Record", 2),
             song("First", "Band", "Record", 1),
@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn pictures_group_by_folder_and_by_month_newest_first() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut items = vec![Item::default(), Item::default(), Item::default()];
         items[0].title = "b".into();
         items[0].folder = "Trip".into();
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[test]
     fn a_movie_is_a_long_video_and_a_search_needs_every_word() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut items = vec![Item::default(), Item::default()];
         items[0].title = "Short clip".into();
         items[0].duration_s = 120.0;
@@ -1021,7 +1021,7 @@ mod tests {
 
     #[test]
     fn the_library_file_round_trips_without_the_scan_state() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut lib = Library::default();
         lib.music.folder = "/m".into();
         lib.music.items.push(song("One", "A", "B", 1));

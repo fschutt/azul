@@ -16,7 +16,7 @@ fn saved(id: &str, markdown: &str) -> DocumentModel {
 
 #[test]
 fn the_answer_of_an_import_read_is_a_document_or_a_sentence() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let doc = imported("notes.md", Ok(Some(b"# Hello\n\nworld\n".to_vec()))).expect("markdown").doc;
     assert_eq!(crate::model::title_of(&doc), "Hello");
     let docx = include_bytes!("../testdata/sample.docx").to_vec();
@@ -104,7 +104,7 @@ fn a_document_that_is_open_already_is_shown_again_not_opened_twice() {
 
 #[test]
 fn one_document_more_than_the_most_is_refused_with_a_notice_and_nothing_opens() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     for i in 0..docs::MAX_OPEN_DOCS {
         assert!(show_document(&mut st, saved(&format!("d{i}"), &format!("# Document {i}\n"))));
@@ -119,7 +119,7 @@ fn one_document_more_than_the_most_is_refused_with_a_notice_and_nothing_opens() 
 
 #[test]
 fn the_word_count_sentence_names_words_characters_and_pages() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let doc = saved("a", "# Hi\n\nthere you\n");
     let said = word_count_notice(&doc);
     assert!(said.contains("3 words"), "{said}");
@@ -140,7 +140,7 @@ const _: () = assert!(OPEN_CAP_BYTES <= azul_appkit::docs::MAX_OPEN_BYTES);
 
 #[test]
 fn a_file_above_the_cap_is_refused_with_a_sentence_that_names_both_sizes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let dir = std::env::temp_dir().join(format!("azwriter-cap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder");
     let big = dir.join("big.md");
@@ -157,7 +157,7 @@ fn a_file_above_the_cap_is_refused_with_a_sentence_that_names_both_sizes() {
 
 #[test]
 fn the_command_collaboration_switches_it_for_the_shown_document_and_says_the_sync_kit_is_not_there() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     st.open.push(saved("b", "# Beta\n"));

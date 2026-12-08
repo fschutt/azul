@@ -100,7 +100,7 @@ fn open(s: &mut AppState, id: &str, title: &str) {
 
 #[test]
 fn swapping_the_screen_with_a_parked_workbook_exchanges_every_field_both_ways() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let cache1 = Arc::new(ViewCache::default());
     let cache2 = Arc::new(ViewCache::default());
     let mut s = state();
@@ -118,7 +118,7 @@ fn swapping_the_screen_with_a_parked_workbook_exchanges_every_field_both_ways() 
 
 #[test]
 fn a_new_state_has_one_open_workbook_that_is_blank_and_in_the_order() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let s = state();
     assert_eq!(s.open_count(), 1);
     assert_eq!(s.order, vec![s.doc.id.clone()]);
@@ -130,7 +130,7 @@ fn a_new_state_has_one_open_workbook_that_is_blank_and_in_the_order() {
 
 #[test]
 fn a_blank_workbook_is_replaced_by_the_next_one_not_parked() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let before = s.doc.id.clone();
     assert!(s.make_room("fresh", || panic!("a blank workbook keeps its engine")));
@@ -142,7 +142,7 @@ fn a_blank_workbook_is_replaced_by_the_next_one_not_parked() {
 
 #[test]
 fn a_new_workbook_opens_right_after_the_shown_one_and_the_shown_one_is_parked() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -161,7 +161,7 @@ fn a_new_workbook_opens_right_after_the_shown_one_and_the_shown_one_is_parked() 
 
 #[test]
 fn no_more_than_the_cap_are_open_and_the_refusal_says_so() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     s.blank = false;
     for i in 1..MAX_BOOKS {
@@ -176,7 +176,7 @@ fn no_more_than_the_cap_are_open_and_the_refusal_says_so() {
 
 #[test]
 fn an_engine_that_cannot_start_leaves_the_workbook_on_screen_and_says_why() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     s.blank = false;
     let shown = s.doc.id.clone();
@@ -188,7 +188,7 @@ fn an_engine_that_cannot_start_leaves_the_workbook_on_screen_and_says_why() {
 
 #[test]
 fn showing_a_parked_workbook_takes_the_screen_and_parks_the_one_that_was_there() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -206,7 +206,7 @@ fn showing_a_parked_workbook_takes_the_screen_and_parks_the_one_that_was_there()
 
 #[test]
 fn with_a_workbook_on_screen_for_a_moment_puts_everything_back() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -227,7 +227,7 @@ fn with_a_workbook_on_screen_for_a_moment_puts_everything_back() {
 
 #[test]
 fn closing_the_shown_workbook_shows_the_one_that_slid_into_its_place() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -248,7 +248,7 @@ fn closing_the_shown_workbook_shows_the_one_that_slid_into_its_place() {
 
 #[test]
 fn closing_a_parked_workbook_leaves_the_shown_one_shown() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -261,7 +261,7 @@ fn closing_a_parked_workbook_leaves_the_shown_one_shown() {
 
 #[test]
 fn the_rows_say_what_each_workbooks_save_is_and_which_is_shown() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -292,7 +292,7 @@ fn the_rows_say_what_each_workbooks_save_is_and_which_is_shown() {
 
 #[test]
 fn the_collaboration_icon_is_a_switch_of_each_workbook() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -309,7 +309,7 @@ fn the_collaboration_icon_is_a_switch_of_each_workbook() {
 
 #[test]
 fn the_command_switches_collaboration_of_the_shown_workbook_alone() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     s.blank = false;
     open(&mut s, "second", "Second");
@@ -323,7 +323,7 @@ fn the_command_switches_collaboration_of_the_shown_workbook_alone() {
 
 #[test]
 fn a_row_of_the_sidebar_names_its_workbook_by_position() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -336,7 +336,7 @@ fn a_row_of_the_sidebar_names_its_workbook_by_position() {
 
 #[test]
 fn save_as_keeps_the_workbooks_row_and_a_reply_under_the_old_id_still_finds_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     s.blank = false;
@@ -357,7 +357,7 @@ fn save_as_keeps_the_workbooks_row_and_a_reply_under_the_old_id_still_finds_it()
 
 #[test]
 fn only_the_newest_renames_are_kept() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let first = s.doc.id.clone();
     for i in 0..(MAX_RENAMES + 5) {

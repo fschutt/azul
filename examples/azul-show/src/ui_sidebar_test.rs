@@ -15,7 +15,7 @@ use crate::{
 };
 
 fn state() -> AppState {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     AppState::new(Args::default(), PathBuf::from("data"))
 }
 
@@ -49,6 +49,7 @@ fn rows_of(sidebar: &Sidebar, section: usize) -> Vec<SidebarRow> {
 
 #[test]
 fn with_nothing_open_the_sidebar_is_the_list_of_open_decks_and_its_new_row_alone() {
+    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     assert_eq!(titles(&sidebar), vec!["Open documents"]);
     let rows = rows_of(&sidebar, 0);
@@ -60,6 +61,7 @@ fn with_nothing_open_the_sidebar_is_the_list_of_open_decks_and_its_new_row_alone
 
 #[test]
 fn every_open_deck_is_a_row_and_only_news_is_marked_on_it() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "release.show", &["Title"]));
     st.open.push(deck("b", "pitch.show", &["Title"]));
@@ -83,6 +85,7 @@ fn every_open_deck_is_a_row_and_only_news_is_marked_on_it() {
 
 #[test]
 fn the_slides_are_listed_under_the_decks_with_their_number_and_title_and_the_shown_one_selected() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "release.show", &["Title", "Agenda", "Release", "Questions"]));
     st.open[0].editor.go_to(2);
@@ -99,6 +102,7 @@ fn the_slides_are_listed_under_the_decks_with_their_number_and_title_and_the_sho
 
 #[test]
 fn a_slide_without_a_title_is_called_untitled_and_a_hidden_one_says_so() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["First", ""]));
     st.open[0].editor.deck.slides[1].hidden = true;
@@ -112,6 +116,7 @@ fn a_slide_without_a_title_is_called_untitled_and_a_hidden_one_says_so() {
 
 #[test]
 fn a_deck_of_more_slides_than_the_cap_lists_the_cap_and_says_how_many_it_leaves_out() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Only"]));
     for _ in 0..nav::MAX_SLIDE_ROWS + 20 {
@@ -127,6 +132,7 @@ fn a_deck_of_more_slides_than_the_cap_lists_the_cap_and_says_how_many_it_leaves_
 
 #[test]
 fn the_rails_quick_access_is_the_theme_colour_alone_and_nothing_stands_twice() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
@@ -139,6 +145,7 @@ fn the_rails_quick_access_is_the_theme_colour_alone_and_nothing_stands_twice() {
 
 #[test]
 fn the_theme_colour_is_ready_while_a_deck_is_open() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     assert_eq!(quick_state(Quick::ThemeColour, &st), SidebarQuickState::Disabled, "no deck");
     st.open.push(deck("a", "d", &["Title"]));
@@ -147,6 +154,7 @@ fn the_theme_colour_is_ready_while_a_deck_is_open() {
 
 #[test]
 fn with_no_deck_the_quick_access_is_disabled() {
+    let _words = crate::l10n::in_english();
     let st = state();
     let sidebar = build(&st, &RefAny::new(()));
     assert!(sidebar.quick_access.as_slice().iter().all(|q| q.state == SidebarQuickState::Disabled));
@@ -157,6 +165,7 @@ fn with_no_deck_the_quick_access_is_disabled() {
 
 #[test]
 fn the_theme_colour_button_carries_a_bar_of_the_decks_accent() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
@@ -172,6 +181,7 @@ fn the_quick_button_runs_the_command_of_the_ribbon() {
 
 #[test]
 fn a_short_phone_with_no_room_for_a_quick_button_has_none_and_the_rest_of_the_sidebar_is_as_it_was() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let note = azul_appkit::rail_budget_rules::RailNote::default();
@@ -182,6 +192,7 @@ fn a_short_phone_with_no_room_for_a_quick_button_has_none_and_the_rest_of_the_si
 
 #[test]
 fn the_status_slot_holds_the_shown_decks_save_and_its_slide_count() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["One", "Two", "Three"]));
     let sidebar = build(&st, &RefAny::new(()));
@@ -196,6 +207,7 @@ fn the_status_slot_holds_the_shown_decks_save_and_its_slide_count() {
 
 #[test]
 fn the_sidebar_starts_where_the_state_says() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     st.sidebar = SidebarState::Expanded;
@@ -206,6 +218,7 @@ fn the_sidebar_starts_where_the_state_says() {
 
 #[test]
 fn the_drawer_of_a_phone_closes_once_something_was_chosen_and_a_desktops_sidebar_stays() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.sidebar = SidebarState::Expanded;
     st.phone = false;

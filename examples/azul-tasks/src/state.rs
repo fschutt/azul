@@ -1235,7 +1235,7 @@ mod tests {
 
     #[test]
     fn a_task_azcalendars_old_to_do_bar_wrote_is_written_back_in_the_shared_format() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         // DEDUP_EDITORS B12: AzTasks and AzCalendar share one store; a file of the old
         // `azcalendar.task` format in it is read and rewritten as an AzTasks task.
         let dir = TempDir::create();
@@ -1327,7 +1327,7 @@ mod tests {
     /// Tasks dropped on a row of the sidebar become what the row stands for (`nav::drop_effect`).
     #[test]
     fn tasks_dropped_on_the_sidebar_move_date_flag_complete_and_tag() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         use nav::DropEffect as E;
         let dir = TempDir::create();
         let mut s = state_in(&dir);
@@ -1384,7 +1384,7 @@ mod tests {
     /// A phone's Start row: the selected open tasks go To do -> Doing and, when all are started, back; a completed one stays.
     #[test]
     fn start_moves_the_selected_open_tasks_to_doing_and_back_and_leaves_a_completed_one() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::create();
         let mut s = state_in(&dir);
         let at = now();
@@ -1436,7 +1436,7 @@ mod tests {
     /// The imported to-dos join the default list after its tasks, and each is queued.
     #[test]
     fn imported_to_dos_join_the_default_list_after_its_tasks() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::create();
         let mut s = state_in(&dir);
         let at = now();

@@ -31,7 +31,7 @@ fn a_desktops_dock_is_always_open_and_a_phones_pane_only_while_an_event_is_selec
 
 #[test]
 fn an_event_says_when_it_is_in_the_windows_language() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let timed = Event::create(ID, "Review", day(2026, 11, 28), at(10, 0), at(11, 0), None).unwrap();
     assert_eq!(when_text(&timed, day(2026, 11, 28)), "Sat 28 Nov, 10:00 - 11:00");
     let all_day = Event::create_all_day(ID, "Holiday", day(2026, 11, 28), day(2026, 11, 28)).unwrap();
@@ -42,7 +42,7 @@ fn an_event_says_when_it_is_in_the_windows_language() {
 
 #[test]
 fn a_reminder_is_said_as_the_list_of_the_editor_says_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(reminder_text(Some(15)), "15 minutes before");
     assert_eq!(reminder_text(Some(0)), "At the start");
     assert_eq!(reminder_text(Some(1440)), "1 day before");
@@ -52,7 +52,7 @@ fn a_reminder_is_said_as_the_list_of_the_editor_says_it() {
 
 #[test]
 fn the_title_is_the_events_else_untitled_else_event() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let named = Event::create(ID, "Review", day(2026, 11, 28), at(10, 0), at(11, 0), None).unwrap();
     assert_eq!(title(Some(&named)), "Review");
     assert_eq!(title(None), t("azcalendar-preview-title"));

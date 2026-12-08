@@ -36,7 +36,7 @@ fn the_collaboration_row_asks_for_the_state_the_document_is_not_in() {
 
 #[test]
 fn a_desktop_has_no_sheet_and_a_phone_has_one_only_while_a_row_was_pressed_and_held() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = AppState::new(RefAny::new(()), PathBuf::from("data"), false);
     st.open.push(DocumentModel::from_markdown("a".to_string(), "# Alpha\n"));
     assert!(sheet(&st, &RefAny::new(()), true).is_none(), "no row was pressed");

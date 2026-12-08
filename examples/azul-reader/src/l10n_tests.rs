@@ -33,11 +33,11 @@ fn the_engine_gets_azreader_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azreader() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azreader-library"), "Library");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azreader-library"), "Bibliothek");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// The settings page shows AzReader's own category by its English name, which is its id too: no
@@ -49,19 +49,19 @@ fn the_settings_category_of_azreader_has_its_words() {
     for (tag, source) in [("en", EN), ("de", DE)] {
         assert!(source.contains(&format!("\n{key} = ")), "{tag} lacks {key}");
     }
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(named(app, "category", crate::SETTINGS_CATEGORY), "Reading");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(named(app, "category", crate::SETTINGS_CATEGORY), "Lesen");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// A chapter whose file names none is called by its number in the window's language.
 #[test]
 fn a_chapter_without_a_name_is_numbered_in_the_windows_language() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(crate::epub::chapter_fallback(3), "Chapter 3");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(crate::epub::chapter_fallback(3), "Kapitel 3");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }

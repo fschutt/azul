@@ -80,7 +80,7 @@ fn the_bar_reads_the_arrows_enter_tab_and_escape() {
 
 #[test]
 fn a_bar_in_search_mode_is_a_combobox_with_no_popup() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let host = Fake::default();
     let dom = command_bar::<Fake>(&RefAny::new(Fake::default()), &host, 1280.0);
     assert_eq!(role_of(&dom), Some(AccessibilityRole::ComboBox));
@@ -95,7 +95,7 @@ fn a_bar_in_search_mode_is_a_combobox_with_no_popup() {
 
 #[test]
 fn a_bar_in_command_mode_opens_the_popup_with_a_row_per_command() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let mut host = Fake::default();
     let ctx = Ctx::plain(Registry::new(&COMMANDS, false, 100));
     host.bar.set_text("/", &ctx);

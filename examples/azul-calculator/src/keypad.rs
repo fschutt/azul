@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn every_keypad_key_has_a_unique_id() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         for (name, keys) in [
             ("standard", standard_keys(false)),
             ("standard, programmer", standard_keys(true)),
@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn the_keypads_fill_their_grids() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(standard_keys(false).len(), 6 * 4);
         assert_eq!(standard_keys(true).len(), 6 * 4);
         assert_eq!(scientific_keys(false).len(), 5 * 9);
@@ -439,7 +439,7 @@ mod tests {
 
     #[test]
     fn the_second_key_swaps_the_function_row() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let first = scientific_keys(false);
         let second = scientific_keys(true);
         assert!(first.iter().any(|k| k.id == "key-sin"));
@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn signs_are_spoken_as_words() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let keys = standard_keys(false);
         let divide = keys.iter().find(|k| k.id == "key-divide").unwrap();
         assert_eq!(spoken(divide), "azcalculator-key-divide");

@@ -47,7 +47,7 @@ fn every_category_has_an_icon_and_an_id_of_its_own() {
 
 #[test]
 fn a_category_is_called_by_its_word_in_the_language_of_the_window() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let names: Vec<String> = Category::ALL.iter().map(|c| name_of(*c)).collect();
     assert_eq!(names, vec!["Primary", "Social", "Promotions", "Updates", "Forums"]);
 }

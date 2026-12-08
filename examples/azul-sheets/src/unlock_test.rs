@@ -35,7 +35,7 @@ fn only_a_protected_file_is_a_question() {
 
 #[test]
 fn a_protected_workbook_asks_a_wrong_password_asks_again_and_the_right_one_opens_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(matches!(checked_xlsx_with(LOCKED, None), Err(Unchecked::Asks(Refusal::Encrypted))));
     assert!(matches!(checked_xlsx_with(LOCKED, Some("not-it")), Err(Unchecked::Asks(Refusal::WrongPassword))));
     let opened = checked_xlsx_with(LOCKED, Some(PASSWORD)).ok().expect("the right password opens the file");
@@ -49,7 +49,7 @@ fn a_protected_workbook_asks_a_wrong_password_asks_again_and_the_right_one_opens
 
 #[test]
 fn the_job_of_a_protected_file_hands_the_question_back_and_the_password_opens_it_from_the_same_bytes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let path = locked_file("job");
     let JobDone::Asks { path: asked, in_place, refusal, bytes } = run_job(Job::Import { path: path.clone(), in_place: true }, &Token::free()) else {
         panic!("a protected file is a question");
@@ -73,7 +73,7 @@ fn the_job_of_a_protected_file_hands_the_question_back_and_the_password_opens_it
 
 #[test]
 fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_first() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     ask_for_password(&mut s, &Refusal::Encrypted, PathBuf::from("/a/one.xlsx"), true, Arc::new(vec![1]));
     let ask = s.password_ask.as_ref().expect("the dialog is open");
@@ -95,7 +95,7 @@ fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_fir
 
 #[test]
 fn cancel_forgets_the_file_and_says_so() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = state();
     ask_for_password(&mut s, &Refusal::Encrypted, PathBuf::from("/a/one.xlsx"), true, Arc::new(vec![1]));
     let _ = s.cancelled("one.xlsx");

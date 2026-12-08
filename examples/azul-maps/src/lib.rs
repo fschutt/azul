@@ -1686,7 +1686,6 @@ fn screen(s: &MapState, app: &RefAny, dark: bool, frame: &ui::Frame) -> Dom {
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let started = std::time::Instant::now();
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window (the
     // tiles' style follows it).
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
@@ -2634,12 +2633,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let (data_root, pins_key, kept, sidebar_open, style) = {
         let mut k = kit_ref.clone();
         let read = match k.downcast_ref::<kit::Kit>() {

@@ -318,7 +318,7 @@ mod tests {
             min: Some(4.0),
             max: Some(6.0),
         };
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(stats_segments(&stats), vec!["Average: 5", "Count: 4", "Sum: 15"]);
         let text_only = SelectionStats {
             count: 1,
@@ -338,7 +338,7 @@ mod tests {
             "a\t=SUM(A1:A2)\n\"x\ty\"\t\n",
             "a ragged block is padded to a rectangle: IronCalc's paste drops a row of another length"
         );
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(next_book_title(&[String::from("Book1")]), "Book2");
     }
 

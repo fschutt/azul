@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn typed_amounts_that_are_not_money_are_refused_with_a_reason() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         for bad in ["", "abc", "1.2.3,4,5", "0.125", "12.345,678", "--1", "1-2"] {
             let r = parse_amount(bad);
             assert!(r.is_err(), "{bad:?} gave {r:?}");

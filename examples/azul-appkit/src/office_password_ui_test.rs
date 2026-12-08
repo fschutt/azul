@@ -49,8 +49,8 @@ fn ask_for(refusal: &Refusal) -> PasswordAsk {
 
 #[test]
 fn the_dialog_has_a_field_and_the_two_buttons_that_scenarios_can_name() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
-    crate::l10n::set_locale("en-US");
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _language = crate::l10n::set_locale("en-US");
     let app = RefAny::new(Fake::default());
     let dom = dialog::<Fake>(&ask_for(&Refusal::Encrypted), &app);
     for id in [FIELD_ID, OK_ID, CANCEL_ID] {
@@ -64,8 +64,8 @@ fn the_dialog_has_a_field_and_the_two_buttons_that_scenarios_can_name() {
 
 #[test]
 fn a_dialog_after_a_wrong_password_says_so() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
-    crate::l10n::set_locale("en-US");
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _language = crate::l10n::set_locale("en-US");
     let app = RefAny::new(Fake::default());
     let dom = dialog::<Fake>(&ask_for(&Refusal::WrongPassword), &app);
     let mut said = Vec::new();

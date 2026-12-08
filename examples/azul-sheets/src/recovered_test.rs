@@ -26,7 +26,7 @@ fn file_in_a_folder(tag: &str, name: &str, bytes: &[u8]) -> PathBuf {
 
 #[test]
 fn a_workbook_whose_end_is_missing_opens_says_so_and_is_not_written_back() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let whole = workbook_of(20);
     // the list of the parts at the end of the zip is cut: every part itself is whole
     let cut = &whole[..whole.len() - 30];

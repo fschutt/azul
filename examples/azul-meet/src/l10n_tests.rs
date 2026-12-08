@@ -33,11 +33,11 @@ fn the_engine_gets_azmeet_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azmeet() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azmeet-new-meeting"), "New meeting");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azmeet-new-meeting"), "Neue Besprechung");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// rooms.rs is compiled into azul-calendar-core too, which has neither the kit nor AzMeet's
@@ -54,12 +54,12 @@ fn the_rooms_file_names_neither_the_kit_nor_azmeets_words_so_the_calendar_core_c
 /// a key: it is said in the language of the pass that shows it, not in the one of the moment it was set.
 #[test]
 fn a_notice_is_said_in_the_language_of_the_pass_that_shows_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let notice = crate::data_tree::no_server_notice();
     assert!(t_text(&notice).starts_with("No meetings service"), "{}", t_text(&notice));
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert!(t_text(&notice).starts_with("Kein Besprechungsdienst"), "{}", t_text(&notice));
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// AzMeet's first words (the meeting server's check) are said before a window and a config exist:
@@ -67,14 +67,14 @@ fn a_notice_is_said_in_the_language_of_the_pass_that_shows_it() {
 #[test]
 fn the_first_words_at_the_start_are_in_the_language_of_the_system_unless_one_is_chosen() {
     std::thread::spawn(|| {
-        crate::l10n::speak_in(LanguagePref::System, "de-DE");
+        let _words = crate::l10n::speak_in(LanguagePref::System, "de-DE");
         assert_eq!(locale(), "de-DE");
         assert_eq!(t("azmeet-new-meeting"), "Neue Besprechung");
     })
     .join()
     .expect("the thread ends");
     std::thread::spawn(|| {
-        crate::l10n::speak_in(LanguagePref::English, "de-DE");
+        let _words = crate::l10n::speak_in(LanguagePref::English, "de-DE");
         assert_eq!(locale(), "en-US");
         assert_eq!(t("azmeet-new-meeting"), "New meeting");
     })

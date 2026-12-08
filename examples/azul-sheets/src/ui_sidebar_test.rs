@@ -8,7 +8,7 @@ use azul::widgets::SidebarCollab;
 use super::*;
 
 fn state() -> AppState {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     AppState::new(PathBuf::from("data"))
 }
 
@@ -33,6 +33,7 @@ fn sheets(names: &[&str]) -> Vec<crate::engine::SheetInfo> {
 
 #[test]
 fn the_sidebar_starts_with_the_open_workbooks_and_their_new_row_and_nothing_else_before_a_snapshot() {
+    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     assert_eq!(titles(&sidebar), vec!["Open documents"]);
     let rows = rows_of(&sidebar, 0);
@@ -45,6 +46,7 @@ fn the_sidebar_starts_with_the_open_workbooks_and_their_new_row_and_nothing_else
 
 #[test]
 fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
+    let _words = crate::l10n::in_english();
     let mut s = state();
     s.doc.title = "Budget".to_string();
     s.blank = false;
@@ -66,6 +68,7 @@ fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
 
 #[test]
 fn the_sheets_of_the_shown_workbook_are_a_section_with_the_shown_sheet_selected_and_hidden_ones_left_out() {
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let mut book = sheets(&["Budget", "Prices", "Archive"]);
     book[1].hidden = true;
@@ -87,6 +90,7 @@ fn the_sheets_of_the_shown_workbook_are_a_section_with_the_shown_sheet_selected_
 
 #[test]
 fn the_defined_names_are_a_section_of_their_own() {
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let snapshot = crate::worker::Snapshot {
         sheets: sheets(&["Budget"]),
@@ -121,6 +125,7 @@ fn the_tags_of_the_documents_the_sheets_and_the_names_never_meet() {
 
 #[test]
 fn the_rails_quick_access_ends_with_the_chart_nearest_the_thumb() {
+    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
     assert_eq!(quick.len(), 5, "fill, percent, undo, the function catalogue and the chart");
@@ -132,6 +137,7 @@ fn the_rails_quick_access_ends_with_the_chart_nearest_the_thumb() {
 
 #[test]
 fn only_the_fill_shows_the_colour_it_applies_under_its_icon() {
+    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     for (quick, action) in QUICK.iter().zip(sidebar.quick_access.as_slice()) {
         assert_eq!(action.swatch.into_option().is_some(), quick.swatch().is_some(), "{quick:?}");
@@ -164,6 +170,7 @@ fn nothing_stands_twice_on_one_screen_no_quick_action_runs_the_sum_of_the_bands_
 
 #[test]
 fn a_short_phone_keeps_the_last_quick_buttons_and_the_chart_stays_at_every_height() {
+    let _words = crate::l10n::in_english();
     let note = azul_appkit::rail_budget_rules::RailNote::default();
     let names = |budget: usize| -> Vec<String> {
         azul_appkit::rail_budget::fit_to(build(&state(), &RefAny::new(())), 0, budget, "AzSheets", &note)
@@ -181,6 +188,7 @@ fn a_short_phone_keeps_the_last_quick_buttons_and_the_chart_stays_at_every_heigh
 
 #[test]
 fn the_status_slot_holds_the_shown_workbooks_save() {
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let sidebar = build(&s, &RefAny::new(()));
     assert_eq!(sidebar.statuses.as_slice().len(), 1);
@@ -196,6 +204,7 @@ fn the_status_slot_holds_the_shown_workbooks_save() {
 
 #[test]
 fn the_sidebar_starts_where_the_state_says() {
+    let _words = crate::l10n::in_english();
     let mut s = state();
     s.sidebar = SidebarState::Expanded;
     assert_eq!(build(&s, &RefAny::new(())).state, SidebarState::Expanded);
@@ -205,6 +214,7 @@ fn the_sidebar_starts_where_the_state_says() {
 
 #[test]
 fn the_drawer_of_a_phone_closes_after_a_choice_and_a_desktops_sidebar_stays() {
+    let _words = crate::l10n::in_english();
     let mut s = state();
     s.sidebar = SidebarState::Expanded;
     s.phone = true;
@@ -218,6 +228,7 @@ fn the_drawer_of_a_phone_closes_after_a_choice_and_a_desktops_sidebar_stays() {
 
 #[test]
 fn a_phones_sheets_end_with_the_row_that_adds_one_because_it_has_no_tab_strip_with_a_plus() {
+    let _words = crate::l10n::in_english();
     let mut s = state();
     let snapshot = crate::worker::Snapshot { sheets: sheets(&["Budget", "Prices"]), ..crate::worker::Snapshot::default() };
     s.cache = std::sync::Arc::new(crate::ViewCache::of(snapshot));

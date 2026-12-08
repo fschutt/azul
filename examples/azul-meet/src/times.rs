@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn a_meetings_times_read_as_people_say_them() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let starts = 1_760_000_000;
         let ends = starts + 3600;
         assert_eq!(meeting_status(starts, ends, starts - 25 * 60), "starts in 25 min");
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn a_meetings_times_show_in_the_time_zone() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let t = FRIDAY_14_UTC;
         assert_eq!(when_text(t, t + 3600, 0), "Fri 9 Oct 2026, 14:00-15:00");
         assert_eq!(when_text(t, t + 3600, 7200), "Fri 9 Oct 2026, 16:00-17:00");

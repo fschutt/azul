@@ -61,12 +61,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzPasswordManager");
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     // The device unlock is an action (the vault's key goes into the keyring or leaves it), not
     // a choice: Cancel on the settings page leaves its `device_unlock.<vault>` values alone.
     kit::keep_on_cancel(&kit_ref, &crate::app::device_unlock_key(""));

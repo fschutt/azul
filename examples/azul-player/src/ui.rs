@@ -86,7 +86,6 @@ const NO_DRAG: &str = "-azul-app-region: no-drag;";
 /// The window: the menus, the stage, the picture viewer in the theme scope; the menu bar, the
 /// keys, the mouse's back button on the body.
 pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
     let app = data.clone();

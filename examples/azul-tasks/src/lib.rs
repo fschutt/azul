@@ -135,7 +135,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Reading the mode and the theme makes a switch of either rebuild the window; the layout's
     // language says the words (a switch of it too).
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
-    azul_appkit::l10n::begin_layout(&info);
     let theme = info.get_theme().as_str().to_string();
     let app = data.clone();
     // Whether this layout is a phone's, by the engine's rule (it sees a desktop window that simulates a
@@ -594,7 +593,7 @@ pub fn start() {
     // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     azul_appkit::ui::add_kit_icons(&mut config);
     // AzTasks' words after appkit's; the run's language (`--language`, else the file's).
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     // The debug server's op that loads the sample (a phone has no command line).
     e2e_ops::register_ops(&mut config);
     s.language = appearance::language(&args, &s.appearance);

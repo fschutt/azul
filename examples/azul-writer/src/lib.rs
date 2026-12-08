@@ -143,14 +143,14 @@ pub fn start() {
     // appkit's words and AzWriter's before any is said; the language chosen (Settings,
     // `--language`) says them from here.
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     // AzWorkspace keeps AzWriter current: the registration, the periodic check, the banner.
     azul_appkit::update::app::start(&kit_ref, &mut config, "azwriter");
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let mut st = AppState::new(kit_ref.clone(), data_root, args.sample);
     st.open.push(DocumentModel::untitled(model::new_document_id()));
     // A file named on the command line opens like a file the person picked, once the window is up: it is never read before the window.
@@ -221,7 +221,6 @@ fn about_modal(app: &RefAny, st: &AppState) -> Dom {
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The layout's language says the words (a switch of it too).
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode and the theme makes a switch of either rebuild the window.
     let _mode = info.get_mode();
     let _theme = info.get_theme();

@@ -1462,7 +1462,7 @@ mod tests {
 
     #[test]
     fn the_three_people_are_named_and_each_key_is_a_contact_key_of_its_own() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let ada = MemberSecret::generate().unwrap().public();
         let grace = MemberSecret::generate().unwrap().public();
         let people = [

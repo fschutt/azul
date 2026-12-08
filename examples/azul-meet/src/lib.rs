@@ -1199,7 +1199,6 @@ fn device_name(devices: &[String], index: usize) -> Option<String> {
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     // The width the window is laid out in: what an event handler asks whether it is a phone's.
@@ -2890,7 +2889,7 @@ pub fn start() {
         .kit
         .language
         .unwrap_or_else(|| saved_settings().language());
-    crate::l10n::speak(language);
+    let _words = crate::l10n::speak(language);
     let (worker, from) = meeting_server();
     start_rooms(worker, &from);
 }
@@ -2987,7 +2986,7 @@ fn run(me: MeetState) {
     let mut config = AppConfig::create()
         .with_theme(AzString::from(theme.name()))
         .with_mode(mode_option(mode.index()));
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     kit::add_kit_icons(&mut config);
     // The rooms and the call a phone cannot be started with (no meeting server in a scenario): the
@@ -3033,7 +3032,7 @@ mod service_down_tests {
 
     #[test]
     fn without_a_meetings_service_a_new_meeting_opens_its_waiting_room_with_the_camera_on() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut s = lobby_without_a_service();
         let _ = open_local_meeting(&mut s, Text::key("azmeet-preview-no-server"));
         let room = s.room.as_ref().expect("a room");
@@ -3055,7 +3054,7 @@ mod service_down_tests {
 
     #[test]
     fn the_start_screen_opens_no_device_until_the_user_turns_one_on() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let s = lobby_without_a_service();
         let view = snapshot(&s);
         assert!(matches!(view.screen, ui::UiScreen::Lobby), "the start screen");

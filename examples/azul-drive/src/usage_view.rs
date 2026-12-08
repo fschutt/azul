@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn the_space_left_is_the_quota_less_the_stored_bytes_the_server_counted() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let seen = merge_status(None, &status(Some(100 * GB), Some(62 * GB))).unwrap();
         assert_eq!((seen.usage().quota, seen.usage().used), (100 * GB, 62 * GB));
         assert!(!seen.usage().estimate);
@@ -404,7 +404,7 @@ mod tests {
     /// the files' size before compression, and the token server's word does not replace it.
     #[test]
     fn the_nodes_count_is_the_space_used_and_the_index_only_adds_the_original_size() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let node = BucketSpace {
             used_bytes: Some(62 * GB),
             quota_bytes: Some(100 * GB),
@@ -436,7 +436,7 @@ mod tests {
     /// objects stands in - an estimate, and the lines say so.
     #[test]
     fn without_the_nodes_count_the_index_stored_bytes_are_an_estimate() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let seen = merge_status(None, &status(Some(100 * GB), None)).unwrap();
         let seen = merge_space(Some(seen), &BucketSpace::default()).unwrap();
         let seen = merge_totals(Some(seen), 30 * GB, 20 * GB, 5).unwrap();

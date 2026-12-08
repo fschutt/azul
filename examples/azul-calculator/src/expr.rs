@@ -1057,7 +1057,7 @@ mod tests {
 
     #[test]
     fn multiplication_binds_tighter_than_addition() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("1 + 2 * 3"), "7");
         assert_eq!(ev("(1 + 2) * 3"), "9");
         assert_eq!(ev("10 - 4 - 3"), "3", "left-associative");
@@ -1068,7 +1068,7 @@ mod tests {
 
     #[test]
     fn powers_are_right_associative_and_tighter_than_unary_minus() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("2^3^2"), "512");
         assert_eq!(ev("-2^2"), "-4");
         assert_eq!(ev("(-2)^2"), "4");
@@ -1078,7 +1078,7 @@ mod tests {
 
     #[test]
     fn unary_minus_and_plus_signs() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("-3 + 5"), "2");
         assert_eq!(ev("3 - -2"), "5");
         assert_eq!(ev("+4"), "4");
@@ -1088,7 +1088,7 @@ mod tests {
 
     #[test]
     fn open_parentheses_close_at_the_end() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("(1 + 2"), "3");
         assert_eq!(ev("2 * (3 + (4"), "14");
         assert_eq!(open_parens(&tokenize("2*(3+(4", Domain::Decimal).unwrap()), 2);
@@ -1098,7 +1098,7 @@ mod tests {
 
     #[test]
     fn implicit_multiplication() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("2(3 + 4)"), "14");
         assert_eq!(ev("(1 + 1)(2 + 2)"), "8");
         assert_eq!(ev("2pi"), ev("2 * pi"));
@@ -1111,7 +1111,7 @@ mod tests {
 
     #[test]
     fn the_percent_rules() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("50 + 10%"), "55");
         assert_eq!(ev("50 - 10%"), "45");
         assert_eq!(ev("200 * 10%"), "20");
@@ -1122,7 +1122,7 @@ mod tests {
 
     #[test]
     fn functions_constants_and_postfix_operators() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("sqrt(2)"), "1.4142135623730950488016887242097");
         assert_eq!(ev("\u{221a}16"), "4");
         assert_eq!(ev("5!"), "120");
@@ -1147,7 +1147,7 @@ mod tests {
 
     #[test]
     fn x_between_numbers_multiplies_and_is_the_variable_elsewhere() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("2x3"), "6");
         assert_eq!(ev("1,280 x 0.19"), "243.2");
         let t = tokenize("2x", Domain::Decimal).unwrap();
@@ -1167,13 +1167,13 @@ mod tests {
 
     #[test]
     fn the_scientific_sample_sin_30_plus_2_to_the_10() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("sin(30) + 2^10"), "1,024.5");
     }
 
     #[test]
     fn degrees_radians_and_grads() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("sin(90)"), "1");
         assert_eq!(ev("cos(90)"), "0");
         assert_eq!(ev("cos(60)"), "0.5");
@@ -1191,7 +1191,7 @@ mod tests {
 
     #[test]
     fn functions_outside_their_domain_are_invalid_input() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("sqrt(-1)"), "error: Invalid input");
         assert_eq!(ev("ln(0)"), "error: Invalid input");
         assert_eq!(ev("log(-5)"), "error: Invalid input");
@@ -1203,7 +1203,7 @@ mod tests {
 
     #[test]
     fn huge_exponentials_stay_decimal_beyond_f64() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert!(ev("exp(1000)").starts_with("1.9700711140"), "{}", ev("exp(1000)"));
         assert!(ev("exp(1000)").ends_with("e+434"), "{}", ev("exp(1000)"));
         let ln = ev("ln(exp(1000))");
@@ -1214,7 +1214,7 @@ mod tests {
 
     #[test]
     fn scientific_notation_literals_and_the_constant_e() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("1.5e3"), "1,500");
         assert_eq!(ev("2e-2"), "0.02");
         assert_eq!(ev("2e"), ev("2 * e"), "a lone e after a number is the constant");
@@ -1223,7 +1223,7 @@ mod tests {
 
     #[test]
     fn incomplete_or_garbled_input_says_what_is_wrong() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ev("2 +"), "error: Incomplete expression");
         assert_eq!(ev("sin"), "error: Incomplete expression");
         assert_eq!(ev("* 3"), "error: unexpected \u{d7}");
@@ -1235,7 +1235,7 @@ mod tests {
 
     #[test]
     fn the_expression_line_shows_typographic_operators_and_grouping() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let t = tokenize("1280*0.19", Domain::Decimal).unwrap();
         assert_eq!(display(&t, true, false), "1,280 \u{d7} 0.19");
         let t = tokenize("sqrt(2)+3^2-1%", Domain::Decimal).unwrap();
@@ -1246,7 +1246,7 @@ mod tests {
 
     #[test]
     fn programmer_expressions_wrap_to_the_word() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(int("2A5F", WordSize::Qword, Base::Hex).unwrap(), 10847);
         assert_eq!(int("FF + 1", WordSize::Byte, Base::Hex).unwrap(), 0);
         assert_eq!(int("7F + 1", WordSize::Byte, Base::Hex).unwrap(), -128);
@@ -1261,7 +1261,7 @@ mod tests {
 
     #[test]
     fn programmer_bitwise_operators_and_their_precedence() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(int("F0 and 3C", WordSize::Qword, Base::Hex).unwrap(), 0x30);
         assert_eq!(int("F0 or 0F", WordSize::Qword, Base::Hex).unwrap(), 0xFF);
         assert_eq!(int("FF xor 0F", WordSize::Qword, Base::Hex).unwrap(), 0xF0);
@@ -1277,7 +1277,7 @@ mod tests {
 
     #[test]
     fn hex_words_that_are_not_operators_are_numbers() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(int("add", WordSize::Qword, Base::Hex).unwrap(), 0xADD);
         assert_eq!(int("bad + 1", WordSize::Qword, Base::Hex).unwrap(), 0xBAE);
         assert_eq!(int("0x10", WordSize::Qword, Base::Hex).unwrap(), 16);

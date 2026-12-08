@@ -22,38 +22,32 @@ pub(crate) fn sources() -> Vec<(String, String)> {
 }
 
 /// Gives the engine AzMeet's resources (where the app config is built).
-pub(crate) fn register(config: &mut AppConfig) {
-    l10n::register(config, &RESOURCES);
+/// The guard returned says the words of the start; `start()` holds it.
+#[must_use]
+pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
+    l10n::register(config, &RESOURCES)
 }
 
-/// Keeps AzMeet's words on this thread and says them in `language` (the system's for
-/// `System`): before the window and its kit exist - the meeting server's first check is said
-/// at the start ([`register`] gives them to the engine with the window's config later).
-pub(crate) fn speak(language: LanguagePref) {
-    speak_in(language, &system_language());
+/// Says AzMeet's words on this thread in `language` (the system's for `System`) until the guard
+/// drops: before the window and its kit exist - the meeting server's first check is said at the
+/// start ([`register`] gives them to the engine with the window's config later).
+#[must_use]
+pub(crate) fn speak(language: LanguagePref) -> l10n::FluentWordsGuard {
+    speak_in(language, &system_language())
 }
 
 /// [`speak`] with the system's language `system` (a BCP 47 tag, empty when it is not known).
-pub(crate) fn speak_in(language: LanguagePref, system: &str) {
-    l10n::keep(&sources());
-    if language == LanguagePref::System {
-        l10n::follow_system(system);
-    } else {
-        l10n::set_locale(language.tag());
-    }
+#[must_use]
+pub(crate) fn speak_in(language: LanguagePref, system: &str) -> l10n::FluentWordsGuard {
+    let tag = if language == LanguagePref::System { system } else { language.tag() };
+    l10n::keep_in(&sources(), tag)
 }
 
-/// The language of the system. Android asks the activity, which does not exist yet where the
-/// library's constructor runs: its words come with the first callback.
-#[cfg(not(target_os = "android"))]
+/// The language of the system, as the app's config says it: the desktop's, and on a phone the one
+/// the shell hands over before the library loads (the activity does not exist yet where the
+/// library's constructor runs).
 fn system_language() -> String {
-    azul::css::SystemStyle::detect().language.id.as_str().to_string()
-}
-
-/// The language of the system: unknown here (see the other build).
-#[cfg(target_os = "android")]
-fn system_language() -> String {
-    String::new()
+    AppConfig::create().system_style.language.id.as_str().to_string()
 }
 
 /// AzMeet's word for a thing it names in English (a category of its settings, which is the
@@ -63,9 +57,9 @@ pub(crate) fn word(what: &str, name: &str) -> String {
     l10n::named(crate::ABOUT.name, what, name)
 }
 
-/// The words of AzMeet in English on this thread (a test of words the window says).
+/// The words of AzMeet in English on this thread until the guard drops (a test of words the window says).
 #[cfg(test)]
-pub(crate) fn in_english() {
-    l10n::keep(&sources());
-    l10n::set_locale("en-US");
+#[must_use]
+pub(crate) fn in_english() -> l10n::FluentWordsGuard {
+    l10n::keep(&sources())
 }

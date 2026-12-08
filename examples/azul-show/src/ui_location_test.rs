@@ -21,7 +21,7 @@ fn texts(dom: &Dom, out: &mut Vec<String>) {
 }
 
 fn state() -> AppState {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     AppState::new(Args::default(), PathBuf::from("data"))
 }
 
@@ -31,11 +31,13 @@ fn open(st: &mut AppState, id: &str, title: &str) {
 
 #[test]
 fn with_nothing_open_the_location_is_the_apps_own_name() {
+    let _words = crate::l10n::in_english();
     assert_eq!(place(&state()), "AzShow");
 }
 
 #[test]
 fn the_location_is_the_title_of_the_shown_deck() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     open(&mut st, "a", "release.show");
     open(&mut st, "b", "pitch.show");
@@ -45,6 +47,7 @@ fn the_location_is_the_title_of_the_shown_deck() {
 
 #[test]
 fn the_band_names_the_deck_and_has_no_line_of_where_the_person_is_but_the_count_is_there_on_demand() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     open(&mut st, "a", "Quarterly plan");
     assert_eq!(where_text(&st), "Slide 1 of 1", "what /slide count says");
@@ -56,6 +59,7 @@ fn the_band_names_the_deck_and_has_no_line_of_where_the_person_is_but_the_count_
 
 #[test]
 fn with_nothing_open_the_band_says_there_is_no_presentation() {
+    let _words = crate::l10n::in_english();
     let st = state();
     assert_eq!(where_text(&st), "NO PRESENTATION");
     assert_eq!(place(&st), "AzShow");
@@ -63,6 +67,7 @@ fn with_nothing_open_the_band_says_there_is_no_presentation() {
 
 #[test]
 fn a_deck_at_the_slide_cap_has_the_new_slide_button_of_the_band_idle_and_says_why() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     assert_eq!(new_slide_reason(&st), None, "no deck: the button has nothing to add to");
     open(&mut st, "a", "Alpha");

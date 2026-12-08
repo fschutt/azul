@@ -15,7 +15,7 @@ fn word() -> w::Document {
 
 #[test]
 fn a_copy_is_packed_on_the_thread_and_comes_back_as_the_bytes_of_a_word_file() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let goes = Goes::Copy { name: "Report.docx".into() };
     match write_word(Plan::written(word()), goes, std::path::Path::new("."), &Token::free()).unwrap() {
         Written::Packed { name, bytes, rewritten } => {
@@ -31,7 +31,7 @@ fn a_copy_is_packed_on_the_thread_and_comes_back_as_the_bytes_of_a_word_file() {
 
 #[test]
 fn a_job_that_was_cancelled_writes_nothing() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let board = Board::default();
     let (job, token) = board.start("kit-job-exporting", "Report.docx", None);
     assert!(board.cancel(job));
@@ -42,14 +42,14 @@ fn a_job_that_was_cancelled_writes_nothing() {
 
 #[test]
 fn the_status_line_names_the_file_the_job_writes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(Goes::Export { key: "writer/exports/My Report.docx".into() }.subject(), "My Report.docx");
     assert_eq!(Goes::Copy { name: "Report.docx".into() }.subject(), "Report.docx");
 }
 
 #[test]
 fn only_the_jobs_of_exports_are_told_of_a_stop() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let st_board = Board::default();
     let (job, _) = st_board.start("kit-job-exporting", "Report.docx", None);
     let (other, _) = st_board.start("kit-job-opening", "big.docx", None);
@@ -61,7 +61,7 @@ fn only_the_jobs_of_exports_are_told_of_a_stop() {
 
 #[test]
 fn a_document_made_from_a_word_file_is_saved_as_that_file_until_it_changes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = include_bytes!("../e2e_files/marlow_review.docx").to_vec();
     let imported = crate::docx::from_docx_bytes(&bytes).expect("the file opens");
     assert_eq!(imported.original.as_deref(), Some(bytes.as_slice()), "a Word package is kept as it came");
@@ -81,7 +81,7 @@ fn a_document_made_from_a_word_file_is_saved_as_that_file_until_it_changes() {
 
 #[test]
 fn a_typed_change_of_text_is_made_in_the_word_file_and_nothing_else_of_it_changes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = include_bytes!("../e2e_files/marlow_review.docx").to_vec();
     let imported = crate::docx::from_docx_bytes(&bytes).expect("the file opens");
     let mut model = DocumentModel::from_doc(String::from("d1"), imported.doc, String::new());
@@ -102,7 +102,7 @@ fn a_typed_change_of_text_is_made_in_the_word_file_and_nothing_else_of_it_change
 
 #[test]
 fn a_copy_written_from_the_document_of_a_word_file_says_so() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = include_bytes!("../e2e_files/marlow_review.docx").to_vec();
     let imported = crate::docx::from_docx_bytes(&bytes).expect("the file opens");
     let mut model = DocumentModel::from_doc(String::from("d1"), imported.doc, String::new());

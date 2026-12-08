@@ -26,8 +26,10 @@ pub(crate) fn sources() -> Vec<(String, String)> {
 }
 
 /// Gives the engine AzERP's resources (where the app config is built).
-pub(crate) fn register(config: &mut AppConfig) {
-    l10n::register(config, &RESOURCES);
+/// The guard returned says the words of the start; `start()` holds it.
+#[must_use]
+pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
+    l10n::register(config, &RESOURCES)
 }
 
 /// The message `key` in the language of the layout pass; `english` on a thread without AzERP's
@@ -56,9 +58,9 @@ pub(crate) fn view_label(key: &str, english: &str) -> String {
     or_english(&view_label_key(key), english)
 }
 
-/// The words of AzERP in English on this thread (a test of words the window says).
+/// The words of AzERP in English on this thread until the guard drops (a test of words the window says).
 #[cfg(test)]
-pub(crate) fn in_english() {
-    l10n::keep(&sources());
-    l10n::set_locale("en-US");
+#[must_use]
+pub(crate) fn in_english() -> l10n::FluentWordsGuard {
+    l10n::keep(&sources())
 }

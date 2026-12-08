@@ -658,7 +658,7 @@ mod tests {
 
     #[test]
     fn a_reopened_draft_starts_with_all_its_fields_and_the_thread_it_continues() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let draft = MessageView {
             subject: String::from("Re: Garden plan for October"),
             from: String::from("Ada Lovelace <ada@example.org>"),
@@ -697,7 +697,7 @@ mod tests {
 
     #[test]
     fn subjects_get_one_prefix_whatever_language_the_last_one_was_in() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(reply_subject("Garden plan"), "Re: Garden plan");
         assert_eq!(reply_subject("Re: Garden plan"), "Re: Garden plan");
         assert_eq!(reply_subject("RE: Garden plan"), "RE: Garden plan");
@@ -715,7 +715,7 @@ mod tests {
 
     #[test]
     fn address_lines_split_outside_quotes_and_brackets() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(
             split_addresses(r#"Ada <ada@example.org>, "Okafor, Ben" <ben@example.org>; cleo@example.org,,"#),
             vec![
@@ -736,7 +736,7 @@ mod tests {
 
     #[test]
     fn a_reply_goes_to_the_sender_and_reply_all_to_everyone_but_me() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let me = "ada@example.org";
         let reply = reply_fields(&original(), me, false);
         assert_eq!(reply.to, "Ben Okafor <ben@example.org>");
@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn a_forward_has_no_recipients_and_keeps_the_thread() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let f = forward_fields(&original());
         assert_eq!((f.to.as_str(), f.cc.as_str()), ("", ""));
         assert_eq!(f.subject, "Fwd: Garden plan for October");
@@ -775,7 +775,7 @@ mod tests {
 
     #[test]
     fn a_reply_starts_with_an_empty_line_then_the_header_then_the_quote_one_level_deeper() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let header = quote_header("Wed, 30 Sep 2026 at 10:42", "Ben Okafor <ben@example.org>");
         assert_eq!(header, "On Wed, 30 Sep 2026 at 10:42, Ben Okafor <ben@example.org> wrote:");
         assert_eq!(quote_header("", "Ben"), "Ben wrote:");
@@ -795,7 +795,7 @@ mod tests {
 
     #[test]
     fn the_quote_headers_date_is_the_readers() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let berlin = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
         assert_eq!(header_date_in("2026-09-30T08:42:00Z", &berlin), "Wed, 30 Sep 2026 at 10:42");
         assert_eq!(header_date_in("", &berlin), "");
@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_forward_carries_the_header_block_and_the_text_unquoted() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let doc = forward_quote(&original(), "Wed, 30 Sep 2026 at 10:42");
         let lines = runs(&doc);
         assert_eq!(lines[0], (0, String::new()));
@@ -827,7 +827,7 @@ mod tests {
 
     #[test]
     fn the_mail_parts_are_the_shared_writers_text_and_html() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let body = formatted_body();
         let mail = outgoing(
             &ComposeFields {
@@ -856,7 +856,7 @@ mod tests {
 
     #[test]
     fn a_reopened_draft_keeps_its_bold_its_link_and_its_quote() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         // A draft came back from its text/plain part and lost its formats
         // (DEDUP_EDITORS F3).
         let body = formatted_body();
@@ -896,7 +896,7 @@ mod tests {
 
     #[test]
     fn the_outgoing_mail_has_every_address_split_and_both_parts() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mail = outgoing(&fields(), Vec::new()).unwrap();
         assert_eq!(mail.from, "Ada <ada@example.org>");
         assert_eq!(mail.to, vec![String::from("Ben <ben@example.org>"), String::from("cleo@example.org")]);
@@ -911,7 +911,7 @@ mod tests {
 
     #[test]
     fn a_mail_without_recipients_or_with_a_bad_address_is_refused() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let none = ComposeFields {
             to: String::from(" , "),
             bcc: String::new(),
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn a_draft_is_saved_as_typed_even_without_recipients() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let half = ComposeFields {
             to: String::from("Ben Okaf"),
             cc: String::new(),
@@ -954,7 +954,7 @@ mod tests {
 
     #[test]
     fn attachments_get_their_type_from_the_extension() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(mime_type_for("plan.PDF"), "application/pdf");
         assert_eq!(mime_type_for("photo.jpeg"), "image/jpeg");
         assert_eq!(mime_type_for("notes.txt"), "text/plain");
@@ -965,7 +965,7 @@ mod tests {
 
     #[test]
     fn a_draft_is_sends_message_with_its_bcc_and_mail_parser_reads_it_back() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let attachment = Attachment {
             file_name: String::from("plan.txt"),
             mime_type: String::from("text/plain"),
@@ -995,7 +995,7 @@ mod tests {
 
     #[test]
     fn a_saved_draft_is_filed_like_synced_mail_and_replaced_when_saved_again() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::new("drafts");
         let store = MailStore::new(dir.folder());
         let mail = outgoing(&fields(), Vec::new()).unwrap();
@@ -1031,7 +1031,7 @@ mod tests {
     /// read was a local-only one written over the synced state (UIDVALIDITY 0).
     #[test]
     fn x_delta_sync4_21_a_draft_is_not_deleted_when_the_folders_index_or_state_cannot_be_read() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::new("drafts-unreadable");
         let store = MailStore::new(dir.folder());
         let mail = outgoing(&fields(), Vec::new()).unwrap();
@@ -1068,7 +1068,7 @@ mod tests {
     /// for a full disk or a stop) left no draft at all.
     #[test]
     fn x_delta_sync4_18_a_draft_that_cannot_be_filed_leaves_the_old_one_whole() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::new("drafts");
         let store = MailStore::new(dir.folder());
         let mail = outgoing(&fields(), Vec::new()).unwrap();

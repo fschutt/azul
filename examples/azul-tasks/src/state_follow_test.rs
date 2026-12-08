@@ -82,7 +82,7 @@ fn tasks_picked_together_stay_picked_while_the_list_scrolls() {
 
 #[test]
 fn a_boards_columns_and_the_planned_month_have_no_rows_to_follow() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = state_with(3);
     s.show(View::List("a".into()));
     assert!(!s.list_rows(now()).is_empty());
@@ -98,7 +98,7 @@ fn a_boards_columns_and_the_planned_month_have_no_rows_to_follow() {
 
 #[test]
 fn deleting_the_selected_task_leaves_the_first_one_selected() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = state_with(4);
     s.show(View::List("a".into()));
     s.select("t02", false, false);
@@ -109,7 +109,7 @@ fn deleting_the_selected_task_leaves_the_first_one_selected() {
 
 #[test]
 fn the_rows_of_all_are_a_title_per_list_then_its_tasks() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = state_with(2);
     s.lists.push(TaskList::new("b".into(), "Home".into(), 2));
     s.tasks.push(Task::new("h0".into(), "b".into(), "home".into(), now()));
@@ -119,7 +119,7 @@ fn the_rows_of_all_are_a_title_per_list_then_its_tasks() {
 
 #[test]
 fn the_folded_completed_section_is_one_row_until_it_is_opened() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = state_with(2);
     let mut done = Task::new("d0".into(), "a".into(), "done".into(), now());
     done.completed = Some(now());

@@ -13,7 +13,7 @@ use crate::{
 };
 
 fn app() -> AppState {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let file = SourceFile {
         path: PathBuf::from("f.rs"),
         display: "f.rs".to_string(),
@@ -75,6 +75,7 @@ fn a_marker_sits_on_its_anchor_and_the_markers_of_a_page_are_the_notes_of_that_p
 
 #[test]
 fn the_dictation_settings_have_a_row_for_each_choice_and_the_nearest_preset_is_lit() {
+    let _words = crate::l10n::in_english();
     let s = app();
     let section = settings_section(&s, &RefAny::new(0u8));
     for id in ["__azreview_setting-input", "__azreview_setting-rest", "__azreview_setting-quiet"] {
@@ -89,6 +90,7 @@ fn the_dictation_settings_have_a_row_for_each_choice_and_the_nearest_preset_is_l
 
 #[test]
 fn the_settings_section_lists_the_recognisers_and_with_no_session_only_says_what_the_list_is() {
+    let _words = crate::l10n::in_english();
     let s = app();
     let section = settings_section(&s, &RefAny::new(0u8));
     let said = texts(&section.content);
@@ -98,6 +100,7 @@ fn the_settings_section_lists_the_recognisers_and_with_no_session_only_says_what
 
 #[test]
 fn the_settings_section_tells_the_state_of_the_microphone_in_words() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let said = |s: &AppState| {
         let section = settings_section(s, &RefAny::new(0u8));
@@ -115,6 +118,7 @@ fn the_settings_section_tells_the_state_of_the_microphone_in_words() {
 
 #[test]
 fn the_standby_rows_are_offered_only_where_the_session_can_open_the_microphone_ahead() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let section = settings_section(&s, &RefAny::new(0u8));
     for id in ["__azreview_setting-standby", "__azreview_setting-standby-idle"] {

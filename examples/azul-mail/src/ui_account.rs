@@ -1783,7 +1783,7 @@ mod tests {
 
     #[test]
     fn the_notes_say_what_dmarc_spf_reverse_dns_and_port_25_need() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let notes = dkim_notes("example.org", "ada@example.org").join("\n");
         assert!(notes.contains("_dmarc.example.org"), "{notes}");
         assert!(
@@ -1800,7 +1800,7 @@ mod tests {
     /// the recovery code (shown once: it is stored nowhere).
     #[test]
     fn a_new_drives_note_shows_its_recovery_code_once() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let code = "0123A-4567B-89CDE-FGHJK-MNPQRS";
         let note = new_drive_note("d_1", Some(code));
         assert!(note.contains(code), "{note}");
@@ -1810,7 +1810,7 @@ mod tests {
 
     #[test]
     fn the_dns_check_reads_as_one_line_per_record() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let lines = dkim_report_lines(&DnsReport {
             dkim: Published::Matches,
             dmarc: Some(String::from("v=DMARC1; p=none")),
@@ -1939,7 +1939,7 @@ mod tests {
             pending_code,
             testutil::{MailFolder, TempDir},
         };
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::new("pending-notice");
         let root = dir.folder();
         // The page never had the code (the app was stopped before it could).

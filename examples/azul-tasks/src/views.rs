@@ -817,7 +817,7 @@ mod tests {
 
     #[test]
     fn today_holds_the_overdue_and_todays_open_tasks_in_two_sections() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Today), &tasks, &lists(), now(), SortMode::Manual, true);
         assert_eq!(s.len(), 2);
@@ -829,7 +829,7 @@ mod tests {
 
     #[test]
     fn upcoming_groups_the_next_seven_days_by_day() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Upcoming), &tasks, &lists(), now(), SortMode::Manual, true);
         let keys: Vec<&str> = s.iter().map(|x| x.key.as_str()).collect();
@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     fn scheduled_puts_later_tasks_under_their_month() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Scheduled), &tasks, &lists(), now(), SortMode::Manual, true);
         let keys: Vec<&str> = s.iter().map(|x| x.key.as_str()).collect();
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn flagged_and_all_make_a_section_per_list_in_the_lists_order() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::All), &tasks, &lists(), now(), SortMode::Manual, true);
         let keys: Vec<&str> = s.iter().map(|x| x.key.as_str()).collect();
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn completed_is_grouped_by_completion_day_newest_first() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::Smart(Smart::Completed), &tasks, &lists(), now(), SortMode::Manual, true);
         let titles: Vec<&str> = s.iter().map(|x| x.title.as_str()).collect();
@@ -890,7 +890,7 @@ mod tests {
 
     #[test]
     fn a_list_shows_its_open_tasks_in_manual_order_then_its_completed_ones() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let s = sections(&View::List("home".into()), &tasks, &lists(), now(), SortMode::Manual, true);
         assert_eq!(s.len(), 2);
@@ -904,7 +904,7 @@ mod tests {
 
     #[test]
     fn counts_match_what_the_smart_lists_show() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let today = now().date();
         for s in Smart::ALL {
@@ -943,7 +943,7 @@ mod tests {
 
     #[test]
     fn reorder_moves_a_task_before_another_and_renumbers_its_list() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut tasks = sample();
         let pos = |tasks: &[Task], id: &str| tasks.iter().position(|t| t.id == id).unwrap();
         let undated = pos(&tasks, "undated");
@@ -962,7 +962,7 @@ mod tests {
 
     #[test]
     fn move_step_swaps_a_task_with_its_neighbour() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut tasks = sample();
         let tomorrow = tasks.iter().position(|t| t.id == "tomorrow").unwrap();
         assert!(!move_step(&mut tasks, tomorrow, true).is_empty());
@@ -975,7 +975,7 @@ mod tests {
 
     #[test]
     fn tags_are_counted_once_per_spelling_and_search_reads_every_field() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut tasks = sample();
         tasks[0].tags = vec!["Home".into()];
         tasks[1].tags = vec!["home".into(), "errand".into()];
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn the_due_chip_names_the_day_and_the_time() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let tasks = sample();
         let today = now().date();
         assert_eq!(due_label(&tasks[1], today).as_deref(), Some("Today 09:00"));
@@ -1122,7 +1122,7 @@ mod tests {
 
     #[test]
     fn the_board_puts_a_lists_tasks_in_to_do_doing_and_done() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut tasks = sample();
         let started = tasks.iter().position(|t| t.id == "week-out").unwrap();
         tasks[started].set_started(true, now());

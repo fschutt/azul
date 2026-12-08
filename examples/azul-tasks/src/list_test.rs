@@ -21,7 +21,7 @@ fn state(view: View, phone: bool) -> (Tasks, TempDir) {
 
 #[test]
 fn a_desktop_gives_an_example_of_what_the_line_understands() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (list, _a) = state(View::List("a".to_string()), false);
     assert_eq!(quick_add_placeholder(&list), "Add to Work: \"Pay rent tomorrow 9am #home !high\"");
     let (today, _b) = state(View::Smart(Smart::Today), false);
@@ -30,7 +30,7 @@ fn a_desktop_gives_an_example_of_what_the_line_understands() {
 
 #[test]
 fn a_phone_says_only_where_the_task_goes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (list, _a) = state(View::List("a".to_string()), true);
     assert_eq!(quick_add_placeholder(&list), "Add to Work");
     let (today, _b) = state(View::Smart(Smart::Today), true);

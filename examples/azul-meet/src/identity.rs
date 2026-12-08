@@ -116,7 +116,7 @@ mod tests {
     fn the_source_says_where_the_seed_lives() {
         assert_eq!(Source::Keyring.word(), "keyring");
         assert_eq!(Source::File(String::from("/tmp/x")).word(), "file");
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let why = Text::from(azul_appkit::l10n::Phrase::new("azmeet-keyring-is").arg("state", "unavailable"));
         assert_eq!(
             Source::Session(why).describe(),

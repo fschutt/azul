@@ -1350,7 +1350,7 @@ mod tests {
 
     #[test]
     fn group_by_name_size_type_and_date_puts_items_into_explorers_groups() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(GroupBy::Name.group(&file("apple.txt", 1, 0), 0).1, "A - H");
         assert_eq!(GroupBy::Name.group(&file("Quince", 1, 0), 0).1, "Q - Z");
         assert_eq!(GroupBy::Name.group(&file("7up", 1, 0), 0).1, "0 - 9");

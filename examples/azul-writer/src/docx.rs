@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_no_word_file_is_a_sentence_not_a_document() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let error = from_docx_bytes(b"not a zip at all").expect_err("no document");
         assert_eq!(error, "This is not an Office file.");
         assert!(from_docx_bytes(b"").is_err());

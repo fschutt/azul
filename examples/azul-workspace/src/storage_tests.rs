@@ -116,7 +116,7 @@ fn the_answer_is_one_line_for_scripts() {
 
 #[test]
 fn the_welcome_page_asks_where_the_storage_is_and_a_failed_write_is_told_under_the_fields() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (config, _) = AzlinConfig::parse(r#"{"updates": {"allow_unsigned": true}}"#);
     let mut m = Manager::for_test(
         std::path::PathBuf::from("/tmp/azlin-test/config.json"),

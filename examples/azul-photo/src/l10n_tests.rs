@@ -33,11 +33,11 @@ fn the_engine_gets_azphoto_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azphoto() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azphoto-menu-file"), "File");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azphoto-menu-file"), "Datei");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// What `start` does first on a desktop whose language is `language`: the app's words are
@@ -48,7 +48,7 @@ fn start_on_a_desktop_in(language: &str) {
         id: language.into(),
         is_rtl: false,
     };
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
 }
 
 /// A start with nothing to open makes an untitled image before any window or callback has said a

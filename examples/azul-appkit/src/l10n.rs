@@ -3,51 +3,43 @@
 //! - **The resources:** [`register`] gives the engine (`AppConfig::fluent_locales`) one Fluent
 //!   resource per language - appkit's own words ([`APPKIT_EN`], [`APPKIT_DE`]), then the app's
 //!   (its `resources/en.ftl`, `resources/de.ftl`) and anything it adds (azcloud-kit's error
-//!   table). The engine's window makes ONE localizer of them and translates the DOM with it; the
-//!   text that is no DOM text node is said with the same localizer, which the layout pass hands
-//!   to [`begin_layout`] (`LayoutCallbackInfo::get_fluent_localizer`) and the engine sets for each
-//!   callback, so the words are the window's whatever thread the loop runs on. (On Android the
-//!   app's `start()` runs on the thread that loads the library and the loop on the activity's
-//!   thread: resources kept by `start()` on its own thread are not the loop's.)
+//!   table). The engine's window makes ONE localizer of them and translates the DOM with it.
+//! - **Who says which words:** the kit keeps no state of its own. The words [`t`] says are the
+//!   ones the engine has set for what runs on the thread (`FluentLocalizerHandle::enter_words`
+//!   is the one slot): a callback and a layout pass have their window's language and localizer
+//!   set for the whole call, whatever thread the loop runs, before the first layout pass and in
+//!   a second window that speaks another language. The text of a layout needs no call first.
 //! - **DOM text:** [`tr`] marks a key (`AzString::tr`): the layout pass translates it into the
 //!   window's language. [`span`] is a key with arguments (`with_fluent_args`), [`text_dom`] a
 //!   [`Text`].
 //! - **A widget's words** (a button's, a ribbon's, a segmented control's label): [`label`] says
-//!   a key here, in the language of the layout pass - widgets measure, wrap and join their
+//!   a key here, in the language of the pass - widgets measure, wrap and join their
 //!   labels (a ribbon's two-line label, "Copy options" of a split button), which would take a
 //!   key apart - and passes plain words (an app not localized yet) as they are.
 //! - **Text that is no DOM text node** (a window title, a menu entry, an accessible name, a
-//!   tooltip, a placeholder): [`t`] / [`t_args`] / [`t_text`] in the language of the layout
-//!   pass, which an app's layout callback names first ([`begin_layout`] - asking for it makes
-//!   the layout depend on the language, so a switch builds it again).
-//! - **Words said in a callback** (a notice, a window title, the name of a list a job's answer
-//!   creates): the same [`t`] / [`t_args`] / [`t_text`], with no special code. The engine sets
-//!   the words of the callback's own window for the whole call
-//!   (`FluentLocalizerHandle::of_running_callback`): its language and its localizer. They are
-//!   right on every thread, before the first layout pass (a job's answer on a phone comes
-//!   first), and in a second window that speaks another language. [`translate`] /
-//!   [`translate_text`] (`CallbackInfo::translate`) say the same words from the info, for
-//!   code that has it. A language the callback switches itself (`CallbackInfo::set_locale`) is
-//!   in force after the callback returns, not in it.
-//! - **A thread that is neither**: a worker thread has no window. [`Voice::here`] on the UI
-//!   thread and [`Voice::adopt`] on the worker hand it the words. A [`t`] with no words at all
-//!   is a bug in the app, not a missing translation. In a debug build and in a test it panics
-//!   with a line that names the key and the thread. In a release build it logs `[l10n]` once per
-//!   key and thread ([`context_problems`] lists them) and says the key as the last resort.
-//!   [`deny_missing_words`] makes a release thread panic too.
+//!   tooltip, a placeholder; a notice, the name of a list a job's answer creates): [`t`] /
+//!   [`t_args`] / [`t_text`], with no special code, in a callback and in a layout pass.
+//!   [`translate`] / [`translate_text`] (`CallbackInfo::translate`) say the same words from the
+//!   info, for code that has it. A language a callback switches itself
+//!   (`CallbackInfo::set_locale`) is in force after the callback returns, not in it.
+//! - **Code that is neither** (an app's `start()`, which runs before the first window exists, a
+//!   worker thread, a test) says words while it holds a guard: [`register`] returns the one of
+//!   the start, in the system's language of the app's config, and the code that starts the app
+//!   keeps it for as long as `start()` runs. [`Voice::here`] on the UI thread and
+//!   [`Voice::adopt`] on the worker hand a worker the UI thread's words; [`keep`] gives a test
+//!   its own. A [`t`] with no words at all is a bug in the app, not a missing translation. In a
+//!   debug build and in a test it panics with a line that names the key and the thread. In a
+//!   release build it says the key and logs `[l10n]` once per key.
 //! - **The language:** the engine's (the system's), or the Language setting / `--language`
 //!   (`ui` applies it with `CallbackInfo::set_locale`). The words said in `start()`, before a
-//!   window exists, are in the system's language too: [`register`] hands the thread the language
-//!   of the app's config ([`follow_system`]), and a language the app chose first
-//!   ([`set_locale`]) stays. The phones tell it too: Android's Java shell puts the phone's
-//!   language in the environment before the library loads (`AZ_SYSTEM_LANGUAGE`), iOS reads
-//!   `NSLocale.preferredLanguages`. An Android app with no Java shell says English until the
-//!   first callback says the window's words.
+//!   window exists, are in the system's language too: [`register`] enters the language of the
+//!   app's config, and a language the app chose first ([`set_locale`]) is entered over it. The
+//!   phones tell it too: Android's Java shell puts the phone's language in the environment
+//!   before the library loads (`AZ_SYSTEM_LANGUAGE`), iOS reads `NSLocale.preferredLanguages`.
+//!   An Android app with no Java shell says English until the first callback says the window's
+//!   words.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::BTreeMap;
 
 use azul::{
     fluent::{FluentArg, FluentArgKV, FluentLocalizerHandle},
@@ -60,6 +52,8 @@ use azul::{
 
 pub use azul_pim::said::{Said, SaidArg};
 
+pub use azul::fluent::FluentWordsGuard;
+
 pub use crate::phrase::{Arg, Part, Phrase, Text};
 
 /// appkit's own words (the settings page, the About box), in English.
@@ -67,89 +61,36 @@ pub const APPKIT_EN: &str = include_str!("../resources/en.ftl");
 /// appkit's own words in German.
 pub const APPKIT_DE: &str = include_str!("../resources/de.ftl");
 
-/// What [`t`] says its words with on a thread that has no callback running: a localizer and the
-/// language of the pass.
-///
-/// [`t`] is a free function, so the thread has to carry what it needs. This is a COPY of what
-/// the window holds (a counted handle of the window's localizer, a language tag), never the owner:
-/// [`begin_layout`] sets it from the window at every layout pass, so the loop's thread says the
-/// window's words whichever thread the app started on. In a callback the engine's words come
-/// first ([`words_here`]); this is what the rest has: a layout pass, a worker thread, a test.
-struct Context {
-    /// The window's localizer, or the one [`keep`] made of resources (a test, a thread no pass
-    /// has run on).
-    localizer: Option<FluentLocalizerHandle>,
-    /// The language of the layout pass ([`begin_layout`]).
-    locale: String,
-    /// The keys this thread said with no words at all, each reported once ([`context_problems`]).
-    reported: BTreeSet<String>,
-    /// Whether a [`t`] with no words panics instead of logging: on in a build with debug
-    /// assertions (a debug build, a test), off in a release build, until [`deny_missing_words`].
-    strict: bool,
-    /// appkit's own words alone, for a [`t`] that has no words (made once, on the first).
-    own: Option<FluentLocalizerHandle>,
-    /// Whether the app picked the language itself ([`set_locale`]): [`register`] and
-    /// [`follow_system`] leave a chosen language alone.
-    chosen: bool,
-}
-
-thread_local! {
-    /// The thread's [`Context`], the only per-thread state of this module.
-    static CONTEXT: RefCell<Context> = RefCell::new(Context {
-        localizer: None,
-        locale: String::from("en-US"),
-        reported: BTreeSet::new(),
-        strict: cfg!(debug_assertions),
-        own: None,
-        chosen: false,
-    });
-}
-
-/// The words [`t`] says here: a language and a localizer, and where they came from.
+/// The words [`t`] says here: a language and a localizer.
 struct Words {
     locale: String,
     localizer: Option<FluentLocalizerHandle>,
-    /// Whether a callback is running: its window's words, which the engine set for the call.
-    in_callback: bool,
+    /// Whether the engine has set any words for what runs here (a callback, a layout pass, a
+    /// guard): the language is its, whether it came with a localizer or not.
+    set: bool,
 }
 
-/// The words of a callback that is running, or the thread's own.
+/// The words the engine has set for what runs on this thread, or none.
 ///
-/// `running_locale` and `running_localizer` are what the engine says of the callback running on
-/// this thread (`FluentLocalizerHandle::locale_of_running_callback` and `of_running_callback`),
-/// `thread` what the thread kept. A callback says its window's language whatever the thread says;
-/// a window whose app registered no translations has no localizer, and then the resources the
-/// thread kept are the app's words.
-fn choose_words(
-    running_locale: Option<String>,
-    running_localizer: Option<FluentLocalizerHandle>,
-    thread: &Context,
-) -> Words {
-    match running_locale {
+/// `FluentLocalizerHandle::locale_of_running_callback` and `of_running_callback` say what the
+/// engine set: the window's words for a callback or a layout pass, a guard's for code that has no
+/// window. Nothing else keeps words: a thread that has none says none.
+fn words_here() -> Words {
+    match running_locale() {
         Some(locale) => Words {
             locale,
-            localizer: running_localizer.or_else(|| thread.localizer.clone()),
-            in_callback: true,
+            localizer: FluentLocalizerHandle::of_running_callback().into_option(),
+            set: true,
         },
         None => Words {
-            locale: thread.locale.clone(),
-            localizer: thread.localizer.clone(),
-            in_callback: false,
+            locale: String::from("en-US"),
+            localizer: None,
+            set: false,
         },
     }
 }
 
-/// The words [`t`] says here ([`choose_words`] of what the engine and the thread have).
-fn words_here() -> Words {
-    let locale = running_locale();
-    // The localizer is asked for only inside a callback.
-    let localizer = locale
-        .as_ref()
-        .and_then(|_| FluentLocalizerHandle::of_running_callback().into_option());
-    CONTEXT.with(|c| choose_words(locale, localizer, &c.borrow()))
-}
-
-/// The language of the callback running on this thread, `None` outside one.
+/// The language of the words set for this thread, `None` when none are set.
 fn running_locale() -> Option<String> {
     FluentLocalizerHandle::locale_of_running_callback()
         .into_option()
@@ -177,12 +118,8 @@ pub fn sources(resources: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// Gives the engine the app's resources ([`sources`]: appkit's, then `resources`, e.g.
 /// `[("en", include_str!("../resources/en.ftl")), ("de", ...)]`); the engine's window makes its
-/// localizer of them. Also made into a localizer for [`t`] on this thread, for the words said
-/// before a window's first layout pass has handed over its own ([`begin_layout`]), in the
-/// system's language (`config.system_style`) unless the app chose one ([`follow_system`]): a
-/// blank document's title made in `start()` is in the language of the desktop. Called once
-/// where the app builds its `AppConfig`.
-pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) {
+/// localizer of them. Returns the resources, for the code that says words with no window.
+pub fn set_resources(config: &mut AppConfig, resources: &[(&str, &str)]) -> Vec<(String, String)> {
     let sources = sources(resources);
     config.fluent_locales = StringPairVec::from_vec(
         sources
@@ -190,41 +127,37 @@ pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) {
             .map(|(tag, source)| StringPair::create(tag.as_str(), source.as_str()))
             .collect(),
     );
-    keep(&sources);
-    follow_system(config.system_style.language.id.as_str());
+    sources
 }
 
-/// This thread says its words in `system`, the system's language (a BCP 47 tag, `de-DE`), unless
-/// the app chose its own with [`set_locale`] (the Language setting, `--language`). An empty tag
-/// says nothing about the system's language and changes nothing. [`register`] does this with the
-/// language of the app's config; code that runs before a config exists asks the system itself.
-pub fn follow_system(system: &str) {
-    CONTEXT.with(|c| {
-        let mut c = c.borrow_mut();
-        if !c.chosen && !system.is_empty() {
-            c.locale.clear();
-            c.locale.push_str(system);
-        }
-    });
+/// [`set_resources`], and the words of the start: a localizer of the same resources, in the
+/// system's language (`config.system_style`), for the code that runs before a window exists (a
+/// blank document's title made in `start()` is in the language of the desktop). The words are
+/// said until the guard drops, so `start()` holds it. Called once where the app builds its
+/// `AppConfig`.
+#[must_use = "the words of the start are said until this guard drops: hold it for as long as start() runs"]
+pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) -> FluentWordsGuard {
+    let sources = set_resources(config, resources);
+    keep_in(&sources, config.system_style.language.id.as_str())
 }
 
-/// Makes a localizer of `sources` for [`t`] on this thread (without a window: a test, the thread
-/// that starts an app, until a layout pass hands it the window's).
-pub fn keep(sources: &[(String, String)]) {
+/// This thread says the words of `sources` in English, until the guard drops (a test, or the
+/// start of an app that asks no config).
+#[must_use = "the words are said until this guard drops"]
+pub fn keep(sources: &[(String, String)]) -> FluentWordsGuard {
+    keep_in(sources, "en-US")
+}
+
+/// This thread says the words of `sources` in `language` (a BCP 47 tag; empty says English),
+/// until the guard drops.
+#[must_use = "the words are said until this guard drops"]
+pub fn keep_in(sources: &[(String, String)], language: &str) -> FluentWordsGuard {
     let localizer = FluentLocalizerHandle::default();
     for (tag, source) in sources {
         let _ = localizer.add_resource(tag.as_str(), source.as_str());
     }
-    CONTEXT.with(|c| c.borrow_mut().localizer = Some(localizer));
-}
-
-/// Whether two handles are the one localizer (the counted reference is the same).
-fn same_localizer(a: Option<&FluentLocalizerHandle>, b: Option<&FluentLocalizerHandle>) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => a.ptr == b.ptr,
-        (None, None) => true,
-        _ => false,
-    }
+    let language = if language.is_empty() { "en-US" } else { language };
+    localizer.enter_words(language)
 }
 
 /// A thread's language and words, for a worker thread that writes words itself (a printout laid
@@ -240,8 +173,8 @@ pub struct Voice {
 }
 
 impl Voice {
-    /// This thread's language ([`locale`]) and localizer: the window's of the callback that is
-    /// running, else what the thread says.
+    /// This thread's language ([`locale`]) and localizer: the words the engine set for what runs
+    /// here.
     #[must_use]
     pub fn here() -> Self {
         let words = words_here();
@@ -251,17 +184,21 @@ impl Voice {
         }
     }
 
-    /// This thread says its words as the voice's thread does: its localizer, in its language.
-    pub fn adopt(&self) {
-        CONTEXT.with(|c| {
-            let mut c = c.borrow_mut();
-            if let Some(localizer) = &self.localizer {
-                if !same_localizer(c.localizer.as_ref(), Some(localizer)) {
-                    c.localizer = Some(localizer.clone());
-                }
-            }
-            c.locale.clone_from(&self.locale);
-        });
+    /// This thread says its words as the voice's thread does: its localizer, in its language,
+    /// until the guard drops.
+    #[must_use = "the words are said until this guard drops"]
+    pub fn adopt(&self) -> FluentWordsGuard {
+        let localizer = self.localizer.clone().unwrap_or_default();
+        localizer.enter_words(self.locale.as_str())
+    }
+}
+
+/// Whether two handles are the one localizer (the counted reference is the same).
+fn same_localizer(a: Option<&FluentLocalizerHandle>, b: Option<&FluentLocalizerHandle>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.ptr == b.ptr,
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -283,69 +220,22 @@ impl std::fmt::Debug for Voice {
     }
 }
 
-/// At the start of an app's layout callback: the window's language and words for [`t`] in this
-/// pass - the window's own localizer ([`enter_layout`]), so they are the window's on whatever
-/// thread the loop runs. Asking for the language makes the layout depend on it: a language
-/// switch builds it again.
-pub fn begin_layout(info: &LayoutCallbackInfo) {
-    let locale = info.get_locale();
-    enter_layout(locale.as_str(), info.get_fluent_localizer().into_option());
+/// The app picks its language itself (the Language setting, `--language`): the words said here
+/// are the same localizer's, in `locale`, until the guard drops. Entered over the words of
+/// [`register`], so a language chosen at the start wins over the system's.
+#[must_use = "the language is said until this guard drops"]
+pub fn set_locale(locale: &str) -> FluentWordsGuard {
+    let localizer = FluentLocalizerHandle::of_running_callback()
+        .into_option()
+        .unwrap_or_default();
+    localizer.enter_words(locale)
 }
 
-/// What [`begin_layout`] does with what a layout pass hands over (a test hands it by hand): this
-/// thread says `locale`, and - when the window has one - the window's `localizer`, which is
-/// kept instead of the thread's own unless it is the same.
-pub fn enter_layout(locale: &str, window_localizer: Option<FluentLocalizerHandle>) {
-    CONTEXT.with(|c| {
-        let mut c = c.borrow_mut();
-        c.locale.clear();
-        c.locale.push_str(locale);
-        if let Some(window) = window_localizer {
-            if !same_localizer(c.localizer.as_ref(), Some(&window)) {
-                c.localizer = Some(window);
-            }
-        }
-    });
-}
-
-/// The language [`t`] translates into, chosen by the app (the Language setting, `--language`, a
-/// test): [`register`] and [`follow_system`] leave it. A layout pass sets the window's language
-/// without choosing it ([`begin_layout`]).
-pub fn set_locale(locale: &str) {
-    CONTEXT.with(|c| {
-        let mut c = c.borrow_mut();
-        c.locale.clear();
-        c.locale.push_str(locale);
-        c.chosen = true;
-    });
-}
-
-/// The language [`t`] translates into: the window's of the callback that is running, else the
-/// layout pass's.
+/// The language [`t`] translates into: the one of the words the engine set for what runs here
+/// (the window's, in a callback and a layout pass), English where none are set.
 #[must_use]
 pub fn locale() -> String {
-    running_locale().unwrap_or_else(|| CONTEXT.with(|c| c.borrow().locale.clone()))
-}
-
-/// The keys this thread said with no words at all, in the order of the alphabet: the same
-/// lines that were logged as `[l10n]`, for a test or a gate that has to fail on them.
-#[must_use]
-pub fn context_problems() -> Vec<String> {
-    CONTEXT.with(|c| c.borrow().reported.iter().cloned().collect())
-}
-
-/// From now on a [`t`] on this thread that has no words at all panics instead of logging, in a
-/// release build too (a debug build and a test do from the start): a gate that must not say a
-/// key without a window's words.
-pub fn deny_missing_words() {
-    CONTEXT.with(|c| c.borrow_mut().strict = true);
-}
-
-/// A test of what a release build does: this thread says the key and logs, as a release build
-/// does, instead of panicking (a worker that speaks before it adopts a [`Voice`]).
-#[cfg(test)]
-pub(crate) fn lenient() {
-    CONTEXT.with(|c| c.borrow_mut().strict = false);
+    running_locale().unwrap_or_else(|| String::from("en-US"))
 }
 
 /// Whether `text` is a key (`kit-general-theme`): lowercase letters, digits and hyphens, at
@@ -448,18 +338,13 @@ pub fn t(key: &str) -> String {
 /// [`t`] with arguments.
 #[must_use]
 pub fn t_args(key: &str, args: &[(&str, Arg)]) -> String {
-    // The words of the arguments first: a word argument is a message of its own (and says
-    // itself with the context, which no borrow may be held across).
+    // The words of the arguments first: a word argument is a message of its own.
     let args = fmt_args(args);
     let words = words_here();
-    let localizer = match words.localizer {
-        Some(localizer) => localizer,
-        None => {
-            // No window's words and nothing kept: appkit's own words at least, the key where
-            // they have no message - and the app is told.
-            missing_words(key, words.in_callback);
-            own_words()
-        }
+    let Some(localizer) = words.localizer else {
+        // No words at all: a bug of the app (told), and the key as the last resort.
+        missing_words(key, words.set);
+        return key.to_string();
     };
     localizer
         .translate(words.locale.as_str(), key, args)
@@ -467,45 +352,27 @@ pub fn t_args(key: &str, args: &[(&str, Arg)]) -> String {
         .to_string()
 }
 
-/// appkit's own words alone as a localizer, made on the first call of the thread.
-fn own_words() -> FluentLocalizerHandle {
-    if let Some(own) = CONTEXT.with(|c| c.borrow().own.clone()) {
-        return own;
-    }
-    let own = FluentLocalizerHandle::default();
-    for (tag, source) in sources(&[]) {
-        let _ = own.add_resource(tag.as_str(), source.as_str());
-    }
-    CONTEXT.with(|c| c.borrow_mut().own = Some(own.clone()));
-    own
-}
-
-/// A [`t`] that has no words at all: a panic in a build with debug assertions and for a thread
-/// that [`deny_missing_words`]; else logged once per key and thread (`[l10n]`) and kept for
-/// [`context_problems`]. It is a bug of the app, not a missing translation: the resources are
-/// in the window, and the words never reached the thread that asked.
-fn missing_words(key: &str, in_callback: bool) {
-    let (first, strict) = CONTEXT.with(|c| {
-        let mut c = c.borrow_mut();
-        (c.reported.insert(key.to_string()), c.strict)
-    });
+/// A [`t`] that has no words at all: a panic in a build with debug assertions (a debug build, a
+/// test); else logged once per key (`[l10n]`) and the key said. It is a bug of the app, not a
+/// missing translation: the resources are in the window, and the words never reached the thread
+/// that asked.
+fn missing_words(key: &str, language_set: bool) {
     let thread = std::thread::current();
     let line = format!(
         "[l10n] `{key}` said with no words on thread {}: {}; say it in a callback or a layout \
-         pass (the engine hands those the window's words), give a worker thread the UI \
-         thread's `Voice`, or keep the app's words on the thread (`l10n::keep`, in a test the \
-         app's `in_english()`); a release build says the key",
+         pass (the engine hands those the window's words), hold the guard `register` returned for \
+         as long as `start()` runs, give a worker thread the UI thread's `Voice`, or keep the app's \
+         words on the thread (`l10n::keep`, in a test the app's `in_english()`); a release build \
+         says the key",
         thread.name().unwrap_or("(unnamed)"),
-        if in_callback {
-            "the window of this callback has no resources and the thread kept none"
+        if language_set {
+            "the words set for it have a language and no localizer"
         } else {
-            "it is no callback and no layout pass, and the thread kept no resources"
+            "it is no callback and no layout pass, and no guard says words here"
         },
     );
-    assert!(!strict, "{line}");
-    if first {
-        eprintln!("{line}");
-    }
+    assert!(!cfg!(debug_assertions), "{line}");
+    let _ = FluentLocalizerHandle::report_once(key, line.as_str());
 }
 
 /// The message `key` in the language of the layout pass, `fallback` when the resources have

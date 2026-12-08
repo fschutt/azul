@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn days_since_the_epoch_round_trip() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(d("1970-01-01").days(), 0);
         assert_eq!(d("2000-03-01").days(), 11_017);
         assert_eq!(d("1969-12-31").days(), -1);
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn leap_years_follow_the_gregorian_rules() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert!(is_leap(2024) && is_leap(2000));
         assert!(!is_leap(1900) && !is_leap(2026));
         assert_eq!(days_in_month(2024, 2), 29);
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn dates_parse_in_iso_and_day_first_form() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(d("2026-10-01"), Date { year: 2026, month: 10, day: 1 });
         assert_eq!(d("2026/10/1"), Date { year: 2026, month: 10, day: 1 });
         assert_eq!(d("14.03.1987"), Date { year: 1987, month: 3, day: 14 });
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_weekday_of_a_date() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(d("2026-10-01").weekday_name(), "Thursday");
         assert_eq!(d("2000-01-01").weekday_name(), "Saturday");
         assert_eq!(d("1970-01-01").weekday(), 3);
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn a_month_later_clamps_to_the_months_length() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(d("2026-01-31").add_months(1), Some(d("2026-02-28")));
         assert_eq!(d("2024-01-31").add_months(1), Some(d("2024-02-29")));
         assert_eq!(d("2026-03-31").add_months(-1), Some(d("2026-02-28")));
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_difference_counts_years_months_then_days() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let diff = difference(d("2025-08-01"), d("2026-10-04"));
         assert_eq!((diff.years, diff.months, diff.days), (1, 2, 3));
         assert_eq!(diff.describe(), "1 year, 2 months, 3 days");
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn the_difference_across_a_short_month() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let diff = difference(d("2026-01-31"), d("2026-03-01"));
         assert_eq!((diff.years, diff.months, diff.days), (0, 1, 1));
         assert_eq!(diff.total_days, 29);
@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn adding_and_subtracting_years_months_and_days() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(add(d("2026-10-01"), 0, 0, 100, false), Some(d("2027-01-09")));
         assert_eq!(add(d("2026-10-01"), 1, 2, 3, false), Some(d("2027-12-04")));
         assert_eq!(add(d("2026-10-01"), 0, 0, 1, true), Some(d("2026-09-30")));

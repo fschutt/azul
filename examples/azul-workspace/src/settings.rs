@@ -356,7 +356,7 @@ mod tests {
     /// for - and, while there is none, that nothing can be installed or updated without it.
     #[test]
     fn the_settings_offer_a_field_for_the_update_source_and_say_what_it_is_for() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let m = manager(None);
         let dom = screen(&m, &RefAny::new(0u8));
         assert!(crate::has_id(&dom, "workspace-source"), "a field for the update source");

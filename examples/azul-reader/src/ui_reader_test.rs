@@ -22,7 +22,7 @@ fn ids_of(dom: &Dom) -> Vec<String> {
 
 #[test]
 fn a_phones_page_has_a_left_a_middle_and_a_right_zone() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let zones = tap_zones(&RefAny::new(0_u8));
     let children = zones.children.as_ref();
     assert_eq!(children.len(), 3);
@@ -63,7 +63,7 @@ fn notice_nodes(area: &Dom) -> Vec<&Dom> {
 
 #[test]
 fn a_book_open_shows_what_the_app_said_over_the_foot_of_the_page_a_desktop_and_a_phone() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for phone in [false, true] {
         let area = area_saying(phone, "Saved alice-sample.epub");
         let notices = notice_nodes(&area);
@@ -75,7 +75,7 @@ fn a_book_open_shows_what_the_app_said_over_the_foot_of_the_page_a_desktop_and_a
 
 #[test]
 fn a_book_open_shows_no_line_when_the_app_has_said_nothing() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for phone in [false, true] {
         assert!(notice_nodes(&area_saying(phone, "")).is_empty(), "phone {phone}");
     }
@@ -83,7 +83,7 @@ fn a_book_open_shows_no_line_when_the_app_has_said_nothing() {
 
 #[test]
 fn the_line_is_the_last_child_so_that_it_is_over_the_tap_zones_of_a_phone() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let area = area_saying(true, "Nothing was saved.");
     let last = area.children.as_ref().last().expect("the area has children");
     assert_eq!(ids_of(last), vec![ids::NOTICE.as_str().to_string()]);

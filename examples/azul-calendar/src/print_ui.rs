@@ -310,7 +310,7 @@ extern "C" fn preview_thread(
         return;
     };
     // The printout speaks the window's language (its words are said on this thread).
-    job.voice.adopt();
+    let _words = job.voice.adopt();
     let result = render(&job, fonts);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_preview_done,

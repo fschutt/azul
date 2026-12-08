@@ -46,15 +46,17 @@ pub(crate) fn sources() -> Vec<(String, String)> {
 }
 
 /// Gives the engine AzMail's resources (where the app config is built).
-pub(crate) fn register(config: &mut AppConfig) {
+/// The guard returned says the words of the start; `start()` holds it.
+#[must_use]
+pub(crate) fn register(config: &mut AppConfig) -> l10n::FluentWordsGuard {
     let own = resources();
     let pairs: Vec<(&str, &str)> = own.iter().map(|(tag, s)| (*tag, s.as_str())).collect();
-    l10n::register(config, &pairs);
+    l10n::register(config, &pairs)
 }
 
-/// The words of AzMail in English on this thread (a test of words the window says).
+/// The words of AzMail in English on this thread until the guard drops (a test of words the window says).
 #[cfg(test)]
-pub(crate) fn in_english() {
-    l10n::keep(&sources());
-    l10n::set_locale("en-US");
+#[must_use]
+pub(crate) fn in_english() -> l10n::FluentWordsGuard {
+    l10n::keep(&sources())
 }

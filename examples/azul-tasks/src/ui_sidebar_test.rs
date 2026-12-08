@@ -34,7 +34,7 @@ fn labels(sections: &[nav::NavSection], kind: nav::SectionKind) -> Vec<String> {
 
 #[test]
 fn the_sidebar_lists_the_smart_lists_the_lists_in_their_groups_and_the_tags() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = app();
     let now = state::now();
     s.lists = vec![
@@ -56,7 +56,7 @@ fn the_sidebar_lists_the_smart_lists_the_lists_in_their_groups_and_the_tags() {
 
 #[test]
 fn the_row_of_the_shown_view_is_lit_and_a_missing_list_lights_none() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = app();
     let now = state::now();
     s.lists = vec![list("a", "Work", 1, "")];
@@ -74,7 +74,7 @@ fn the_row_of_the_shown_view_is_lit_and_a_missing_list_lights_none() {
 
 #[test]
 fn a_lists_count_is_its_open_tasks_and_completed_shows_none() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = app();
     let now = state::now();
     s.lists = vec![list("a", "Work", 1, "")];
@@ -91,7 +91,7 @@ fn a_lists_count_is_its_open_tasks_and_completed_shows_none() {
 
 #[test]
 fn a_folded_group_hides_its_lists() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = app();
     let now = state::now();
     s.lists = vec![list("b", "Design", 2, "Launch")];
@@ -104,7 +104,7 @@ fn a_folded_group_hides_its_lists() {
 
 #[test]
 fn the_dark_modes_list_colors_are_lighter_twins() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = app();
     let now = state::now();
     s.lists = vec![list("a", "Work", 1, "")];

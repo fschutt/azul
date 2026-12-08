@@ -11,7 +11,7 @@ use super::*;
 use crate::model::DocumentModel;
 
 fn state() -> AppState {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     AppState::new(RefAny::new(()), PathBuf::from("data"), false)
 }
 
@@ -31,6 +31,7 @@ fn rows_of(sidebar: &Sidebar, section: usize) -> Vec<SidebarRow> {
 
 #[test]
 fn with_nothing_open_the_sidebar_is_the_list_of_open_documents_and_its_new_row_alone() {
+    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     assert_eq!(titles(&sidebar), vec!["Open documents"]);
     let rows = rows_of(&sidebar, 0);
@@ -42,6 +43,7 @@ fn with_nothing_open_the_sidebar_is_the_list_of_open_documents_and_its_new_row_a
 
 #[test]
 fn every_open_document_is_a_row_and_only_news_is_marked_on_it() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     st.open.push(saved("b", "# Beta\n"));
@@ -64,6 +66,7 @@ fn every_open_document_is_a_row_and_only_news_is_marked_on_it() {
 
 #[test]
 fn a_document_has_a_pie_only_when_it_has_changes() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     st.open.push(DocumentModel::from_doc(
@@ -80,6 +83,7 @@ fn a_document_has_a_pie_only_when_it_has_changes() {
 
 #[test]
 fn the_outline_lists_the_headings_and_a_document_without_one_has_no_outline_section() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Title\n\ntext\n\n## One\n\nmore\n\n## Two\n"));
     let sidebar = build(&st, &RefAny::new(()));
@@ -96,6 +100,7 @@ fn the_outline_lists_the_headings_and_a_document_without_one_has_no_outline_sect
 
 #[test]
 fn the_pages_are_listed_in_the_page_layout_only() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Title\n\ntext\n"));
     assert!(!titles(&build(&st, &RefAny::new(()))).contains(&"Pages".to_string()), "the flow has no pages");
@@ -111,6 +116,7 @@ fn the_pages_are_listed_in_the_page_layout_only() {
 
 #[test]
 fn the_styles_are_the_home_tabs_gallery_and_no_section_of_the_sidebar() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "## Heading\n"));
     st.view = View::Pages;
@@ -120,6 +126,7 @@ fn the_styles_are_the_home_tabs_gallery_and_no_section_of_the_sidebar() {
 
 #[test]
 fn the_rails_quick_access_is_the_view_switch_then_the_size_the_marker_and_the_ink_nearest_the_thumb() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let sidebar = build(&st, &RefAny::new(()));
@@ -144,6 +151,7 @@ fn nothing_stands_twice_on_one_screen_the_rail_has_none_of_the_bands_four_button
 
 #[test]
 fn a_short_phone_keeps_the_view_switch_and_the_last_buttons_and_a_desktop_keeps_all() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let note = azul_appkit::rail_budget_rules::RailNote::default();
@@ -163,7 +171,7 @@ fn a_short_phone_keeps_the_view_switch_and_the_last_buttons_and_a_desktop_keeps_
 
 #[test]
 fn the_view_switch_names_the_view_a_tap_goes_to_and_is_lit_while_the_pages_show() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     let flow_switch = view_switch(&st);
     assert_eq!(flow_switch.label.as_str(), "Page layout", "in the flow, the tap goes to the pages");
@@ -176,6 +184,7 @@ fn the_view_switch_names_the_view_a_tap_goes_to_and_is_lit_while_the_pages_show(
 
 #[test]
 fn with_no_document_the_formatting_quick_access_is_disabled_and_the_view_switch_is_not() {
+    let _words = crate::l10n::in_english();
     let sidebar = build(&state(), &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
     assert!(quick.iter().skip(1).all(|q| q.state == SidebarQuickState::Disabled));
@@ -184,6 +193,7 @@ fn with_no_document_the_formatting_quick_access_is_disabled_and_the_view_switch_
 
 #[test]
 fn the_status_slot_holds_the_shown_documents_save_and_its_page_count() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let sidebar = build(&st, &RefAny::new(()));
@@ -195,6 +205,7 @@ fn the_status_slot_holds_the_shown_documents_save_and_its_page_count() {
 
 #[test]
 fn the_sidebar_starts_where_the_state_says() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     st.sidebar = SidebarState::Expanded;
@@ -205,7 +216,7 @@ fn the_sidebar_starts_where_the_state_says() {
 
 #[test]
 fn a_pressed_pie_says_what_the_save_means_and_where_collaboration_stands() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let saved_note = status_notice("Alpha", DocSync::Saved, false);
     assert_eq!(saved_note, "Alpha: The document is saved on this device.");
     let collab = status_notice("Alpha", DocSync::Unsaved, true);

@@ -33,7 +33,7 @@ fn has_id(dom: &Dom, id: &AzString) -> bool {
 
 /// An app whose companion file said `stored`.
 fn app(stored: &Stored) -> AppState {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let s = app_with_file();
     s.companion.borrow_mut().apply_loaded(Loaded { text: Some(stored.to_json()), problem: None });
     s
@@ -66,6 +66,7 @@ fn any() -> RefAny {
 
 #[test]
 fn there_is_nothing_to_show_while_it_is_off_and_no_phone_is_kept() {
+    let _words = crate::l10n::in_english();
     let s = app(&Stored::default());
     assert!(phones_block(&s, &any()).is_none());
     assert!(pairing_bar(&s, &any()).is_none());
@@ -73,6 +74,7 @@ fn there_is_nothing_to_show_while_it_is_off_and_no_phone_is_kept() {
 
 #[test]
 fn the_phones_that_are_kept_are_listed_with_a_key_each_to_forget_them_even_while_it_is_off() {
+    let _words = crate::l10n::in_english();
     let mut stored = Stored::default();
     stored.phones = vec![TrustRecord::phone("a", "First phone"), TrustRecord::phone("b", "Second phone")];
     let s = app(&stored);
@@ -90,6 +92,7 @@ fn the_phones_that_are_kept_are_listed_with_a_key_each_to_forget_them_even_while
 
 #[test]
 fn while_the_address_is_not_known_there_is_no_key_to_pair_and_the_block_says_it_waits() {
+    let _words = crate::l10n::in_english();
     let s = app(&on());
     listening(&s, &net(), false);
     let block = phones_block(&s, &any()).expect("listening");
@@ -99,6 +102,7 @@ fn while_the_address_is_not_known_there_is_no_key_to_pair_and_the_block_says_it_
 
 #[test]
 fn with_an_address_and_room_the_key_that_makes_a_code_is_there_and_no_phone_is_said_to_be_paired() {
+    let _words = crate::l10n::in_english();
     let s = app(&on());
     listening(&s, &net(), true);
     let block = phones_block(&s, &any()).expect("listening");
@@ -108,6 +112,7 @@ fn with_an_address_and_room_the_key_that_makes_a_code_is_there_and_no_phone_is_s
 
 #[test]
 fn with_four_phones_paired_there_is_no_key_and_the_block_says_why() {
+    let _words = crate::l10n::in_english();
     let mut stored = on();
     stored.phones = (0..4).map(|i| TrustRecord::phone(&format!("p{i}"), "Phone")).collect();
     let s = app(&stored);
@@ -119,6 +124,7 @@ fn with_four_phones_paired_there_is_no_key_and_the_block_says_why() {
 
 #[test]
 fn an_open_code_is_shown_as_text_with_its_picture_and_the_keys_that_copy_and_close_it() {
+    let _words = crate::l10n::in_english();
     let s = app(&on());
     listening(&s, &net(), true);
     s.companion.borrow_mut().begin_pairing(61).expect("a code");
@@ -141,6 +147,7 @@ fn an_open_code_is_shown_as_text_with_its_picture_and_the_keys_that_copy_and_clo
 
 #[test]
 fn a_phone_that_asks_is_a_bar_with_its_name_the_six_digits_and_the_keys_that_say_yes_and_no() {
+    let _words = crate::l10n::in_english();
     let net = net();
     let s = app(&on());
     listening(&s, &net, true);
@@ -167,6 +174,7 @@ fn a_phone_that_asks_is_a_bar_with_its_name_the_six_digits_and_the_keys_that_say
 
 #[test]
 fn nothing_of_what_the_phones_obey_or_the_buttons_is_shown_while_it_is_off_and_no_phone_is_kept() {
+    let _words = crate::l10n::in_english();
     let s = app(&Stored::default());
     assert!(prefs_block(&s, &any()).is_none());
     assert!(buttons_block(&s, &any()).is_none());
@@ -174,6 +182,7 @@ fn nothing_of_what_the_phones_obey_or_the_buttons_is_shown_while_it_is_off_and_n
 
 #[test]
 fn once_it_is_on_there_is_a_row_for_each_setting_and_a_pair_of_fields_for_each_button() {
+    let _words = crate::l10n::in_english();
     let s = app(&on());
     let prefs = prefs_block(&s, &any()).expect("on");
     for index in 0..PREFS.len() {
@@ -191,6 +200,7 @@ fn once_it_is_on_there_is_a_row_for_each_setting_and_a_pair_of_fields_for_each_b
 
 #[test]
 fn the_phones_that_are_kept_are_enough_to_show_them_while_it_is_off() {
+    let _words = crate::l10n::in_english();
     let mut stored = Stored::default();
     stored.phones = vec![TrustRecord::phone("a", "Phone")];
     let s = app(&stored);

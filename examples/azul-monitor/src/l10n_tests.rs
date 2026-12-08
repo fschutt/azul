@@ -33,11 +33,11 @@ fn the_engine_gets_azmonitor_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azmonitor() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azmonitor-end-process"), "End Process");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azmonitor-end-process"), "Prozess beenden");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// The settings page shows AzMonitor's own category by its English name, which is its id too: no
@@ -49,9 +49,9 @@ fn the_settings_category_of_azmonitor_has_its_words() {
     for (tag, source) in [("en", EN), ("de", DE)] {
         assert!(source.contains(&format!("\n{key} = ")), "{tag} lacks {key}");
     }
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(named(app, "category", crate::APP_CATEGORIES[0]), "Monitor");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(named(app, "category", crate::APP_CATEGORIES[0]), "Überwachung");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }

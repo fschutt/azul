@@ -24,7 +24,7 @@ fn page_with(rows: Vec<Row>) -> Page {
 
 #[test]
 fn what_a_look_found_is_the_pages_and_the_look_is_over() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut page = Page {
         looking: true,
         ..Page::new("ada@example.org")
@@ -43,7 +43,7 @@ fn what_a_look_found_is_the_pages_and_the_look_is_over() {
 
 #[test]
 fn a_list_of_senders_that_cannot_be_used_is_said_and_keeps_the_page_empty() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut page = page_with(vec![row("inbox", 2, "pill@spam.example", Suggestion::ToJunk)]);
     page.found(Looked {
         learned: Err(String::from("not a list of senders")),
@@ -61,7 +61,7 @@ fn a_list_of_senders_that_cannot_be_used_is_said_and_keeps_the_page_empty() {
 
 #[test]
 fn a_look_that_failed_says_why_and_lists_nothing() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut page = page_with(vec![row("inbox", 2, "pill@spam.example", Suggestion::ToJunk)]);
     page.found(Looked {
         learned: Ok(Learned::default()),
@@ -98,7 +98,7 @@ fn following_a_suggestion_remembers_the_sender_either_way() {
 
 #[test]
 fn every_reason_the_page_can_show_is_a_key_of_the_resources() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for reason in [
         Reason::SenderAllowed,
         Reason::SenderBlocked,

@@ -131,7 +131,7 @@ fn the_samples_first_contacts_were_added_in_the_last_days_and_no_other() {
 
 #[test]
 fn the_rows_of_the_list_are_a_header_per_letter_and_the_contacts_of_the_view_in_order() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let app = sample_app();
     let list = app.list();
     assert_eq!(list.more, 0);
@@ -146,7 +146,7 @@ fn the_rows_of_the_list_are_a_header_per_letter_and_the_contacts_of_the_view_in_
 
 #[test]
 fn a_search_narrows_the_list_and_its_rows() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     app.query = "krug".to_string();
     let list = app.list();
@@ -156,7 +156,7 @@ fn a_search_narrows_the_list_and_its_rows() {
 
 #[test]
 fn recently_added_is_the_samples_dated_contacts_and_nothing_else() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     mark_sample_added(&mut app.book, now_secs());
     app.shown = Shown::Recent;
@@ -168,7 +168,7 @@ fn recently_added_is_the_samples_dated_contacts_and_nothing_else() {
 
 #[test]
 fn what_one_layout_reads_of_the_book_is_counted_once() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let app = sample_app();
     let facts = Facts::of(&app);
     assert_eq!(facts.counts.all, 300);
@@ -180,7 +180,7 @@ fn what_one_layout_reads_of_the_book_is_counted_once() {
 
 #[test]
 fn a_scroll_moves_the_selection_to_the_top_edge_and_a_click_holds_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     use azul_appkit::follow::Follow;
     let mut app = sample_app();
     let rows = app.list().rows;

@@ -38,7 +38,7 @@ fn state() -> AppState {
 
 #[test]
 fn the_first_slides_are_a_deck_of_the_file_with_its_id_and_title() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let easy = first_slides(&pptx_file(40), "d9", "My talk").expect("the first slides");
     assert_eq!(easy.total, 40);
     let deck = &easy.imported.deck;
@@ -51,7 +51,7 @@ fn the_first_slides_are_a_deck_of_the_file_with_its_id_and_title() {
 
 #[test]
 fn the_whole_file_has_all_its_slides_and_the_first_slides_are_the_start_of_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let file = pptx_file(40);
     let whole = storage::read_pptx(&file, "My talk".into(), "d9").expect("the whole file").imported;
     assert_eq!(whole.deck.slides.len(), 40);
@@ -64,7 +64,7 @@ fn the_whole_file_has_all_its_slides_and_the_first_slides_are_the_start_of_it() 
 
 #[test]
 fn a_file_that_is_no_powerpoint_file_fails_with_the_plain_sentence() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let refused = storage::read_pptx(b"plain text", "x".into(), "d9").map(|_| ()).unwrap_err();
     assert_eq!(t_text(&refused), "This is not an Office file.");
     let missing = read_first(Path::new("/there/is/no/such/file.pptx"), "d9", "x", &Token::free());
@@ -73,14 +73,14 @@ fn a_file_that_is_no_powerpoint_file_fails_with_the_plain_sentence() {
 
 #[test]
 fn a_small_file_opens_in_one_job_and_a_big_one_gets_its_first_slides() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(!wants_first_slides(EASY_FROM_BYTES - 1));
     assert!(wants_first_slides(EASY_FROM_BYTES));
 }
 
 #[test]
 fn the_first_slides_are_wanted_once_and_only_while_the_whole_file_is_pending() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(first_slides_are_wanted(true, false));
     assert!(!first_slides_are_wanted(true, true), "shown already");
     assert!(!first_slides_are_wanted(false, false), "the whole file got there first");
@@ -88,7 +88,7 @@ fn the_first_slides_are_wanted_once_and_only_while_the_whole_file_is_pending() {
 
 #[test]
 fn the_slide_on_the_canvas_stays_when_the_whole_deck_replaces_the_first_slides() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(kept_slide(0, 300), 0);
     assert_eq!(kept_slide(2, 300), 2);
     assert_eq!(kept_slide(5, 3), 2, "a deck with fewer slides: the last one");
@@ -97,7 +97,7 @@ fn the_slide_on_the_canvas_stays_when_the_whole_deck_replaces_the_first_slides()
 
 #[test]
 fn the_slide_list_says_how_many_slides_are_still_loading() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(loading_more(300, 3), 297);
     assert_eq!(loading_more(3, 3), 0);
     assert_eq!(loading_more(0, 3), 0, "a file that lists nothing leaves nothing to load");
@@ -105,7 +105,7 @@ fn the_slide_list_says_how_many_slides_are_still_loading() {
 
 #[test]
 fn a_deck_that_shows_the_first_slides_is_read_only_unchanged_and_not_written() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     let mut first = OpenDeck::new(Deck::new("d9", "Talk", Theme::office(), SlideSize::Wide), HashMap::new(), false);
     assert!(first.is_pristine(), "a blank deck nobody touched is replaced by the next deck that opens");
@@ -120,7 +120,7 @@ fn a_deck_that_shows_the_first_slides_is_read_only_unchanged_and_not_written() {
 
 #[test]
 fn the_commands_that_look_are_allowed_and_every_other_waits_for_the_whole_file() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for cmd in [Command::CloseDeck, Command::View(View::Sorter), Command::GoToSlide(1), Command::Zoom(10), Command::ZoomFit, Command::RibbonTab(2)] {
         assert!(!edits_the_deck(&cmd), "{cmd:?}");
     }
@@ -131,7 +131,7 @@ fn the_commands_that_look_are_allowed_and_every_other_waits_for_the_whole_file()
 
 #[test]
 fn pictures_are_decoded_a_few_at_a_time_in_the_order_of_the_deck() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut pending: Vec<(String, Vec<u8>)> = vec![("c".into(), vec![3]), ("b".into(), vec![0]), ("a".into(), vec![1, 1])];
     // `b` cannot be decoded: it is left out, and the others come in the order of the list (the last of `pending` first)
     let decode = |bytes: &[u8]| if bytes == [0] { None } else { Some(bytes.len()) };
@@ -145,7 +145,7 @@ fn pictures_are_decoded_a_few_at_a_time_in_the_order_of_the_deck() {
 
 #[test]
 fn the_status_line_says_what_is_opened() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let board = Board::default();
     let (_job, token) = board.start(VERB, "big_300.pptx", None);
     token.working("kit-job-word-unpacking");
@@ -155,7 +155,7 @@ fn the_status_line_says_what_is_opened() {
 
 #[test]
 fn closing_the_first_slides_cancels_the_opening_and_the_deck_goes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     let (first, _) = st.board.start(VERB, "big.pptx", None);
     let (whole, _) = st.board.start(VERB, "big.pptx", None);
@@ -196,7 +196,7 @@ fn temp_drive(tag: &str) -> azul_storage::LocalDrive {
 
 #[test]
 fn a_protected_file_is_refused_as_a_question_and_the_right_password_opens_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let asked = storage::read_pptx_with(LOCKED, "locked".into(), "d9", None).map(|_| ()).unwrap_err();
     assert_eq!(asked, Refusal::Encrypted);
     let wrong = storage::read_pptx_with(LOCKED, "locked".into(), "d9", Some("not-it")).map(|_| ()).unwrap_err();
@@ -220,7 +220,7 @@ fn only_a_protected_file_is_a_question() {
 
 #[test]
 fn the_job_of_a_protected_file_hands_the_question_back_and_not_a_failure() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let drive = temp_drive("asks");
     let bytes = Arc::new(LOCKED.to_vec());
     match read_whole(&drive, bytes.clone(), "d9", "locked".into(), None, &Token::free()) {
@@ -244,7 +244,7 @@ fn the_job_of_a_protected_file_hands_the_question_back_and_not_a_failure() {
 
 #[test]
 fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_first() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     ask_for_password(&mut st, &Refusal::Encrypted, "one.pptx".into(), Arc::new(vec![1]));
     let ask = st.password_ask.as_ref().expect("the dialog is open");
@@ -263,7 +263,7 @@ fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_fir
 #[test]
 fn a_file_whose_end_is_missing_opens_with_the_slides_that_are_whole_and_is_not_kept_as_the_original() {
     use azoffice::open::Origin;
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let file = pptx_file(5);
     // the list of the parts at the end of the zip is cut: every part itself is whole
     let cut = &file[..file.len() - 30];
@@ -293,7 +293,7 @@ const DECK_ODP: &[u8] = include_bytes!("../e2e_files/deck.odp");
 #[test]
 fn an_opendocument_presentation_opens_as_a_deck_and_says_it_was_converted() {
     use azoffice::open::Origin;
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let read = storage::read_pptx_with(DECK_ODP, "deck".into(), "d9", None).expect("an OpenDocument presentation opens");
     assert_eq!(read.origin, Origin::Legacy);
     assert_eq!(read.imported.deck.slides.len(), 2);

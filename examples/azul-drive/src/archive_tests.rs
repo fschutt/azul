@@ -242,10 +242,10 @@ fn the_words_tell_the_truth_in_english_and_german() {
 fn the_unpaid_promise_is_the_contracts_sentence_with_its_days() {
     use azcloud_kit::azlin_contract::{unpaid_promise, UNPAID_DAYS};
     use azul_appkit::l10n::{set_locale, t_phrase};
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let promise = crate::archive::promise_phrase();
     assert_eq!(t_phrase(&promise), unpaid_promise());
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     let versprechen = t_phrase(&promise);
     for days in [UNPAID_DAYS.grace, UNPAID_DAYS.read_only, UNPAID_DAYS.lock] {
         assert!(
@@ -253,7 +253,7 @@ fn the_unpaid_promise_is_the_contracts_sentence_with_its_days() {
             "{days}: {versprechen}"
         );
     }
-    set_locale("en-US");
+    let _language = set_locale("en-US");
     for ftl in [
         include_str!("../resources/en.ftl"),
         include_str!("../resources/de.ftl"),

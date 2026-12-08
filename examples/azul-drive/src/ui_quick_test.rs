@@ -75,7 +75,7 @@ fn a_command_that_cannot_run_is_dimmed_with_the_windows_reason() {
 /// A dimmed button's name is the command's and then the reason; a plain one's is the command's alone.
 #[test]
 fn a_dimmed_buttons_name_says_why() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let plain = name_of(Quick::Paste, None);
     assert!(!plain.contains(':'), "{plain}");
     let dimmed = name_of(Quick::Paste, Some("Nothing was copied."));

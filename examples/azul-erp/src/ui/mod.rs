@@ -281,7 +281,6 @@ fn import_read(s: &mut Erp, outcomes: &[FileOutcome]) {
 /// The window: the RecordsShell in the theme scope, the form, the guard.
 pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for every word this pass says.
-    l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());

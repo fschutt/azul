@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn the_strip_opens_on_music_and_moves_between_categories_and_items() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut f = StripFocus::default();
         assert_eq!(f.category().name, "music");
         assert_eq!(f.entry().action, Action::MusicLibrary);
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn every_item_does_something_or_says_why_not() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         for category in CATEGORIES {
             assert!(!category.entries.is_empty(), "{} has items", category.name);
             for e in category.entries {
@@ -331,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_pointer_or_an_action_focuses_an_item_clamped_into_the_strip() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut f = StripFocus::default();
         f.set(99, 99);
         assert_eq!(f.category().name, "tasks");

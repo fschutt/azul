@@ -8,9 +8,8 @@ fn ask() -> PasswordAsk {
     PasswordAsk::new("budget.xlsx", Arc::new(vec![1, 2, 3]))
 }
 
-fn english() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
-    crate::l10n::set_locale("en-US");
+fn english() -> crate::l10n::FluentWordsGuard {
+    crate::l10n::keep(&crate::l10n::sources(&[]))
 }
 
 #[test]
@@ -53,7 +52,7 @@ fn ok_with_nothing_typed_keeps_the_question_and_opens_nothing() {
 
 #[test]
 fn a_password_is_cut_at_the_most_office_takes_and_the_note_says_so() {
-    english();
+    let _words = english();
     let mut ask = ask();
     ask.type_text(&"ä".repeat(MAX_CHARS));
     assert_eq!(ask.typed().chars().count(), MAX_CHARS);
@@ -67,7 +66,7 @@ fn a_password_is_cut_at_the_most_office_takes_and_the_note_says_so() {
 
 #[test]
 fn the_note_after_a_wrong_password_goes_when_a_new_one_is_typed() {
-    english();
+    let _words = english();
     let mut ask = PasswordAsk::from_refusal(&Refusal::WrongPassword, "a.xls", Arc::new(Vec::new())).expect("asks");
     assert_eq!(ask.note().as_deref(), Some("That password does not open the file."));
     ask.type_text("n");
@@ -80,12 +79,12 @@ fn the_note_after_a_wrong_password_goes_when_a_new_one_is_typed() {
 
 #[test]
 fn the_prompt_names_the_file_in_english_and_german() {
-    english();
+    let _words = english();
     assert_eq!(ask().prompt(), "budget.xlsx is protected with a password. Enter the password to open it.");
-    crate::l10n::set_locale("de-DE");
+    let _language = crate::l10n::set_locale("de-DE");
     let german = ask().prompt();
     let title = crate::l10n::t("kit-office-password-title");
-    crate::l10n::set_locale("en-US");
+    let _language = crate::l10n::set_locale("en-US");
     assert_eq!(german, "budget.xlsx ist mit einem Passwort geschützt. Gib das Passwort ein, um die Datei zu öffnen.");
     assert_eq!(title, "Passwort");
 }

@@ -3942,7 +3942,6 @@ const PREVIEW_HEIGHT_PX: f32 = 168.0;
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for the text that is no DOM text node (titles, tooltips, menus);
     // reading it makes a language switch rebuild the window.
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
     let window = (info.get_window_width(), info.get_window_height());
@@ -4430,7 +4429,7 @@ pub fn start() {
         .as_deref()
         .and_then(|text| {
             // No window yet: the start thread keeps the words that name This PC and Quick access.
-            l10n::keep_for_start();
+            let _words = l10n::keep_for_start();
             browse::parse_path(text, &drive_names)
         })
         .unwrap_or(place);
@@ -4676,7 +4675,7 @@ pub fn start() {
     // not the colourful Haiku pack of `azul-appkit/haiku-icons`.
     azul_appkit::ui::remove_kit_icons(&mut config);
     // AzDrive's words, appkit's and the kit's error table for the engine's localization.
-    l10n::register(&mut config);
+    let _words = l10n::register(&mut config);
     // The design's typeface, Calmet UI (regular and italic): the app ships it, not libazul.
     // Its stack is `azul_fonts_calmet::STACK`.
     azul_fonts_calmet::register(&mut config);

@@ -12,7 +12,7 @@ fn drives() -> Vec<(String, String)> {
 fn a_place_named_at_the_start_is_parsed_with_the_words_kept() {
     // A new thread has no words, as the thread that starts the app has none.
     let found = std::thread::spawn(|| {
-        crate::l10n::keep_for_start();
+        let _words = crate::l10n::keep_for_start();
         let drives = drives();
         (
             browse::this_pc(),

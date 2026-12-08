@@ -83,7 +83,7 @@ fn a_deck_whose_first_write_is_on_its_way_stays_open_when_another_opens() {
 
 #[test]
 fn one_deck_more_than_the_most_is_refused_with_a_notice_and_nothing_opens() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     for i in 0..limits::MAX_OPEN_DECKS {
         assert!(open_deck(&mut st, deck(&format!("d{i}"), "Deck"), HashMap::new(), true));
@@ -135,7 +135,7 @@ fn a_new_slide_from_the_rails_plus_is_the_ribbons_new_slide() {
 
 #[test]
 fn the_command_collaboration_switches_it_for_the_shown_deck_and_says_the_sync_kit_is_not_there() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     assert!(open_deck(&mut st, deck("a", "Alpha"), HashMap::new(), true));
     assert!(open_deck(&mut st, deck("b", "Beta"), HashMap::new(), true));

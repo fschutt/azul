@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn the_stopwatch_shows_hundredths_and_always_the_hours() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(stopwatch(0), "00:00:00.00");
         assert_eq!(stopwatch(257_369), "00:04:17.36", "hundredths are cut, not rounded");
         assert_eq!(stopwatch(3_723_450), "01:02:03.45");
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn a_lap_shows_hours_only_once_there_are_some() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(lap(51_120), "00:51.12");
         assert_eq!(lap(257_360), "04:17.36");
         assert_eq!(lap(3_723_450), "1:02:03.45");
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_countdown_rounds_up_to_the_second() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(countdown(347_001), "05:48");
         assert_eq!(countdown(348_000), "05:48");
         assert_eq!(countdown(1), "00:01");
@@ -176,7 +176,7 @@ mod tests {
 
     #[test]
     fn a_time_of_day_reads_in_24_or_12_hours() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(clock(6, 30, false), "06:30");
         assert_eq!(clock(6, 30, true), "6:30 AM");
         assert_eq!(clock(0, 5, true), "12:05 AM");
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn how_long_until_reads_in_days_hours_and_minutes() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(until(20_000), "less than a minute");
         assert_eq!(until(3 * 60_000 + 59_000), "3 min", "minutes are cut");
         assert_eq!(until((15 * 60 + 58) * 60_000), "15 h 58 min");
@@ -197,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_city_offset_reads_in_hours() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(offset_difference(0), "same time");
         assert_eq!(offset_difference(420), "+7 h");
         assert_eq!(offset_difference(-360), "-6 h");
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn a_length_reads_in_minutes_and_hours() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(minutes(1), "1 min");
         assert_eq!(minutes(25), "25 min");
         assert_eq!(minutes(60), "1 h");

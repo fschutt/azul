@@ -107,7 +107,7 @@ mod structure {
     const PLACEHOLDER: &str = "Start writing...";
 
     fn state(markdown: &str) -> AppState {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut st = AppState::new(RefAny::new(()), PathBuf::from("data"), false);
         st.open.push(DocumentModel::from_doc(
             crate::model::new_document_id(),
@@ -143,6 +143,7 @@ mod structure {
 
     #[test]
     fn a_blank_documents_phone_page_is_one_page_that_says_where_to_write() {
+        let _words = crate::l10n::in_english();
         let dom = document_area(&RefAny::new(()), &state(""), phone());
         assert_eq!(dom.children.as_ref().len(), 1, "one page in the scroller: the page of a writer");
         assert!(says_where_to_write(&dom), "it says Start writing...");
@@ -150,6 +151,7 @@ mod structure {
 
     #[test]
     fn a_document_with_text_has_no_placeholder() {
+        let _words = crate::l10n::in_english();
         let dom = document_area(&RefAny::new(()), &state("Dear Ada,\n\nthe engine is ready."), phone());
         assert_eq!(dom.children.as_ref().len(), 1, "the page is still the one page");
         assert!(!says_where_to_write(&dom), "the text is the page now");
@@ -157,6 +159,7 @@ mod structure {
 
     #[test]
     fn the_flow_of_a_blank_document_on_a_desktop_says_where_to_write_too() {
+        let _words = crate::l10n::in_english();
         let dom = document_area(&RefAny::new(()), &state(""), desktop());
         assert_eq!(dom.children.as_ref().len(), 1);
         assert!(says_where_to_write(&dom));
@@ -164,6 +167,7 @@ mod structure {
 
     #[test]
     fn the_page_layout_of_a_blank_document_has_no_overlay() {
+        let _words = crate::l10n::in_english();
         // a wide window with the page layout asked for shows the A4 sheet, with the caret of the focused editor
         let mut st = state("");
         st.view = View::Pages;
@@ -180,6 +184,7 @@ mod structure {
 
     #[test]
     fn the_phones_page_preview_has_a_read_only_sheet_per_page_and_no_text_to_type_in() {
+        let _words = crate::l10n::in_english();
         let mut st = state(TWO_PAGES);
         st.view = View::Pages;
         st.open[0].pages = crate::paginate::Pages { generation: 1, starts: vec![(0, 0), (2, 0)] };
@@ -191,6 +196,7 @@ mod structure {
 
     #[test]
     fn the_desktops_page_layout_keeps_its_editing_pages() {
+        let _words = crate::l10n::in_english();
         let mut st = state(TWO_PAGES);
         st.view = View::Pages;
         st.open[0].pages = crate::paginate::Pages { generation: 1, starts: vec![(0, 0), (2, 0)] };
@@ -202,7 +208,7 @@ mod structure {
 
     #[test]
     fn no_open_document_is_the_empty_state_with_its_action() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let st = AppState::new(RefAny::new(()), PathBuf::from("data"), false);
         let dom = document_area(&RefAny::new(()), &st, desktop());
         let mut all = Vec::new();

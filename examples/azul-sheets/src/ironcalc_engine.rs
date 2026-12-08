@@ -1202,7 +1202,7 @@ mod tests {
             .unwrap();
         let list = e.conditional_formats(0);
         assert_eq!(list.len(), 1);
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let said = azul_appkit::l10n::t_text(&list[0].description);
         assert_eq!((list[0].area, said.as_str()), (area, "Cell value > 5"));
         assert_eq!(e.cell_style(at(1, 1)).fill, None, "1 is not > 5");

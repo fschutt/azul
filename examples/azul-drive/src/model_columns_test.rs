@@ -70,7 +70,7 @@ fn the_type_column_is_one_toggle_away() {
 #[test]
 fn columns_can_be_added_resized_and_sized_to_fit() {
     // The titles are measured as the window says them: in English here.
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut columns = ColumnLayout::default();
     columns.toggle(Column::Path);
     assert!(columns.visible().contains(&Column::Path));
@@ -172,7 +172,7 @@ fn the_columns_round_trip_through_the_settings_file() {
 /// kind (the column is only off, the text is there for Sort by Type and the panes).
 #[test]
 fn the_cells_say_the_short_date_and_the_kind() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     // 12 October 2009, 17:50 UTC: the 12th or the 13th in a zone, whichever this computer is in.
     let old = file("lake-house.png", 1_600, 1_255_369_830);
     let date = cell_text(&old, Column::Modified, true);
