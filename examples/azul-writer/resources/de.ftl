@@ -150,7 +150,6 @@ azwriter-outline-title = Gliederung
 azwriter-outline-more = { $count } weitere Überschriften
 azwriter-pages-title = Seiten
 azwriter-page-row = Seite { $page }
-azwriter-styles-title = Formatvorlagen
 azwriter-status-pages-label = Seiten
 azwriter-status-pages-detail = { $pages ->
     [one] Das Dokument hat 1 Seite.

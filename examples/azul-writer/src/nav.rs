@@ -1,7 +1,7 @@
 //! What the sidebar's own sections list and how its rows are told apart: the OUTLINE (the
-//! headings of the shown document), the PAGES (of the print layout) and the STYLES. Plain
-//! planning over the document, no widgets: the tags of the rows, what a tag stands for, how deep
-//! a heading stands. `ui_sidebar` turns it into the sidebar's rows and runs what it reports.
+//! headings of the shown document) and the PAGES (of the print layout). The styles are the Home
+//! tab's gallery, not a section of the sidebar. Plain planning over the document, no widgets: the
+//! tags of the rows, what a tag stands for, how deep a heading stands. `ui_sidebar` turns it into the sidebar's rows and runs what it reports.
 //!
 //! The open documents' rows and their tags are azul-appkit's (`azul_appkit::docs`); everything
 //! here starts at its `APP_TAG_BASE`, in ranges of their own that do not meet.
@@ -9,8 +9,6 @@
 use azul::widgets::{RichBlockKind, RichTextDoc};
 use azul_appkit::docs::{shown_name, APP_TAG_BASE};
 
-/// The tag of the first style row; the n-th is `STYLE_BASE + n`.
-pub const STYLE_BASE: usize = APP_TAG_BASE;
 /// The tag of the first outline row.
 pub const OUTLINE_BASE: usize = APP_TAG_BASE + 1_000;
 /// The tag of the first page row.
@@ -70,21 +68,6 @@ pub fn outline(doc: &RichTextDoc, untitled: &str) -> Outline {
         })
         .collect();
     Outline { rows, hidden }
-}
-
-/// The tag of the style row `index`.
-#[must_use]
-pub const fn style_tag(index: usize) -> usize {
-    STYLE_BASE + index
-}
-
-/// The style a tag names (an index into the ribbon's styles); `None` for any other tag.
-#[must_use]
-pub const fn style_of_tag(tag: usize, styles: usize) -> Option<usize> {
-    match tag.checked_sub(STYLE_BASE) {
-        Some(index) if index < styles && tag < OUTLINE_BASE => Some(index),
-        _ => None,
-    }
 }
 
 /// The tag of the outline row `index`.

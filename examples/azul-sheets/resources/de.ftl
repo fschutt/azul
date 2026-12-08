@@ -79,7 +79,6 @@ azsheets-sheets-title = Blätter
 azsheets-names-title = Namen
 azsheets-name-no-target = Dieser Name ist eine Formel, kein Bereich: es gibt nichts anzuspringen.
 azsheets-quick-fill = Füllfarbe
-azsheets-quick-sum = Summe
 azsheets-quick-percent = Prozent
 azsheets-quick-undo = Rückgängig
 azsheets-quick-chart = Diagramm

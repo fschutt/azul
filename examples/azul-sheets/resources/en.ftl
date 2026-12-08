@@ -79,7 +79,6 @@ azsheets-sheets-title = Sheets
 azsheets-names-title = Names
 azsheets-name-no-target = This name is a formula, not a range: there is nothing to go to.
 azsheets-quick-fill = Fill colour
-azsheets-quick-sum = Sum
 azsheets-quick-percent = Percent
 azsheets-quick-undo = Undo
 azsheets-quick-chart = Chart

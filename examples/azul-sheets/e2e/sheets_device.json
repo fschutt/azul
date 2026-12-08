@@ -301,5 +301,80 @@
     "op": "take_screenshot"
    }
   ]
+ },
+ {
+  "name": "azsheets_device_diet",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "description": "AzSheets on a phone, as the device is: the rail holds what the Home band's quadrant has not (not the sum of the band's quadrant), the last button is the nearest the thumb, and the drawer has no Styles section and no invitation to share on a row. Two pictures.",
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 8000
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-quick-button:last-child"
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Chart\""
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-sidebar-toggle"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 8000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "not_contains": "\"name\":\"Styles\""
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-sidebar-collab"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
  }
 ]

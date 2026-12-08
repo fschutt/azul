@@ -3,13 +3,9 @@
 use super::*;
 
 #[test]
-fn the_rail_has_the_five_buttons_of_the_card_in_its_order_with_undo_nearest_the_thumb() {
-    assert_eq!(
-        SHOW_QUICK,
-        [Quick::NewSlide, Quick::Layout, Quick::ThemeColour, Quick::Play, Quick::Undo]
-    );
-    assert_eq!(SHOW_QUICK.last(), Some(&Quick::Undo), "the last button is the nearest to the thumb");
-    assert_eq!(SHOW_QUICK.first(), Some(&Quick::NewSlide));
+fn the_rail_has_the_theme_colour_alone_because_the_band_has_the_other_four() {
+    assert_eq!(SHOW_QUICK, [Quick::ThemeColour]);
+    assert_eq!(SHOW_QUICK.last(), Some(&Quick::ThemeColour), "the last button is the nearest to the thumb");
 }
 
 #[test]

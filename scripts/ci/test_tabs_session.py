@@ -321,6 +321,21 @@ class DocAppsPhoneJobTests(unittest.TestCase):
                     self.assertNotIn((grid, "width", old), measured, path)
             self.assertFalse((root / f"azul-{stem}" / "e2e" / f"{stem}_long_title.json").exists(), stem)
 
+    def test_the_diet_scenarios_count_the_rail_and_look_for_no_mark_on_a_saved_row(self):
+        import json
+        root = HERE.parent.parent / "examples"
+        # the buttons of the rail at 915 px: the Home band's quadrant is not offered again
+        for stem, quick in (("writer", 4), ("sheets", 5), ("show", 1)):
+            path = root / f"azul-{stem}" / "e2e" / f"{stem}_diet.json"
+            steps = [step for test in json.loads(path.read_text(encoding="utf-8")) for step in test["steps"]]
+            counted = [step["expected"] for step in steps if step["op"] == "assert_node_count" and step["selector"].endswith("-quick-button")]
+            self.assertEqual(counted[0], quick, path)
+            self.assertEqual(counted[-1], quick, "the same again after a shorter window")
+            self.assertIn({"op": "assert_not_exists", "selector": ".__azul-native-sidebar-collab"}, steps, path)
+            self.assertIn({"op": "assert_response", "not_contains": "\"name\":\"Styles\""}, steps, path)
+            device = json.loads((root / f"azul-{stem}" / "e2e" / f"{stem}_device.json").read_text(encoding="utf-8"))
+            self.assertIn(f"az{stem}_device_diet", [test["name"] for test in device])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

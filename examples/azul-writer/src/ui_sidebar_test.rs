@@ -41,7 +41,7 @@ fn with_nothing_open_the_sidebar_is_the_list_of_open_documents_and_its_new_row_a
 }
 
 #[test]
-fn every_open_document_is_a_row_with_its_pie_and_its_collaboration_icon() {
+fn every_open_document_is_a_row_and_only_news_is_marked_on_it() {
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     st.open.push(saved("b", "# Beta\n"));
@@ -55,14 +55,15 @@ fn every_open_document_is_a_row_with_its_pie_and_its_collaboration_icon() {
     assert_eq!(rows[0].tag, docs::doc_tag(0));
     assert_eq!(rows[1].tag, docs::doc_tag(1));
     assert!(!rows[0].selected && rows[1].selected, "the shown document is the selected row");
-    assert!(rows[0].has_pie() && rows[1].has_pie());
-    assert_eq!(rows[0].collab, SidebarCollab::Off);
-    assert_eq!(rows[1].collab, SidebarCollab::On);
+    assert!(!rows[0].has_pie() && !rows[1].has_pie(), "a saved document carries no pie");
+    assert_eq!(rows[0].collab, SidebarCollab::None, "a document that is not shared carries no invitation");
+    assert_eq!(rows[1].collab, SidebarCollab::On, "a shared one carries the people glyph");
+    assert_eq!(rows[0].tooltip.as_str(), "Alpha, Saved", "the state stays in the name the rail and a long press say");
     assert!(rows[0].is_rail_button() && rows[1].is_rail_button(), "the rail keeps the documents' icons");
 }
 
 #[test]
-fn a_documents_pie_is_full_and_green_when_it_is_saved_and_a_wedge_when_it_has_changes() {
+fn a_document_has_a_pie_only_when_it_has_changes() {
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     st.open.push(DocumentModel::from_doc(
@@ -72,8 +73,9 @@ fn a_documents_pie_is_full_and_green_when_it_is_saved_and_a_wedge_when_it_has_ch
     ));
     let sidebar = build(&st, &RefAny::new(()));
     let rows = rows_of(&sidebar, 0);
-    assert_eq!(rows[0].pie_fraction, 1.0);
-    assert!(rows[1].pie_fraction < 1.0, "unsaved changes are a wedge: {}", rows[1].pie_fraction);
+    assert!(!rows[0].has_pie(), "saved: nothing to show");
+    assert!(rows[1].has_pie() && rows[1].pie_fraction < 1.0, "unsaved changes are a wedge: {}", rows[1].pie_fraction);
+    assert_eq!(rows[1].tooltip.as_str(), "Typed, Unsaved changes", "and the state is in its name");
 }
 
 #[test]
@@ -81,7 +83,7 @@ fn the_outline_lists_the_headings_and_a_document_without_one_has_no_outline_sect
     let mut st = state();
     st.open.push(saved("a", "# Title\n\ntext\n\n## One\n\nmore\n\n## Two\n"));
     let sidebar = build(&st, &RefAny::new(()));
-    assert_eq!(titles(&sidebar), vec!["Open documents", "Outline", "Styles"]);
+    assert_eq!(titles(&sidebar), vec!["Open documents", "Outline"]);
     let outline = rows_of(&sidebar, 1);
     let labels: Vec<&str> = outline.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels, vec!["Title", "One", "Two"]);
@@ -89,7 +91,7 @@ fn the_outline_lists_the_headings_and_a_document_without_one_has_no_outline_sect
     assert!(outline.iter().all(|r| !r.is_rail_button()), "an outline row is no button of the rail");
 
     st.open[0] = saved("a", "just words\n");
-    assert_eq!(titles(&build(&st, &RefAny::new(()))), vec!["Open documents", "Styles"]);
+    assert_eq!(titles(&build(&st, &RefAny::new(()))), vec!["Open documents"]);
 }
 
 #[test]
@@ -108,30 +110,55 @@ fn the_pages_are_listed_in_the_page_layout_only() {
 }
 
 #[test]
-fn the_styles_are_the_ribbons_six_with_the_carets_style_selected() {
+fn the_styles_are_the_home_tabs_gallery_and_no_section_of_the_sidebar() {
     let mut st = state();
     st.open.push(saved("a", "## Heading\n"));
+    st.view = View::Pages;
     let sidebar = build(&st, &RefAny::new(()));
-    let at = titles(&sidebar).iter().position(|t| t == "Styles").expect("a Styles section");
-    let rows = rows_of(&sidebar, at);
-    let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-    assert_eq!(labels, vec!["Normal", "Heading 1", "Heading 2", "Heading 3", "Quote", "Code"]);
-    assert_eq!(rows.iter().position(|r| r.selected), Some(2), "the caret starts in the heading 2 of block 0");
+    assert_eq!(titles(&sidebar), vec!["Open documents", "Outline", "Pages"], "no Styles section in the flow or in the pages");
 }
 
 #[test]
-fn the_rails_quick_access_is_the_view_switch_then_the_formatting_and_ends_with_bold_nearest_the_thumb() {
+fn the_rails_quick_access_is_the_view_switch_then_the_size_the_marker_and_the_ink_nearest_the_thumb() {
     let mut st = state();
     st.open.push(saved("a", "# Alpha\n"));
     let sidebar = build(&st, &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
-    assert_eq!(quick.len(), RAIL.len() + 1, "the formatting and the view switch");
+    assert_eq!(quick.len(), 4, "the view switch, the size, the marker and the ink");
+    assert_eq!(quick.len(), RAIL.len() + 1);
     assert_eq!(quick.first().map(|q| q.tag), Some(VIEW_TAG), "the view switch is the top button");
-    assert_eq!(quick.get(1).map(|q| q.label.as_str()), Some("Undo"));
-    assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Bold"));
-    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::Bold.tag()));
+    assert_eq!(quick.get(1).map(|q| q.label.as_str()), Some("Larger text"));
+    assert_eq!(quick.get(2).map(|q| q.label.as_str()), Some("Highlight"));
+    assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Text colour"));
+    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::FontColor.tag()));
     assert!(quick.iter().skip(1).all(|q| q.tag < flow::TAG_LIMIT), "the kit's tags are below the limit");
     assert_eq!(VIEW_TAG, flow::TAG_LIMIT, "the app's own tags start at the limit");
+}
+
+#[test]
+fn nothing_stands_twice_on_one_screen_the_rail_has_none_of_the_bands_four_buttons() {
+    for quick in crate::ui_location::BAND_QUICK {
+        assert!(!RAIL.contains(&quick), "{quick:?} is in the band's grid and in the rail");
+    }
+}
+
+#[test]
+fn a_short_phone_keeps_the_view_switch_and_the_last_buttons_and_a_desktop_keeps_all() {
+    let mut st = state();
+    st.open.push(saved("a", "# Alpha\n"));
+    let note = azul_appkit::rail_budget_rules::RailNote::default();
+    let names = |budget: usize| -> Vec<String> {
+        azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), OWN_QUICK, budget, "AzWriter", &note)
+            .quick_access
+            .as_slice()
+            .iter()
+            .map(|q| q.label.as_str().to_string())
+            .collect()
+    };
+    assert_eq!(names(5), ["Page layout", "Larger text", "Highlight", "Text colour"], "a Pixel 8 (five): all four");
+    assert_eq!(names(3), ["Page layout", "Highlight", "Text colour"], "three: the size goes");
+    assert_eq!(names(1), ["Page layout"], "one: the view switch alone, a phone has no other way to switch the view");
+    assert_eq!(names(0), ["Page layout"]);
 }
 
 #[test]

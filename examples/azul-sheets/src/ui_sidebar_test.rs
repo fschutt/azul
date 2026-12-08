@@ -44,7 +44,7 @@ fn the_sidebar_starts_with_the_open_workbooks_and_their_new_row_and_nothing_else
 }
 
 #[test]
-fn every_open_workbook_is_a_row_with_its_pie_and_its_collaboration_icon() {
+fn every_open_workbook_is_a_row_and_only_news_is_marked_on_it() {
     let mut s = state();
     s.doc.title = "Budget".to_string();
     s.blank = false;
@@ -57,9 +57,10 @@ fn every_open_workbook_is_a_row_with_its_pie_and_its_collaboration_icon() {
     assert_eq!(rows[0].label.as_str(), "Budget");
     assert_eq!(rows[1].label.as_str(), "Prices");
     assert!(!rows[0].selected && rows[1].selected);
-    assert!(rows[0].has_pie() && rows[1].has_pie());
-    assert_eq!(rows[0].collab, SidebarCollab::Off);
-    assert_eq!(rows[1].collab, SidebarCollab::On);
+    assert!(!rows[0].has_pie() && !rows[1].has_pie(), "a saved workbook carries no pie");
+    assert_eq!(rows[0].collab, SidebarCollab::None, "a workbook that is not shared carries no invitation");
+    assert_eq!(rows[1].collab, SidebarCollab::On, "a shared one carries the people glyph");
+    assert!(rows[0].tooltip.as_str().starts_with("Budget, "), "the state stays in the name the rail and a long press say: {}", rows[0].tooltip.as_str());
     assert!(rows[0].is_rail_button() && rows[1].is_rail_button(), "the rail keeps the workbooks' icons");
 }
 
@@ -122,6 +123,7 @@ fn the_tags_of_the_documents_the_sheets_and_the_names_never_meet() {
 fn the_rails_quick_access_ends_with_the_chart_nearest_the_thumb() {
     let sidebar = build(&state(), &RefAny::new(()));
     let quick = sidebar.quick_access.as_slice();
+    assert_eq!(quick.len(), 5, "fill, percent, undo, the function catalogue and the chart");
     assert_eq!(quick.len(), QUICK.len());
     assert_eq!(quick.first().map(|q| q.label.as_str()), Some("Fill colour"));
     assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Chart"));
@@ -135,7 +137,7 @@ fn only_the_fill_shows_the_colour_it_applies_under_its_icon() {
         assert_eq!(action.swatch.into_option().is_some(), quick.swatch().is_some(), "{quick:?}");
     }
     assert!(Quick::Fill.swatch().is_some());
-    assert!(Quick::Sum.swatch().is_none());
+    assert!(Quick::Percent.swatch().is_none());
 }
 
 #[test]
@@ -148,12 +150,33 @@ fn every_quick_action_has_its_own_tag_runs_the_ribbons_command_and_is_decoded_ba
         }
     }
     assert_eq!(Quick::of_tag(0), None);
-    assert_eq!(Quick::Sum.action(), Action::AutoSum);
     assert_eq!(Quick::Undo.action(), Action::Undo);
     assert_eq!(Quick::Chart.action(), Action::Chart);
     assert_eq!(Quick::Percent.action(), Action::FormatPercent);
     assert_eq!(Quick::Fill.action(), Action::FillYellow);
     assert_eq!(Quick::Function.action(), Action::InsertFunction, "the function catalogue left the band for the rail");
+}
+
+#[test]
+fn nothing_stands_twice_on_one_screen_no_quick_action_runs_the_sum_of_the_bands_quadrant() {
+    assert!(QUICK.iter().all(|quick| quick.action() != Action::AutoSum));
+}
+
+#[test]
+fn a_short_phone_keeps_the_last_quick_buttons_and_the_chart_stays_at_every_height() {
+    let note = azul_appkit::rail_budget_rules::RailNote::default();
+    let names = |budget: usize| -> Vec<String> {
+        azul_appkit::rail_budget::fit_to(build(&state(), &RefAny::new(())), 0, budget, "AzSheets", &note)
+            .quick_access
+            .as_slice()
+            .iter()
+            .map(|q| q.label.as_str().to_string())
+            .collect()
+    };
+    assert_eq!(names(5).len(), 5, "a Pixel 8 (five): all");
+    assert_eq!(names(3), ["Undo", "Insert function", "Chart"]);
+    assert_eq!(names(1), ["Chart"]);
+    assert!(names(0).is_empty());
 }
 
 #[test]

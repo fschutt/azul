@@ -1,7 +1,7 @@
 //! AzWriter: a Word-style document editor on the public azul API.
 //!
 //! The window is azul's `AppFrame` (`WindowDecorations::NoTitle`): a full-height SIDEBAR that lists
-//! the open documents (each with its sync pie and its collaboration icon, UI only) and, collapsed to
+//! the open documents (a row is marked only for news: an unsaved document's sync pie, a shared one's people glyph; UI only) and, collapsed to
 //! the 18 px rail, carries the formatting quick access at the bottom where the thumb is; the tab
 //! RIBBON whose tabs are the title bar (File shows the location of the document, then Home, Insert,
 //! Layout, Review, View); the text, which FLOWS like a mobile Markdown editor (the page layout is a

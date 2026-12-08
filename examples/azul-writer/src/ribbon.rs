@@ -52,8 +52,8 @@ impl RibbonCommand for Command {
     }
 }
 
-/// The paragraph styles of the gallery and of the sidebar's Styles section (their names keys of the
-/// resources, the CSS of their sample), in their order.
+/// The paragraph styles of the Home tab's gallery (their names keys of the resources, the CSS of
+/// their sample), in their order.
 pub static STYLES: [(&str, &str); 6] = [
     ("azwriter-style-normal", "font-size: 13px;"),
     ("azwriter-style-heading-1", "font-size: 17px; font-weight: bold;"),

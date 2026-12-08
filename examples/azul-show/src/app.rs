@@ -406,6 +406,8 @@ pub struct AppState {
     pub thumbs: bool,
     /// The state of the sidebar: the rail (a phone starts there), expanded (a desktop starts so).
     pub sidebar: SidebarState,
+    /// How many quick buttons the phone's rail left out the last time (said once per change).
+    pub rail_note: azul_appkit::rail_budget_rules::RailNote,
     /// The form (phone or not) the sidebar's state and the thumbnails were last decided for (`shell::follow_form_factor`).
     pub form_seen: Option<bool>,
     /// Whether the last layout was a phone's (an event handler asks what the layout decided).
@@ -516,6 +518,7 @@ impl AppState {
             notes_size: 0.0,
             thumbs: true,
             sidebar: SidebarState::Rail,
+            rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
             form_seen: None,
             phone: false,
             sheet_deck: None,

@@ -150,7 +150,6 @@ azwriter-outline-title = Outline
 azwriter-outline-more = { $count } more headings
 azwriter-pages-title = Pages
 azwriter-page-row = Page { $page }
-azwriter-styles-title = Styles
 azwriter-status-pages-label = Pages
 azwriter-status-pages-detail = { $pages ->
     [one] The document has 1 page.

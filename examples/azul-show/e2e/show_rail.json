@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzShow's sidebar on a desktop (a CPU render at rest), in this order: 1 Flora light 1280 x 800 with the sidebar open (the open decks, the slides), 2 collapsed to the 18 px rail (the open decks' icons at the top, the quick access at the bottom: a new slide, the next layout, the next theme colour, the show, undo), 3 the rail dark, 4 open again.",
+    "description": "AzShow's sidebar on a desktop (a CPU render at rest), in this order: 1 Flora light 1280 x 800 with the sidebar open (the open decks, the slides), 2 collapsed to the 18 px rail (the open decks' icons at the top, the quick access at the bottom: the next theme colour, the one button the Home band does not have), 3 the rail dark, 4 open again.",
     "steps": [
       {
         "op": "set_system_language",

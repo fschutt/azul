@@ -1,0 +1,167 @@
+[
+ {
+  "name": "azsheets_diet_phone",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzSheets on a Pixel 8: the rail holds fill colour, percent, undo, the function catalogue and the chart (the sum is in the Home band's quadrant): five; a window of 700 px holds three (the first two go), one of 500 px the chart alone, and back at 915 px all five. The drawer shows no pie and no invitation to share on a saved workbook that is not shared.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_node_count",
+    "selector": ".__azul-native-sidebar-quick-button",
+    "expected": 5
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Fill colour\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Percent\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Undo\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Insert function\""
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"name\":\"Chart\""
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 700
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_node_count",
+    "selector": ".__azul-native-sidebar-quick-button",
+    "expected": 3
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 500
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_node_count",
+    "selector": ".__azul-native-sidebar-quick-button",
+    "expected": 1
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_node_count",
+    "selector": ".__azul-native-sidebar-quick-button",
+    "expected": 5
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-sidebar-toggle"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "get_accessibility_tree"
+   },
+   {
+    "op": "assert_response",
+    "not_contains": "\"name\":\"Styles\""
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-sidebar-row"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-sidebar-collab"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": ".__azul-native-sidebar-row-pie"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

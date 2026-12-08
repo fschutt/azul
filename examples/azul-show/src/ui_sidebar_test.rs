@@ -59,7 +59,7 @@ fn with_nothing_open_the_sidebar_is_the_list_of_open_decks_and_its_new_row_alone
 }
 
 #[test]
-fn every_open_deck_is_a_row_with_its_pie_and_its_collaboration_icon() {
+fn every_open_deck_is_a_row_and_only_news_is_marked_on_it() {
     let mut st = state();
     st.open.push(deck("a", "release.show", &["Title"]));
     st.open.push(deck("b", "pitch.show", &["Title"]));
@@ -73,11 +73,11 @@ fn every_open_deck_is_a_row_with_its_pie_and_its_collaboration_icon() {
     assert_eq!(rows[0].tag, docs::doc_tag(0));
     assert_eq!(rows[1].tag, docs::doc_tag(1));
     assert!(!rows[0].selected && rows[1].selected, "the shown deck is the selected row");
-    assert!(rows[0].has_pie() && rows[1].has_pie());
-    assert_eq!(rows[0].pie_fraction, 1.0, "saved: a full pie");
-    assert!(rows[1].pie_fraction < 1.0, "changed: a wedge");
-    assert_eq!(rows[0].collab, SidebarCollab::Off);
-    assert_eq!(rows[1].collab, SidebarCollab::On);
+    assert!(!rows[0].has_pie(), "saved: no pie, a saved deck has nothing to say");
+    assert!(rows[1].has_pie() && rows[1].pie_fraction < 1.0, "changed: a wedge");
+    assert_eq!(rows[0].collab, SidebarCollab::None, "not shared: no invitation");
+    assert_eq!(rows[1].collab, SidebarCollab::On, "shared: the people glyph");
+    assert_eq!(rows[0].tooltip.as_str(), "release.show, Saved", "the state stays in the name");
     assert!(rows[0].is_rail_button() && rows[1].is_rail_button(), "the rail keeps the decks' icons");
 }
 
@@ -126,28 +126,23 @@ fn a_deck_of_more_slides_than_the_cap_lists_the_cap_and_says_how_many_it_leaves_
 }
 
 #[test]
-fn the_rails_quick_access_is_the_five_of_the_card_with_undo_nearest_the_thumb() {
+fn the_rails_quick_access_is_the_theme_colour_alone_and_nothing_stands_twice() {
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
     let labels: Vec<&str> = quick.iter().map(|q| q.label.as_str()).collect();
-    assert_eq!(labels, vec!["New Slide", "Next layout", "Next theme colour", "Start the show", "Undo"]);
-    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::Undo.tag()));
+    assert_eq!(labels, vec!["Next theme colour"], "a new slide, the next layout, the show and undo are the band's quadrant");
+    assert_eq!(quick.last().map(|q| q.tag), Some(Quick::ThemeColour.tag()));
     assert!(quick.iter().all(|q| q.tag < TAG_LIMIT));
     assert_eq!(TAG_LIMIT, azul_appkit::flow_rules::TAG_LIMIT, "the same limit the kit's quick buttons keep");
 }
 
 #[test]
-fn undo_waits_for_an_edit_and_the_rest_are_ready_while_a_deck_is_open() {
+fn the_theme_colour_is_ready_while_a_deck_is_open() {
     let mut st = state();
+    assert_eq!(quick_state(Quick::ThemeColour, &st), SidebarQuickState::Disabled, "no deck");
     st.open.push(deck("a", "d", &["Title"]));
-    assert_eq!(quick_state(Quick::NewSlide, &st), SidebarQuickState::Plain);
-    assert_eq!(quick_state(Quick::Layout, &st), SidebarQuickState::Plain);
     assert_eq!(quick_state(Quick::ThemeColour, &st), SidebarQuickState::Plain);
-    assert_eq!(quick_state(Quick::Play, &st), SidebarQuickState::Plain);
-    assert_eq!(quick_state(Quick::Undo, &st), SidebarQuickState::Disabled, "nothing to undo yet");
-    st.open[0].editor.new_slide(LayoutKind::TitleOnly);
-    assert_eq!(quick_state(Quick::Undo, &st), SidebarQuickState::Plain);
 }
 
 #[test]
@@ -161,34 +156,28 @@ fn with_no_deck_the_quick_access_is_disabled() {
 }
 
 #[test]
-fn a_deck_at_the_slide_cap_cannot_take_a_new_slide_from_the_rail() {
-    let mut st = state();
-    st.open.push(deck("a", "d", &["Only"]));
-    let first = st.open[0].editor.deck.slides[0].clone();
-    while st.open[0].editor.deck.slides.len() < limits::MAX_SLIDES {
-        st.open[0].editor.deck.slides.push(first.clone());
-    }
-    assert_eq!(quick_state(Quick::NewSlide, &st), SidebarQuickState::Disabled);
-}
-
-#[test]
 fn the_theme_colour_button_carries_a_bar_of_the_decks_accent() {
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
     let accent = st.open[0].editor.deck.theme.colors.accent;
-    let swatch = quick[2].swatch.into_option().expect("a bar on the theme colour button");
+    let swatch = quick[0].swatch.into_option().expect("a bar on the theme colour button");
     assert_eq!((swatch.r, swatch.g, swatch.b), (accent.r, accent.g, accent.b));
-    assert!(quick[0].swatch.is_none() && quick[4].swatch.is_none(), "no other button has one");
 }
 
 #[test]
-fn every_quick_button_runs_the_command_of_the_ribbon() {
-    assert_eq!(quick_command(Quick::NewSlide), Command::NewSlide(LayoutKind::TitleAndContent));
-    assert_eq!(quick_command(Quick::Layout), Command::NextLayout);
+fn the_quick_button_runs_the_command_of_the_ribbon() {
     assert_eq!(quick_command(Quick::ThemeColour), Command::NextTheme);
-    assert_eq!(quick_command(Quick::Play), Command::StartShow { from_current: false });
-    assert_eq!(quick_command(Quick::Undo), Command::Undo);
+}
+
+#[test]
+fn a_short_phone_with_no_room_for_a_quick_button_has_none_and_the_rest_of_the_sidebar_is_as_it_was() {
+    let mut st = state();
+    st.open.push(deck("a", "d", &["Title"]));
+    let note = azul_appkit::rail_budget_rules::RailNote::default();
+    let sidebar = azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), 0, 0, "AzShow", &note);
+    assert!(sidebar.quick_access.as_slice().is_empty());
+    assert_eq!(titles(&sidebar), vec!["Open documents", "Slides"]);
 }
 
 #[test]

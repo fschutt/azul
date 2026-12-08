@@ -70,10 +70,12 @@ fn band_icon(app: &RefAny, icon: &str, name: &str, cmd: Command, toggled: bool, 
     band_button(icon, name, command(app, cmd), on_command as ButtonOnClickCallbackType, toggled, None, phone)
 }
 
+/// The four buttons of the band's grid, the formatting a writer reaches for first. The rail does not offer them again.
+pub(crate) static BAND_QUICK: [Quick; 4] = [Quick::Bold, Quick::Italic, Quick::Bullets, Quick::Undo];
+
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.
 #[must_use]
 pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) -> Dom {
-    // The four buttons of the grid are the formatting a writer reaches for first, as the rail's.
     let editor = st.doc().map(|d| &d.editor);
     let lit = |quick: Quick| {
         editor.is_some_and(|e| match quick {
@@ -90,7 +92,7 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
         Row::Text(place(st)),
         command_bar::<AppState>(app, st, window_width),
     )
-    .with_buttons(vec![quick(Quick::Bold), quick(Quick::Italic), quick(Quick::Bullets), quick(Quick::Undo)])
+    .with_buttons(BAND_QUICK.iter().map(|q| quick(*q)).collect())
     .with_phone(phone);
     if phone {
         band.dom()

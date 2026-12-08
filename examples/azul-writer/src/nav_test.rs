@@ -61,29 +61,22 @@ fn a_document_of_thousands_of_headings_lists_the_cap_and_says_how_many_it_leaves
 }
 
 // every range of tags is its own and none meets the open documents or the New row (checked when the crate compiles)
-const _: () = assert!(STYLE_BASE >= APP_TAG_BASE);
-const _: () = assert!(STYLE_BASE < OUTLINE_BASE && OUTLINE_BASE + MAX_OUTLINE <= PAGE_BASE);
-const _: () = assert!(NEW_TAG < DOC_TAG_BASE && DOC_TAG_BASE + MAX_OPEN_DOCS <= STYLE_BASE);
+const _: () = assert!(OUTLINE_BASE >= APP_TAG_BASE);
+const _: () = assert!(OUTLINE_BASE + MAX_OUTLINE <= PAGE_BASE);
+const _: () = assert!(NEW_TAG < DOC_TAG_BASE && DOC_TAG_BASE + MAX_OPEN_DOCS <= APP_TAG_BASE);
 
 #[test]
-fn a_tag_names_a_style_an_outline_row_or_a_page_only_inside_its_own_range() {
-    assert_eq!(style_of_tag(style_tag(0), 6), Some(0));
-    assert_eq!(style_of_tag(style_tag(5), 6), Some(5));
-    assert_eq!(style_of_tag(style_tag(6), 6), None, "past the last style");
-    assert_eq!(style_of_tag(outline_tag(0), 6), None);
-    assert_eq!(style_of_tag(DOC_TAG_BASE, 6), None);
-
+fn a_tag_names_an_outline_row_or_a_page_only_inside_its_own_range() {
     assert_eq!(outline_of_tag(outline_tag(0)), Some(0));
     assert_eq!(outline_of_tag(outline_tag(MAX_OUTLINE - 1)), Some(MAX_OUTLINE - 1));
     assert_eq!(outline_of_tag(outline_tag(MAX_OUTLINE)), None);
-    assert_eq!(outline_of_tag(style_tag(0)), None);
+    assert_eq!(outline_of_tag(DOC_TAG_BASE), None);
     assert_eq!(outline_of_tag(page_tag(0)), None);
 
     assert_eq!(page_of_tag(page_tag(3)), Some(3));
     assert_eq!(page_of_tag(page_tag(MAX_PAGE_ROWS)), None);
     assert_eq!(page_of_tag(outline_tag(0)), None);
     for tag in [0, 1, NEW_TAG, usize::MAX] {
-        assert_eq!(style_of_tag(tag, 6), None);
         assert_eq!(outline_of_tag(tag), None);
         assert_eq!(page_of_tag(tag), None);
     }

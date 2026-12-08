@@ -126,8 +126,7 @@ fn the_gallery_shows_the_carets_style_and_a_pick_never_toggles_it_off() {
 }
 
 #[test]
-fn the_sidebar_styles_and_the_ribbons_gallery_are_the_same_six_styles() {
-    // the sidebar's Styles section lists STYLES one row each: the tag range holds them all
-    assert!(STYLES.len() <= 1000);
+fn the_ribbons_gallery_is_the_one_place_of_the_six_styles_and_they_have_the_apps_words() {
+    assert_eq!(STYLES.len(), 6);
     assert!(STYLES.iter().all(|(key, _)| key.starts_with("azwriter-style-")));
 }
