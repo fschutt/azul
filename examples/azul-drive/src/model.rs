@@ -635,12 +635,15 @@ impl Default for ColumnLayout {
     }
 }
 
-/// What a cell of the Details layout says.
+/// What a cell of the Details layout says. The Date modified cell is the short date
+/// ([`browse::short_modified`]); the full stamp is its tooltip's.
 #[must_use]
 pub fn cell_text(entry: &Entry, column: Column, show_extensions: bool) -> String {
     match column {
         Column::Name => entry.display_name(show_extensions),
-        Column::Modified => browse::format_modified(entry.modified, &Local),
+        Column::Modified => {
+            browse::short_modified(entry.modified, Local::now().timestamp(), &Local)
+        }
         Column::Type => entry.kind(),
         Column::Size => browse::format_size(entry.size),
         Column::Path => entry.key.clone(),

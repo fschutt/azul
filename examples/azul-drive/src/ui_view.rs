@@ -2,8 +2,9 @@
 //! flora's paper in a thin rule with a soft cast shadow on the linen, Office's white on silver
 //! in flat) holding This PC (the drives as tiles in groups), Quick access (the pinned folders
 //! and the recent places), or a folder in one of Explorer's eight layouts - Details by default
-//! (the file-type icon and name, Date modified, Type, Size under sortable headers on a raised
-//! face, the rows in quiet stripes), the icon layouts on azul's IconGrid - grouped or not, with
+//! (the file-type icon and name, Date modified as a short date, Size - the Type column is one
+//! click away in "Add columns" - under sortable headers on a raised face, the rows in quiet
+//! stripes), the icon layouts on azul's IconGrid - grouped or not, with
 //! item check boxes or not (a selected hand-built icon cell or tile lifts off the paper) -
 //! with the InfoBar over it for an error (no path bar or status line at its foot; notices are
 //! toasts at the window's foot). Every item takes
@@ -1134,15 +1135,20 @@ fn details_row(s: &DriveState, app: &RefAny, entry: &Entry, alt: bool) -> Dom {
             ),
         };
         let grow = if c.column == Column::Name { "flex-grow: 1;" } else { "" };
-        row.add_child(
-            Dom::create_div()
-                .with_css(format!(
-                    "width: {width}px; min-width: {width}px; flex-shrink: 0; {grow} \
-                     padding-left: 8px; overflow: hidden; white-space: nowrap; \
-                     text-overflow: ellipsis; {extra}"
-                ))
-                .with_child(cell),
-        );
+        let mut holder = Dom::create_div()
+            .with_css(format!(
+                "width: {width}px; min-width: {width}px; flex-shrink: 0; {grow} \
+                 padding-left: 8px; overflow: hidden; white-space: nowrap; \
+                 text-overflow: ellipsis; {extra}"
+            ))
+            .with_child(cell);
+        // The short date says the day; the tooltip has the full stamp (Properties has it too).
+        if c.column == Column::Modified && entry.modified.is_some() {
+            holder = holder.with_attribute(AttributeType::Title(AzString::from(
+                browse::format_modified(entry.modified, &chrono::Local),
+            )));
+        }
+        row.add_child(holder);
     }
     interactive(s, app, entry, row)
 }
