@@ -117,7 +117,7 @@ mod dom {
     const ROW_STYLE: &str = "box-sizing: border-box; display: flex; flex-direction: row; \
          align-items: center; height: 48px; flex-shrink: 0; padding-left: 0px; padding-right: 16px;";
 
-    /// The back button: a 48 px square a finger can hit, the arrow in the middle.
+    /// The back button: a 48 px square a finger can hit, the arrow (an icon) in the middle.
     const BACK_STYLE: &str = "box-sizing: border-box; display: flex; align-items: center; \
          justify-content: center; width: 48px; height: 48px; flex-shrink: 0; margin: 0px; \
          font-size: 24px; cursor: pointer; user-select: none;";
@@ -155,7 +155,9 @@ mod dom {
         let mut row = Dom::create_div().with_css(ROW_STYLE);
         if back {
             row = row.with_child(
-                crate::widgets::widget_p_with_text(AzString::from_const_str("\u{2190}"))
+                // The arrow is an icon of the icon font: U+2190 is in no face an app bundles, and a text
+                // that holds it makes the layout wait for the system's fonts.
+                Dom::create_icon(AzString::from_const_str("arrow_back"))
                     .with_ids_and_classes(alloc::vec![class(VIEW_BAR_BACK_CLASS)].into())
                     .with_css(BACK_STYLE)
                     .with_tab_index(TabIndex::Auto)
@@ -254,3 +256,7 @@ impl LayoutWindow {
 #[cfg(test)]
 #[path = "view_bar_test.rs"]
 mod view_bar_test;
+
+#[cfg(all(test, feature = "widgets"))]
+#[path = "view_bar_back_icon_test.rs"]
+mod view_bar_back_icon_test;
