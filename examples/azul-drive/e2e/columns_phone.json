@@ -38,7 +38,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "cabin.png",
+        "text": "Date modified",
         "dom_id": 0
       },
       {

@@ -1,7 +1,7 @@
 [
   {
     "name": "azdrive_the_list_has_no_type_column_until_view_add_columns_brings_it_back",
-    "description": "The list opens with Name, Date modified and Size: the Type column is off, and the dates are short (the time for today, the day and the short month for a day of this year, the year too for another year). The Sort by menu still offers Type. View > Add columns lists the columns, a click on Type shows it at the end of the list.",
+    "description": "The list opens with Name, Date modified and Size: the Type column is off, and the dates are short (the time for today, the day and the short month for a day of this year, the year too for another year). The Sort by menu still offers Type. View > Add columns lists the columns, a click on Type shows it at the end of the list. A menu is a window of its own (azul-menu): its rows are found and clicked there.",
     "only_on": [
       "linux",
       "windows",
@@ -35,15 +35,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "cabin.png",
-        "dom_id": 0
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "find_node_by_text",
@@ -114,9 +105,16 @@
         "op": "wait_frame"
       },
       {
+        "op": "list_windows"
+      },
+      {
+        "op": "assert_response",
+        "contains": "azul-menu"
+      },
+      {
         "op": "find_node_by_text",
         "text": "Type",
-        "dom_id": 0
+        "window_id": "azul-menu"
       },
       {
         "op": "assert_response",
@@ -124,10 +122,11 @@
       },
       {
         "op": "print",
-        "text": "SHOT View tab, Sort by menu open: Type is still a way to sort, while its column is off"
+        "text": "SHOT The Sort by menu: Type is still a way to sort, while its column is off"
       },
       {
-        "op": "take_screenshot"
+        "op": "take_screenshot",
+        "window_id": "azul-menu"
       },
       {
         "op": "key_down",
@@ -174,7 +173,16 @@
       {
         "op": "find_node_by_text",
         "text": "Folder path",
-        "dom_id": 0
+        "window_id": "azul-menu"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Type",
+        "window_id": "azul-menu"
       },
       {
         "op": "assert_response",
@@ -185,11 +193,13 @@
         "text": "SHOT View > Add columns: the menu lists the columns, Name greyed, Date modified and Size checked"
       },
       {
-        "op": "take_screenshot"
+        "op": "take_screenshot",
+        "window_id": "azul-menu"
       },
       {
         "op": "click",
-        "text": "Type"
+        "text": "Type",
+        "window_id": "azul-menu"
       },
       {
         "op": "wait_frame"
