@@ -97,6 +97,7 @@ pub(crate) fn state_json(s: &Tasks) -> String {
             "id": t.id,
             "title": t.title,
             "list": t.list,
+            "list_name": s.list_name(&t.list),
             "flagged": t.flagged,
             "done": t.is_done(),
             "started": t.started.is_some(),
@@ -120,6 +121,7 @@ pub(crate) fn state_json(s: &Tasks) -> String {
             None => "none",
             Some(state::Sheet::Task(_)) => "task",
             Some(state::Sheet::File) => "file",
+            Some(state::Sheet::MoveTo(_)) => "move",
         },
         "sidebar": match s.sidebar {
             SidebarState::Expanded => "expanded",

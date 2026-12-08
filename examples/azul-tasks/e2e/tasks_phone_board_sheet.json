@@ -1,7 +1,7 @@
 [
  {
   "name": "aztasks_phone_a_cards_long_press_opens_the_sheet_where_start_moves_it_to_doing",
-  "description": "On the board of a phone (411 x 760) a card has no drag: a long press opens the task's sheet, which has the Start row (To do -> Doing) beside Complete, Flag and the dues; Start moves the card, and Doing shows it.",
+  "description": "On the board of a phone (411 x 760) a card has no drag: a long press opens the task's sheet, which has the Start row (To do -> Doing) beside Complete, Flag, the dues and Move to; Start moves the card, and Doing shows it.",
   "only_on": [
    "linux",
    "windows",
@@ -143,7 +143,7 @@
    },
    {
     "op": "print",
-    "text": "SHOT A long press on a card: the task's sheet with Complete, Start, Flag, the dues and Delete (red, last)"
+    "text": "SHOT A long press on a card: the task's sheet with Complete, Start, Flag, the dues, Move to and Delete (red, last)"
    },
    {
     "op": "take_screenshot"

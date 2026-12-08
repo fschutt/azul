@@ -63,6 +63,11 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 0. The rail and the list at this text size
 1. The drawer at this text size
 
+## tasks_phone_move_to_a_list
+0. The task's sheet has the Move to row between the dues and Delete
+1. Move to chosen: the sheet of the lists, the task's title over Move to...
+2. Groceries chosen: the sheet closed, the task is in that list now
+
 ## tasks_phone_preview_pane
 0. The bottom pane at its peek: the task at the top of the list, the (?) buttons in its header
 1. A tap on the grip: the pane at half height
@@ -100,7 +105,7 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 2. Done chosen: the completed cards of the list
 
 ## tasks_phone_board_sheet
-0. A long press on a card: the task's sheet with Complete, Start, Flag, the dues and Delete (red, last)
+0. A long press on a card: the task's sheet with Complete, Start, Flag, the dues, Move to and Delete (red, last)
 1. Start chosen, Doing shown: the card moved to the Doing column
 
 ## tasks_device_month_and_board

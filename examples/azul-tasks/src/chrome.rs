@@ -538,15 +538,22 @@ impl RibbonCommand for Command {
 /// The ribbon's "Move to..." drop-down: the selected tasks go to the list chosen.
 pub(crate) extern "C" fn on_ribbon_move(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     crate::with_tasks(&mut data, &mut info, |info, app, s| {
-        let order = views::lists_in_nav_order(&s.lists);
-        let Some(&li) = index.checked_sub(1).and_then(|n| order.get(n)) else {
-            return;
-        };
-        let list = s.lists[li].id.clone();
-        let ids = s.selected_ids();
-        let moves = s.move_tasks(&ids, &list);
-        jobs::move_files(info, app, s, moves);
+        if let Some(place) = index.checked_sub(1) {
+            move_selected(info, app, s, place);
+        }
     })
+}
+
+/// The selected tasks go to the list at `place` of the lists in the sidebar's order (a place no list has moves nothing).
+pub(crate) fn move_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, place: usize) {
+    let order = views::lists_in_nav_order(&s.lists);
+    let Some(&li) = order.get(place) else {
+        return;
+    };
+    let list = s.lists[li].id.clone();
+    let ids = s.selected_ids();
+    let moves = s.move_tasks(&ids, &list);
+    jobs::move_files(info, app, s, moves);
 }
 
 /// The "Move to..." drop-down: its first entry is the heading, then the lists in the sidebar's order.

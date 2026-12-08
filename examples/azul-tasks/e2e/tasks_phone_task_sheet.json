@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_phone_a_long_press_on_a_task_opens_its_action_sheet",
-    "description": "On a phone a long press on a task opens its quick-action sheet: Complete, Flag, Due today, Due tomorrow and, last and in red, Delete. The task is the one selected; the rows run the ribbon's commands.",
+    "description": "On a phone a long press on a task opens its quick-action sheet: Complete, Flag, Due today, Due tomorrow, Move to and, last and in red, Delete. The task is the one selected; the rows run the ribbon's commands.",
     "only_on": [
       "linux",
       "windows",

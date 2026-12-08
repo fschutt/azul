@@ -61,6 +61,8 @@ pub enum Sheet {
     Task(String),
     /// File's old items (the `...` of the location).
     File,
+    /// The lists a task can move to (its sheet's Move to row): the task's id.
+    MoveTo(String),
 }
 
 /// The tasks the last delete removed, for "Undo"; their attachment folders are deleted

@@ -492,6 +492,8 @@ pub enum SheetAction {
     Flag,
     Today,
     Tomorrow,
+    /// Opens the sheet of the lists: the task moves to the list that is chosen there.
+    MoveTo,
     Delete,
 }
 
@@ -507,12 +509,13 @@ pub struct SheetRow {
 
 /// The rows, in the order the sheet draws them (the destructive one last). The Complete and the Flag
 /// row say what a tap does now ([`complete_row`], [`flag_row`]).
-pub static SHEET: [SheetRow; 6] = [
+pub static SHEET: [SheetRow; 7] = [
     SheetRow { action: SheetAction::Complete, icon: "task_alt", label: "aztasks-cmd-complete", danger: false },
     SheetRow { action: SheetAction::Start, icon: "play_arrow", label: "aztasks-cmd-start", danger: false },
     SheetRow { action: SheetAction::Flag, icon: "flag", label: "aztasks-cmd-flag", danger: false },
     SheetRow { action: SheetAction::Today, icon: "today", label: "aztasks-due-today", danger: false },
     SheetRow { action: SheetAction::Tomorrow, icon: "event", label: "aztasks-due-tomorrow", danger: false },
+    SheetRow { action: SheetAction::MoveTo, icon: "drive_file_move", label: "aztasks-move-to", danger: false },
     SheetRow { action: SheetAction::Delete, icon: "delete", label: "aztasks-cmd-delete", danger: true },
 ];
 
