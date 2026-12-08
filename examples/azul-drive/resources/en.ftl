@@ -1027,6 +1027,8 @@ azdrive-content-items = { $count ->
     }
 azdrive-content-size = Size: { $size }
 azdrive-content-modified = Date modified: { $date }
+# The Date modified column of the list: a day of this year, its short date and its time (7 Dec 09:55).
+azdrive-modified-day-time = { $date } { $time }
 azdrive-folder-unreadable = This folder could not be read.
 azdrive-folder-unreadable-detail = The message above says why; Refresh (F5) tries again.
 azdrive-folder-empty = This folder is empty.

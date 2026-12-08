@@ -646,6 +646,8 @@ pub enum DateStyle {
     ShortDate,
     /// 30 Sep.
     DayShortMonth,
+    /// 30 Sep 2026 (a day not of this year, no weekday: a list's short date).
+    DayShortMonthYear,
     /// 30 (a range's first day in its month: 28 - 30 September).
     DayOnly,
     /// Wed 30 Sep 2026 (a day not of this year).
@@ -666,6 +668,7 @@ impl DateStyle {
             DateStyle::ShortWeekdayDay => "kit-date-style-short-weekday-day",
             DateStyle::ShortDate => "kit-date-style-short-date",
             DateStyle::DayShortMonth => "kit-date-style-day-short-month",
+            DateStyle::DayShortMonthYear => "kit-date-style-day-short-month-year",
             DateStyle::DayOnly => "kit-date-style-day-only",
             DateStyle::ShortDateYear => "kit-date-style-short-date-year",
             DateStyle::WeekdayDate => "kit-date-style-weekday-date",

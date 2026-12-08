@@ -207,6 +207,7 @@ kit-date-style-weekday = { $weekday }
 kit-date-style-short-weekday-day = { $wd }. { $day }.
 kit-date-style-short-date = { $wd }. { $day }. { $mon }
 kit-date-style-day-short-month = { $day }. { $mon }
+kit-date-style-day-short-month-year = { $day }. { $mon } { $year }
 kit-date-style-day-only = { $day }.
 # A list: l10n::and_list.
 kit-list-and = { $first } und { $last }

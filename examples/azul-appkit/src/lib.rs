@@ -157,6 +157,8 @@ mod icon_names_test;
 #[cfg(all(test, feature = "azul"))]
 mod l10n_switch_tests;
 #[cfg(all(test, feature = "azul"))]
+mod l10n_short_date_test;
+#[cfg(all(test, feature = "azul"))]
 mod title_insets_tests;
 #[cfg(all(test, feature = "azul"))]
 mod clickable_tests;
