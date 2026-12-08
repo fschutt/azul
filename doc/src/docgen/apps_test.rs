@@ -16,7 +16,7 @@ const HIDDEN: [&str; 13] = [
     "AzCalculator",
     "AzClock",
     "AzDashboard",
-    "AzInstallManager",
+    "AzWorkspace",
     "AzMonitor",
     "AzMusic",
     "AzPdf",
@@ -905,7 +905,7 @@ fn one_script_after_the_grid_moves_the_tiles_of_the_visitors_system_to_the_front
 // ---- the app of the suite ---------------------------------------------------------------------
 //
 // The map has no app of the suite until the app exists. These tests show the current
-// AzInstallManager entry under the name Azlin Workspace, in a fixture: one front app with
+// AzWorkspace entry under the name Azlin Workspace, in a fixture: one front app with
 // `suite = true` gives the name, the address, the words, the picture and the downloads.
 
 use crate::api::{AppSection, SectionShot};
@@ -913,7 +913,7 @@ use crate::api::{AppSection, SectionShot};
 fn suite_entry(name: &str, slug: &str, web: Option<&str>) -> FrontApp {
     FrontApp {
         name: name.to_string(),
-        package: "AzInstallManager".to_string(),
+        package: "AzWorkspace".to_string(),
         slug: slug.to_string(),
         suite: true,
         web: web.map(str::to_string),
@@ -1013,8 +1013,8 @@ fn the_download_panel_has_the_main_button_one_option_for_each_build_and_the_link
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
     let html = suite_section(&map, Some(&suite_copy(true)));
     assert!(html.contains("<select class=\"ws-other\" aria-label=\"Other platforms\""), "{html}");
-    assert_eq!(html.matches("data-label=\"").count(), builds_of("AzInstallManager"), "{html}");
-    assert!(builds_of("AzInstallManager") > 0);
+    assert_eq!(html.matches("data-label=\"").count(), builds_of("AzWorkspace"), "{html}");
+    assert!(builds_of("AzWorkspace") > 0);
     assert_eq!(html.matches("class=\"btn btn-primary ws-main\"").count(), 1, "{html}");
     assert!(html.contains(">Download for "), "{html}");
     assert!(html.contains("<a class=\"ws-more\" href=\"/apps/workspace\">More about Azlin Workspace</a>"), "{html}");
@@ -1043,12 +1043,12 @@ fn the_name_and_the_address_follow_the_one_entry() {
     assert!(html.contains("href=\"/apps/hub\">More about Hub</a>"), "{html}");
     assert!(!html.contains("/apps/workspace") && !html.contains("Azlin Workspace"), "{html}");
     let m = manifest();
-    let page = app_html(&map, app(&m, "AzInstallManager"), "0.2.0", &[], Some(&suite_copy(true)));
+    let page = app_html(&map, app(&m, "AzWorkspace"), "0.2.0", &[], Some(&suite_copy(true)));
     assert!(page.contains("<h1 id=\"hero-heading\">Hub</h1>"), "{page}");
     assert!(page.contains("<title>Hub - Azlin</title>"), "{page}");
     assert!(page.contains("href=\"/apps/hub/releases\"") && page.contains("href=\"/apps/hub/docs\""), "{page}");
     assert!(!page.contains("noindex"), "the app of the suite is listed");
-    assert_eq!(slug(&map, app(&m, "AzInstallManager")), "hub");
+    assert_eq!(slug(&map, app(&m, "AzWorkspace")), "hub");
 }
 
 #[test]
@@ -1067,7 +1067,7 @@ fn the_app_of_the_suite_is_the_second_entry_of_the_suite_listed_first_and_not_hi
         ]
     );
     let m = manifest();
-    assert!(is_listed(&map, app(&m, "AzInstallManager")));
+    assert!(is_listed(&map, app(&m, "AzWorkspace")));
     let index = index_html(&map, &m, &IndexMap::new());
     let suite_at = index.find("<h2>The suite</h2>").expect("the list has the suite first");
     assert!(suite_at < index.find("<h2>Workspace</h2>").unwrap(), "{index}");

@@ -491,7 +491,7 @@ weight = 2
 package = "AzWorkspace"
 status = "demo"
 dir = "examples/azul-workspace"
-description = "installs and updates the Azlin apps, and tells them where your storage lives"
+description = "installs and updates the Azlin apps and asks where your storage is"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
 

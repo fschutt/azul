@@ -347,3 +347,11 @@ slug = "tasks"
 name = "Contacts"
 package = "AzContacts"
 slug = "contacts"
+
+# The app that holds the suite together: no card, a section of its own above the cards. Its web address
+# is left out until the web version exists.
+[[front_app]]
+name = "Azlin Workspace"
+package = "AzWorkspace"
+slug = "workspace"
+suite = true

@@ -2583,7 +2583,7 @@ class IconLettersTest(unittest.TestCase):
     """The launcher icon says which app it is: the first letters of its name on a rounded square (no art of anybody's)."""
 
     def test_the_letters_are_the_first_two_after_the_family_prefix_or_the_humps_of_a_long_name(self):
-        expect = {"AzWidgets": "WI", "AzMaps": "MA", "AzBuilder": "BU", "AzPdf": "PD", "AzERP": "ER", "AzInstallManager": "IM",
+        expect = {"AzWidgets": "WI", "AzMaps": "MA", "AzBuilder": "BU", "AzPdf": "PD", "AzERP": "ER", "AzWorkspace": "WO",
                   "AzPasswordManager": "PM", "AzVideoCut": "VC", "AzCompanion": "RC", "AzReview Companion": "RC",
                   "Notes": "NO", "AzX": "X"}
         for name, letters in expect.items():

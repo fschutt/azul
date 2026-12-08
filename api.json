@@ -11088,14 +11088,14 @@
             },
             "AzWorkspace": {
                 "card": [
-                    "Install the Azlin apps and keep them up to date. Tell them once where your storage lives."
+                    "Install the Azlin apps and keep them up to date. It also asks where your storage is."
                 ],
                 "web": "https://workspace.azlin.io",
                 "description": [
                     "Azlin Workspace installs the Azlin apps and keeps them up to date.",
                     "The first run is a setup wizard. Later runs show a table of the installed apps.",
                     "",
-                    "- The first page asks where your storage is. You can skip it.",
+                    "- The first page asks where your storage is: the address of a storage server and a team drive ID. Both are optional.",
                     "- The wizard installs the apps you pick into a folder of your own, without administrator rights.",
                     "- It offers your system's package manager as an alternative, and shows the command to run.",
                     "- Choose the Stable or the Beta channel, and whether the apps update on their own.",
@@ -11109,7 +11109,7 @@
                     "",
                     "- Start Azlin Workspace. With no app installed, the setup wizard opens.",
                     "- The pages are Welcome, Package manager, Destination, Apps, Updates, Ready to install, Installing and Done.",
-                    "- The Welcome page asks where your storage is: Azlin storage, or another server. Type the team drive ID if you have one. Click Skip to answer later.",
+                    "- The Welcome page asks where your storage is. Type the address of your storage server, or leave it empty for Azlin storage. Type the team drive ID if you have one. Leave both empty to answer later.",
                     "- Pick the apps on the Apps page. The shared runtime is always installed.",
                     "- Choose Stable or Beta on the Updates page.",
                     "- Click Install. At the end, click Show the installed apps.",
@@ -11149,7 +11149,7 @@
                             "### December 2026",
                             "",
                             "- The app is now called Azlin Workspace.",
-                            "- The Welcome page asks where your storage is. You can skip it.",
+                            "- The Welcome page asks where your storage is. Both fields are optional.",
                             "",
                             "0.2.0 is the first release. These are the changes that led to it.",
                             "",
