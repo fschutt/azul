@@ -288,8 +288,9 @@ fn without_cells(xml: &str) -> String {
     }
 }
 
-/// Fails when a part other than the cells of a sheet names one of `gone`: it would point at a sheet that is no longer called that.
-fn check_references(original: &[u8], info: &Package, workbook: &str, sheet_parts: &BTreeSet<String>, gone: &[&str]) -> Result<(), Unpatchable> {
+/// Fails when a part other than the cells of a sheet names one of `gone`: it would point at a sheet that is no longer called that. The
+/// workbook part is searched in the text `workbook`; with `None` it is left to the caller.
+fn check_references(original: &[u8], info: &Package, workbook: Option<&str>, sheet_parts: &BTreeSet<String>, gone: &[&str]) -> Result<(), Unpatchable> {
     if gone.is_empty() {
         return Ok(());
     }
@@ -299,6 +300,7 @@ fn check_references(original: &[u8], info: &Package, workbook: &str, sheet_parts
             continue;
         }
         let text = if entry.name == "xl/workbook.xml" {
+            let Some(workbook) = workbook else { continue };
             workbook.to_string()
         } else {
             let Some(bytes) = read_part(original, &entry.name, SEARCH_BYTES) else { continue };
@@ -323,6 +325,81 @@ fn check_references(original: &[u8], info: &Package, workbook: &str, sheet_parts
 /// The empty sheet a new sheet starts as.
 fn new_sheet_xml() -> String {
     "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dimension ref=\"A1\"/><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><sheetData/></worksheet>".to_string()
+}
+
+/// The children of `<worksheet>` that hold no reference to rows of their own: a shift of rows leaves them as they are.
+static SHIFT_SAFE: [&str; 12] = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetProtection", "mergeCells", "printOptions", "pageMargins", "pageSetup", "headerFooter"];
+
+/// Checks that rows can be inserted into or deleted from the sheets `names` (as the file calls them) by writing the cells again, which is all
+/// the cell patch does. Excel moves more than the cells: the heights and hidden state of rows, conditional formats, validations, links,
+/// filters, tables, notes, pictures and charts, and every formula of another part that names the sheet. The file has none of those, or
+/// this fails with the first it has.
+///
+/// # Errors
+/// [`Unpatchable::Malformed`] naming what stands in the way.
+pub fn check_row_shift(original: &[u8], plan: &Structure, names: &[&str]) -> Result<(), Unpatchable> {
+    if names.is_empty() {
+        return Ok(());
+    }
+    let info = patch::listing(original).map_err(|_| Unpatchable::NoWorkbook)?;
+    let text_of = |name: &str| read_part(original, name, 64 << 20).and_then(|bytes| String::from_utf8(bytes).ok());
+    let workbook = text_of("xl/workbook.xml").ok_or(Unpatchable::NoWorkbook)?;
+    let book = read_book(&workbook)?;
+    let rels_text = text_of("xl/_rels/workbook.xml.rels").ok_or_else(|| bad("it has no relationships"))?;
+    let rels = read_rels(&rels_text)?;
+    for name in names {
+        let sheet = book.sheets.iter().find(|s| s.name == *name).ok_or_else(|| bad(&format!("it has no sheet {name}")))?;
+        let rel = sheet.id.as_ref().and_then(|id| rels.iter().find(|r| &r.id == id)).ok_or_else(|| bad("a sheet has no relationship"))?;
+        let part = text_of(&part_name(&rel.target)).ok_or_else(|| bad(&format!("the part of the sheet {name} cannot be read")))?;
+        let mut depth = 0usize;
+        let mut found: Option<String> = None;
+        scan(&part, |t| {
+            if t.kind == Kind::Close {
+                depth = depth.saturating_sub(1);
+            }
+            if found.is_none() {
+                if depth == 1 && !SHIFT_SAFE.contains(&t.local()) && t.kind != Kind::Close {
+                    found = Some(format!("the sheet {name} has {}, which names rows", t.local()));
+                }
+                // a row with a height, a style, a level or a hidden state: those would have to move with it
+                if depth == 2 && t.local() == "row" && t.kind != Kind::Close {
+                    if let Some((key, _)) = attributes(t.attrs).into_iter().find(|(k, _)| !(k == "r" || k == "spans" || k.ends_with(":dyDescent"))) {
+                        found = Some(format!("a row of the sheet {name} has the setting {key}, which would have to move with it"));
+                    }
+                }
+            }
+            if t.kind == Kind::Open {
+                depth += 1;
+            }
+        })?;
+        if let Some(reason) = found {
+            return Err(bad(&reason));
+        }
+    }
+    // a name that is not given a new formula keeps naming rows that are not there
+    let lower_workbook_names: Vec<(String, String)> = book.entries.iter().map(|e| (e.name.to_lowercase(), workbook[e.open_end..e.end].to_lowercase())).collect();
+    let mut final_of: Vec<Option<usize>> = vec![None; book.sheets.len()];
+    for (at, sheet) in plan.sheets.iter().enumerate() {
+        if let Some(slot) = sheet.from.and_then(|from| final_of.get_mut(from)) {
+            *slot = Some(at);
+        }
+    }
+    for (entry, (lower_name, lower_text)) in book.entries.iter().zip(&lower_workbook_names) {
+        if !names.iter().any(|name| names_the_sheet(lower_text, name)) {
+            continue;
+        }
+        let local = match entry.local {
+            None => Some(None),
+            Some(i) => final_of.get(i).copied().flatten().map(Some),
+        };
+        let given = plan.set.iter().any(|set| Some(set.scope) == local && set.name.to_lowercase() == *lower_name);
+        let dropped = plan.drop.iter().any(|gone| gone.scope == entry.local && gone.name.to_lowercase() == *lower_name);
+        if !given && !dropped {
+            return Err(bad(&format!("the name {} names the sheet, and its rows would move", entry.name)));
+        }
+    }
+    let sheet_parts: BTreeSet<String> = worksheet_parts(&rels_text).into_iter().collect();
+    check_references(original, &info, None, &sheet_parts, names)
 }
 
 /// The file with the sheets and names of `plan` written into its workbook.
@@ -528,7 +605,7 @@ pub fn apply(original: &[u8], plan: &Structure) -> Result<Vec<u8>, Unpatchable> 
     // ---- the names of sheets that are gone or called otherwise must not stay in other parts
     let sheet_parts: BTreeSet<String> = worksheets.iter().cloned().collect();
     let gone: Vec<&str> = deleted.iter().map(|&i| book.sheets[i].name.as_str()).chain(renamed.iter().map(|&i| book.sheets[i].name.as_str())).collect();
-    check_references(original, &info, &new_workbook, &sheet_parts, &gone)?;
+    check_references(original, &info, Some(&new_workbook), &sheet_parts, &gone)?;
     patch.set("xl/workbook.xml", new_workbook.into_bytes(), &info);
     if !rel_splices.is_empty() || !new_rels.is_empty() {
         let end = rels_text.rfind("</Relationships>").ok_or_else(|| bad("its relationships are not closed"))?;
@@ -546,3 +623,7 @@ pub fn apply(original: &[u8], plan: &Structure) -> Result<Vec<u8>, Unpatchable> 
 #[cfg(test)]
 #[path = "xlsx_structure_test.rs"]
 mod xlsx_structure_test;
+
+#[cfg(test)]
+#[path = "xlsx_structure_shift_test.rs"]
+mod xlsx_structure_shift_test;
