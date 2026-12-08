@@ -7,8 +7,9 @@
 //! 1. Nothing changed: the file as it was.
 //! 2. Only the contents of cells changed: the cells that differ are written into the sheet parts of the original, and every other part is
 //!    copied byte for byte (`azoffice::xlsx_patch`).
-//! 3. The widths of columns, the heights of rows, the merged cells, the frozen panes, the grid lines and the colours of the tabs: the state
-//!    the engine has for the sheets that were touched is written into the sheet parts (`azoffice::xlsx_layout`), next to the cells.
+//! 3. The widths of columns, the heights of rows, the rows a filter hides, the merged cells, the frozen panes, the grid lines and the colours
+//!    of the tabs: the state the engine has for the sheets that were touched is written into the sheet parts (`azoffice::xlsx_layout`), next
+//!    to the cells. A sheet that stores the conditions of a filter does not take rows that are shown or hidden.
 //! 4. Sheets that were added, deleted, renamed or moved, and defined names: the structure of the workbook is written into `xl/workbook.xml`
 //!    (`azoffice::xlsx_structure`) before the cells go in, by the names the sheets have now. `azoffice::sheet_track` follows which sheet of
 //!    the file each sheet is.
@@ -25,7 +26,7 @@ use std::{
 
 use azoffice::{
     sheet_track::SheetTrack,
-    xlsx_layout::{ColumnSize, Layout, Merge, RowSize},
+    xlsx_layout::{ColumnSize, Layout, Merge, RowHidden, RowSize},
     xlsx_patch::{self, Cell, Edit, Restyle, Unpatchable, Value},
     xlsx_structure::{self, NameDrop, NameSet, SheetPlan, Structure},
     xlsx_style::Look,
@@ -47,6 +48,8 @@ const MAX_ROWS_TOUCHED: usize = 10_000;
 enum Touch {
     Columns { sheet: u32, first: i32, last: i32 },
     Rows { sheet: u32, first: i32, last: i32 },
+    /// The rows a filter shows or hides.
+    Filter { sheet: u32, first: i32, last: i32 },
     Merges { sheet: u32 },
     Panes { sheet: u32 },
     Grid { sheet: u32 },
@@ -104,7 +107,8 @@ fn classify(command: &Command) -> Class {
         Command::RowHeight { sheet, first, last, .. } => Class::Layout(Touch::Rows { sheet: *sheet, first: *first, last: *last }),
         Command::Freeze { sheet, .. } => Class::Layout(Touch::Panes { sheet: *sheet }),
         Command::GridLines { sheet, .. } => Class::Layout(Touch::Grid { sheet: *sheet }),
-        Command::Filter { .. } => Class::Other("azsheets-lossy-filter"),
+        // the header row (the first row of the area) stays; the rows below it are shown or hidden
+        Command::Filter { area, .. } => Class::Layout(Touch::Filter { sheet: area.sheet, first: area.row.saturating_add(1), last: area.last_row() }),
         Command::MergeCenter { area } | Command::Unmerge { area } => Class::Layout(Touch::Merges { sheet: area.sheet }),
         Command::AddConditional { .. } | Command::ClearConditional { .. } => Class::Other("azsheets-lossy-conditional"),
         Command::AddSheet | Command::RenameSheet { .. } | Command::DeleteSheet { .. } | Command::MoveSheet { .. } => Class::Sheets,
@@ -133,6 +137,8 @@ struct Touched {
     columns: BTreeSet<(u32, i32)>,
     /// (sheet, row), 1-based rows.
     rows: BTreeSet<(u32, i32)>,
+    /// The rows a filter showed or hid, by (sheet, row).
+    hidden: BTreeSet<(u32, i32)>,
     merges: BTreeSet<u32>,
     panes: BTreeSet<u32>,
     grid: BTreeSet<u32>,
@@ -141,12 +147,12 @@ struct Touched {
 
 impl Touched {
     fn is_empty(&self) -> bool {
-        self.columns.is_empty() && self.rows.is_empty() && self.merges.is_empty() && self.panes.is_empty() && self.grid.is_empty() && self.colors.is_empty()
+        self.columns.is_empty() && self.rows.is_empty() && self.hidden.is_empty() && self.merges.is_empty() && self.panes.is_empty() && self.grid.is_empty() && self.colors.is_empty()
     }
 
     fn sheets(&self) -> BTreeSet<u32> {
         let from_columns = self.columns.iter().map(|&(sheet, _)| sheet);
-        let from_rows = self.rows.iter().map(|&(sheet, _)| sheet);
+        let from_rows = self.rows.iter().chain(&self.hidden).map(|&(sheet, _)| sheet);
         let others = self.merges.iter().chain(&self.panes).chain(&self.grid).chain(&self.colors).copied();
         from_columns.chain(from_rows).chain(others).collect()
     }
@@ -309,7 +315,7 @@ impl Origin {
                 if self.snapshot.is_none() {
                     self.snapshot = self.take(engine);
                 }
-                self.touch(touch);
+                self.touch(touch, engine);
             }
             Class::RowShift(sheet) => {
                 if self.snapshot.is_none() {
@@ -317,8 +323,9 @@ impl Origin {
                 }
                 let id = self.track.as_ref().and_then(|track| track.id_at(usize::try_from(sheet).unwrap_or(usize::MAX))).and_then(|id| u32::try_from(id).ok());
                 if let Some(id) = id {
-                    // the heights that were set were set on rows that are other rows now
-                    if self.touched.rows.range((id, i32::MIN)..=(id, i32::MAX)).next().is_some() {
+                    // the heights that were set and the rows that were hidden belong to rows that are other rows now
+                    let in_sheet = |rows: &BTreeSet<(u32, i32)>| rows.range((id, i32::MIN)..=(id, i32::MAX)).next().is_some();
+                    if in_sheet(&self.touched.rows) || in_sheet(&self.touched.hidden) {
                         self.other.insert("azsheets-lossy-rows");
                     }
                     self.shifted.insert(id);
@@ -344,7 +351,7 @@ impl Origin {
         }
     }
 
-    fn touch(&mut self, touch: Touch) {
+    fn touch(&mut self, touch: Touch, engine: &dyn SheetEngine) {
         // the sheet of the command is a place among the sheets now; what is kept is the identity of the sheet
         let Some(track) = self.track.as_ref() else { return };
         let identity = |sheet: u32| track.id_at(usize::try_from(sheet).unwrap_or(usize::MAX)).and_then(|id| u32::try_from(id).ok());
@@ -362,6 +369,16 @@ impl Origin {
                     self.other.insert("azsheets-lossy-sizes");
                 } else if let Some(id) = identity(sheet) {
                     self.touched.rows.extend((first..=last).map(|row| (id, row)));
+                }
+            }
+            Touch::Filter { sheet, first, last } => {
+                // rows below the last one that holds something are not hidden by a filter
+                let (first, last) = (first.max(1), last.min(LAST_ROW).min(engine.extent(sheet).0));
+                let count = usize::try_from(i64::from(last) - i64::from(first) + 1).unwrap_or(0);
+                if count > MAX_ROWS_TOUCHED || self.touched.hidden.len() + count > MAX_ROWS_TOUCHED {
+                    self.other.insert("azsheets-lossy-filter");
+                } else if let Some(id) = identity(sheet) {
+                    self.touched.hidden.extend((first..=last).map(|row| (id, row)));
                 }
             }
             Touch::Merges { sheet } => self.touched.merges.extend(identity(sheet)),
@@ -392,10 +409,14 @@ impl Origin {
                     }
                 }
                 for &(_, row) in touched.rows.range((id, i32::MIN)..=(id, i32::MAX)) {
+                    // a hidden row has no height to read: it keeps the one the file has
                     let px = engine.row_height(sheet, row);
                     if px > 0.0 {
                         layout.rows.push(RowSize { row: positive(row), height: px / ROW_PX_PER_POINT });
                     }
+                }
+                for &(_, row) in touched.hidden.range((id, i32::MIN)..=(id, i32::MAX)) {
+                    layout.hidden_rows.push(RowHidden { row: positive(row), hidden: engine.row_hidden(sheet, row) });
                 }
                 if touched.merges.contains(&id) {
                     let areas = engine.merges(sheet);
@@ -540,6 +561,7 @@ impl Origin {
             Ok(bytes) => Ok(Saved { bytes, lossy: Vec::new() }),
             Err(Unpatchable::SharedFormula { .. }) => lossy(vec!["azsheets-lossy-shared"]),
             Err(Unpatchable::ArrayFormula { .. }) => lossy(vec!["azsheets-lossy-array"]),
+            Err(Unpatchable::FilterConditions(_)) => lossy(vec!["azsheets-lossy-filter"]),
             Err(_) => lossy(vec!["azsheets-lossy-layout"]),
         }
     }
@@ -610,3 +632,7 @@ mod layout_save_test;
 #[cfg(test)]
 #[path = "sheets_save_test.rs"]
 mod sheets_save_test;
+
+#[cfg(test)]
+#[path = "filter_save_test.rs"]
+mod filter_save_test;

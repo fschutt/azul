@@ -12,7 +12,7 @@ use crate::{
     worker::{handle_with, EngineMsg, Reply, ViewRequest},
 };
 
-fn on(sheet: u32, row: i32, column: i32) -> CellAddr {
+pub(super) fn on(sheet: u32, row: i32, column: i32) -> CellAddr {
     CellAddr::new(sheet, row, column)
 }
 
@@ -34,14 +34,14 @@ fn workbook() -> Vec<u8> {
     patch::apply(&bytes, &extra).unwrap()
 }
 
-struct Session {
+pub(super) struct Session {
     engine: IronCalcEngine,
     origin: Origin,
     seq: u64,
 }
 
 impl Session {
-    fn open(bytes: &[u8]) -> Self {
+    pub(super) fn open(bytes: &[u8]) -> Self {
         let mut session = Self { engine: IronCalcEngine::new_empty(), origin: Origin::default(), seq: 0 };
         session.run(Command::Load { bytes: Arc::new(bytes.to_vec()), name: "book".into(), peek: None, token: None });
         session
@@ -54,19 +54,19 @@ impl Session {
         handle_with(&mut self.engine, &EngineMsg { seq: self.seq, command, view, reply: tx }, &mut self.origin)
     }
 
-    fn run(&mut self, command: Command) {
+    pub(super) fn run(&mut self, command: Command) {
         let reply = self.send(command);
         assert!(reply.result.is_ok(), "{:?}", reply.result);
     }
 
-    fn save(&mut self) -> Reply {
+    pub(super) fn save(&mut self) -> Reply {
         let reply = self.send(Command::Save);
         assert!(reply.result.is_ok(), "{:?}", reply.result);
         reply
     }
 }
 
-fn loaded(bytes: &[u8]) -> IronCalcEngine {
+pub(super) fn loaded(bytes: &[u8]) -> IronCalcEngine {
     let mut e = IronCalcEngine::new_empty();
     e.load_xlsx(bytes, "back").unwrap();
     e

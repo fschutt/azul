@@ -697,6 +697,10 @@ impl SheetEngine for IronCalcEngine {
         self.model.set_rows_hidden(sheet, first, last, hidden)
     }
 
+    fn row_hidden(&self, sheet: u32, row: i32) -> bool {
+        self.model.get_model().is_row_hidden(sheet, row).unwrap_or(false)
+    }
+
     fn frozen(&self, sheet: u32) -> (i32, i32) {
         (
             self.model.get_frozen_rows_count(sheet).unwrap_or(0),

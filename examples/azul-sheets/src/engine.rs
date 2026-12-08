@@ -454,6 +454,8 @@ pub trait SheetEngine: Send {
         last: i32,
         hidden: bool,
     ) -> Result<(), EngineError>;
+    /// Whether the row is hidden (by a filter or by the person); a row of height 0 that is not hidden is not.
+    fn row_hidden(&self, sheet: u32, row: i32) -> bool;
     /// The frozen panes: (rows, columns).
     fn frozen(&self, sheet: u32) -> (i32, i32);
     fn set_frozen(&mut self, sheet: u32, rows: i32, columns: i32) -> Result<(), EngineError>;

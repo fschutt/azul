@@ -889,6 +889,10 @@ impl SheetEngine for FakeEngine {
         Ok(())
     }
 
+    fn row_hidden(&self, sheet: u32, row: i32) -> bool {
+        self.sheet(sheet).is_some_and(|s| s.hidden_rows.contains(&row))
+    }
+
     fn frozen(&self, sheet: u32) -> (i32, i32) {
         self.sheet(sheet).map_or((0, 0), |s| s.frozen)
     }
