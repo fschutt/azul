@@ -137,6 +137,24 @@ fn opened_root(xml: &str) -> Option<String> {
 
 /// The style sheet with the collections it lacks added, `None` when it has them all (or is no style sheet this repair understands).
 fn with_collections(xml: &str) -> Option<String> {
+    completed(xml, &|_| true)
+}
+
+/// The collections a new cell format needs: `fonts`, `fills` and `cellXfs` are what the format points into, the others stand with them in
+/// every style sheet Excel writes.
+static CELL_FORMAT_COLLECTIONS: [&str; 6] = ["fonts", "fills", "borders", "cellStyleXfs", "cellXfs", "cellStyles"];
+
+/// The style sheet with the collections added that a cell format needs, `None` when it has `fonts`, `fills` and `cellXfs` (a sheet that
+/// leaves out only `dxfs` or the table styles is not touched: the look patch does not need them) or is no style sheet this reads.
+pub(crate) fn with_cell_format_collections(xml: &str) -> Option<String> {
+    if ["fonts", "fills", "cellXfs"].iter().all(|name| find_element(xml, name).is_some()) {
+        return None;
+    }
+    completed(xml, &|name| CELL_FORMAT_COLLECTIONS.contains(&name))
+}
+
+/// `xml` with each collection that `wanted` accepts and the file lacks added, each with its stand-in entry.
+fn completed(xml: &str, wanted: &dyn Fn(&str) -> bool) -> Option<String> {
     let opened;
     let xml = if xml.contains("</styleSheet>") {
         xml
@@ -150,7 +168,7 @@ fn with_collections(xml: &str) -> Option<String> {
     let mut out = xml.to_string();
     let mut changed = false;
     for (name, standin) in &COLLECTIONS {
-        if find_element(&out, name).is_some() {
+        if !wanted(name) || find_element(&out, name).is_some() {
             continue;
         }
         let rank = order.iter().position(|n| n == name).unwrap_or(order.len());
@@ -303,7 +321,7 @@ fn without_alternate_content(xml: &str) -> Option<String> {
 }
 
 /// A style sheet with the one entry of each collection, for a workbook that has none.
-fn default_styles() -> String {
+pub(crate) fn default_styles() -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
     for (_, standin) in &COLLECTIONS {
         out.push_str(standin);

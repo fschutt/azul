@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     package::{read_part, Package},
     patch::{self, Patch},
+    xlsx,
     xlsx_layout::{self, Layout},
     xlsx_style::{Look, StyleBook},
 };
@@ -712,12 +713,17 @@ pub fn patch_all(original: &[u8], edits: &[Edit], restyles: &[Restyle], layouts:
     let mut formulas_changed = false;
     // the style sheet is read only when a cell looks another way
     let styles_part = related_part(&rels, "/styles").unwrap_or_else(|| "xl/styles.xml".to_string());
+    // a workbook with no style sheet gets the one that Excel writes, and the content type and relationship it needs
+    let styles_missing = !restyles.is_empty() && !info.has(&styles_part);
     let mut book = if restyles.is_empty() {
         None
+    } else if styles_missing {
+        Some(StyleBook::open(&xlsx::default_styles())?)
     } else {
-        let bytes = read_part(original, &styles_part, 16 << 20).ok_or_else(|| Unpatchable::Malformed("the workbook has no style sheet".into()))?;
+        let bytes = read_part(original, &styles_part, 16 << 20).ok_or_else(|| Unpatchable::Malformed("the style sheet cannot be read".into()))?;
         let xml = String::from_utf8(bytes).map_err(|_| Unpatchable::Malformed("the style sheet is no UTF-8".into()))?;
-        Some(StyleBook::open(&xml)?)
+        // the schema makes fonts, fills and cell formats optional: the ones a file leaves out are added when a look needs a format
+        Some(StyleBook::open(&xlsx::with_cell_format_collections(&xml).unwrap_or(xml))?)
     };
     let mut sheets: Vec<&str> = edits.iter().map(|e| e.sheet.as_str()).chain(restyles.iter().map(|r| r.sheet.as_str())).chain(layouts.iter().map(|l| l.sheet.as_str())).collect();
     sheets.sort_unstable();
@@ -741,11 +747,39 @@ pub fn patch_all(original: &[u8], edits: &[Edit], restyles: &[Restyle], layouts:
     }
     if let Some(new_styles) = book.as_ref().and_then(StyleBook::finish) {
         patch.set(&styles_part, new_styles.into_bytes(), &info);
+        if styles_missing {
+            register_styles(original, &info, &rels, &styles_part, &mut patch)?;
+        }
     }
     if formulas_changed && info.has("xl/calcChain.xml") {
         drop_calc_chain(original, &info, &mut patch);
     }
     patch::apply(original, &patch).map_err(Unpatchable::Malformed)
+}
+
+/// The content type of a style sheet, and the relationship from the workbook to it.
+const STYLES_CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml";
+const STYLES_RELATIONSHIP: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+
+/// Makes the style sheet `part`, which the patch adds to a workbook that had none, a part of the package: its content type in
+/// `[Content_Types].xml` and, when the workbook names no style sheet, a relationship from the workbook.
+fn register_styles(original: &[u8], info: &Package, rels: &str, part: &str, patch: &mut Patch) -> Result<(), Unpatchable> {
+    let text_of = |name: &str| read_part(original, name, 16 << 20).and_then(|bytes| String::from_utf8(bytes).ok());
+    let types = text_of("[Content_Types].xml").ok_or_else(|| Unpatchable::Malformed("the file has no content types".into()))?;
+    let name = format!("/{part}");
+    if !types.contains(&format!("PartName=\"{name}\"")) {
+        let end = types.rfind("</Types>").ok_or_else(|| Unpatchable::Malformed("the content types are not closed".into()))?;
+        let entry = format!("<Override PartName=\"{name}\" ContentType=\"{STYLES_CONTENT_TYPE}\"/>");
+        patch.set("[Content_Types].xml", format!("{}{entry}{}", &types[..end], &types[end..]).into_bytes(), info);
+    }
+    if related_part(rels, "/styles").is_none() {
+        let end = rels.rfind("</Relationships>").ok_or_else(|| Unpatchable::Malformed("the workbook has no relationships".into()))?;
+        let id = (1..).map(|n| format!("rId{n}")).find(|id| !rels.contains(&format!("Id=\"{id}\""))).unwrap_or_default();
+        let target = part.strip_prefix("xl/").unwrap_or(part);
+        let entry = format!("<Relationship Id=\"{id}\" Type=\"{STYLES_RELATIONSHIP}\" Target=\"{target}\"/>");
+        patch.set("xl/_rels/workbook.xml.rels", format!("{}{entry}{}", &rels[..end], &rels[end..]).into_bytes(), info);
+    }
+    Ok(())
 }
 
 /// Leaves the calculation chain out, with its content type and its relationship.
@@ -774,3 +808,7 @@ fn drop_calc_chain(original: &[u8], info: &Package, patch: &mut Patch) {
 #[cfg(test)]
 #[path = "xlsx_patch_test.rs"]
 mod xlsx_patch_test;
+
+#[cfg(test)]
+#[path = "xlsx_patch_styles_test.rs"]
+mod xlsx_patch_styles_test;
