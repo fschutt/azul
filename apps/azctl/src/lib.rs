@@ -579,6 +579,9 @@ pub struct AzCtl {
     /// How many times `layout()` ran.
     pub layouts: u64,
     pub window: (f32, f32),
+    /// The room the window's own controls keep at the top right (Linux and Windows draw them over the
+    /// content of a `NoTitle` window; zero where they sit at the left): the page head keeps clear of it.
+    pub title_right: f32,
     /// The status light's last marker (`AZCTL_LOCAL ...` is printed when it changes).
     pub local_seen: String,
     /// The environment before "Use local everywhere".
@@ -3766,6 +3769,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         if window.0 > 0.0 && window.1 > 0.0 {
             s.window = window;
         }
+        s.title_right = insets.right;
     }
     let Some(guard) = data.downcast_ref::<AzCtl>() else {
         return Dom::create_body();
@@ -3882,6 +3886,7 @@ pub fn start() {
         authority_pick: None,
         layouts: 0,
         window: parsed.kit.size.unwrap_or((1240.0, 820.0)),
+        title_right: 0.0,
         local_seen: String::new(),
         env_before_local,
         prices_pick: None,
@@ -3948,6 +3953,7 @@ mod tests {
             authority_pick: None,
             layouts: 0,
             window: (1240.0, 820.0),
+            title_right: 0.0,
             local_seen: String::new(),
             env_before_local: None,
             prices_pick: None,

@@ -120,7 +120,10 @@ fn head(s: &AzCtl, app: &RefAny) -> Dom {
     if key.is_some() {
         children.push(icon_button("azctl-frame-refresh", "refresh", ids::REFRESH, app, Act::Refresh));
     }
-    hrow(look::PAGE_HEAD, children)
+    // the window's controls lie over the top right of the page: the head ends before them (the page's own
+    // padding, 16 px, already counts)
+    let clear = (s.title_right - 16.0).max(0.0);
+    hrow(&format!("{} padding-right: {clear}px;", look::PAGE_HEAD), children)
 }
 
 /// The page pane.
