@@ -24,15 +24,7 @@
 const service = "storage.azlin.io"
 const demo_login = "demo-0000-0000"
 
-usecase backup-dump
-title Back up a database dump
-text Store a nightly dump in a space, encrypted before it leaves the machine.
-let client = SyncClient.connect(service, demo_login)
-let space = client.open_space("backups")
-let stored = space.put_file("/var/backups/app.dump", "db/app.dump")
-say "stored " stored.path ", " stored.size " bytes"
-end
-
+# The first use case is the one with a real program (see REAL_CASE in storage_pages/sdk.rs): the page opens on code, not on an empty panel.
 usecase sync-folder
 title Sync a folder between devices
 text Pair a local folder with a path in a space, and changes travel both ways.
@@ -46,6 +38,15 @@ say "sent " report.sent " files"
 let phone = space.add_sync_folder("/home/user/Phone", "notes", SyncMode.TwoWay)
 let phone_report = phone.sync()
 say "received " phone_report.received " files, conflicts: " phone_report.conflicts
+end
+
+usecase backup-dump
+title Back up a database dump
+text Store a nightly dump in a space, encrypted before it leaves the machine.
+let client = SyncClient.connect(service, demo_login)
+let space = client.open_space("backups")
+let stored = space.put_file("/var/backups/app.dump", "db/app.dump")
+say "stored " stored.path ", " stored.size " bytes"
 end
 
 usecase service-logs

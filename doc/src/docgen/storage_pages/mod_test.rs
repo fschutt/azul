@@ -106,6 +106,22 @@ fn a_use_case_with_a_real_example_shows_it_and_the_other_blocks_stay_empty() {
 }
 
 #[test]
+fn the_first_block_of_the_page_is_the_use_case_with_the_real_example_and_shows_its_code() {
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let real = sdk::real_examples().remove(0);
+    assert_eq!(snippets.cases[0].id, real.id, "the data lists the use case with the real example first");
+    let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    let part = use_cases_part(&html);
+    let end = part.find("</section>").unwrap();
+    let (first, rest) = part.split_at(end);
+    assert!(first.contains(&format!("id=\"example-code-{}\"", real.id)), "{first}");
+    assert!(!first.contains("<pre></pre>"), "the page does not open on an empty panel: {first}");
+    assert!(first.contains("<pre>//! "), "the Rust program shows first: {first}");
+    assert_eq!(rest.matches("<pre></pre>").count(), snippets.cases.len() - 1, "the other blocks are empty panels");
+}
+
+#[test]
 fn the_sdk_page_loads_the_script_of_the_example_blocks_and_has_no_install_lines() {
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
