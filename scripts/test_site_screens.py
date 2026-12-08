@@ -148,6 +148,28 @@ class Data(unittest.TestCase):
             small(text)
         self.assertIn(message, str(raised.exception))
 
+    def test_a_desktop_scene_may_take_a_preset_and_crops_of_its_own(self):
+        m = small(broken('alt = "The Insert tab."', 'alt = "The Insert tab."\n    preset = "pixel8"\n    crop_top = 6\n    crop_bottom = 4'))
+        scene = m["app"][0]["scene"][2]
+        self.assertEqual((scene["preset"], scene["crop_top"], scene["crop_bottom"]), ("pixel8", 6, 4))
+        self.assertEqual((scene["window_height"], scene["height"], scene["pixel_height"]), (70, 60, 60))
+        self.assertEqual(m["app"][0]["scene"][1]["preset"], "off")
+
+    def test_crops_without_a_preset_are_refused(self):
+        self.assert_refused(broken('alt = "The Insert tab."', 'alt = "The Insert tab."\n    crop_top = 6'), "crops the bands of a preset, and the scene has none")
+
+    def test_a_scene_preset_must_be_one_the_engine_has(self):
+        self.assert_refused(broken('alt = "The Insert tab."', 'alt = "The Insert tab."\n    preset = "pixel9"'), "preset is one of")
+
+    def test_the_environment_of_a_scene_is_a_table_of_strings_that_goes_to_the_run(self):
+        self.assert_refused(broken('alt = "The Insert tab."', 'alt = "The Insert tab."\n    env = { A = 1 }'), "env is a table of strings")
+        m = small(broken('alt = "A document on a phone."', 'alt = "A document on a phone."\n    env = { AZWRITER_FORM = "phone" }'))
+        with tempfile.TemporaryDirectory() as d:
+            ss.cmd_scenarios(m, d)
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text())
+        self.assertEqual(plan[0]["env"], {"AZWRITER_FORM": "phone"})
+        self.assertEqual(plan[1]["env"], {})
+
     def test_a_scene_without_alt_text_is_refused(self):
         self.assert_refused(broken('alt = "A document."', ""), "needs a alt")
 
@@ -333,6 +355,13 @@ class Lint(unittest.TestCase):
         self.assertEqual(errors, ["docs desktop-2: step 1: the op 'clik' is not one of the runner's"])
 
     @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
+    def test_the_ops_of_the_apps_are_known(self):
+        ops, quoted = ss.op_schema()
+        self.assertIn("azmeet_open_room", quoted)
+        self.assertEqual(ss.lint_step({"op": "azmeet_open_room", "room": "design"}, (ops, quoted)), [])
+        self.assertEqual(ss.lint_step({"op": "azmeet_open_rooms"}, (ops, quoted)), ["the op 'azmeet_open_rooms' is not one of the runner's"])
+
+    @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
     def test_the_scenes_of_the_repository_and_the_script_use_ops_the_runner_has(self):
         schema = ss.op_schema()
         self.assertIsNotNone(schema)
@@ -355,6 +384,27 @@ class StandInService(unittest.TestCase):
                 got = json.loads(answer.read())
         self.assertEqual((got["room"], got["code"], got["link"], got["kind"], got["invite_key"]), ("abc", ss.STAND_IN_CODE, "azlin://meet/abc", "chat", "key1"))
 
+    def test_a_room_that_was_given_is_read_again_by_its_id_its_code_and_its_sync(self):
+        import urllib.error, urllib.request
+        with ss.stand_in_service() as url:
+            request = urllib.request.Request(url + "/rooms", data=b'{"room": "abc", "invite_key": "key1"}', method="POST")
+            urllib.request.urlopen(request, timeout=5).read()
+            by_id = json.loads(urllib.request.urlopen(url + "/rooms/abc?format=json", timeout=5).read())
+            by_code = json.loads(urllib.request.urlopen(url + "/rooms/" + ss.STAND_IN_CODE, timeout=5).read())
+            sync = json.loads(urllib.request.urlopen(url + "/rooms/abc/sync?for=d&after=0", timeout=5).read())
+            with self.assertRaises(urllib.error.HTTPError) as gone:
+                urllib.request.urlopen(url + "/rooms/other/sync", timeout=5)
+        self.assertEqual((by_id["room"], by_code["room"], sync["room"]["invite_key"]), ("abc", "abc", "key1"))
+        self.assertEqual((sync["members_rev"], sync["now"] > 0, "members" in sync, "messages" in sync), (0, True, False, False))
+        self.assertEqual(gone.exception.code, 404)
+        gone.exception.close()
+
+    def test_a_join_is_answered_as_a_member(self):
+        import urllib.request
+        with ss.stand_in_service() as url:
+            request = urllib.request.Request(url + "/rooms/abc/members/dev1", data=b'{"sig": "s"}', method="PUT")
+            self.assertEqual(json.loads(urllib.request.urlopen(request, timeout=5).read()), {"state": "member"})
+
     def test_the_peers_of_a_room_are_none(self):
         import urllib.request
         with ss.stand_in_service() as url:
@@ -375,6 +425,14 @@ class StandInService(unittest.TestCase):
         self.assertEqual(out[0]["args"], ["--worker", "http://127.0.0.1:9", "--name", "Alex"])
         self.assertEqual(out[1]["args"], ["--sample"])
         self.assertEqual(plan[0]["args"][1], "{service}")
+
+
+class DataWord(unittest.TestCase):
+    def test_the_data_folder_takes_the_place_of_the_word_in_the_args(self):
+        self.assertEqual(ss.with_data(["--home", "{data}/drive-home", "--open", "Home"], "/tmp/Azlin-x"), ["--home", "/tmp/Azlin-x/drive-home", "--open", "Home"])
+
+    def test_args_without_the_word_stay_as_they_are(self):
+        self.assertEqual(ss.with_data(["--sample"], "/tmp/Azlin-x"), ["--sample"])
 
 
 class Dump(unittest.TestCase):
