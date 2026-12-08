@@ -223,8 +223,19 @@ extern "C" fn on_overview(mut data: RefAny, mut info: CallbackInfo, event: TabOv
 
 /// The strip's tab button's words: how many tabs are open, with the overview's key.
 pub(crate) fn count_label(s: &DriveState) -> String {
+    count_label_of(s.tabs.len())
+}
+
+/// The words for `count` open tabs, with the overview's key (Ctrl+Shift+A) said in the window's
+/// language: it is the name a screen reader reads, where the symbols of the keys are no words.
+fn count_label_of(count: usize) -> String {
     format!(
-        "{} (\u{2303}\u{21E7}A)",
-        t_args("azdrive-loctabs-count", &[("count", Arg::from(s.tabs.len()))])
+        "{} ({})",
+        t_args("azdrive-loctabs-count", &[("count", Arg::from(count))]),
+        azul_appkit::ui::spoken_keys("Ctrl+Shift+A", false)
     )
 }
+
+#[cfg(test)]
+#[path = "ui_tabs_count_label_test.rs"]
+mod count_label_test;
