@@ -4376,13 +4376,21 @@ extern "C" fn map_widget_render(data: RefAny, info: VirtualViewCallbackInfo) -> 
     // handlers mutate; the in-place re-render they trigger re-reads it.
     // The view stands on the ground of the map's look: what a tile still
     // loading lets through, and what lies beyond the poles.
-    let mut view_root = Dom::create_div().with_css(
-        alloc::format!(
-            "position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; {}",
-            map_ground_css(&layer)
+    // The pointer handlers below stand on the view root, so it is a control and owes a name: the one the map
+    // widget has, as the group around the grid (named below) and the markers over it. A handler on a node
+    // with no name was the one finding AzMaps printed on the iOS Simulator.
+    let mut view_root = Dom::create_div()
+        .with_css(
+            alloc::format!(
+                "position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; {}",
+                map_ground_css(&layer)
+            )
+            .as_str(),
         )
-        .as_str(),
-    );
+        .with_accessibility_info(azul_core::a11y::AccessibilityInfo::named(
+            "Map",
+            azul_core::a11y::AccessibilityRole::Grouping,
+        ));
     {
         use azul_core::dom::{EventFilter, HoverEventFilter};
 
