@@ -1,6 +1,4 @@
-# Sync SDK docs
-
-The Sync SDK adds encrypted backup and sync to your own app or service, from the language you already use. This page holds the details: the use cases, the login, the keys, spaces, sync, sharing and the API.
+# Sync SDK documentation
 
 ## Overview
 
@@ -60,7 +58,7 @@ Each space has its own keys, members, groups and roles. Audit, retention and off
 
 ## Sync and versions
 
-A new version of a file uploads only the chunks that changed, and other devices fetch only what they miss. Speed figures follow once they are measured.
+A new version of a file uploads only the chunks that changed, and other devices fetch only what they miss.
 
 - A large file is cut into chunks.
 - A change in the middle touches only the chunks around it.
@@ -96,7 +94,7 @@ The calls below are what the examples use. A call that can fail returns a `SyncE
 
 ## How you pay
 
-The amounts are not set yet. Credits are bought ahead and never billed afterward.
+Credits are bought ahead and never billed afterward.
 
 - Plans are the same fixed sizes as in AzDrive.
 - An account holds a balance of credits.

@@ -3,7 +3,7 @@
 //! The long material of a product lives on its docs page, so that the page of the product can say
 //! in a few lines what the product is. A docs page is one Markdown file:
 //!
-//! - The first line is the title (`# Title`), and the paragraph after it is the lede.
+//! - The first line is the title (`# Title`). The page has no subtitle and no line above the title.
 //! - Every `## ` heading starts a section. The build gives the section an id, and the list of
 //!   contents on the left is made from the same headings.
 //! - There is no other level of heading. A page that has one fails the build, so that the list of
@@ -37,7 +37,6 @@ pub struct Section {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parsed {
     pub title: String,
-    pub lede: String,
     pub sections: Vec<Section>,
 }
 
@@ -75,7 +74,7 @@ fn close_section<'a>(open: &mut Option<(String, Vec<&'a str>)>, sections: &mut V
     }
 }
 
-/// Splits a docs file into its title, its lede and its sections, and refuses a file whose headings
+/// Splits a docs file into its title and its sections, and refuses a file whose headings
 /// the list of contents could not follow.
 pub fn parse(text: &str) -> Result<Parsed, String> {
     let lines: Vec<&str> = text.lines().collect();
@@ -90,19 +89,6 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         .filter(|t| !t.is_empty())
         .ok_or_else(|| "the file must start with a line `# Title`".to_string())?;
     i += 1;
-    while i < lines.len() && lines[i].trim().is_empty() {
-        i += 1;
-    }
-    let mut lede_lines: Vec<&str> = Vec::new();
-    while i < lines.len() && !lines[i].trim().is_empty() && !lines[i].starts_with('#') {
-        lede_lines.push(lines[i].trim());
-        i += 1;
-    }
-    let lede = lede_lines.join(" ");
-    if lede.is_empty() {
-        return Err("the title must be followed by a paragraph, the lede".to_string());
-    }
-
     let mut sections: Vec<Section> = Vec::new();
     let mut open: Option<(String, Vec<&str>)> = None;
     let mut fenced = false;
@@ -151,11 +137,7 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
             return Err(format!("the section `{}` is listed twice", s.title));
         }
     }
-    Ok(Parsed {
-        title,
-        lede,
-        sections,
-    })
+    Ok(Parsed { title, sections })
 }
 
 /// The names of the `<!-- insert:name -->` lines of a docs file, in order.
@@ -230,23 +212,14 @@ pub fn page_html(docs: &Docs<'_>) -> Result<String, String> {
             html = body_html(section, docs.resolve)?,
         ));
     }
-    let home = docs
-        .product
-        .home()
-        .map(|p| p.path().to_string())
-        .unwrap_or_else(|| "/".to_string());
     let main = format!(
         "<section class=\"docs-hero\">\n<div class=\"container\">\n\
-         <p class=\"docs-eyebrow\"><a href=\"{home}\">{product}</a></p>\n\
-         <h1>{title}</h1>\n<p class=\"docs-lede\">{lede}</p>\n</div>\n</section>\n\
+         <h1>{title}</h1>\n</div>\n</section>\n\
          <section class=\"docs-body\">\n<div class=\"container\">\n<div class=\"pd-layout\">\n\
-         <nav class=\"pd-toc\" aria-label=\"Contents\">\n<p class=\"pd-toc-title\">Contents</p>\n<ol>\n{toc}</ol>\n</nav>\n\
+         <nav class=\"pd-toc\" aria-label=\"Contents\">\n<ol>\n{toc}</ol>\n</nav>\n\
          <div class=\"docs-content pd-content\">\n{body}</div>\n</div>\n</div>\n</section>\n\
          <script>{SPY}</script>\n",
-        home = esc(&home),
-        product = esc(&docs.product.name),
         title = esc(&parsed.title),
-        lede = esc(&parsed.lede),
     );
     let css = crate::live_templates::get("docs-product.css", CSS);
     Ok(format!(

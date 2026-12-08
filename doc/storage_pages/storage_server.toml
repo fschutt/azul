@@ -39,13 +39,13 @@ about = "The configuration the Linux kernel of the ISO was built with."
 [[extra_file]]
 name = "Inputs of the ISO"
 file = "SOURCES.txt"
-about = "The pinned upstream inputs of the build, with their SHA-256."
+about = "The free software the ISO is built from, with checksums."
 
 # THE TOP OF THE PAGE: the title, a few plain sentences, the buttons. The picture stands beside them.
 [hero]
 text = "Storage Server turns your own servers and disks into a storage cluster that holds only encrypted data. You run it from one app, AzCtl, and can sell the space to your customers. The servers hold no key, so they cannot read what they store."
 picture = "overview"
-docs_label = "Docs"
+docs_label = "Documentation"
 
 # THE PICTURES. `id` is what the page and the docs page name. The file is in doc/storage_pages/img/.
 [[picture]]
@@ -186,4 +186,4 @@ commands = ["AzCtl --cli connections"]
 name = "Try it on one computer"
 text = "AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back."
 picture = "local"
-commands = ["AzCtl --cli dev up --processes --preset stage0", "AzCtl --cli dev status"]
+commands = ["AzCtl --cli dev up --processes", "AzCtl --cli dev status"]

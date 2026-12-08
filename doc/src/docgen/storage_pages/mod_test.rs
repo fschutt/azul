@@ -272,7 +272,7 @@ fn the_sdk_page_is_short_has_a_docs_button_and_says_no_status() {
     let map = SiteMap::embedded();
     let pages = extend(Vec::new(), &map, &installation()).unwrap();
     let sdk = &pages.iter().find(|(p, _)| p == "sdk").unwrap().1;
-    assert!(sdk.contains("<a class=\"btn btn-primary\" href=\"/sdk/docs\">Docs</a>"), "{sdk}");
+    assert!(sdk.contains("<a class=\"btn btn-primary\" href=\"/sdk/docs\">Documentation</a>"), "{sdk}");
     // The label of a block is a span with the words "Status: planned". The words alone are not checked:
     // the Pascal example has a variable `Status: TAzSyncStatus`.
     assert!(!sdk.contains("<span class=\"pf-status\"") && !sdk.contains("<span class=\"pf-flag\""));

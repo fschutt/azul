@@ -36,12 +36,11 @@ fn the_storage_docs_have_the_sections_of_the_owner_in_order() {
             "data-protection",
             "security-and-keys",
             "interface-and-buckets",
-            "prices-and-selling",
-            "hardware",
+            "selling-storage",
             "planned"
         ]
     );
-    assert_eq!(parsed.title, "Storage Server docs");
+    assert_eq!(parsed.title, "Storage Server documentation");
 }
 
 #[test]
@@ -138,13 +137,17 @@ fn the_storage_docs_hold_the_long_material_the_short_page_dropped() {
         "Install and set up",
         "Any 2 dead disks",
         "Amazon's servers",
-        "EUR 1.49",
-        "192 TB raw",
+        "Selling storage",
         "AzCtl --cli check",
         "tar -xzf AzCtl-linux-x86_64.tar.gz",
-        "The azlin/1 protocol.",
+        "Tape for large, cold data.",
     ] {
         assert!(content.contains(held), "`{held}` is not on the docs page");
+    }
+    // what a customer does not need is not on the page: preset names, prices, hardware and security numbers,
+    // rebuild times, protocol names of the planning
+    for cut in ["stage0", "EUR ", "192 TB", "Gbit", "azlin/1", "5 to 31 hours", "Rented tape", "preliminary"] {
+        assert!(!content.contains(cut), "`{cut}` is internal and is not on the docs page");
     }
 }
 
@@ -253,4 +256,27 @@ fn the_pages_are_written_to_their_own_addresses() {
     let storage = map.product(SERVER_PRODUCT).unwrap();
     assert_eq!(href_of(storage, STORAGE_DOCS_PAGE).unwrap(), "/storage/docs");
     assert!(href_of(storage, "nothing").unwrap_err().contains("no page"));
+}
+
+#[test]
+fn a_docs_page_has_no_line_above_its_title_no_subtitle_and_no_word_above_the_contents() {
+    for html in [storage_page(), sdk_page()] {
+        assert!(!html.contains("docs-eyebrow") && !html.contains("docs-lede") && !html.contains("pd-toc-title"));
+        let h1 = html.find("<h1>").unwrap();
+        let hero = &html[html[..h1].rfind("<section").unwrap()..html[h1..].find("</section>").unwrap() + h1];
+        assert_eq!(hero.matches("<p").count(), 0, "the hero holds the title only: {hero}");
+    }
+    assert!(storage_page().contains("<h1>Storage Server documentation</h1>"));
+    assert!(sdk_page().contains("<h1>Sync SDK documentation</h1>"));
+}
+
+#[test]
+fn the_docs_are_called_documentation_in_the_map_and_in_the_navigation() {
+    let map = SiteMap::embedded();
+    for (product, id) in [(SERVER_PRODUCT, STORAGE_DOCS_PAGE), (SDK_PRODUCT, SDK_DOCS_PAGE)] {
+        let page = map.product(product).unwrap().pages().find(|p| p.id == id).unwrap();
+        assert_eq!(page.title, "Documentation");
+    }
+    assert!(storage_page().contains(">Documentation</a>"), "the nav popover link");
+    assert!(sdk_page().contains(">Documentation</a>"));
 }

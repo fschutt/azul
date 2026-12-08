@@ -22,15 +22,6 @@
     overflow-y: auto;
     padding-right: 8px;
 }
-.pd-toc-title {
-    font-family: var(--font-caps);
-    font-size: 16px;
-    font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.14em;
-    color: var(--fl-soft1);
-    margin: 0 0 10px;
-}
 .pd-toc ol {
     list-style: none;
     margin: 0;

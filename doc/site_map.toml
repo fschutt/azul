@@ -125,7 +125,7 @@ href = "/storage"
 
 [[product.group.page]]
 id = "storage-docs"
-title = "Docs"
+title = "Documentation"
 href = "/storage/docs"
 
 # ---------------------------------------------------------------------------------------------
@@ -146,7 +146,7 @@ href = "/sdk"
 
 [[product.group.page]]
 id = "sdk-docs"
-title = "Docs"
+title = "Documentation"
 href = "/sdk/docs"
 
 # ---------------------------------------------------------------------------------------------

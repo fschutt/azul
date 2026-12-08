@@ -111,7 +111,7 @@ pub fn sdk_page_with(
     let docs_button = docs::href_of(product, docs::SDK_DOCS_PAGE)
         .map(|href| {
             format!(
-                "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"{}\">Docs</a></p>\n",
+                "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"{}\">Documentation</a></p>\n",
                 esc(&href)
             )
         })

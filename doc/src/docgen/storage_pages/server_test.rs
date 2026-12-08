@@ -10,7 +10,7 @@ const MIN: &str = r#"
 [hero]
 text = "One sentence. Two sentences."
 picture = "p"
-docs_label = "Docs"
+docs_label = "Documentation"
 
 [[picture]]
 id = "p"

@@ -1,6 +1,4 @@
-# Storage Server docs
-
-Downloads, setup and reference for Storage Server and AzCtl, its operator app.
+# Storage Server documentation
 
 ## Overview
 
@@ -12,13 +10,7 @@ It is for people who run their own storage and want servers that hold nothing re
 - A host that sells encrypted storage in fixed sizes to its own customers.
 - A developer who builds encrypted storage into an app.
 
-**What exists today.** Storage Server was built and tested in these setups:
-
-- On one computer, with test servers and a payment sandbox.
-- In one virtual machine, with 12 virtual disks.
-- Layouts with more servers ran on one computer only.
-
-Everything under Planned is not built. Prices, hardware and times on this page are plans or estimates.
+Parts under Planned are not built yet.
 
 ## Downloads
 
@@ -32,7 +24,7 @@ On Linux, run this in the folder with the files:
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-On macOS, use `shasum -a 256 -c SHA256SUMS`. The ISO holds the Linux kernel and other free software. The kernel configuration and the pinned inputs of the build are listed above, next to the ISO.
+On macOS, use `shasum -a 256 -c SHA256SUMS`. The ISO holds the Linux kernel and other free software. Its kernel configuration and the list of its sources are in the table above.
 
 ## Install and set up
 
@@ -48,7 +40,7 @@ On its first start, AzCtl opens the Setup page. It is a checklist of everything 
 **2. Try it on one computer.** AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back. The same from a terminal:
 
 ```bash
-AzCtl --cli dev up --processes --preset stage0
+AzCtl --cli dev up --processes
 AzCtl --cli dev status
 AzCtl --cli dev down --wipe
 ```
@@ -194,16 +186,6 @@ There is no two-server layout. The next step after one server is three.
 
 When a disk fails, the cluster rebuilds its parts from the other disks, with no replacement needed first. Repair works on encrypted data, so no server needs a key.
 
-These times are estimates from the planning, not measurements. They are for 16 TB disks, with repair limited to half of a disk's time while users work.
-
-| Case | Time |
-|---|---|
-| A dead disk heals into the free space of the others | 5 to 31 hours |
-| A lost server in a three-datacenter cluster | 6 days of copying at 10 Gbit/s |
-| Delivery of a replacement | 1 day |
-| Disk tests of the replacement | 3 to 4 days |
-| A lost server restored from an off-site copy | 3 to 10 days |
-
 Until a rebuild ends, one more lost disk can lose data.
 
 A cluster can keep an encrypted copy of all its data at another provider. A lost server is restored from that copy, and AzCtl alerts when the copy falls behind.
@@ -227,45 +209,18 @@ S3 is Amazon's storage service, and many products copy its HTTP interface. Stora
 | Interface | Versioning, object lock, bucket policies, ACLs and lifecycle rules. | Put, get, head, delete, copy, list and multipart upload. |
 | Keys | New objects are encrypted at rest with keys that S3 manages, and you may encrypt on the client. | The Azlin apps always encrypt first, and the cluster holds no key. |
 | Servers | Amazon's servers, in the region you pick. S3 Standard keeps objects in at least three Availability Zones of one region. | Servers you choose and operate. Six parts of each piece are placed by a rule that AzCtl shows. |
-| Bill | Storage, requests and data sent to the internet, after a free monthly allowance. | Fixed sizes at a fixed price. The price table has no line for requests or downloads. |
+| Bill | Storage, requests and data sent to the internet, after a free monthly allowance. | Fixed sizes at a fixed price, with no charge for requests or downloads. |
 
-## Prices and selling
+## Selling storage
 
 Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations. Every size you sell reserves its full space, so nothing is oversold. When a size no longer fits, it shows as temporarily unavailable, with a waiting list.
-
-Azlin's own storage is sold in these fixed sizes, by the month or by the year, at gross prices in euro. These prices are preliminary. An operator sets the prices of their own cluster.
-
-| Size | By the month | By the year |
-|---|---|---|
-| 100 GB | EUR 1.49 | EUR 14.99 |
-| 200 GB | EUR 2.49 | EUR 24.99 |
-| 500 GB | EUR 5.49 | EUR 59.99 |
-| 1 TB | EUR 5.99 | EUR 59.99 |
-| 2 TB | EUR 11.99 | EUR 119.99 |
-| 5 TB | EUR 28.99 | EUR 289.00 |
-| 10 TB | EUR 56.99 | EUR 569.00 |
-| 20 TB | EUR 109.99 | EUR 1,099.00 |
-
-## Hardware
-
-The first server is designed with 12 hard disks of 16 TB and a 10 Gbit/s uplink. That is 192 TB raw and 128 TB usable.
-
-- Enterprise disks only, used without RAID. Shingled disks are refused.
-- Free drive bays take 5 more disks, then two more servers.
-- Rebuild time caps the size of a server: about 1 week for a lost server.
 
 ## Planned
 
 These parts are not built yet.
 
-- **The azlin/1 protocol.** The planned protocol is azlin/1 over QUIC, one operation per stream. Servers then listen on no HTTP or S3 port, and the S3 interface is removed.
 - **Sync SDK and command line.** The [Sync SDK](/sdk/docs) will let your own app or service store encrypted data in the cluster. A command-line client with the same login is planned too.
-- **White label.** Offer Azlin's apps under your own name and domain, with the storage behind them. Links carry your domain, and Azlin never sees a link's key.
+- **White label.** Offer Azlin's apps under your own name and domain, with the storage behind them.
 - **AzCtl for macOS.** A build for Apple silicon.
 - **A home PC.** One PC with a few disks, set up from a USB stick.
-- **Tape for large, cold data.** The planned archive class keeps cold data on tape. The cluster moves the coldest files there by itself and copies a file back to disk when someone reads it.
-- **Two copies, in two places.** Tape data is written twice, to cartridges in two libraries in two places. Every cartridge is read once a year, and a bad copy is rewritten from the other.
-- **Rented tape comes first.** The first archive tier runs on a rented tape service, to learn how customers restore before libraries are bought. Libraries of your own can follow.
-- **Restores wait for a drive.** A restore waits for a free drive, and the app shows its place in the queue. Estimates: 100 TB takes about 3.9 days from one drive and about 1.3 days from three.
-- **Silent to scanners.** A server stays silent to anyone who does not know its address, port and key, so a port scan finds nothing. The goal is to keep serving real clients through about 1 Gbit/s of flood traffic.
-- **Refuses data that is not encrypted.** A server refuses an upload that lacks the encryption header. This catches mistakes, not attackers.
+- **Tape for large, cold data.** The cluster moves the coldest files to tape by itself and copies a file back to disk when someone reads it.

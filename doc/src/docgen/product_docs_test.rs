@@ -1,17 +1,16 @@
 use super::*;
 use crate::docgen::site_map::SiteMap;
 
-const GOOD: &str = "# Thing docs\n\nWhat the thing is, in one sentence.\n\n## First part\n\nSome text.\n\n```bash\n## not a heading\nthing --run\n```\n\n## Second part\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<!-- insert:extra -->\n";
+const GOOD: &str = "# Thing docs\n\n## First part\n\nSome text.\n\n```bash\n## not a heading\nthing --run\n```\n\n## Second part\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<!-- insert:extra -->\n";
 
 fn no_inserts(name: &str) -> Result<String, String> {
     Err(format!("`{name}` is not known"))
 }
 
 #[test]
-fn a_file_is_split_into_title_lede_and_sections() {
+fn a_file_is_split_into_title_and_sections() {
     let parsed = parse(GOOD).unwrap();
     assert_eq!(parsed.title, "Thing docs");
-    assert_eq!(parsed.lede, "What the thing is, in one sentence.");
     let ids: Vec<&str> = parsed.sections.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["first-part", "second-part"]);
     assert!(parsed.sections[0].body.contains("## not a heading"));
@@ -46,27 +45,27 @@ fn a_second_title_is_refused() {
 
 #[test]
 fn text_before_the_first_section_is_refused() {
-    let text = "# T\n\nLede.\n\nA stray line.\n\n## One\n\nx\n";
-    // the stray line is a second paragraph after the lede, before any section
+    // a line under the title is a subtitle, and a docs page has none
+    let text = "# T\n\nA stray line.\n\n## One\n\nx\n";
     assert!(parse(text).unwrap_err().contains("before the first"));
 }
 
 #[test]
-fn a_file_without_title_lede_or_section_is_refused() {
+fn a_file_without_title_or_section_is_refused() {
     assert!(parse("").unwrap_err().contains("# Title"));
-    assert!(parse("# T\n").unwrap_err().contains("lede"));
-    assert!(parse("# T\n\nLede.\n").unwrap_err().contains("no `## ` section"));
+    assert!(parse("# T\n").unwrap_err().contains("no `## ` section"));
+    assert!(parse("# T\n\nA subtitle.\n").unwrap_err().contains("before the first"));
 }
 
 #[test]
 fn two_sections_with_the_same_id_are_refused() {
-    let text = "# T\n\nLede.\n\n## Same\n\nx\n\n## same!\n\ny\n";
+    let text = "# T\n\n## Same\n\nx\n\n## same!\n\ny\n";
     assert!(parse(text).unwrap_err().contains("listed twice"));
 }
 
 #[test]
 fn a_page_lists_at_most_the_sections_max() {
-    let mut text = String::from("# T\n\nLede.\n\n");
+    let mut text = String::from("# T\n\n");
     for n in 0..=SECTIONS_MAX {
         text.push_str(&format!("## Part {n}\n\nx\n\n"));
     }
@@ -128,7 +127,8 @@ fn the_page_wears_its_product() {
     assert!(html.contains("Product still in Beta"), "the beta bar is the status of the product");
     assert!(html.contains("<body class=\"docs\">"));
     assert!(html.contains("<div class=\"docs-content pd-content\">"));
-    assert!(html.contains("<p class=\"docs-eyebrow\"><a href=\"/storage\">Storage Server</a></p>"));
+    // no line above the title, no subtitle under it, no small word above the contents list
+    assert!(!html.contains("docs-eyebrow") && !html.contains("docs-lede") && !html.contains("pd-toc-title"));
     assert!(html.contains("<h1>Thing docs</h1>"));
     assert!(html.contains("<title>Thing docs - Azlin</title>"));
     // the docs tab of the product is the page that is lit in the navigation

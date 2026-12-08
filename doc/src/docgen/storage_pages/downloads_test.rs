@@ -111,7 +111,7 @@ fn each_button_downloads_the_first_file_of_its_download() {
 fn the_page_has_a_button_to_the_docs_and_no_line_of_other_downloads() {
     let content = Content::parse(CONTENT).unwrap();
     let html = page(&content);
-    assert!(html.contains("<a class=\"btn btn-secondary\" href=\"/storage/docs\">Docs</a>"), "{html}");
+    assert!(html.contains("<a class=\"btn btn-secondary\" href=\"/storage/docs\">Documentation</a>"), "{html}");
     assert!(!html.contains("Other downloads"));
     assert!(!html.contains("SHA-256"), "the checksums are on the docs page");
     assert!(!html.contains("sp-dl-more"));
