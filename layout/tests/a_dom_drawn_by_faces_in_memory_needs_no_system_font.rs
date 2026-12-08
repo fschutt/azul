@@ -375,3 +375,114 @@ fn a_time_pickers_arrows_are_icons_and_name_no_character_to_wait_for() {
     assert_eq!(asked.len(), 1, "premise: the triangle waits: {asked:?}");
     assert!(asked[0].1.contains("U+25B2"), "the reason names the character: {:?}", asked[0].1);
 }
+
+/// Latin-1 as a text face registers it: the letters of the widgets and the spaces and dots of their hints.
+fn latin1() -> Vec<UnicodeRange> {
+    vec![range(0x20, 0x7e), range(0xa0, 0xff)]
+}
+
+/// What the layout asks of the system for `widget`, set in a registered family that draws Latin-1.
+fn widget_asks(widget: Dom) -> Asked {
+    primary_asks(&[("Mem", latin1())], &page_of_widget(widget))
+}
+
+/// The check sees `ch`: set as a text of a node, it makes the layout wait, and the reason names it.
+fn the_character_as_text_waits_and_is_named(ch: char) {
+    let text = Dom::create_div().with_child(Dom::create_text_do_not_use_without_block_level_wrapper(ch.to_string()));
+    let asked = widget_asks(text);
+    let code = format!("U+{:04X}", u32::from(ch));
+    assert_eq!(asked.len(), 1, "premise: {code} waits: {asked:?}");
+    assert!(asked[0].1.contains(&code), "the reason names the character: {:?}", asked[0].1);
+}
+
+#[test]
+fn a_tab_overviews_control_key_is_an_icon_and_names_no_character_to_wait_for() {
+    // The keys of the rows and of the footer were set in the system font for the character U+2303 (control),
+    // which no face an app bundles draws: a tab overview made the layout wait for the system's fonts.
+    use azul_css::AzString;
+    use azul_layout::widgets::{
+        tab_overview::{TabOverview, TabOverviewItem, TabOverviewItemVec},
+        themes::UiTheme,
+    };
+    let items = TabOverviewItemVec::from_vec(
+        (1..=2)
+            .map(|i| {
+                TabOverviewItem::create(
+                    AzString::from("folder"),
+                    AzString::from(format!("Folder {i}")),
+                    AzString::from(format!("Home / Folder {i}")),
+                    AzString::from(format!("\u{2303}{i}")),
+                )
+            })
+            .collect(),
+    );
+    let overview = TabOverview::create(items, 0).with_theme(UiTheme::Flat).with_words(
+        AzString::from("Tabs"),
+        AzString::from("New tab"),
+        AzString::from("\u{2303}T"),
+        AzString::from("\u{2303}T new tab \u{00B7} \u{2303}W close"),
+    );
+    let asked = widget_asks(overview.dom());
+    assert!(asked.is_empty(), "the layout waits for the system fonts: {asked:?}");
+    the_character_as_text_waits_and_is_named('\u{2303}');
+}
+
+#[test]
+fn the_arrows_of_the_tab_flip_chips_are_icons_and_name_no_character_to_wait_for() {
+    // The chips said "\u{2191} name" and "\u{2193} name": the characters U+2191 and U+2193 are in no face an app bundles.
+    use azul_core::{callbacks::Update, refany::RefAny};
+    use azul_css::{AzString, StringVec};
+    use azul_layout::{
+        callbacks::CallbackInfo,
+        widgets::tabs::{TabContent, TabHeader, TabHeaderState, TabOnClickCallbackType},
+    };
+    extern "C" fn on_click(_: RefAny, _: CallbackInfo, _: TabHeaderState) -> Update {
+        Update::DoNothing
+    }
+    let labels = StringVec::from_vec(["tab 0", "tab 1", "tab 2"].iter().map(|l| AzString::from(*l)).collect());
+    let header = TabHeader::create(labels)
+        .with_active_tab(1)
+        .with_on_click(RefAny::new(0usize), on_click as TabOnClickCallbackType);
+    let panel = TabContent::new(Dom::create_div()).with_flip_of(&header).dom();
+    let asked = widget_asks(panel);
+    assert!(asked.is_empty(), "the layout waits for the system fonts: {asked:?}");
+    the_character_as_text_waits_and_is_named('\u{2191}');
+    the_character_as_text_waits_and_is_named('\u{2193}');
+}
+
+#[test]
+fn the_command_key_of_an_address_bars_search_hint_is_an_icon_and_names_no_character_to_wait_for() {
+    // The hint said "\u{2318}F": the character U+2318 is in no face an app bundles. The bar's two text
+    // fields are set in the system UI font by design, so the whole bar waits for that: the test takes
+    // the node of the hint out of the bar and asks about it alone.
+    use azul_core::dom::IdOrClass;
+    use azul_css::{AzString, StringVec};
+    use azul_layout::widgets::{
+        address_bar::{AddressBar, SEARCH_HINT_CLASS},
+        themes::UiTheme,
+    };
+    fn find_class<'a>(dom: &'a Dom, class: &str) -> Option<&'a Dom> {
+        let has = dom
+            .root
+            .get_ids_and_classes()
+            .as_ref()
+            .iter()
+            .any(|c| matches!(c, IdOrClass::Class(name) if name.as_str() == class));
+        if has {
+            return Some(dom);
+        }
+        dom.children.as_ref().iter().find_map(|child| find_class(child, class))
+    }
+    let crumbs = StringVec::from_vec(["This PC", "Home", "Documents"].iter().map(|c| AzString::from(*c)).collect());
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let bar = AddressBar::create(crumbs.clone())
+            .with_path(AzString::from("/Users/me/Documents"))
+            .with_search_shortcut(AzString::from("\u{2318}F"))
+            .with_theme(theme);
+        let dom = bar.dom();
+        let hint = find_class(&dom, SEARCH_HINT_CLASS).expect("the search hint is in the bar");
+        let asked = widget_asks(hint.clone());
+        assert!(asked.is_empty(), "{theme:?}: the layout waits for the system fonts: {asked:?}");
+    }
+    the_character_as_text_waits_and_is_named('\u{2318}');
+}
