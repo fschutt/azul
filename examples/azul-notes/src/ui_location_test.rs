@@ -39,14 +39,6 @@ fn a_page_in_the_notebook_root_has_no_trail() {
     assert_eq!(place.name, "Todo");
 }
 
-#[test]
-fn the_first_row_of_the_band_names_the_notebooks_above_the_page() {
-    let place = place_of(Some(("Release notes", "Work/Design")), &Scope::All, "All notes");
-    assert_eq!(where_of(&place.trail, 12), "Work \u{203a} Design");
-    let one = place_of(Some(("Release notes", "Work")), &Scope::All, "All notes");
-    assert_eq!(where_of(&one.trail, 12), "Work", "one notebook has no separator");
-}
-
 fn note_of(markdown: &str) -> Note {
     let mut note = Note::new("n", "Work", 1);
     note.doc = azul::widgets::RichTextDoc::create_from_markdown(markdown);

@@ -20,7 +20,7 @@
 //! - The tab strip is the title bar (there is no title row): File is the first tab and shows the
 //!   LOCATION (`ui_location`: the notebooks over the page's title, a (?) for the page's info, tags
 //!   and links, `...` for File's old items), then Home, Insert and View (`ui_ribbon`). Home starts
-//!   with the band: where the page is, its title, four buttons and the bar (`ui_location::band`).
+//!   with the band: the page's title, four buttons and the bar (`ui_location::band`).
 //! - The body is the PAGE and nothing else (`ui_page`): no list, no Preview, so the text gets all the
 //!   room; the footer is the status line (`ui_status`). A phone's quick-action sheets (`ui_sheet`) lie
 //!   over it all.

@@ -2,7 +2,7 @@
 //!
 //! File, the first tab, is the LOCATION (`ui_location.rs`: the notebook over the page's title, the
 //! page's info, tags and links behind a (?)); File's old items are behind its `...`. Home starts
-//! with the band (`ui_location::band`: the place, the title, four buttons and the bar). On a desktop
+//! with the band (`ui_location::band`: the title, four buttons and the bar). On a desktop
 //! its groups follow the band and hold what the writer does to the page - the page's own commands (new, pin, move, history, trash), undo,
 //! the formats, the styles, the lists; Insert the things that go into the text; View the sort of
 //! the pages in the sidebar, the text size and the sidebar itself. There is no Draw tab (the card's

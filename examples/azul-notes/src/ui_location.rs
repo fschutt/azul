@@ -5,13 +5,15 @@
 //!
 //! With no page open the block names the section the sidebar shows (a notebook, a tag, All notes).
 //!
-//! The Home tab shows the band (azul-appkit's `HomeBand`), the same three rows as in the other document apps:
+//! The Home tab shows the band (azul-appkit's `HomeBand`), the same rows as in the other document apps:
 //!
-//! - where the person is: the notebooks above the page, or how many pages the library holds;
-//! - the title of the page, or the name of the shown section, big;
+//! - the title of the page, or the name of the shown section, big (two lines on a phone, the second ending in an ellipsis);
 //! - the bar, which searches the pages and takes `/commands` (`ui_bar.rs`).
 //!
-//! At the side of the two rows stand four buttons of one size in a grid of two by two: a new page, undo, bold and a checklist.
+//! There is no small line over the title: the notebooks above the page are the crumbs of the File tab, and the library's page count is
+//! the status line's.
+//!
+//! At the side of the rows stand four buttons of one size in a grid of two by two: a new page, undo, bold and a checklist.
 //! On a desktop the groups of the Home tab follow the band. On a phone the band is the whole tab.
 
 use azul::{
@@ -123,15 +125,6 @@ pub(crate) fn location(s: &AppState, app: &RefAny) -> Dom {
     bar.dom()
 }
 
-/// Where the person is, as row 1 of the band says it: the notebooks above the shown place, else how many pages the library holds.
-#[must_use]
-pub(crate) fn where_of(trail: &[(String, String)], pages: usize) -> String {
-    if trail.is_empty() {
-        return t_args("aznotes-status-pages", &[("count", Arg::from(pages))]);
-    }
-    trail.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(" \u{203a} ")
-}
-
 /// One button of the band: it runs `action`. With no page open the ones that need a page say why they are idle.
 fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: bool, needs_page: Option<&str>, phone: bool) -> Dom {
     band_button(icon, name, action_ref(app, action), on_action as ButtonOnClickCallbackType, toggled, needs_page, phone)
@@ -147,7 +140,7 @@ pub(crate) fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -
     let checklist = has_page && s.editor.is_current_kind(RichBlockKind::Check(RichCheck { indent: 0, checked: false }));
     let band = HomeBand::create(
         ids::BAND.as_str(),
-        Row::Text(where_of(&place.trail, s.library.counts().all)),
+        Row::Hidden,
         Row::Text(place.name),
         command_bar::<AppState>(app, s, window_width),
     )
