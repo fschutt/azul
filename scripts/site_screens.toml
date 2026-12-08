@@ -953,3 +953,215 @@ steps = [
   { op = "click", text = "Next >" },
   { op = "click", text = "Next >" },
 ]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzWidgets"
+slug = "widgets"
+name = "AzWidgets"
+platforms = ["desktop", "mobile"]
+sample = false
+
+[[app.scene]]
+platform = "mobile"
+name = "Controls"
+key = "controls"
+alt = "Built-in widgets on a phone in the Flora theme."
+
+[[app.scene]]
+platform = "desktop"
+name = "Controls"
+key = "controls"
+alt = "Built-in widgets and form controls in the Flora theme."
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMaps"
+slug = "maps"
+name = "AzMaps"
+platforms = ["desktop", "mobile"]
+sample = false
+
+[[app.scene]]
+platform = "mobile"
+name = "Map"
+key = "map"
+alt = "A map with a place opened on a phone."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "simulate_open", action = "view", urls = ["geo:48.7784,9.18?z=15"] },
+  { op = "wait", ms = 1500, real = true },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Map"
+key = "map"
+alt = "A map with the panel and a selected place on desktop."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "simulate_open", action = "view", urls = ["geo:48.7784,9.18?z=15"] },
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPaint"
+slug = "paint"
+name = "AzPaint"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Canvas"
+key = "canvas"
+alt = "Sample brush strokes on the paint canvas on a phone."
+
+[[app.scene]]
+platform = "desktop"
+name = "Canvas"
+key = "canvas"
+alt = "Sample brush strokes, tool bar and layers in AzPaint."
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCompanion"
+slug = "companion"
+name = "AzCompanion"
+platforms = ["desktop", "mobile"]
+sample = false
+
+[[app.scene]]
+platform = "mobile"
+name = "Touchpad"
+key = "touchpad"
+alt = "The phone companion touchpad with quick instruction buttons."
+steps = [
+  { op = "click", selector = "#az-demo" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Touchpad"
+key = "touchpad"
+alt = "The companion view with quick instruction buttons and review canvas."
+steps = [
+  { op = "click", selector = "#az-demo" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCalculator"
+slug = "calculator"
+name = "AzCalculator"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Standard"
+key = "standard"
+alt = "The standard calculator on a phone after a calculation."
+steps = [
+  { op = "azcalculator_load_sample" },
+  { op = "azcalculator_type", text = "12*7=" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Standard"
+key = "standard"
+alt = "The calculator with keypad and calculation history beside it."
+steps = [
+  { op = "azcalculator_load_sample" },
+  { op = "azcalculator_type", text = "12*7=" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzClock"
+slug = "clock"
+name = "AzClock"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Alarms"
+key = "alarms"
+alt = "Repeating alarms and the next alarm banner on a phone."
+steps = [
+  { op = "azclock_load_sample" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "World clock"
+key = "world"
+alt = "World cities, times and the time-zone offset list."
+args = ["--screen", "world"]
+steps = [
+  { op = "azclock_load_sample" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCode"
+slug = "code"
+name = "AzCode"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Editor"
+key = "editor"
+alt = "A Rust file open in the code editor on a phone."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "click", selector = "#__azcode_drawer-button" },
+  { op = "click", selector = "#__azcode_tree-src-" },
+  { op = "click", selector = "#__azcode_tree-src-main-rs" },
+  { op = "wait", ms = 800, real = true },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Editor"
+key = "editor"
+alt = "The sample workspace with the explorer, open file tabs and syntax highlighting."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "click", selector = "#__azcode_tree-src-" },
+  { op = "click", selector = "#__azcode_tree-src-main-rs" },
+  { op = "wait", ms = 800, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzReader"
+slug = "reader"
+name = "AzReader"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Reading"
+key = "reading"
+alt = "A sample book page rendered on a phone screen."
+steps = [
+  { op = "azreader_open_sample" },
+  { op = "azreader_wait", for = "chapter" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Reading"
+key = "reading"
+alt = "A sample book open with toolbar and page strip at the side."
+steps = [
+  { op = "azreader_open_sample" },
+  { op = "azreader_wait", for = "chapter" },
+]
