@@ -60,6 +60,7 @@ mod ui_location;
 mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
+mod unlock;
 pub mod worker;
 
 use std::{
@@ -348,6 +349,10 @@ pub struct AppState {
     pub board: Board,
     /// The workbook each opening job is for (the job's number, the file id), until its load answers or it is stopped.
     pub opening_jobs: Vec<(JobId, String)>,
+    /// The question "What is the password of this file?", while the dialog is open (`azul_appkit::office_password_ui`).
+    pub password_ask: Option<azul_appkit::office_password::PasswordAsk>,
+    /// The file the question is about, and how it was asked to open (`unlock`).
+    pub unlock: Option<unlock::Unlock>,
     /// The jobs of the messages to an engine that take a while (a save, a CSV export), by the number of the message, until it is answered.
     pub engine_jobs: Vec<(u64, JobId)>,
     /// The internal clipboard of the ribbon's Copy / Cut: the range, cut?,
@@ -466,6 +471,8 @@ impl AppState {
             opening: false,
             board: Board::default(),
             opening_jobs: Vec::new(),
+            password_ask: None,
+            unlock: None,
             engine_jobs: Vec::new(),
             clipboard: None,
             drive: Arc::new(LocalDrive::new(data_root.clone())),
@@ -1187,6 +1194,8 @@ enum Job {
     /// An `.xlsx` the user picked from anywhere on disk (outside the data
     /// tree: read once, saved into the tree like any workbook).
     Import { path: PathBuf, in_place: bool },
+    /// The same file once the person typed the password it asked for: the bytes it was read as, so the disk is not read twice.
+    ImportProtected { path: PathBuf, in_place: bool, bytes: Arc<Vec<u8>>, password: String },
     /// A CSV file the user picked from anywhere on disk: read, its delimiter found, turned into the table the engine pastes.
     ImportCsv { path: PathBuf },
     /// Bytes to `key` in the data tree (the PDF export).
@@ -1214,6 +1223,8 @@ struct LoadedBook {
 enum JobDone {
     Listed(Result<Vec<(String, Sidecar)>, Text>),
     Loaded(Result<LoadedBook, Text>),
+    /// The file is protected, or the password was not its own: the question for the person, with the file's bytes.
+    Asks { path: PathBuf, in_place: bool, refusal: azoffice::package::Refusal, bytes: Arc<Vec<u8>> },
     Wrote(Result<String, Text>),
     /// (id, the table, the title): a CSV file read.
     LoadedCsv(Result<(String, csv_tsv::Parsed, String), Text>),
@@ -1242,38 +1253,8 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                     Ok(LoadedBook { id: id.clone(), bytes, sidecar, imported: false, lost: None, left_alone: false, legacy: false, peek })
                 }),
         ),
-        Job::Import { path, in_place } => JobDone::Loaded(
-            {
-                token.progress(0.1, "kit-job-word-reading");
-                std::fs::read(&path)
-            }
-                .map_err(|e| {
-                    Text::from(
-                        Phrase::new("azsheets-read-failed")
-                            .arg("path", path.display().to_string())
-                            .arg("why", e.to_string()),
-                    )
-                })
-                .and_then(|file| {
-                    token.progress(0.35, "kit-job-word-checking");
-                    stopped(token)?;
-                    let Checked { package: bytes, report: lost, origin } = checked_xlsx(&file)?;
-                    token.progress(0.7, "kit-job-word-parsing");
-                    stopped(token)?;
-                    let title = path
-                        .file_stem()
-                        .map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
-                    let mut sidecar = Sidecar::titled(&title);
-                    // a desktop's file is saved back to where it came from, as long as the save loses nothing of it
-                    // (`lossless`); a phone's is the system's working copy
-                    // (an old or protected file is never written back: the copy has another form)
-                    let left_alone = in_place && origin != azoffice::open::Origin::Package;
-                    sidecar.origin = (in_place && !left_alone).then(|| path.display().to_string());
-                    let legacy = origin == azoffice::open::Origin::Legacy;
-                    let peek = first_look(&bytes, None)?;
-                    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone, legacy, peek })
-                }),
-        ),
+        Job::Import { path, in_place } => import_file(&path, in_place, None, token),
+        Job::ImportProtected { path, in_place, bytes, password } => import_file(&path, in_place, Some((bytes, password)), token),
         Job::ImportCsv { path } => JobDone::LoadedCsv(
             std::fs::read(&path)
                 .map_err(|e| {
@@ -1310,6 +1291,50 @@ fn run_job(job: Job, token: &Token) -> JobDone {
     }
 }
 
+/// The workbook file at `path`, read, checked and made ready for an engine. `unlocked` is the file's bytes and the password the person typed
+/// for it, when the file asked for one before: the disk is not read twice. A protected file without its password is a question
+/// ([`JobDone::Asks`]), not a failure.
+fn import_file(path: &std::path::Path, in_place: bool, unlocked: Option<(Arc<Vec<u8>>, String)>, token: &Token) -> JobDone {
+    token.progress(0.1, "kit-job-word-reading");
+    let (file, password) = match unlocked {
+        Some((bytes, password)) => (bytes, Some(password)),
+        None => match std::fs::read(path) {
+            Ok(file) => (Arc::new(file), None),
+            Err(e) => {
+                let said = Phrase::new("azsheets-read-failed").arg("path", path.display().to_string()).arg("why", e.to_string());
+                return JobDone::Loaded(Err(Text::from(said)));
+            }
+        },
+    };
+    token.progress(0.35, "kit-job-word-checking");
+    if let Err(text) = stopped(token) {
+        return JobDone::Loaded(Err(text));
+    }
+    let checked = match checked_xlsx_with(&file, password.as_deref()) {
+        Ok(checked) => checked,
+        Err(Unchecked::Asks(refusal)) => return JobDone::Asks { path: path.to_path_buf(), in_place, refusal, bytes: file },
+        Err(Unchecked::Said(text)) => return JobDone::Loaded(Err(text)),
+    };
+    JobDone::Loaded(loaded_book(path, in_place, checked, token))
+}
+
+/// The workbook of a file that was checked: its title, where a save goes, and the first picture of a heavy one.
+fn loaded_book(path: &std::path::Path, in_place: bool, checked: Checked, token: &Token) -> Result<LoadedBook, Text> {
+    let Checked { package: bytes, report: lost, origin } = checked;
+    token.progress(0.7, "kit-job-word-parsing");
+    stopped(token)?;
+    let title = path.file_stem().map_or_else(|| String::from("Imported"), |s| s.to_string_lossy().into_owned());
+    let mut sidecar = Sidecar::titled(&title);
+    // a desktop's file is saved back to where it came from, as long as the save loses nothing of it
+    // (`lossless`); a phone's is the system's working copy
+    // (an old or protected file is never written back: the copy has another form)
+    let left_alone = in_place && origin != azoffice::open::Origin::Package;
+    sidecar.origin = (in_place && !left_alone).then(|| path.display().to_string());
+    let legacy = origin == azoffice::open::Origin::Legacy;
+    let peek = first_look(&bytes, None)?;
+    Ok(LoadedBook { id: storage::new_id(), bytes, sidecar, imported: true, lost: Some(lost), left_alone, legacy, peek })
+}
+
 /// The workbook limits: a sheet of a million cells inflates to a few hundred MiB of XML, so a part may be bigger than a document's.
 static WORKBOOK_LIMITS: azoffice::package::Limits = azoffice::package::Limits {
     max_file_bytes: 64 << 20,
@@ -1332,13 +1357,31 @@ struct Checked {
 }
 
 fn checked_xlsx(bytes: &[u8]) -> Result<Checked, Text> {
+    checked_xlsx_with(bytes, None).map_err(|why| match why {
+        Unchecked::Said(text) => text,
+        Unchecked::Asks(refusal) => Text::from(azul_appkit::office::refusal_phrase(&refusal)),
+    })
+}
+
+/// Why a workbook file was not checked: a sentence, or the question for its password.
+enum Unchecked {
+    Said(Text),
+    Asks(azoffice::package::Refusal),
+}
+
+/// [`checked_xlsx`] with the password of a protected file; a protected file without it, or with a wrong one, is [`Unchecked::Asks`].
+fn checked_xlsx_with(bytes: &[u8], password: Option<&str>) -> Result<Checked, Unchecked> {
     use azoffice::{open::Family, package::Refusal};
-    let phrase = |refusal: &Refusal| Text::from(azul_appkit::office::refusal_phrase(refusal));
-    let opened = azoffice::open::open(bytes, &WORKBOOK_LIMITS, None).map_err(|r| phrase(&r))?;
+    let said = |refusal: &Refusal| Unchecked::Said(Text::from(azul_appkit::office::refusal_phrase(refusal)));
+    let opened = match azoffice::open::open(bytes, &WORKBOOK_LIMITS, password) {
+        Ok(opened) => opened,
+        Err(refusal) if unlock::asks_for_a_password(&refusal) => return Err(Unchecked::Asks(refusal)),
+        Err(refusal) => return Err(said(&refusal)),
+    };
     if opened.family != Family::Excel {
-        return Err(phrase(&Refusal::WrongKind { found: opened.family.kind() }));
+        return Err(said(&Refusal::WrongKind { found: opened.family.kind() }));
     }
-    azoffice::xlsx::check_sheets(&opened.package).map_err(|r| phrase(&r))?;
+    azoffice::xlsx::check_sheets(&opened.package).map_err(|r| said(&r))?;
     let report = azoffice::report::xlsx(&opened.package, &opened.info, &[]);
     Ok(Checked { package: opened.package, report, origin: opened.origin })
 }
@@ -1366,7 +1409,7 @@ fn job_label(job: &Job) -> (&'static str, String, job_ui::How) {
     match job {
         Job::List { .. } => ("kit-job-opening", String::new(), job_ui::How::Quiet),
         Job::Load { id, .. } => ("kit-job-opening", id.clone(), job_ui::How::Cancellable),
-        Job::Import { path, .. } | Job::ImportCsv { path } => ("kit-job-opening", name_of(path), job_ui::How::Cancellable),
+        Job::Import { path, .. } | Job::ImportProtected { path, .. } | Job::ImportCsv { path } => ("kit-job-opening", name_of(path), job_ui::How::Cancellable),
         Job::Write { key, .. } => ("kit-job-exporting", key.rsplit('/').next().unwrap_or(key).to_string(), job_ui::How::Fixed),
     }
 }
@@ -1409,6 +1452,10 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             s.opening = false;
         }
         JobDone::LoadedCsv(Ok((id, parsed, title))) => open_csv(&mut info, &handle, s, id, parsed, title),
+        JobDone::Asks { path, in_place, refusal, bytes } => {
+            s.opening = false;
+            unlock::ask_for_password(s, &refusal, path, in_place, bytes);
+        }
         JobDone::Wrote(Ok(path)) => {
             s.message = share_out(&mut info, s, &path);
             println!("AZSHEETS_EXPORTED {path}");
@@ -2840,11 +2887,15 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // "Save changes?" before the window closes with unsaved work: the close
     // request is held while a workbook is dirty (the standard question
     // over the window, the answer in on_close_guard).
-    let guarded = kit::close_guard(content, &s.doc.title)
+    let mut guarded = kit::close_guard(content, &s.doc.title)
         .with_dirty(s.any_dirty())
         .with_asking(s.asking_close)
         .with_on_event(app.clone(), on_close_guard as CloseGuardOnEventCallbackType)
         .dom();
+    // A protected file asks for its password in a dialog over the window (`unlock::ask_for_password`).
+    if let Some(ask) = &s.password_ask {
+        guarded.add_child(azul_appkit::office_password_ui::dialog::<AppState>(ask, &app));
+    }
     // The scope as the window's body (SMALL6's engine fix): no UA margin,
     // the full window height - the shell's rows share it, the grid takes
     // what is left and clips, the status bar stays on screen.
