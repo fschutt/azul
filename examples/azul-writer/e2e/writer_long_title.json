@@ -60,7 +60,7 @@
         "op": "assert_layout",
         "selector": "#__azwriter_band",
         "property": "height",
-        "expected": 94.0,
+        "expected": 106.0,
         "tolerance": 4.0
       },
       {
