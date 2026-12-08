@@ -11,7 +11,7 @@
 //!
 //! An app says what the rows hold and the band keeps the sizes, the pencil, the grid and the room. A row is words, a line that edits, or
 //! nothing ([`Row`]). The search bar is the app's, built with [`crate::edit_line::search_line`] and its table of commands. On a phone
-//! the band is the compact form: no small line over the title (the title has its place, about 280 dp wide on a 412 dp phone), the four
+//! the band is the compact form: no small line over the title (the title has its place, 255 dp wide on a 412 dp phone, the rail taken off), the four
 //! buttons in a quadrant of 48 dp cells over the whole height of the band.
 
 use azul::{
