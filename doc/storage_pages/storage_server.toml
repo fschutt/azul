@@ -38,7 +38,7 @@ name = "What you can do today"
 text = "Download the Storage Server ISO, install it on your own server and connect to it with AzCtl."
 items = [
   "The ISO is for x86-64 servers: boot a server from it.",
-  "AzCtl runs on macOS with Apple silicon and on Linux with x86-64.",
+  "AzCtl is for Linux with x86-64 and for macOS with Apple silicon.",
   "Then add the server to a cluster in AzCtl.",
   "Or try the whole cluster on one computer first, with test drives.",
 ]
