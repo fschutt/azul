@@ -589,13 +589,15 @@ env = { AZMEET_FORM = "phone" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
 # ---------------------------------------------------------------------------------------------------
-# AzCalendar shows the desktop until its phone layout has landed: on a phone the desktop layout is cut off.
+# AzCalendar's Print page and its form for a new event are windows of their own on a desktop, and the picture of the main
+# window does not hold them. The two scenes put the window on a phone display first, which has one surface: both show
+# inside the window then.
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzCalendar"
 slug = "calendar"
 name = "AzCalendar"
-platforms = ["desktop"]
+platforms = ["desktop", "mobile"]
 app_bytes = 500000
 
 [[app.scene]]
@@ -612,6 +614,39 @@ key = "month"
 strip = false
 alt = "The month view with two calendars in two colors and their events on each day."
 args = ["--screen", "month"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Print"
+key = "print"
+strip = false
+alt = "The Print page of the File tab with a preview of a weekly agenda."
+args = ["--screen", "backstage-print"]
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 58
+
+[[app.scene]]
+platform = "desktop"
+name = "New event"
+key = "meeting"
+strip = false
+alt = "The small form for a new event over the week view, with a title and the button Add AzMeet link."
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
+steps = [
+  { op = "click", x = 810.0, y = 410.0 },
+  { op = "text_input", text = "Planning call" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Week"
+key = "week"
+strip = false
+alt = "A week on a phone, with events in colors."
+env = { AZCAL_FORM = "phone" }
 
 # ---------------------------------------------------------------------------------------------------
 # AzTasks: the sample has a reminder that is due at once and a notice that it added the samples. A scene clears both.

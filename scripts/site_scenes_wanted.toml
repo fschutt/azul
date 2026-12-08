@@ -79,30 +79,6 @@ sample = "Three tasks of the shared task files (for example Book the train, Call
 alt = "The mail window with the To-Do bar at the right, holding three tasks."
 
 [[scene]]
-package = "AzCalendar"
-device = "desktop"
-key = "meeting"
-shows = "The week view with the small form for a new event open on a time slot: a title typed in, and the buttons More options and Add AzMeet link visible."
-sample = "The sample week; the title Planning call typed into the form."
-alt = "The small form for a new event over the week view, with a title and the button Add AzMeet link."
-
-[[scene]]
-package = "AzCalendar"
-device = "desktop"
-key = "print"
-shows = "The File tab on its Print page with the style Weekly Agenda chosen and the preview of the first page."
-sample = "The sample week."
-alt = "The Print page of the File tab with a preview of a weekly agenda."
-
-[[scene]]
-package = "AzCalendar"
-device = "mobile"
-key = "week"
-shows = "The week view with five to eight sample events in at least two calendar colors."
-sample = "A sample week with six events in two calendars."
-alt = "A week on a phone, with events in colors."
-
-[[scene]]
 package = "AzShow"
 device = "desktop"
 key = "sorter"
