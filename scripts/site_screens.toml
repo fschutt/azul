@@ -45,7 +45,7 @@ height = 800
 scale = 2
 preset = "off"
 quality = 72
-max_bytes = 150000
+max_bytes = 200000
 
 # The bytes of all pictures of one app. The first three apps stay under 1.5 MB together.
 # An [[app]] with many scenes sets its own `app_bytes`.
