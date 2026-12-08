@@ -401,7 +401,7 @@ fn hint(keys: &AzString, ink: (ColorU, ColorU), px: isize, extra: Vec<C>) -> Dom
         Dom::create_icon(AzString::from_const_str(icon))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(style))
     };
-    let words = |words: alloc::string::String| text(AzString::from(words), ink, px, Vec::new());
+    let words = |words: String| text(AzString::from(words), ink, px, Vec::new());
     key_hint::with_keys(keys.as_str(), row, &words, &key)
         .unwrap_or_else(|| text(keys.clone(), ink, px, extra))
 }
@@ -551,7 +551,7 @@ impl TabOverview {
         list_children.push(self.new_row(tabs, &pal, data(tabs)));
 
         if !self.footer.as_str().is_empty() {
-            let mut foot = decl::padding(7, 14, 9, 14);
+            let mut foot = decl::padding(7, 14, 9, 14).to_vec();
             foot.extend(decl::border_top(1));
             foot.extend(decl::themed_border_top_color(pal.sep2.0, pal.sep2.1));
             list_children.push(hint(&self.footer, pal.soft2, 11, foot));

@@ -431,7 +431,7 @@ pub(crate) static ADDRESS_BAR_SEARCH_HINT_BASE: &[Cond] = &[
 /// system's fonts.
 fn search_hint_content(shortcut: &AzString, style: &[Cond]) -> Dom {
     let own = || CssPropertyWithConditionsVec::from_vec(style.to_vec());
-    let words = |w: alloc::string::String| {
+    let words = |w: String| {
         crate::widgets::widget_p_with_text(AzString::from(w)).with_css_props(own())
     };
     let key = |icon: &'static str| {
