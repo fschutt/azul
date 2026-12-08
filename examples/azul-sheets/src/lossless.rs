@@ -12,7 +12,9 @@
 //! 4. Sheets that were added, deleted, renamed or moved, and defined names: the structure of the workbook is written into `xl/workbook.xml`
 //!    (`azoffice::xlsx_structure`) before the cells go in, by the names the sheets have now. `azoffice::sheet_track` follows which sheet of
 //!    the file each sheet is.
-//! 5. Anything else (formats it cannot write, inserted rows, a formula the patch cannot write, a sheet that other parts name): the engine
+//! 5. Rows that were inserted or deleted: the cells of the sheet that moved are written again, which is all there is to move when the sheet
+//!    has nothing else that holds rows (`azoffice::xlsx_structure::check_row_shift`).
+//! 6. Anything else (formats it cannot write, inserted columns, a formula the patch cannot write, a sheet that other parts name): the engine
 //!    writes the file, and [`Saved::lossy`] names why. The caller does not write such a file over the original.
 
 use std::{
@@ -65,6 +67,8 @@ enum Class {
     Sheets,
     /// It defines or deletes a name.
     Names,
+    /// It inserts or deletes rows of a sheet: the cells below move.
+    RowShift(u32),
     /// It changes something a patch cannot write: the name of the sentence that says what.
     Other(&'static str),
 }
@@ -94,7 +98,8 @@ fn classify(command: &Command) -> Class {
         Command::ClearFormats { .. } => Class::Other("azsheets-lossy-formats"),
         Command::Styles { areas, .. } if areas.iter().any(|a| a.height >= LAST_ROW || a.width >= LAST_COLUMN) => Class::Other("azsheets-lossy-formats"),
         Command::Styles { .. } => Class::Contents,
-        Command::InsertRows { .. } | Command::DeleteRows { .. } | Command::InsertColumns { .. } | Command::DeleteColumns { .. } => Class::Other("azsheets-lossy-rows"),
+        Command::InsertRows { sheet, .. } | Command::DeleteRows { sheet, .. } => Class::RowShift(*sheet),
+        Command::InsertColumns { .. } | Command::DeleteColumns { .. } => Class::Other("azsheets-lossy-rows"),
         Command::ColumnWidth { sheet, first, last, .. } => Class::Layout(Touch::Columns { sheet: *sheet, first: *first, last: *last }),
         Command::RowHeight { sheet, first, last, .. } => Class::Layout(Touch::Rows { sheet: *sheet, first: *first, last: *last }),
         Command::Freeze { sheet, .. } => Class::Layout(Touch::Panes { sheet: *sheet }),
@@ -162,6 +167,8 @@ pub struct Origin {
     touched: Touched,
     /// Which sheet of the file each sheet is; made with the picture of the cells.
     track: Option<SheetTrack>,
+    /// The sheets (by identity) that had rows inserted or deleted.
+    shifted: BTreeSet<u32>,
 }
 
 /// A save.
@@ -303,6 +310,21 @@ impl Origin {
                     self.snapshot = self.take(engine);
                 }
                 self.touch(touch);
+            }
+            Class::RowShift(sheet) => {
+                if self.snapshot.is_none() {
+                    self.snapshot = self.take(engine);
+                }
+                let id = self.track.as_ref().and_then(|track| track.id_at(usize::try_from(sheet).unwrap_or(usize::MAX))).and_then(|id| u32::try_from(id).ok());
+                if let Some(id) = id {
+                    // the heights that were set were set on rows that are other rows now
+                    if self.touched.rows.range((id, i32::MIN)..=(id, i32::MAX)).next().is_some() {
+                        self.other.insert("azsheets-lossy-rows");
+                    }
+                    self.shifted.insert(id);
+                    // the engine moves the merged cells with the rows: they are written from it
+                    self.touched.merges.insert(id);
+                }
             }
             Class::Sheets => {
                 if self.snapshot.is_none() {
@@ -489,6 +511,18 @@ impl Origin {
         let Some((set, drop)) = name_changes(&snapshot.names, &engine.defined_names(), &plan) else { return lossy(vec!["azsheets-lossy-names"]) };
         let original_names = self.track.as_ref().map(|track| track.original().to_vec()).unwrap_or_default();
         let structure = Structure { original: original_names, sheets: plan.clone(), set, drop };
+        // the rows that moved: the file must hold nothing else that would have to move with them
+        let moved: Vec<String> = self
+            .shifted
+            .iter()
+            .filter_map(|&id| usize::try_from(id).ok())
+            .filter(|&id| self.track.as_ref().is_some_and(|track| track.index_of(id).is_some()))
+            .filter_map(|id| structure.original.get(id).cloned())
+            .collect();
+        let moved: Vec<&str> = moved.iter().map(String::as_str).collect();
+        if xlsx_structure::check_row_shift(original, &structure, &moved).is_err() {
+            return lossy(vec!["azsheets-lossy-rows"]);
+        }
         let base: Cow<[u8]> = if structure.is_unchanged() {
             Cow::Borrowed(original.as_slice())
         } else {

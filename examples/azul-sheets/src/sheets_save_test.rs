@@ -21,6 +21,8 @@ fn workbook() -> Vec<u8> {
     let mut e = IronCalcEngine::new_empty();
     e.set_cell_input(on(0, 1, 1), "Region").unwrap();
     e.set_cell_input(on(0, 1, 2), "42").unwrap();
+    e.set_cell_input(on(0, 2, 1), "north").unwrap();
+    e.set_cell_input(on(0, 3, 1), "south").unwrap();
     e.add_sheet().unwrap();
     e.set_cell_input(on(1, 1, 1), "=Sheet1!B1*2").unwrap();
     e.add_defined_name("Rate", None, "Sheet1!$B$1").unwrap();
@@ -243,7 +245,88 @@ fn what_a_patch_still_cannot_write_stays_a_loss_next_to_sheets() {
     let original = workbook();
     let mut session = Session::open(&original);
     session.run(Command::AddSheet);
-    session.run(Command::InsertRows { sheet: 0, row: 1, count: 1 });
+    session.run(Command::InsertColumns { sheet: 0, column: 1, count: 1 });
     let reply = session.save();
     assert_eq!(reply.lossy, vec!["azsheets-lossy-rows"]);
+}
+
+#[test]
+fn rows_inserted_into_a_sheet_of_cells_are_written_into_the_file_it_came_from() {
+    let original = workbook();
+    let mut session = Session::open(&original);
+    // the name over the first sheet would have to move with the rows: it goes, as it is not the point here
+    session.run(Command::DeleteName { name: "Rate".into(), scope: None });
+    session.run(Command::InsertRows { sheet: 0, row: 2, count: 2 });
+    let (saved, changed, new) = saved_in_place(&mut session, &original);
+    let back = loaded(&saved);
+    assert_eq!(back.cell_input(on(0, 1, 1)), "Region");
+    assert_eq!(back.cell_input(on(0, 2, 1)), "");
+    assert_eq!(back.cell_input(on(0, 3, 1)), "");
+    assert_eq!(back.cell_input(on(0, 4, 1)), "north");
+    assert_eq!(back.cell_input(on(0, 5, 1)), "south");
+    // the formula of the other sheet names a cell above the insertion: it stays
+    assert_eq!(back.cell_input(on(1, 1, 1)), "=Sheet1!B1*2");
+    assert_eq!(changed, ["xl/workbook.xml", "xl/worksheets/sheet1.xml"]);
+    assert!(new.is_empty());
+}
+
+#[test]
+fn rows_deleted_move_the_cells_below_up_and_the_formulas_that_name_them_follow() {
+    let original = workbook();
+    let mut session = Session::open(&original);
+    session.run(Command::DeleteName { name: "Rate".into(), scope: None });
+    session.run(Command::SetInput { at: on(1, 2, 1), input: "=Sheet1!A3".into() });
+    session.run(Command::DeleteRows { sheet: 0, row: 2, count: 1 });
+    let (saved, changed, _) = saved_in_place(&mut session, &original);
+    let back = loaded(&saved);
+    assert_eq!(back.cell_input(on(0, 1, 1)), "Region");
+    assert_eq!(back.cell_input(on(0, 2, 1)), "south");
+    assert_eq!(back.cell_input(on(0, 3, 1)), "");
+    assert_eq!(back.cell_input(on(1, 2, 1)), "=Sheet1!A2");
+    assert_eq!(back.cell_formatted(on(1, 2, 1)), "south");
+    assert_eq!(changed, ["xl/workbook.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"]);
+}
+
+#[test]
+fn rows_of_a_sheet_that_something_else_of_the_file_holds_are_not_written_and_the_save_says_so() {
+    let original = workbook();
+    let info = patch::listing(&original).unwrap();
+    let mut with_chart = Patch::default();
+    with_chart.set("xl/charts/chart2.xml", b"<c:chartSpace><c:f>Sheet1!$A$1:$A$3</c:f></c:chartSpace>".to_vec(), &info);
+    let original = patch::apply(&original, &with_chart).unwrap();
+    let mut session = Session::open(&original);
+    session.run(Command::DeleteName { name: "Rate".into(), scope: None });
+    session.run(Command::InsertRows { sheet: 0, row: 1, count: 1 });
+    let reply = session.save();
+    assert_eq!(reply.lossy, vec!["azsheets-lossy-rows"], "the chart would point at the old rows");
+    // rows of the other sheet move nothing the chart names
+    let mut other = Session::open(&original);
+    other.run(Command::DeleteName { name: "Rate".into(), scope: None });
+    other.run(Command::InsertRows { sheet: 1, row: 1, count: 1 });
+    let reply = other.save();
+    assert!(reply.lossy.is_empty(), "{:?}", reply.lossy);
+}
+
+#[test]
+fn a_height_set_before_rows_moved_is_no_height_of_the_row_it_was_set_on() {
+    let original = workbook();
+    let mut session = Session::open(&original);
+    session.run(Command::DeleteName { name: "Rate".into(), scope: None });
+    session.run(Command::RowHeight { sheet: 0, first: 3, last: 3, px: 60.0 });
+    session.run(Command::InsertRows { sheet: 0, row: 1, count: 1 });
+    assert_eq!(session.save().lossy, vec!["azsheets-lossy-rows"]);
+    // a height set after the move is the height of a row as it stands
+    let mut after = Session::open(&original);
+    after.run(Command::DeleteName { name: "Rate".into(), scope: None });
+    after.run(Command::InsertRows { sheet: 0, row: 1, count: 1 });
+    after.run(Command::RowHeight { sheet: 0, first: 3, last: 3, px: 60.0 });
+    let (saved, _, _) = saved_in_place(&mut after, &original);
+    assert!((loaded(&saved).row_height(0, 3) - 60.0).abs() < 1.0);
+}
+
+#[test]
+fn rows_are_classified_as_a_shift_of_the_sheet() {
+    assert_eq!(classify(&Command::InsertRows { sheet: 2, row: 1, count: 1 }), Class::RowShift(2));
+    assert_eq!(classify(&Command::DeleteRows { sheet: 0, row: 1, count: 1 }), Class::RowShift(0));
+    assert_eq!(classify(&Command::InsertColumns { sheet: 0, column: 1, count: 1 }), Class::Other("azsheets-lossy-rows"));
 }

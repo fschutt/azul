@@ -218,5 +218,5 @@ fn what_a_command_changes_of_a_sheet_is_a_layout_and_not_a_loss() {
     assert_eq!(classify(&Command::MergeCenter { area: CellArea::spanning(1, 1, 1, 2, 2) }), Class::Layout(Touch::Merges { sheet: 1 }));
     assert_eq!(classify(&Command::Unmerge { area: CellArea::cell(CellAddr::new(3, 1, 1)) }), Class::Layout(Touch::Merges { sheet: 3 }));
     // what a patch still cannot write stays a loss
-    assert_eq!(classify(&Command::InsertRows { sheet: 0, row: 1, count: 1 }), Class::Other("azsheets-lossy-rows"));
+    assert_eq!(classify(&Command::InsertColumns { sheet: 0, column: 1, count: 1 }), Class::Other("azsheets-lossy-rows"));
 }
