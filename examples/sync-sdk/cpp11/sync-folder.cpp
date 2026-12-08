@@ -15,16 +15,16 @@ int main() {
     auto folder = std::move(folder_r).unwrap();
     auto status = folder.status();
     std::cout << "waiting: " << status.get_pending() << ", conflicts: " << status.get_conflicts() << "\n";
-    auto run_r = folder.sync();
-    if (!run_r) { std::cerr << "sync error\n"; return 1; }
-    auto run = std::move(run_r).unwrap();
-    std::cout << "sent " << run.get_sent() << " files" << "\n";
+    auto report_r = folder.sync();
+    if (!report_r) { std::cerr << "sync error\n"; return 1; }
+    auto report = std::move(report_r).unwrap();
+    std::cout << "sent " << report.get_sent() << " files" << "\n";
     auto phone_r = space.add_sync_folder(String("/home/user/Phone"), String("notes"), SyncMode::TwoWay);
     if (!phone_r) { std::cerr << "sync error\n"; return 1; }
     auto phone = std::move(phone_r).unwrap();
-    auto phone_run_r = phone.sync();
-    if (!phone_run_r) { std::cerr << "sync error\n"; return 1; }
-    auto phone_run = std::move(phone_run_r).unwrap();
-    std::cout << "received " << phone_run.get_received() << " files, conflicts: " << phone_run.get_conflicts() << "\n";
+    auto phone_report_r = phone.sync();
+    if (!phone_report_r) { std::cerr << "sync error\n"; return 1; }
+    auto phone_report = std::move(phone_report_r).unwrap();
+    std::cout << "received " << phone_report.get_received() << " files, conflicts: " << phone_report.get_conflicts() << "\n";
     return 0;
 }

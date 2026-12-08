@@ -6,11 +6,11 @@ let run () =
   let* folder = Azlinfs.StorageSpace.add_sync_folder space "/home/user/Notes" "notes" Azlinfs.SyncMode.TwoWay in
   let status = Azlinfs.SyncFolder.status folder in
   Printf.printf "waiting: %d, conflicts: %d\n" (Azlinfs.SyncStatus.get_pending status) (Azlinfs.SyncStatus.get_conflicts status);
-  let* run = Azlinfs.SyncFolder.sync folder in
-  Printf.printf "sent %d files\n" (Azlinfs.SyncRun.get_sent run);
+  let* report = Azlinfs.SyncFolder.sync folder in
+  Printf.printf "sent %d files\n" (Azlinfs.SyncRun.get_sent report);
   let* phone = Azlinfs.StorageSpace.add_sync_folder space "/home/user/Phone" "notes" Azlinfs.SyncMode.TwoWay in
-  let* phone_run = Azlinfs.SyncFolder.sync phone in
-  Printf.printf "received %d files, conflicts: %d\n" (Azlinfs.SyncRun.get_received phone_run) (Azlinfs.SyncRun.get_conflicts phone_run);
+  let* phone_report = Azlinfs.SyncFolder.sync phone in
+  Printf.printf "received %d files, conflicts: %d\n" (Azlinfs.SyncRun.get_received phone_report) (Azlinfs.SyncRun.get_conflicts phone_report);
   Ok ()
 
 let () =

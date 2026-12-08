@@ -43,16 +43,16 @@ fn main() -> Result<(), SyncError> {
     let folder = space.add_sync_folder(&laptop_dir.to_string_lossy(), "notes", SyncMode::TwoWay)?;
     let status = folder.status()?;
     println!("waiting: {}, conflicts: {}", status.pending, status.conflicts);
-    let run = folder.sync()?;
-    println!("sent {} files", run.sent);
+    let report = folder.sync()?;
+    println!("sent {} files", report.sent);
 
     // The phone pairs the same path of the same space and receives the files.
     let phone = space.add_sync_folder(&phone_dir.to_string_lossy(), "notes", SyncMode::TwoWay)?;
-    let phone_run = phone.sync()?;
-    println!("received {} files, conflicts: {}", phone_run.received, phone_run.conflicts);
+    let phone_report = phone.sync()?;
+    println!("received {} files, conflicts: {}", phone_report.received, phone_report.conflicts);
     let todo = fs::read_to_string(phone_dir.join("todo.txt"))?;
     println!("on the phone: {}", todo.trim());
-    if todo.trim() != "buy milk" || phone_run.received != 2 || phone_run.conflicts != 0 {
+    if todo.trim() != "buy milk" || phone_report.received != 2 || phone_report.conflicts != 0 {
         return Err(SyncError::new("the phone did not get the files of the laptop"));
     }
 
