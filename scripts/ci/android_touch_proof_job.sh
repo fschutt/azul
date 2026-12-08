@@ -67,6 +67,9 @@ if want widgets; then
 fi
 if want tabs; then
   if [ -e "$widgets_apk" ]; then
+    # the landscape pass needs an app of ours in front first: with the launcher in front the display stays portrait (android_qa.sh, "THE KEEPER").
+    # Run 48023826638: "the display did not turn to landscape within 45 s" for every scenario file. AzCalendar is the keeper here.
+    [ -e "$calendar_apk" ] && export AZ_QA_KEEPER_APK="$calendar_apk"
     timeout 4500 bash scripts/ci/android_qa.sh demo-out/qa-touch/tabs "$widgets_apk" swiftshader_indirect "AzWidgets tabs" tabs
     echo "SESSION tabs: exit $?"
   fi
