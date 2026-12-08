@@ -42,6 +42,7 @@ items = [
   "Then add the server to a cluster in AzCtl.",
   "Or try the whole cluster on one computer first, with test drives.",
 ]
+image = { file = "wizard.webp", width = 855, height = 600, alt = "Add a server, step 4: the report of the new server's hardware, with each finding and its fix." }
 
 [[feature]]
 name = "Who it is for"
@@ -71,6 +72,7 @@ items = [
   "Three datacenters with two servers each: 1 datacenter, or any 2 servers.",
   "There is no two-server layout: the next step after one server is three.",
 ]
+image = { file = "protection.webp", width = 855, height = 182, alt = "The Protection card: 4 data pieces and 2 spare pieces, and what the cluster survives with the changes that wait." }
 
 [[feature]]
 name = "Lost disks heal by themselves"
@@ -160,6 +162,7 @@ items = [
   "10 TB: EUR 56.99 a month, or EUR 569.00 a year.",
   "20 TB: EUR 109.99 a month, or EUR 1,099.00 a year.",
 ]
+image = { file = "prices.webp", width = 855, height = 335, alt = "The Prices page lists the ladder that new customers buy from, with each size's price by the month and by the year, and how many drives are sold." }
 
 [[feature]]
 name = "No overselling"
@@ -168,7 +171,7 @@ text = "Every size you sell reserves its full space. When a size no longer fits,
 [[feature]]
 name = "Sell storage to your customers"
 text = "Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations."
-image = { file = "drives.webp", width = 677, height = 211, alt = "The Connections page counts active drives, signups and cancellations, and the devices in use." }
+image = { file = "drives.webp", width = 855, height = 665, alt = "The Connections page counts active drives, signups and cancellations, devices in use, open connections and the drive pool." }
 
 [[feature]]
 name = "White label"
@@ -178,43 +181,47 @@ text = "Offer Azlin's apps under your own name and domain, with the storage behi
 [[feature]]
 name = "The whole fleet in one app"
 text = "The Overview page lists every server with its state, role and release."
-image = { file = "overview.webp", width = 680, height = 255, alt = "The Overview page lists one open problem and three servers with their state, role and release." }
+image = { file = "overview.webp", width = 1100, height = 570, alt = "The Overview page with its sidebar: one degraded block, its three servers with state, role and release, and where they stand." }
 
 [[feature]]
 name = "Add servers with a preview"
 text = "Add a server in four steps. Before you apply a change, AzCtl shows what the cluster would survive and how long the data takes to move."
+image = { file = "preview.webp", width = 855, height = 400, alt = "The preview of a cluster change shows the data that moves, the time it takes, and what the cluster survives before, during and after." }
 
 [[feature]]
 name = "Every disk at a glance"
 text = "AzCtl draws every disk as a box, colored by its state. A file lookup shows on which disks and servers its parts lie."
-image = { file = "disks.webp", width = 625, height = 604, alt = "The Disks page draws each disk as a colored box, grouped by server." }
+image = { file = "disks.webp", width = 855, height = 505, alt = "The Disks page draws each disk as a colored box, grouped by server, with filters for problems and disks being tested or emptied." }
 
 [[feature]]
 name = "See when to add capacity"
 text = "AzCtl shows how full the cluster is and what its layout survives. It warns before you run out, and plans the next step for you to confirm."
+image = { file = "capacity.webp", width = 855, height = 355, alt = "The Capacity page shows how full a block is against its thresholds and proposes the next step, with a Plan button." }
 
 [[feature]]
 name = "Check the whole cluster at once"
 text = "One check reads data back from every server, verifies it, and checks redundancy, disk health and an off-site copy. Each finding comes with a fix."
+image = { file = "health.webp", width = 855, height = 555, alt = "The Health page shows one check of the whole cluster, with a verdict and a row for each finding and its fix." }
 
 [[feature]]
 name = "One image for every server"
 text = "Every server boots the same signed image for its processor type. The image keeps no state, so swapping it loses nothing."
-image = { file = "images.webp", width = 675, height = 203, alt = "The Images page lists the versions of one server image, each with its state and its next step." }
+image = { file = "images.webp", width = 855, height = 575, alt = "The Images page lists the versions of one server image with their state, kernel size, key and approvals, and the next step on each row." }
 
 [[feature]]
 name = "Releases one server at a time"
 text = "Servers run only images that you signed. A release reaches one test server first, then one server at a time, with rollback."
-image = { file = "releases.webp", width = 630, height = 522, alt = "The Releases page shows the release each server runs, with buttons to roll out, halt, resume and roll back." }
+image = { file = "releases.webp", width = 855, height = 675, alt = "The Releases page shows the release each server runs, the published releases, the rollout steps and the buttons to roll out, halt, resume and roll back." }
 
 [[feature]]
 name = "Runbooks beside every page"
 text = "AzCtl comes with runbooks for daily work and for outages. A runbook stays in a column beside every page while you tick its steps."
-image = { file = "runbooks.webp", width = 755, height = 219, alt = "The Runbooks page lists runbooks for daily work and for problems, each with a Start button." }
+image = { file = "runbooks.webp", width = 855, height = 540, alt = "The Runbooks page shows a started runbook with its steps ticked one by one, above the list of runbooks with a Start button each." }
 
 [[feature]]
 name = "Try it on one computer"
 text = "AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back."
+image = { file = "local.webp", width = 855, height = 246, alt = "The local test cluster: the parts that start, with the buttons Check it works and Open AzDrive." }
 
 [[feature]]
 name = "Tape for large, cold data"
