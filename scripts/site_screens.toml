@@ -1295,3 +1295,122 @@ alt = "A sample video project open on the multitrack timeline."
 steps = [
   { op = "wait", ms = 1500, real = true },
 ]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzERP"
+slug = "erp"
+name = "AzERP"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Register"
+key = "register"
+alt = "The asset register with categories, locations and depreciation values."
+steps = [
+  { op = "wait", ms = 800, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMonitor"
+slug = "monitor"
+name = "AzMonitor"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Processes"
+key = "processes"
+alt = "System processes, CPU usage and memory readings in AzMonitor."
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMusic"
+slug = "music"
+name = "AzMusic"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Library"
+key = "library"
+alt = "The music library with sample tracks and playback controls."
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzNews"
+slug = "news"
+name = "AzNews"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Articles"
+key = "articles"
+alt = "Subscribed feeds and sample articles open in the reading pane."
+steps = [
+  { op = "wait", ms = 1200, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPasswordManager"
+slug = "passwordmanager"
+name = "AzPasswordManager"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Vault"
+key = "vault"
+alt = "An unlocked sample vault with logins, cards and one-time codes."
+steps = [
+  { op = "wait", ms = 1200, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPdf"
+slug = "pdf"
+name = "AzPdf"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Document"
+key = "document"
+alt = "The sample PDF document open with page thumbnails and zoom toolbar."
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzTerm"
+slug = "term"
+name = "AzTerm"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Terminal"
+key = "terminal"
+alt = "A sample terminal session with ANSI colors and scrollback."
+steps = [
+  { op = "wait", ms = 1200, real = true },
+]
