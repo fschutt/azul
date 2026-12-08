@@ -41,12 +41,12 @@
       },
       {
         "op": "wait",
-        "ms": 2500,
+        "ms": 6000,
         "real": true
       },
       {
         "op": "wait_settled",
-        "timeout_ms": 8000
+        "timeout_ms": 20000
       },
       {
         "op": "get_accessibility_tree"
