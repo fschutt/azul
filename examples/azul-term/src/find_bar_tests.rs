@@ -16,6 +16,7 @@ fn kinds(dom: &Dom, out: &mut Vec<String>) {
 
 #[test]
 fn the_older_and_newer_buttons_of_the_find_bar_draw_arrow_icons_and_no_arrow_character() {
+    let _words = crate::l10n::in_english();
     let bar = find_bar(&RefAny::new(()), &FindState::default());
     let mut all = Vec::new();
     kinds(&bar, &mut all);

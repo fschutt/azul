@@ -6,6 +6,7 @@ use super::*;
 
 #[test]
 fn the_name_of_the_tab_button_says_its_keys_in_words() {
+    let _words = crate::l10n::in_english();
     for count in [1, 2, 12] {
         let name = count_label_of(count);
         assert!(
