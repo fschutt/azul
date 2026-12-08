@@ -128,6 +128,29 @@ fn a_picture_without_a_size_gets_the_size_of_its_file_and_the_loading_hints() {
 }
 
 #[test]
+fn sizing_the_listed_pages_leaves_the_other_pages_alone() {
+    let site = Site::new();
+    let mine = site.page("mine.html", "<img src=\"/images/a.png\" alt=\"\">");
+    site.page("other.html", "<img src=\"/images/a.png\" alt=\"\">");
+    let report = annotate_pages(site.root(), &[mine]).unwrap();
+    assert_eq!((report.sized, report.pages_changed), (1, 1));
+    assert!(site.read("mine.html").contains("width=\"300\" height=\"200\""));
+    assert_eq!(site.read("other.html"), "<img src=\"/images/a.png\" alt=\"\">");
+}
+
+#[test]
+fn sizing_the_listed_pages_gives_the_same_markup_as_sizing_the_tree() {
+    let html = "<p><img src=\"/images/a.png\" alt=\"x\"></p>";
+    let tree = Site::new();
+    tree.page("index.html", html);
+    annotate_tree(tree.root()).unwrap();
+    let pages = Site::new();
+    let page = pages.page("index.html", html);
+    annotate_pages(pages.root(), &[page]).unwrap();
+    assert_eq!(pages.read("index.html"), tree.read("index.html"));
+}
+
+#[test]
 fn a_relative_address_is_read_from_the_folder_of_the_page() {
     let site = Site::new();
     site.page("guide/x.html", "<img src=\"../images/a.png\" alt=\"\">");

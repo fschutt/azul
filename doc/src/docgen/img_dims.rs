@@ -459,9 +459,21 @@ fn pages_under(dir: &Path, out: &mut Vec<PathBuf>) {
 fn process_tree(root: &Path, write: bool) -> anyhow::Result<Report> {
     let mut pages = Vec::new();
     pages_under(root, &mut pages);
+    process_pages(root, &pages, write)
+}
+
+/// Gives the pictures of the listed pages a size and the loading hints, like [`annotate_tree`]
+/// does for every page. The pictures are looked up under `root`. The local run of the marketing
+/// pages (`azul-doc marketing`) writes a few pages into a finished site and sizes just these.
+pub fn annotate_pages(root: &Path, pages: &[PathBuf]) -> anyhow::Result<Report> {
+    process_pages(root, pages, true)
+}
+
+/// The given pages. With `write`, a page that changes is written back.
+fn process_pages(root: &Path, pages: &[PathBuf], write: bool) -> anyhow::Result<Report> {
     let mut cache = Cache::new();
     let mut report = Report::default();
-    for page in &pages {
+    for page in pages {
         let Ok(html) = fs::read_to_string(page) else { continue };
         let changed = annotate_page(root, page, &html, write, &mut cache, &mut report);
         if write && changed != html {
