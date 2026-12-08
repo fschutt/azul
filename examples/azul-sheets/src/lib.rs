@@ -28,7 +28,8 @@
 //! `AZSHEETS_CELL <A1> <shown text>` (the active cell after a reply),
 //! `AZSHEETS_STATS count=<n> sum=<s>`, `AZSHEETS_FROZEN <rows> <columns>`,
 //! `AZSHEETS_SAVED <id>`, `AZSHEETS_OPENED <id>`, `AZSHEETS_EXPORTED <path>`,
-//! `AZSHEETS_SHEETS <name>,..`.
+//! `AZSHEETS_SHEETS <name>,..`, `AZSHEETS_DOC <title>` (the title of the workbook `start()` made
+//! before a window existed, told once the window is up: a phone's output is not read earlier).
 
 pub mod args;
 pub mod books;
@@ -4194,6 +4195,7 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         if let Some(kit_ref) = s.kit.clone() {
             kit::on_window_created(&kit_ref, info);
         }
+        println!("AZSHEETS_DOC {}", s.doc.title);
         let args = s.args.take().unwrap_or_default();
         // the app's life: what is open is written when the app leaves the foreground
         info.set_lifecycle_handler(app.clone(), on_lifecycle);
