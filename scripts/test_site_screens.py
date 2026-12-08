@@ -212,7 +212,22 @@ class Data(unittest.TestCase):
         navigation = float(__import__("re").search(r"const ANDROID_NAVIGATION: f32 = ([0-9.]+);", source).group(1))
         mobile = ss.load()["platform"]["mobile"]
         self.assertEqual(mobile["preset"], "pixel8")
-        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (status, navigation))
+        # A picture under the bars keeps the band of the status bar: the app draws its own strip there.
+        top = 0 if mobile.get("under_bars") else status
+        self.assertEqual((mobile["crop_top"], mobile["crop_bottom"]), (top, navigation))
+
+    def test_under_bars_goes_to_the_preset_step_and_only_when_it_is_asked_for(self):
+        m = small(broken('preset = "pixel8"\ncrop_top = 6', 'preset = "pixel8"\nunder_bars = true\ncrop_top = 0'))
+        app = m["app"][0]
+        steps = ss.scenario(m, app, app["scene"][0])[0]["steps"]
+        self.assertEqual(steps[0], {"op": "set_display_preset", "preset": "pixel8", "under_bars": True})
+        plain = small()
+        steps = ss.scenario(plain, plain["app"][0], plain["app"][0]["scene"][0])[0]["steps"]
+        self.assertNotIn("under_bars", steps[0])
+
+    def test_under_bars_needs_a_preset_and_a_boolean(self):
+        self.assert_refused(broken('[platform.desktop]\nwidth = 120', '[platform.desktop]\nunder_bars = true\nwidth = 120'), "under_bars puts the window under the bars of a preset")
+        self.assert_refused(broken('preset = "pixel8"\ncrop_top = 6', 'preset = "pixel8"\nunder_bars = "yes"\ncrop_top = 6'), "under_bars is true or false")
 
     def test_a_desktop_has_no_bands_to_crop(self):
         self.assert_refused(broken("[platform.desktop]\nwidth = 120", "[platform.desktop]\ncrop_top = 3\nwidth = 120"), "crops the bands of a preset, and it has none")

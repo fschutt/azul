@@ -88,7 +88,7 @@ FORBIDDEN_OPS = ("take_screenshot", "take_native_screenshot")
 # The keys a scene may set.
 SCENE_KEYS = {"platform", "name", "alt", "key", "strip", "steps", "args", "open", "data", "theme", "mode"}
 APP_KEYS = {"package", "slug", "name", "platforms", "sample", "app_bytes", "prelude_mobile", "prelude_desktop", "scene"}
-PLATFORM_KEYS = {"width", "height", "scale", "preset", "crop_top", "crop_bottom", "quality", "max_bytes"}
+PLATFORM_KEYS = {"width", "height", "scale", "preset", "under_bars", "crop_top", "crop_bottom", "quality", "max_bytes"}
 # The names `set_display_preset` takes (core/src/display_features.rs).
 PRESETS = ("off", "pixel8", "iphone_island", "iphone_notch", "iphone_home_button", "corner_hole", "double_hole")
 
@@ -124,6 +124,10 @@ def load(path=SCENES):
             errors.append("[platform.%s] preset is one of %s" % (p, ", ".join(PRESETS)))
         if spec.get("preset", "off") == "off" and (spec.get("crop_top", 0) or spec.get("crop_bottom", 0)):
             errors.append("[platform.%s] crops the bands of a preset, and it has none" % p)
+        if not isinstance(spec.get("under_bars", False), bool):
+            errors.append("[platform.%s] under_bars is true or false" % p)
+        elif spec.get("under_bars", False) and spec.get("preset", "off") == "off":
+            errors.append("[platform.%s] under_bars puts the window under the bars of a preset, and it has none" % p)
         if isinstance(spec.get("height"), int) and spec.get("crop_top", 0) + spec.get("crop_bottom", 0) >= spec["height"]:
             errors.append("[platform.%s] crops the whole window" % p)
         elif p == "mobile" and all(isinstance(spec.get(k), int) for k in ("width", "height")):
@@ -222,6 +226,9 @@ def load(path=SCENES):
             # are the system's, the engine leaves them empty). The page shows the picture at its size in points.
             scene["scale"] = spec.get("scale", 1)
             scene["preset"] = spec.get("preset", "off")
+            # `under_bars` puts the window under the status bar, which the preset hides: the app draws its own strip in the band,
+            # so the picture keeps the band (crop_top 0) and shows the strip beside the camera hole.
+            scene["under_bars"] = spec.get("under_bars", False)
             scene["window_width"] = spec.get("width", 0)
             scene["window_height"] = spec.get("height", 0)
             scene["crop_top"] = spec.get("crop_top", 0)
@@ -414,8 +421,11 @@ def scenario(m, app, scene, dump=None):
     theme = scene.get("theme", look["theme"])
     mode = scene.get("mode", look["mode"])
     settle = [{"op": "wait_frame"}, {"op": "wait_frame"}, {"op": "wait_settled", "timeout_ms": 3000}]
+    preset_step = {"op": "set_display_preset", "preset": scene["preset"]}
+    if scene.get("under_bars"):
+        preset_step["under_bars"] = True
     steps = [
-        {"op": "set_display_preset", "preset": scene["preset"]},
+        preset_step,
         {"op": "resize", "width": scene["window_width"], "height": scene["window_height"]},
         {"op": "dpi_changed", "dpi": DPI_AT_1X * scene["scale"]},
         {"op": "set_mode", "mode": mode},

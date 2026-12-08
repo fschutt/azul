@@ -24,6 +24,8 @@ schema = 1
 # `crop_top` and `crop_bottom` cut them from the picture.
 # They are the insets of the preset: ANDROID_STATUS and ANDROID_NAVIGATION in core/src/display_features.rs.
 # A test holds them to it.
+# `under_bars` puts the window under the status bar: the preset hides the bar and the app draws its own strip in the band.
+# The picture then keeps the band, so `crop_top` is 0. The gesture bar stays cropped.
 #
 # `quality` is the lossy WebP quality. `max_bytes` is the budget of one picture.
 [platform.mobile]
@@ -31,7 +33,8 @@ width = 412
 height = 915
 scale = 2
 preset = "pixel8"
-crop_top = 48
+under_bars = true
+crop_top = 0
 crop_bottom = 24
 quality = 75
 max_bytes = 100000
