@@ -3964,20 +3964,6 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-section h2 { margin: 28px 0 10px; }
 .app-list { list-style: none; margin: 0; padding: 0; columns: 3 220px; column-gap: 28px; }
 .app-list li { break-inside: avoid; margin: 0 0 6px; }
-.app-label {
-    display: inline-block;
-    padding: 0 8px;
-    font-family: var(--font-caps);
-    font-size: 11.5px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--fl-ink);
-    background: var(--fl-strip);
-    border: 1px solid var(--fl-gold-b);
-    border-radius: var(--fl-r);
-    vertical-align: middle;
-}
 .app-dl { margin: 0 0 20px; padding-left: 1.2em; }
 .app-readme { max-width: 46em; }
 .shots {

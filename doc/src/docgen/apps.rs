@@ -92,14 +92,6 @@ pub fn site_map() -> SiteMap {
     map
 }
 
-/// The label next to the name of an app: `Demo` while the app has `status = "demo"`.
-fn label_html(app: &App) -> String {
-    match app.status.as_deref() {
-        Some("demo") => "<span class=\"app-label\">Demo</span>".to_string(),
-        _ => String::new(),
-    }
-}
-
 /// The `Web` link of an app from its copy: empty for an app that has no address.
 fn web_of(name: &str, copy: Option<&AppCopy>) -> String {
     copy.and_then(|c| c.web.as_deref())
@@ -402,10 +394,9 @@ pub fn index_html(
         body.push_str(&format!("<h2>{group}</h2>\n<ul class=\"app-list\">\n"));
         for app in apps {
             body.push_str(&format!(
-                "<li><a href=\"/apps/{}\">{}</a> {}{}</li>\n",
+                "<li><a href=\"/apps/{}\">{}</a> {}</li>\n",
                 slug(map, app),
                 esc(short_name(app.display_name())),
-                label_html(app),
                 web_of(short_name(app.display_name()), copy.get(&app.package))
             ));
         }
@@ -453,8 +444,7 @@ pub fn app_html(
          <a href=\"/apps/{slug}/docs\">Docs</a></p>\n",
         app_copy::description_html(copy),
     );
-    let after = format!("{}{}", label_html(app), web_of(name, copy));
-    let main = format!("{}{}", hero_html(name, &after), section(&body));
+    let main = format!("{}{}", hero_html(name, &web_of(name, copy)), section(&body));
     shell(
         &format!("{name} - Azlin"),
         ACCENT,

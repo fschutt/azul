@@ -237,8 +237,8 @@ pub struct App {
     /// The group the apps page lists the app under: Workspace, Utilities, Personal or Other.
     #[serde(default)]
     pub group: Option<String>,
-    /// The label the apps page shows next to the name: `demo` until the app ships. Take the line
-    /// off the app when it ships.
+    /// `demo` until the app ships. The apps page shows no label for it any more; the field stays
+    /// because the manifest lists it.
     #[serde(default)]
     pub status: Option<String>,
 }

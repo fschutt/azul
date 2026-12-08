@@ -10,7 +10,7 @@ fn app<'a>(m: &'a Manifest, package: &str) -> &'a App {
 }
 
 #[test]
-fn every_app_of_the_list_has_a_known_group_and_the_demo_label() {
+fn every_app_of_the_list_has_a_known_group() {
     for a in &manifest().apps {
         let group = a.group.as_deref().unwrap_or("none");
         assert!(
@@ -18,7 +18,6 @@ fn every_app_of_the_list_has_a_known_group_and_the_demo_label() {
             "{} has the group {group}",
             a.package
         );
-        assert_eq!(a.status.as_deref(), Some("demo"), "{}", a.package);
     }
 }
 
@@ -79,18 +78,14 @@ fn an_app_that_exists_only_as_a_qa_build_is_on_no_page() {
 }
 
 #[test]
-fn the_index_lists_every_app_under_its_group_with_the_demo_label() {
+fn the_index_lists_every_app_under_its_group_and_shows_no_label() {
     let map = site_map();
     let m = manifest();
     let html = index_html(&map, &m, &IndexMap::new());
     for group in GROUPS {
         assert!(html.contains(&format!("<h2>{group}</h2>")), "{group}");
     }
-    assert_eq!(
-        html.matches("<span class=\"app-label\">Demo</span>")
-            .count(),
-        m.apps.len()
-    );
+    assert!(!html.contains("app-label") && !html.contains(">Demo<"), "no chip beside an app");
     for a in &m.apps {
         assert!(
             html.contains(&format!(
@@ -105,14 +100,14 @@ fn the_index_lists_every_app_under_its_group_with_the_demo_label() {
 }
 
 #[test]
-fn the_page_of_an_app_has_its_name_label_description_and_its_builds() {
+fn the_page_of_an_app_has_its_name_description_and_its_builds() {
     let map = site_map();
     let m = manifest();
     let a = app(&m, "AzReview");
     let html = app_html(&map, a, "0.2.0", &[], None);
     assert!(html.contains("<h1 id=\"hero-heading\">Review</h1>"));
     assert!(html.contains("<title>Review - Azlin</title>"));
-    assert!(html.contains("<span class=\"app-label\">Demo</span>"));
+    assert!(!html.contains("app-label") && !html.contains(">Demo<"), "the title has no chip");
     assert!(
         html.contains("<h4>Linux</h4><p class=\"docs-card-file\">AzReview-linux.tar.gz</p></a>"),
         "{html}"
