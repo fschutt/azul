@@ -220,6 +220,75 @@ pub const PHONE_SIZE: (u32, u32) = (412, 891);
 /// The size of a desktop picture of the screenshot job, in points.
 pub const DESKTOP_SIZE: (u32, u32) = (1280, 800);
 
+/// The Workspace green of `--site-accent-green` in flora.css, the tint of the placeholders.
+static PLACEHOLDER_TINT: &str = "#396A4E";
+static PLACEHOLDER_MOBILE: &str = "/apps/placeholder-mobile.svg";
+static PLACEHOLDER_DESKTOP: &str = "/apps/placeholder-desktop.svg";
+
+/// A flat picture of exactly the size of the pictures of the screenshot job, in the tint of the
+/// product. It has no text. It keeps the layout true to size when a scene has no screenshot yet.
+pub fn placeholder_svg((width, height): (u32, u32)) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" \
+         viewBox=\"0 0 {width} {height}\"><rect width=\"{width}\" height=\"{height}\" \
+         fill=\"{PLACEHOLDER_TINT}\" fill-opacity=\"0.22\"/></svg>\n"
+    )
+}
+
+/// The files of the placeholders, as (path of the file under the site root, svg).
+pub fn placeholder_files() -> Vec<(String, String)> {
+    vec![
+        (
+            PLACEHOLDER_MOBILE.trim_start_matches('/').to_string(),
+            placeholder_svg(PHONE_SIZE),
+        ),
+        (
+            PLACEHOLDER_DESKTOP.trim_start_matches('/').to_string(),
+            placeholder_svg(DESKTOP_SIZE),
+        ),
+    ]
+}
+
+/// The pictures an app shows until the screenshot job has run: a phone and a desktop placeholder.
+pub fn placeholder_screens() -> Vec<Screen> {
+    vec![
+        Screen {
+            platform: "mobile".to_string(),
+            file: PLACEHOLDER_MOBILE.to_string(),
+            width: PHONE_SIZE.0,
+            height: PHONE_SIZE.1,
+            alt: String::new(),
+            name: String::new(),
+            key: None,
+            strip: true,
+        },
+        Screen {
+            platform: "desktop".to_string(),
+            file: PLACEHOLDER_DESKTOP.to_string(),
+            width: DESKTOP_SIZE.0,
+            height: DESKTOP_SIZE.1,
+            alt: String::new(),
+            name: String::new(),
+            key: None,
+            strip: true,
+        },
+    ]
+}
+
+fn is_placeholder(screen: &Screen) -> bool {
+    screen.file == PLACEHOLDER_MOBILE || screen.file == PLACEHOLDER_DESKTOP
+}
+
+/// The screens of an app: those of the screenshot job, else the properly sized placeholders.
+pub fn screens_or_placeholders(root: &Path, slug: &str) -> Vec<Screen> {
+    let found = screens_of(root, slug);
+    if found.is_empty() {
+        placeholder_screens()
+    } else {
+        found
+    }
+}
+
 /// The strip of screenshots of an app: the phone first, then the desktop, in one row that
 /// scrolls sideways. The scroller takes the focus, so the keyboard can scroll it.
 pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
@@ -240,7 +309,13 @@ pub fn strip_html(name: &str, slug: &str, screens: &[Screen]) -> String {
         } else {
             format!("/apps/{slug}/{}", s.file)
         };
-        let alt = if s.alt.is_empty() { name } else { &s.alt };
+        let alt = if is_placeholder(s) {
+            ""
+        } else if s.alt.is_empty() {
+            name
+        } else {
+            &s.alt
+        };
         out.push_str(&format!(
             "<img class=\"shot\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
             esc(&src),
@@ -284,7 +359,7 @@ pub fn front_cards_html(
             strip_html(
                 &front.name,
                 &front.slug,
-                &screens_of(screens, &front.slug)
+                &screens_or_placeholders(screens, &front.slug)
             ),
             app_buttons_html(&front.slug, &web_link),
             name = esc(&front.name),
@@ -613,7 +688,7 @@ pub fn pages(
                 &map,
                 app,
                 version,
-                &screens_of(screens, &slug),
+                &screens_or_placeholders(screens, &slug),
                 copy.get(&app.package),
             ),
         ));

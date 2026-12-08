@@ -39,6 +39,12 @@ pub struct File {
     /// What the file is, in a few words: the docs page says it beside the link.
     #[serde(default)]
     pub about: String,
+    /// Optional OS family (`linux`, `macos`, `windows`, `android`) for browser OS auto-detection.
+    #[serde(default)]
+    pub os: String,
+    /// Optional human OS name (`Linux`, `macOS`, `Windows`, `Android`) for the auto-detected button.
+    #[serde(default)]
+    pub os_label: String,
 }
 
 /// One button. Its first file is what the button downloads. The other files of the download are
@@ -172,6 +178,57 @@ pub fn buttons_html(
         ));
     }
     out.push_str("</div>\n");
+    out
+}
+
+/// The Storage Server hero actions: the primary button (`Download AzCtl`, rewritten by a small
+/// browser OS auto-detection script to `Download AzCtl for <OS>` including Android) and a second
+/// button linking to the ISO Releases page.
+pub fn server_hero_buttons_html(
+    settings: &Option<Settings>,
+    downloads: &[Download],
+    releases_label: &str,
+    releases_href: &str,
+) -> String {
+    let Some(s) = settings else {
+        return String::new();
+    };
+    let Some(primary) = downloads.first() else {
+        return String::new();
+    };
+    let mut out = String::from(
+        "<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n\
+         <div class=\"app-actions sp-dl\" role=\"group\" aria-label=\"Downloads\">\n",
+    );
+    out.push_str(&button(s, primary, true));
+    out.push_str(&format!(
+        "<a class=\"btn btn-secondary\" href=\"{}\">{}</a>\n",
+        esc(releases_href),
+        esc(releases_label)
+    ));
+    out.push_str("</div>\n");
+    // Build first-per-OS lookup for browser auto-detection (Linux, macOS, Windows, Android).
+    let mut entries = Vec::new();
+    let mut seen = Vec::new();
+    for f in &primary.files {
+        if !f.os.is_empty() && !f.os_label.is_empty() && !seen.contains(&f.os.as_str()) {
+            seen.push(f.os.as_str());
+            entries.push(format!(
+                "\"{}\":[\"{}\",\"{}\",\"{}\"]",
+                f.os,
+                url(s, &f.file),
+                f.os_label,
+                f.name.replace('"', "")
+            ));
+        }
+    }
+    if !entries.is_empty() {
+        out.push_str(&format!(
+            "<script>(function(){{var m={{{}}};var p=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.userAgent||\"\";var os=/Android/i.test(p)?\"android\":/Win/i.test(p)?\"windows\":/Mac/i.test(p)?\"macos\":/Linux|X11|CrOS/i.test(p)?\"linux\":\"\";var b=document.querySelector(\".sp-dl a.btn-primary\");var e=m[os];if(b&&e){{b.href=e[0];b.textContent=\"{} for \"+e[1];b.title=e[2];}}}})();</script>\n",
+            entries.join(","),
+            esc(&primary.label),
+        ));
+    }
     out
 }
 

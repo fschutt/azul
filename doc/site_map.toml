@@ -124,6 +124,11 @@ title = "Overview"
 href = "/storage"
 
 [[product.group.page]]
+id = "storage-releases"
+title = "Releases"
+href = "/storage/releases"
+
+[[product.group.page]]
 id = "storage-docs"
 title = "Documentation"
 href = "/storage/docs"

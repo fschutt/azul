@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use serde_derive::Deserialize;
 
 use super::{
-    apps::{short_name, Screen},
+    apps::{placeholder_screens, short_name, Screen},
     site_map::SiteMap,
 };
 use crate::{
@@ -417,23 +417,29 @@ pub fn wanted_problems(scenes: &Scenes, manifest: &Manifest) -> Vec<String> {
 }
 
 /// The file of a shot, its size and its description: the screen of the job with the same platform
-/// and key. `None` when the job has no such screen yet: the page then leaves the picture out. No
-/// page shows a placeholder.
-pub fn shot_source(slug: &str, shot: &SectionShot, screens: &[Screen]) -> Option<(String, u32, u32, String)> {
+/// and key, else the flat placeholder of the device at the exact size of the job's pictures.
+pub fn shot_source(slug: &str, shot: &SectionShot, screens: &[Screen]) -> (String, u32, u32, String) {
     let platform = shot.device.name();
-    screens
+    match screens
         .iter()
         .find(|s| s.platform == platform && !s.file.starts_with('/') && s.scene_key() == shot.scene)
-        .map(|s| (format!("/apps/{slug}/{}", s.file), s.width, s.height, shot.alt.clone()))
+    {
+        Some(s) => (format!("/apps/{slug}/{}", s.file), s.width, s.height, shot.alt.clone()),
+        None => {
+            let fallback = placeholder_screens();
+            let p = fallback
+                .iter()
+                .find(|p| p.platform == platform)
+                .unwrap_or(&fallback[0]);
+            (p.file.clone(), p.width, p.height, String::new())
+        }
+    }
 }
 
-/// The picture of a shot as an `<img>` of a feature section, or nothing for a scene without a
-/// picture.
+/// The picture of a shot as an `<img>` of a feature section.
 fn shot_html(slug: &str, shot: &SectionShot, screens: &[Screen]) -> String {
     let platform = shot.device.name();
-    let Some((src, width, height, alt)) = shot_source(slug, shot, screens) else {
-        return String::new();
-    };
+    let (src, width, height, alt) = shot_source(slug, shot, screens);
     format!(
         "<img class=\"app-feature-shot app-feature-shot-{platform}\" src=\"{}\" alt=\"{}\" \
          width=\"{}\" height=\"{}\" loading=\"lazy\">\n",

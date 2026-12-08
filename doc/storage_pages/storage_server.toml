@@ -18,16 +18,19 @@ tag = "storage-latest"
 checksums = { name = "SHA-256 checksums", file = "SHA256SUMS", about = "The SHA-256 of every other file." }
 
 [[download]]
-label = "Download ISO"
+label = "Download AzCtl"
 files = [
-    { name = "Storage Server ISO for x86-64", file = "StorageServer-x86_64.iso", about = "The boot image of a storage server, for x86-64." },
+    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz", about = "AzCtl, the operator app, for Linux on x86-64.", os = "linux", os_label = "Linux" },
+    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz", about = "AzCtl for macOS on Apple silicon.", os = "macos", os_label = "macOS" },
+    { name = "AzCtl for macOS, Intel", file = "AzCtl-macos-x86_64.tar.gz", about = "AzCtl for macOS on Intel.", os = "macos", os_label = "macOS" },
+    { name = "AzCtl for Windows, x86-64", file = "AzCtl-windows-x86_64.zip", about = "AzCtl for Windows on x86-64.", os = "windows", os_label = "Windows" },
+    { name = "AzCtl for Android, arm64", file = "AzCtl-android-arm64.apk", about = "AzCtl for Android phones.", os = "android", os_label = "Android" },
 ]
 
 [[download]]
-label = "Download AzCtl"
+label = "Download ISO"
 files = [
-    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz", about = "AzCtl, the operator app, for Linux on x86-64." },
-    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz", about = "AzCtl for macOS on Apple silicon." },
+    { name = "Storage Server ISO for x86-64", file = "StorageServer-x86_64.iso", about = "The boot image of a storage server, for x86-64." },
 ]
 
 # What is not a button: the kernel configuration and the inputs of the ISO. They are listed on the docs page.

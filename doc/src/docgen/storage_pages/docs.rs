@@ -16,6 +16,7 @@ use crate::docgen::sync_sdk::{self, parse};
 use std::borrow::Cow;
 
 /// The ids of the two docs pages in the site map.
+pub const STORAGE_RELEASES_PAGE: &str = "storage-releases";
 pub const STORAGE_DOCS_PAGE: &str = "storage-docs";
 pub const SDK_DOCS_PAGE: &str = "sdk-docs";
 
@@ -163,6 +164,36 @@ fn sdk_insert(name: &str) -> Result<String, String> {
         "api" => Ok(api_html(&parse::parse_api(sync_sdk::API_TEXT)?)),
         _ => Err("the Sync SDK docs know `use-cases` and `api`".to_string()),
     }
+}
+
+/// The page `/storage/releases`: ISO and AzCtl release downloads, checksums, and the link to Documentation.
+pub fn storage_releases_page(product: &Product, content: &Content, docs_href: &str) -> String {
+    let table = match &content.downloads {
+        Some(s) => downloads::table_html(s, &content.download, &content.extra_files),
+        None => String::new(),
+    };
+    let hero = crate::docgen::product_page::top_html(
+        &format!("{} releases", product.name),
+        Some("ISO images, AzCtl builds for every platform, and SHA-256 checksums."),
+        &format!("<p class=\"app-links\"><a href=\"{}\">Documentation</a></p>\n", esc(docs_href)),
+        "",
+    );
+    let body = format!(
+        "<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n\
+         <section class=\"app-section\">\n<div class=\"container\">\n\
+         <h2>Downloads</h2>\n{table}\
+         <p>The files are built from one release and published together. Check each download against its SHA-256 before you use it.</p>\n\
+         <p><a href=\"/storage\">{}</a></p>\n\
+         </div>\n</section>\n",
+        esc(&product.name),
+    );
+    let main = format!("{hero}{body}");
+    crate::docgen::product_page::shell(
+        &format!("{} releases - Azlin", product.name),
+        &product.accent,
+        STORAGE_RELEASES_PAGE,
+        &main,
+    )
 }
 
 /// The page `/storage/docs`.

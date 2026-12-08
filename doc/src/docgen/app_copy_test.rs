@@ -693,24 +693,25 @@ fn the_blocks_of_a_page_alternate_and_name_their_pictures() {
 }
 
 #[test]
-fn a_scene_the_job_has_not_made_has_no_picture_and_its_section_has_no_slot() {
+fn a_scene_the_job_has_not_made_falls_back_to_a_properly_sized_placeholder() {
     let mut c = copy();
     let mut pair = section("Pages");
     pair.shots = vec![shot("later", Device::Mobile), shot("later", Device::Desktop)];
     c.sections = vec![pair];
     let screens = [screen("desktop-1.webp", "desktop", Some("document"), 1280, 800)];
     let html = sections_html(Some(&c), "docs", &screens);
-    assert!(!html.contains("<img") && !html.contains("placeholder"), "{html}");
-    assert!(!html.contains("app-feature-shots"), "no slot for a picture: {html}");
-    assert!(html.contains("app-feature-plain") && html.contains("<h2>Pages</h2>"), "the text stays: {html}");
+    assert!(html.contains("src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\""), "{html}");
+    assert!(html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""), "{html}");
+    assert!(html.contains("app-feature-shots-pair") && html.contains("<h2>Pages</h2>"), "{html}");
 }
 #[test]
-fn a_screen_of_the_other_device_is_not_the_scene() {
+fn a_screen_of_the_other_device_falls_back_to_the_requested_devices_placeholder() {
     let mut c = copy();
     c.sections = vec![section("Pages")];
     let screens = [screen("mobile-1.webp", "mobile", Some("document"), 412, 843)];
     let html = sections_html(Some(&c), "docs", &screens);
-    assert!(!html.contains("<img") && html.contains("app-feature-plain"), "{html}");
+    assert!(html.contains("src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\""), "{html}");
+    assert!(!html.contains("mobile-1.webp"), "{html}");
 }
 #[test]
 fn an_app_without_sections_renders_no_blocks() {

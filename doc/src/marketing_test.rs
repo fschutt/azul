@@ -98,25 +98,28 @@ fn a_relative_folder_is_relative_to_where_the_command_was_started() {
 }
 
 #[test]
-fn the_home_template_has_the_two_markers_of_the_suite_section_each_once_on_a_line_of_its_own() {
+fn the_home_template_has_the_hero_actions_marker_and_no_inlined_workspace_section() {
     let template = include_str!("../templates/azlin-index.template.html");
-    assert_eq!(template.matches("\n    <!-- HEAD -->\n").count(), 1);
-    assert_eq!(template.matches("\n<!-- WORKSPACE_APP -->\n").count(), 1);
-    // the section stands below the hero and above the apps
-    let at = template.find("<!-- WORKSPACE_APP -->").unwrap();
-    assert!(template.find("class=\"hero\"").unwrap() < at, "below the hero");
-    assert!(at < template.find("id=\"apps\"").unwrap(), "above the apps");
+    assert_eq!(template.matches("<!-- HERO_ACTIONS -->").count(), 1);
+    assert!(!template.contains("<!-- WORKSPACE_APP -->"), "the workspace page is not inlined on the front page");
+    assert!(template.find("class=\"hero\"").unwrap() < template.find("<!-- HERO_ACTIONS -->").unwrap());
+    assert!(template.find("<!-- HERO_ACTIONS -->").unwrap() < template.find("id=\"apps\"").unwrap());
 }
 
 #[test]
-fn the_home_page_has_the_section_of_the_suite_app_exactly_when_the_map_names_one() {
+fn the_home_page_links_the_workspace_app_from_the_hero_and_does_not_inline_it() {
     let (dir, _) = written_site();
     let html = std::fs::read_to_string(dir.path().join("index.html")).unwrap();
-    assert!(!html.contains("<!-- HEAD -->") && !html.contains("<!-- WORKSPACE_APP -->"), "a marker is left");
-    let has_section = html.contains("class=\"app-section suite-section\"");
-    assert_eq!(has_section, docgen::apps::site_map().suite_app().is_some());
-    assert!(!html.contains("/ui-landing.css"), "the front page uses flora.css only");
-    if has_section {
-        assert!(html.find("class=\"app-section suite-section\"").unwrap() < html.find("id=\"apps\"").unwrap(), "above Inside Azlin Workspace");
+    assert!(!html.contains("<!-- HEAD -->") && !html.contains("<!-- HERO_ACTIONS -->") && !html.contains("<!-- WORKSPACE_APP -->"), "a marker is left");
+    assert!(!html.contains("suite-section"), "the workspace product page is not inlined on /");
+    let hero_from = html.find("<section class=\"hero\"").unwrap();
+    let hero_end = hero_from + html[hero_from..].find("</section>").unwrap();
+    let hero = &html[hero_from..hero_end];
+    if let Some(suite) = docgen::apps::site_map().suite_app() {
+        assert!(hero.contains(&format!("href=\"/apps/{}\"", suite.slug)), "{hero}");
+        assert!(hero.contains("class=\"app-web\""), "the hero carries the Web link: {hero}");
+        assert!(!hero.contains("Get notified"), "hero links the product page instead of Get notified: {hero}");
     }
+    assert!(dir.path().join("apps/placeholder-mobile.svg").is_file());
+    assert!(dir.path().join("apps/placeholder-desktop.svg").is_file());
 }

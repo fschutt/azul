@@ -225,18 +225,24 @@ pub fn write_site(
         .unwrap_or_default();
     let apps_map = docgen::apps::site_map();
     let screens = project_root.join("doc").join("target").join("site-screens");
-    // The app of the suite has a section of its own above the cards, when the site map names one. It
-    // has the layout of an app page. The two markers stand on lines of their own and leave nothing
-    // behind when there is no section.
-    let suite_section = docgen::apps::suite_section_html(
-        &apps_map,
-        &dllgen::demo_apps::Manifest::embedded(),
-        &screens,
-        &latest,
-        apps_map.suite_app().and_then(|suite| app_copy.get(&suite.package)),
-    );
-    let suite_section = if suite_section.is_empty() { String::new() } else { format!("{suite_section}\n") };
+    // The hero links directly to the Workspace app product page and its web version (no inlined
+    // duplicate of /apps/workspace on the front page).
+    let hero_actions = match apps_map.suite_app() {
+        Some(suite) => {
+            let web = app_copy
+                .get(&suite.package)
+                .and_then(|c| c.web.as_deref())
+                .map(|href| docgen::app_copy::web_link_html(&suite.name, href))
+                .unwrap_or_default();
+            format!(
+                "<a href=\"/apps/{}\" class=\"btn btn-primary btn-hero-primary\">Download</a>{web}",
+                suite.slug
+            )
+        }
+        None => String::from("<a href=\"#notify\" class=\"btn btn-primary btn-hero-primary\">Get notified</a>"),
+    };
     let page = fs::read_to_string(templates_dir.join("azlin-index.template.html"))?
+        .replace("<!-- HERO_ACTIONS -->", &hero_actions)
         .replace(
             "<!-- APP_CARDS -->",
             &docgen::apps::front_cards_html(
@@ -247,7 +253,6 @@ pub fn write_site(
                 &|package: &str| app_copy.get(package).and_then(|c| c.web.clone()),
             ),
         )
-        .replace("<!-- WORKSPACE_APP -->\n", &suite_section)
         .replace("    <!-- HEAD -->\n", "")
         .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
         .replace("<!-- FOOTER -->", &docgen::azlin_footer());
@@ -291,6 +296,14 @@ pub fn write_site(
     // has none and the pages leave the pictures out. CI sets the switch of the tool's
     // settings (`require_site_screens`), and then a missing or unfit folder fails the build.
     docgen::site_screens::publish(project_root, root_dir, settings.require_site_screens)?;
+    // Properly sized fallback placeholders for scenes that have no screenshot yet.
+    for (path, svg) in docgen::apps::placeholder_files() {
+        let dest = root_dir.join(path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(dest, svg)?;
+    }
     // The old address /ws forwards to its new home.
     for redirect in &site_map.redirects {
         write_page(

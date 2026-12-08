@@ -307,7 +307,9 @@ fn the_two_pages_replace_or_join_the_pages_and_the_storage_page_has_no_showcase_
     let storage = get("storage").unwrap();
     assert!(storage.contains("class=\"hero\"") && !storage.contains("sp-showcase-head"));
     assert_eq!(get("ci"), Some("the ci page"));
+    assert!(get("storage/releases").unwrap().contains("href=\"/storage/docs\""), "Releases carries Documentation");
+    assert!(get("storage/releases").unwrap().contains("AzCtl-android-arm64.apk"), "Releases lists Android AzCtl");
     assert!(get("storage/docs").unwrap().contains("pd-toc"));
     assert!(get("sdk/docs").unwrap().contains("pd-toc"));
-    assert_eq!(out.len(), 5);
+    assert_eq!(out.len(), 6);
 }

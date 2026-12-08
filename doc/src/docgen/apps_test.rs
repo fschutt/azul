@@ -379,8 +379,7 @@ fn heading(name: &str) -> String {
 
 #[test]
 fn an_entry_of_the_front_page_is_one_card_and_its_buttons_below_it() {
-    assert!(!cards(&|_| String::new()).contains("class=\"shots\""), "no screens on disk: no strip");
-    let html = cards_with_screens(&|_| String::new());
+    let html = cards(&|_| String::new());
     for (name, slug) in [
         ("Azlin Docs", "docs"),
         ("Azlin Sheets", "sheets"),
@@ -605,25 +604,21 @@ fn an_app_without_pictures_has_no_screens_and_no_strip() {
 
 
 #[test]
-fn no_page_of_an_app_shows_a_placeholder_picture() {
+fn an_app_without_pictures_shows_properly_sized_placeholder_pictures() {
+    let screens = screens_or_placeholders(Path::new("/nonexistent"), "docs");
+    assert_eq!(screens.len(), 2);
+    assert_eq!((screens[0].width, screens[0].height), PHONE_SIZE);
+    assert_eq!((screens[1].width, screens[1].height), DESKTOP_SIZE);
     let map = site_map();
     let m = manifest();
     let with_sections = copy_with_sections();
     for a in &m.apps {
-        for html in [
-            app_html(&map, a, "0.2.0", &[], None),
-            app_html(&map, a, "0.2.0", &[], Some(&with_sections)),
-        ] {
-            assert!(!html.contains("placeholder"), "{}", a.package);
-            assert!(
-                !html.contains("class=\"shot\"") && !html.contains("app-feature-shot"),
-                "{}: no picture without a screen of the job",
-                a.package
-            );
-        }
+        let html = app_html(&map, a, "0.2.0", &[], Some(&with_sections));
+        assert!(html.contains("/apps/placeholder-desktop.svg"), "{}", a.package);
+        assert!(html.contains("width=\"1280\" height=\"800\""), "{}", a.package);
     }
     let cards = front_cards_html(&map, Path::new("/nonexistent"), "0.2.0", &|_| String::new(), &|_| None);
-    assert!(!cards.contains("placeholder") && !cards.contains("class=\"shot\""), "{cards}");
+    assert!(cards.contains("/apps/placeholder-mobile.svg") && cards.contains("/apps/placeholder-desktop.svg"), "{cards}");
 }
 #[test]
 fn every_page_has_the_navigation_once() {
@@ -845,13 +840,13 @@ fn an_app_without_sections_keeps_its_strip_and_leaves_out_the_pictures_of_the_se
 }
 
 #[test]
-fn a_scene_with_no_picture_leaves_out_the_slot_and_the_section_stands_alone() {
+fn a_scene_with_no_picture_uses_a_properly_sized_placeholder() {
     let map = site_map();
     let m = manifest();
     let c = copy_with_sections();
     let html = app_html(&map, app(&m, "AzReview"), "0.2.0", &[], Some(&c));
-    assert!(html.contains("First feature") && html.contains("app-feature-plain"), "{html}");
-    assert!(!html.contains("app-feature-shot") && !html.contains("placeholder"), "{html}");
+    assert!(html.contains("First feature") && html.contains("/apps/placeholder-desktop.svg"), "{html}");
+    assert!(html.contains("/apps/placeholder-mobile.svg") && html.contains("width=\"412\" height=\"891\""), "{html}");
 }
 // ---- the system of the visitor ------------------------------------------------------------------
 
@@ -1235,7 +1230,7 @@ fn the_section_of_the_suite_has_the_top_of_an_app_page_the_beta_marker_and_the_f
     assert!(!html.contains("Status:"), "no status label: {html}");
 }
 #[test]
-fn the_sections_of_the_suite_show_a_picture_only_where_the_job_made_one() {
+fn the_sections_of_the_suite_show_real_screens_or_properly_sized_placeholders() {
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
     let m = manifest();
     let suite = map.suite_app().unwrap();
@@ -1244,8 +1239,7 @@ fn the_sections_of_the_suite_show_a_picture_only_where_the_job_made_one() {
     let html = suite_section_with(suite, app(&m, "AzWorkspace"), &made, "0.2.0", Some(&c));
     assert!(html.contains("src=\"/apps/workspace/desktop-1.webp\"") && html.contains("width=\"1280\" height=\"800\""), "{html}");
     let html = suite_section_with(suite, app(&m, "AzWorkspace"), &[], "0.2.0", Some(&c));
-    assert!(!html.contains("app-feature-shot") && !html.contains("placeholder"), "{html}");
-    assert!(html.contains("app-feature-plain") && html.contains("The window"), "the text stays, with no slot: {html}");
+    assert!(html.contains("/apps/placeholder-desktop.svg") && html.contains("width=\"1280\" height=\"800\""), "{html}");
     let html = suite_section(&map, Some(&suite_copy(false)));
     assert!(!html.contains("app-features") && html.contains("<h2 id=\"downloads\">"), "no sections, the list stays: {html}");
 }

@@ -7,6 +7,8 @@ fn file(name: &str, file: &str) -> File {
         name: name.into(),
         file: file.into(),
         about: format!("About {file}."),
+        os: String::new(),
+        os_label: String::new(),
     }
 }
 
@@ -28,7 +30,7 @@ fn download(label: &str, files: &[(&str, &str)]) -> Download {
 /// The page of the content file, as the site builds it.
 fn page(content: &Content) -> String {
     let map = SiteMap::embedded();
-    server_page(map.product(SERVER_PRODUCT).unwrap(), content, "/storage/docs")
+    server_page(map.product(SERVER_PRODUCT).unwrap(), content, "/storage/releases")
 }
 
 /// Every `href` of the page that points into the repository of the files, in the order of the page.
@@ -46,74 +48,53 @@ fn release_links(html: &str, repo: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_content_file_has_the_two_buttons_of_the_owner_in_order() {
+fn the_content_file_has_azctl_first_and_iso_second() {
     let content = Content::parse(CONTENT).unwrap();
     let labels: Vec<&str> = content.download.iter().map(|d| d.label.as_str()).collect();
-    assert_eq!(labels, ["Download ISO", "Download AzCtl"]);
+    assert_eq!(labels, ["Download AzCtl", "Download ISO"]);
     assert!(content.downloads.is_some());
 }
 
 #[test]
-fn the_button_of_azctl_downloads_the_build_that_exists() {
-    // The Linux build is the one that the release job makes today. The macOS build has never run, and a
-    // button whose file is missing says "Coming soon", so the first file of the AzCtl button is the Linux one.
+fn the_button_of_azctl_lists_desktop_and_android_builds_with_os_detection() {
     let content = Content::parse(CONTENT).unwrap();
     let azctl = content.download.iter().find(|d| d.label == "Download AzCtl").unwrap();
     assert_eq!(azctl.files[0].file, "AzCtl-linux-x86_64.tar.gz");
-    assert!(azctl.files.iter().any(|f| f.file == "AzCtl-macos-arm64.tar.gz"), "macOS stays listed");
+    assert!(azctl.files.iter().any(|f| f.file == "AzCtl-macos-arm64.tar.gz" && f.os == "macos"));
+    assert!(azctl.files.iter().any(|f| f.file == "AzCtl-windows-x86_64.zip" && f.os == "windows"));
+    assert!(azctl.files.iter().any(|f| f.file == "AzCtl-android-arm64.apk" && f.os == "android"));
+    let html = page(&content);
+    assert!(html.contains("\"android\":"), "OS auto-detection covers Android: {html}");
+    assert!(html.contains("\"macos\":"), "OS auto-detection covers macOS: {html}");
+    assert!(html.contains("\"windows\":"), "OS auto-detection covers Windows: {html}");
+    assert!(html.contains("\"linux\":"), "OS auto-detection covers Linux: {html}");
 }
 
 #[test]
-fn the_page_links_only_the_first_file_of_each_button_at_the_stable_tag() {
+fn the_page_links_azctl_primary_and_iso_releases_secondary() {
     let content = Content::parse(CONTENT).unwrap();
     let s = content.downloads.as_ref().unwrap();
     let html = page(&content);
     let links = release_links(&html, &s.repo);
-    let want: Vec<String> = content.download.iter().map(|d| url(s, &d.files[0].file)).collect();
-    assert_eq!(links, want, "the short page links the two files of its buttons and nothing else");
-    for link in &links {
-        assert!(
-            link.starts_with(&format!(
-                "https://github.com/{}/releases/download/{}/",
-                s.repo, s.tag
-            )),
-            "{link}"
-        );
-    }
-    // the stable tag names no version: the files change, the address does not
+    assert_eq!(links, vec![url(s, &content.download[0].files[0].file)]);
     assert!(!s.tag.chars().any(|c| c.is_ascii_digit()), "{}", s.tag);
 }
 
 #[test]
-fn each_button_downloads_the_first_file_of_its_download() {
+fn the_hero_has_download_azctl_primary_and_iso_releases_secondary_and_no_docs_button() {
     let content = Content::parse(CONTENT).unwrap();
     let s = content.downloads.as_ref().unwrap();
     let html = page(&content);
-    // the row of the buttons: the rest of the page has buttons of its own
     let from = html.find("<div class=\"app-actions sp-dl\"").unwrap();
     let row = &html[from..from + html[from..].find("</div>").unwrap()];
     assert_eq!(row.matches("class=\"btn btn-primary\"").count(), 1, "one accent stone");
-    assert_eq!(
-        row.matches("class=\"btn btn-secondary\"").count(),
-        content.download.len(),
-        "the other downloads and the button of the docs"
-    );
-    for d in &content.download {
-        let button = format!(">{}</a>", d.label);
-        assert_eq!(html.matches(&button).count(), 1, "{}", d.label);
-        let at = html.find(&button).unwrap();
-        let anchor = &html[html[..at].rfind("<a ").unwrap()..at];
-        assert!(anchor.contains(&format!("href=\"{}\"", url(s, &d.files[0].file))), "{anchor}");
-    }
-}
-
-#[test]
-fn the_page_has_a_button_to_the_docs_and_no_line_of_other_downloads() {
-    let content = Content::parse(CONTENT).unwrap();
-    let html = page(&content);
-    assert!(html.contains("<a class=\"btn btn-secondary\" href=\"/storage/docs\">Documentation</a>"), "{html}");
+    assert_eq!(row.matches("class=\"btn btn-secondary\"").count(), 1, "one secondary button (ISO Releases)");
+    assert!(row.contains(&format!("href=\"{}\"", url(s, &content.download[0].files[0].file))), "{row}");
+    assert!(row.contains(">Download AzCtl</a>"), "{row}");
+    assert!(row.contains("<a class=\"btn btn-secondary\" href=\"/storage/releases\">ISO Releases</a>"), "{row}");
+    assert!(!row.contains("Documentation"), "Documentation moved to /storage/releases: {row}");
     assert!(!html.contains("Other downloads"));
-    assert!(!html.contains("SHA-256"), "the checksums are on the docs page");
+    assert!(!html.contains("SHA-256"), "the checksums are on the releases/docs page");
     assert!(!html.contains("sp-dl-more"));
 }
 

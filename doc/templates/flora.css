@@ -1247,6 +1247,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .cta-buttons {
     display: flex;
+    align-items: center;
     gap: 16px;
     flex-wrap: wrap;
 }
@@ -2274,6 +2275,7 @@ a.feature-media:hover {
 
 .cta-section .cta-buttons {
     display: flex;
+    align-items: center;
     gap: 16px;
     justify-content: flex-start;
     flex-wrap: wrap;
@@ -4118,7 +4120,7 @@ body.nav-open .fl-beta { visibility: hidden; }
 .app-section .app-actions { margin: 4px 0 0; }
 .app-section .app-links { margin-top: 20px; }
 /* The buttons of an app stand below its card. */
-.app-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
+.app-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 14px 0 0; }
 /* The Web link of an app: an external link, the arrow is an icon. */
 .app-web {
     display: inline-flex;
@@ -4126,10 +4128,12 @@ body.nav-open .fl-beta { visibility: hidden; }
     gap: 4px;
     margin-left: 12px;
     font-weight: 600;
+    line-height: 1;
     white-space: nowrap;
 }
-.app-web-icon { flex: none; }
-.app-actions .app-web { margin-left: 4px; align-self: center; }
+.app-web-icon { display: block; flex: none; }
+.app-actions .app-web,
+.cta-buttons .app-web { margin-left: 4px; align-self: center; }
 .app-list .app-web { margin-left: 8px; font-size: 0.9em; }
 
 /* ==========================================================================

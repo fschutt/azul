@@ -149,13 +149,14 @@ pub fn sdk_page_full(
     ))
 }
 
-/// The top of the Storage Server page: the title, a few plain sentences, the buttons and, beside
-/// them, a picture of AzCtl. The markup is the one of the hero of the home page.
-fn server_hero_html(product: &Product, content: &server::Content, docs_path: &str) -> String {
-    let buttons = downloads::buttons_html(
+/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download AzCtl`
+/// with browser OS auto-detection and `ISO Releases`) and, beside them, a picture of AzCtl.
+fn server_hero_html(product: &Product, content: &server::Content, releases_path: &str) -> String {
+    let buttons = downloads::server_hero_buttons_html(
         &content.downloads,
         &content.download,
-        &[(content.hero.docs_label.as_str(), docs_path)],
+        "ISO Releases",
+        releases_path,
     );
     let picture = content
         .picture(&content.hero.picture)
@@ -181,14 +182,14 @@ fn server_hero_html(product: &Product, content: &server::Content, docs_path: &st
 }
 
 /// The page of the Storage Server: the title with a few sentences and the download buttons, then
-/// the showcase of AzCtl. `docs_path` is the address of the docs page.
-pub fn server_page(product: &Product, content: &server::Content, docs_path: &str) -> String {
+/// the showcase of AzCtl. `releases_path` is the address of the releases page.
+pub fn server_page(product: &Product, content: &server::Content, releases_path: &str) -> String {
     let features = content.showcase_features_with_output(&|commands, output| {
         example_block::commands_output_column_html(commands, output)
     });
     let main = format!(
         "{hero}{blocks}{script}\n",
-        hero = server_hero_html(product, content, docs_path),
+        hero = server_hero_html(product, content, releases_path),
         blocks = product_page::feature_sections_html(&features, "AzCtl"),
         script = example_block::commands_script_html(),
     );
@@ -236,10 +237,19 @@ pub fn extend(
             Some(content) => server_page(
                 product,
                 content,
-                &docs::href_of(product, docs::STORAGE_DOCS_PAGE)?,
+                &docs::href_of(product, docs::STORAGE_RELEASES_PAGE)?,
             ),
         };
         mine.push((home.path().trim_matches('/').to_string(), html));
+    }
+    // the storage releases page (carries the Documentation link and the full downloads table)
+    if let Some(storage) = map.product(SERVER_PRODUCT) {
+        let releases_href = docs::href_of(storage, docs::STORAGE_RELEASES_PAGE)?;
+        let docs_href = docs::href_of(storage, docs::STORAGE_DOCS_PAGE)?;
+        mine.push((
+            releases_href.trim_matches('/').to_string(),
+            docs::storage_releases_page(storage, &content, &docs_href),
+        ));
     }
     // the docs pages: the long material of the two products
     mine.extend(docs::pages(map, &content)?);
