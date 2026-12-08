@@ -148,6 +148,27 @@ fn the_ui_framework_pages_the_old_navigation_linked_are_all_listed() {
 }
 
 #[test]
+fn the_ui_framework_menu_has_start_reference_and_project_with_code_under_reference() {
+    let map = SiteMap::embedded();
+    let ui = map.product("ui").unwrap();
+    let menu: Vec<(&str, Vec<&str>)> = ui
+        .groups
+        .iter()
+        .map(|g| (g.title.as_str(), g.pages.iter().map(|p| p.title.as_str()).collect()))
+        .collect();
+    assert_eq!(
+        menu,
+        vec![
+            ("Start", vec!["Overview", "Guide", "Widgets"]),
+            ("Reference", vec!["API", "Reftests", "Code"]),
+            ("Project", vec!["Releases", "Blog", "Donate"]),
+        ]
+    );
+    let code = ui.pages().find(|p| p.id == "code").unwrap();
+    assert!(code.external && code.href == "https://github.com/fschutt/azul");
+}
+
+#[test]
 fn the_beta_banner_is_off_for_the_ui_framework_only() {
     let map = SiteMap::embedded();
     for product in &map.products {

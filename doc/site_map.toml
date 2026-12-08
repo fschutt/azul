@@ -78,6 +78,12 @@ id = "reftests"
 title = "Reftests"
 href = "/ui/reftest"
 
+[[product.group.page]]
+id = "code"
+title = "Code"
+href = "https://github.com/fschutt/azul"
+external = true
+
 [[product.group]]
 title = "Project"
 
@@ -95,12 +101,6 @@ href = "/ui/blog"
 id = "donate"
 title = "Donate"
 href = "/ui/donate"
-
-[[product.group.page]]
-id = "code"
-title = "Code"
-href = "https://github.com/fschutt/azul"
-external = true
 
 # ---------------------------------------------------------------------------------------------
 [[product]]
