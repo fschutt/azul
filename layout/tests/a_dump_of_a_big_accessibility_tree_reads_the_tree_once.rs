@@ -76,6 +76,14 @@ fn reading_the_tree_once_gives_the_answer_of_asking_node_by_node() {
 }
 
 #[test]
+fn a_debug_print_of_the_reader_names_its_sizes_and_not_every_node() {
+    // 1 window + 1 column + 3 paragraphs of 3 nodes each; every node but the window is a child of one other
+    let tree = document(3);
+    let printed = format!("{:?}", WindowBounds::new(&tree));
+    assert_eq!(printed, "WindowBounds { nodes: 11, children: 10 }");
+}
+
+#[test]
 fn the_bounds_of_every_node_of_a_big_tree_are_quick() {
     // 7,000 paragraphs are 21,000 nodes. Asked one by one, that is 21,000 readings of 21,000 nodes
     // each, hundreds of millions of hash insertions, which took minutes in a debug build. Once, it

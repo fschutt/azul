@@ -481,6 +481,17 @@ pub struct WindowBounds<'a> {
 }
 
 #[cfg(feature = "a11y")]
+impl core::fmt::Debug for WindowBounds<'_> {
+    /// The sizes only: a dump of every node of a big tree is not what a debug print of the reader wants.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WindowBounds")
+            .field("nodes", &self.index.len())
+            .field("children", &self.parent_of.len())
+            .finish()
+    }
+}
+
+#[cfg(feature = "a11y")]
 impl<'a> WindowBounds<'a> {
     /// Reads `tree`: every node by its id, and the parent of every child.
     #[must_use]
