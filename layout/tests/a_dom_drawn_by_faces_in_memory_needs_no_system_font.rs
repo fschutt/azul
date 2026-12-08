@@ -474,13 +474,15 @@ fn the_command_key_of_an_address_bars_search_hint_is_an_icon_and_names_no_charac
         dom.children.as_ref().iter().find_map(|child| find_class(child, class))
     }
     let crumbs = StringVec::from_vec(["This PC", "Home", "Documents"].iter().map(|c| AzString::from(*c)).collect());
-    let bar = AddressBar::create(crumbs)
-        .with_path(AzString::from("/Users/me/Documents"))
-        .with_search_shortcut(AzString::from("\u{2318}F"))
-        .with_theme(UiTheme::Flat);
-    let dom = bar.dom();
-    let hint = find_class(&dom, SEARCH_HINT_CLASS).expect("the search hint is in the bar");
-    let asked = widget_asks(hint.clone());
-    assert!(asked.is_empty(), "the layout waits for the system fonts: {asked:?}");
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let bar = AddressBar::create(crumbs.clone())
+            .with_path(AzString::from("/Users/me/Documents"))
+            .with_search_shortcut(AzString::from("\u{2318}F"))
+            .with_theme(theme);
+        let dom = bar.dom();
+        let hint = find_class(&dom, SEARCH_HINT_CLASS).expect("the search hint is in the bar");
+        let asked = widget_asks(hint.clone());
+        assert!(asked.is_empty(), "{theme:?}: the layout waits for the system fonts: {asked:?}");
+    }
     the_character_as_text_waits_and_is_named('\u{2318}');
 }

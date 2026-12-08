@@ -5065,10 +5065,10 @@ pub(crate) fn address_bar_look() -> crate::widgets::address_bar::AddressBarLook 
         search: vec![C::simple(CssProperty::const_width(LayoutWidth::const_px(220)))],
         search_field: Vec::new(),
         search_icon: None,
-        // A small key cap: the system face, the soft ink, a round hairline.
+        // A small key cap: the soft ink, a round hairline. No face of its own: the key symbol is
+        // an icon of the icon font, and the letter beside it is set in the face of the bar.
         search_hint: {
             let mut v = vec![
-                C::simple(CssProperty::const_font_family(SYSTEM_UI_FAMILY)),
                 C::simple(CssProperty::const_font_size(StyleFontSize::px(10.5))),
                 C::simple(CssProperty::const_line_height(StyleLineHeight::Length(
                     PixelValue::const_px(15),
