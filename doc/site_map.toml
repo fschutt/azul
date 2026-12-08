@@ -123,6 +123,11 @@ id = "storage"
 title = "Overview"
 href = "/storage"
 
+[[product.group.page]]
+id = "storage-docs"
+title = "Docs"
+href = "/storage/docs"
+
 # ---------------------------------------------------------------------------------------------
 [[product]]
 id = "sdk"
@@ -138,6 +143,11 @@ title = "About"
 id = "sdk"
 title = "Overview"
 href = "/sdk"
+
+[[product.group.page]]
+id = "sdk-docs"
+title = "Docs"
+href = "/sdk/docs"
 
 # ---------------------------------------------------------------------------------------------
 [[product]]

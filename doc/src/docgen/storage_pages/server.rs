@@ -1,9 +1,12 @@
-//! The feature blocks of the Storage Server page.
+//! The content of the Storage Server page.
 //!
-//! The words and the pictures of every block are in `doc/storage_pages/storage_server.toml`. This
-//! module reads the file, checks it and turns every block into a feature of the product page.
+//! The words and the pictures are in `doc/storage_pages/storage_server.toml`: the sentences under the
+//! title, the downloads, the pictures of AzCtl, and the showcase (one block for each thing AzCtl does,
+//! with its picture and its commands). This module reads the file, checks it and turns the showcase
+//! into features of the product page. The long material is on the docs page (`docs.rs`).
 
-use crate::docgen::product_page::{Feature, Image, ITEMS_MAX, ITEM_WORDS_MAX};
+use super::downloads::{self, Download, File, Settings};
+use crate::docgen::product_page::{Feature, Image};
 use serde_derive::Deserialize;
 
 /// The content file, compiled into the binary.
@@ -18,35 +21,63 @@ pub fn content_text() -> std::borrow::Cow<'static, str> {
 /// The folder of the pictures on the site, below the root.
 pub const IMAGE_DIR: &str = "storage-pages/img";
 
+/// The most sentences the text under the title may have, and the most words.
+pub const HERO_SENTENCES_MAX: usize = 3;
+pub const HERO_WORDS_MAX: usize = 60;
+
+/// The most sentences and words the text of a showcase block may have.
+pub const BLOCK_SENTENCES_MAX: usize = 2;
+pub const BLOCK_WORDS_MAX: usize = 40;
+
+/// The most commands of a block, and the longest command.
+pub const COMMANDS_MAX: usize = 3;
+pub const COMMAND_CHARS_MAX: usize = 80;
+
 /// A picture of AzCtl. The file is in `doc/storage_pages/img/`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Picture {
+    /// What the page and the docs page call it.
+    pub id: String,
     pub file: String,
     pub alt: String,
     pub width: u32,
     pub height: u32,
 }
 
-/// One feature block.
+/// The top of the page below the title.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hero {
+    /// What the Storage Server is, in a few plain sentences.
+    pub text: String,
+    /// The id of the picture beside the text.
+    pub picture: String,
+    /// The words of the button to the docs page.
+    pub docs_label: String,
+}
+
+/// One block of the showcase.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Block {
     pub name: String,
     /// One or two short sentences.
     pub text: String,
-    /// A compact list under the text: at most [`ITEMS_MAX`] lines of at most [`ITEM_WORDS_MAX`]
-    /// words.
-    #[serde(default)]
-    pub items: Vec<String>,
-    /// One or two words beside the heading, for example `Preliminary`.
-    #[serde(default)]
-    pub flag: Option<String>,
-    /// Absent for a feature AzCtl shows today, `planned` for one that is not built.
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default)]
-    pub image: Option<Picture>,
+    /// The id of the picture that stands under the words.
+    pub picture: String,
+    /// The commands in the right column, each one a real command of AzCtl.
+    pub commands: Vec<String>,
+}
+
+/// The showcase of AzCtl: a heading, a sentence or two, and the blocks.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Showcase {
+    pub name: String,
+    pub text: String,
+    #[serde(default, rename = "block")]
+    pub blocks: Vec<Block>,
 }
 
 /// The whole content file.
@@ -55,12 +86,26 @@ pub struct Block {
 pub struct Content {
     /// Where the downloadable files are (see `downloads.rs`).
     #[serde(default)]
-    pub downloads: Option<super::downloads::Settings>,
+    pub downloads: Option<Settings>,
     /// The download buttons, in the order they are shown.
     #[serde(default, rename = "download")]
-    pub download: Vec<super::downloads::Download>,
-    #[serde(default, rename = "feature")]
-    pub features: Vec<Block>,
+    pub download: Vec<Download>,
+    /// The files that have no button: they are on the docs page.
+    #[serde(default, rename = "extra_file")]
+    pub extra_files: Vec<File>,
+    pub hero: Hero,
+    #[serde(default, rename = "picture")]
+    pub pictures: Vec<Picture>,
+    pub showcase: Showcase,
+}
+
+/// Counts the sentences of a text of plain words: a full stop and a space end one.
+fn sentences(text: &str) -> usize {
+    text.split(". ").count()
+}
+
+fn words(text: &str) -> usize {
+    text.split_whitespace().count()
 }
 
 impl Content {
@@ -76,71 +121,125 @@ impl Content {
         }
     }
 
+    /// The picture with this id.
+    pub fn picture(&self, id: &str) -> Option<&Picture> {
+        self.pictures.iter().find(|p| p.id == id)
+    }
+
     /// Everything that is wrong with the file.
     pub fn problems(&self) -> Vec<String> {
-        let mut out = super::downloads::problems(&self.downloads, &self.download);
-        if self.features.is_empty() {
-            out.push("there is no feature".to_string());
-        }
-        let mut names: Vec<&str> = Vec::new();
-        for f in &self.features {
-            let what = format!("`{}`", f.name);
-            if f.name.trim().is_empty() || f.text.trim().is_empty() {
-                out.push(format!("{what}: a feature needs a name and a sentence"));
+        let mut out = downloads::problems(&self.downloads, &self.download, &self.extra_files);
+
+        let mut ids: Vec<&str> = Vec::new();
+        for p in &self.pictures {
+            let what = format!("the picture `{}`", p.id);
+            if p.id.trim().is_empty() || !p.id.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+                out.push(format!("{what}: the id is lower-case letters and dashes"));
             }
-            if names.contains(&f.name.as_str()) {
+            if ids.contains(&p.id.as_str()) {
                 out.push(format!("{what} is listed twice"));
             }
-            names.push(&f.name);
-            if f.text.split(". ").count() > 2 || f.text.split_whitespace().count() > 40 {
-                out.push(format!("{what}: at most two sentences and 40 words"));
+            ids.push(&p.id);
+            if p.alt.trim().is_empty() || p.width == 0 || p.height == 0 {
+                out.push(format!("{what} needs an alt text and a size"));
             }
-            if f.items.len() > ITEMS_MAX {
-                out.push(format!("{what}: at most {ITEMS_MAX} items"));
+            if !p.file.ends_with(".webp") || p.file.contains('/') {
+                out.push(format!("{what}: `{}` is a .webp file of the img folder", p.file));
             }
-            for item in &f.items {
-                if item.trim().is_empty() || item.split_whitespace().count() > ITEM_WORDS_MAX {
+        }
+
+        let hero = &self.hero;
+        if hero.text.trim().is_empty() {
+            out.push("[hero] needs words".to_string());
+        }
+        if sentences(&hero.text) > HERO_SENTENCES_MAX || words(&hero.text) > HERO_WORDS_MAX {
+            out.push(format!(
+                "[hero]: at most {HERO_SENTENCES_MAX} sentences and {HERO_WORDS_MAX} words"
+            ));
+        }
+        if self.picture(&hero.picture).is_none() {
+            out.push(format!("[hero]: there is no picture `{}`", hero.picture));
+        }
+        if hero.docs_label.trim().is_empty() || words(&hero.docs_label) > 2 {
+            out.push("[hero]: the words of the docs button are one or two".to_string());
+        }
+
+        let show = &self.showcase;
+        if show.name.trim().is_empty() || show.text.trim().is_empty() {
+            out.push("[showcase] needs a name and words".to_string());
+        }
+        if sentences(&show.text) > HERO_SENTENCES_MAX || words(&show.text) > HERO_WORDS_MAX {
+            out.push(format!(
+                "[showcase]: at most {HERO_SENTENCES_MAX} sentences and {HERO_WORDS_MAX} words"
+            ));
+        }
+        if show.blocks.is_empty() {
+            out.push("[showcase] has no block".to_string());
+        }
+        let mut names: Vec<&str> = Vec::new();
+        let mut used: Vec<&str> = Vec::new();
+        for b in &show.blocks {
+            let what = format!("the block `{}`", b.name);
+            if b.name.trim().is_empty() || b.text.trim().is_empty() {
+                out.push(format!("{what}: a block needs a name and a sentence"));
+            }
+            if names.contains(&b.name.as_str()) {
+                out.push(format!("{what} is listed twice"));
+            }
+            names.push(&b.name);
+            if sentences(&b.text) > BLOCK_SENTENCES_MAX || words(&b.text) > BLOCK_WORDS_MAX {
+                out.push(format!(
+                    "{what}: at most {BLOCK_SENTENCES_MAX} sentences and {BLOCK_WORDS_MAX} words"
+                ));
+            }
+            if self.picture(&b.picture).is_none() {
+                out.push(format!("{what}: there is no picture `{}`", b.picture));
+            }
+            if used.contains(&b.picture.as_str()) {
+                out.push(format!("{what}: the picture `{}` stands in another block", b.picture));
+            }
+            used.push(&b.picture);
+            if b.commands.is_empty() || b.commands.len() > COMMANDS_MAX {
+                out.push(format!("{what}: one to {COMMANDS_MAX} commands"));
+            }
+            for c in &b.commands {
+                if !c.starts_with("AzCtl --cli ") || c.contains('\n') || c.chars().count() > COMMAND_CHARS_MAX {
                     out.push(format!(
-                        "{what}: an item is one line of at most {ITEM_WORDS_MAX} words"
+                        "{what}: `{c}` is one line of at most {COMMAND_CHARS_MAX} characters that starts with `AzCtl --cli `"
                     ));
                 }
             }
-            if let Some(flag) = &f.flag {
-                if flag.trim().is_empty() || flag.split_whitespace().count() > 2 {
-                    out.push(format!("{what}: the flag is one or two words"));
-                }
-            }
-            match f.status.as_deref() {
-                None | Some("planned") => {}
-                Some(other) => out.push(format!("{what}: the status `{other}`; use `planned` or nothing")),
-            }
-            if let Some(img) = &f.image {
-                if img.alt.trim().is_empty() || img.width == 0 || img.height == 0 {
-                    out.push(format!("{what}: the picture needs an alt text and a size"));
-                }
+        }
+        for text in std::iter::once(&hero.text).chain(std::iter::once(&show.text)).chain(show.blocks.iter().map(|b| &b.text)) {
+            if !text.is_ascii() {
+                out.push(format!("`{text}` is not ASCII"));
             }
         }
         out
     }
 
-    /// The blocks as features of a product page.
-    pub fn features(&self) -> Vec<Feature> {
-        self.features
+    /// The blocks of the showcase as features of the product page. `commands_html` makes the right
+    /// column of a block from its commands.
+    pub fn showcase_features(&self, commands_html: &dyn Fn(&[String]) -> String) -> Vec<Feature> {
+        self.showcase
+            .blocks
             .iter()
             .map(|b| Feature {
                 name: b.name.clone(),
                 text: b.text.clone(),
-                items: b.items.clone(),
-                flag: b.flag.clone(),
-                status: b.status.clone(),
-                image: b.image.as_ref().map(|i| Image {
+                image: self.picture(&b.picture).map(|i| Image {
                     src: format!("/{IMAGE_DIR}/{}", i.file),
                     alt: i.alt.clone(),
                     width: i.width,
                     height: i.height,
                 }),
-                code: None,
+                code: Some(commands_html(&b.commands)),
+                ..Feature::default()
             })
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "server_test.rs"]
+mod server_test;

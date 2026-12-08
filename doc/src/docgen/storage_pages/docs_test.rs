@@ -1,0 +1,256 @@
+use super::*;
+use crate::docgen::product_docs;
+use crate::docgen::site_map::SiteMap;
+
+fn content() -> Content {
+    Content::parse(server::CONTENT).unwrap()
+}
+
+fn storage_page() -> String {
+    let map = SiteMap::embedded();
+    storage_docs_page(map.product(SERVER_PRODUCT).unwrap(), &content()).unwrap()
+}
+
+fn sdk_page() -> String {
+    let map = SiteMap::embedded();
+    sdk_docs_page(map.product(SDK_PRODUCT).unwrap()).unwrap()
+}
+
+/// The part of a page after the heading of its docs column: what the contents list points into.
+fn content_part(html: &str) -> &str {
+    &html[html.find("<div class=\"docs-content pd-content\">").unwrap()..]
+}
+
+#[test]
+fn the_storage_docs_have_the_sections_of_the_owner_in_order() {
+    let parsed = product_docs::parse(STORAGE_MD).unwrap();
+    let ids: Vec<&str> = parsed.sections.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "overview",
+            "downloads",
+            "install-and-set-up",
+            "azctl",
+            "commands",
+            "data-protection",
+            "security-and-keys",
+            "interface-and-buckets",
+            "prices-and-selling",
+            "hardware",
+            "planned"
+        ]
+    );
+    assert_eq!(parsed.title, "Storage Server docs");
+}
+
+#[test]
+fn the_sdk_docs_have_the_sections_of_the_owner_in_order() {
+    let parsed = product_docs::parse(SDK_MD).unwrap();
+    let ids: Vec<&str> = parsed.sections.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "overview",
+            "use-cases",
+            "login-and-storage",
+            "encryption-and-keys",
+            "spaces-and-teams",
+            "sync-and-versions",
+            "sharing",
+            "api",
+            "how-you-pay"
+        ]
+    );
+}
+
+#[test]
+fn every_insert_of_the_storage_docs_is_made_and_nothing_is_left_over() {
+    let html = storage_page();
+    assert!(!html.contains("<!-- insert:"), "every insert is replaced");
+    for name in product_docs::markers(STORAGE_MD) {
+        assert!(
+            name == "downloads" || name.starts_with("figure:"),
+            "`{name}` is an insert that the docs know"
+        );
+    }
+    assert!(storage_insert(&content(), "nothing").is_err());
+    assert!(storage_insert(&content(), "figure:nothing").unwrap_err().contains("no picture"));
+}
+
+#[test]
+fn every_picture_of_the_content_file_is_somewhere_on_the_two_pages() {
+    let content = content();
+    let docs_ids: Vec<String> = product_docs::markers(STORAGE_MD)
+        .into_iter()
+        .filter_map(|n| n.strip_prefix("figure:").map(str::to_string))
+        .collect();
+    for p in &content.pictures {
+        let in_hero = content.hero.picture == p.id;
+        let in_showcase = content.showcase.blocks.iter().any(|b| b.picture == p.id);
+        let in_docs = docs_ids.contains(&p.id);
+        assert!(in_hero || in_showcase || in_docs, "the picture `{}` is shown nowhere", p.id);
+    }
+    for id in &docs_ids {
+        assert!(content.picture(id).is_some(), "the docs show `{id}`, which is not listed");
+    }
+}
+
+#[test]
+fn a_figure_has_its_size_and_its_alt_text() {
+    let content = content();
+    let p = &content.pictures[0];
+    let html = figure_html(&content, &p.id).unwrap();
+    assert!(html.starts_with("<figure class=\"pd-figure\"><img src=\"/storage-pages/img/"));
+    assert!(html.contains(&format!("width=\"{}\" height=\"{}\"", p.width, p.height)));
+    assert!(html.contains(&format!("alt=\"{}\"", esc(&p.alt))));
+    assert!(html.contains("loading=\"lazy\""));
+}
+
+#[test]
+fn the_downloads_section_links_every_file_of_the_release_once() {
+    let content = content();
+    let s = content.downloads.as_ref().unwrap();
+    let html = storage_page();
+    let start = format!("href=\"https://github.com/{}/", s.repo);
+    let mut got: Vec<String> = Vec::new();
+    let mut rest = html.as_str();
+    while let Some(i) = rest.find(&start) {
+        let from = i + "href=\"".len();
+        let len = rest[from..].find('"').unwrap();
+        got.push(rest[from..from + len].to_string());
+        rest = &rest[from + len..];
+    }
+    let want: Vec<String> = downloads::files(s, &content.download, &content.extra_files)
+        .iter()
+        .map(|f| downloads::url(s, f))
+        .collect();
+    assert_eq!(got, want, "the table lists every file in order and nothing else is linked");
+    assert!(html.contains("<table class=\"sp-files\">"));
+    assert!(html.contains("sha256sum --check --ignore-missing SHA256SUMS"), "how to check a download");
+}
+
+#[test]
+fn the_storage_docs_hold_the_long_material_the_short_page_dropped() {
+    let html = storage_page();
+    let content = content_part(&html);
+    for held in [
+        "Install and set up",
+        "Any 2 dead disks",
+        "Amazon's servers",
+        "EUR 1.49",
+        "192 TB raw",
+        "AzCtl --cli check",
+        "tar -xzf AzCtl-linux-x86_64.tar.gz",
+        "The azlin/1 protocol.",
+    ] {
+        assert!(content.contains(held), "`{held}` is not on the docs page");
+    }
+}
+
+#[test]
+fn every_command_of_the_docs_is_a_command_of_azctl() {
+    // The first word after `AzCtl --cli` is a command of the command reference of azctl
+    // (iso/docs/COMMANDS.md of the private repository), or one of its global options.
+    let known = [
+        "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair",
+        "rollout", "image", "prices", "alerts", "dev", "--env",
+    ];
+    let mut seen = 0;
+    for line in STORAGE_MD.lines() {
+        let Some(rest) = line.trim().strip_prefix("AzCtl --cli ") else {
+            continue;
+        };
+        let word = rest.split_whitespace().next().unwrap();
+        assert!(known.contains(&word), "`{line}`: `{word}` is not a command that the docs know");
+        seen += 1;
+    }
+    assert!(seen >= 10, "the docs show commands to copy: {seen}");
+}
+
+#[test]
+fn the_docs_pages_say_no_status() {
+    for html in [storage_page(), sdk_page()] {
+        assert!(!html.contains("Status:"));
+        assert!(!html.contains("pf-status") && !html.contains("pf-flag"));
+        assert!(html.contains("Product still in Beta"), "the beta bar says it");
+    }
+}
+
+#[test]
+fn the_docs_pages_are_in_the_navigation_of_their_product() {
+    let storage = storage_page();
+    assert!(storage.contains("href=\"/storage/docs\""));
+    assert!(storage.contains("data-accent=\"pink\""));
+    let sdk = sdk_page();
+    assert!(sdk.contains("href=\"/sdk/docs\""));
+    assert!(sdk.contains("data-accent=\"red\""));
+}
+
+#[test]
+fn the_contents_list_of_each_page_matches_its_headings() {
+    for html in [storage_page(), sdk_page()] {
+        let toc_start = html.find("<nav class=\"pd-toc\"").unwrap();
+        let toc = &html[toc_start..toc_start + html[toc_start..].find("</nav>").unwrap()];
+        let links: Vec<&str> = toc
+            .split("<a href=\"#")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap())
+            .collect();
+        assert!(links.len() >= 8, "{links:?}");
+        let body = content_part(&html);
+        for id in &links {
+            assert!(body.contains(&format!("<h2 id=\"{id}\">")), "{id}");
+        }
+        assert_eq!(body.matches("<h2 ").count(), links.len());
+        assert!(!body.contains("<h3") && !body.contains("<h4"));
+    }
+}
+
+#[test]
+fn the_sdk_docs_list_every_use_case_and_the_whole_api() {
+    let html = sdk_page();
+    let snippets = sync_sdk::embedded().unwrap();
+    for case in &snippets.cases {
+        assert!(html.contains(&esc(&case.title)), "{}", case.title);
+        assert!(html.contains(&esc(&case.text)), "{}", case.id);
+    }
+    let api = parse::parse_api(sync_sdk::API_TEXT).unwrap();
+    for class in &api.classes {
+        assert!(html.contains(&format!("<strong>{}</strong>", class.name)), "{}", class.name);
+        for m in &class.methods {
+            assert!(html.contains(&format!("{}(", m.name)), "{}.{}", class.name, m.name);
+        }
+    }
+    for e in &api.enums {
+        assert!(html.contains(&format!("<strong>{}</strong> is one of", e.name)), "{}", e.name);
+    }
+    assert!(html.contains("<code>SyncClient.connect(service: string, login: string)</code>"));
+    assert!(html.contains("a list of <code>FileInfo</code>, or a <code>SyncError</code>"));
+}
+
+#[test]
+fn the_sdk_docs_carry_the_text_that_left_the_sdk_page() {
+    let html = sdk_page();
+    for held in [
+        "Back up a database dump every night.",
+        "One call replaces a leaked login.",
+        "The recovery code is a paper key.",
+        "Roles: manager, editor, viewer and uploader.",
+        "A conflict never overwrites a file.",
+        "Credits are bought ahead and never billed afterward.",
+    ] {
+        assert!(html.contains(held), "`{held}` is not on the docs page");
+    }
+}
+
+#[test]
+fn the_pages_are_written_to_their_own_addresses() {
+    let map = SiteMap::embedded();
+    let pages = pages(&map, &content()).unwrap();
+    let paths: Vec<&str> = pages.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, ["storage/docs", "sdk/docs"]);
+    let storage = map.product(SERVER_PRODUCT).unwrap();
+    assert_eq!(href_of(storage, STORAGE_DOCS_PAGE).unwrap(), "/storage/docs");
+    assert!(href_of(storage, "nothing").unwrap_err().contains("no page"));
+}

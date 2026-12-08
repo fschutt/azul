@@ -1,265 +1,189 @@
-# The feature blocks of the Storage Server page: a name and one or two short sentences each. The owner reads
-# every word. `status = "planned"` shows the label "Status: planned". A feature that AzCtl shows
-# today has no status. `flag` is one or two words beside the heading, `items` a short list under the text
-# (at most 8 lines of at most 14 words). A picture is a crop of an AzCtl screen that was rendered with made-up data.
-# Information from the planning may be public. Keep out code, keys, secrets, host names and internal names.
+# The Storage Server page (/storage): a few plain sentences about what the product is, the download buttons, and a
+# showcase of AzCtl. Everything long (the downloads with their checksums, setup, the reference, the numbers) is on
+# the docs page, doc/storage_pages/storage_docs.md. The owner reads every word.
+#
+# The page shows no status label and no chip: the beta bar at the top of every page of the product is the status.
+# A picture is a crop of an AzCtl screen that was rendered with made-up data. Information from the planning may be
+# public. Keep out code, keys, secrets, host names and internal names.
 
-# THE DOWNLOADS (the buttons below the title). The files are not in this repository. A job of the private
-# repository builds them and puts them into the public repository `repo`, as the assets of the release `tag`
-# (its .github/workflows/storage-publish.yml). The names of the files are the ones that job writes. A file
-# that is not published yet shows as a disabled button that says "Coming soon" (the deploy of the site,
-# scripts/prune_dead_release_links.py). The first file of a download is what its button downloads. The
-# `name` of a file is the words of its link. `text` is an optional line below the buttons.
+# THE DOWNLOADS (the buttons below the title, and the table on the docs page). The files are not in this
+# repository. A job of the private repository builds them and puts them into the public repository `repo`, as the
+# assets of the release `tag` (its .github/workflows/storage-publish.yml). The names of the files are the ones that
+# job writes. A file that is not published yet shows as a disabled button that says "Coming soon" (the deploy of the
+# site, scripts/prune_dead_release_links.py). The first file of a download is what its button downloads. The `name`
+# of a file is the words of its link, and `about` says what it is, on the docs page.
 [downloads]
 repo = "fschutt/azlin-storage-downloads"
 tag = "storage-latest"
-more = "Other downloads:"
-checksums = { name = "SHA-256 checksums", file = "SHA256SUMS" }
+checksums = { name = "SHA-256 checksums", file = "SHA256SUMS", about = "The SHA-256 of every other file." }
 
 [[download]]
 label = "Download ISO"
 files = [
-    { name = "Storage Server ISO for x86-64", file = "StorageServer-x86_64.iso" },
+    { name = "Storage Server ISO for x86-64", file = "StorageServer-x86_64.iso", about = "The boot image of a storage server, for x86-64." },
 ]
 
 [[download]]
 label = "Download AzCtl"
 files = [
-    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz" },
-    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz" },
+    { name = "AzCtl for Linux, x86-64", file = "AzCtl-linux-x86_64.tar.gz", about = "AzCtl, the operator app, for Linux on x86-64." },
+    { name = "AzCtl for macOS, Apple silicon", file = "AzCtl-macos-arm64.tar.gz", about = "AzCtl for macOS on Apple silicon." },
 ]
 
-[[feature]]
-name = "What Storage Server is"
-text = "Storage Server turns your servers and disks into a storage cluster that holds only encrypted data. You run it from one operator app, AzCtl, and can sell the space."
+# What is not a button: the kernel configuration and the inputs of the ISO. They are listed on the docs page.
+[[extra_file]]
+name = "Kernel configuration of the ISO"
+file = "StorageServer-x86_64.kernel.config"
+about = "The configuration the Linux kernel of the ISO was built with."
 
-[[feature]]
-name = "What you can do today"
-text = "Download the Storage Server ISO, install it on your own server and connect to it with AzCtl."
-items = [
-  "The ISO is for x86-64 servers: boot a server from it.",
-  "AzCtl runs on Linux with x86-64.",
-  "Planned: AzCtl for macOS with Apple silicon.",
-  "Then add the server to a cluster in AzCtl.",
-  "Or try the whole cluster on one computer first, with test drives.",
-]
-image = { file = "wizard.webp", width = 855, height = 600, alt = "Add a server, step 4: the report of the new server's hardware, with each finding and its fix." }
+[[extra_file]]
+name = "Inputs of the ISO"
+file = "SOURCES.txt"
+about = "The pinned upstream inputs of the build, with their SHA-256."
 
-[[feature]]
-name = "Who it is for"
-text = "It is for people who run their own storage and want servers that hold nothing readable."
-items = [
-  "A company that wants its files on servers it chooses, in places it chooses.",
-  "A host that sells encrypted storage in fixed sizes to its own customers.",
-  "A developer who builds encrypted storage into an app, with the planned SDK.",
-  "Planned: one home PC with a few disks, set up from a USB stick.",
-]
+# THE TOP OF THE PAGE: the title, a few plain sentences, the buttons. The picture stands beside them.
+[hero]
+text = "Storage Server turns your own servers and disks into a storage cluster that holds only encrypted data. You run it from one app, AzCtl, and can sell the space to your customers. The servers hold no key, so they cannot read what they store."
+picture = "overview"
+docs_label = "Docs"
 
-[[feature]]
-name = "Servers cannot read your data"
-text = "The apps encrypt every file on your computer before it uploads, and your devices keep the keys. Servers store only encrypted pieces and hold no key."
+# THE PICTURES. `id` is what the page and the docs page name. The file is in doc/storage_pages/img/.
+[[picture]]
+id = "overview"
+file = "overview.webp"
+width = 1100
+height = 570
+alt = "The Overview page of AzCtl with its sidebar: one degraded block, its three servers with state, role and release, and where they stand."
 
-[[feature]]
-name = "Six parts, any four rebuild it"
-text = "Every piece of data is split into 4 data parts and 2 parity parts on six different disks. Any 4 of the 6 rebuild it, so the cluster stores 1.5 bytes for each byte of data."
+[[picture]]
+id = "drives"
+file = "drives.webp"
+width = 855
+height = 665
+alt = "The Connections page counts active drives, signups and cancellations, devices in use, open connections and the drive pool."
 
-[[feature]]
-name = "What your layout survives"
-text = "A signed cluster map limits how many parts of one piece may share a disk, a server or a datacenter. That rule sets what the cluster survives."
-items = [
-  "One server with 12 disks: any 2 dead disks.",
-  "Three servers, one datacenter: 2 dead disks, or 1 server.",
-  "Three servers, three datacenters: 1 server, 1 datacenter or 2 disks.",
-  "Three datacenters with two servers each: 1 datacenter, or any 2 servers.",
-  "There is no two-server layout: the next step after one server is three.",
-]
-image = { file = "protection.webp", width = 855, height = 182, alt = "The Protection card: 4 data pieces and 2 spare pieces, and what the cluster survives with the changes that wait." }
+[[picture]]
+id = "disks"
+file = "disks.webp"
+width = 855
+height = 505
+alt = "The Disks page draws each disk as a colored box, grouped by server, with filters for problems and disks being tested or emptied."
 
-[[feature]]
-name = "Lost disks heal by themselves"
-text = "When a disk fails, the cluster rebuilds its parts from the other disks, with no replacement needed first. Repair works on encrypted data, so no server needs a key."
+[[picture]]
+id = "capacity"
+file = "capacity.webp"
+width = 855
+height = 355
+alt = "The Capacity page shows how full a block is against its thresholds and proposes the next step, with a Plan button."
 
-[[feature]]
-name = "How long a rebuild takes"
-text = "These times are estimates from the planning, not measurements. They are for 16 TB disks, with repair limited to half of a disk's time while users work."
-items = [
-  "A dead disk heals into the others' free space: 5 to 31 hours.",
-  "A lost server in a three-datacenter cluster: 6 days of copying at 10 Gbit/s.",
-  "Add 1 day for delivery and 3 to 4 days for disk tests.",
-  "Until the rebuild ends, one more lost disk can lose data.",
-  "A lost server restored from an off-site copy: 3 to 10 days.",
-]
+[[picture]]
+id = "images"
+file = "images.webp"
+width = 855
+height = 575
+alt = "The Images page lists the versions of one server image with their state, kernel size, key and approvals, and the next step on each row."
 
-[[feature]]
-name = "A copy at another provider"
-text = "A cluster can keep an encrypted copy of all its data at another provider. A lost server is restored from that copy, and AzCtl alerts when the copy falls behind."
+[[picture]]
+id = "releases"
+file = "releases.webp"
+width = 855
+height = 675
+alt = "The Releases page shows the release each server runs, the published releases, the rollout steps and the buttons to roll out, halt, resume and roll back."
 
-[[feature]]
-name = "The first server"
-status = "planned"
-text = "The planned first server has 12 hard disks of 16 TB and a 10 Gbit/s uplink. That is 192 TB raw and 128 TB usable."
-items = [
-  "Enterprise disks only, used without RAID. Shingled disks are refused.",
-  "Free drive bays take 5 more disks, then two more servers.",
-  "Rebuild time caps a server's size: about 1 week for a lost server.",
-]
+[[picture]]
+id = "runbooks"
+file = "runbooks.webp"
+width = 855
+height = 540
+alt = "The Runbooks page shows a started runbook with its steps ticked one by one, above the list of runbooks with a Start button each."
 
-[[feature]]
-name = "An S3-style interface today"
-text = "Apps and S3 tools reach the cluster today through a part of the S3 interface. It covers objects, listing, multipart uploads and conditional writes."
+[[picture]]
+id = "prices"
+file = "prices.webp"
+width = 855
+height = 335
+alt = "The Prices page lists the ladder that new customers buy from, with each size's price by the month and by the year, and how many drives are sold."
 
-[[feature]]
-name = "The azlin/1 protocol"
-status = "planned"
-text = "The planned protocol is azlin/1 over QUIC, one operation per stream. Servers then listen on no HTTP or S3 port, and the S3 interface is removed."
+[[picture]]
+id = "health"
+file = "health.webp"
+width = 855
+height = 555
+alt = "The Health page shows one check of the whole cluster, with a verdict and a row for each finding and its fix."
 
-[[feature]]
-name = "AzDrive uses it"
-text = "AzDrive can buy a drive from a cluster, encrypt files on the computer, upload them and read them back."
+[[picture]]
+id = "preview"
+file = "preview.webp"
+width = 855
+height = 400
+alt = "The preview of a cluster change shows the data that moves, the time it takes, and what the cluster survives before, during and after."
 
-[[feature]]
-name = "Sync SDK and command line"
-status = "planned"
-text = "The Sync SDK will let your own app or service store encrypted data in the cluster. A command-line client with the same login is planned too."
+[[picture]]
+id = "wizard"
+file = "wizard.webp"
+width = 855
+height = 600
+alt = "Add a server, step 4: the report of the new server's hardware, with each finding and its fix."
 
-[[feature]]
-name = "Compared with S3: the interface"
-text = "S3 is Amazon's storage service, and its HTTP interface is copied by many products. Storage Server answers a smaller part of it today and plans its own protocol instead."
-items = [
-  "S3 offers versioning, object lock, bucket policies, ACLs and lifecycle rules.",
-  "Storage Server today: put, get, head, delete, copy, list and multipart upload.",
-  "Conditional writes and presigned downloads work.",
-  "Buckets come with a purchase, not with an S3 call.",
-  "Common S3 tools ran against it in tests, within these limits.",
-]
+[[picture]]
+id = "protection"
+file = "protection.webp"
+width = 855
+height = 182
+alt = "The Protection card: 4 data pieces and 2 spare pieces, and what the cluster survives with the changes that wait."
 
-[[feature]]
-name = "Compared with S3: the keys"
-text = "By default, S3 encrypts new objects at rest with keys it manages, and you may encrypt on the client instead. In Storage Server the Azlin apps always encrypt first, and the cluster holds no key."
+[[picture]]
+id = "local"
+file = "local.webp"
+width = 855
+height = 246
+alt = "The local test cluster: the parts that start, with the buttons Check it works and Open AzDrive."
 
-[[feature]]
-name = "Compared with S3: the servers"
-text = "S3 runs on Amazon's servers, in the region you pick. Storage Server runs on servers you choose and operate, and AzCtl shows every disk."
-items = [
-  "S3 Standard keeps objects in at least three Availability Zones of one region.",
-  "Storage Server places 6 parts of each piece by a rule that AzCtl shows.",
-]
+# THE SHOWCASE: AzCtl, one block for each thing it does. The words stand on the left with the picture under them,
+# and the commands stand on the right. A command is real: it is in the command reference of azctl, which AzCtl
+# runs as `AzCtl --cli`. Short words: one or two sentences for a block.
+[showcase]
+name = "Inside AzCtl"
+text = "AzCtl is the operator app of your cluster. Each of its pages runs a command, and you can run the same command in a terminal with AzCtl --cli. The pictures show made-up data."
 
-[[feature]]
-name = "Compared with S3: the bill"
-text = "S3 bills for what you use: storage, requests and data sent to the internet, after a free monthly allowance. Storage Server sells fixed sizes at a fixed price, and its price table has no line for requests or downloads."
-
-[[feature]]
-name = "Prices"
-flag = "Preliminary"
-text = "Azlin's own storage is planned in these fixed sizes, by the month or by the year, at gross prices in euro. An operator sets the prices of their own cluster."
-items = [
-  "100 GB: EUR 1.49 a month, or EUR 14.99 a year.",
-  "200 GB: EUR 2.49 a month, or EUR 24.99 a year.",
-  "500 GB: EUR 5.49 a month, or EUR 59.99 a year.",
-  "1 TB: EUR 5.99 a month, or EUR 59.99 a year.",
-  "2 TB: EUR 11.99 a month, or EUR 119.99 a year.",
-  "5 TB: EUR 28.99 a month, or EUR 289.00 a year.",
-  "10 TB: EUR 56.99 a month, or EUR 569.00 a year.",
-  "20 TB: EUR 109.99 a month, or EUR 1,099.00 a year.",
-]
-image = { file = "prices.webp", width = 855, height = 335, alt = "The Prices page lists the ladder that new customers buy from, with each size's price by the month and by the year, and how many drives are sold." }
-
-[[feature]]
-name = "No overselling"
-text = "Every size you sell reserves its full space. When a size no longer fits, it shows as temporarily unavailable with a waiting list."
-
-[[feature]]
-name = "Sell storage to your customers"
-text = "Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations."
-image = { file = "drives.webp", width = 855, height = 665, alt = "The Connections page counts active drives, signups and cancellations, devices in use, open connections and the drive pool." }
-
-[[feature]]
-name = "White label"
-status = "planned"
-text = "Offer Azlin's apps under your own name and domain, with the storage behind them. Links carry your domain, and Azlin never sees a link's key."
-
-[[feature]]
-name = "The whole fleet in one app"
-text = "The Overview page lists every server with its state, role and release."
-image = { file = "overview.webp", width = 1100, height = 570, alt = "The Overview page with its sidebar: one degraded block, its three servers with state, role and release, and where they stand." }
-
-[[feature]]
-name = "Add servers with a preview"
-text = "Add a server in four steps. Before you apply a change, AzCtl shows what the cluster would survive and how long the data takes to move."
-image = { file = "preview.webp", width = 855, height = 400, alt = "The preview of a cluster change shows the data that moves, the time it takes, and what the cluster survives before, during and after." }
-
-[[feature]]
+[[showcase.block]]
 name = "Every disk at a glance"
 text = "AzCtl draws every disk as a box, colored by its state. A file lookup shows on which disks and servers its parts lie."
-image = { file = "disks.webp", width = 855, height = 505, alt = "The Disks page draws each disk as a colored box, grouped by server, with filters for problems and disks being tested or emptied." }
+picture = "disks"
+commands = ["AzCtl --cli disks"]
 
-[[feature]]
-name = "See when to add capacity"
-text = "AzCtl shows how full the cluster is and what its layout survives. It warns before you run out, and plans the next step for you to confirm."
-image = { file = "capacity.webp", width = 855, height = 355, alt = "The Capacity page shows how full a block is against its thresholds and proposes the next step, with a Plan button." }
-
-[[feature]]
+[[showcase.block]]
 name = "Check the whole cluster at once"
 text = "One check reads data back from every server, verifies it, and checks redundancy, disk health and an off-site copy. Each finding comes with a fix."
-image = { file = "health.webp", width = 855, height = 555, alt = "The Health page shows one check of the whole cluster, with a verdict and a row for each finding and its fix." }
+picture = "health"
+commands = ["AzCtl --cli check"]
 
-[[feature]]
-name = "One image for every server"
-text = "Every server boots the same signed image for its processor type. The image keeps no state, so swapping it loses nothing."
-image = { file = "images.webp", width = 855, height = 575, alt = "The Images page lists the versions of one server image with their state, kernel size, key and approvals, and the next step on each row." }
+[[showcase.block]]
+name = "See when to add capacity"
+text = "AzCtl shows how full the cluster is and what its layout survives. It warns before you run out, and plans the next step for you to confirm."
+picture = "capacity"
+commands = ["AzCtl --cli capacity"]
 
-[[feature]]
+[[showcase.block]]
+name = "Add servers with a preview"
+text = "Add a server in four steps. Before you apply a change, AzCtl shows what the cluster would survive and how long the data takes to move."
+picture = "preview"
+commands = ["AzCtl --cli server list", "AzCtl --cli map plan"]
+
+[[showcase.block]]
 name = "Releases one server at a time"
 text = "Servers run only images that you signed. A release reaches one test server first, then one server at a time, with rollback."
-image = { file = "releases.webp", width = 855, height = 675, alt = "The Releases page shows the release each server runs, the published releases, the rollout steps and the buttons to roll out, halt, resume and roll back." }
+picture = "releases"
+commands = ["AzCtl --cli rollout start v1.0.0 --dry-run", "AzCtl --cli rollout status"]
 
-[[feature]]
-name = "Runbooks beside every page"
-text = "AzCtl comes with runbooks for daily work and for outages. A runbook stays in a column beside every page while you tick its steps."
-image = { file = "runbooks.webp", width = 855, height = 540, alt = "The Runbooks page shows a started runbook with its steps ticked one by one, above the list of runbooks with a Start button each." }
+[[showcase.block]]
+name = "Sell storage to your customers"
+text = "Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations."
+picture = "drives"
+commands = ["AzCtl --cli connections"]
 
-[[feature]]
+[[showcase.block]]
 name = "Try it on one computer"
 text = "AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back."
-image = { file = "local.webp", width = 855, height = 246, alt = "The local test cluster: the parts that start, with the buttons Check it works and Open AzDrive." }
-
-[[feature]]
-name = "Tape for large, cold data"
-status = "planned"
-text = "The planned archive class keeps cold data on tape. The cluster moves the coldest files there by itself and copies a file back to disk when someone reads it."
-
-[[feature]]
-name = "Two copies, in two places"
-status = "planned"
-text = "Tape data is written twice, to cartridges in two libraries in two places. Every cartridge is read once a year, and a bad copy is rewritten from the other."
-
-[[feature]]
-name = "Rented tape comes first"
-status = "planned"
-text = "The first archive tier is planned on a rented tape service, to learn how customers restore before libraries are bought. Libraries of your own can follow."
-
-[[feature]]
-name = "Restores wait for a drive"
-status = "planned"
-text = "A restore waits for a free drive, and the app shows its place in the queue. Estimates: 100 TB takes about 3.9 days from one drive and about 1.3 days from three."
-
-[[feature]]
-name = "Silent to scanners, steady under floods"
-status = "planned"
-text = "A server stays silent to anyone who does not know its address, port and key, so a port scan finds nothing. Its goal is to keep serving real clients through about 1 Gbit/s of flood traffic."
-
-[[feature]]
-name = "Refuses data that is not encrypted"
-status = "planned"
-text = "A server will refuse an upload that lacks the encryption header. This catches mistakes, not attackers."
-
-[[feature]]
-name = "What exists today"
-text = "The blocks without a label were built and tested on one computer and in virtual machines."
-items = [
-  "Tested on one computer with test servers and a payment sandbox.",
-  "Tested in one virtual machine with 12 virtual disks.",
-  "Layouts with more servers ran on one computer only.",
-  "Prices, hardware and times on this page are plans or estimates.",
-]
+picture = "local"
+commands = ["AzCtl --cli dev up --processes --preset stage0", "AzCtl --cli dev status"]

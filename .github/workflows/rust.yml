@@ -6451,10 +6451,11 @@ jobs:
             "website/ui/release/${AZUL_VERSION}.html" \
             "$REL/index.html"
 
-      # The Storage Server page (/storage) links two downloads, the ISO and AzCtl. A job of a private repository builds
-      # them and publishes them as the assets of one release of a public repository (doc/storage_pages/storage_server.toml
-      # names both; the page lists them in storage-downloads.json). What is not published yet is a disabled button that
-      # says "Coming soon", never a dead link. A release that does not exist yet is the same as an empty one.
+      # The Storage Server page (/storage) has two download buttons, the ISO and AzCtl, and its docs page (/storage/docs)
+      # lists every file of the release in a table. A job of a private repository builds the files and publishes them as the
+      # assets of one release of a public repository (doc/storage_pages/storage_server.toml names them; the pages list them
+      # in storage-downloads.json). What is not published yet is a disabled button on the page and the words "Coming soon"
+      # in the table, never a dead link. A release that does not exist yet is the same as an empty one.
       - name: Mark the Storage Server downloads that are not published yet
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -6480,7 +6481,8 @@ jobs:
             --repo "$repo" \
             --release-dir website \
             --release-assets /tmp/storage-asset-names.txt \
-            website/storage.html website/storage/index.html
+            website/storage.html website/storage/index.html \
+            website/storage/docs.html website/storage/docs/index.html
 
       # The install steps and the guides name a download by URL. After the trim, a Pages URL needs its file
       # in the tree and a Release URL needs its asset. The two steps above cover the release page and the Storage Server page only.

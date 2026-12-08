@@ -1,10 +1,13 @@
-//! The content of the Sync SDK page and of the Storage Server page.
+//! The content of the Sync SDK page, the Storage Server page and their docs pages.
 //!
-//! `docgen::product_page` makes the shell of every product page: the hero and one block for each
-//! feature. This module feeds two of those pages from other data. The Sync SDK page gets one
-//! block for each use case, drawn as the example blocks of /ui are (`docgen::example_block`). The
-//! Storage Server page gets one block for each feature of AzCtl, with its picture.
+//! `docgen::product_page` makes the shell of every product page. This module feeds four pages from
+//! other data. The Sync SDK page gets one block for each use case, drawn as the example blocks of
+//! /ui are (`docgen::example_block`). The Storage Server page is short: a few sentences about what
+//! it is, the download buttons, and a showcase of AzCtl with its pictures and commands. The long
+//! material of both products is on their docs pages (`/storage/docs`, `/sdk/docs`, see `docs`).
+//! None of these pages carries a status label: the beta bar of the product is the status.
 
+pub mod docs;
 pub mod downloads;
 pub mod sdk;
 pub mod server;
@@ -123,24 +126,75 @@ pub fn sdk_page_with(
     ))
 }
 
-/// The page of the Storage Server: the title with the download buttons below it, then one block for
-/// each feature.
-pub fn server_page(product: &Product, content: &server::Content) -> String {
-    let blocks = product_page::feature_sections_html(&content.features(), "Features");
-    let hero = product_page::hero_html(
-        &product.name,
-        &downloads::hero_html(&content.downloads, &content.download),
+/// The top of the Storage Server page: the title, a few plain sentences, the buttons and, beside
+/// them, a picture of AzCtl. The markup is the one of the hero of the home page.
+fn server_hero_html(product: &Product, content: &server::Content, docs_path: &str) -> String {
+    let buttons = downloads::buttons_html(
+        &content.downloads,
+        &content.download,
+        &[(content.hero.docs_label.as_str(), docs_path)],
+    );
+    let picture = content
+        .picture(&content.hero.picture)
+        .map(|p| {
+            format!(
+                "<div class=\"hero-image-wrapper sp-hero-picture\">\n\
+                 <img class=\"hero-image\" src=\"/{}/{}\" alt=\"{}\" width=\"{}\" height=\"{}\">\n</div>\n",
+                server::IMAGE_DIR,
+                esc(&p.file),
+                esc(&p.alt),
+                p.width,
+                p.height
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "<section class=\"hero\" aria-labelledby=\"hero-heading\">\n<div class=\"container\">\n\
+         <div class=\"hero-content\">\n<h1 id=\"hero-heading\">{name}</h1>\n\
+         <p class=\"hero-subtitle\">{text}</p>\n{buttons}</div>\n{picture}</div>\n</section>\n",
+        name = esc(&product.name),
+        text = esc(&content.hero.text),
+    )
+}
+
+/// The heading above the showcase of AzCtl: the name and a sentence or two.
+fn showcase_head_html(content: &server::Content) -> String {
+    format!(
+        "<section class=\"sp-showcase-head\" aria-labelledby=\"showcase-heading\">\n<div class=\"container\">\n\
+         <h2 id=\"showcase-heading\">{}</h2>\n<p>{}</p>\n</div>\n</section>\n",
+        esc(&content.showcase.name),
+        esc(&content.showcase.text)
+    )
+}
+
+/// The page of the Storage Server: the title with a few sentences and the download buttons, then
+/// the showcase of AzCtl. `docs_path` is the address of the docs page.
+pub fn server_page(product: &Product, content: &server::Content, docs_path: &str) -> String {
+    let features = content.showcase_features(&|commands| example_block::commands_column_html(commands));
+    let main = format!(
+        "{hero}{head}{blocks}{script}\n",
+        hero = server_hero_html(product, content, docs_path),
+        head = showcase_head_html(content),
+        blocks = product_page::feature_sections_html(&features, &content.showcase.name),
+        script = example_block::commands_script_html(),
     );
     product_page::shell(
         &format!("{} - Azlin", product.name),
         &product.accent,
         &product.id,
-        &format!("{hero}{blocks}"),
+        &main,
     )
 }
 
-/// Puts the two pages into the list of pages that `product_page::pages` made: a page that is
-/// there is replaced, a page that is not is added.
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Puts the pages of this module into the list of pages that `product_page::pages` made: a page
+/// that is there is replaced, a page that is not is added.
 pub fn extend(
     pages: Vec<(String, String)>,
     map: &SiteMap,
@@ -167,10 +221,16 @@ pub fn extend(
             .ok_or_else(|| format!("the product `{id}` has no page"))?;
         let html = match page {
             None => sdk_page(product, &snippets, installation, &about)?,
-            Some(content) => server_page(product, content),
+            Some(content) => server_page(
+                product,
+                content,
+                &docs::href_of(product, docs::STORAGE_DOCS_PAGE)?,
+            ),
         };
         mine.push((home.path().trim_matches('/').to_string(), html));
     }
+    // the docs pages: the long material of the two products
+    mine.extend(docs::pages(map, &content)?);
     let mut out: Vec<(String, String)> = pages
         .into_iter()
         .filter(|(path, _)| !mine.iter().any(|(m, _)| m == path))
@@ -191,17 +251,15 @@ pub fn write_assets(project_root: &Path, root_dir: &Path) -> anyhow::Result<()> 
     if let Some(settings) = &content.downloads {
         fs::write(
             root_dir.join("storage-downloads.json"),
-            downloads::json(settings, &content.download),
+            downloads::json(settings, &content.download, &content.extra_files),
         )?;
     }
     let from = project_root.join("doc").join("storage_pages").join("img");
     let to = root_dir.join(server::IMAGE_DIR);
     fs::create_dir_all(&to)?;
-    for block in &content.features {
-        if let Some(image) = &block.image {
-            fs::copy(from.join(&image.file), to.join(&image.file))
-                .map_err(|e| anyhow::anyhow!("picture {}: {e}", image.file))?;
-        }
+    for picture in &content.pictures {
+        fs::copy(from.join(&picture.file), to.join(&picture.file))
+            .map_err(|e| anyhow::anyhow!("picture {}: {e}", picture.file))?;
     }
     Ok(())
 }

@@ -578,10 +578,10 @@ fn the_pages_of_the_site_with_two_column_blocks_all_link_the_stylesheet() {
     use crate::docgen::storage_pages::{server, SERVER_PRODUCT};
     let m = map();
     let content = server::Content::parse(server::CONTENT).unwrap();
-    let html = crate::docgen::storage_pages::server_page(m.product(SERVER_PRODUCT).unwrap(), &content);
-    let pictures = content.features.iter().filter(|f| f.image.is_some()).count();
-    assert!(pictures > 0, "the Storage Server page shows pictures");
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), pictures);
-    assert_eq!(html.matches("<div class=\"feature-image\">").count(), pictures);
+    let html = crate::docgen::storage_pages::server_page(m.product(SERVER_PRODUCT).unwrap(), &content, "/storage/docs");
+    let blocks = content.showcase.blocks.len();
+    assert!(blocks > 0, "the Storage Server page shows the pictures of AzCtl");
+    assert_eq!(html.matches("<section class=\"feature-section\"").count(), blocks);
+    assert_eq!(html.matches("<div class=\"feature-image\">").count(), blocks);
     assert!(html.contains("href=\"/ui-landing.css\""), "{html}");
 }

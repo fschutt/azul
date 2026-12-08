@@ -1,7 +1,8 @@
-//! The download buttons of the Storage Server page.
+//! The downloads of the Storage Server: the buttons of its page and the table of its docs page.
 //!
 //! The data is at the top of `doc/storage_pages/storage_server.toml`: where the files are
-//! (`[downloads]`) and one `[[download]]` for each button. The files are not in this repository.
+//! (`[downloads]`), one `[[download]]` for each button, and the files that have no button
+//! (`[[extra_file]]`). The files are not in this repository.
 //! A job of the private repository builds them and puts them, as the assets of one release, into a
 //! public repository that holds nothing else (`.github/workflows/storage-publish.yml` there).
 //! The links are computed from the repository and the stable tag of that release, so the site build
@@ -23,8 +24,6 @@ pub struct Settings {
     /// The tag of the release whose assets are the newest files. It is stable: the files change, the
     /// address does not.
     pub tag: String,
-    /// The words before the list of the other files.
-    pub more: String,
     /// The file with the SHA-256 of every other file.
     pub checksums: File,
 }
@@ -33,20 +32,22 @@ pub struct Settings {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct File {
+    /// The words of the link.
     pub name: String,
+    /// The name of the file in the release.
     pub file: String,
+    /// What the file is, in a few words: the docs page says it beside the link.
+    #[serde(default)]
+    pub about: String,
 }
 
-/// One button. Its first file is what the button downloads. The other files are listed below the
-/// buttons.
+/// One button. Its first file is what the button downloads. The other files of the download are
+/// listed on the docs page.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Download {
     /// The words on the button.
     pub label: String,
-    /// An optional line of words below the buttons.
-    #[serde(default)]
-    pub text: Option<String>,
     pub files: Vec<File>,
 }
 
@@ -55,10 +56,10 @@ fn plain_name(s: &str) -> bool {
 }
 
 /// Everything that is wrong with the data of the buttons.
-pub fn problems(settings: &Option<Settings>, downloads: &[Download]) -> Vec<String> {
+pub fn problems(settings: &Option<Settings>, downloads: &[Download], extra: &[File]) -> Vec<String> {
     let mut out = Vec::new();
     let Some(s) = settings else {
-        if !downloads.is_empty() {
+        if !downloads.is_empty() || !extra.is_empty() {
             out.push("[[download]] needs the [downloads] table (repo, tag)".to_string());
         }
         return out;
@@ -70,9 +71,6 @@ pub fn problems(settings: &Option<Settings>, downloads: &[Download]) -> Vec<Stri
     if !plain_name(&s.tag) {
         out.push(format!("[downloads] tag `{}` is not a plain tag", s.tag));
     }
-    if s.more.trim().is_empty() {
-        out.push("[downloads] more is empty".to_string());
-    }
     let mut files: Vec<&str> = vec![s.checksums.file.as_str()];
     let check_file = |what: &str, f: &File, out: &mut Vec<String>| {
         if f.name.trim().is_empty() || !f.name.is_ascii() {
@@ -80,6 +78,9 @@ pub fn problems(settings: &Option<Settings>, downloads: &[Download]) -> Vec<Stri
         }
         if !plain_name(&f.file) {
             out.push(format!("{what}: `{}` is not a plain file name", f.file));
+        }
+        if f.about.trim().is_empty() {
+            out.push(format!("{what}: `{}` needs words that say what it is", f.file));
         }
     };
     check_file("[downloads] checksums", &s.checksums, &mut out);
@@ -98,6 +99,13 @@ pub fn problems(settings: &Option<Settings>, downloads: &[Download]) -> Vec<Stri
             }
             files.push(&f.file);
         }
+    }
+    for f in extra {
+        check_file("[[extra_file]]", f, &mut out);
+        if files.contains(&f.file.as_str()) {
+            out.push(format!("[[extra_file]]: `{}` is listed twice", f.file));
+        }
+        files.push(&f.file);
     }
     let mut labels: Vec<&str> = Vec::new();
     for d in downloads {
@@ -136,8 +144,13 @@ fn button(settings: &Settings, d: &Download, primary: bool) -> String {
     )
 }
 
-/// The buttons, below the title of the page. Empty when the data has no download.
-pub fn hero_html(settings: &Option<Settings>, downloads: &[Download]) -> String {
+/// The buttons, below the title of the page: one for each download, then one quiet button for each
+/// of `links` (the label and the path of a page of the site). Empty when the data has no download.
+pub fn buttons_html(
+    settings: &Option<Settings>,
+    downloads: &[Download],
+    links: &[(&str, &str)],
+) -> String {
     let Some(s) = settings else {
         return String::new();
     };
@@ -151,47 +164,60 @@ pub fn hero_html(settings: &Option<Settings>, downloads: &[Download]) -> String 
     for (i, d) in downloads.iter().enumerate() {
         out.push_str(&button(s, d, i == 0));
     }
+    for (label, href) in links {
+        out.push_str(&format!(
+            "<a class=\"btn btn-secondary\" href=\"{}\">{}</a>\n",
+            esc(href),
+            esc(label)
+        ));
+    }
     out.push_str("</div>\n");
-    for d in downloads {
-        if let Some(text) = &d.text {
-            out.push_str(&format!("<p class=\"sp-dl-note\">{}</p>\n", esc(text)));
-        }
+    out
+}
+
+/// One row of the table of the docs page: the file, linked by its name, and what it is.
+fn row_html(settings: &Settings, f: &File) -> String {
+    format!(
+        "<tr><td><a href=\"{}\">{}</a></td><td>{}</td></tr>\n",
+        esc(&url(settings, &f.file)),
+        esc(&f.file),
+        esc(&f.about)
+    )
+}
+
+/// The table of the docs page: every file of the release in the order of [`files`], each linked by
+/// its name beside the words that say what it is. A file that is not published shows "Coming soon"
+/// in place of its link (the deploy of the site).
+pub fn table_html(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
+    let mut out = String::from(
+        "<table class=\"sp-files\">\n<thead><tr><th>File</th><th>What it is</th></tr></thead>\n<tbody>\n",
+    );
+    for f in downloads.iter().flat_map(|d| d.files.iter()).chain(extra.iter()) {
+        out.push_str(&row_html(settings, f));
     }
-    let mut more: Vec<String> = Vec::new();
-    for d in downloads {
-        for f in d.files.iter().skip(1) {
-            more.push(format!("<a href=\"{}\">{}</a>", esc(&url(s, &f.file)), esc(&f.name)));
-        }
-    }
-    more.push(format!(
-        "<a href=\"{}\">{}</a>",
-        esc(&url(s, &s.checksums.file)),
-        esc(&s.checksums.name)
-    ));
-    out.push_str(&format!(
-        "<p class=\"sp-dl-more\">{} {}</p>\n",
-        esc(&s.more),
-        more.join(", ")
-    ));
+    out.push_str(&row_html(settings, &settings.checksums));
+    out.push_str("</tbody>\n</table>\n");
     out
 }
 
 /// Every file name of the release the page links, the checksums file last.
-pub fn files(settings: &Settings, downloads: &[Download]) -> Vec<String> {
+pub fn files(settings: &Settings, downloads: &[Download], extra: &[File]) -> Vec<String> {
     let mut out: Vec<String> = downloads
         .iter()
-        .flat_map(|d| d.files.iter().map(|f| f.file.clone()))
+        .flat_map(|d| d.files.iter())
+        .chain(extra.iter())
+        .map(|f| f.file.clone())
         .collect();
     out.push(settings.checksums.file.clone());
     out
 }
 
 /// `storage-downloads.json`: where the files are and which ones the page links. The deploy reads it.
-pub fn json(settings: &Settings, downloads: &[Download]) -> String {
+pub fn json(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
     let mut text = serde_json::to_string_pretty(&serde_json::json!({
         "repo": settings.repo,
         "tag": settings.tag,
-        "files": files(settings, downloads),
+        "files": files(settings, downloads, extra),
     }))
     .unwrap_or_default();
     text.push('\n');
