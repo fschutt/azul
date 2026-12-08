@@ -10,7 +10,7 @@ use azul::{
     time::{Duration, SystemTimeDiff},
 };
 use azul_appkit::command_bar::{Args, BarHost, BarState, Command, Reply, SearchStatus};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 
 use crate::{args::BackstagePage, nav::EventAction, views::ViewKind, CalState, Event};
 
@@ -188,18 +188,20 @@ pub(crate) fn bar_dom(app: &RefAny, width: f32) -> Dom {
 }
 
 impl CalState {
-    /// Goes to the match `at` of the last search: the view moves to its day and the event is selected.
-    fn show_hit(&mut self, at: usize) {
+    /// Goes to the match `at` of the last search: the view moves to its day and the event is selected. A view of hours scrolls to
+    /// the event when it is out of sight.
+    fn show_hit(&mut self, info: &mut CallbackInfo, at: usize) {
         let Some(&index) = self.search_hits.get(at) else {
             return;
         };
         let Some(event) = self.events.get(index) else {
             return;
         };
-        let (id, date): (String, NaiveDate) = (event.id.clone(), event.date);
+        let (id, date, start): (String, NaiveDate, NaiveTime) = (event.id.clone(), event.date, event.start);
         self.search_at = at;
         self.selected = Some((id, date));
         self.set_anchor(date);
+        crate::timegrid::reveal(self, info, date, start);
     }
 
     /// What the bar's counter says.
@@ -229,23 +231,23 @@ impl BarHost for CalState {
         ui_frame::phone_now(self)
     }
 
-    fn search(&mut self, _info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
+    fn search(&mut self, info: &mut CallbackInfo, _app: &RefAny, needle: &str) -> SearchStatus {
         self.search_hits = matching(&self.events, needle);
         self.search_at = 0;
         // the first match at or after the day the view shows, else the first
         let shown = self.anchor;
         let first = self.search_hits.iter().position(|&i| self.events[i].date >= shown).unwrap_or(0);
         if !self.search_hits.is_empty() {
-            self.show_hit(first);
+            self.show_hit(info, first);
         }
         self.search_status()
     }
 
-    fn step(&mut self, _info: &mut CallbackInfo, _app: &RefAny, forward: bool) -> SearchStatus {
+    fn step(&mut self, info: &mut CallbackInfo, _app: &RefAny, forward: bool) -> SearchStatus {
         let count = self.search_hits.len();
         if count > 0 {
             let next = if forward { (self.search_at + 1) % count } else { (self.search_at + count - 1) % count };
-            self.show_hit(next);
+            self.show_hit(info, next);
         }
         self.search_status()
     }
