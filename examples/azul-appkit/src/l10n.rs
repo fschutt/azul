@@ -372,7 +372,7 @@ fn missing_words(key: &str, language_set: bool) {
         },
     );
     assert!(!cfg!(debug_assertions), "{line}");
-    let _ = FluentLocalizerHandle::report_once(key, &line);
+    let _ = FluentLocalizerHandle::report_once(key, line.as_str());
 }
 
 /// The message `key` in the language of the layout pass, `fallback` when the resources have

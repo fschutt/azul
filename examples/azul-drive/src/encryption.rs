@@ -9440,7 +9440,6 @@ mod tests {
                 assert!(line.contains(encrypted), "{drive} {locale}: {line}");
                 assert!(!line.contains(not_yet), "{drive} {locale}: {line}");
             }
-            let _words = crate::l10n::in_english();
         }
     }
 
