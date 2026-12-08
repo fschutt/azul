@@ -15,10 +15,12 @@ decided it, written to <out>/files-proof.md, files-proof.json and <out>/pictures
   LINKS        `simctl openurl azselftest://...` while the app runs, and as the call that STARTS the app: the app's open handler
                (`application:openURL:options:`) logs one `AZ_SELFTEST_OPEN` line per request; the cold start's request says
                `launched_app: true` (the link that started the app is held until the handler is installed, not lost). The
-               Simulator asks "Open in <app>?" before it hands a link of a custom scheme to an app (a device does not: the link
-               comes from an app, not from a tool) and that alert stays on the screen, over every later step, until a person taps
-               Open. The proof taps it with idb when idb is installed (AZ_FILES_IDB=1 makes the job install it); without idb the
-               links are NOT sent (an unanswered alert would keep the app inactive in every step after it) and the step says so.
+               Simulator asks "Open in <app>?" before it hands a link of a custom scheme to a RUNNING app (a device does not: the
+               link comes from an app, not from a tool) and that alert stays on the screen, over every later step, until a person
+               taps Open. The proof taps it with idb when idb is installed (AZ_FILES_IDB=1 makes the job install it: the release
+               files of idb 1.8.0); without idb the links are NOT sent (an unanswered alert would keep the app inactive in every
+               step after it) and the step says so. The link that STARTS the app showed no alert in the run of 7 December: the
+               step answers one that comes and notes when none did.
   FILES        `simctl openurl file://...md` of a file whose type the app declares, while the app runs and as the call that starts
                it (no alert for a file): the request, its working copy, `launched_app` (best effort: a Simulator decides by itself
                which app opens a file; the outcome is recorded either way and is not a failure of the job).
@@ -229,7 +231,10 @@ class Proof:
         sim.sh(["xcrun", "simctl", "openurl", self.udid, LINK + "&cold=1"], timeout=60)
         time.sleep(2)
         self.shot("04-link-cold-start-alert")
-        self.expect(self.idb_tap("Open"), "the system's alert for the link that starts the app was answered with Open")
+        # run 47936992755: the alert came for the link of the RUNNING app (answered above) and not for the link that started it, which reached the
+        # handler with no tap; an alert that comes is answered, one that does not is noted, and the delivery below is what is judged
+        answered = self.idb_tap("Open", seconds=8)
+        self.note("the link that starts the app", "the system's alert was answered with Open" if answered else "the system showed no alert for it")
         time.sleep(14)
         self.shot("04-link-cold-start")
         # the app was started by the system, not by `simctl launch`: nobody captured its console. Its open handler also appends every

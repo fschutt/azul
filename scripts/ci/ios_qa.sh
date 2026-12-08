@@ -242,8 +242,11 @@ if [ "$session" = azmaps ]; then
   codesign -dv --verbose=2 "$appdir" >"$out/bundle/codesign.txt" 2>&1 || true
   { lipo -archs "$appdir/$exe"; xcrun vtool -show-build "$appdir/$exe"; } >"$out/bundle/binary.txt" 2>&1 || true
   xcrun simctl listapps "$udid" 2>&1 | grep -B2 -A24 "$bid" | head -n 60 >"$out/bundle/listapps.txt" || true
+  # the console files are opened by the Simulator's process, whose working folder is not this one: a relative path made every launch fail with
+  # "denied by service delegate (SBMainWorkspace)" (runs 47907288131 and 47936992755: the same launch without the files worked)
+  out_abs="$(cd "$out" && pwd)"
   for n in $(seq 1 "${AZ_QA_MAPS_STARTS:-3}"); do
-    d="$out/azmaps/start$n"; mkdir -p "$d"
+    d="$out_abs/azmaps/start$n"; mkdir -p "$d"
     xcrun simctl terminate "$udid" "$bid" >/dev/null 2>&1 || true
     sleep 2
     env SIMCTL_CHILD_AZ_BACKEND=cpu SIMCTL_CHILD_AZ_LOG=info SIMCTL_CHILD_AZMAPS_STATS=1 \
