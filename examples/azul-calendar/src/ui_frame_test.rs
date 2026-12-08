@@ -66,3 +66,11 @@ fn a_finger_moving_over_the_time_grid_scrolls_it_and_makes_no_event() {
     assert!(drag_makes_events(false));
     assert!(!drag_makes_events(true));
 }
+
+#[test]
+fn a_touch_platform_says_tap_in_a_wide_window_too() {
+    assert!(says_tap(true, false));
+    assert!(says_tap(false, true));
+    assert!(says_tap(true, true));
+    assert!(!says_tap(false, false));
+}
