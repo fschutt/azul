@@ -107,9 +107,18 @@ pub fn sdk_page_with(
     let tabs = super::generate_language_tabs_html(installation);
     let about = product_page::feature_sections_html(features, "About");
     let data = sdk::examples_for_page(snippets, examples);
+    // the button to the docs page, where everything that is not on this page is
+    let docs_button = docs::href_of(product, docs::SDK_DOCS_PAGE)
+        .map(|href| {
+            format!(
+                "<p class=\"app-actions\"><a class=\"btn btn-primary\" href=\"{}\">Docs</a></p>\n",
+                esc(&href)
+            )
+        })
+        .unwrap_or_default();
     let main = format!(
         "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n",
-        hero = product_page::hero_html(&product.name, ""),
+        hero = product_page::hero_html(&product.name, &docs_button),
         blocks = product_page::feature_sections_html(&sdk_features(snippets, examples, &tabs), "Use cases"),
         picker = super::get_language_picker_script(),
         script = example_block::script_html(

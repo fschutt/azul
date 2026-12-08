@@ -241,3 +241,18 @@ fn the_rust_example_is_the_program_that_runs_against_the_kit() {
     assert_eq!(rust.matches("demo-0000-0000").count(), 1, "the login is set once");
     assert!(!rust.contains("DownloadOnly"), "the mode is not in the API list");
 }
+
+#[test]
+fn the_sdk_page_is_short_has_a_docs_button_and_says_no_status() {
+    let map = SiteMap::embedded();
+    let pages = extend(Vec::new(), &map, &installation()).unwrap();
+    let sdk = &pages.iter().find(|(p, _)| p == "sdk").unwrap().1;
+    assert!(sdk.contains("<a class=\"btn btn-primary\" href=\"/sdk/docs\">Docs</a>"), "{sdk}");
+    assert!(!sdk.contains("Status:") && !sdk.contains("pf-status") && !sdk.contains("pf-flag"));
+    // the text that left the page is on the docs page
+    for gone in ["One login for apps and code", "Replace a leaked login", "Only changed chunks travel"] {
+        assert!(!sdk.contains(gone), "`{gone}` is on the docs page, not here");
+    }
+    let docs = &pages.iter().find(|(p, _)| p == "sdk/docs").unwrap().1;
+    assert!(docs.contains("Login and storage") && docs.contains("One call replaces a leaked login."));
+}
