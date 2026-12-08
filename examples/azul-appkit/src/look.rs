@@ -79,6 +79,13 @@ pub const LABEL_WIDTH: &str = "160px";
 /// check box in a row is announced as "check box" and nothing else.
 #[must_use]
 pub fn row(label_text: &str, control: Dom) -> Dom {
+    row_with_label(text(label(label_text)), label_text, control)
+}
+
+/// [`row`] with the label column drawn by `label_cell` (a row of keys, say, whose symbols are
+/// icons) and `label_text` the words that name the control for a screen reader.
+#[must_use]
+pub fn row_with_label(label_cell: Dom, label_text: &str, control: Dom) -> Dom {
     let control = if label_text.is_empty() {
         control
     } else {
@@ -96,7 +103,7 @@ pub fn row(label_text: &str, control: Dom) -> Dom {
                     "width: {LABEL_WIDTH}; flex-shrink: 1; min-width: 72px; padding-right: 8px; \
                      font-size: 13px; {NARROW} {{ width: auto; padding-bottom: 2px; }}"
                 ))
-                .with_child(text(label(label_text))),
+                .with_child(label_cell),
         )
         .with_child(control)
 }

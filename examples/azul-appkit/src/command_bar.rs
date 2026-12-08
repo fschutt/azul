@@ -423,8 +423,11 @@ fn row<S: BarHost>(app: &RefAny, i: usize, hit: &Hit, command: &Command, ctx: &C
         "flex-grow: 1; flex-shrink: 1; min-width: 0px; margin-left: 12px; opacity: 0.75; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
     ));
     if !keys.is_empty() {
+        // The keys: a key symbol with an icon (command, option, an arrow) is an icon of the icon
+        // font. The characters are in no face an app bundles, and a text that holds one makes the
+        // layout wait for the system's fonts.
         dom.add_child(
-            Dom::create_span_with_text(AzString::from(keys))
+            Dom::create_key_hint(AzString::from(keys))
                 .with_css("flex-grow: 0; flex-shrink: 0; margin-left: 12px; opacity: 0.7; white-space: nowrap;"),
         );
     }

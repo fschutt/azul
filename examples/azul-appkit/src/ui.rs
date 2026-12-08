@@ -75,7 +75,7 @@ use crate::{
     options::{categories, category_id, category_index, notice_after_save, Category, Snapshot},
     qr::QrCode,
     settings::{AppSettings, SETTINGS_FILE},
-    shortcuts::{display_keys_with, groups, Shortcut, KIT_SHORTCUTS},
+    shortcuts::{display_keys_with, groups, spoken_keys_with, Shortcut, KIT_SHORTCUTS},
     window_place::{self, Seen, WindowPlace},
 };
 
@@ -1236,7 +1236,7 @@ use crate::pieces::{column, strs};
 
 /// A settings row and a line of secondary text: the look's ([`crate::look`]).
 pub use crate::look::{note, row};
-use crate::look::section;
+use crate::look::{row_with_label, section};
 
 fn appearance_section(k: &Kit, kit_ref: &RefAny) -> Dom {
     let mode_labels: Vec<&str> = ModePref::ALL.iter().map(|m| m.key()).collect();
@@ -1340,8 +1340,12 @@ fn shortcuts_sections(k: &Kit) -> Dom {
             let rows = items
                 .iter()
                 .map(|s| {
-                    row(
-                        &shown_keys(s.keys, k.mac),
+                    let keys = shown_keys(s.keys, k.mac);
+                    // The keys are a row of words and icons: the Mac's symbols are icons of the
+                    // icon font (no face an app bundles draws them).
+                    row_with_label(
+                        Dom::create_key_hint(AzString::from(keys.as_str())),
+                        &keys,
                         Dom::create_div()
                             .with_css("flex-grow: 1; min-width: 0px; font-size: 13px;")
                             .with_child(text(label(s.action))),
@@ -1721,19 +1725,31 @@ const SHORTCUTS_CATEGORY: &str = "Shortcuts";
 /// names in the window's language (`Ctrl` is `Strg` in German).
 #[must_use]
 pub fn shown_keys(keys: &str, mac: bool) -> String {
-    display_keys_with(keys, mac, &|part: &str| {
-        let key = format!("kit-key-{}", part.to_ascii_lowercase());
-        if part.len() > 1 && l10n::is_key(&key) {
-            let shown = l10n::t(&key);
-            if shown == key {
-                part.to_string()
-            } else {
-                shown
-            }
-        } else {
+    display_keys_with(keys, mac, &key_name)
+}
+
+/// The keys of a shortcut as words in the window's language (`Cmd+Shift+S`, `Strg+Umschalt+S`):
+/// for a sentence, a tooltip and the name a screen reader reads, where the Mac's symbols of
+/// [`shown_keys`] are no words (and no face an app bundles draws them).
+#[must_use]
+pub fn spoken_keys(keys: &str, mac: bool) -> String {
+    spoken_keys_with(keys, mac, &key_name)
+}
+
+/// The name of a key in the window's language (`Ctrl` is `Strg` in German); a part with no name
+/// is itself.
+fn key_name(part: &str) -> String {
+    let key = format!("kit-key-{}", part.to_ascii_lowercase());
+    if part.len() > 1 && l10n::is_key(&key) {
+        let shown = l10n::t(&key);
+        if shown == key {
             part.to_string()
+        } else {
+            shown
         }
-    })
+    } else {
+        part.to_string()
+    }
 }
 
 extern "C" fn on_category(mut data: RefAny, _info: CallbackInfo) -> Update {
