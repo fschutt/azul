@@ -1,6 +1,6 @@
 //! The first run: azul's wizard pages for the real install. Welcome; when the system has a
 //! package manager (brew, apt, dnf, pacman, flatpak, winget) the apps are installed through it
-//! - the manager is a window over it: it shows the command, runs it and shows its output -
+//! (the manager is a window over it: it shows the command, runs it and shows its output)
 //! unless the user picks Azlin's own way on its page. Azlin's own way (the only one without a
 //! package manager): the install folder with the space needed and free; the apps (the runtime
 //! required, the apps in groups); the channel (stable or beta), auto-update and the update
@@ -34,8 +34,7 @@ use crate::{
     Manager, Screen,
 };
 
-/// The option rows of the channel page, in order.
-const OPTION_STABLE: usize = 0;
+/// The option rows of the channel page, in order: Stable is row 0, then these.
 const OPTION_BETA: usize = 1;
 const OPTION_AUTOUPDATE: usize = 2;
 
@@ -344,7 +343,8 @@ fn page(m: &Manager, app: &RefAny) -> (Dom, String) {
                 vec![
                     WizardWelcomePage::create(s(&t("azworkspace-welcome-title")), s(&welcome_text(m)))
                         .with_logo(s("install_desktop"))
-                        .dom(),
+                        .dom()
+                        .with_css("flex-grow: 0; flex-shrink: 0;"),
                     crate::storage::section(m, app),
                 ],
             ),
@@ -568,7 +568,7 @@ extern "C" fn on_wizard(mut data: RefAny, mut info: CallbackInfo, event: WizardE
         WizardEventKind::Next => {
             match m.wizard.step {
                 Step::Ready => {
-                    start_install(&mut *m, &mut info, &app);
+                    start_install(&mut m, &mut info, &app);
                     m.wizard.step = Step::Installing;
                 }
                 Step::Installing if !m.wizard.progress.finished => return Update::DoNothing,

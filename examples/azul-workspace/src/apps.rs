@@ -324,7 +324,7 @@ extern "C" fn on_check(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    check_all(&mut *m, &mut info, &app);
+    check_all(&mut m, &mut info, &app);
     Update::RefreshDom
 }
 

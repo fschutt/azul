@@ -207,11 +207,10 @@ azworkspace-hide-details = Details ausblenden
 
 ## Die Speicherfrage der ersten Seite
 azworkspace-storage-title = Wo liegt Ihr Speicher?
-azworkspace-storage-intro = Ihre Mails und Dateien liegen auf einem Speicherserver. Standard ist der Azlin-Speicher unter storage.azlin.io. Sie können beide Felder leer lassen und das später beantworten.
+azworkspace-storage-intro = Ihre Mails und Dateien liegen auf einem Speicherserver. Standard ist der Azlin-Speicher unter storage.azlin.io. Eine Antwort wird nur auf diesem Computer gespeichert. Sie können beide Felder leer lassen und das später beantworten.
 azworkspace-storage-server = Speicherserver
 azworkspace-storage-server-placeholder = storage.azlin.io
 azworkspace-storage-drive = Team-Laufwerk-ID
 azworkspace-storage-drive-placeholder = Optional
-azworkspace-storage-help = Drücken Sie die Eingabetaste, um eine Antwort zu behalten. Sie wird nur auf diesem Computer gespeichert.
 azworkspace-storage-server-invalid = Der Speicherserver ist eine Webadresse, zum Beispiel speicher.example.com.
 azworkspace-storage-drive-invalid = Eine Team-Laufwerk-ID hat Buchstaben, Ziffern, Bindestriche und Unterstriche, höchstens 64.

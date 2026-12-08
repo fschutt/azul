@@ -437,7 +437,7 @@ extern "C" fn on_confirm_uninstall(
         return Update::DoNothing;
     };
     let yes = matches!((event.kind, event.index), (StandardDialogEventKind::Button, 0));
-    apps::uninstall_answered(&mut *m, &mut info, &app, yes);
+    apps::uninstall_answered(&mut m, &mut info, &app, yes);
     Update::RefreshDom
 }
 

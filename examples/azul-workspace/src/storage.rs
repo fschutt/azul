@@ -77,13 +77,11 @@ pub(crate) fn section(m: &Manager, app: &RefAny) -> Dom {
         "workspace-storage-drive",
         "gap: 3px; flex-grow: 1; min-width: 0px;",
     );
-    let help = if m.storage_problem.is_empty() {
-        t("azworkspace-storage-help")
-    } else {
-        m.storage_problem.clone()
-    };
+    // Only a problem is said under the fields: a field is kept when it is left, and the intro
+    // above says where the answer is saved.
+    let help = m.storage_problem.clone();
     pieces::column(
-        "gap: 6px; padding: 8px 24px 12px 24px;",
+        "gap: 6px; padding: 8px 16px 12px 16px; flex-shrink: 0;",
         vec![
             pieces::block("font-weight: bold;", pieces::text(t("azworkspace-storage-title"))),
             pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(t("azworkspace-storage-intro"))),

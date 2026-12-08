@@ -1940,7 +1940,7 @@ pub fn write_storage(config: &mut AzlinConfig, answer: &StorageAnswer) {
     if let Some(drive) = &answer.team_drive {
         record.insert("team_drive".to_string(), serde_json::Value::String(drive.clone()));
     }
-    let value = (!record.is_empty()).then(|| serde_json::Value::Object(record));
+    let value = (!record.is_empty()).then_some(serde_json::Value::Object(record));
     config.set_extra(WORKSPACE_KEY, value);
 }
 
