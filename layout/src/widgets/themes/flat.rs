@@ -5744,6 +5744,9 @@ pub(crate) fn summary_list_look() -> crate::widgets::summary_list::SummaryListLo
     let mut date = vec![decl::font_size(12)];
     date.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
     date.extend(decl::margin(0, 0, 2, 8));
+    // The unread dot: round, in the theme's accent.
+    let mut unread_dot = decl::radius(4).to_vec();
+    unread_dot.extend(decl::themed_fill(LIGHT_ACC, DARK_ACC));
     let mut attachment = vec![decl::font_size(14)];
     attachment.extend(decl::themed_ink(LIGHT_SOFT1, DARK_SOFT1));
 
@@ -5766,6 +5769,7 @@ pub(crate) fn summary_list_look() -> crate::widgets::summary_list::SummaryListLo
         preview,
         date,
         attachment,
+        unread_dot,
         flag: decl::margin(0, 0, 0, 4).to_vec(),
         marker: None,
     }

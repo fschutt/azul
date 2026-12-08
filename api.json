@@ -126072,6 +126072,14 @@
                                         "its rows only, for a phone whose search is the command line at its foot and whose order is",
                                         "a command of its ribbon."
                                     ]
+                                },
+                                "unread_dot": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "A dot instead of the glyph column: an unread row has a small dot in the margin and a read row has",
+                                        "none, so the text starts further left. The rows' `icon` is not drawn then, and a flagged row of a",
+                                        "list without a mark shows the flag as a glyph. Off (the default): the glyph column."
+                                    ]
                                 }
                             }
                         ],
@@ -127064,6 +127072,37 @@
                                     "type": "SummaryList"
                                 },
                                 "fn_body": "object.with_header(header)"
+                            },
+                            "set_unread_dot": {
+                                "doc": [
+                                    "An unread row wears a dot in the margin, and no row has a glyph column (the default is the glyph column)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "unread_dot": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_unread_dot(unread_dot)"
+                            },
+                            "with_unread_dot": {
+                                "doc": [
+                                    "Builder method for `set_unread_dot`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "unread_dot": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryList"
+                                },
+                                "fn_body": "object.with_unread_dot(unread_dot)"
                             }
                         },
                         "repr": "C"
@@ -127804,6 +127843,20 @@
                                     "doc": [
                                         "Drawn and announced as selected."
                                     ]
+                                },
+                                "accessible_name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What a screen reader says for the row, when the list's own \"<from>: <subject>\" is too little",
+                                        "(\"unread, Iris Takahashi, Planning meeting moved to 14:00, Thursday 4\"). Empty: the list's own."
+                                    ]
+                                },
+                                "tooltip": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The full text of the date, shown as a tooltip while the pointer rests on the row's date",
+                                        "(\"Thursday, 4 December 2026, 14:03\"). Empty: no tooltip."
+                                    ]
                                 }
                             }
                         ],
@@ -127984,6 +128037,40 @@
                                     "type": "SummaryRow"
                                 },
                                 "fn_body": "object.with_selected(selected)"
+                            },
+                            "with_accessible_name": {
+                                "doc": [
+                                    "What a screen reader says for the row."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "accessible_name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryRow"
+                                },
+                                "fn_body": "object.with_accessible_name(accessible_name)"
+                            },
+                            "with_tooltip": {
+                                "doc": [
+                                    "The tooltip of the row's date."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "tooltip": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "SummaryRow"
+                                },
+                                "fn_body": "object.with_tooltip(tooltip)"
                             }
                         },
                         "repr": "C"
