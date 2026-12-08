@@ -47,6 +47,36 @@ pub fn code_column_html(tabs: &str, id: &str, code_html: &str, install_style: &s
     )
 }
 
+/// The right column of a block that shows commands and no code: the dark panel of /ui with one
+/// row for each command and a Copy button on the row. There are no language tabs. A row keeps its
+/// command in `data-copy`, and [`commands_script_html`] copies it, so the column needs none of the
+/// script of the example blocks.
+pub fn commands_column_html(commands: &[String]) -> String {
+    let mut rows = String::new();
+    for command in commands {
+        let command = esc(command);
+        rows.push_str(&format!(
+            "          <div class=\"install-step\"><span class=\"command\">{command}</span>\
+             <button class=\"copy-btn\" type=\"button\" data-copy=\"{command}\">Copy</button></div>\n"
+        ));
+    }
+    format!(
+        "        <div class=\"code-panel\">\n          <div class=\"install-commands\">\n{rows}          </div>\n        </div>"
+    )
+}
+
+/// The script that copies the command of a row of [`commands_column_html`]: a click on a Copy
+/// button puts its `data-copy` on the clipboard and says "Copied!" for a moment.
+pub fn commands_script_html() -> String {
+    "<script>\n(function () {\n  document.addEventListener('click', function (e) {\n    \
+     var b = e.target.closest ? e.target.closest('[data-copy]') : null;\n    if (!b) return;\n    \
+     var done = function () {\n      var old = b.textContent;\n      b.textContent = 'Copied!';\n      \
+     setTimeout(function () { b.textContent = old; }, 1500);\n    };\n    \
+     if (navigator.clipboard && navigator.clipboard.writeText) {\n      \
+     navigator.clipboard.writeText(b.getAttribute('data-copy')).then(done, function () {});\n    }\n  });\n})();\n</script>"
+        .to_string()
+}
+
 /// The script of the example blocks: the data of the page and the code that every page shares.
 /// `examples_json` is an object from the id of a block to its programs (`code_<language>`),
 /// `installation_json` the routes of the languages.

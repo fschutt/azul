@@ -91,3 +91,31 @@ fn the_templates_of_the_ui_page_take_the_script_and_the_column_from_this_module(
     assert_eq!(section.matches("$$EXAMPLE_CODE_COLUMN$$").count(), 1);
     assert!(!section.contains("install-commands") && !section.contains("lang-grid"), "the column is built in code");
 }
+
+#[test]
+fn a_column_of_commands_has_a_row_and_a_copy_button_for_each_command() {
+    let html = commands_column_html(&["AzCtl --cli check".to_string(), "AzCtl --cli map plan".to_string()]);
+    assert_eq!(html.matches("class=\"install-step\"").count(), 2);
+    assert_eq!(html.matches("class=\"copy-btn\"").count(), 2);
+    assert!(html.contains("data-copy=\"AzCtl --cli check\">Copy</button>"));
+    assert!(html.contains("<span class=\"command\">AzCtl --cli map plan</span>"));
+    assert!(html.starts_with("        <div class=\"code-panel\">"));
+    assert!(!html.contains("lang-grid"), "commands have no language tabs");
+    assert!(!html.contains("example-code"), "and no code panel");
+}
+
+#[test]
+fn a_command_cannot_break_out_of_its_row() {
+    let html = commands_column_html(&["echo \"a\" <b> & c".to_string()]);
+    assert!(html.contains("data-copy=\"echo &quot;a&quot; &lt;b&gt; &amp; c\""));
+    assert!(!html.contains("<b>"));
+}
+
+#[test]
+fn the_script_of_the_commands_copies_the_data_copy_of_the_button() {
+    let script = commands_script_html();
+    assert!(script.starts_with("<script>") && script.ends_with("</script>"));
+    assert!(script.contains("closest('[data-copy]')"));
+    assert!(script.contains("navigator.clipboard.writeText(b.getAttribute('data-copy'))"));
+    assert!(script.contains("Copied!"));
+}
