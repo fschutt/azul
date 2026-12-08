@@ -509,8 +509,8 @@ pub mod wizard_layout;
 /// wizard pages, the path input, the shortcut recorder, the settings rows,
 /// the standard dialogs); see `dialog_kit.rs`.
 pub mod dialog_kit;
-/// The keys of a shortcut hint drawn as icons of the icon font (internal); see `key_hint.rs`.
-pub(crate) mod key_hint;
+/// The keys of a shortcut hint drawn as icons of the icon font; see `key_hint.rs`.
+pub mod key_hint;
 #[cfg(test)]
 #[path = "key_hint_test.rs"]
 mod key_hint_test;

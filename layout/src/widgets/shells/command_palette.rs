@@ -667,10 +667,14 @@ fn row(
             .with_css_props(part(GROW_LABEL_BASE, &look.palette_row_label)),
     ];
     if !command.shortcut.as_str().is_empty() {
+        // The keys of the shortcut: a key symbol that has an icon is an icon (a text that holds
+        // one makes the layout wait for the system's fonts).
         children.push(
-            text(command.shortcut.clone())
-                .with_class(AzString::from_const_str(ROW_SHORTCUT_CLASS))
-                .with_css_props(part(LABEL_BASE, &look.palette_row_shortcut)),
+            crate::widgets::key_hint::node(
+                command.shortcut.as_str(),
+                part(LABEL_BASE, &look.palette_row_shortcut),
+            )
+            .with_class(AzString::from_const_str(ROW_SHORTCUT_CLASS)),
         );
     }
     let row_ref = RefAny::new(RowRef {
@@ -900,6 +904,45 @@ mod command_palette_tests {
         assert_eq!(rows[0].root.get_tab_index(), Some(TabIndex::Auto));
         assert_eq!(rows[1].root.get_tab_index(), Some(TabIndex::NoKeyboardFocus));
         assert_eq!(rows[2].root.get_tab_index(), Some(TabIndex::NoKeyboardFocus));
+    }
+
+    #[test]
+    fn the_command_key_of_a_shortcut_is_an_icon_and_the_other_shortcuts_stay_the_one_text() {
+        // U+2318 is in no face an app bundles: a text that holds it made the layout wait for the
+        // listing of the system's fonts. The key is the icon of the icon font.
+        let dom = command_palette()
+            .with_command(
+                ShellPaletteCommand::create(AzString::from("Open")).with_shortcut(AzString::from("\u{2318}K")),
+            )
+            .with_theme(UiTheme::Flat)
+            .dom();
+        let rows = tc::find_all(&dom, ROW_CLASS);
+        let shortcuts: Vec<&Dom> = rows
+            .iter()
+            .filter_map(|row| tc::find(row, ROW_SHORTCUT_CLASS))
+            .collect();
+        assert_eq!(shortcuts.len(), 2, "the fixture's Ctrl+N and the new one");
+        let plain = shortcuts[0];
+        assert!(matches!(plain.root.get_node_type(), NodeType::P), "{:?}", plain.root.get_node_type());
+        assert!(matches!(
+            plain.children.as_ref()[0].root.get_node_type(),
+            NodeType::Text(s) if s.as_ref().as_str() == "Ctrl+N"
+        ));
+        let keyed = shortcuts[1];
+        let kinds: Vec<String> = keyed
+            .children
+            .as_ref()
+            .iter()
+            .map(|c| match c.root.get_node_type() {
+                NodeType::Icon(name) => alloc::format!("icon({})", name.as_str()),
+                NodeType::P => match c.children.as_ref()[0].root.get_node_type() {
+                    NodeType::Text(t) => alloc::format!("p({})", t.as_ref().as_str()),
+                    other => alloc::format!("p({other:?})"),
+                },
+                other => alloc::format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, ["icon(keyboard_command_key)", "p(K)"]);
     }
 
     type Log = Arc<Mutex<Vec<String>>>;

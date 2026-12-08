@@ -40675,6 +40675,33 @@
                                 },
                                 "fn_body": "azul_core::dom::Dom::create_icon(icon_name)"
                             },
+                            "create_key_hint": {
+                                "doc": [
+                                    "Creates a row for a shortcut hint, such as the keys of a menu item or a tab.",
+                                    "A key symbol that the icon font has an icon for is drawn as an icon node: control, command and option (U+2303, U+2318, U+2325), the four arrows, and the caps of Return, Tab and Backspace.",
+                                    "No face an app bundles draws these characters, and a text that holds one makes the layout wait for the system's fonts.",
+                                    "Shift, escape and forward delete have no icon and stay text.",
+                                    "The words and the icons take the size and the colour of the row."
+                                ],
+                                "priority": 68.0,
+                                "fn_args": [
+                                    {
+                                        "hint": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "hint": [
+                                        "The hint as text, for example `Ctrl+K` or a string with key symbols."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "Dom",
+                                    "doc": [
+                                        "A new `Dom` row with the words and the key icons of `hint` (for example `Dom::create_key_hint(...)`)."
+                                    ]
+                                },
+                                "fn_body": "azul_layout::widgets::key_hint::key_hint_dom(hint.as_str())"
+                            },
                             "create_icon_view": {
                                 "doc": [
                                     "Creates a `VirtualView`-backed icon that can be swapped at runtime via `CallbackInfo::set_icon` without rebuilding the parent layout.",

@@ -486,3 +486,34 @@ fn the_command_key_of_an_address_bars_search_hint_is_an_icon_and_names_no_charac
     }
     the_character_as_text_waits_and_is_named('\u{2318}');
 }
+
+#[test]
+fn a_key_hint_made_for_an_app_is_icons_and_words_and_names_no_character_to_wait_for() {
+    // `Dom::create_key_hint`: the apps' command bars, shortcut pages, tab chords and chip counts. The symbols
+    // of the modifier keys, the arrows and the caps of named keys have an icon in the icon font; no face an
+    // app bundles draws them.
+    use azul_layout::widgets::key_hint::key_hint_dom;
+    for hint in [
+        "\u{2318}K",
+        "\u{2303}\u{2325}T",
+        "\u{2191}2 \u{2193}10",
+        "\u{2190} \u{2192}",
+        "\u{21A9} \u{21E5} \u{232B}",
+        "\u{21DE} \u{21DF} \u{2196} \u{2198}",
+        "ICE 597 \u{2192} M\u{fc}nchen",
+        "Ctrl+Shift+S",
+    ] {
+        let asked = widget_asks(key_hint_dom(hint));
+        assert!(asked.is_empty(), "{hint:?}: the layout waits for the system fonts: {asked:?}");
+    }
+    for ch in [
+        '\u{2191}', '\u{2193}', '\u{2190}', '\u{2192}', '\u{21A9}', '\u{21E5}', '\u{232B}', '\u{21DE}',
+        '\u{21DF}', '\u{2196}', '\u{2198}', '\u{2318}', '\u{2303}', '\u{2325}',
+    ] {
+        the_character_as_text_waits_and_is_named(ch);
+    }
+    // Shift has no icon in the font: it stays text, and the layout rightly waits for a face that has it.
+    let asked = widget_asks(key_hint_dom("\u{21E7}S"));
+    assert_eq!(asked.len(), 1, "shift stays text: {asked:?}");
+    assert!(asked[0].1.contains("U+21E7"), "the reason names the character: {:?}", asked[0].1);
+}
