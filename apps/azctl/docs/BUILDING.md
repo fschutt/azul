@@ -68,6 +68,10 @@ and of blake3's C code next to AzCtl's; the linker keeps one of each, and both c
 azul's static link also copies the archive into azul-dll's rlib in AzCtl's target folder (about
 1 GB under `target/release/deps/libazul.rlib`).
 
+On macOS the linker keeps one of each. On Linux lld stops with `duplicate symbol: rust_eh_personality`
+while it links azul-dll: build with `RUSTFLAGS='-C link-arg=-Wl,--allow-multiple-definition'` (the
+workflow does), and use the same flags for `cargo test`, or cargo builds everything again.
+
 ## In CI
 
 `.github/workflows/azctl-standalone.yml` builds the same way on macOS and Linux and uploads the
