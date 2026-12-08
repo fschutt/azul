@@ -16,7 +16,7 @@ fn running(id: usize) -> SyncState {
 
 #[test]
 fn cancel_frees_send_receive_at_once() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut state = running(7);
     let stopped = state.cancel();
     assert!(stopped.is_some_and(|t| t.id == 7), "the running thread is the one to stop");
@@ -29,7 +29,7 @@ fn cancel_frees_send_receive_at_once() {
 
 #[test]
 fn a_stopped_syncs_last_report_does_not_touch_the_next_one() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut state = running(7);
     state.cancel();
     assert!(!state.runs_on(ThreadId { id: 7 }), "the stopped sync is no longer the window's");
@@ -40,7 +40,7 @@ fn a_stopped_syncs_last_report_does_not_touch_the_next_one() {
 
 #[test]
 fn a_stopped_send_receive_says_so_in_the_status_bar() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut state = running(7);
     state.cancel();
     let (line, _) = crate::ui_main::sync_line(&state, false, || {
@@ -55,7 +55,7 @@ fn a_stopped_send_receive_says_so_in_the_status_bar() {
 
 #[test]
 fn a_send_receive_waiting_for_the_keyring_says_what_it_waits_for() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let waiting = SyncState::Waiting(azul_appkit::l10n::t("azmail-reading-password"));
     let (line, _) = crate::ui_main::sync_line(&waiting, false, || {
         String::from("All folders are up to date.")

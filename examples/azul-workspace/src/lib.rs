@@ -300,7 +300,6 @@ fn modals(m: &Manager, app: &RefAny) -> Vec<Dom> {
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let app = data.clone();
@@ -558,12 +557,12 @@ pub fn start() {
     };
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args.clone());
     let mut config = kit::app_config(&kit_ref);
-    l10n::register(&mut config);
+    let _words = l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
 
     // The manager works on the shared config even where the kit reads none (a --shot run):
     // it is where the apps and their policy are.

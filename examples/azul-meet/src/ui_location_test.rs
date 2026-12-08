@@ -37,11 +37,11 @@ fn the_direct_call_page_and_the_settings_have_their_own_names_and_no_trail() {
 
 #[test]
 fn the_places_words_are_said_in_the_windows_language() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azmeet-sidebar-rooms"), "Rooms");
-    azul_appkit::l10n::set_locale("de-DE");
+    let _language = azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(t("azmeet-sidebar-rooms"), "Räume");
-    azul_appkit::l10n::set_locale("en-US");
+    let _language = azul_appkit::l10n::set_locale("en-US");
 }
 
 #[test]

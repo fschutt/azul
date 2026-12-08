@@ -1285,7 +1285,7 @@ mod tests {
 
     #[test]
     fn the_list_puts_pinned_notes_first_then_date_sections() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let lib = library();
         let rows = lib.rows(&Query::default(), NOW, 0);
         assert_eq!(
@@ -1335,7 +1335,7 @@ mod tests {
 
     #[test]
     fn dates_read_as_a_person_would_say_them() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(short_date(NOW - 600, NOW, 0), "11:50");
         assert_eq!(short_date(NOW - DAY, NOW, 0), "Yesterday");
         assert_eq!(short_date(NOW - 3 * DAY, NOW, 0), "Sun");
@@ -1378,7 +1378,7 @@ mod tests {
 
     #[test]
     fn a_note_file_reads_back_into_the_same_note() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut n = note("a", "Work", "Offsite", NOW);
         n.doc = RichTextDoc::create_from_markdown("Offsite\n\n- [ ] book the room\n\n#work\n");
         n.adopt_text();

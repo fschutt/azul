@@ -16,7 +16,7 @@ use crate::{
 };
 
 fn app() -> AppState {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let file = SourceFile {
         path: PathBuf::from("f.rs"),
         display: "f.rs".to_string(),
@@ -73,6 +73,7 @@ fn open(s: &mut AppState, id: u64) -> Dom {
 
 #[test]
 fn a_page_with_no_conversation_has_no_margin_and_nothing_open() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     assert!(margin(&s, &data(), 0, ui::page_h()).is_none());
     s.notes.push(note(1, 1, 100.0, "on the second page"));
@@ -84,6 +85,7 @@ fn a_page_with_no_conversation_has_no_margin_and_nothing_open() {
 
 #[test]
 fn a_conversation_is_a_chip_in_the_margin_of_its_page_named_for_the_screen_reader() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     // the fourth line of page 0
     s.notes.push(note(1, 0, ui::PAGE_PAD + 3.0 * ui::LINE_H + 2.0, "the bound is off by one"));
@@ -100,6 +102,7 @@ fn a_conversation_is_a_chip_in_the_margin_of_its_page_named_for_the_screen_reade
 
 #[test]
 fn a_margin_that_cannot_hold_all_says_how_many_more_there_are() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     for id in 1..=40 {
         s.notes.push(note(id, 0, 200.0, &format!("conversation {id}")));
@@ -113,6 +116,7 @@ fn a_margin_that_cannot_hold_all_says_how_many_more_there_are() {
 
 #[test]
 fn what_works_stays_in_a_full_margin_and_so_does_the_open_one() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     for id in 1..=40 {
         s.notes.push(note(id, 0, 200.0, "x"));
@@ -126,6 +130,7 @@ fn what_works_stays_in_a_full_margin_and_so_does_the_open_one() {
 
 #[test]
 fn the_open_conversation_has_its_place_a_text_area_and_keys_that_have_names() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     s.notes.push(note(1, 0, ui::PAGE_PAD + 3.0 * ui::LINE_H + 2.0, "the bound is off by one"));
     let pop = open(&mut s, 1);
@@ -146,6 +151,7 @@ fn the_open_conversation_has_its_place_a_text_area_and_keys_that_have_names() {
 
 #[test]
 fn a_conversation_that_listens_shows_the_last_three_lines_said_and_does_not_let_them_be_edited() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "one two three four");
     n.state = NoteState::Listening;
@@ -166,6 +172,7 @@ fn a_conversation_that_listens_shows_the_last_three_lines_said_and_does_not_let_
 
 #[test]
 fn the_words_being_spoken_are_the_last_line_in_italics_and_for_that_conversation_only() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "this loop");
     n.state = NoteState::Listening;
@@ -191,6 +198,7 @@ fn the_words_being_spoken_are_the_last_line_in_italics_and_for_that_conversation
 
 #[test]
 fn a_dictation_says_listening_when_its_microphone_is_ready_and_before_that_that_it_is_opening() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "");
     n.state = NoteState::Listening;
@@ -212,6 +220,7 @@ fn a_dictation_says_listening_when_its_microphone_is_ready_and_before_that_that_
 
 #[test]
 fn a_dictation_that_finishes_has_no_stop_button_and_says_so() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     s.notes.push(note(1, 0, 40.0, "words"));
     let mut running = Running::for_test(1, 1);
@@ -225,6 +234,7 @@ fn a_dictation_that_finishes_has_no_stop_button_and_says_so() {
 
 #[test]
 fn the_thread_shows_who_said_what_and_what_the_agent_understood() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "compute stale flag is read twice");
     n.talk.heard_as = Some("compute_stale_flag is read twice".to_string());
@@ -244,6 +254,7 @@ fn the_thread_shows_who_said_what_and_what_the_agent_understood() {
 
 #[test]
 fn the_agents_understanding_is_not_repeated_when_it_is_what_the_reviewer_said() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "rename this");
     n.talk.heard_as = Some("rename this".to_string());
@@ -253,6 +264,7 @@ fn the_agents_understanding_is_not_repeated_when_it_is_what_the_reviewer_said() 
 
 #[test]
 fn an_agent_at_work_shows_the_spinner_and_a_failure_shows_its_reason_and_a_key_to_ask_again() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "rename this");
     n.talk.asking();
@@ -271,6 +283,7 @@ fn an_agent_at_work_shows_the_spinner_and_a_failure_shows_its_reason_and_a_key_t
 
 #[test]
 fn a_finished_conversation_offers_to_open_it_again_and_an_unfinished_one_to_finish_it() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "x");
     n.talk.asking();
@@ -287,6 +300,7 @@ fn a_finished_conversation_offers_to_open_it_again_and_an_unfinished_one_to_fini
 
 #[test]
 fn suggestions_that_wait_are_counted_in_the_open_conversation() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "x");
     n.talk.phase = Phase::Suggested;
@@ -312,6 +326,7 @@ fn a_text_takes_as_many_lines_as_its_letters_need() {
 
 #[test]
 fn the_open_conversation_grows_with_what_is_said_in_it_and_never_shrinks_for_it() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     s.notes.push(note(1, 0, 40.0, "rename this"));
     let empty = popover_height(&s.notes[0], false, 0);
@@ -332,6 +347,7 @@ fn the_open_conversation_grows_with_what_is_said_in_it_and_never_shrinks_for_it(
 
 #[test]
 fn only_the_newest_turns_are_shown_and_the_conversation_says_how_many_are_not() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "x");
     for k in 0..(SHOW_TURNS + 3) {
@@ -359,6 +375,7 @@ fn a_very_long_turn_is_cut_at_a_letter_with_an_ellipsis() {
 
 #[test]
 fn what_the_words_were_understood_as_is_shown_beside_them_and_only_where_it_differs() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     let mut n = note(1, 0, 40.0, "compute stale flag is read twice");
     n.talk.hear_understood(
@@ -378,6 +395,7 @@ fn what_the_words_were_understood_as_is_shown_beside_them_and_only_where_it_diff
 
 #[test]
 fn a_window_that_shows_less_of_the_page_holds_fewer_chips_and_says_how_many_more() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     for id in 1..=12 {
         s.notes.push(note(id, 0, 100.0, "x"));
@@ -426,6 +444,7 @@ fn with_suggestions(decisions: &[Decision]) -> AppState {
 
 #[test]
 fn each_suggestion_is_a_card_that_says_what_and_where_with_keys_that_have_names() {
+    let _words = crate::l10n::in_english();
     let mut s = with_suggestions(&[Decision::Waiting, Decision::Waiting, Decision::Waiting]);
     let pop = open(&mut s, 1);
     let insert = texts(with_id(&pop, "__azreview_sugg-1-0").expect("the insertion"));
@@ -448,6 +467,7 @@ fn each_suggestion_is_a_card_that_says_what_and_where_with_keys_that_have_names(
 
 #[test]
 fn a_decided_suggestion_says_so_and_has_a_key_to_decide_again_and_none_to_decide() {
+    let _words = crate::l10n::in_english();
     let mut s = with_suggestions(&[Decision::Accepted, Decision::Rejected, Decision::Waiting]);
     let pop = open(&mut s, 1);
     assert_eq!(texts(with_id(&pop, "__azreview_sugg-decided-1-0").expect("taken")), vec!["Taken"]);
@@ -462,6 +482,7 @@ fn a_decided_suggestion_says_so_and_has_a_key_to_decide_again_and_none_to_decide
 
 #[test]
 fn a_conversation_with_no_suggestion_has_no_card_and_no_key_for_them() {
+    let _words = crate::l10n::in_english();
     let mut s = app();
     s.notes.push(note(1, 0, 40.0, "x"));
     let pop = open(&mut s, 1);
@@ -471,6 +492,7 @@ fn a_conversation_with_no_suggestion_has_no_card_and_no_key_for_them() {
 
 #[test]
 fn the_open_conversation_with_suggestions_is_taller_than_without() {
+    let _words = crate::l10n::in_english();
     let none = with_suggestions(&[]);
     let three = with_suggestions(&[Decision::Waiting, Decision::Waiting, Decision::Waiting]);
     assert!(popover_height(&three.notes[0], false, 0) > popover_height(&none.notes[0], false, 0) + 100.0);

@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn delays_spans_and_changes_read_short() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(delay_text(0), None);
         assert_eq!(delay_text(3).as_deref(), Some("+3"));
         assert_eq!(delay_text(-1).as_deref(), Some("-1"));
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_leg_is_titled_by_its_line_and_where_it_goes() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(leg_title(&leg(LegKind::HighSpeedTrain, "ICE 597", "München Hbf", None)), "ICE 597 \u{2192} München Hbf");
         assert_eq!(leg_title(&leg(LegKind::Walk, "", "", Some(260.0))), "Walk 260 m");
         assert_eq!(leg_title(&leg(LegKind::Bus, "M41", "", None)), "M41");

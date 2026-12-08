@@ -154,7 +154,6 @@ fn editor_window(app: &RefAny, st: &AppState, info: &LayoutCallbackInfo, phone: 
 
 /// The main window's layout.
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     // Reading the mode and the theme makes a switch of either rebuild the window.
     let _mode = info.get_mode();
@@ -249,7 +248,6 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
 
 /// The presenter window's layout.
 pub extern "C" fn presenter_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
@@ -760,12 +758,12 @@ pub fn start(args: Args) {
     // The words first: from here on everything is said in the language chosen (Settings,
     // `--language`; the system's otherwise) - a blank deck's title too.
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let root = kit_data_root(&kit_ref);
     let mut st = AppState::new(args.clone(), root.clone());
     st.kit = Some(kit_ref.clone());

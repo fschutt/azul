@@ -1826,7 +1826,7 @@ mod tests {
             keyring::{KeyringNamespace, MemoryKeyring},
             testing::TempDir,
         };
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::new("keys-28-closed");
         let keyring = SharedKeyring::with_lock_root(
             Arc::new(MemoryKeyring::new()),
@@ -1924,7 +1924,7 @@ mod tests {
     #[test]
     fn x_delta_azdrive_keys_28_what_could_not_be_looked_at_is_not_nothing_left() {
         use azul_storage::{meta::MemoryBucket, Drive, DriveError, ListRequest};
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
 
         // a storage whose listing fails
         struct Unlistable(MemoryBucket);
@@ -1987,7 +1987,7 @@ mod tests {
     /// the copies nothing claims are each said, with their number.
     #[test]
     fn x_delta_azdrive_keys_28_the_window_says_what_is_left_and_only_that() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let none = Left {
             first_code: false,
             copies: Copies::Unclaimed(Vec::new()),
@@ -2023,7 +2023,7 @@ mod tests {
 
     #[test]
     fn a_typed_code_picks_the_key_the_drive_has_or_says_why_not() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut state = RecoveryState::new("d_1");
         let drive = crate::encryption::recovery_key_of(&code(), "d_1").public_base64();
         let findable = findable_key_of(&code()).public_base64();
@@ -2058,7 +2058,7 @@ mod tests {
 
     #[test]
     fn the_token_servers_recovery_refusals_read_as_the_table_says() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let refused = |code: &str| TokenError::Refused {
             status: 409,
             code: code.to_string(),
@@ -2136,7 +2136,7 @@ mod tests {
             testing::TempDir,
             Drive,
         };
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let drive = "d_k36_removecode";
         let held = azlin_keyring(Asking::User);
         let bucket = Arc::new(MemoryBucket::new());

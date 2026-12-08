@@ -842,7 +842,6 @@ fn window_root(content: Dom, title: &str, app: &RefAny, extra: Vec<Dom>, wizard:
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The layout's language says the words; reading the mode makes a light / dark switch
     // rebuild the window.
-    azul_appkit::l10n::begin_layout(&info);
     let _mode = info.get_mode();
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<Setup>() else {
@@ -858,7 +857,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 }
 
 extern "C" fn settings_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     let _mode = info.get_mode();
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<Setup>() else {
@@ -1206,12 +1204,12 @@ pub fn start() {
     // The words first: the pages built below are said in the language chosen (`--language`,
     // Settings; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let path = default_folder();
     let state = Setup {
         step,

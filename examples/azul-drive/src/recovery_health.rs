@@ -868,7 +868,7 @@ mod tests {
 
     /// `text` in English.
     fn said(text: &Text) -> String {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         azul_appkit::l10n::t_text(text)
     }
 

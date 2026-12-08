@@ -5734,7 +5734,7 @@ mod tests {
     /// the page is told its prices are stale.
     #[test]
     fn az_p2_a_checkout_that_charges_other_than_the_quote_is_ended_before_anything_is_shown() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::new("azdrive-start");
         let (orders, keyring, checkout, kept, posting_id) =
             placed(&dir, "http://127.0.0.1:18081/v1/pay/ck_1");
@@ -5783,7 +5783,7 @@ mod tests {
     /// it may still be paid. Before, the two tests of this branch used an abandon that ended it.
     #[test]
     fn x_ar5b_8_a_checkout_that_is_not_shown_and_cannot_be_ended_stays_in_flight_and_says_so() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         for (abandon, key) in [
             (
                 (

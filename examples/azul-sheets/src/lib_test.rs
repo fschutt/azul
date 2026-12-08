@@ -84,7 +84,7 @@ fn a_save_covers_the_changes_sent_before_it_and_not_the_ones_after_it() {
 
 #[test]
 fn the_grid_is_laid_out_at_the_persons_zoom_times_the_systems_text_size() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
     assert!((s.grid_zoom() - 1.0).abs() < 1e-6, "100 % at the normal text size");
     s.zoom = 150;
@@ -124,7 +124,7 @@ fn a_light_workbook_gets_no_first_picture_and_a_file_that_is_no_workbook_is_refu
 
 #[test]
 fn what_a_job_says_it_does_is_named_for_the_status_line() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let list = Job::List { drive: Arc::new(LocalDrive::new(std::env::temp_dir())) };
     assert_eq!((job_label(&list).0, job_label(&list).2), ("kit-job-opening", job_ui::How::Quiet));
     let import = Job::Import { path: PathBuf::from("/some/where/budget.xlsx"), in_place: false };
@@ -135,7 +135,7 @@ fn what_a_job_says_it_does_is_named_for_the_status_line() {
 
 #[test]
 fn a_stopped_job_is_a_sentence_of_the_kit() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let board = Board::default();
     let (id, token) = board.start("kit-job-opening", "a.xlsx", None);
     assert!(stopped(&token).is_ok());
@@ -146,7 +146,7 @@ fn a_stopped_job_is_a_sentence_of_the_kit() {
 
 #[test]
 fn a_save_is_a_job_that_leaves_the_board_when_its_message_is_answered() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut state = AppState::new(std::env::temp_dir());
     let (job, _) = state.board.start_fixed("kit-job-saving", "book");
     state.engine_jobs.push((7, job));

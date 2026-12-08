@@ -760,7 +760,7 @@ mod tests {
     /// do not ask for root are the default as before.
     #[test]
     fn x_delta_azdrive_keys_36_a_package_manager_that_asks_for_root_is_shown_and_never_the_way() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         for pm in [
             PackageManager::Apt,
             PackageManager::Dnf,
@@ -830,7 +830,7 @@ mod tests {
     /// with the real reason - the missing key - whether or not a source is typed.
     #[test]
     fn y1_a_build_without_a_key_says_so_and_holds_install_instead_of_claiming_a_signature_check() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut updates = azul_appkit::azlin_config::UpdatesSection::default();
         updates.manifest_url = Some("https://example.org/{app}/{channel}.json".to_string());
         let mut m = Manager::for_test(
@@ -863,7 +863,7 @@ mod tests {
     /// configured, and the wizard is where the user meets that.
     #[test]
     fn the_updates_page_asks_for_the_update_source() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut m = manager(None);
         m.wizard.step = Step::Channel;
         let (dom, reason) = page(&m, &RefAny::new(0u8));
@@ -876,7 +876,7 @@ mod tests {
     /// failing every app with a path to a config file.
     #[test]
     fn without_an_update_source_install_waits_and_says_why() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut m = manager(None);
         m.wizard.step = Step::Ready;
         let (_, reason) = page(&m, &RefAny::new(0u8));
@@ -893,7 +893,7 @@ mod tests {
     /// available" without one - whatever `UPDATE_ROOT_KEYS` says today.
     #[test]
     fn x_delta_azdrive_keys_37_the_welcome_claims_the_signature_only_with_a_key() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut unarmed = manager(None);
         unarmed.updates = azul_appkit::azlin_config::UpdatesSection::default();
         unarmed.keys = &[];

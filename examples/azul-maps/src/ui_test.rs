@@ -55,7 +55,7 @@ fn the_notice_is_a_short_bar_beside_the_panel_and_a_full_bar_above_a_phones_shee
 
 #[test]
 fn the_sheets_heights_are_the_peek_half_the_screen_and_the_screen_less_the_bar() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let f = frame(411.0, 914.0, 48.0, 0.0);
     assert_eq!(sheet_height(SheetDetent::Peek, &f), PEEK_HEIGHT);
     assert_eq!(sheet_height(SheetDetent::Half, &f), 457.0);
@@ -65,7 +65,7 @@ fn the_sheets_heights_are_the_peek_half_the_screen_and_the_screen_less_the_bar()
 
 #[test]
 fn a_short_screen_keeps_the_sheets_heights_in_order() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let f = frame(360.0, 400.0, 24.0, 0.0);
     let (peek, half, full) = (
         sheet_height(SheetDetent::Peek, &f),
@@ -85,7 +85,7 @@ fn the_numbers_of_the_default_text_size_are_the_constants() {
 
 #[test]
 fn a_bigger_text_makes_the_bar_and_the_peek_taller_by_part_of_its_growth() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     // 1.3: 56 * (1 + 0.6 * 0.3) = 66.08, 168 * 1.18 = 198.24; 2.0: 56 * 1.6 = 89.6, 168 * 1.6 = 268.8
     assert_eq!((frame_at(1.3).bar_height(), frame_at(1.3).peek_height()), (66.0, 198.0));
     assert_eq!((frame_at(2.0).bar_height(), frame_at(2.0).peek_height()), (90.0, 269.0));
@@ -109,7 +109,7 @@ fn a_smaller_text_a_text_past_the_cap_and_no_number_are_kept_in_range() {
 
 #[test]
 fn a_peek_that_grew_leaves_room_for_the_map_on_a_short_window() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     // a phone on a short window at the largest text: the sheet at its peek is under half of the window
     let f = Frame { text_scale: MAX_TEXT_SCALE, ..frame(360.0, 640.0, 0.0, 0.0) };
     assert!(sheet_height(SheetDetent::Peek, &f) < 0.5 * 640.0, "{}", sheet_height(SheetDetent::Peek, &f));

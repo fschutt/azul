@@ -491,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_caption_names_the_pick() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut charts = Charts::new(0, 1);
         charts.refresh(&rows(&[("North", Some(10.0)), ("South", Some(4.0))]));
         assert!(caption(&charts, "Revenue").starts_with("2 rows charted"));

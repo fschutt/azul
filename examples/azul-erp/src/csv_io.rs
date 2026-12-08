@@ -1046,7 +1046,7 @@ mod tests {
 
     #[test]
     fn an_import_maps_columns_by_choice_and_names_the_rows_it_left_out() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let text = "Nr;Bezeichnung;Gruppe;Kaufdatum;Preis;Jahre;Methode\n\
                     ;Laptop;IT;15.01.2026;1.596,64;3;linear\n\
                     ;Monitor;it;01.02.2026;349,00;;\n\

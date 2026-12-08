@@ -726,7 +726,7 @@ mod tests {
 
     #[test]
     fn an_edit_is_validated_and_the_derived_columns_follow() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut d = DataSet::generate(5);
         assert!(d.edit(0, c::QUANTITY, "0").is_err());
         assert!(d.edit(0, c::QUANTITY, "1000").is_err());

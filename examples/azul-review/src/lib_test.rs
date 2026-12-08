@@ -637,7 +637,7 @@ fn a_listing_that_failed_ends_the_wait_and_leaves_the_folder_open_and_empty() {
 
 #[test]
 fn a_file_that_is_no_text_or_too_large_is_not_shown_and_the_window_says_why() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (mut s, _dir) = on_disk("not-shown", &[("a.rs", "fn a() {}\n"), ("bin.rs", "")]);
     std::fs::write(s.root.join("bin.rs"), b"\x7fELF\0\0\0").expect("write");
     let relist = s.source.list("").expect("list");
@@ -738,7 +738,7 @@ fn expanding_everything_lists_every_folder_down_to_its_files_and_says_how_much_i
 
 #[test]
 fn a_first_file_that_cannot_be_shown_is_passed_over_at_the_start_without_a_word() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let folder = scratch_folder("first-bad", &[("a.rs", ""), ("b.rs", "fn b() {}\n")]);
     std::fs::write(folder.join("a.rs"), b"\x7fELF\0\0\0").expect("write");
     let s = AppState::on_disk(folder.to_path_buf(), RefAny::new(0u8), PathBuf::new());

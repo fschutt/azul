@@ -6,7 +6,7 @@ const STATES: [DocSync; 4] = [DocSync::Saved, DocSync::Saving, DocSync::Unsaved,
 
 #[test]
 fn the_sync_pie_is_named_for_what_it_is_and_says_the_state_in_its_text() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     for sync in STATES {
         let status = sync_status(sync);
         assert_eq!(status.label.as_str(), t("kit-doc-sync"), "the name is the same whatever the state");
@@ -18,7 +18,7 @@ fn the_sync_pie_is_named_for_what_it_is_and_says_the_state_in_its_text() {
 
 #[test]
 fn a_row_of_an_open_document_says_its_name_and_its_state() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     for sync in STATES {
         let row = DocRow { name: String::from("Budget"), sync, collab: false, selected: true };
         let rows = doc_rows(&[row], "table_chart", "Untitled");
@@ -29,7 +29,7 @@ fn a_row_of_an_open_document_says_its_name_and_its_state() {
 
 #[test]
 fn a_saved_document_that_is_not_shared_has_no_mark() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let row = DocRow { name: String::from("Budget"), sync: DocSync::Saved, collab: false, selected: false };
     let rows = doc_rows(&[row], "table_chart", "Untitled");
     assert!(!rows[0].has_pie(), "no green dot for the normal case");
@@ -38,7 +38,7 @@ fn a_saved_document_that_is_not_shared_has_no_mark() {
 
 #[test]
 fn a_document_with_news_has_its_pie_in_the_colour_of_the_news() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     for (sync, tone) in [
         (DocSync::Saving, PieTone::Busy),
         (DocSync::Unsaved, PieTone::Warning),
@@ -54,7 +54,7 @@ fn a_document_with_news_has_its_pie_in_the_colour_of_the_news() {
 
 #[test]
 fn a_shared_document_has_the_people_glyph_and_nothing_else() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let row = DocRow { name: String::from("Budget"), sync: DocSync::Saved, collab: true, selected: false };
     let rows = doc_rows(&[row], "table_chart", "Untitled");
     assert_eq!(rows[0].collab, SidebarCollab::On);
@@ -63,7 +63,7 @@ fn a_shared_document_has_the_people_glyph_and_nothing_else() {
 
 #[test]
 fn the_save_icon_is_named_with_the_word_of_the_state_and_what_it_means() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let words: Vec<String> = STATES.iter().map(|sync| save_icon_name(*sync).as_str().to_string()).collect();
     assert_eq!(words[0], "Saved: The document is saved on this device.");
     assert_eq!(words[3], "Not saved: The last save did not work. The document stays open with its changes.");
@@ -78,7 +78,7 @@ fn the_save_icon_is_named_with_the_word_of_the_state_and_what_it_means() {
 
 #[test]
 fn the_save_icon_says_no_file_path_and_no_word_but_the_states() {
-    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     for sync in STATES {
         let said = save_icon_name(sync).as_str().to_string();
         assert!(!said.contains('/') && !said.contains('\\'), "{said}");

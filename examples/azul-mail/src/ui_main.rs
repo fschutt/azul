@@ -236,7 +236,6 @@ pub(crate) extern "C" fn layout_main(mut data: RefAny, info: LayoutCallbackInfo)
     // Reading the mode makes a light / dark switch rebuild the window; the layout's language
     // says the words (a switch of it too).
     let _mode = info.get_mode();
-    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     // Whether this window is a phone's (the engine's rule, asked while the DOM is built): what an
     // event handler asks, and the form the sidebar's state follows.
@@ -3217,14 +3216,14 @@ mod tests {
             "nothing was removed"
         );
         // The notice says what to do, in both languages.
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(
             t("azmail-notice-outbox-busy"),
             "Send/Receive is using the Outbox: try again in a moment."
         );
-        azul_appkit::l10n::set_locale("de-DE");
+        let _language = azul_appkit::l10n::set_locale("de-DE");
         let german = t("azmail-notice-outbox-busy");
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert!(
             german.starts_with("Senden/Empfangen benutzt den Postausgang"),
             "{german}"

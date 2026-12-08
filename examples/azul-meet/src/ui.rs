@@ -2340,7 +2340,7 @@ mod tests {
 
     #[test]
     fn this_sides_tile_says_you_and_its_avatar_keeps_the_names_initials() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut me = tile("Ada Lovelace", true, TileKind::Camera);
         me.muted = true;
         assert_eq!(tile_label(&me), "Ada Lovelace (you) · muted");
@@ -2351,7 +2351,7 @@ mod tests {
 
     #[test]
     fn a_tile_label_says_whose_screen_and_who_is_muted() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut ada = tile("Ada", false, TileKind::Camera);
         ada.muted = true;
         assert_eq!(tile_label(&ada), "Ada · muted");
@@ -2361,7 +2361,7 @@ mod tests {
     /// The waiting room says who is in the meeting already, as Meet's "No one else is here".
     #[test]
     fn the_waiting_room_says_who_is_in_the_meeting_already() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<String>>();
         assert_eq!(who_is_here(&[]), "No one else is here yet");
         assert_eq!(who_is_here(&names(&["Ada"])), "Ada is in this meeting");
@@ -2379,7 +2379,7 @@ mod tests {
     #[test]
     fn the_switches_say_what_a_click_does_and_the_join_button_who_made_the_meeting() {
         // The scripts click these words (two-clients.mjs: "Mute"; azmeet_e2e.py's waiting room).
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!((mic_label(true).as_str(), mic_label(false).as_str()), ("Mute", "Unmute"));
         assert_eq!(cam_label(true, false), "Stop video");
         assert_eq!(cam_label(false, true), "Start video", "an off camera is culled by nobody");
@@ -2391,7 +2391,7 @@ mod tests {
     /// waits (azmeet_e2e.py's crypto phase clicks "Ask to join").
     #[test]
     fn the_waiting_rooms_button_asks_to_join_with_only_the_code() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(waiting_button_label(false, None), "Join now");
         assert_eq!(waiting_button_label(true, None), "Start meeting");
         assert_eq!(waiting_button_label(false, Some(false)), "Ask to join");
@@ -2402,7 +2402,7 @@ mod tests {
     #[test]
     fn the_sound_check_buttons_say_what_is_happening() {
         use crate::soundcheck::Outcome;
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(record_label(SoundCheckState::Idle), "Record a test clip");
         assert_eq!(record_label(SoundCheckState::Recording { seconds_left: 2 }), "Recording... 2 s");
         assert_eq!(record_label(SoundCheckState::PlayingClip), "Playing it back...");
@@ -2433,7 +2433,7 @@ mod tests {
     /// only says when the meetings service cannot be used.
     #[test]
     fn the_start_screen_only_says_when_the_meetings_service_cannot_be_used() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(server_problem(&lobby(true, false)), None);
         let silent = server_problem(&lobby(false, false)).expect("a silent service is said");
         assert_eq!(silent, "The meetings service does not answer.");
@@ -2445,7 +2445,7 @@ mod tests {
     /// The relay choices as the settings list them, in `RelayChoice::ALL` order.
     #[test]
     fn the_relay_choices_say_whose_relays_they_are() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(
             relay_labels(),
             vec![
@@ -2459,7 +2459,7 @@ mod tests {
     /// A row's buttons carry the start of its key: the scripts find "Admit" by the device id.
     #[test]
     fn a_rows_button_id_carries_the_start_of_its_key() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let device = "0123456789abcdef0123456789abcdef";
         assert_eq!(
             keyed_id(ids::ADMIT_PREFIX, device, DEVICE_ID_CHARS).as_str(),

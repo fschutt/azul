@@ -1,7 +1,7 @@
 use super::*;
 
-fn english() {
-    crate::l10n::in_english();
+fn english() -> azul_appkit::l10n::FluentWordsGuard {
+    crate::l10n::in_english()
 }
 
 fn names(trail: &[(String, Place)]) -> Vec<&str> {
@@ -12,7 +12,7 @@ fn names(trail: &[(String, Place)]) -> Vec<&str> {
 /// last; a crumb carries the place a click on it goes to.
 #[test]
 fn a_folders_trail_runs_from_this_pc_through_the_drive_to_the_open_folder() {
-    english();
+    let _words = english();
     let place = Place::folder("home", "Documents/Reports/");
     let trail = trail_of(&place, "Home");
     assert_eq!(names(&trail), ["This PC", "Home", "Documents", "Reports"]);
@@ -25,7 +25,7 @@ fn a_folders_trail_runs_from_this_pc_through_the_drive_to_the_open_folder() {
 /// A drive's root has This PC over it; This PC and Quick access have no parents.
 #[test]
 fn a_drives_root_has_this_pc_over_it_and_the_overviews_have_none() {
-    english();
+    let _words = english();
     let root = trail_of(&Place::folder("home", ""), "Home");
     assert_eq!(names(&root), ["This PC", "Home"]);
     assert_eq!(names(&trail_of(&Place::ThisPc, "This PC")), ["This PC"]);
@@ -54,7 +54,7 @@ fn an_empty_field_goes_nowhere() {
 /// folders after it; "This PC" is the overview.
 #[test]
 fn a_typed_path_goes_to_its_place() {
-    english();
+    let _words = english();
     assert_eq!(
         goal_of("home/Documents", &drives(), &ITEMS),
         Goal::Place(Place::folder("home", "Documents/"))
@@ -71,7 +71,7 @@ fn a_typed_path_goes_to_its_place() {
 /// file is selected.
 #[test]
 fn an_items_name_goes_to_the_item() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         goal_of("documents", &drives(), &ITEMS),
         Goal::Folder("Documents/".to_string())
@@ -87,7 +87,7 @@ fn an_items_name_goes_to_the_item() {
 /// none there is nothing.
 #[test]
 fn a_part_of_a_name_goes_to_the_one_item_that_holds_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(
         goal_of("down", &drives(), &ITEMS),
         Goal::Folder("Downloads/".to_string())

@@ -49,7 +49,7 @@ fn the_texts_of_a_definition_need_no_escaping() {
 
 #[test]
 fn the_state_of_an_empty_window_says_so() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let state = snapshot_of(&empty_app());
     assert_eq!((state.contacts, state.listed), (0, 0));
     assert_eq!(state.shown, "all");
@@ -63,7 +63,7 @@ fn the_state_of_an_empty_window_says_so() {
 
 #[test]
 fn the_state_of_the_sample_book_names_what_is_selected_and_where_it_stands() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     let first = app.view()[0];
     app.select(Some(app.book[first].uid.clone()));
@@ -83,7 +83,7 @@ fn the_state_of_the_sample_book_names_what_is_selected_and_where_it_stands() {
 
 #[test]
 fn the_state_follows_the_screen_the_sheet_and_the_group() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     app.shown = Shown::Group("Book club".to_string());
     app.reading = Reading::Merge(crate::ui::MergeState {
@@ -105,7 +105,7 @@ fn the_state_follows_the_screen_the_sheet_and_the_group() {
 
 #[test]
 fn a_phones_question_is_a_sheet_of_its_own_and_a_desktops_is_not() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut app = sample_app();
     app.confirm_delete = true;
     app.phone = true;

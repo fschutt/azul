@@ -36,7 +36,7 @@ fn the_location_is_the_title_of_the_shown_document() {
 
 #[test]
 fn the_band_names_the_document_and_says_no_count_of_pages_and_words() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n\nSome words here.\n"));
     let dom = band(&RefAny::new(()), &st, true, 400.0);

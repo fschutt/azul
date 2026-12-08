@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn every_source_is_credited() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(source_credit(&SuggestionSource::Places), "AzMaps' list of cities");
         assert_eq!(source_credit(&SuggestionSource::Transitous), "Transitous \u{b7} \u{a9} OpenStreetMap contributors");
         assert_eq!(source_credit(&SuggestionSource::Saved("Trip".to_string())), "Saved in Trip");

@@ -28,7 +28,7 @@ fn the_page_offers_the_relay_as_its_fourth_route() {
 
 #[test]
 fn a_service_without_region_or_login_saves_only_its_id() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let applied = relay_form("resend").apply(&SendSettings::default()).expect("resend needs nothing typed");
     assert_eq!(
         applied.route,
@@ -43,7 +43,7 @@ fn a_service_without_region_or_login_saves_only_its_id() {
 
 #[test]
 fn what_the_form_types_for_a_regional_service_is_saved_in_lower_case() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut form = relay_form("ses");
     form.relay_region = String::from("  EU-West-1 ");
     form.relay_login = String::from("ses-smtp-user");
@@ -64,7 +64,7 @@ fn what_the_form_types_for_a_regional_service_is_saved_in_lower_case() {
 
 #[test]
 fn a_typed_login_is_saved_only_for_a_service_that_wants_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let typed = relay::PRESETS
         .iter()
         .find(|p| p.login == relay::Login::Typed)
@@ -89,7 +89,7 @@ fn a_typed_login_is_saved_only_for_a_service_that_wants_it() {
 
 #[test]
 fn what_is_missing_is_said_in_the_window_s_words() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let regional = relay_form("ses");
     assert_eq!(
         regional.apply(&SendSettings::default()).unwrap_err(),
@@ -118,7 +118,7 @@ fn what_is_missing_is_said_in_the_window_s_words() {
 
 #[test]
 fn the_relay_keeps_every_other_setting_and_needs_no_check_of_the_account_server() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let settings = SendSettings {
         helo_name: String::from("mail.example.org"),
         direct_port: 2526,
@@ -132,7 +132,7 @@ fn the_relay_keeps_every_other_setting_and_needs_no_check_of_the_account_server(
 
 #[test]
 fn a_relay_that_is_no_preset_of_this_version_is_shown_by_its_id() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let settings = SendSettings {
         route: SendRoute::Relay {
             preset: String::from("from-a-later-version"),

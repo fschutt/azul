@@ -835,7 +835,7 @@ mod tests {
 
     #[test]
     fn pay_rent_tomorrow_9am_home_high_is_a_task_due_tomorrow_at_nine() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("Pay rent tomorrow 9am #home !high");
         assert_eq!(p.title, "Pay rent");
         assert_eq!(p.due, Some(day(2026, 10, 2)));
@@ -853,7 +853,7 @@ mod tests {
 
     #[test]
     fn the_plans_quick_add_line_is_due_friday_at_three_flagged_and_repeating() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("Call Kai about the venue fri 3pm #work !  every 2 weeks");
         assert_eq!(p.title, "Call Kai about the venue");
         assert_eq!(p.due, Some(day(2026, 10, 2)));
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn a_repeat_without_a_day_starts_today_or_on_its_first_day() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("every 2 weeks water plants");
         assert_eq!(p.title, "water plants");
         assert_eq!(p.repeat, Some(Repeat::new(2, Unit::Week)));
@@ -884,7 +884,7 @@ mod tests {
 
     #[test]
     fn german_phrases_are_understood() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("morgen 9 Uhr Zahnarzt");
         assert_eq!(p.title, "Zahnarzt");
         assert_eq!(p.due, Some(day(2026, 10, 2)));
@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn the_1st_is_the_next_first_of_a_month() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at("pay rent on the 1st", day(2026, 10, 2), 10, 0);
         assert_eq!(p.title, "pay rent");
         assert_eq!(p.due, Some(day(2026, 11, 1)));
@@ -922,7 +922,7 @@ mod tests {
 
     #[test]
     fn next_monday_said_on_a_monday_is_a_week_away_and_this_monday_is_today() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let monday = day(2026, 10, 5);
         assert_eq!(at("Standup next monday", monday, 9, 0).due, Some(day(2026, 10, 12)));
         assert_eq!(at("Standup monday", monday, 9, 0).due, Some(day(2026, 10, 12)));
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn relative_days_and_hours_count_from_now() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(at_thursday("Report in 3 days").due, Some(day(2026, 10, 4)));
         assert_eq!(at_thursday("Report in 2 weeks").due, Some(day(2026, 10, 15)));
         assert_eq!(at_thursday("Report in a month").due, Some(day(2026, 11, 1)));
@@ -949,7 +949,7 @@ mod tests {
 
     #[test]
     fn calendar_dates_in_words_and_numbers() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("Dentist Oct 14 at 3");
         assert_eq!(p.title, "Dentist");
         assert_eq!((p.due, p.time), (Some(day(2026, 10, 14)), time(15, 0)));
@@ -983,7 +983,7 @@ mod tests {
 
     #[test]
     fn lists_priorities_and_flags() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("Review @work notes p2");
         assert_eq!(p.title, "Review notes");
         assert_eq!(p.list.as_deref(), Some("l-work"));
@@ -1005,7 +1005,7 @@ mod tests {
 
     #[test]
     fn a_clicked_away_chip_keeps_its_words_in_the_title() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("Fix the sun icon");
         assert_eq!(p.due, Some(day(2026, 10, 4)), "sun reads as Sunday");
         assert_eq!(p.parts[0].start, 2);
@@ -1023,7 +1023,7 @@ mod tests {
 
     #[test]
     fn only_the_first_day_counts_and_a_line_of_only_a_day_keeps_its_words() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let p = at_thursday("Move monday meeting to friday");
         assert_eq!(p.due, Some(day(2026, 10, 5)));
         assert_eq!(p.title, "Move meeting to friday");
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn repeats_in_words() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(at_thursday("Pills daily").repeat, Some(Repeat::daily()));
         assert_eq!(at_thursday("Pills every day").repeat, Some(Repeat::daily()));
         assert_eq!(at_thursday("Pills everyday").repeat, Some(Repeat::daily()));

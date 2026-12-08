@@ -7,7 +7,7 @@ use super::*;
 
 #[test]
 fn the_page_is_the_plain_flow_with_the_scrollers_id_and_never_takes_the_keyboard_by_itself() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let note = Note::new("n", "Work", 1);
     for phone in [false, true] {
         let o = options(&note, phone);
@@ -21,7 +21,7 @@ fn the_page_is_the_plain_flow_with_the_scrollers_id_and_never_takes_the_keyboard
 
 #[test]
 fn only_a_blank_page_says_where_to_write() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let blank = Note::new("n", "Work", 1);
     assert!(options(&blank, false).blank);
     let mut written = Note::new("w", "Work", 1);

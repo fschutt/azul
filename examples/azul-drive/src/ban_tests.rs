@@ -69,7 +69,7 @@ fn past_its_end_the_drive_says_when_it_was_closed_and_why_and_nothing_else() {
 
 #[test]
 fn a_banned_drive_takes_no_uploads_new_folders_or_links_and_says_why() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for action in [
         Action::Upload,
         Action::NewFolder,
@@ -113,7 +113,7 @@ fn a_banned_drive_takes_no_uploads_new_folders_or_links_and_says_why() {
 
 #[test]
 fn the_sync_pauses_its_uploads_while_the_drive_is_banned() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let paused = azul_appkit::l10n::t_phrase(&sync_text(&ban()));
     assert!(paused.starts_with("Uploads paused"), "{paused}");
     assert!(paused.contains("banned"), "{paused}");
@@ -127,7 +127,7 @@ fn the_sync_pauses_its_uploads_while_the_drive_is_banned() {
 /// on any clock.
 #[test]
 fn az_p19_a_clock_past_the_end_does_not_close_a_banned_drive_only_the_server_does() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     // Whatever the clock says of the ban's end (400 days past it, here): AzDrive waits for the
     // server, and `closed` takes no clock.
     assert!(!closed(&ban()), "AzDrive waits for the server");
@@ -147,7 +147,7 @@ fn az_p19_a_clock_past_the_end_does_not_close_a_banned_drive_only_the_server_doe
 
 #[test]
 fn copy_everything_plans_the_whole_drive_into_a_folder_named_after_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let tmp = TempDir::new("ban-copy");
     let drive = LocalDrive::new(tmp.path().join("drive"));
     drive.put("docs/a.txt", b"alpha").unwrap();

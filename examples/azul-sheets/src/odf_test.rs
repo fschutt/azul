@@ -19,7 +19,7 @@ fn file_in_a_folder(tag: &str, name: &str, bytes: &[u8]) -> PathBuf {
 
 #[test]
 fn an_opendocument_spreadsheet_opens_with_its_values_and_formulas_and_says_it_was_converted() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let path = file_in_a_folder("ods", "quarter.ods", QUARTER);
     let JobDone::Loaded(Ok(book)) = run_job(Job::Import { path, in_place: true }, &Token::free()) else {
         panic!("an OpenDocument spreadsheet opens");

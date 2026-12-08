@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn three_wrong_passwords_are_free_then_the_waits_double_up_to_five_minutes() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut a = Attempts::default();
         assert_eq!(a.message(0), "");
         a.failed(100);

@@ -182,12 +182,12 @@ pub fn start() {
     // appkit's words and AzCode's, before any is said (the start's own notice below); the
     // language chosen (Settings, `--language`) says them from here.
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let mut st = AppState::new(kit_ref.clone(), data_root, args.kit.sample);
     st.recent = recent_of(&kit_ref);
     st.shell = args.shell.clone();
@@ -271,7 +271,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // language says the words (a switch of it too).
     let _mode = info.get_mode();
     let _theme = info.get_theme();
-    azul_appkit::l10n::begin_layout(&info);
     // Whether this window is a phone's (narrow or short, `phone::is_compact`): the engine's recorded queries, so the layout is built
     // again when a resize flips an answer - a desktop window dragged from 1280 x 800 to 900 x 450 stays in one orientation and
     // crosses no breakpoint of the DOM, and a size READ with `get_window_width` is not a question the engine can replay cheaply.

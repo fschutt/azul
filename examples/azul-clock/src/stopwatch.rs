@@ -227,7 +227,7 @@ mod tests {
 
     #[test]
     fn the_laps_copy_as_tab_separated_lines() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let text = plan_laps().laps_text();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "Lap\tLap time\tTotal");

@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn the_indicator_says_how_good_the_fix_is() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(quality_text(&gnss_fix()), "3D fix \u{b7} 9 satellites \u{b7} \u{b1}5 m");
         let mut no_fix = gnss_fix();
         no_fix.quality.dimension = 0;

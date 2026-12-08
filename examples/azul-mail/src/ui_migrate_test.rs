@@ -154,7 +154,7 @@ fn text_of(run: Run) -> (String, Vec<String>) {
 
 #[test]
 fn a_copy_that_ends_says_how_many_it_moved_and_what_it_could_not() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (text, notes) = text_of(ended(&Ok((report(12, 3, &["Inbox: message 4: over quota"], &["Receipts"]), false)), "Old", "New"));
     assert_eq!(text, "Moved 12 messages. 3 were there already, 1 could not be moved.");
     assert_eq!(
@@ -167,14 +167,14 @@ fn a_copy_that_ends_says_how_many_it_moved_and_what_it_could_not() {
 
 #[test]
 fn a_copy_that_was_stopped_says_it_goes_on_where_it_ended() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let (text, _) = text_of(ended(&Ok((report(25, 0, &[], &[]), true)), "Old", "New"));
     assert_eq!(text, "Stopped. Moved 25 messages. Start moving goes on where this ended.");
 }
 
 #[test]
 fn no_more_than_five_failures_are_listed() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let many: Vec<String> = (1..=9).map(|n| format!("Inbox: message {n}: refused")).collect();
     let refs: Vec<&str> = many.iter().map(String::as_str).collect();
     let (_, notes) = text_of(ended(&Ok((report(0, 0, &refs, &[]), false)), "Old", "New"));
@@ -184,7 +184,7 @@ fn no_more_than_five_failures_are_listed() {
 
 #[test]
 fn a_copy_that_fails_names_the_account_that_did_not_open() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let old = text_of(ended(&Err(Failure::Old(String::from("the server refused the sign-in"))), "Ada <old@example.org>", "New")).0;
     assert_eq!(old, "The old account Ada <old@example.org> could not be opened: the server refused the sign-in");
     let new = text_of(ended(&Err(Failure::New(String::from("could not connect"))), "Old", "ben@example.org")).0;

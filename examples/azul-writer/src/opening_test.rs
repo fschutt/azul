@@ -26,7 +26,7 @@ fn state() -> AppState {
 
 #[test]
 fn the_first_page_is_a_screen_of_blocks_and_not_the_file() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = word_file(2_000);
     let peek = first_page(&bytes).expect("a first page");
     assert_eq!(peek.read.document.blocks.len(), EASY_BLOCKS);
@@ -37,7 +37,7 @@ fn the_first_page_is_a_screen_of_blocks_and_not_the_file() {
 
 #[test]
 fn a_small_file_opens_in_one_job_and_a_big_one_gets_a_first_page() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(!wants_first_page(0));
     assert!(!wants_first_page(EASY_FROM_BYTES - 1));
     assert!(wants_first_page(EASY_FROM_BYTES));
@@ -46,7 +46,7 @@ fn a_small_file_opens_in_one_job_and_a_big_one_gets_a_first_page() {
 
 #[test]
 fn the_outline_of_the_first_page_is_the_headings_of_its_blocks() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = word_file(2_000);
     let peek = first_page(&bytes).expect("a first page");
     let (doc, _) = office::from_office(&peek.read.document);
@@ -63,7 +63,7 @@ fn the_outline_of_the_first_page_is_the_headings_of_its_blocks() {
 
 #[test]
 fn the_first_page_is_wanted_only_while_the_whole_file_is_still_pending() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(first_page_is_wanted(true, false, false));
     assert!(!first_page_is_wanted(false, false, false), "the whole file got there first");
     assert!(!first_page_is_wanted(false, true, false), "its blocks are being made");
@@ -72,7 +72,7 @@ fn the_first_page_is_wanted_only_while_the_whole_file_is_still_pending() {
 
 #[test]
 fn the_caret_stays_in_its_block_when_the_whole_file_replaces_the_page() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(kept_caret((5, 3), 100), (5, 3));
     assert_eq!(kept_caret((0, 0), 1), (0, 0));
     assert_eq!(kept_caret((99, 7), 100), (99, 7));
@@ -81,7 +81,7 @@ fn the_caret_stays_in_its_block_when_the_whole_file_replaces_the_page() {
 
 #[test]
 fn the_blocks_of_the_whole_file_are_made_in_slices_and_are_the_blocks_of_the_one_go() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = Arc::new(word_file(1_500));
     let HardDone { read, original, legacy } = whole_file(&bytes, &Token::free()).expect("the whole file");
     assert!(original.is_some_and(|file| Arc::ptr_eq(&file, &bytes)), "a Word package is kept as it came, not copied");
@@ -103,7 +103,7 @@ fn the_blocks_of_the_whole_file_are_made_in_slices_and_are_the_blocks_of_the_one
 
 #[test]
 fn a_page_that_is_not_the_whole_file_is_read_only_clean_and_not_saved() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut page = DocumentModel::from_doc(
         "page".into(),
         azul::widgets::RichTextDoc::create_from_markdown("# Part one\n\ntext\n"),
@@ -121,7 +121,7 @@ fn a_page_that_is_not_the_whole_file_is_read_only_clean_and_not_saved() {
 
 #[test]
 fn the_commands_that_change_or_write_the_document_wait_for_the_whole_file() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for cmd in [
         Command::Rich(RichTextCommand::Undo),
         Command::Save,
@@ -150,7 +150,7 @@ fn the_commands_that_change_or_write_the_document_wait_for_the_whole_file() {
 
 #[test]
 fn the_status_line_says_what_is_opened_and_how_far_it_is() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let board = Board::default();
     let (_job, token) = board.start(VERB, "big_50k.docx", None);
     let line = board.line().expect("a job");
@@ -163,7 +163,7 @@ fn the_status_line_says_what_is_opened_and_how_far_it_is() {
 
 #[test]
 fn a_file_that_is_no_word_file_fails_with_the_plain_sentence_and_a_cancelled_job_stops() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     match whole_file(&Arc::new(b"plain text".to_vec()), &Token::free()) {
         Err(Failure::Said(text)) => assert_eq!(t_text(&text), "This is not an Office file."),
         other => panic!("{:?}", other.map(|_| ())),
@@ -179,7 +179,7 @@ fn a_file_that_is_no_word_file_fails_with_the_plain_sentence_and_a_cancelled_job
 
 #[test]
 fn closing_the_first_page_cancels_its_opening_and_the_page_goes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     let board = st.board.clone();
     let (easy, _) = board.start(VERB, "big.docx", None);
@@ -206,7 +206,7 @@ const PASSWORD: &str = "open-sesame";
 
 #[test]
 fn a_protected_file_is_a_question_and_the_right_password_opens_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = Arc::new(LOCKED.to_vec());
     match whole_file_with(&bytes, None, &Token::free()) {
         Ok(Whole::Asks { refusal, bytes: back }) => {
@@ -246,7 +246,7 @@ fn only_a_protected_file_is_a_question() {
 
 #[test]
 fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_first() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut st = state();
     ask_for_password(&mut st, &Refusal::Encrypted, "one.docx".into(), Arc::new(vec![1]));
     let ask = st.password_ask.as_ref().expect("the dialog is open");
@@ -264,7 +264,7 @@ fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_fir
 
 #[test]
 fn a_file_whose_end_is_missing_opens_with_the_parts_that_are_whole_and_says_so() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let bytes = word_file(30);
     // the list of the parts at the end of the zip is cut: every part itself is whole
     let cut = Arc::new(bytes[..bytes.len() - 30].to_vec());
@@ -290,7 +290,7 @@ const MEMO_ODT: &[u8] = include_bytes!("../e2e_files/memo.odt");
 
 #[test]
 fn an_opendocument_text_file_opens_as_a_word_document_and_says_it_was_converted() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let Ok(Whole::Read { done, recovered }) = whole_file_with(&Arc::new(MEMO_ODT.to_vec()), None, &Token::free()) else {
         panic!("an OpenDocument text file opens");
     };
@@ -307,7 +307,7 @@ fn an_opendocument_text_file_opens_as_a_word_document_and_says_it_was_converted(
 
 #[test]
 fn the_extensions_the_app_takes_include_the_opendocument_text_files() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for name in ["memo.odt", "Memo.ODT", "form.ott"] {
         assert!(crate::commands::is_word(name, b"text"), "{name}");
     }

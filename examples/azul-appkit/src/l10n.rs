@@ -42,7 +42,7 @@
 use std::collections::BTreeMap;
 
 use azul::{
-    fluent::{FluentArg, FluentArgKV, FluentLocalizerHandle, FluentWordsGuard},
+    fluent::{FluentArg, FluentArgKV, FluentLocalizerHandle},
     fmt::{FmtArg, FmtValue},
     prelude::*,
     str::{String as AzString, StringPair},
@@ -51,6 +51,8 @@ use azul::{
 };
 
 pub use azul_pim::said::{Said, SaidArg};
+
+pub use azul::fluent::FluentWordsGuard;
 
 pub use crate::phrase::{Arg, Part, Phrase, Text};
 
@@ -116,13 +118,8 @@ pub fn sources(resources: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// Gives the engine the app's resources ([`sources`]: appkit's, then `resources`, e.g.
 /// `[("en", include_str!("../resources/en.ftl")), ("de", ...)]`); the engine's window makes its
-/// localizer of them. Returns the words of the start: a localizer of the same resources, in the
-/// system's language (`config.system_style`), for the code that runs before a window exists (a
-/// blank document's title made in `start()` is in the language of the desktop). The words are
-/// said until the guard drops, so `start()` holds it. Called once where the app builds its
-/// `AppConfig`.
-#[must_use = "the words of the start are said until this guard drops: hold it for as long as start() runs"]
-pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) -> FluentWordsGuard {
+/// localizer of them. Returns the resources, for the code that says words with no window.
+pub fn set_resources(config: &mut AppConfig, resources: &[(&str, &str)]) -> Vec<(String, String)> {
     let sources = sources(resources);
     config.fluent_locales = StringPairVec::from_vec(
         sources
@@ -130,6 +127,17 @@ pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) -> FluentWor
             .map(|(tag, source)| StringPair::create(tag.as_str(), source.as_str()))
             .collect(),
     );
+    sources
+}
+
+/// [`set_resources`], and the words of the start: a localizer of the same resources, in the
+/// system's language (`config.system_style`), for the code that runs before a window exists (a
+/// blank document's title made in `start()` is in the language of the desktop). The words are
+/// said until the guard drops, so `start()` holds it. Called once where the app builds its
+/// `AppConfig`.
+#[must_use = "the words of the start are said until this guard drops: hold it for as long as start() runs"]
+pub fn register(config: &mut AppConfig, resources: &[(&str, &str)]) -> FluentWordsGuard {
+    let sources = set_resources(config, resources);
     keep_in(&sources, config.system_style.language.id.as_str())
 }
 

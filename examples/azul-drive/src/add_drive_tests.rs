@@ -49,7 +49,7 @@ fn the_dialog_opens_on_its_two_choices() {
 
 #[test]
 fn connect_lists_the_sources_and_a_source_opens_its_form_back_and_forth() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.choose_connect();
     assert_eq!(dialog.page_line(), "sources");
@@ -71,7 +71,7 @@ fn connect_lists_the_sources_and_a_source_opens_its_form_back_and_forth() {
 
 #[test]
 fn a_filled_form_builds_its_drive_and_typing_forgets_the_last_test() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.choose_connect();
     assert!(dialog.open_service("s3"));
@@ -99,7 +99,7 @@ fn a_filled_form_builds_its_drive_and_typing_forgets_the_last_test() {
 
 #[test]
 fn a_switch_flips_and_a_choice_takes_its_word() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     assert!(dialog.open_service("s3"));
     assert!(dialog.bool_value("path_style"));
@@ -152,7 +152,7 @@ fn a_drive_whose_keys_are_gone_opens_its_form_again_without_them() {
 
 #[test]
 fn buy_storage_shows_the_chosen_tier_and_its_price() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.country = String::from("DE");
     dialog.choose_buy();
@@ -339,7 +339,7 @@ fn a_new_country_asks_for_the_tiers_and_the_options_again_in_its_currency() {
 
 #[test]
 fn buy_storage_asks_where_the_buyer_lives_first_when_nothing_is_declared() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     assert_eq!(dialog.country, "", "nothing declared yet");
     dialog.country_pick = Some("PL");
@@ -377,7 +377,7 @@ fn a_declared_country_goes_straight_to_the_tiers_and_can_be_changed() {
 
 #[test]
 fn the_picker_lists_the_countries_matching_the_search_and_keeps_the_pick() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.choose_buy();
     dialog.search_country("pol");
@@ -547,7 +547,7 @@ fn tokens(refresh: Option<&str>) -> Tokens {
 
 #[test]
 fn a_consumer_cloud_without_a_client_id_says_which_setting_is_missing() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for (scheme, var, key, name) in [
         ("gdrive", "AZDRIVE_GOOGLE_CLIENT_ID", "\"google\"", "Google Drive"),
         ("dropbox", "AZDRIVE_DROPBOX_CLIENT_ID", "\"dropbox\"", "Dropbox"),
@@ -612,14 +612,14 @@ fn the_settings_name_another_redirect_token_endpoint_and_scope() {
 
 #[test]
 fn a_source_without_a_sign_in_has_no_plan() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert!(sign_in::plan("webdav", &settings(&[])).is_err());
     assert!(sign_in::plan("s3", &settings(&[])).is_err());
 }
 
 #[test]
 fn the_client_ids_come_from_the_shared_config_under_the_environment() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let dir = azul_storage::testing::TempDir::new("azdrive-sign-in-settings");
     let path = dir.0.join("config.json");
     std::fs::write(
@@ -639,7 +639,7 @@ fn the_client_ids_come_from_the_shared_config_under_the_environment() {
 
 #[test]
 fn a_token_answer_without_a_refresh_token_cannot_keep_a_drive_signed_in() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let plan = sign_in::plan("gdrive", &settings(&[("AZDRIVE_GOOGLE_CLIENT_ID", "id")])).unwrap();
     let why = sign_in::form_settings(&plan, &tokens(None)).unwrap_err();
     assert!(why.contains("refresh token"), "{why}");
@@ -673,7 +673,7 @@ fn signing_in_dialog(pairs: &'static [(&'static str, &'static str)]) -> Option<A
 
 #[test]
 fn a_sign_in_fills_the_forms_refresh_token_and_client_and_the_drive_keeps_them_apart() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[
         ("AZDRIVE_GOOGLE_CLIENT_ID", "id.apps.googleusercontent.com"),
         ("AZDRIVE_GOOGLE_CLIENT_SECRET", "GOCSPX-s"),
@@ -718,7 +718,7 @@ fn a_sign_in_fills_the_forms_refresh_token_and_client_and_the_drive_keeps_them_a
 
 #[test]
 fn a_drive_signed_in_at_another_token_endpoint_keeps_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[
         ("AZDRIVE_GOOGLE_CLIENT_ID", "id"),
         ("AZDRIVE_GOOGLE_TOKEN_URL", "http://127.0.0.1:8081/oauth/google/token"),
@@ -738,7 +738,7 @@ fn a_drive_signed_in_at_another_token_endpoint_keeps_it() {
 
 #[test]
 fn a_failed_sign_in_says_why_and_choosing_the_source_again_forgets_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[("AZDRIVE_GOOGLE_CLIENT_ID", "id")]) else {
         return;
     };
@@ -756,7 +756,7 @@ fn a_failed_sign_in_says_why_and_choosing_the_source_again_forgets_it() {
 
 #[test]
 fn the_dialogs_debug_text_shows_no_verifier_and_no_refresh_token() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let Some(mut dialog) = signing_in_dialog(&[
         ("AZDRIVE_GOOGLE_CLIENT_ID", "id"),
         ("AZDRIVE_GOOGLE_CLIENT_SECRET", "GOCSPX-secret"),
@@ -807,7 +807,7 @@ fn yearly_only_tiers() -> Tiers {
 
 #[test]
 fn a_tier_sold_only_by_the_year_is_offered_and_ordered_by_the_year_only() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.country = String::from("DE");
     dialog.choose_buy();
@@ -826,7 +826,7 @@ fn a_tier_sold_only_by_the_year_is_offered_and_ordered_by_the_year_only() {
 
 #[test]
 fn cash_by_post_is_offered_only_for_a_tier_sold_with_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = AddDialog::new(1);
     dialog.country = String::from("DE");
     dialog.choose_buy();
@@ -841,7 +841,7 @@ fn cash_by_post_is_offered_only_for_a_tier_sold_with_it() {
 
 #[test]
 fn a_country_azlin_does_not_sell_to_is_said_in_the_windows_words_and_not_offered_again() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let refused = azcloud_kit::TokenError::Refused {
         status: 403,
         code: String::from("blocked_country"),
@@ -888,7 +888,7 @@ fn az_p14_a_403_without_the_word_blocked_country_is_not_a_refused_buyer() {
 #[test]
 fn a_build_that_cannot_encrypt_makes_no_azlin_drive_and_says_why() {
     use crate::add_flow::{refuses_making, AddEvent};
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     for event in [
         AddEvent::ChooseBuy,
         AddEvent::Buy,
@@ -952,7 +952,7 @@ fn polish_dialog() -> AddDialog {
 /// ladder's zloty; the card says zloty.
 #[test]
 fn az_p2_the_buy_button_and_the_quote_say_the_chosen_methods_own_charge() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut dialog = polish_dialog();
     assert_eq!(
         dialog.chosen_pill().map(|p| p.method),
@@ -1012,7 +1012,7 @@ fn az_p2_the_buy_button_and_the_quote_say_the_chosen_methods_own_charge() {
 #[test]
 fn x_ar5b_20_a_renewal_under_a_price_lock_never_quotes_todays_list_price() {
     use crate::renewals::{LockPaid, LockSeen, RenewFor};
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let renewing = |lock: Option<LockSeen>| {
         let mut dialog = AddDialog::renewing(
             1,
@@ -1061,7 +1061,7 @@ fn x_ar5b_20_a_renewal_under_a_price_lock_never_quotes_todays_list_price() {
 #[test]
 fn x_delta_azdrive_money_6_a_renewal_waits_while_the_price_lock_could_not_be_looked_for() {
     use crate::renewals::RenewFor;
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let renewing = |lock_unread: Option<&str>| {
         let mut dialog = AddDialog::renewing(
             1,
@@ -1137,7 +1137,7 @@ fn x_ar5b_19_the_options_answer_makes_the_offer_by_where_the_token_server_is() {
         add_flow::{offer_from, OptionsAnswer},
         jobs::OptionsFailed,
     };
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let state = |answer: OptionsAnswer| match answer {
         OptionsAnswer::State(state) => state,
         OptionsAnswer::Offer(_) => panic!("an offer"),
@@ -1244,7 +1244,7 @@ fn x_ar5b_10_the_order_button_waits_for_each_state_by_name() {
 /// savings.
 #[test]
 fn az_p11_the_yearly_label_follows_the_ladder() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let tier = |month: u64, year: u64| {
         let mut tier = tiers().tiers.remove(0);
         tier.price_month = Some(cents(month, "EUR"));
@@ -1281,13 +1281,13 @@ fn az_p11_the_yearly_label_follows_the_ladder() {
     mixed.price_year = Some(cents(1000, "PLN"));
     assert_eq!(crate::pay_words::yearly_label(Some(&mixed)), "Pay yearly");
     assert_eq!(crate::pay_words::yearly_label(None), "Pay yearly");
-    crate::l10n::in_english();
-    azul_appkit::l10n::set_locale("de-DE");
+    let _words = crate::l10n::in_english();
+    let _language = azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(
         crate::pay_words::yearly_label(Some(&tier(100, 1000))),
         "Jährlich bezahlen (spart 16 %)"
     );
-    azul_appkit::l10n::set_locale("en-US");
+    let _language = azul_appkit::l10n::set_locale("en-US");
 }
 
 /// AZ-P12 and X-DELTA-AZDRIVE-MONEY-16: a renewal's toast says what was BOUGHT and when each month
@@ -1298,7 +1298,7 @@ fn az_p11_the_yearly_label_follows_the_ladder() {
 #[test]
 fn x_delta_azdrive_money_16_the_toast_of_a_renewal_says_bought_and_when_each_month_is_added() {
     use azul_appkit::l10n::{t_phrase, Phrase};
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let said = |months: u32| {
         t_phrase(
             &Phrase::new("azdrive-months-renewed")
@@ -1320,11 +1320,11 @@ fn x_delta_azdrive_money_16_the_toast_of_a_renewal_says_bought_and_when_each_mon
         }
         assert!(text.contains("a week before"), "{text}");
     }
-    azul_appkit::l10n::set_locale("de-DE");
+    let _language = azul_appkit::l10n::set_locale("de-DE");
     assert!(said(12).contains("gekauft"), "{}", said(12));
     assert!(said(12).contains("eine Woche vor dem Ende"), "{}", said(12));
     assert!(!said(1).contains("jetzt"), "{}", said(1));
-    azul_appkit::l10n::set_locale("en-US");
+    let _language = azul_appkit::l10n::set_locale("en-US");
 }
 
 /// X-DELTA-MONEY2-13: the toast of a claimed renewal says what the drive's vault will do with the
@@ -1348,7 +1348,7 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     assert_eq!(Takes::of(true, false), Takes::MovesTier);
     assert_eq!(Takes::of(true, true), Takes::MovesTier);
 
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let said = |months: u32, takes: Takes| t_phrase(&bought_text("Photos", months, takes));
     // before the week: the sentence X-DELTA-AZDRIVE-MONEY-16 settled
     assert_eq!(
@@ -1391,7 +1391,7 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
             "{text}"
         );
     }
-    azul_appkit::l10n::set_locale("de-DE");
+    let _language = azul_appkit::l10n::set_locale("de-DE");
     let german = said(12, Takes::AtTheNextLook);
     assert!(german.contains("nächsten Blick"), "{german}");
     assert!(
@@ -1404,7 +1404,7 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
         german_move.contains("neue Stufe") && !german_move.contains("Monat"),
         "{german_move}"
     );
-    azul_appkit::l10n::set_locale("en-US");
+    let _language = azul_appkit::l10n::set_locale("en-US");
 }
 
 /// AZ-CN3: "Test connection" showed "Test failed: no answer from the storage service: ..

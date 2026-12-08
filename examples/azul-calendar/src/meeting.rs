@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn a_failed_mint_says_what_the_server_said_or_why_it_was_not_reached() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mint_failure = |server: &str, status: Option<u16>, body: &str| {
             azul_appkit::l10n::t_text(&super::mint_failure(server, status, body))
         };

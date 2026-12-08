@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn the_date_column_shows_the_time_today_the_weekday_this_week_and_the_date_before() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let berlin = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
         let t = today();
         assert_eq!(list_date("2026-10-01T08:42:00Z", t, &berlin), "10:42");
@@ -587,7 +587,7 @@ mod tests {
     /// Today is Thursday 1 October 2026: this week began on Monday 28 September.
     #[test]
     fn the_date_column_is_a_short_date_before_this_week_in_english() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let utc = chrono::Utc;
         let t = today();
         // Last Week: the weekday and the day.
@@ -607,20 +607,20 @@ mod tests {
     #[test]
     fn the_date_column_is_a_short_date_before_this_week_in_german() {
         let utc = chrono::Utc;
-        crate::l10n::in_english();
-        azul_appkit::l10n::set_locale("de-DE");
+        let _words = crate::l10n::in_english();
+        let _language = azul_appkit::l10n::set_locale("de-DE");
         let t = today();
         assert_eq!(list_date("2026-10-01T08:42:00Z", t, &utc), "08:42");
         assert_eq!(list_date("2026-09-30T19:12:00Z", t, &utc), "Mi 19:12");
         assert_eq!(list_date("2026-09-27T06:00:00Z", t, &utc), "So. 27.");
         assert_eq!(list_date("2026-09-20T06:00:00Z", t, &utc), "20. Sept.");
         assert_eq!(list_date("2025-12-07T06:00:00Z", t, &utc), "7. Dez. 2025");
-        azul_appkit::l10n::set_locale("en-US");
+        let _language = azul_appkit::l10n::set_locale("en-US");
     }
 
     #[test]
     fn the_spoken_date_has_the_names_in_full_and_the_stamp_has_the_whole_date() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let berlin = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
         let t = today();
         assert_eq!(list_date_spoken("2026-10-01T08:42:00Z", t, &berlin), "10:42");
@@ -634,18 +634,18 @@ mod tests {
             Some("Sunday, 27 September 2026, 08:00")
         );
         assert_eq!(list_date_stamp("soon", &berlin), None);
-        azul_appkit::l10n::set_locale("de-DE");
+        let _language = azul_appkit::l10n::set_locale("de-DE");
         assert_eq!(list_date_spoken("2026-09-27T06:00:00Z", t, &berlin), "Sonntag, 27.");
         assert_eq!(
             list_date_stamp("2026-09-27T06:00:00Z", &berlin).as_deref(),
             Some("Sonntag, 27. September 2026, 08:00 Uhr")
         );
-        azul_appkit::l10n::set_locale("en-US");
+        let _language = azul_appkit::l10n::set_locale("en-US");
     }
 
     #[test]
     fn a_rows_name_keeps_who_what_when_and_whether_it_is_unread_or_flagged() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(
             row_name(true, false, "Iris Takahashi", "Planning meeting moved to 14:00", "Thursday 4"),
             "unread, Iris Takahashi, Planning meeting moved to 14:00, Thursday 4"
@@ -658,12 +658,12 @@ mod tests {
             row_name(true, true, "Iris", "Hello", "10:42"),
             "unread, Iris, Hello, 10:42, flagged"
         );
-        azul_appkit::l10n::set_locale("de-DE");
+        let _language = azul_appkit::l10n::set_locale("de-DE");
         assert_eq!(
             row_name(true, true, "Iris", "Hallo", "10:42"),
             "ungelesen, Iris, Hallo, 10:42, markiert"
         );
-        azul_appkit::l10n::set_locale("en-US");
+        let _language = azul_appkit::l10n::set_locale("en-US");
     }
 
     #[test]
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn special_folders_take_outlooks_names_and_order() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(folder_label(Role::Inbox, "INBOX"), "Inbox");
         assert_eq!(folder_label(Role::Sent, "Sent"), "Sent Items");
         assert_eq!(folder_label(Role::Trash, "Trash"), "Deleted Items");
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn the_folder_tree_nests_children_and_orders_like_outlook() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let folders = vec![
             info("Work.Projects", "Work/Projects", 1),
             info("spam", "Spam", 4),
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn the_favorites_are_the_inbox_and_sent_items() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let folders = vec![info("sent", "Sent", 0), info("Work", "Work", 2), info("inbox", "INBOX", 5)];
         let fav = favorites(&folders);
         assert_eq!(
@@ -851,7 +851,7 @@ mod tests {
     /// with the count of the mail waiting in it, after the special folders.
     #[test]
     fn local_folders_list_drafts_sent_items_and_the_outbox() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut list = Vec::new();
         with_local_folders(&mut list);
         list.push(outbox_folder(2));
@@ -875,7 +875,7 @@ mod tests {
     /// The Outbox says of each mail why it waits and when it goes, not when it was written.
     #[test]
     fn an_outbox_mail_says_why_it_waits_and_when_it_goes() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let today = day(2026, 10, 19);
         let noon = chrono::Utc.with_ymd_and_hms(2026, 10, 19, 12, 0, 0).unwrap().timestamp();
         let mut entry: crate::send::OutboxEntry = serde_json::from_value(serde_json::json!({

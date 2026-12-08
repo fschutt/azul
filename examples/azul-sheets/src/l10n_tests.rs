@@ -33,17 +33,17 @@ fn the_engine_gets_azsheets_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azsheets() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azsheets-tab-home"), "HOME");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azsheets-tab-home"), "START");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 #[test]
 fn an_engine_error_of_azsheets_is_said_and_ironcalcs_own_words_stay() {
     use crate::engine::{error_text, keyed_error};
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let said = |e: &str| azul_appkit::l10n::t_text(&error_text(e));
     assert_eq!(
         said(&keyed_error("azsheets-open-failed", "bad zip")),
@@ -51,9 +51,9 @@ fn an_engine_error_of_azsheets_is_said_and_ironcalcs_own_words_stay() {
     );
     assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "There is no such sheet.");
     assert_eq!(said("Invalid sheet name"), "Invalid sheet name", "IronCalc's words as they are");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(said(&keyed_error("azsheets-no-such-sheet", "")), "Dieses Blatt gibt es nicht.");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// What `start` does first on a desktop whose language is `language`: the app's words are
@@ -64,7 +64,7 @@ fn start_on_a_desktop_in(language: &str) {
         id: language.into(),
         is_rtl: false,
     };
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
 }
 
 /// The state a start makes holds the first workbook, before any window or callback has said a

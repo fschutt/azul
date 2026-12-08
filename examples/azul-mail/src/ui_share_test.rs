@@ -69,7 +69,7 @@ fn a_share_is_staged_under_the_data_root_by_the_uid_and_the_place_of_the_part() 
 
 #[test]
 fn the_status_bar_says_nothing_where_the_sheet_is_up_and_the_reason_where_it_is_not() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(notice_of(&Handed::Shown), "");
     let unsupported = notice_of(&Handed::Unsupported(String::from("no share sheet")));
     assert!(unsupported.starts_with("Sharing is not available here"), "{unsupported}");

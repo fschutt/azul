@@ -688,12 +688,12 @@ pub fn start() {
     // appkit's words and AzTerm's, before the first tab's notice could be said; the language
     // chosen (Settings, `--language`) says them from here.
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let mut st = AppState::new(kit_ref.clone(), args.sample);
     st.open_tab();
     if args.screen.as_deref() == Some("settings") {
@@ -1122,7 +1122,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // window (the terminal palette is the theme's); the layout's language says the words.
     let _mode = info.get_mode();
     let _theme = info.get_theme();
-    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();

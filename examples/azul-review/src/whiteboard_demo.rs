@@ -39,7 +39,7 @@ use azul::{
 };
 use azul_appkit::{
     args::AppArgs,
-    l10n::{begin_layout, t, t_args, Arg},
+    l10n::{t, t_args, Arg},
     ui as kit,
 };
 
@@ -225,7 +225,6 @@ fn say(line: &str) {
 // ---- the window
 
 extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    begin_layout(&info);
     let mut d = data.clone();
     let Some(mut demo) = d.downcast_mut::<Demo>() else {
         return Dom::create_body();
@@ -941,7 +940,7 @@ pub fn run() {
     };
     let kit_ref = kit::create_kit(crate::SPEC, crate::ABOUT, &crate::SHORTCUTS, &[], args);
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let data_root = {
         let mut k = kit_ref.clone();
         k.downcast_ref::<kit::Kit>().map(|k| k.data_root.clone()).unwrap_or_default()

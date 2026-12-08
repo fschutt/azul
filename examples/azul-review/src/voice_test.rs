@@ -132,7 +132,7 @@ fn the_clock_of_the_dwell_runs_forward() {
 
 #[test]
 fn a_refusal_is_told_in_this_apps_words_with_the_engines_after_them() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let denied = refusal(Status::Denied, "no answer to the prompt");
     assert!(denied.contains("not allowed") && denied.contains("no answer to the prompt"), "{denied}");
     let unavailable = refusal(Status::Unavailable, "no Info.plist");

@@ -482,12 +482,12 @@ pub fn start() {
     // The words first (settings > general > language, `--language`): the window's and those
     // said before it.
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let app = Player::new(kit_ref.clone(), args);
     config.expose_system_media_controls = true;
     // The focus is the app's own Media Center glow, drawn on every focusable part (`look.rs`):

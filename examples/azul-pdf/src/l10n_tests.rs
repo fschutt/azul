@@ -32,9 +32,9 @@ fn the_engine_gets_azpdf_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azpdf() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azpdf-fit-width"), "Fit width");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azpdf-fit-width"), "Seitenbreite");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }

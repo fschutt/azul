@@ -32,17 +32,17 @@ fn the_engine_gets_azworkspace_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azworkspace() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azworkspace-check"), "Check for updates");
     assert_eq!(
         t_args("azworkspace-update-all", &[("count", Arg::from(3_usize))]),
         "Update all (3)"
     );
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azworkspace-check"), "Nach Updates suchen");
     assert_eq!(
         t_args("azworkspace-update-all", &[("count", Arg::from(0_usize))]),
         "Alle aktualisieren"
     );
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }

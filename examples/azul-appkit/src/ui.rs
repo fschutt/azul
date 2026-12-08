@@ -380,7 +380,7 @@ pub fn app_config(kit: &RefAny) -> AppConfig {
         .with_trust_roots(trust_roots(trust));
     add_kit_icons(&mut config);
     // appkit's own words (the settings page); an app adds its own with `l10n::register`.
-    l10n::register(&mut config, &[]);
+    l10n::set_resources(&mut config, &[]);
     config
 }
 

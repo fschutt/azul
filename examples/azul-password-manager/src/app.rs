@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn a_new_vault_needs_a_name_and_a_confirmed_password_of_eight_characters() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut form = CreateForm::default();
         assert!(!form.problem().is_empty());
         form.name = "Personal".to_string();
@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn choices_read_as_words() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(minutes_label(0), "Never");
         assert_eq!(minutes_label(5), "5 minutes");
         assert_eq!(seconds_label(30), "30 seconds");

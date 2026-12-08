@@ -60,7 +60,7 @@ fn any_other_reason_is_final() {
 
 #[test]
 fn a_changed_relay_setting_binds_nothing_while_no_endpoint_is_bound_and_the_bind_that_comes_uses_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = MeetState::new("Ada", make_kit());
     s.room = Some(room_at_start("http://127.0.0.1:8790".to_string(), rooms::Relay::Default, "--worker"));
     rebind_endpoint(&mut s, rooms::Relay::Off);
@@ -70,7 +70,7 @@ fn a_changed_relay_setting_binds_nothing_while_no_endpoint_is_bound_and_the_bind
 
 #[test]
 fn with_no_room_session_there_is_nothing_to_bind_for_and_nothing_is_bound() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = MeetState::new("Ada", make_kit());
     s.room = None;
     assert!(!ensure_endpoint(&mut s, false));
@@ -84,7 +84,7 @@ fn with_no_room_session_there_is_nothing_to_bind_for_and_nothing_is_bound() {
 
 #[test]
 fn an_endpoint_with_a_connection_is_in_use_and_one_without_is_not() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut s = MeetState::new("Ada", make_kit());
     assert!(!endpoint_in_use(&s));
     s.direct.in_call = true;

@@ -245,7 +245,6 @@ fn cover_play(look: &Look, title: &str, pick: RefAny, inset: f32) -> Dom {
 /// in the theme scope, in the player's own hand; the keys and the desktop's media requests on
 /// the body.
 pub extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let dark = matches!(info.get_mode(), DarkLightMode::Dark);
     let look = look::of(dark);

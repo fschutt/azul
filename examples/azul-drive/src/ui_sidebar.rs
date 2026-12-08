@@ -1169,7 +1169,7 @@ mod tests {
 
     /// The rows' labels as the list shows them, in English.
     fn labels(rows: &[Row]) -> Vec<String> {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         rows.iter().map(|r| t_label(&r.label)).collect()
     }
 

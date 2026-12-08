@@ -34,7 +34,7 @@ fn a_key_is_typed_only_for_the_relay_route() {
 
 #[test]
 fn a_new_relay_account_needs_its_key_before_it_is_saved() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut e = editor(false, SendSettings::default());
     e.sending.choose_route(3);
     e.sending.relay_preset = index_of("resend");
@@ -47,7 +47,7 @@ fn a_new_relay_account_needs_its_key_before_it_is_saved() {
 
 #[test]
 fn a_saved_relay_keeps_its_key_until_the_service_changes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut e = editor(true, relay_settings("resend"));
     assert_eq!(e.sending.relay_service().map(|p| p.id), Some("resend"));
     assert!(!e.relay_key_missing(), "an empty field keeps the saved key");

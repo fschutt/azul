@@ -449,7 +449,7 @@ mod tests {
 
     #[test]
     fn the_entry_is_plotted_live_once_it_has_x() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut c = Calculator::new();
         c.type_text("sin(x", 1);
         let f = functions(&c);

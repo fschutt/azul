@@ -33,24 +33,24 @@ fn the_engine_gets_azshow_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azshow() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azshow-tab-home"), "HOME");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azshow-tab-home"), "START");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 #[test]
 fn the_words_of_the_window_the_rail_and_the_pane_speak_german_too() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azshow-tab-present"), "PRESENT");
     assert_eq!(t("azshow-quick-next-layout"), "Next layout");
     assert_eq!(t("azshow-pane-notes"), "Notes");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azshow-tab-present"), "PR\u{c4}SENTIEREN");
     assert_eq!(t("azshow-quick-next-layout"), "N\u{e4}chstes Layout");
     assert_eq!(t("azshow-pane-notes"), "Notizen");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// The things AzShow names in English (`crate::l10n::word`): no key in the source names their
@@ -84,11 +84,11 @@ fn every_view_layout_shape_effect_transition_size_page_and_role_has_its_words() 
             assert!(source.contains(&format!("\n{key} = ")), "{tag} lacks {key} ({name})");
         }
     }
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(crate::l10n::word("view", "Slide Sorter"), "Slide Sorter");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(crate::l10n::word("view", "Slide Sorter"), "Foliensortierung");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// What `start` does first on a desktop whose language is `language`: the app's words are
@@ -99,7 +99,7 @@ fn start_on_a_desktop_in(language: &str) {
         id: language.into(),
         is_rtl: false,
     };
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
 }
 
 /// A start with nothing to open makes a blank deck before any window or callback has said a

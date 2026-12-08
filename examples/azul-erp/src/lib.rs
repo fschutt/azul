@@ -173,12 +173,12 @@ pub fn start() {
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    l10n::register(&mut config);
+    let _words = l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let mut state = app::State::new(today());
     match args.screen.as_deref() {
         Some("settings") => kit::open_settings(&kit_ref, None),

@@ -317,14 +317,14 @@ mod tests {
         assert_eq!(spoken_distance(84.0), ("80".to_string(), false));
         assert_eq!(spoken_distance(1_740.0), ("1.5".to_string(), true));
         assert_eq!(spoken_distance(2_000.0), ("2".to_string(), true));
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(banner_distance(347.0), "350 m");
         assert_eq!(banner_distance(1_240.0), "1.2 km");
     }
 
     #[test]
     fn a_maneuver_is_announced_with_its_distance_then_at_it() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let (_, steps) = l_route();
         let prepare = Announcement {
             step: 1,
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_simulated_drive_is_guided_rerouted_once_and_arrives() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let (points, steps) = l_route();
         let destination = *points.last().expect("a point");
         let mut nav = Navigation::new(points, steps, 120.0, destination, TravelMode::Car, Some(20.0));
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_failed_new_route_is_asked_again_later_not_at_once() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let (points, steps) = l_route();
         let destination = *points.last().expect("a point");
         let mut nav = Navigation::new(points, steps, 120.0, destination, TravelMode::Car, None);

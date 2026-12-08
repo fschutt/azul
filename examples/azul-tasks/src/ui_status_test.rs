@@ -21,7 +21,7 @@ fn the_pie_is_full_and_green_when_saved_half_while_busy_and_red_when_failing() {
 
 #[test]
 fn a_save_state_says_itself_in_words() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(save_text(SaveState::Saved), "Saved");
     assert_eq!(save_text(SaveState::Reading), "Reading...");
     assert_eq!(save_text(SaveState::Saving(3)), "Saving 3...");
@@ -41,7 +41,7 @@ fn a_phone_has_no_standing_status_line_and_speaks_only_while_a_write_fails() {
 
 #[test]
 fn the_status_line_keeps_words_only_for_what_the_icon_cannot_say() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(save_words(SaveState::Saved), None);
     assert_eq!(save_words(SaveState::Saving(3)), None);
     assert_eq!(save_words(SaveState::Reading), Some("Reading...".to_string()));

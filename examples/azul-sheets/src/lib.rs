@@ -2839,7 +2839,6 @@ fn title_row(s: &AppState) -> Dom {
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let window = (info.get_window_width(), info.get_window_height());
@@ -4282,12 +4281,12 @@ pub fn start(args: Args) {
     // The words first: from here on everything is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
-    if let Some(language) = language.filter(|l| *l != azul_appkit::args::LanguagePref::System) {
-        azul_appkit::l10n::set_locale(language.tag());
-    }
+    let _language = language
+        .filter(|l| *l != azul_appkit::args::LanguagePref::System)
+        .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let mut state = AppState::new(kit_data_root(&kit_ref));
     state.kit = Some(kit_ref.clone());
     match worker::spawn_engine_with(make_engine, ironcalc_builder()) {
@@ -4364,7 +4363,7 @@ mod tests {
     /// window title a second time, in both themes.
     #[test]
     fn the_backstage_leaves_the_window_title_to_the_shells_title_row() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
         let mut shown = Vec::new();
         texts(&backstage(&s, &RefAny::new(())), &mut shown);
@@ -4376,7 +4375,7 @@ mod tests {
 
     #[test]
     fn replace_with_a_cell_in_edit_replaces_in_the_edit() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
         let opts = ops::FindOptions::default();
         s.view.edit_mode = CellGridEditMode::Edit;
@@ -4495,7 +4494,7 @@ mod tests {
 
     #[test]
     fn a_new_state_asks_for_its_window_and_selection() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let s = AppState::new(PathBuf::from("/tmp/azsheets-test"));
         let request = s.view_request();
         assert_eq!(request.sheet, 0);
@@ -4508,7 +4507,7 @@ mod tests {
 
     #[test]
     fn the_grid_shows_what_the_engine_answered_for_the_window() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut engine = FakeEngine::new();
         engine.set_cell_input(CellAddr::new(0, 1, 1), "4").unwrap();
         engine.set_cell_input(CellAddr::new(0, 2, 1), "5").unwrap();

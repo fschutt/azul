@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn an_account_sends_directly_until_it_is_told_otherwise() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let form = SendingForm::from_settings(&SendSettings::default());
         assert!(!form.smtp);
         assert_eq!(form.port, SUBMISSION_PORT.to_string(), "the form proposes 587");
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn the_form_shows_and_edits_the_route_and_starttls() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let local = smtp("localhost", 2525, TlsPolicy::Off);
         let form = SendingForm::from_settings(&local);
         assert_eq!(
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn applying_the_form_keeps_every_other_setting() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let settings = SendSettings {
             helo_name: String::from("mail.example.org"),
             direct_port: 2526,
@@ -428,7 +428,7 @@ mod tests {
 
     #[test]
     fn the_form_checks_the_server_and_the_port() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let form = SendingForm::from_settings(&smtp("localhost", 2525, TlsPolicy::Off));
         let no_host = SendingForm {
             host: String::from("  "),
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn the_settings_go_into_sends_file_next_to_the_account() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let dir = TempDir::new("sending");
         let local = smtp("localhost", 2525, TlsPolicy::Off);
         let path = local.save(&dir.folder(), "ada@example.org").unwrap();
@@ -480,7 +480,7 @@ mod tests {
 
     #[test]
     fn dkim_is_off_until_ticked_and_then_signs_as_the_address_domain_with_the_created_key() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let form = SendingForm::from_settings(&SendSettings::default());
         assert!(!form.dkim);
         let off = form
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn the_saved_dkim_settings_show_in_the_form_and_survive_a_save_without_a_new_key() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let saved = signing_settings();
         let form = SendingForm::from_settings(&saved);
         assert!(form.dkim);
@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn dkim_refuses_a_providers_domain_a_bad_selector_and_a_missing_key() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let ticked = SendingForm {
             dkim: true,
             ..SendingForm::default()
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn the_page_offers_four_routes_and_direct_stays_the_default() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(ROUTE_CHOICES.len(), 4);
         assert!(ROUTE_CHOICES[2].contains("sign-in"), "{}", ROUTE_CHOICES[2]);
         assert!(ROUTE_CHOICES[3].contains("relay"), "{}", ROUTE_CHOICES[3]);
@@ -616,7 +616,7 @@ mod tests {
 
     #[test]
     fn implicit_tls_stays_with_submission_and_the_other_routes_speak_starttls() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let implicit = SendSettings {
             route: SendRoute::Submission,
             tls: TlsPolicy::Implicit,
@@ -643,7 +643,7 @@ mod tests {
 
     #[test]
     fn the_page_refuses_submission_without_encryption_to_another_computer() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let plain = SendSettings {
             route: SendRoute::Submission,
             tls: TlsPolicy::Off,

@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn a_printout_is_named_after_its_range() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let month = Settings::for_view(ViewKind::Month, wed());
         assert_eq!(month.file_name(), "AzCalendar 2026-10.pdf");
         let week = Settings::for_view(ViewKind::Week, wed());
@@ -568,7 +568,7 @@ mod tests {
 
     #[test]
     fn a_monthly_page_has_the_weeks_of_its_month_and_dims_the_other_days() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         // October 2026 starts on a Thursday and ends on a Saturday: five weeks.
         let days = month_days(d(2026, 10, 1));
         assert_eq!((days.len(), days[0], days[34]), (35, d(2026, 9, 28), d(2026, 11, 1)));
@@ -600,7 +600,7 @@ mod tests {
 
     #[test]
     fn a_weekly_page_is_monday_to_sunday_and_hidden_calendars_are_left_out() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let events = vec![
             event(1, "Shown", wed(), at(9, 0), at(10, 0)),
             event(2, "Hidden", wed(), at(11, 0), at(12, 0)),

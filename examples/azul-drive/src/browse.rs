@@ -1008,7 +1008,7 @@ mod tests {
 
     #[test]
     fn sizes_read_like_a_file_manager() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(format_size(None), "");
         assert_eq!(format_size(Some(0)), "0 B");
         assert_eq!(format_size(Some(999)), "999 B");
@@ -1094,7 +1094,7 @@ mod tests {
 
     #[test]
     fn the_path_text_names_the_place_and_a_typed_path_finds_it_again() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let drives = vec![
             ("home".to_string(), "Home".to_string()),
             ("s3-1".to_string(), "S3 Drive".to_string()),
@@ -1122,7 +1122,7 @@ mod tests {
 
     #[test]
     fn a_folders_trail_starts_at_its_drive_and_this_pc_is_a_trail_of_its_own() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(
             crumbs_of(&Place::ThisPc, ""),
             vec![("This PC".to_string(), Place::ThisPc)]
@@ -1235,7 +1235,7 @@ mod tests {
 
     #[test]
     fn quick_access_is_a_place_of_its_own_in_the_trail_and_the_typed_path() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let drives = vec![("home".to_string(), "Home".to_string())];
         assert_eq!(path_text(&Place::QuickAccess, None), "Quick access");
         assert_eq!(parse_path("quick access", &drives), Some(Place::QuickAccess));
@@ -1254,7 +1254,7 @@ mod tests {
         assert_eq!(kind_of("main.rs", false), "RS File");
         assert_eq!(kind_of("README", false), "File");
         assert_eq!(kind_of(".bashrc", false), "File", "a leading dot is not an extension");
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         assert_eq!(file("a.png", 1, 0).kind(), "PNG image");
         assert_eq!(file("main.rs", 1, 0).kind(), "RS File");
         assert_eq!(folder("inbox").kind(), "File folder");
@@ -1262,8 +1262,8 @@ mod tests {
 
     #[test]
     fn a_typed_path_names_this_pc_in_english_or_in_the_windows_language() {
-        azul_appkit::l10n::keep(&crate::l10n::sources());
-        azul_appkit::l10n::set_locale("de-DE");
+        let _words = azul_appkit::l10n::keep(&crate::l10n::sources());
+        let _language = azul_appkit::l10n::set_locale("de-DE");
         let drives = vec![("home".to_string(), "Home".to_string())];
         assert_eq!(path_text(&Place::ThisPc, None), "Dieser PC");
         assert_eq!(parse_path("Dieser PC", &drives), Some(Place::ThisPc));
@@ -1275,7 +1275,7 @@ mod tests {
         assert_eq!(parse_path("Schnellzugriff", &drives), Some(Place::QuickAccess));
         assert_eq!(file("notes.txt", 1, 0).kind(), "Textdokument");
         assert_eq!(file("main.rs", 1, 0).kind(), "RS-Datei");
-        azul_appkit::l10n::set_locale("en-US");
+        let _language = azul_appkit::l10n::set_locale("en-US");
     }
 
     #[test]

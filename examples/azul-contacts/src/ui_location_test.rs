@@ -16,7 +16,7 @@ fn the_list_is_the_card_screen_and_each_view_is_its_own() {
 
 #[test]
 fn the_words_of_the_place_are_the_windows_in_english() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let w = words();
     assert_eq!(w.contacts, "Contacts");
     assert_eq!(w.all, "All contacts");
@@ -48,7 +48,7 @@ fn the_prefix_and_the_additional_names_stay_with_the_first_name_and_the_suffix_w
 
 #[test]
 fn a_contact_with_one_name_part_or_none_has_one_big_line_and_no_small_one() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(names_of(&named("", "Cher", "", "", "")), (None, "Cher".to_string()));
     assert_eq!(names_of(&named("Dr.", "", "", "Berg", "")), (None, "Dr. Berg".to_string()));
     let company = Contact { org: "Northwind".into(), ..Contact::default() };

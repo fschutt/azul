@@ -7,7 +7,7 @@ fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
 
 #[test]
 fn a_place_is_said_in_the_windows_language() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(Words.year(2026), "2026");
     assert_eq!(Words.month(11), "November");
     assert_eq!(Words.month(1), "January");
@@ -15,14 +15,14 @@ fn a_place_is_said_in_the_windows_language() {
     assert_eq!(Words.range(day(2026, 11, 23), day(2026, 11, 29)), "23 - 29 Nov");
     assert_eq!(Words.range(day(2026, 11, 30), day(2026, 12, 6)), "30 Nov - 6 Dec");
     assert_eq!(Words.list(), "Next 7 Days");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(Words.month(3), "März");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 #[test]
 fn a_month_that_does_not_exist_is_held_to_the_year() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(Words.month(0), "January");
     assert_eq!(Words.month(13), "December");
 }
@@ -30,8 +30,8 @@ fn a_month_that_does_not_exist_is_held_to_the_year() {
 #[test]
 fn every_month_name_has_its_word_in_both_languages() {
     for language in ["en-US", "de-DE"] {
-        crate::l10n::in_english();
-        set_locale(language);
+        let _words = crate::l10n::in_english();
+        let _language = set_locale(language);
         for month in 1..=12 {
             let said = Words.month(month);
             assert!(
@@ -40,12 +40,12 @@ fn every_month_name_has_its_word_in_both_languages() {
             );
         }
     }
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 #[test]
 fn the_band_says_the_trail_over_the_range_and_the_apps_name_when_there_is_none() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let week = nav::place_of(ViewKind::Week, day(2026, 11, 25), (day(2026, 11, 23), day(2026, 11, 29)), &Words);
     assert_eq!(where_of(&week), "2026 / November");
     assert_eq!(week.name, "23 - 29 Nov");

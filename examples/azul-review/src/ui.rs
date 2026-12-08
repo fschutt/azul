@@ -210,7 +210,6 @@ extern "C" fn hide_tip(_data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 pub extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    azul_appkit::l10n::begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let mut d = data.clone();
@@ -2016,7 +2015,7 @@ mod tests {
     /// points of a stroke between press and release come from `mousemove`.
     #[test]
     fn the_ink_layer_takes_the_points_of_a_stroke_from_every_pointer_move() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let layer = ink_layer(&RefAny::new(0u8), 0, Layer::Pen, page_h());
         assert_eq!(
             events_of(&layer, crate::on_ink_move),
@@ -2034,7 +2033,7 @@ mod tests {
 
     /// AzReview with `files` files of three pages each, the first open.
     fn app(files: usize) -> AppState {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let lines = (0..code::LINES_PER_PAGE * 3)
             .map(|i| format!("fn step_{i}() {{}}"))
             .collect::<Vec<_>>();
@@ -2108,6 +2107,7 @@ mod tests {
     /// in it), and what sits in it stays pressable.
     #[test]
     fn the_top_bar_moves_the_window_and_its_controls_stay_controls() {
+        let _words = crate::l10n::in_english();
         let s = app(2);
         let row = top_bar(&s, &RefAny::new(0u8), 0.0);
         assert!(declares(&row, "AppRegion(Exact(Drag))"), "the row moves the window");
@@ -2124,6 +2124,7 @@ mod tests {
 
     #[test]
     fn the_top_bar_holds_the_five_meanings_and_the_files_switch_is_over_the_tree() {
+        let _words = crate::l10n::in_english();
         let s = app(2);
         let row = top_bar(&s, &RefAny::new(0u8), 0.0);
         let shown = texts(&row);
@@ -2137,6 +2138,7 @@ mod tests {
 
     #[test]
     fn the_window_has_no_status_bar() {
+        let _words = crate::l10n::in_english();
         let s = app(2);
         let view = main_view(&s, &RefAny::new(0u8), 1280.0);
         assert!(nodes(&view)
@@ -2146,6 +2148,7 @@ mod tests {
 
     #[test]
     fn the_tree_is_a_column_beside_the_pages_that_pushes_them_and_has_no_heading() {
+        let _words = crate::l10n::in_english();
         let s = app(2);
         let view = main_view(&s, &RefAny::new(0u8), 1280.0);
         let tree = with_id(&view, &ids::TREE).expect("the file tree");
@@ -2163,6 +2166,7 @@ mod tests {
 
     #[test]
     fn a_closed_tree_is_not_in_the_window_and_the_switch_still_is() {
+        let _words = crate::l10n::in_english();
         let mut s = app(2);
         s.panels.tree_open = false;
         s.slide = crate::layout::Slide::settled(&s.panels);
@@ -2173,6 +2177,7 @@ mod tests {
 
     #[test]
     fn where_there_is_no_room_to_push_the_tree_covers_the_pages() {
+        let _words = crate::l10n::in_english();
         let s = app(2);
         let view = main_view(&s, &RefAny::new(0u8), 600.0);
         let tree = with_id(&view, &ids::TREE).expect("the file tree");
@@ -2181,6 +2186,7 @@ mod tests {
 
     #[test]
     fn picking_a_file_opens_it_and_leaves_the_tree_as_it_is() {
+        let _words = crate::l10n::in_english();
         let mut s = app(2);
         assert!(s.panels.tree_open, "premise: the tree is out");
         assert!(s.open_path("f1.rs"));
@@ -2192,6 +2198,7 @@ mod tests {
     /// screen reader and the tooltip.
     #[test]
     fn record_save_and_settings_are_icon_only_buttons() {
+        let _words = crate::l10n::in_english();
         let s = app(1);
         let rail = top_bar(&s, &RefAny::new(0u8), 0.0);
         for id in [&ids::RECORD, &ids::SAVE, &ids::SETTINGS] {
@@ -2206,6 +2213,7 @@ mod tests {
     /// and a click on the pages rang the document pane).
     #[test]
     fn every_control_of_the_window_is_a_button() {
+        let _words = crate::l10n::in_english();
         let s = app(2);
         let view = main_view(&s, &RefAny::new(0u8), 1280.0);
         for n in nodes(&view) {
@@ -2239,6 +2247,7 @@ mod tests {
 
     #[test]
     fn a_failed_save_is_told_over_the_pages_until_dismissed() {
+        let _words = crate::l10n::in_english();
         let mut s = app(1);
         s.problem = Some("the disk is full".to_string());
         let view = main_view(&s, &RefAny::new(0u8), 1280.0);
@@ -2265,6 +2274,7 @@ mod tests {
     /// the number of the page that came into view (it went stale before).
     #[test]
     fn the_strip_tells_the_app_when_it_scrolls() {
+        let _words = crate::l10n::in_english();
         let s = app(1);
         let area = sheet(&s, &RefAny::new(0u8));
         let strip = with_id(&area, &ids::STRIP).expect("the sheet strip");

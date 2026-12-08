@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn copying_gives_the_secret_with_a_label_and_the_current_code() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut s = session();
         let id = s.open.vault.items[0].id.clone();
         s.select(Some(id));

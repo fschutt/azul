@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn the_focus_walks_the_choices_and_stops_at_either_end() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let mut o = more_info(
             "First Tone",
             vec![String::from("AzPlayer")],
@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_question_that_destroys_something_starts_on_no() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let d = confirm_delete("/v/Holiday.mp4", "Holiday");
         assert_eq!(d.chosen().map(|c| c.act.clone()), Some(Do::Close), "no is focused");
         assert_eq!(d.choices[0].act, Do::Delete(String::from("/v/Holiday.mp4")));

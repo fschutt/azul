@@ -42,7 +42,7 @@ fn with_ids(ids: &[&str]) -> RuleSet {
 
 #[test]
 fn a_rule_needs_an_address_or_a_word_and_a_folder_when_it_files() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let none = RuleSet::default();
     assert_eq!(build_rule(&draft("", "   ", 1, 0), &folders(), &none), Err("azmail-rules-need-condition"));
     assert_eq!(build_rule(&draft("a@example.org", "", 0, 0), &[], &none), Err("azmail-rules-need-folder"));
@@ -52,7 +52,7 @@ fn a_rule_needs_an_address_or_a_word_and_a_folder_when_it_files() {
 
 #[test]
 fn the_form_makes_the_rule_it_describes() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let rule = build_rule(&draft("  billing@shop.example ", "Invoice", 0, 1), &folders(), &RuleSet::default()).unwrap();
     assert_eq!(rule.id, "r1");
     assert!(rule.enabled && rule.all && !rule.stop);
@@ -75,7 +75,7 @@ fn the_form_makes_the_rule_it_describes() {
 #[test]
 fn each_action_of_the_form_is_one_action_of_the_rule() {
     // The rule is named by what it says.
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let none = RuleSet::default();
     let action = |n: usize| build_rule(&draft("a@example.org", "", n, 0), &folders(), &none).unwrap().actions;
     assert_eq!(action(1), vec![Action::MarkRead]);
@@ -95,7 +95,7 @@ fn a_new_rule_takes_the_first_id_that_is_free() {
 
 #[test]
 fn a_rule_is_said_in_a_sentence() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut rule = build_rule(&draft("billing@shop.example", "", 0, 0), &folders(), &RuleSet::default()).unwrap();
     assert_eq!(describe(&rule), "If the message is from billing@shop.example, file it in Receipts.");
     rule.conditions.push(Condition::To { how: Match::Contains, value: String::from("me@example.org") });
@@ -111,7 +111,7 @@ fn a_rule_is_said_in_a_sentence() {
 
 #[test]
 fn a_rule_with_a_condition_the_page_has_no_sentence_for_is_shown_by_its_name() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let mut rule = with_ids(&["r1"]).rules.remove(0);
     rule.conditions = vec![Condition::SizeOver { bytes: 5_000_000 }];
     rule.name = String::from("Big mail out of the way");
@@ -142,7 +142,7 @@ fn only_an_account_with_folders_on_a_server_has_rules_to_run() {
 
 #[test]
 fn the_window_says_what_the_rules_did_and_why_they_did_not_run() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let none = SyncReport::default();
     assert!(crate::imap_actions::imap_sentences(&none).is_empty());
     let nothing_to_say = SyncReport {

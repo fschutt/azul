@@ -707,7 +707,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Reading the mode makes a light / dark switch rebuild the window; the layout's language
     // says the words (a switch of it too).
     let _mode = info.get_mode();
-    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     // The width the window is laid out in: what an event handler asks whether it is a phone's.
     if let Some(mut s) = data.downcast_mut::<CalState>() {
@@ -1685,7 +1684,7 @@ pub fn start() {
     // The kit's icons: Material, and Haiku's under flora with `azul-appkit/haiku-icons`.
     azul_appkit::ui::add_kit_icons(&mut config);
     // AzCalendar's words and appkit's, the engine's locale deciding.
-    l10n::register(&mut config);
+    let _words = l10n::register(&mut config);
     // The data a phone cannot be started with (it has no command line for `--sample`): the scenario
     // files and the debug server load it through an op.
     e2e_ops::register_ops(&mut config);

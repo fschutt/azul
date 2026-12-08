@@ -557,7 +557,7 @@ pub fn start() {
     }
     let app = ContactsApp::new(kit_ref.clone(), &args);
     let mut config = kit::app_config(&kit_ref);
-    crate::l10n::register(&mut config);
+    let _words = crate::l10n::register(&mut config);
     crate::e2e_ops::register_ops(&mut config);
     // The phone's layout asked for on a desktop (`AZCONTACTS_FORM=phone`: the scenarios and the
     // pictures) is a phone's window: a phone's size, and no desktop minimum in its way.
@@ -1373,7 +1373,6 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Reading the mode makes a light / dark switch rebuild the window; the layout's language
     // says the words (a switch of it too).
     let _mode = info.get_mode();
-    azul_appkit::l10n::begin_layout(&info);
     let app = data.clone();
     // What the engine says this window is - a phone's or a desktop's, a simulated phone too - is
     // asked once per layout and kept for what an event handler asks.

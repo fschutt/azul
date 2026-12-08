@@ -32,9 +32,9 @@ fn the_engine_gets_azmaps_words_and_appkits_in_english_and_german() {
 
 #[test]
 fn switching_the_language_changes_a_label_of_azmaps() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(t("azmaps-directions"), "Directions");
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(t("azmaps-directions"), "Route");
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }

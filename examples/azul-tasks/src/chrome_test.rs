@@ -7,7 +7,7 @@ use crate::schedule::RIBBON_REPEATS;
 
 #[test]
 fn the_command_table_names_every_command_once() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let labels: Vec<String> = COMMANDS.iter().map(|c| c.label()).collect();
     let mut unique = labels.clone();
     unique.sort();
@@ -50,7 +50,7 @@ fn the_commands_of_a_ribbon_group_have_icons_that_differ() {
 
 #[test]
 fn a_repeat_command_names_its_rule() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(Command::Repeat(1).label(), "Repeat: Daily");
     assert_eq!(Command::Repeat(0).label(), "Repeat: Never");
 }

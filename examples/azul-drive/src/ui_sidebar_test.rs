@@ -240,7 +240,7 @@ fn the_sheet_icons_say_what_an_entry_does() {
     assert_eq!(entry_icon(&SideAction::Eject(String::from("x"))), "eject");
     assert_eq!(entry_icon(&SideAction::AddDrive), "more_horiz", "anything else is the plain dots");
     let label = |key: &str| {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         t_label(key)
     };
     assert_eq!(label("azdrive-side-unpin"), "Remove from Favorites");

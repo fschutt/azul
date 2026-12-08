@@ -16,8 +16,8 @@ fn has(key: &str) -> bool {
 
 #[test]
 fn every_word_of_the_sources_has_its_german() {
-    keep(&sources());
-    set_locale("de-DE");
+    let _words = keep(&sources());
+    let _language = set_locale("de-DE");
     for group in ServiceGroup::ALL {
         let key = named_key("AzDrive", "group", group.title());
         assert!(has(&key), "{key}");
@@ -39,15 +39,15 @@ fn every_word_of_the_sources_has_its_german() {
             }
         }
     }
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 #[test]
 fn a_source_its_form_and_its_problems_are_said_in_the_windows_language() {
-    keep(&sources());
+    let _words = keep(&sources());
     let webdav = catalog::service("webdav").unwrap();
     let endpoint = webdav.field("endpoint").unwrap();
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     assert_eq!(source_words::field_label(endpoint), "Serveradresse");
     assert_eq!(
         source_words::problem(FormProblem::Required(endpoint)),
@@ -78,7 +78,7 @@ fn a_source_its_form_and_its_problems_are_said_in_the_windows_language() {
         source_words::kind(&DriveKind::Database(DatabaseEngine::Sqlite)),
         "SQLite-Datenbank"
     );
-    set_locale("en-US");
+    let _language = set_locale("en-US");
     // English: the catalog's own words.
     for problem in [
         FormProblem::NoName,
@@ -158,7 +158,7 @@ fn no_message_of_azdrive_names_a_storage_provider_but_a_source_types_own_label()
 /// names its field.
 #[test]
 fn the_new_form_problems_are_said_in_english_and_german() {
-    keep(&sources());
+    let _words = keep(&sources());
     let endpoint = catalog::service("webdav")
         .unwrap()
         .field("endpoint")
@@ -174,7 +174,7 @@ fn the_new_form_problems_are_said_in_english_and_german() {
         FormProblem::NoCredential(credential),
         FormProblem::NotAKey(credential),
     ];
-    set_locale("en-US");
+    let _language = set_locale("en-US");
     // A problem that names no list is the library's own English, word for word: the two cannot
     // drift apart.
     for problem in problems {
@@ -202,7 +202,7 @@ fn the_new_form_problems_are_said_in_english_and_german() {
         wrong.to_string(),
         "the library's sentence is AzDrive's but for the joiner of the schemes"
     );
-    set_locale("de-DE");
+    let _language = set_locale("de-DE");
     for problem in problems {
         let german = source_words::problem(problem);
         assert_ne!(german, problem.to_string(), "{problem:?}");
@@ -215,7 +215,7 @@ fn the_new_form_problems_are_said_in_english_and_german() {
         source_words::problem(wrong),
         "„Serveradresse“ muss mit https:// / http:// beginnen."
     );
-    set_locale("en-US");
+    let _language = set_locale("en-US");
 }
 
 /// AZ-CN8: a stored address with a password in it is shown without; AZ-CN6: a database says how
@@ -223,8 +223,8 @@ fn the_new_form_problems_are_said_in_english_and_german() {
 #[test]
 fn az_cn8_az_cn6_the_rows_of_a_source_hide_a_password_and_name_the_row_limit() {
     use azul_storage::config::{DatabaseEngine, DriveEntry, DriveLocation};
-    keep(&sources());
-    set_locale("en-US");
+    let _words = keep(&sources());
+    let _language = set_locale("en-US");
     let mut options = std::collections::BTreeMap::new();
     options.insert(
         "endpoint".to_string(),

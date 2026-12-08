@@ -2,19 +2,19 @@ use super::*;
 
 #[test]
 fn a_delete_says_which_event_it_took_and_never_an_empty_title() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     assert_eq!(azul_appkit::l10n::t_text(&deleted_text("Review")), "Deleted \"Review\".");
     assert_eq!(azul_appkit::l10n::t_text(&deleted_text("  ")), "Deleted \"(No title)\".");
 }
 
 #[test]
 fn a_notice_kept_in_the_state_is_said_in_the_language_of_the_layout_that_shows_it() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let notice = deleted_text("Review");
     assert_eq!(azul_appkit::l10n::t_text(&notice), "Deleted \"Review\".");
-    azul_appkit::l10n::set_locale("de-DE");
+    let _language = azul_appkit::l10n::set_locale("de-DE");
     assert_ne!(azul_appkit::l10n::t_text(&notice), "Deleted \"Review\".", "the same notice, said again, is German");
-    azul_appkit::l10n::set_locale("en-US");
+    let _language = azul_appkit::l10n::set_locale("en-US");
     assert_eq!(azul_appkit::l10n::t_text(&notice), "Deleted \"Review\".");
 }
 

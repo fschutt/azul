@@ -33,7 +33,7 @@ use azul::{
     },
 };
 use azul_appkit::{
-    l10n::{begin_layout, labels, t, t_args, Arg},
+    l10n::{labels, t, t_args, Arg},
     pieces::Clickable,
     ui as kit,
 };
@@ -81,7 +81,6 @@ fn strs(items: &[&str]) -> StringVec {
 
 pub extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The window's language for every word this pass says.
-    begin_layout(&info);
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let mut d = data.clone();
@@ -1246,14 +1245,14 @@ mod tests {
     /// keys they are looked up by.
     #[test]
     fn the_navigation_tabs_say_pages_and_outline_in_the_windows_language() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let s = app();
         let shown = texts(&navigation(&s, &RefAny::new(0u8)));
         assert!(shown.iter().any(|t| t == "Pages"), "{shown:?}");
         assert!(shown.iter().any(|t| t == "Outline"), "{shown:?}");
-        azul_appkit::l10n::set_locale("de-DE");
+        let _language = azul_appkit::l10n::set_locale("de-DE");
         let shown = texts(&navigation(&s, &RefAny::new(0u8)));
-        azul_appkit::l10n::set_locale("en-US");
+        let _language = azul_appkit::l10n::set_locale("en-US");
         assert!(shown.iter().any(|t| t == "Seiten"), "{shown:?}");
         assert!(shown.iter().any(|t| t == "Gliederung"), "{shown:?}");
     }
@@ -1262,7 +1261,7 @@ mod tests {
     /// reader says.
     #[test]
     fn the_toolbar_commands_are_small_icons_named_by_their_tooltips() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let s = app();
         let items = toolbar_items(&s, &RefAny::new(0u8));
         let open = items
@@ -1283,7 +1282,7 @@ mod tests {
     /// zoom - not sentences.
     #[test]
     fn the_status_line_shows_figures_beside_small_icons() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let a4 = PageSize {
             width_pt: 595.0,
             height_pt: 842.0,

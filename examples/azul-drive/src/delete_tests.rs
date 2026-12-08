@@ -38,7 +38,7 @@ fn az_u12_only_a_drive_the_restore_works_for_is_said_to_keep_what_is_deleted() {
 /// and the way back, and neither "cannot be undone" nor "for good".
 #[test]
 fn az_u12_the_words_of_a_delete_from_a_drive_with_history_promise_the_way_back_only() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let cannot = t("azdrive-delete-cannot-undo");
     assert!(cannot.contains("cannot be undone"), "{cannot}");
 
@@ -90,7 +90,7 @@ fn az_u12_the_words_of_a_delete_from_a_drive_with_history_promise_the_way_back_o
 /// "cannot be undone", which a drive with history would make false.
 #[test]
 fn az_u12_the_delete_button_says_what_it_deletes_and_from_where() {
-    crate::l10n::in_english();
+    let _words = crate::l10n::in_english();
     let one = t_args(
         "azdrive-delete-warning",
         &[("count", Arg::from(1usize)), ("drive", Arg::from("Photos"))],

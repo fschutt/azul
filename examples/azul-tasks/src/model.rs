@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn days_are_named_from_today() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let today = day(2026, 10, 1);
         assert_eq!(day_label(today, today), "Today");
         assert_eq!(day_label(day(2026, 10, 2), today), "Tomorrow");

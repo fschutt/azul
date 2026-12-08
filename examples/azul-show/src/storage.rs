@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn a_deck_made_from_a_powerpoint_file_is_saved_as_that_file_until_it_changes() {
-        crate::l10n::in_english();
+        let _words = crate::l10n::in_english();
         let bytes = include_bytes!("../e2e_files/marlow_pitch.pptx");
         let root = temp_root("pptx-identity");
         let drive = local_drive(root.clone());
