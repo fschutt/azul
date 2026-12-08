@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// The registered commands, in the order a prefix offers them. A command's action is its position in [`command_of`].
-pub(crate) static COMMANDS: [BarCommand; 24] = [
+pub(crate) static COMMANDS: [BarCommand; 25] = [
     BarCommand::new("bold", 0).keys("Mod+B"),
     BarCommand::new("italic", 1).keys("Mod+I"),
     BarCommand::new("underline", 2).keys("Mod+U"),
@@ -42,6 +42,7 @@ pub(crate) static COMMANDS: [BarCommand; 24] = [
     BarCommand::new("reflow", 21),
     BarCommand::new("save", 22).keys("Mod+S"),
     BarCommand::new("export pdf", 23).keys("Mod+P"),
+    BarCommand::new("word count", 24),
 ];
 
 /// What the command with this tag runs.
@@ -72,6 +73,7 @@ pub(crate) fn command_of(tag: usize) -> Option<Command> {
         21 => Command::View(View::Flow),
         22 => Command::Save,
         23 => Command::ExportPdf,
+        24 => Command::WordCount,
         _ => return None,
     })
 }

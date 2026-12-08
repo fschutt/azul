@@ -4,13 +4,15 @@
 //! it. The crumb opens the list of documents and the `...` beside the title opens File's other pages (Info, New, Open, Save, Export,
 //! Close), the backstage. There is no pen: a document's title is its first heading, so it is edited in the page.
 //!
-//! The Home tab shows the band, the same three rows as in the other document apps:
+//! The Home tab shows the band, the same rows as in the other document apps:
 //!
-//! - where the person is: "Page 1 of 2 . 220 words";
-//! - the title of the document, big;
+//! - the title of the document, big (two lines on a phone, the second ending in an ellipsis);
 //! - the search bar, which also takes `/commands` (`ui_search`).
 //!
-//! At the side of the two rows stand four buttons of one size in a grid of two by two: bold, italic, bullets and undo. On a desktop the
+//! There is no small line of "Page 1 of 2, 220 words" over the title: it says nothing the person needs while writing. The count is there
+//! on demand: the command `/word count`, the Review tab's "Word count" button and File > Info (`Command::WordCount`, the notice).
+//!
+//! At the side of the rows stand four buttons of one size in a grid of two by two: bold, italic, bullets and undo. On a desktop the
 //! groups of the Home tab follow the band. The view switch is the first button of the rail's quick group.
 
 use azul::{
@@ -23,7 +25,7 @@ use azul_appkit::{
     flow::Quick,
     command_bar::command_bar,
     home_band::{HomeBand, Row, LEAD_PX},
-    l10n::{t, t_args, Arg},
+    l10n::t,
 };
 
 use crate::{
@@ -39,22 +41,6 @@ const DOCUMENTS: usize = 1;
 #[must_use]
 pub(crate) fn place(st: &AppState) -> String {
     st.doc().map_or_else(|| "AzWriter".to_string(), crate::model::DocumentModel::title)
-}
-
-/// Where the person is, as the first row says it: the page of the caret, how many there are, the words.
-#[must_use]
-pub(crate) fn where_text(st: &AppState) -> String {
-    match st.doc() {
-        Some(doc) => {
-            let pages = doc.pages.starts_for(doc.doc().block_count()).len();
-            let page = doc.pages.page_of(doc.editor.caret_block, doc.editor.caret_byte).min(pages.saturating_sub(1)) + 1;
-            t_args(
-                "azwriter-where",
-                &[("page", Arg::from(page)), ("pages", Arg::from(pages)), ("words", Arg::from(doc.word_count()))],
-            )
-        }
-        None => t("azwriter-status-no-document"),
-    }
 }
 
 /// The location block of the File tab.
@@ -100,7 +86,7 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
     let quick = |quick: Quick| band_icon(app, quick.icon(), quick.key(), Command::Quick(quick), lit(quick), phone);
     let band = HomeBand::create(
         ids::BAND.as_str(),
-        Row::Text(where_text(st)),
+        Row::Hidden,
         Row::Text(place(st)),
         command_bar::<AppState>(app, st, window_width),
     )

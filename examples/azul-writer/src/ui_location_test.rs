@@ -1,4 +1,4 @@
-//! The blocks of the first tabs: the location of File, and the band of Home: where the person is, the title, the search bar.
+//! The blocks of the first tabs: the location of File, and the band of Home: the title and the search bar.
 
 use std::path::PathBuf;
 
@@ -35,7 +35,7 @@ fn the_location_is_the_title_of_the_shown_document() {
 }
 
 #[test]
-fn the_band_says_where_the_person_is_names_the_document_and_has_a_search_line() {
+fn the_band_names_the_document_and_says_no_count_of_pages_and_words() {
     crate::l10n::in_english();
     let mut st = state();
     st.open.push(DocumentModel::from_markdown("a".to_string(), "# Quarterly report\n\nSome words here.\n"));
@@ -43,11 +43,8 @@ fn the_band_says_where_the_person_is_names_the_document_and_has_a_search_line() 
     let mut all = Vec::new();
     texts(&dom, &mut all);
     assert!(all.iter().any(|t| t == "Quarterly report"), "the title, big: {all:?}");
-    assert!(all.iter().any(|t| t.starts_with("Page 1 of 1")), "where the person is: {all:?}");
-}
-
-#[test]
-fn with_nothing_open_the_band_says_there_is_no_document() {
-    crate::l10n::in_english();
-    assert_eq!(where_text(&state()), "NO DOCUMENT");
+    assert!(
+        !all.iter().any(|t| t.contains("Page 1 of") || t.contains("words")),
+        "no line of pages and words over the title: {all:?}"
+    );
 }

@@ -867,6 +867,8 @@ pub enum Command {
     ClosePane,
     /// Shows or hides the slide thumbnails.
     ToggleThumbs,
+    /// Says which slide is on the canvas and how many there are, in the status line (`/slide count`).
+    SlideCount,
     RibbonTab(usize),
     /// Slide Show > Monitors: where the presenter view opens.
     PresenterMonitor(PresenterMonitor),

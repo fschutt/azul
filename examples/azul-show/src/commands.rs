@@ -37,6 +37,12 @@ use crate::{
     text, themes,
 };
 
+/// The name of the file at `path` without its folder, for a sentence the person reads: the whole path when it has no name (`/`, `..`).
+#[must_use]
+pub(crate) fn file_name_of(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 /// A button / menu item: runs its [`CommandData`].
 pub extern "C" fn on_command(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let (mut app, cmd) = match data.downcast_ref::<CommandData>() {
@@ -247,7 +253,8 @@ pub fn open_external(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pa
         crate::opening::begin(s, info, app, path);
         return;
     }
-    s.message = t_args("azshow-importing", &[("path", Arg::from(path.display().to_string()))]);
+    // the notice names the file, not the folder it lies in
+    s.message = t_args("azshow-importing", &[("name", Arg::from(file_name_of(path)))]);
     spawn(
         info,
         app,
@@ -877,6 +884,10 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::ToggleThumbs => {
             s.thumbs = !s.thumbs;
+            return Update::RefreshDom;
+        }
+        C::SlideCount => {
+            s.message = crate::ui_location::where_text(s);
             return Update::RefreshDom;
         }
         C::NextTheme => {

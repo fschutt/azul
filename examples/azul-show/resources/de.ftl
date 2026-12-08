@@ -7,7 +7,7 @@ azshow-empty-detail = Beginne mit einem Design oder öffne die Beispielpräsenta
 azshow-new-presentation = Neue Präsentation
 azshow-presentation = Präsentation
 azshow-presenter-title = Referentenansicht - AzShow
-azshow-saved = { $path } gespeichert
+azshow-saved = Gespeichert
 azshow-not-saved = Nicht gespeichert: { $why }
 azshow-not-exported = Nicht exportiert: { $why }
 azshow-opened = Geöffnet
@@ -338,7 +338,7 @@ azshow-title-cut = Der Titel wurde auf { $count } Zeichen gekürzt.
 azshow-title-blank = Ein Titel darf nicht leer sein: Die Präsentation behält ihren Titel.
 azshow-too-many-slides = Eine Präsentation umfasst höchstens { $count } Folien.
 azshow-open-file = Eine Datei öffnen...
-azshow-importing = { $path } wird geöffnet...
+azshow-importing = { $name } wird geöffnet...
 azshow-imported = { $name } geöffnet
 azshow-imported-missing = { $count ->
     [one] { $name } geöffnet: { $count } Bild fehlt in der Datei und wird als Platzhalter gezeigt.

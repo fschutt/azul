@@ -436,7 +436,7 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 d.save_failed = false;
                 d.written = true;
             }
-            st.message = t_args("azshow-saved", &[("path", Arg::from(format!("show/{id}/deck.json")))]);
+            st.message = t("azshow-saved");
             println!("AZSHOW_SAVED {id}");
             // "Save" in the close question: the window goes once the last write is answered.
             commands::finish_close(st, &mut info, &handle);

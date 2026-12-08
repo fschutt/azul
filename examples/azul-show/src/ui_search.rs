@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// The registered commands, in the order a prefix offers them. A command's action is its position in [`command_of`].
-pub(crate) static COMMANDS: [BarCommand; 20] = [
+pub(crate) static COMMANDS: [BarCommand; 21] = [
     BarCommand::new("new slide", 0),
     BarCommand::new("layout", 1),
     BarCommand::new("theme", 2),
@@ -32,6 +32,7 @@ pub(crate) static COMMANDS: [BarCommand; 20] = [
     BarCommand::new("duplicate slide", 17),
     BarCommand::new("find", 18),
     BarCommand::new("export pdf", 19),
+    BarCommand::new("slide count", 20),
 ];
 
 /// What the command with this tag runs.
@@ -58,6 +59,7 @@ pub(crate) fn command_of(tag: usize) -> Option<Command> {
         17 => Command::DuplicateSlides,
         18 => Command::Find(false),
         19 => Command::ExportPdf,
+        20 => Command::SlideCount,
         _ => return None,
     })
 }

@@ -4,14 +4,16 @@
 //! it. The crumb opens the list of decks and the `...` beside the title opens File's other pages (Info, New, Open, Save, Export, Close),
 //! the backstage. The title is renamed in the band of the Home tab.
 //!
-//! The Home tab shows the band, the same three rows as in the other document apps:
+//! The Home tab shows the band, the same rows as in the other document apps:
 //!
-//! - where the person is: "Slide 3 of 11";
 //! - the title of the shown deck, big and editable with a pencil, which a phone and a touch platform leave out (a tap on the title edits
 //!   it; Enter or leaving the line gives the deck the title typed, one undo step, and the sidebar's row follows; Escape gives it up);
 //! - the search bar, which also takes `/commands` (`ui_search`).
 //!
-//! At the side of the two rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo). On a desktop the
+//! There is no small line of "Slide 3 of 11" over the title: it says nothing the person needs while editing. The count is there on demand:
+//! the command `/slide count` says it in the status line ([`where_text`]), and File > Info has the number of slides.
+//!
+//! At the side of the rows stand four buttons of one size in a grid of two by two (new slide, layout, play, undo). On a desktop the
 //! groups of the Home tab follow the band.
 
 use azul::{
@@ -46,7 +48,7 @@ pub(crate) fn place(st: &AppState) -> String {
     st.editor().map_or_else(|| "AzShow".to_string(), |e| e.deck.title.clone())
 }
 
-/// Where the person is, as the first row says it: the slide on the canvas and how many there are.
+/// Where the person is, as `/slide count` says it: the slide on the canvas and how many there are.
 #[must_use]
 pub(crate) fn where_text(st: &AppState) -> String {
     match st.editor() {
@@ -137,7 +139,7 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
         .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType);
     // The four buttons of the grid are what the rail has at hand for a slide.
     let band =
-        HomeBand::create(ids::BAND.as_str(), Row::Text(where_text(st)), Row::Edit(title), command_bar::<AppState>(app, st, window_width))
+        HomeBand::create(ids::BAND.as_str(), Row::Hidden, Row::Edit(title), command_bar::<AppState>(app, st, window_width))
         .with_buttons(vec![
             band_icon(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT), phone),
             band_icon(app, "view_quilt", "azshow-quick-next-layout", Command::NextLayout, phone),

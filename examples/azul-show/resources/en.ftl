@@ -7,7 +7,7 @@ azshow-empty-detail = Start one from a theme, or open the sample deck.
 azshow-new-presentation = New Presentation
 azshow-presentation = Presentation
 azshow-presenter-title = Presenter View - AzShow
-azshow-saved = Saved { $path }
+azshow-saved = Saved
 azshow-not-saved = Not saved: { $why }
 azshow-not-exported = Not exported: { $why }
 azshow-opened = Opened
@@ -338,7 +338,7 @@ azshow-title-cut = The title was cut to { $count } characters.
 azshow-title-blank = A title cannot be empty: the deck keeps its title.
 azshow-too-many-slides = A deck holds at most { $count } slides.
 azshow-open-file = Open a file...
-azshow-importing = Opening { $path }...
+azshow-importing = Opening { $name }...
 azshow-imported = Opened { $name }
 azshow-imported-missing = { $count ->
     [one] Opened { $name }: { $count } picture is missing from the file and shows as a placeholder.

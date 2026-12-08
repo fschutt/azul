@@ -800,13 +800,20 @@ fn failed(key: &str, why: &dyn std::fmt::Display) -> Text {
     Text::from(Phrase::new(key).arg("why", why.to_string()))
 }
 
+/// The name of the file at `path` without its folder, for a sentence the person reads (a status line names the file, not the folder it lies
+/// in): the whole path when it has no name (`/`, `..`).
+#[must_use]
+pub(crate) fn file_name_of(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 /// The file the workbook was opened from, written with the workbook's new version (nothing for a workbook made here).
 fn write_back(sidecar: &Sidecar, bytes: &[u8]) -> Result<(), Text> {
     let Some(origin) = &sidecar.origin else {
         return Ok(());
     };
     azul_storage::durable::replace(std::path::Path::new(origin), bytes, azul_storage::durable::Mode::Shared).map_err(|e| {
-        Text::from(Phrase::new("azsheets-write-origin-failed").arg("path", origin.clone()).arg("why", e.to_string()))
+        Text::from(Phrase::new("azsheets-write-origin-failed").arg("name", file_name_of(std::path::Path::new(origin))).arg("why", e.to_string()))
     })
 }
 
@@ -1028,7 +1035,7 @@ fn apply_reply(
                 s.message = t_args("azsheets-saved", &[("title", Arg::from(&s.doc.title))]);
                 if let (false, Some(origin)) = (reply.lossy.is_empty(), s.doc.origin.as_ref()) {
                     let list = reply.lossy.iter().map(|key| t(key)).collect::<Vec<_>>().join(", ");
-                    s.message = t_args("azsheets-saved-origin-kept", &[("path", Arg::from(origin.as_str())), ("list", Arg::from(list.as_str()))]);
+                    s.message = t_args("azsheets-saved-origin-kept", &[("name", Arg::from(file_name_of(std::path::Path::new(origin)))), ("list", Arg::from(list.as_str()))]);
                 }
                 println!("AZSHEETS_SAVED {text}");
                 if s.close_after_save && s.saving_total() == 0 {
@@ -1261,7 +1268,7 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                 .map_err(|e| {
                     Text::from(
                         Phrase::new("azsheets-read-failed")
-                            .arg("path", path.display().to_string())
+                            .arg("name", file_name_of(&path))
                             .arg("why", e.to_string()),
                     )
                 })
@@ -1269,7 +1276,7 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                     csv_tsv::to_tsv(&String::from_utf8_lossy(&bytes)).map_err(|why| {
                         Text::from(
                             Phrase::new("azsheets-read-failed")
-                                .arg("path", path.display().to_string())
+                                .arg("name", file_name_of(&path))
                                 .arg("why", why),
                         )
                     })
@@ -1286,7 +1293,7 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                 .put(&key, &bytes)
                 .map(|()| storage::shown_path(&*drive, &key))
                 .map_err(|e| {
-                    Text::from(Phrase::new("azsheets-write-failed").arg("path", key.clone()).arg("why", e.to_string()))
+                    Text::from(Phrase::new("azsheets-write-failed").arg("name", file_name_of(std::path::Path::new(&key))).arg("why", e.to_string()))
                 }),
         ),
     }
@@ -1302,7 +1309,7 @@ fn import_file(path: &std::path::Path, in_place: bool, unlocked: Option<(Arc<Vec
         None => match std::fs::read(path) {
             Ok(file) => (Arc::new(file), None),
             Err(e) => {
-                let said = Phrase::new("azsheets-read-failed").arg("path", path.display().to_string()).arg("why", e.to_string());
+                let said = Phrase::new("azsheets-read-failed").arg("name", file_name_of(path)).arg("why", e.to_string());
                 return JobDone::Loaded(Err(Text::from(said)));
             }
         },
@@ -1719,7 +1726,7 @@ fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: 
         s.message = sentence;
         return;
     }
-    s.message = t_args("azsheets-opening-path", &[("path", Arg::from(path.display().to_string()))]);
+    s.message = t_args("azsheets-opening-path", &[("name", Arg::from(file_name_of(&path)))]);
     s.opening = true;
     let job = if csv_tsv::is_csv(&path) {
         Job::ImportCsv { path }
@@ -2299,8 +2306,9 @@ fn band_icon(app: &RefAny, icon: &str, key: &str, action: Action, unavailable: O
 ///
 /// - The selected range, small, in a fixed-width face, with a pencil.
 /// - The content of the cell, or what is being typed, big and without a box, with a pencil. Beside both rows stand four buttons of one
-///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages. On a phone and on a
-///   touch platform the four stand in one row and the pencils are left out (a button is 48 dp tall there, and a tap on the text edits it).
+///   size in a 2x2 grid: the tick and the cross (they act only while a cell is edited), the sum and the File pages (the fourth slot, the
+///   menu). On a phone and on a touch platform the pencils are left out (a tap on the text edits it) and the quadrant stands over the
+///   whole height of the band.
 /// - A search bar for the sheet. A line that starts with a slash is a command.
 ///
 /// On a phone the band is the whole tab. On a desktop it stands at the left of the groups.

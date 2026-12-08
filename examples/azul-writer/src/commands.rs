@@ -297,6 +297,12 @@ extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result:
     Update::RefreshDom
 }
 
+/// The name of the file at `path` without its folder, for a sentence the person reads: the whole path when it has no name (`/`, `..`).
+#[must_use]
+pub(crate) fn file_name_of(path: &std::path::Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 /// The biggest file AzWriter reads to open it: a Word file is a zip, which unpacks to several times its size.
 pub const OPEN_CAP_BYTES: u64 = 32 << 20;
 
@@ -308,11 +314,12 @@ pub fn open_external(st: &mut AppState, info: &mut CallbackInfo, handle: &RefAny
         st.notice = sentence;
         return;
     }
-    let shown = azul_appkit::l10n::Arg::from(path.display().to_string());
+    // The notice names the file, not the folder it lies in: the name is what the person picked.
+    let shown = azul_appkit::l10n::Arg::from(file_name_of(path));
     st.notice = if kit::spawn_outside_read(info, path, handle.clone(), storage::tag::IMPORT, crate::on_files_done) {
-        azul_appkit::l10n::t_args("azwriter-importing", &[("path", shown)])
+        azul_appkit::l10n::t_args("azwriter-importing", &[("name", shown)])
     } else {
-        azul_appkit::l10n::t_args("azwriter-not-importable", &[("path", shown)])
+        azul_appkit::l10n::t_args("azwriter-not-importable", &[("name", shown)])
     };
 }
 
