@@ -15638,6 +15638,48 @@ pub fn e2e_presented_frame(
 /// `max_overpaint_ratio` (default 4.0), `forbid_full` (default false),
 /// `threshold` (default 2), `slack_px` (default 1), `pixel_identity` (default
 /// false).
+/// What `AZ_E2E_DUMP` prints after the first divergent pixel of `assert_damage_sound`: one line
+/// per row that holds a divergent pixel (the first 150 rows), with the count of its pixels, the
+/// span of their columns and the largest signed difference (incremental minus fresh) of their
+/// channels. `incremental` and `fresh` are RGBA buffers of `width` x `height`.
+#[cfg(all(feature = "std", feature = "cpurender"))]
+fn print_divergent_rows(
+    incremental: &[u8],
+    fresh: &[u8],
+    width: usize,
+    height: usize,
+    threshold: u8,
+) {
+    let mut rows_shown = 0usize;
+    for row in 0..height {
+        let (mut count, mut first_col, mut last_col) = (0usize, width, 0usize);
+        let (mut lowest, mut highest) = (0i16, 0i16);
+        for col in 0..width {
+            let at = (row * width + col) * 4;
+            let mut differs = false;
+            for channel in 0..4 {
+                if incremental[at + channel].abs_diff(fresh[at + channel]) > threshold {
+                    differs = true;
+                    let signed = i16::from(incremental[at + channel]) - i16::from(fresh[at + channel]);
+                    lowest = lowest.min(signed);
+                    highest = highest.max(signed);
+                }
+            }
+            if differs {
+                count += 1;
+                first_col = first_col.min(col);
+                last_col = last_col.max(col);
+            }
+        }
+        if count > 0 && rows_shown < 150 {
+            rows_shown += 1;
+            eprintln!(
+                "[dsound] row {row}: {count} px in x {first_col}..={last_col}, incr minus fresh {lowest}..{highest}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "std")]
 #[allow(clippy::too_many_lines)]
 fn eval_assert_damage_sound(
@@ -15926,6 +15968,7 @@ fn eval_assert_damage_sound(
                             );
                         }
                     }
+                    print_divergent_rows(&data, ad2, w, h, threshold);
                 }
                 return AssertionResult::fail_with(
                     "assert_damage_sound: the incrementally-repainted buffer does NOT match an \
