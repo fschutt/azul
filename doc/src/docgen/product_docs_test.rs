@@ -1,0 +1,144 @@
+use super::*;
+use crate::docgen::site_map::SiteMap;
+
+const GOOD: &str = "# Thing docs\n\nWhat the thing is, in one sentence.\n\n## First part\n\nSome text.\n\n```bash\n## not a heading\nthing --run\n```\n\n## Second part\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<!-- insert:extra -->\n";
+
+fn no_inserts(name: &str) -> Result<String, String> {
+    Err(format!("`{name}` is not known"))
+}
+
+#[test]
+fn a_file_is_split_into_title_lede_and_sections() {
+    let parsed = parse(GOOD).unwrap();
+    assert_eq!(parsed.title, "Thing docs");
+    assert_eq!(parsed.lede, "What the thing is, in one sentence.");
+    let ids: Vec<&str> = parsed.sections.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["first-part", "second-part"]);
+    assert!(parsed.sections[0].body.contains("## not a heading"));
+}
+
+#[test]
+fn a_heading_inside_a_code_block_is_code() {
+    let parsed = parse(GOOD).unwrap();
+    assert_eq!(parsed.sections.len(), 2, "the `## ` line in the fence must not start a section");
+}
+
+#[test]
+fn ids_are_lower_case_words_joined_by_one_dash() {
+    assert_eq!(slug("Install and set up"), "install-and-set-up");
+    assert_eq!(slug("  Data -- safety & more! "), "data-safety-more");
+    assert_eq!(slug("S3: the interface"), "s3-the-interface");
+    assert_eq!(slug("!!!"), "");
+}
+
+#[test]
+fn a_second_level_of_headings_is_refused() {
+    let text = GOOD.replace("Some text.", "### Detail\n\nSome text.");
+    let err = parse(&text).unwrap_err();
+    assert!(err.contains("one level of headings"), "{err}");
+}
+
+#[test]
+fn a_second_title_is_refused() {
+    let text = GOOD.replace("Some text.", "# Another title\n\nSome text.");
+    assert!(parse(&text).unwrap_err().contains("one title"));
+}
+
+#[test]
+fn text_before_the_first_section_is_refused() {
+    let text = "# T\n\nLede.\n\nA stray line.\n\n## One\n\nx\n";
+    // the stray line is a second paragraph after the lede, before any section
+    assert!(parse(text).unwrap_err().contains("before the first"));
+}
+
+#[test]
+fn a_file_without_title_lede_or_section_is_refused() {
+    assert!(parse("").unwrap_err().contains("# Title"));
+    assert!(parse("# T\n").unwrap_err().contains("lede"));
+    assert!(parse("# T\n\nLede.\n").unwrap_err().contains("no `## ` section"));
+}
+
+#[test]
+fn two_sections_with_the_same_id_are_refused() {
+    let text = "# T\n\nLede.\n\n## Same\n\nx\n\n## same!\n\ny\n";
+    assert!(parse(text).unwrap_err().contains("listed twice"));
+}
+
+#[test]
+fn a_page_lists_at_most_the_sections_max() {
+    let mut text = String::from("# T\n\nLede.\n\n");
+    for n in 0..=SECTIONS_MAX {
+        text.push_str(&format!("## Part {n}\n\nx\n\n"));
+    }
+    assert!(parse(&text).unwrap_err().contains("at most"));
+}
+
+#[test]
+fn markers_are_found_in_order() {
+    let text = "a\n<!-- insert:downloads -->\nb\n  <!-- insert:figure:disks -->  \n<!-- a comment -->\n";
+    assert_eq!(markers(text), ["downloads", "figure:disks"]);
+}
+
+fn page(markdown: &str, resolve: &dyn Fn(&str) -> Result<String, String>) -> Result<String, String> {
+    let map = SiteMap::embedded();
+    let product = map.product("storage").unwrap();
+    page_html(&Docs {
+        product,
+        page_id: "storage-docs",
+        markdown,
+        resolve,
+    })
+}
+
+#[test]
+fn an_insert_nobody_can_fill_fails_the_build() {
+    let err = page(GOOD, &no_inserts).unwrap_err();
+    assert!(err.contains("insert `extra`"), "{err}");
+}
+
+#[test]
+fn the_contents_list_matches_the_headings_of_the_page() {
+    let html = page(GOOD, &|_| Ok("<p id=\"made\">made</p>".to_string())).unwrap();
+    let toc_start = html.find("<nav class=\"pd-toc\"").unwrap();
+    let toc_end = html[toc_start..].find("</nav>").unwrap() + toc_start;
+    let toc = &html[toc_start..toc_end];
+    let links: Vec<&str> = toc.split("<a href=\"#").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert_eq!(links, ["first-part", "second-part"]);
+    let content = &html[html.find("<div class=\"docs-content pd-content\">").unwrap()..];
+    for id in &links {
+        assert!(content.contains(&format!("<h2 id=\"{id}\">")), "{id}");
+    }
+    assert_eq!(content.matches("<h2 ").count(), links.len(), "one h2 for every entry");
+    assert!(!content.contains("<h3") && !content.contains("<h4"), "one level of headings");
+}
+
+#[test]
+fn markdown_becomes_a_table_and_a_code_block_and_the_insert_is_filled() {
+    let html = page(GOOD, &|_| Ok("<p id=\"made\">made</p>".to_string())).unwrap();
+    assert!(html.contains("<table>"));
+    assert!(html.contains("<pre><code class=\"language-bash\">"));
+    assert!(html.contains("<p id=\"made\">made</p>"));
+    assert!(!html.contains("<!-- insert:"), "every insert is replaced");
+}
+
+#[test]
+fn the_page_wears_its_product() {
+    let html = page(GOOD, &|_| Ok(String::new())).unwrap();
+    assert!(html.contains("data-accent=\"pink\""), "the accent of the Storage Server");
+    assert!(html.contains("Product still in Beta"), "the beta bar is the status of the product");
+    assert!(html.contains("<body class=\"docs\">"));
+    assert!(html.contains("<div class=\"docs-content pd-content\">"));
+    assert!(html.contains("<p class=\"docs-eyebrow\"><a href=\"/storage\">Storage Server</a></p>"));
+    assert!(html.contains("<h1>Thing docs</h1>"));
+    assert!(html.contains("<title>Thing docs - Azlin</title>"));
+    // the docs tab of the product is the page that is lit in the navigation
+    assert!(html.contains("href=\"/storage/docs\""));
+    assert!(!html.contains("Status: planned"), "the beta bar says the status, the page does not");
+}
+
+#[test]
+fn the_script_marks_the_section_in_view() {
+    let html = page(GOOD, &|_| Ok(String::new())).unwrap();
+    assert!(html.contains("IntersectionObserver"));
+    assert!(html.contains("aria-current"));
+}

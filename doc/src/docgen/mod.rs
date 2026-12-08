@@ -11,6 +11,7 @@ pub mod orb;
 pub mod donate;
 pub mod guide;
 pub mod img_dims;
+pub mod product_docs;
 pub mod product_page;
 mod search;
 pub mod site_map;
@@ -1398,6 +1399,10 @@ pub fn azlin_page(page: &AzlinPage, inline_css: bool) -> String {
 pub fn write_page_clean_url(dir: &std::path::Path, name: &str, html: &str) -> anyhow::Result<()> {
     use std::fs;
     fs::create_dir_all(dir)?;
+    // a name such as `storage/docs` has a folder of its own
+    if let Some(parent) = dir.join(name).parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::write(dir.join(format!("{name}.html")), html)?;
     let clean_dir = dir.join(name);
     fs::create_dir_all(&clean_dir)?;
