@@ -44,7 +44,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-tabs-icon-pill:nth-child(4)"
+        "selector": ".__azul-native-tabs-icon-pill:nth-child(5)"
       },
       {
         "op": "wait_frame"
