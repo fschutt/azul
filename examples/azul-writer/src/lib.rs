@@ -89,7 +89,7 @@ pub const SPEC: AppSpec = AppSpec {
     binary: "AzWriter",
     summary: "documents that flow like a Markdown editor or sit on A4 pages, kept as Markdown files",
     screens: &SCREENS,
-    files_help: "Markdown (.md) or Word (.docx) files to import as new documents",
+    files_help: "Markdown (.md), Word (.docx) or OpenDocument (.odt) files to import as new documents",
 };
 
 pub const ABOUT: AboutInfo = AboutInfo {

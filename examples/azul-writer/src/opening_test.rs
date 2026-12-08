@@ -220,7 +220,7 @@ fn a_protected_file_is_a_question_and_the_right_password_opens_it() {
         _ => panic!("a wrong password asks again"),
     }
     match whole_file_with(&bytes, Some(PASSWORD), &Token::free()) {
-        Ok(Whole::Read(done)) => {
+        Ok(Whole::Read { done, .. }) => {
             assert!(!done.read.document.blocks.is_empty());
             assert!(done.original.is_none(), "a decrypted file is not the file: a save is written from the document");
         }
@@ -262,3 +262,55 @@ fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_fir
     assert!(st.password_ask.is_none(), "a refusal that is no question opens no dialog");
 }
 
+#[test]
+fn a_file_whose_end_is_missing_opens_with_the_parts_that_are_whole_and_says_so() {
+    crate::l10n::in_english();
+    let bytes = word_file(30);
+    // the list of the parts at the end of the zip is cut: every part itself is whole
+    let cut = Arc::new(bytes[..bytes.len() - 30].to_vec());
+    let Ok(Whole::Read { done, recovered }) = whole_file_with(&cut, None, &Token::free()) else {
+        panic!("a file with its end missing opens");
+    };
+    assert!(recovered);
+    assert!(done.original.is_none(), "a damaged file is not kept as the file a save gives back");
+    assert!(!done.legacy);
+    assert!(!done.read.document.blocks.is_empty());
+    let note = azul_appkit::office::origin_note(Mapping::new(None, Token::free(), done.read).recovered(recovered).origin());
+    assert_eq!(note, Some(azul_appkit::office::recovered_note()));
+    // a whole file is no recovery, and says nothing
+    let Ok(Whole::Read { done, recovered }) = whole_file_with(&Arc::new(bytes), None, &Token::free()) else {
+        panic!("a whole file opens");
+    };
+    assert!(!recovered && done.original.is_some());
+    assert_eq!(azul_appkit::office::origin_note(Mapping::new(None, Token::free(), done.read).recovered(recovered).origin()), None);
+}
+
+
+const MEMO_ODT: &[u8] = include_bytes!("../e2e_files/memo.odt");
+
+#[test]
+fn an_opendocument_text_file_opens_as_a_word_document_and_says_it_was_converted() {
+    crate::l10n::in_english();
+    let Ok(Whole::Read { done, recovered }) = whole_file_with(&Arc::new(MEMO_ODT.to_vec()), None, &Token::free()) else {
+        panic!("an OpenDocument text file opens");
+    };
+    assert!(!recovered);
+    assert!(done.legacy, "it was written again as a Word package");
+    assert!(done.original.is_none(), "a save writes the converted document, not the file the person has");
+    let texts: Vec<String> = done.read.document.blocks.iter().map(Block::text).collect();
+    assert!(texts.iter().any(|t| t == "Harbour memo"), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("The ferry timetable changes on 1 March")), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Evening crossing"), "{texts:?}");
+    let note = azul_appkit::office::origin_note(Mapping::new(None, Token::free(), done.read).of_file(None, true).origin());
+    assert_eq!(note, Some(azul_appkit::office::legacy_note()));
+}
+
+#[test]
+fn the_extensions_the_app_takes_include_the_opendocument_text_files() {
+    crate::l10n::in_english();
+    for name in ["memo.odt", "Memo.ODT", "form.ott"] {
+        assert!(crate::commands::is_word(name, b"text"), "{name}");
+    }
+    assert!(!crate::commands::is_word("sheet.ods", b"text"));
+    assert!(crate::commands::import_bytes("memo.odt", MEMO_ODT).is_ok(), "the whole file opens on the calling thread too");
+}

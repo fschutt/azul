@@ -33,7 +33,7 @@ pub fn from_docx_bytes(data: &[u8]) -> Result<Imported, String> {
     }
     let read = azoffice::docx_read::read(&opened.package, &STANDARD).map_err(|refusal| azul_appkit::office::refusal(&refusal))?;
     let (doc, pictures) = crate::office::from_office(&read.document);
-    let old = (opened.origin == Origin::Legacy).then(azul_appkit::office::legacy_note);
+    let old = azul_appkit::office::origin_note(opened.origin);
     let original = (opened.origin == Origin::Package).then(|| data.to_vec());
     Ok(Imported { doc, pictures, original, lost: lost_of(&read, old) })
 }

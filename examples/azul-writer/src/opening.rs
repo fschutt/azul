@@ -107,6 +107,8 @@ pub struct Mapping {
     original: Option<Arc<Vec<u8>>>,
     /// The file is an old binary file, read through a conversion.
     legacy: bool,
+    /// The end of the file was missing: the parts that are whole were read.
+    recovered: bool,
 }
 
 impl Mapping {
@@ -115,7 +117,7 @@ impl Mapping {
     pub fn new(job: Option<JobId>, token: Token, read: WordRead) -> Self {
         let pictures = office::pictures_of(&read.document);
         let blocks = Vec::with_capacity(read.document.blocks.len());
-        Self { job, token, read, pictures, blocks, at: 0, original: None, legacy: false }
+        Self { job, token, read, pictures, blocks, at: 0, original: None, legacy: false, recovered: false }
     }
 
     /// Says what the file was: the package it came as, and whether it was an old binary file.
@@ -123,6 +125,25 @@ impl Mapping {
     pub fn of_file(mut self, original: Option<Arc<Vec<u8>>>, legacy: bool) -> Self {
         self.original = original;
         self.legacy = legacy;
+        self
+    }
+
+    /// How the file was read, for the sentence that says so: an old binary file, a file whose end was missing, or a package as it came.
+    #[must_use]
+    pub const fn origin(&self) -> Origin {
+        if self.recovered {
+            Origin::Recovered
+        } else if self.legacy {
+            Origin::Legacy
+        } else {
+            Origin::Package
+        }
+    }
+
+    /// Says that the end of the file was missing and the parts that are whole were read.
+    #[must_use]
+    pub const fn recovered(mut self, yes: bool) -> Self {
+        self.recovered = yes;
         self
     }
 
@@ -212,8 +233,8 @@ struct HardDone {
 
 /// What the job of the whole file ends with.
 enum Whole {
-    /// The file is read.
-    Read(HardDone),
+    /// The file is read; `recovered` says that its end was missing and the parts that are whole were read.
+    Read { done: HardDone, recovered: bool },
     /// The file is protected, or the password was not its own: the refusal and the file's bytes, for the question.
     Asks { refusal: Refusal, bytes: Arc<Vec<u8>> },
 }
@@ -248,7 +269,7 @@ fn whole_file_with(bytes: &Arc<Vec<u8>>, password: Option<&str>, token: &Token) 
     let read = docx_read::read(&opened.package, &STANDARD).map_err(|refusal| refused(&refusal))?;
     token.check()?;
     let original = (opened.origin == Origin::Package).then(|| Arc::clone(bytes));
-    Ok(Whole::Read(HardDone { read, original, legacy: opened.origin == Origin::Legacy }))
+    Ok(Whole::Read { done: HardDone { read, original, legacy: opened.origin == Origin::Legacy }, recovered: opened.origin == Origin::Recovered })
 }
 
 /// The whole file of a file that has no password: a protected one is a failure with its sentence here, where [`whole_file_with`] makes it a
@@ -256,7 +277,7 @@ fn whole_file_with(bytes: &Arc<Vec<u8>>, password: Option<&str>, token: &Token) 
 #[cfg(test)]
 fn whole_file(bytes: &Arc<Vec<u8>>, token: &Token) -> Result<HardDone, Failure> {
     match whole_file_with(bytes, None, token)? {
-        Whole::Read(done) => Ok(done),
+        Whole::Read { done, .. } => Ok(done),
         Whole::Asks { refusal, .. } => Err(Failure::from(azul_appkit::office::refusal_phrase(&refusal))),
     }
 }
@@ -420,7 +441,7 @@ extern "C" fn on_hard_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
     };
     st.opening[at].hard = None;
     match outcome {
-        Outcome::Done(Whole::Read(done)) => place(st, &mut info, &handle, at, done),
+        Outcome::Done(Whole::Read { done, recovered }) => place(st, &mut info, &handle, at, done, recovered),
         Outcome::Done(Whole::Asks { refusal, bytes }) => {
             // the opening ends here: the answer of the dialog starts a new one with the password
             let name = st.opening[at].name.clone();
@@ -441,11 +462,11 @@ extern "C" fn on_hard_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
 }
 
 /// The whole file is read: its editor blocks are made, in one go when there are few, else in slices on a timer.
-fn place(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, done: HardDone) {
+fn place(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, done: HardDone, recovered: bool) {
     let HardDone { read, original, legacy } = done;
     let blocks = read.document.blocks.len();
     if blocks <= AT_ONCE {
-        let mut mapping = Mapping::new(None, Token::free(), read).of_file(original, legacy);
+        let mut mapping = Mapping::new(None, Token::free(), read).of_file(original, legacy).recovered(recovered);
         mapping.place_some(Duration::from_secs(3_600));
         st.opening[at].mapping = Some(mapping);
         let opening = st.opening.remove(at);
@@ -454,7 +475,7 @@ fn place(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, do
     }
     let (job, token) = st.board.start(VERB, &st.opening[at].name, None);
     token.progress(0.0, PLACING);
-    st.opening[at].mapping = Some(Mapping::new(Some(job), token, read).of_file(original, legacy));
+    st.opening[at].mapping = Some(Mapping::new(Some(job), token, read).of_file(original, legacy).recovered(recovered));
     job_ui::ensure_poll(info, &st.board, Some(jobs::job_hooks(app)));
     schedule(info, app, st.opening[at].id);
 }
@@ -509,7 +530,7 @@ fn finish_placing(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, open
     if let Some(job) = mapping.job {
         st.board.finish(job);
     }
-    let lost = lost_of(&mapping.read, mapping.legacy.then(azul_appkit::office::legacy_note));
+    let lost = lost_of(&mapping.read, azul_appkit::office::origin_note(mapping.origin()));
     let original = mapping.original;
     let doc = office::doc_of_blocks(mapping.blocks);
     let blocks = doc.block_count();

@@ -54,7 +54,7 @@ azwriter-info-counts-unsaved = { $words } Wörter, { $pages ->
    *[other] { $pages } Seiten
  } - nicht gespeicherte Änderungen
 azwriter-delete = Löschen
-azwriter-new-what = Ein leeres Dokument, oder eine Markdown- oder Word-Datei, die als neues Dokument importiert wird.
+azwriter-new-what = Ein leeres Dokument, oder eine Markdown-, Word- oder OpenDocument-Datei, die als neues Dokument importiert wird.
 azwriter-import-file = Eine Datei importieren
 azwriter-no-documents = Es gibt noch keine Dokumente.
 azwriter-doc-row = { $title }  ({ $words } Wörter)
@@ -129,7 +129,7 @@ azwriter-settings = Einstellungen
 azwriter-page-about = Info
 azwriter-nothing-to-undo = Nichts rückgängig zu machen
 azwriter-nothing-to-redo = Nichts zu wiederholen
-azwriter-import-filter = Markdown- oder Word-Dokumente
+azwriter-import-filter = Markdown-, Word- oder OpenDocument-Dokumente
 azwriter-import-failed = { $name } konnte nicht importiert werden: { $why }
 azwriter-import-gone = { $name } gibt es nicht mehr.
 azwriter-import-unread = { $name } konnte nicht gelesen werden: { $why }

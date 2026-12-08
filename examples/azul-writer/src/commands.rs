@@ -180,13 +180,13 @@ fn pdf_bytes(doc: &DocumentModel, info: &CallbackInfo) -> Option<Vec<u8>> {
 /// The import dialog's filter: Markdown and Word files.
 fn import_filter() -> OptionFileTypeList {
     OptionFileTypeList::Some(FileTypeList {
-        document_types: ["*.md", "*.docx", "*.docm", "*.dotx", "*.dotm", "*.doc", "*.dot"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
+        document_types: ["*.md", "*.docx", "*.docm", "*.dotx", "*.dotm", "*.doc", "*.dot", "*.odt", "*.ott"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
         document_descriptor: azul_appkit::l10n::label("azwriter-import-filter"),
     })
 }
 
-/// The extensions of the Word files the app opens: documents, macro-enabled files, templates, and the old binary form.
-const WORD_EXTENSIONS: [&str; 6] = ["docx", "docm", "dotx", "dotm", "doc", "dot"];
+/// The extensions of the Word files the app opens: documents, macro-enabled files, templates, the old binary form, and OpenDocument text.
+const WORD_EXTENSIONS: [&str; 8] = ["docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott"];
 
 /// Whether `bytes` are an Office file and not text: a zip package, or a compound file (the old formats and files with a password).
 fn looks_like_office(bytes: &[u8]) -> bool {

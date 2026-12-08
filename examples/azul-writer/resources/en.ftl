@@ -54,7 +54,7 @@ azwriter-info-counts-unsaved = { $words } words, { $pages ->
    *[other] { $pages } pages
  } - unsaved changes
 azwriter-delete = Delete
-azwriter-new-what = A blank document, or a Markdown or Word file to import as a new document.
+azwriter-new-what = A blank document, or a Markdown, Word or OpenDocument file to import as a new document.
 azwriter-import-file = Import a file
 azwriter-no-documents = There are no documents yet.
 azwriter-doc-row = { $title }  ({ $words } words)
@@ -129,7 +129,7 @@ azwriter-settings = Settings
 azwriter-page-about = About
 azwriter-nothing-to-undo = Nothing to undo
 azwriter-nothing-to-redo = Nothing to redo
-azwriter-import-filter = Markdown or Word documents
+azwriter-import-filter = Markdown, Word or OpenDocument documents
 azwriter-import-failed = { $name } could not be imported: { $why }
 azwriter-import-gone = { $name } is gone.
 azwriter-import-unread = { $name } could not be read: { $why }
