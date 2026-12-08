@@ -308,6 +308,19 @@ extensions = ["dotm"]
 mime = ["application/vnd.ms-word.template.macroEnabled.12"]
 uti = "org.openxmlformats.wordprocessingml.template.macroenabled"
 
+[[app.documents]]
+name = "OpenDocument text"
+role = "viewer"
+extensions = ["odt"]
+mime = ["application/vnd.oasis.opendocument.text"]
+uti = "org.oasis-open.opendocument.text"
+
+[[app.documents]]
+name = "OpenDocument text template"
+role = "viewer"
+extensions = ["ott"]
+mime = ["application/vnd.oasis.opendocument.text-template"]
+
 [[app]]
 package = "AzCompanion"
 group = "Utilities"
@@ -717,6 +730,25 @@ extensions = ["xltm"]
 mime = ["application/vnd.ms-excel.template.macroEnabled.12"]
 uti = "org.openxmlformats.spreadsheetml.template.macroenabled"
 
+[[app.documents]]
+name = "Excel binary workbook"
+role = "viewer"
+extensions = ["xlsb"]
+mime = ["application/vnd.ms-excel.sheet.binary.macroEnabled.12"]
+
+[[app.documents]]
+name = "OpenDocument spreadsheet"
+role = "viewer"
+extensions = ["ods"]
+mime = ["application/vnd.oasis.opendocument.spreadsheet"]
+uti = "org.oasis-open.opendocument.spreadsheet"
+
+[[app.documents]]
+name = "OpenDocument spreadsheet template"
+role = "viewer"
+extensions = ["ots"]
+mime = ["application/vnd.oasis.opendocument.spreadsheet-template"]
+
 # A CSV or TSV table opens as a new workbook (the app pastes it into an empty one); saving it makes it an .xlsx of the app's own folder.
 [[app.documents]]
 name = "CSV table"
@@ -807,6 +839,19 @@ role = "viewer"
 extensions = ["potm"]
 mime = ["application/vnd.ms-powerpoint.template.macroEnabled.12"]
 uti = "org.openxmlformats.presentationml.template.macroenabled"
+
+[[app.documents]]
+name = "OpenDocument presentation"
+role = "viewer"
+extensions = ["odp"]
+mime = ["application/vnd.oasis.opendocument.presentation"]
+uti = "org.oasis-open.opendocument.presentation"
+
+[[app.documents]]
+name = "OpenDocument presentation template"
+role = "viewer"
+extensions = ["otp"]
+mime = ["application/vnd.oasis.opendocument.presentation-template"]
 
 [[app]]
 package = "AzTasks"

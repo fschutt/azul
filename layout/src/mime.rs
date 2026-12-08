@@ -57,6 +57,10 @@ static TABLE: &[(&str, &str)] = &[
     ("odt", "application/vnd.oasis.opendocument.text"),
     ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
     ("odp", "application/vnd.oasis.opendocument.presentation"),
+    ("ott", "application/vnd.oasis.opendocument.text-template"),
+    ("ots", "application/vnd.oasis.opendocument.spreadsheet-template"),
+    ("otp", "application/vnd.oasis.opendocument.presentation-template"),
+    ("xlsb", "application/vnd.ms-excel.sheet.binary.macroEnabled.12"),
     // calendar, contacts, mail, places
     ("ics", "text/calendar"),
     ("vcf", "text/vcard"),
