@@ -654,9 +654,11 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
     assert_eq!(html.matches("<span class=\"command\">").count(), commands, "one row for each command");
     assert!(html.contains("data-copy=\"azci plan --os linux -- "), "a command has its Copy button: {html}");
     assert!(html.contains("<script>") && html.contains("data-copy"), "the page loads the script that copies a command");
-    // no private host name, address, key or amount
+    // no private host name, address, key or amount in the page body
+    // (`logo.svg` in the nav contains `110.58`, which would match `"10."`).
+    let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
     for private in ["srv1", "srv2", "mac-mini", "gh-ubuntu", "anna-laptop", "pixel8", "10.", "EUR", "$ 0"] {
-        assert!(!html.contains(private), "{private}");
+        assert!(!body.contains(private), "{private}");
     }
 }
 
@@ -698,15 +700,16 @@ fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_
 #[test]
 fn the_page_of_sharedot_pages_shows_diagrams_and_no_code_block() {
     let html = written("pages");
+    let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
     for code in ["<pre", "<code", "code-panel", "install-commands", "copy-btn", "example-code", "data-copy"] {
-        assert!(!html.contains(code), "the page has no code block: {code}");
+        assert!(!body.contains(code), "the page has no code block: {code}");
     }
     let data = data_of("pages");
     let diagrams = data.features.iter().filter(|f| f.diagram.is_some()).count();
     assert_eq!(diagrams, 3, "publish, link or proxy, domain and certificate");
     assert_eq!(html.matches("<svg class=\"dg-svg\"").count(), diagrams);
     assert!(html.contains("<div class=\"feature-code\">\n<svg"), "a diagram takes the right column");
-    assert!(!html.contains("navigator.clipboard"), "no script that copies a command");
+    assert!(!body.contains("navigator.clipboard"), "no script that copies a command");
     assert!(!html.contains("AzPageProxy"), "the proxy is not named");
 }
 

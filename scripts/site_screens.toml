@@ -529,6 +529,27 @@ platforms = ["desktop", "mobile"]
 app_bytes = 500000
 
 [[app.scene]]
+platform = "mobile"
+name = "Start"
+key = "start"
+strip = false
+alt = "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Waiting room"
+key = "waiting"
+strip = false
+alt = "The waiting room on a phone with the switches for the microphone and the camera."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
+
+[[app.scene]]
 platform = "desktop"
 name = "Start"
 key = "start"
@@ -567,27 +588,6 @@ strip = false
 alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
 
-[[app.scene]]
-platform = "mobile"
-name = "Start"
-key = "start"
-strip = false
-alt = "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
-env = { AZMEET_FORM = "phone" }
-args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
-steps = [
-  { op = "azmeet_load_sample" },
-]
-
-[[app.scene]]
-platform = "mobile"
-name = "Waiting room"
-key = "waiting"
-strip = false
-alt = "The waiting room on a phone with the switches for the microphone and the camera."
-env = { AZMEET_FORM = "phone" }
-args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
-
 # ---------------------------------------------------------------------------------------------------
 # AzCalendar's Print page and its form for a new event are windows of their own on a desktop, and the picture of the main
 # window does not hold them. The two scenes put the window on a phone display first, which has one surface: both show
@@ -599,6 +599,14 @@ slug = "calendar"
 name = "AzCalendar"
 platforms = ["desktop", "mobile"]
 app_bytes = 500000
+
+[[app.scene]]
+platform = "mobile"
+name = "Week"
+key = "week"
+strip = false
+alt = "A week on a phone, with events in colors."
+env = { AZCAL_FORM = "phone" }
 
 [[app.scene]]
 platform = "desktop"
@@ -639,14 +647,6 @@ steps = [
   { op = "click", x = 810.0, y = 410.0 },
   { op = "text_input", text = "Planning call" },
 ]
-
-[[app.scene]]
-platform = "mobile"
-name = "Week"
-key = "week"
-strip = false
-alt = "A week on a phone, with events in colors."
-env = { AZCAL_FORM = "phone" }
 
 # ---------------------------------------------------------------------------------------------------
 # AzTasks: the sample has a reminder that is due at once and a notice that it added the samples. A scene clears both.

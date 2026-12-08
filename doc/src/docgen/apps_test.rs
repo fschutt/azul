@@ -357,6 +357,21 @@ fn cards(text: &dyn Fn(&str) -> String) -> String {
     front_cards_html(&site_map(), Path::new("/nonexistent"), "0.2.0", text, &|_| None)
 }
 
+fn cards_with_screens(text: &dyn Fn(&str) -> String) -> String {
+    let map = site_map();
+    let dir = tempfile::tempdir().unwrap();
+    for f in map.front_apps.iter().filter(|f| !f.suite) {
+        let app_dir = dir.path().join(&f.slug);
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("screens.json"),
+            r#"{"screens":[{"id":"mobile-1","platform":"mobile","file":"mobile-1.webp","width":412,"height":891}]}"#,
+        )
+        .unwrap();
+    }
+    front_cards_html(&map, dir.path(), "0.2.0", text, &|_| None)
+}
+
 /// The heading of a card: the name and the Beta marker of the product.
 fn heading(name: &str) -> String {
     format!("<h3>{name} <span class=\"pill\">Beta</span></h3>")
@@ -364,7 +379,8 @@ fn heading(name: &str) -> String {
 
 #[test]
 fn an_entry_of_the_front_page_is_one_card_and_its_buttons_below_it() {
-    let html = cards(&|_| String::new());
+    assert!(!cards(&|_| String::new()).contains("class=\"shots\""), "no screens on disk: no strip");
+    let html = cards_with_screens(&|_| String::new());
     for (name, slug) in [
         ("Azlin Docs", "docs"),
         ("Azlin Sheets", "sheets"),
@@ -390,7 +406,7 @@ fn an_entry_of_the_front_page_is_one_card_and_its_buttons_below_it() {
 
 #[test]
 fn the_text_of_a_card_stands_above_its_strip() {
-    let html = cards(&|package| format!("<p>text of {package}</p>"));
+    let html = cards_with_screens(&|package| format!("<p>text of {package}</p>"));
     for package in ["AzWriter", "AzSheets", "AzShow"] {
         let text = format!("<p>text of {package}</p>");
         let entry = html
