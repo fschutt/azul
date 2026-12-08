@@ -14,7 +14,8 @@
 set -uxo pipefail
 platform="${1:?android or ios}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-out="demo-out/l10n"
+# ABSOLUTE: the Simulator's launchd opens `--stdout=<path>` itself, so a relative path is refused ("denied by service delegate (SBMainWorkspace)")
+out="$PWD/demo-out/l10n"
 mkdir -p "$out" demo-out/libs demo-out/apps demo-out/results
 failed=0
 
@@ -158,7 +159,8 @@ PY
       : >"$o"; : >"$e"
       xcrun simctl terminate "$udid" "$bid" >/dev/null 2>&1
       sleep 2
-      xcrun simctl launch --terminate-running-process --stdout="$o" --stderr="$e" "$udid" "$bid" "$@" >"$out/$row.launch.txt" 2>&1
+      xcrun simctl launch --terminate-running-process --stdout="$o" --stderr="$e" "$udid" "$bid" "$@" >"$out/$row.launch.txt" 2>&1 \
+        || { sleep 10; xcrun simctl launch --terminate-running-process --stdout="$o" --stderr="$e" "$udid" "$bid" "$@" >"$out/$row.launch.txt" 2>&1; }
       for _ in $(seq 1 45); do
         grep -aq 'AZSHEETS_DOC ' "$o" "$e" 2>/dev/null && break
         sleep 2
