@@ -160,3 +160,18 @@ fn a_row_carries_the_dom_id_it_was_given_in_the_list_and_in_the_rail() {
     assert_eq!(id_of(buttons[0]).as_deref(), Some("side-documents"));
     assert_eq!(id_of(buttons[1]), None);
 }
+
+#[test]
+fn a_row_with_a_tooltip_keeps_its_name_and_is_described_by_the_tooltip() {
+    let section = SidebarSection::create(AzString::from("Documents"))
+        .with_row(SidebarRow::create(AzString::from("Budget")).with_tooltip(AzString::from("Budget, Unsaved changes")).with_tag(1))
+        .with_row(SidebarRow::create(AzString::from("Plain")).with_tag(2))
+        .with_row(SidebarRow::create(AzString::from("Same")).with_tooltip(AzString::from("Same")).with_tag(3));
+    let dom = Sidebar::create().with_section(section).with_form(FormFactor::Desktop).with_state(SidebarState::Expanded).dom();
+    let rows = all(&dom, SIDEBAR_ROW_CLASS);
+    let info = |i: usize| rows[i].root.get_accessibility_info().expect("a name").clone();
+    assert_eq!(info(0).accessibility_name.as_ref().map(|n| n.as_str()), Some("Budget"), "the name stays the label");
+    assert_eq!(info(0).description.as_ref().map(|d| d.as_str()), Some("Budget, Unsaved changes"));
+    assert!(info(1).description.is_none(), "no tooltip: nothing to add");
+    assert!(info(2).description.is_none(), "a tooltip that is the label adds nothing");
+}

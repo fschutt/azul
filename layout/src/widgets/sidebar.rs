@@ -2151,6 +2151,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::OutlineItem,
             accessibility_name: azul_css::OptionString::Some(row.label.clone()),
+            description: row_description(row),
             states: AccessibilityStateVec::from_vec(states),
             ..Default::default()
         })
@@ -2179,6 +2180,17 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         ));
     }
     on_all(node, list)
+}
+
+/// What a screen reader says after an expanded row's name: the row's tooltip, when it has one that says more than the label (an open
+/// document's "Budget, Unsaved changes"). The name stays the label.
+fn row_description(row: &SidebarRow) -> azul_css::OptionString {
+    let tip = row.tooltip.as_str();
+    if tip.is_empty() || tip == row.label.as_str() {
+        azul_css::OptionString::None
+    } else {
+        azul_css::OptionString::Some(row.tooltip.clone())
+    }
 }
 
 /// The event `kind` about row `row` at place `index`.
