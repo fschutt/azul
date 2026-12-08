@@ -295,11 +295,24 @@ impl SiteMap {
                     app.name, app.slug
                 ));
             }
-            if app.web.as_ref().is_some_and(|w| !w.starts_with("https://")) {
+            if app.slug.starts_with("az") {
                 problems.push(format!(
-                    "the web version of the front app `{}` is an https:// address",
-                    app.name
+                    "the slug of the front app `{}`, `{}`, has no `az` prefix: `/apps/docs`, not `/apps/azdocs`",
+                    app.name, app.slug
                 ));
+            }
+            if let Some(web) = &app.web {
+                if !web.starts_with("https://") {
+                    problems.push(format!(
+                        "the web version of the front app `{}` is an https:// address",
+                        app.name
+                    ));
+                } else if *web != format!("https://{}.azlin.io", app.slug) {
+                    problems.push(format!(
+                        "the web version of the front app `{}` is `https://{}.azlin.io`, not `{web}`",
+                        app.name, app.slug
+                    ));
+                }
             }
         }
         let mut paths: BTreeSet<&str> = BTreeSet::new();

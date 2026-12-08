@@ -421,11 +421,11 @@ fn front(name: &str, slug: &str, extra: &str) -> String {
 
 #[test]
 fn a_front_app_can_be_the_app_of_the_suite_with_a_web_version() {
-    let text = front("Hub", "hub", "suite = true\nweb = \"https://hub.example.org\"\n") + &front("Docs", "docs", "");
+    let text = front("Hub", "hub", "suite = true\nweb = \"https://hub.azlin.io\"\n") + &front("Docs", "docs", "");
     assert!(with_app_groups(&text).is_empty());
     let map = SiteMap::parse(&format!("{SMALL}\n{text}")).unwrap();
     assert_eq!(map.suite_app().map(|f| f.name.as_str()), Some("Hub"));
-    assert_eq!(map.suite_app().and_then(|f| f.web.as_deref()), Some("https://hub.example.org"));
+    assert_eq!(map.suite_app().and_then(|f| f.web.as_deref()), Some("https://hub.azlin.io"));
     assert!(SiteMap::parse(SMALL).unwrap().suite_app().is_none(), "the map has none by default");
 }
 
@@ -439,6 +439,10 @@ fn only_one_front_app_is_the_app_of_the_suite() {
 fn the_web_version_of_a_front_app_is_an_https_address_and_its_slug_lowercase_words() {
     let http = front("Hub", "hub", "web = \"http://hub.example.org\"\n");
     assert!(mentions(&with_app_groups(&http), "is an https:// address"));
+    let elsewhere = front("Hub", "hub", "web = \"https://hub.example.org\"\n");
+    assert!(mentions(&with_app_groups(&elsewhere), "is `https://hub.azlin.io`"));
+    let prefixed = front("Hub", "azhub", "");
+    assert!(mentions(&with_app_groups(&prefixed), "has no `az` prefix"));
     let upper = front("Hub", "Hub", "");
     assert!(mentions(&with_app_groups(&upper), "is lowercase words with hyphens"));
     let empty = front("Hub", "", "");

@@ -492,8 +492,8 @@ def cmd_scenarios(m, out, only=None, dump=None):
 
 def cmd_explore(m, out, packages, platforms=PLATFORMS):
     """Scenarios that look at apps: the window as a scene of each platform would have it, a picture, and the HTML and the
-    accessibility tree of the window printed into the log of the run. The slug of an app is its package in lowercase and
-    the scene id is the platform. An app without a phone build gets no phone scenario."""
+    accessibility tree of the window printed into the log of the run. The slug of an app is its package without the Az, in lowercase
+    (`/apps/mail`, not `/apps/azmail`), and the scene id is the platform. An app without a phone build gets no phone scenario."""
     out = pathlib.Path(out)
     listed = demo_apps()
     plan, errors = [], []
@@ -505,7 +505,7 @@ def cmd_explore(m, out, packages, platforms=PLATFORMS):
         if "linux" not in entry.get("platforms", []):
             errors.append("%s is not built for linux, where the pictures are taken" % package)
             continue
-        slug = package.lower()
+        slug = (package[2:] if package.startswith("Az") and package[2:3].isupper() else package).lower()
         has_phone = any(p in entry.get("platforms", []) for p in ("android", "ios"))
         for platform in platforms:
             if platform == "mobile" and not has_phone:

@@ -12,7 +12,7 @@ product = "ci"
 
 [[page.button]]
 label = "Download AzDrive"
-href = "/apps/azdrive"
+href = "/apps/drive"
 
 [[page.feature]]
 name = "What WASM CI is"

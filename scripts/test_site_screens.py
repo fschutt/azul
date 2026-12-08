@@ -443,15 +443,15 @@ class Explore(unittest.TestCase):
     def test_an_app_with_a_phone_build_gets_a_scenario_for_each_platform(self):
         code, plan, files = self.explore(["AzMail"])
         self.assertEqual(code, 0)
-        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("azmail", "mobile"), ("azmail", "desktop")])
-        ops = [s["op"] for s in files["azmail/mobile.json"][0]["steps"]]
+        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("mail", "mobile"), ("mail", "desktop")])
+        ops = [s["op"] for s in files["mail/mobile.json"][0]["steps"]]
         self.assertEqual(ops[-5:], ["get_html_string", "print_response", "get_accessibility_tree", "print_response", "take_screenshot"])
         self.assertEqual(plan[0]["args"][:3], ["--sample", "--size", "40x88"])
 
     def test_an_app_without_a_phone_build_gets_a_desktop_scenario_only(self):
         code, plan, _ = self.explore(["AzTerm"])
         self.assertEqual(code, 0)
-        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("azterm", "desktop")])
+        self.assertEqual([(p["slug"], p["scene"]) for p in plan], [("term", "desktop")])
 
     def test_an_app_that_is_not_built_for_linux_or_not_listed_is_named(self):
         err = io.StringIO()
@@ -464,11 +464,11 @@ class Explore(unittest.TestCase):
         _, plan, _ = self.explore(["AzCalendar", "AzTasks", "AzMail"])
         by_slug = {p["slug"]: p for p in plan if p["scene"] == "desktop"}
         # AzCalendar takes no --size (the scenario's resize steps give the window) and keeps its data in --data
-        self.assertEqual(by_slug["azcalendar"]["args"], ["--sample", "--theme", "flora", "--mode", "light"])
-        self.assertEqual(by_slug["azcalendar"]["data_switch"], "--data")
-        self.assertEqual(by_slug["aztasks"]["args"][:3], ["--sample", "--size", "120x70"])
-        self.assertEqual(by_slug["aztasks"]["data_switch"], "--data")
-        self.assertEqual(by_slug["azmail"]["data_switch"], "--data-dir")
+        self.assertEqual(by_slug["calendar"]["args"], ["--sample", "--theme", "flora", "--mode", "light"])
+        self.assertEqual(by_slug["calendar"]["data_switch"], "--data")
+        self.assertEqual(by_slug["tasks"]["args"][:3], ["--sample", "--size", "120x70"])
+        self.assertEqual(by_slug["tasks"]["data_switch"], "--data")
+        self.assertEqual(by_slug["mail"]["data_switch"], "--data-dir")
 
     @unittest.skipUnless((ss.ROOT / "examples").is_dir(), "the apps' sources are not in this tree")
     def test_the_command_line_table_agrees_with_the_args_of_the_apps(self):

@@ -4037,7 +4037,7 @@ body.nav-open .fl-beta { visibility: hidden; }
 .ws-steps .ws-file { color: var(--fl-code-fg); opacity: 0.75; }
 .ws-steps a:not(.btn) { color: var(--fl-code-fg); text-decoration: underline; text-underline-offset: 3px; }
 .ws-steps a:not(.btn):hover { color: #FFFDF6; }
-.ws-steps .ws-web + span { margin-left: 4px; }
+.ws-steps .app-web { margin-left: 0; }
 /* The text of the apps comes from api.json: a column of readable width. */
 .app-copy { max-width: 46em; }
 .app-copy ul { padding-left: 1.2em; }

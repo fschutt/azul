@@ -41,8 +41,8 @@ fn esc(s: &str) -> String {
 /// The name of an app on the pages: without the `Az` of its package name (`AzMeet` is `Meet`).
 ///
 /// The full name stays where it is a technical name: the package, the files and the names of the
-/// downloads, and the addresses. Only an `Az` that starts a second word of capitals is cut, so
-/// `Azlin Docs` keeps its name.
+/// downloads. The addresses of the pages have no `Az` either, see [`slug`]. Only an `Az` that
+/// starts a second word of capitals is cut, so `Azlin Docs` keeps its name.
 pub fn short_name(name: &str) -> &str {
     match name.strip_prefix("Az") {
         Some(rest) if rest.chars().next().is_some_and(char::is_uppercase) => rest,
@@ -50,13 +50,13 @@ pub fn short_name(name: &str) -> &str {
     }
 }
 
-/// The address of an app under `/apps`: the slug of its front page card, else its package in
-/// lower case.
+/// The address of an app under `/apps`: the slug of its front page card, else its package name
+/// without the `Az`, in lower case (`AzReview` is `/apps/review`). No address has the `Az`.
 pub fn slug(map: &SiteMap, app: &App) -> String {
     map.front_apps
         .iter()
         .find(|f| f.package == app.package)
-        .map_or_else(|| app.package.to_lowercase(), |f| f.slug.clone())
+        .map_or_else(|| short_name(&app.package).to_lowercase(), |f| f.slug.clone())
 }
 
 /// The app of the suite, when `app` is it.
@@ -460,8 +460,8 @@ fn suite_panel_html(suite: &FrontApp, app: &App, version: &str) -> String {
     }
     if let Some(web) = &suite.web {
         out.push_str(&format!(
-            "<div class=\"install-step\"><a class=\"ws-web\" href=\"{}\" rel=\"noopener\">Web version</a><span aria-hidden=\"true\">&#8599;</span></div>\n",
-            esc(web)
+            "<div class=\"install-step\">{}</div>\n",
+            app_copy::web_link_html(&suite.name, web)
         ));
     }
     out.push_str(&format!(

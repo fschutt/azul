@@ -205,7 +205,7 @@ fn the_ci_page_leads_to_the_azdrive_page() {
     let written = pages(&map());
     let (_, html) = written.iter().find(|(p, _)| p == "ci").expect("the page of WASM CI");
     assert!(
-        html.contains("<a class=\"btn btn-primary\" href=\"/apps/azdrive\">Download AzDrive</a>"),
+        html.contains("<a class=\"btn btn-primary\" href=\"/apps/drive\">Download AzDrive</a>"),
         "{html}"
     );
 }

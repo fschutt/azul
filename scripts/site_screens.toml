@@ -287,7 +287,7 @@ steps = [
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzNotes"
-slug = "aznotes"
+slug = "notes"
 name = "AzNotes"
 platforms = ["desktop"]
 app_bytes = 400000
@@ -339,7 +339,7 @@ steps = [
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzContacts"
-slug = "azcontacts"
+slug = "contacts"
 name = "AzContacts"
 platforms = ["desktop"]
 app_bytes = 400000
@@ -370,7 +370,7 @@ args = ["--screen", "duplicates"]
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzMail"
-slug = "azmail"
+slug = "mail"
 name = "Azlin Mail"
 # The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
@@ -428,7 +428,7 @@ steps = [
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzMeet"
-slug = "azmeet"
+slug = "meet"
 name = "AzMeet"
 platforms = ["desktop"]
 app_bytes = 500000
@@ -454,7 +454,7 @@ args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzCalendar"
-slug = "azcalendar"
+slug = "calendar"
 name = "AzCalendar"
 platforms = ["desktop"]
 app_bytes = 500000
@@ -479,7 +479,7 @@ args = ["--screen", "month"]
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzTasks"
-slug = "aztasks"
+slug = "tasks"
 name = "AzTasks"
 platforms = ["desktop"]
 app_bytes = 600000

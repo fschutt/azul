@@ -291,17 +291,17 @@ name = "Reader"
 [[front_app]]
 name = "Drive"
 package = "AzDrive"
-slug = "azdrive"
+slug = "drive"
 
 [[front_app]]
 name = "Mail"
 package = "AzMail"
-slug = "azmail"
+slug = "mail"
 
 [[front_app]]
 name = "Meet"
 package = "AzMeet"
-slug = "azmeet"
+slug = "meet"
 
 [[front_app]]
 name = "Azlin Docs"
@@ -321,19 +321,19 @@ slug = "present"
 [[front_app]]
 name = "Calendar"
 package = "AzCalendar"
-slug = "azcalendar"
+slug = "calendar"
 
 [[front_app]]
 name = "Notes"
 package = "AzNotes"
-slug = "aznotes"
+slug = "notes"
 
 [[front_app]]
 name = "Tasks"
 package = "AzTasks"
-slug = "aztasks"
+slug = "tasks"
 
 [[front_app]]
 name = "Contacts"
 package = "AzContacts"
-slug = "azcontacts"
+slug = "contacts"
