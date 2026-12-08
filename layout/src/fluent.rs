@@ -377,6 +377,43 @@ pub struct FluentLocalizerHandle {
     pub run_destructor: bool,
 }
 
+/// The words a thread says until this drops (`FluentLocalizerHandle::enter_words`).
+///
+/// - The engine's own slot of "the words of what runs on this thread", the one a callback and a layout pass have set for them; dropping the guard puts back what was there before.
+/// - Belongs to the thread that made it: drop it there, and in the opposite order of the guards made after it.
+#[repr(C)]
+pub struct FluentWordsGuard {
+    /// Opaque owned record of the thread's previous words.
+    pub ptr: *mut core::ffi::c_void,
+    /// Whether dropping this guard puts the previous words back (cleared by the drop itself).
+    pub run_destructor: bool,
+}
+
+impl FluentWordsGuard {
+    fn of(invocation: azul_core::host_invoker::Invocation) -> Self {
+        Self {
+            ptr: Box::into_raw(Box::new(invocation)).cast(),
+            run_destructor: true,
+        }
+    }
+}
+
+impl Drop for FluentWordsGuard {
+    fn drop(&mut self) {
+        if self.run_destructor && !self.ptr.is_null() {
+            self.run_destructor = false;
+            // SAFETY: `ptr` came from `Box::into_raw` of an `Invocation` in `of`, and is dropped once.
+            drop(unsafe { Box::from_raw(self.ptr.cast::<azul_core::host_invoker::Invocation>()) });
+        }
+    }
+}
+
+impl core::fmt::Debug for FluentWordsGuard {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FluentWordsGuard").finish_non_exhaustive()
+    }
+}
+
 unsafe impl Send for FluentLocalizerHandle {}
 unsafe impl Sync for FluentLocalizerHandle {}
 
@@ -488,6 +525,48 @@ impl FluentLocalizerHandle {
             Some(words) => OptionString::Some(words.locale.clone()),
             None => OptionString::None,
         }
+    }
+
+    /// Says this localizer's words in `locale` for whatever runs on this thread, until the returned guard drops.
+    ///
+    /// - For code that runs with no window of its own and still says words with `t()` and the like: an app's `start()` (it runs before the first window exists), a worker thread that was handed the words of the thread that started it, a test.
+    /// - A callback and a layout pass have their window's words set by the engine; this is the same slot, so inside one the guard says its words over the window's until it drops.
+    /// - Guards nest and must drop in the opposite order they were made, on the thread that made them.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP 47 language tag the words are said in (for example `"de-DE"`).
+    ///
+    /// # Returns
+    ///
+    /// The guard: the words are said until it drops.
+    #[must_use]
+    pub fn enter_words(&self, locale: &str) -> FluentWordsGuard {
+        let words = azul_core::host_invoker::CallbackWords {
+            locale: AzString::from(locale),
+            localizer: Some(alloc::sync::Arc::new(self.clone())),
+        };
+        FluentWordsGuard::of(azul_core::host_invoker::enter_words(words))
+    }
+
+    /// Writes `message` to the diagnostics, once per `key`: a finding that was told before says nothing.
+    ///
+    /// For a word that was asked for where no window's words reach (a thread no one gave the words to): the app is told once and not at every frame.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - What the finding is about, the same for every time it happens (for example the message key).
+    /// * `message` - The line to write, the first time.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the line was written, `false` if this key was told before.
+    pub fn report_once(key: &str, message: &str) -> bool {
+        use core::hash::{Hash, Hasher};
+        let mut hasher = azul_core::hash::DefaultHasher::default();
+        "fluent-report-once".hash(&mut hasher);
+        key.hash(&mut hasher);
+        azul_core::diagnostics::emit_once(hasher.finish(), || message.to_string())
     }
 
     /// A localizer over an app's `(locale, .ftl source)` pairs

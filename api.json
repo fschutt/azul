@@ -262838,6 +262838,65 @@
                                 },
                                 "fn_body": "azul_layout::fluent::FluentLocalizerHandle::locale_of_running_callback()"
                             },
+                            "enter_words": {
+                                "doc": [
+                                    "Says this localizer's words in `locale` for whatever runs on this thread, until the returned guard drops.",
+                                    "",
+                                    "- For code that runs with no window of its own and still says words with `t()` and the like: an app's `start()` (it runs before the first window exists), a worker thread that was handed the words of the thread that started it, a test.",
+                                    "- A callback and a layout pass have their window's words set by the engine; this is the same slot, so inside one the guard says its words over the window's until it drops.",
+                                    "- Guards nest and must drop in the opposite order they were made, on the thread that made them."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "locale": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "locale": [
+                                        "BCP 47 language tag the words are said in (for example `\"de-DE\"`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "FluentWordsGuard",
+                                    "doc": [
+                                        "The guard: the words are said until it drops."
+                                    ]
+                                },
+                                "fn_body": "object.enter_words(locale.as_str())"
+                            },
+                            "report_once": {
+                                "doc": [
+                                    "Writes `message` to the diagnostics, once per `key`: a finding that was told before says nothing.",
+                                    "",
+                                    "For a word that was asked for where no window's words reach (a thread no one gave the words to): the app is told once and not at every frame."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "key": "String"
+                                    },
+                                    {
+                                        "message": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "key": [
+                                        "What the finding is about, the same for every time it happens (for example the message key)."
+                                    ],
+                                    "message": [
+                                        "The line to write, the first time."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`true` if the line was written, `false` if this key was told before."
+                                    ]
+                                },
+                                "fn_body": "azul_layout::fluent::FluentLocalizerHandle::report_once(key.as_str(), message.as_str())"
+                            },
                             "get_default_locale": {
                                 "doc": [
                                     "Get the default locale string."
@@ -263077,6 +263136,37 @@
                                 "fn_body": "object.clear_all()"
                             }
                         },
+                        "repr": "C"
+                    },
+                    "FluentWordsGuard": {
+                        "doc": [
+                            "The words a thread says until this drops (`FluentLocalizerHandle::enter_words`).",
+                            "",
+                            "- The engine's own slot of \"the words of what runs on this thread\", the one a callback and a layout pass have set for them; dropping the guard puts back what was there before.",
+                            "- Belongs to the thread that made it: drop it there, and in the opposite order of the guards made after it."
+                        ],
+                        "external": "azul_layout::fluent::FluentWordsGuard",
+                        "custom_impls": [
+                            "Debug",
+                            "Drop"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "c_void",
+                                    "ref_kind": "mutptr",
+                                    "doc": [
+                                        "Opaque owned record of the thread's previous words."
+                                    ]
+                                },
+                                "run_destructor": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether dropping this guard puts the previous words back (cleared by the drop itself)."
+                                    ]
+                                }
+                            }
+                        ],
                         "repr": "C"
                     },
                     "FluentLoadErrorVecSlice": {
