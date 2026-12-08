@@ -8183,26 +8183,27 @@
                     "AzNotes is a notes app.",
                     "Every note is a Markdown file in your data folder. Its first line is its title, and the #tags in its text are its tags.",
                     "",
-                    "- Folders that can nest, a Pinned list, tags and a Trash.",
-                    "- Search as you type over title, text, tags and folder. Sort by date modified, date created or title.",
-                    "- A rich-text editor with a formatting bar. Type # or - or 1. or [ ] at the start of a line for headings and lists.",
+                    "- A sidebar with the notebooks as a tree, a Pinned list, tags and a Trash.",
+                    "- A bar that searches as you type over title, text, tags and notebook. Sort the pages by date modified, date created or title.",
+                    "- A rich-text editor with its formatting on the ribbon. Type # or - or 1. or [ ] at the start of a line for headings and lists.",
                     "- Autosave, and a version of the note for each save.",
-                    "- Drop pictures on the window to put them into the open note.",
-                    "- A command palette on Ctrl+K to open a note, move it or run a command.",
-                    "- Export a note as PDF or as Markdown.",
+                    "- Drop pictures on the window to put them into the open note. Drop a Markdown or text file to make it a page.",
+                    "- Ctrl+F (Cmd+F on a Mac) puts the keyboard in the bar. A line that starts with / is a command. It opens a page, moves it, shows a notebook or a tag, or switches the theme.",
+                    "- Export a note as PDF, as Markdown or as plain text.",
                     "- Edit the files in any editor. AzNotes reads them again."
                 ],
                 "sections": [
                     {
-                        "title": "Notes in folders",
+                        "title": "Notes in notebooks",
                         "text": [
-                            "Folders can nest. Pinned notes come first. The tags are the words with a hash sign in your text."
+                            "The sidebar shows the notebooks as a tree and the pages of the one you pick. Pinned pages come first.",
+                            "The tags are the words with a hash sign in your text."
                         ],
                         "shots": [
                             {
                                 "scene": "folders",
                                 "device": "desktop",
-                                "alt": "The notes window with folders and tags at the left, a list of notes and an open note."
+                                "alt": "The notes window with the notebooks and tags at the left, the pages of the chosen notebook under them and the open page."
                             }
                         ]
                     },
@@ -8222,13 +8223,13 @@
                     {
                         "title": "Search as you type",
                         "text": [
-                            "The search box looks through the title, the text, the tags and the folder as you type."
+                            "The bar looks through the title, the text, the tags and the notebook as you type. The sidebar lists the matching pages."
                         ],
                         "shots": [
                             {
                                 "scene": "search",
                                 "device": "desktop",
-                                "alt": "The note list narrowed by a word in the search box."
+                                "alt": "The pages narrowed by a word typed in the search line, listed at the left as results for the word."
                             }
                         ]
                     },
@@ -8252,19 +8253,24 @@
                     "- Start AzNotes.",
                     "- Press Ctrl+N (Cmd+N on a Mac) for a new note. Type in the editor. The first line is the title.",
                     "- Write #idea in the text to tag the note.",
-                    "- Choose New folder to make a folder. Type a path such as `Work/Ideas` for a folder inside another.",
+                    "- Choose New notebook from the three dots beside the title on the File tab, or type `/new notebook` in the bar. Type a path such as `Work/Ideas` for a notebook inside another.",
                     "- AzNotes saves a short while after you stop typing. It also saves when you open another note and when you close the window.",
                     "",
                     "## The window",
                     "",
-                    "- The left pane lists All notes, Pinned, Trash, your folders as a tree with counts, and your tags.",
-                    "- The note list shows the notes of the folder or tag you picked. Pinned notes come first. The rest sit under date headings.",
-                    "- The search box above the list searches as you type. Arrange by sets date modified, date created or title.",
-                    "- The editor pane has a formatting bar and the text. The status shows Saving, Saved, or why a note was not saved.",
-                    "- Pin, Export as PDF, Export as Markdown and Move to Trash are buttons above the note.",
+                    "- The sidebar lists All pages, Pinned and Trash, your notebooks as a tree with counts, the pages of the one you picked, and your tags.",
+                    "- The pages of the notebook or tag you picked are listed in the sidebar. Pinned pages come first and show a pin. The rest follow the sort you chose.",
+                    "- The bar on the Home tab searches the pages as you type, whatever the notebook. The sidebar lists the matches as Results for the words. The bar counts them, and Enter opens the next one.",
+                    "- The View tab sorts the pages by date modified, date created or title, and sets the direction.",
+                    "- The page fills the window. Its text flows in a column, and the first line is its title.",
+                    "- The Home tab has the groups Page, Undo, Format, Styles and Lists. Page has New page, Pin, Move, History and Trash.",
+                    "- The Insert tab has Link, Code block and Horizontal rule.",
+                    "- The status line shows the number of pages, the words of the open page, and Saving, Saved, or why a page was not saved.",
+                    "- The File tab shows the notebook over the title of the page. A small button after the title holds the page's info, its tags and its links.",
+                    "- The three dots beside the title hold New page, New notebook, Import a file, Export as PDF, Export as Markdown, Export as plain text, Version history, the shortcuts, the settings, About and Close.",
                     "- Version history shows the versions of a note and the changes from a version to now. Restore this version brings one back. The note as it is now is kept.",
                     "- A note in the Trash can be restored. Delete forever removes its file, its pictures and its versions.",
-                    "- Ctrl+K opens the command palette. It opens a note, moves the open note to a folder, shows a list, and switches the theme and the mode.",
+                    "- Ctrl+F puts the keyboard in the bar. A line that starts with `/` is a command. Commands open a page, move the open page to a notebook, show a notebook or a tag, sort the pages, and switch the theme and the mode.",
                     "- The settings have the pages Editor and Storage. Editor sets the text size. Storage sets how long AzNotes waits before it saves, and how often it keeps a version.",
                     "",
                     "## Files and formats",
@@ -8273,6 +8279,7 @@
                     "- Headings, bold, italic, underline, strikethrough, inline code, links, quotes, code blocks, horizontal rules and bulleted, numbered and check lists.",
                     "- Type `#`, `##` or `###` for a heading, `-` for a bullet, `1.` for a number, `[ ]` for a check item and `>` for a quote.",
                     "- Pictures dropped on the window go next to the note. AzNotes takes png, jpg, gif, webp, bmp and tif files.",
+                    "- A Markdown or text file dropped on the window, or chosen with Import a file, becomes a page of the shown notebook. AzNotes reads md, markdown and txt files of up to 4 MiB, 50 at a time.",
                     "- Export as PDF makes an A4 file. Export as Markdown saves the note as it is on disk.",
                     "- Text that reads from right to left, such as Arabic, stands on the right.",
                     "",
@@ -8280,7 +8287,7 @@
                     "",
                     "Ctrl is Cmd on a Mac.",
                     "",
-                    "- Ctrl+N: new note. Ctrl+K: command palette.",
+                    "- Ctrl+N: new note. Ctrl+F: the bar, which searches and takes commands.",
                     "- Ctrl+S: save now and keep a version.",
                     "- Ctrl+Shift+P: pin or unpin the note. Ctrl+Shift+H: version history.",
                     "- Escape: close a sheet or leave the history.",
@@ -8304,8 +8311,8 @@
                     "",
                     "Inside that folder:",
                     "",
-                    "- Each note is `<folder>/<id>.md`. The id is random.",
-                    "- Pictures are in `<folder>/<id>/assets/`.",
+                    "- Each note is `<notebook>/<id>.md`. The id is random.",
+                    "- Pictures are in `<notebook>/<id>/assets/`.",
                     "- Versions are in `.history/<id>/`.",
                     "- Deleted notes are in `.trash/`.",
                     "- `settings.json` holds the theme, the light or dark mode, the language and the settings of AzNotes.",
@@ -8319,6 +8326,11 @@
                         "version": "0.2.0",
                         "notes": [
                             "0.2.0 is the first release. These are the changes that led to it.",
+                            "",
+                            "### December 2026",
+                            "",
+                            "- The window shows the page and nothing else. The sidebar lists the notebooks, the pages and the tags.",
+                            "- One bar searches the pages and runs commands. It replaces the note list and the command palette.",
                             "",
                             "### October 2026",
                             "",
@@ -8345,19 +8357,20 @@
                     "AzContacts is an address book.",
                     "Every contact is a vCard file in your data folder.",
                     "",
-                    "- Groups and Favorites in the left pane, with counts.",
+                    "- A sidebar with All contacts, Favorites, Possible duplicates, Recently added and your groups, with counts.",
+                    "- A bar that searches the contacts as you type. A line that starts with / is a command.",
                     "- A list with search, letter sections, an A-Z jump bar and avatars with initials or a photo. Sort by first or last name.",
                     "- A contact card with an edit form for names, photo, phones, emails and addresses with labels, birthday, company, web pages, notes and your own fields.",
                     "- Import vCard 3.0 and 4.0 files, and CSV files, with a preview.",
                     "- Export contacts as vCard 3.0 or 4.0.",
                     "- A finder for possible duplicates, and a screen to merge two contacts.",
-                    "- Copy a contact as vCard."
+                    "- Copy a contact as vCard. Print a contact or the list to a PDF file."
                 ],
                 "sections": [
                     {
                         "title": "Groups, search and favorites",
                         "text": [
-                            "Groups and favorites sit in the left pane. The search looks through every field and ignores case and accents."
+                            "Groups and favorites sit in the sidebar. The search looks through names, company, emails, phone numbers, groups and notes. It ignores case and accents."
                         ],
                         "shots": [
                             {
@@ -8376,7 +8389,7 @@
                             {
                                 "scene": "import",
                                 "device": "desktop",
-                                "alt": "The import preview of a CSV file with the columns, and each card marked as new or update."
+                                "alt": "The import preview of a CSV file with the columns, and each card marked as new or as a possible duplicate."
                             }
                         ]
                     },
@@ -8405,11 +8418,14 @@
                     "",
                     "## The window",
                     "",
-                    "- The left pane lists All contacts, Favorites, Possible duplicates and your groups. Each shows its count.",
-                    "- The list shows the contacts of the pane you picked. The search box looks through all the fields of a contact. Search ignores case and accents.",
+                    "- The sidebar lists All contacts, Favorites, Possible duplicates, Recently added and your groups. Each shows its count.",
+                    "- The list shows the contacts of the section you picked. The bar on the Home tab searches as you type. It looks through the names, the nickname, the company, the title, the emails, the phone numbers, the groups, the notes and your own fields. Search ignores case and accents.",
                     "- The list has a section for each letter. The A-Z bar jumps to a letter.",
-                    "- The card shows the picked contact. Edit, Favorite, Copy vCard, Export, Mail and Delete are the buttons above it.",
-                    "- Mail copies the contact's email address to the clipboard.",
+                    "- The card at the right shows the picked contact with its phone numbers and email addresses. Small buttons in its header open the addresses, the more fields, the groups, the notes and the file. The pen edits the contact.",
+                    "- The Home tab has New, Edit, Favorite, Delete, Call, Mail, Import and Merge duplicates.",
+                    "- The Share tab has Share, Copy vCard, Export contact, Export list, Print contact and Print list.",
+                    "- The View tab sets the sort order and shows or hides the card and the sidebar.",
+                    "- Call and Mail open the phone number or the email address with the program that the system uses for it.",
                     "- Delete asks first, and deletes the contact's file.",
                     "- The edit form has a name, a photo, phones, emails, addresses, a birthday, a company, web pages, notes, groups and more fields. Each phone, email and address has a label.",
                     "- The birthday can have no year. The form tells you when an email address or a date is not valid.",
@@ -8433,11 +8449,13 @@
                     "Ctrl is Cmd on a Mac.",
                     "",
                     "- Ctrl+N: new contact.",
+                    "- Ctrl+F: the bar, which searches the contacts and takes commands.",
                     "- Ctrl+E: edit the contact.",
                     "- Ctrl+S: save the contact you edit.",
                     "- Escape: cancel editing.",
                     "- Up and Down: the previous and the next contact in the list.",
                     "- Ctrl+I: import. Ctrl+Shift+E: export the list.",
+                    "- Ctrl+P: print the contact.",
                     "- Ctrl+D: possible duplicates.",
                     "- F6 and Shift+F6: the next and the previous pane.",
                     "- Ctrl+, opens the settings. F1 opens the settings at the shortcuts.",
@@ -8455,7 +8473,7 @@
                     "- Each contact is `<id>.vcf`.",
                     "- `settings.json` holds the theme, the light or dark mode, the language, the sort order, the export version and the pairs you marked as not duplicates.",
                     "",
-                    "Exports go to `exports/` in the Azlin data folder, as `contacts-<time>.vcf`.",
+                    "Exports go to `exports/` in the Azlin data folder, as `contacts-<time>.vcf`. Printed PDF files go there too.",
                     "",
                     "Use `--data-dir <folder>` or the variable `AZLIN_DATA` to choose another data folder."
                 ],
@@ -8497,7 +8515,7 @@
                     "- Reminders show as a banner in the window and as a notification of the system.",
                     "- A month view of the scheduled tasks, and a board of To do, Doing and Done for a list.",
                     "- Select several tasks, drag them to reorder, or drop them on a list or a smart list.",
-                    "- A command palette on Ctrl+K.",
+                    "- A bar that searches the tasks as you type. Ctrl+F (Cmd+F on a Mac) puts the keyboard in it. A line that starts with / is a command.",
                     "- Import and export of iCalendar files."
                 ],
                 "sections": [
@@ -8543,13 +8561,13 @@
                     {
                         "title": "Steps, repeats and reminders",
                         "text": [
-                            "The right pane holds the steps, the due date, the repeat, the reminder and the notes of a task."
+                            "The right pane shows the task. Five small buttons open its schedule, steps, notes, properties and files."
                         ],
                         "shots": [
                             {
                                 "scene": "details",
                                 "device": "desktop",
-                                "alt": "A task selected, with its steps, due date, repeat and reminder in the pane at the right."
+                                "alt": "A task selected: its title, due day, list and tag in the pane at the right, with small buttons for its schedule, steps, notes and files."
                             }
                         ]
                     }
@@ -8565,11 +8583,13 @@
                     "",
                     "## The window",
                     "",
-                    "- The left pane has the smart lists, your lists in their groups, and your tags. A search line is at the top.",
+                    "- The sidebar has the smart lists, your lists in their groups, and your tags, each with a count.",
+                    "- The bar on the Home tab searches the tasks as you type. A line that starts with `/` in it is a command.",
                     "- The task list shows the tasks in sections. A row has a check box, the priority, the flag and the due date, which is red when overdue.",
                     "- Shift and Ctrl click select a range or add one. Drag a task to put it before another.",
                     "- Drop tasks on a list to move them. Drop them on Today or Upcoming to date them, on Flagged to flag them, on Completed to complete them and on a tag to tag them.",
-                    "- The right pane holds the steps, the due date and time, the repeat, the reminder, the tags, the notes and the files. Drop files on the window to attach them.",
+                    "- The pane at the right shows the task: its check box, its title and a line of what it is. Five small buttons in its header open its schedule, steps, notes, properties and files.",
+                    "- The schedule holds the due date and time, the repeat and the reminder. The properties are the priority, the flag, the list and the tags. Drop files on the window to attach them.",
                     "- The Scheduled view has a Month layout. Drag a task to another day to change its due date.",
                     "- A list has a Board layout with the columns To do, Doing and Done. Drag a card to another column to start, complete or reopen it.",
                     "- A reminder is a banner over the list with Dismiss and Snooze 10 min. A reminder that came while AzTasks was closed shows at the next start.",
@@ -8589,13 +8609,13 @@
                     "Ctrl is Cmd on a Mac. Single keys work while no text field has the focus.",
                     "",
                     "- Ctrl+N or N: new task.",
-                    "- Ctrl+K: command palette. Ctrl+F: search. Ctrl+,: settings.",
+                    "- Ctrl+F: the bar, which searches the tasks and takes commands. Ctrl+,: settings.",
                     "- Ctrl+1 to 6: Today, Upcoming, Scheduled, Flagged, All and Completed.",
                     "- Ctrl+7 to 9: your first three lists.",
                     "- Up and Down: select the task above or below. Add Shift to extend the selection.",
                     "- Space: complete the task. Delete: delete it.",
                     "- Alt+Up and Alt+Down: move the task.",
-                    "- Escape: close the palette or a page, or clear the Add a task line.",
+                    "- Escape: close a page, or clear the Add a task line.",
                     "",
                     "## Where the data lives",
                     "",
@@ -8623,6 +8643,8 @@
                             "### December 2026",
                             "",
                             "- A first run starts in the Flora look.",
+                            "- The task has a pane with five small buttons for its schedule, steps, notes, properties and files.",
+                            "- One bar searches the tasks and runs commands. It replaces the command palette.",
                             "",
                             "### October 2026",
                             "",
