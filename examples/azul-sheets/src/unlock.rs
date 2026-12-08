@@ -51,7 +51,7 @@ impl PasswordHost for AppState {
         let Some(Unlock { path, in_place }) = self.unlock.take() else {
             return Update::DoNothing;
         };
-        self.message = t_args("azsheets-opening-path", &[("path", Arg::from(path.display().to_string()))]);
+        self.message = t_args("azsheets-opening-path", &[("name", Arg::from(crate::file_name_of(&path)))]);
         self.opening = true;
         spawn_job(info, app, &self.board, Job::ImportProtected { path, in_place, bytes: answer.bytes, password: answer.password });
         Update::RefreshDom
