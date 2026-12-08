@@ -175,7 +175,10 @@ impl Form {
 /// The import preview.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportState {
+    /// The path the file is read from: what the person typed, or the path of a file that arrived.
     pub path: String,
+    /// `path` is a file that arrived (a picker, a drop, the system's open): the file field shows its name only.
+    pub arrived: bool,
     pub rows: Vec<ImportRow>,
     /// What the file or the reading said (said at layout).
     pub problems: Vec<Text>,
@@ -1071,13 +1074,24 @@ fn preview_cell(grow: u32, css: &str) -> String {
     )
 }
 
+/// What the file field of the import screen says: the name of a file that arrived (the folders of the person's machine do not belong on
+/// a screen), else what was typed.
+#[must_use]
+pub(crate) fn import_field_text(st: &ImportState) -> String {
+    if st.arrived {
+        azul_appkit::arrive::file_label(Path::new(&st.path))
+    } else {
+        st.path.clone()
+    }
+}
+
 pub(crate) fn import_view(s: &ContactsApp, app: &RefAny, st: &ImportState) -> Dom {
     let mut children = vec![
         block("font-size: 1.125rem; font-weight: 600; padding: 10px 0px;", text(label("azcontacts-import-contacts"))),
         flex_row(
             "gap: 6px; flex-wrap: wrap;",
             vec![
-                block("flex-grow: 1; min-width: 12rem;", input(app, FormField::ImportPath, &st.path, "azcontacts-import-path", ids::IMPORT_PATH)),
+                block("flex-grow: 1; min-width: 12rem;", input(app, FormField::ImportPath, &import_field_text(st), "azcontacts-import-path", ids::IMPORT_PATH)),
                 button("azcontacts-read", ids::IMPORT_READ, app, on_import_read),
                 button("azcontacts-choose-file", ids::IMPORT_CHOOSE, app, on_import_choose),
             ],
@@ -1635,6 +1649,7 @@ pub(crate) fn open_import_file(s: &mut ContactsApp, info: &mut CallbackInfo, app
                 _ => empty_import(),
             };
             state.path = path.display().to_string();
+            state.arrived = true;
             state.rows.clear();
             state.csv = None;
             state.reading = false;
@@ -1658,6 +1673,7 @@ fn read_import_file(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny, 
         _ => empty_import(),
     };
     state.path = path.display().to_string();
+    state.arrived = true;
     state.rows.clear();
     state.problems.clear();
     state.csv = None;
@@ -1718,6 +1734,7 @@ fn after_load(s: &mut ContactsApp, info: &mut CallbackInfo, app: &RefAny) {
 pub(crate) fn empty_import() -> ImportState {
     ImportState {
         path: String::new(),
+        arrived: false,
         rows: Vec::new(),
         problems: Vec::new(),
         // A group's name in the files: the default in the window's language.
@@ -2137,7 +2154,10 @@ extern "C" fn on_form_text(mut data: RefAny, mut info: CallbackInfo, state: Text
     };
     let value = state.get_text().as_str().to_string();
     let _ = with_app(&mut app, &mut info, |s, _info, _| match (&mut s.reading, field) {
-        (Reading::Import(st), FormField::ImportPath) => st.path = value,
+        (Reading::Import(st), FormField::ImportPath) => {
+            st.path = value;
+            st.arrived = false;
+        }
         (Reading::Import(st), FormField::ImportGroup) => st.group = value,
         (Reading::Edit(form), field) => set_field(form, field, value),
         _ => {}

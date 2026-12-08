@@ -1,0 +1,101 @@
+[
+  {
+    "name": "azcontacts_desktop_the_import_screens_file_field_names_the_file_and_shows_no_folder",
+    "description": "A .vcf file arrives: the file field of the import screen holds the file's name only, not the path of the folder it lies in (the file is still read from its path).",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_arrive_file",
+        "name": "friends.vcf"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "import"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.import_field",
+        "equals": "friends.vcf"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azcontacts_import-path"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The import screen of a file that arrived: the file field names friends.vcf and shows no folder"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -53,6 +53,8 @@ pub(crate) struct Snapshot {
     pub import_rows: usize,
     /// What the import preview says is wrong with the file.
     pub import_problems: usize,
+    /// What the file field of the import screen says (the name of a file that arrived, else what was typed).
+    pub import_field: String,
     /// The pairs the merge screen holds.
     pub merge_pairs: usize,
     /// The settings page replaces the window.
@@ -110,6 +112,7 @@ impl Snapshot {
             format!("\"confirm_delete\":{}", self.confirm_delete),
             format!("\"import_rows\":{}", self.import_rows),
             format!("\"import_problems\":{}", self.import_problems),
+            format!("\"import_field\":{}", quoted(&self.import_field)),
             format!("\"merge_pairs\":{}", self.merge_pairs),
             format!("\"settings\":{}", self.settings),
             format!("\"writes_in_flight\":{}", self.writes_in_flight),

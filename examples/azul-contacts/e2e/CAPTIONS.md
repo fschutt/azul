@@ -109,6 +109,12 @@ A .vcf file arrives as a drop, File's Import and the system's open handler deliv
 1. The import preview of friends.vcf: three cards, two new and one possible duplicate of Anna Berg, the group the new ones go into
 2. Imported: the group Imported holds the two new contacts, the status line says how many
 
+## contacts_desktop_import_field_names_the_file
+
+A .vcf file arrives: the file field of the import screen holds the file's name only, not the path of the folder it lies in (the file is still read from its path).
+
+1. The import screen of a file that arrived: the file field names friends.vcf and shows no folder
+
 ## contacts_desktop_import_a_csv_file
 
 A CSV file as Outlook writes it arrives: the preview maps its five columns by their headers (a picker each, the choice on one line, no sideways scroll), lists the two people, and Import adds them (302 contacts).

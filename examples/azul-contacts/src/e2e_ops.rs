@@ -101,7 +101,7 @@ static OPS: [Op; 6] = [
         description: "Answers one JSON object: contacts, favorites, duplicates, listed, shown, group, query, sort, \
                       selected (the shown name), selected_row (the place among the list's rows, letters included), \
                       reading (card, edit, import or merge), preview, preview_open, sidebar, sheet, tab, notice, \
-                      confirm_delete, import_rows, import_problems, merge_pairs, settings, writes_in_flight (the batches \
+                      confirm_delete, import_rows, import_problems, import_field (the text of the import screen's file field), merge_pairs, settings, writes_in_flight (the batches \
                       of writes still on their way to the drive), phone. A scenario reads one with assert_response \
                       and a path such as result.reading.",
         args: "[]",
@@ -170,9 +170,9 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
         Shown::Recent => ("recent", String::new()),
         Shown::Group(name) => ("group", name.clone()),
     };
-    let (import_rows, import_problems) = match &s.reading {
-        Reading::Import(st) => (st.rows.len(), st.problems.len()),
-        _ => (0, 0),
+    let (import_rows, import_problems, import_field) = match &s.reading {
+        Reading::Import(st) => (st.rows.len(), st.problems.len(), ui::import_field_text(st)),
+        _ => (0, 0, String::new()),
     };
     Snapshot {
         phone: s.phone,
@@ -206,6 +206,7 @@ pub(crate) fn snapshot_of(s: &ContactsApp) -> Snapshot {
         confirm_delete: s.confirm_delete,
         import_rows,
         import_problems,
+        import_field,
         merge_pairs: match &s.reading {
             Reading::Merge(st) => st.pairs.len(),
             _ => 0,
