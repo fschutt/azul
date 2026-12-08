@@ -396,7 +396,7 @@ pub(crate) fn path_crumbs(path: &str) -> Vec<(String, String)> {
 /// `azul_appkit::flow::quick_access`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnQuick {
-    /// The sidebar opens with its search field: a phone's drawer.
+    /// The bar of the Home band takes the keyboard.
     Search,
     /// A new page in the shown section: the most used, so the LAST, nearest the thumb.
     NewPage,

@@ -1,7 +1,6 @@
 //! The footer line of the frame: the status of the window - how many pages, how long the open one
-//! is, whether it is saved, or the notice of the last problem. The command line of the wireframe:
-//! idle it says the status. The search over the pages is the sidebar's (its header: `ui_sidebar`),
-//! so that a phone's drawer holds the field and its results together.
+//! is, whether it is saved, or the notice of the last problem. The search over the pages is the bar in the third row of the
+//! Home band (`ui_location`).
 
 use azul::prelude::*;
 use azul_appkit::l10n::{t, t_args, Arg};
