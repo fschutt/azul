@@ -629,7 +629,7 @@ fn sheet_part(workbook: &str, rels: &str, name: &str) -> Option<String> {
 
 /// The name of the part a relationship `Target` points to: relative to `xl/`, or from the root of the package when it starts with `/` or
 /// `../`. Some writers use backslashes.
-fn part_name(target: &str) -> String {
+pub(crate) fn part_name(target: &str) -> String {
     let target = target.replace('\\', "/");
     match target.strip_prefix('/').or_else(|| target.strip_prefix("../")) {
         Some(absolute) => absolute.to_string(),

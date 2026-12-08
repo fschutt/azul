@@ -181,7 +181,7 @@ fn attr_text(attrs: &[(String, String)]) -> String {
 }
 
 /// `#RRGGBB` as the `FFRRGGBB` of the file.
-fn argb(color: &str) -> Result<String, Unpatchable> {
+pub(crate) fn argb(color: &str) -> Result<String, Unpatchable> {
     let hex = color.strip_prefix('#').unwrap_or(color);
     if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(format!("FF{}", hex.to_ascii_uppercase()))

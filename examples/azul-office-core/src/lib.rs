@@ -14,6 +14,8 @@
 //! - [`report`]: what a file has that the apps do not keep, counted from the package.
 //! - [`xlsx_patch`]: changes cells in the sheet parts of an Excel file and copies the rest.
 //! - [`xlsx_layout`]: writes the widths and heights, the merged cells, the frozen panes and the grid lines of a sheet into its part.
+//! - [`sheet_track`]: which sheet of the file each sheet of the open workbook is, after sheets were added, deleted, renamed or moved.
+//! - [`xlsx_structure`]: writes the sheets (new, deleted, renamed, moved) and the defined names of a workbook into `xl/workbook.xml`.
 //! - [`xlsx_style`]: adds cell formats to the style sheet of an Excel file, for cells that look another way.
 //! - [`xlsx`]: the repair of the style sheet that keeps IronCalc's importer from panicking on a workbook that leaves optional parts out.
 //! - [`xlsx_scan`]: the pre-analysis of a workbook (cells, formulas, saved values, volatile functions, whole-column references), one cheap
@@ -57,6 +59,7 @@ pub mod pptx_peek;
 pub mod pptx_read;
 pub mod recover;
 pub mod report;
+pub mod sheet_track;
 #[cfg(feature = "calamine")]
 mod ods_formula;
 #[cfg(feature = "calamine")]
@@ -67,6 +70,7 @@ pub mod xlsx_layout;
 pub mod xlsx_patch;
 pub mod xlsx_peek;
 pub mod xlsx_scan;
+pub mod xlsx_structure;
 pub mod xlsx_style;
 #[cfg(feature = "crypto")]
 mod xls_crypt;

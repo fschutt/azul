@@ -1,14 +1,17 @@
-//! The sizes, merged cells, frozen panes and grid lines of an Excel sheet, changed without writing the file again.
+//! The sizes, merged cells, frozen panes, grid lines and tab colour of an Excel sheet, changed without writing the file again.
 //!
 //! [`crate::xlsx_patch`] changes the cells of a sheet. What the engine keeps about the sheet itself has its own places in the sheet part: the
 //! widths in `<cols>`, the heights as attributes of `<row>`, the merged areas in `<mergeCells>`, the panes and the grid lines in
-//! `<sheetViews>`. [`apply`] writes the state the engine has now into those places and leaves the rest of the part as it is.
+//! `<sheetViews>`, the colour of the tab in `<sheetPr>`. [`apply`] writes the state the engine has now into those places and leaves the rest of the part as it is.
 //!
 //! A width or a height that is not named keeps what the file says, and so does everything between the elements this touches.
 
 use std::collections::BTreeMap;
 
-use crate::xlsx_patch::{apply_splices, attributes, escape, reference, scan, strip_attribute, Attrs, Kind, Splice, Unpatchable};
+use crate::{
+    xlsx_patch::{apply_splices, attributes, escape, reference, scan, strip_attribute, Attrs, Kind, Splice, Unpatchable},
+    xlsx_style::argb,
+};
 
 /// The width of one column, in the units Excel writes (the width of a digit of the default font).
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +53,8 @@ pub struct Layout {
     pub frozen: Option<(u32, u32)>,
     /// Whether the grid lines show. `None` keeps what the file says.
     pub grid_lines: Option<bool>,
+    /// The colour of the tab, `#RRGGBB`: `Some(None)` leaves the tab without one. `None` keeps what the file says.
+    pub tab_color: Option<Option<String>>,
 }
 
 /// The elements of a sheet that come after `<mergeCells>` in the order the standard gives.
@@ -119,6 +124,10 @@ struct Seen {
     cols: Vec<ColAt>,
     rows: Vec<RowAt>,
     view: Option<ViewAt>,
+    /// The end of the start tag of `<worksheet>`.
+    root_open_end: Option<usize>,
+    /// The place of the `<tabColor/>` inside `<sheetPr>`.
+    tab_color: Option<(usize, usize)>,
     /// The start of `</worksheet>`.
     root_close: Option<usize>,
 }
@@ -137,8 +146,14 @@ fn read(xml: &str, wants_rows: bool) -> Result<Seen, Unpatchable> {
                 if local == "sheetData" && depth == 1 {
                     seen.prefix = t.name.strip_suffix("sheetData").unwrap_or_default().to_string();
                 }
+                if depth == 0 && t.kind == Kind::Open && seen.root_open_end.is_none() {
+                    seen.root_open_end = Some(t.end);
+                }
                 if depth == 1 && t.kind == Kind::SelfClosing {
                     seen.tops.push(Top { local: local.clone(), start: t.start, open_end: t.end, end: t.end });
+                }
+                if depth == 2 && under("sheetPr", 1) && local == "tabColor" && t.kind == Kind::SelfClosing {
+                    seen.tab_color = Some((t.start, t.end));
                 }
                 if depth == 2 && under("cols", 1) && local == "col" {
                     let mut attrs = attributes(t.attrs);
@@ -200,7 +215,7 @@ fn quoted(value: &str) -> String {
 }
 
 /// The start tag `tag` (`<row r="3">`, `<sheetView/>`) with the attribute `name` set to `value`, or without it when `value` is `None`.
-fn with_attribute(tag: &str, name: &str, value: Option<&str>) -> String {
+pub(crate) fn with_attribute(tag: &str, name: &str, value: Option<&str>) -> String {
     let (core, tail) = match tag.strip_suffix("/>") {
         Some(core) => (core, "/>"),
         None => (tag.strip_suffix('>').unwrap_or(tag), ">"),
@@ -369,6 +384,9 @@ pub(crate) fn apply(xml: &str, layout: &Layout) -> Result<String, Unpatchable> {
     if layout.frozen.is_some() || layout.grid_lines.is_some() {
         views(xml, &seen, layout, &mut splices);
     }
+    if let Some(color) = &layout.tab_color {
+        tab_color(xml, &seen, color.as_deref(), &mut splices)?;
+    }
     if !layout.columns.is_empty() {
         let text = columns_xml(p, &column_entries(&seen.cols, &layout.columns));
         match seen.tops.iter().find(|t| t.local == "cols") {
@@ -392,6 +410,35 @@ pub(crate) fn apply(xml: &str, layout: &Layout) -> Result<String, Unpatchable> {
         }
     }
     apply_splices(xml, &splices)
+}
+
+/// The colour of the tab: `<tabColor/>` is the first child of `<sheetPr>`, which is the first element of the sheet.
+fn tab_color(xml: &str, seen: &Seen, color: Option<&str>, splices: &mut Vec<Splice>) -> Result<(), Unpatchable> {
+    let p = seen.prefix.as_str();
+    let element = match color {
+        Some(color) => Some(format!("<{p}tabColor rgb=\"{}\"/>", argb(color)?)),
+        None => None,
+    };
+    match (seen.tops.iter().find(|t| t.local == "sheetPr"), element) {
+        (Some(pr), element) if pr.open_end == pr.end => {
+            // `<sheetPr/>` with no children: it gets the colour as its child
+            if let Some(element) = element {
+                let open = xml[pr.start..pr.end].strip_suffix("/>").unwrap_or(&xml[pr.start..pr.end]).trim_end();
+                splices.push(Splice { start: pr.start, end: pr.end, text: format!("{open}>{element}</{p}sheetPr>") });
+            }
+        }
+        (Some(pr), element) => match (seen.tab_color, element) {
+            (Some((start, end)), element) => splices.push(Splice { start, end, text: element.unwrap_or_default() }),
+            (None, Some(element)) => splices.push(Splice { start: pr.open_end, end: pr.open_end, text: element }),
+            (None, None) => {}
+        },
+        (None, Some(element)) => {
+            let at = seen.root_open_end.ok_or_else(|| Unpatchable::Malformed("the sheet has no root element".into()))?;
+            splices.push(Splice { start: at, end: at, text: format!("<{p}sheetPr>{element}</{p}sheetPr>") });
+        }
+        (None, None) => {}
+    }
+    Ok(())
 }
 
 /// The heights: the start tag of a row that is there gets the height, a row that is not there is added in its place.
@@ -435,3 +482,7 @@ fn rows(xml: &str, seen: &Seen, data: &Top, layout: &Layout, splices: &mut Vec<S
 #[cfg(test)]
 #[path = "xlsx_layout_test.rs"]
 mod xlsx_layout_test;
+
+#[cfg(test)]
+#[path = "xlsx_layout_tab_test.rs"]
+mod xlsx_layout_tab_test;
