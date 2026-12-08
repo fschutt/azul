@@ -445,7 +445,11 @@ fn shortcuts() -> Dom {
         page.add_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 4px 16px;")
-                .with_child(Dom::create_span_with_text(keys).with_css("min-width: 12rem; font-weight: bold; font-size: 0.8125rem;"))
+                // The keys: a key symbol with an icon (command, option, an arrow) is an icon of the icon font.
+                .with_child(
+                    Dom::create_key_hint(AzString::from(keys))
+                        .with_css("min-width: 12rem; font-weight: bold; font-size: 0.8125rem;"),
+                )
                 .with_child(Dom::create_span_with_text(what).with_css(TEXT)),
         );
     }

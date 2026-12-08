@@ -34,10 +34,11 @@ pub const KEYS_PAUSE: &str = "Mod+Shift+H";
 /// How often the elapsed time of a session that records is drawn again, ms.
 const TICK_MS: u64 = 1_000;
 
-/// The shortcut as the platform shows it (`⌘⇧M`, `Ctrl+Shift+M`).
+/// The shortcut in words, as a tooltip and a screen reader say it (`Cmd+Shift+M`, `Ctrl+Shift+M`):
+/// the Mac's symbols are no words, and no face an app bundles draws them.
 #[must_use]
 pub fn shown(keys: &str) -> String {
-    kit::shown_keys(keys, cfg!(target_os = "macos"))
+    kit::spoken_keys(keys, cfg!(target_os = "macos"))
 }
 
 /// The words of the key in each state: what it says on the key, what a screen reader and the tooltip say (with the shortcut).

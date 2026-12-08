@@ -275,8 +275,8 @@ fn no_folder(app: &RefAny, st: &AppState) -> Dom {
                 &t_args(
                     "azcode-no-folder-what",
                     &[
-                        ("open", Arg::from(commands::keys("Mod+K Mod+O"))),
-                        ("quick", Arg::from(commands::keys("Mod+P"))),
+                        ("open", Arg::from(commands::spoken_keys("Mod+K Mod+O"))),
+                        ("quick", Arg::from(commands::spoken_keys("Mod+P"))),
                     ],
                 ),
                 "font-size: 12px; opacity: 0.7; padding-top: 10px;",

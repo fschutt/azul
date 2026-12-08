@@ -263,7 +263,8 @@ fn chip(r: &ArmedRegion, data: &RefAny, file: &str, now_ms: u64, map: &LineMap, 
             .as_str(),
         )
         .with_child(
-            Dom::create_span_with_text(format!("{} \u{2192}", t("azreview-whiteboard-grip")).as_str())
+            // The arrow is an icon of the icon font (no face an app bundles draws U+2192).
+            Dom::create_key_hint(AzString::from(format!("{} \u{2192}", t("azreview-whiteboard-grip"))))
                 .with_css("font-weight: 600; color: #1f4fb0;"),
         )
         .with_child(

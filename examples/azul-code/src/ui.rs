@@ -671,7 +671,11 @@ pub(crate) fn link(
     .with_child(Dom::create_icon(icon).with_css("font-size: 18px; padding-right: 8px;"))
     .with_child(label(title, "font-size: 13px;"));
     if !keys.is_empty() {
-        row.add_child(label(keys, "font-size: 12px; opacity: 0.6; padding-left: 10px;"));
+        // The keys: a key symbol with an icon (command, option, an arrow) is an icon of the icon font.
+        row.add_child(
+            Dom::create_key_hint(AzString::from(keys))
+                .with_css("font-size: 12px; opacity: 0.6; padding-left: 10px;"),
+        );
     }
     row
 }
@@ -681,10 +685,12 @@ fn shortcut_row(action: &str, keys: &str) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 3px 0px;")
         .with_child(label(action, "font-size: 13px; opacity: 0.8; width: 240px; flex-shrink: 0;"))
-        .with_child(label(
-            keys,
-            &format!("font-size: 12px; padding: 1px 6px; border: 1px solid {RULE}; border-radius: 3px;"),
-        ))
+        .with_child(
+            // The keys: a key symbol with an icon is an icon of the icon font.
+            Dom::create_key_hint(AzString::from(keys)).with_css(format!(
+                "font-size: 12px; padding: 1px 6px; border: 1px solid {RULE}; border-radius: 3px;"
+            )),
+        )
 }
 
 /// The find bar: the field, "3 of 14", previous / next, the toggles, and

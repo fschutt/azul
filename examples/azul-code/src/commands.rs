@@ -53,6 +53,18 @@ pub fn keys(keys: &str) -> String {
         .join(" ")
 }
 
+/// `keys` in words, for a sentence (`Cmd+K Cmd+O` on a Mac, `Ctrl+K Ctrl+O` elsewhere, in the
+/// window's language): the Mac's symbols of [`keys`] are for a row of their own, where they are
+/// icons.
+#[must_use]
+pub fn spoken_keys(keys: &str) -> String {
+    let mac = cfg!(target_os = "macos");
+    keys.split(' ')
+        .map(|part| kit::spoken_keys(part, mac))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The sample workspace in the data tree.
 #[must_use]
 pub fn sample_root(data_root: &Path) -> Root {
