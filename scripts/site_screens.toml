@@ -126,6 +126,26 @@ steps = [
   { op = "wait", ms = 1500, real = true },
 ]
 
+[[app.scene]]
+platform = "desktop"
+name = "Sidebar"
+key = "sidebar"
+alt = "Two documents in the sidebar, with the outline of the shown document below them."
+steps = [
+  { op = "click", text = "Itinerary" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Export"
+key = "export"
+alt = "The Export page of the File tab, with the buttons for PDF and Markdown."
+steps = [
+  { op = "click", text = "FILE" },
+  { op = "click", selector = ".__azul-native-location-more" },
+  { op = "click", selector = ".__azul-native-backstage-nav > :nth-child(6)" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzSheets"
@@ -229,6 +249,75 @@ steps = [
   { op = "click", selector = ".__azul-native-sidebar-quick-button:last-child" },
 ]
 
+[[app.scene]]
+platform = "desktop"
+name = "Sidebar"
+key = "sidebar"
+alt = "Two open workbooks in the sidebar, with their sheets and names, and the sheet tabs below the grid."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+  { op = "click", selector = "#__azsheets_name-box" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Rent" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "click", text = "New or open" },
+  { op = "click", selector = ".__azul-native-backstage-nav > :nth-child(3)" },
+  { op = "click", selector = "#__azsheets_new-blank" },
+  { op = "click", text = "Budget 2027" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Rules"
+key = "rules"
+alt = "The conditional formatting panel beside a budget sheet, with the cells that match a rule colored."
+steps = [
+  { op = "click", selector = "#__azsheets_grid" },
+  { op = "key_down", key = "Home", modifiers = { ctrl = true } },
+  { op = "key_up", key = "Home" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down" },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Right" },
+  { op = "key_up", key = "Right" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "key_down", key = "Down", modifiers = { shift = true } },
+  { op = "key_up", key = "Down" },
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "/conditional formatting" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "click", selector = "#__azsheets_side-panel .__azul-native-text-input-container" },
+  { op = "text_input", text = "250" },
+  { op = "click", text = "Apply" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzShow"
@@ -284,13 +373,52 @@ steps = [
   { op = "click", text = "NOTES (HIDDEN)" },
 ]
 
+[[app.scene]]
+platform = "desktop"
+name = "Sorter"
+key = "sorter"
+alt = "The slides of the deck as a grid of thumbnails."
+args = ["--screen", "sorter"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Insert"
+key = "insert"
+alt = "The Insert tab above a slide with a shape, a picture and a table."
+open = "scripts/site_screens/samples/show-insert.show"
+steps = [
+  { op = "wait", ms = 2000, real = true },
+  { op = "click", text = "Harbour pavilion" },
+  { op = "click", text = "INSERT" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzNotes"
 slug = "notes"
 name = "AzNotes"
-platforms = ["desktop"]
-app_bytes = 400000
+platforms = ["desktop", "mobile"]
+# Four desktop scenes and two phone scenes.
+app_bytes = 600000
+
+[[app.scene]]
+platform = "mobile"
+name = "Editor"
+key = "editor"
+strip = false
+alt = "An open note on a phone with a heading, a list and a check list."
+env = { AZNOTES_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Folders"
+key = "folders"
+strip = false
+alt = "The drawer on a phone, with notebooks, tags and pages."
+env = { AZNOTES_FORM = "phone" }
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
 
 [[app.scene]]
 platform = "desktop"
@@ -341,8 +469,26 @@ steps = [
 package = "AzContacts"
 slug = "contacts"
 name = "AzContacts"
-platforms = ["desktop"]
-app_bytes = 400000
+platforms = ["desktop", "mobile"]
+# Three desktop scenes and two phone scenes.
+app_bytes = 600000
+
+[[app.scene]]
+platform = "mobile"
+name = "Book"
+key = "book"
+strip = false
+alt = "Contacts on a phone with the A to Z strip and the card pane below."
+env = { AZCONTACTS_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Merge"
+key = "merge"
+strip = false
+alt = "The merge screen on a phone, comparing two possible duplicate contacts."
+env = { AZCONTACTS_FORM = "phone" }
+args = ["--screen", "duplicates"]
 
 [[app.scene]]
 platform = "desktop"
@@ -469,7 +615,7 @@ slug = "mail"
 name = "Azlin Mail"
 # The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
-# Five pictures now, eight when the three wanted scenes (html-mail, outbox, todo) are in the job.
+# Eight scenes: five desktop scenes plus html-mail, outbox and todo, and two mobile scenes.
 app_bytes = 950000
 
 [[app.scene]]
@@ -513,6 +659,51 @@ alt = "A reply with its quote, in dark mode."
 mode = "dark"
 steps = [
   { op = "click", text = "Re: Spring catalogue: proof and paper" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Mail with pictures"
+key = "html-mail"
+alt = "A mail with a picture that waits, and the bar above it with the button Download pictures."
+steps = [
+  { op = "click", text = "bulbs, frost and a sale" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Outbox"
+key = "outbox"
+alt = "The Outbox folder with a waiting mail and the reason and time of the next try."
+data = "scripts/site_screens/samples/mail-outbox"
+steps = [
+  { op = "click", text = "Outbox" },
+  { op = "click", text = "Invoice 2026-118" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "To-Do bar"
+key = "todo"
+alt = "The mail window with the To-Do bar at the right, holding three tasks."
+steps = [
+  { op = "click", text = "Offer for Q4" },
+  { op = "click", selector = ".__azul-native-todo-bar-task-input .__azul-native-text-input-container" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Book the train" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Call the dentist" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Send the invoice" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -655,10 +846,39 @@ steps = [
 package = "AzTasks"
 slug = "tasks"
 name = "AzTasks"
-platforms = ["desktop"]
-app_bytes = 600000
+platforms = ["desktop", "mobile"]
+# Four desktop scenes and two phone scenes.
+app_bytes = 750000
+prelude_mobile = [
+  { op = "click", selector = "#__aztasks_dismiss-reminder" },
+]
 prelude_desktop = [
   { op = "click", selector = "#__aztasks_dismiss-reminder" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Lists"
+key = "lists"
+strip = false
+alt = "The tasks of Today on a phone, with the detail pane below."
+env = { AZTASKS_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Board"
+key = "board"
+strip = false
+alt = "A task list as a one-column board under a three-part switch on a phone."
+env = { AZTASKS_FORM = "phone" }
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "click", text = "Work" },
+  { op = "key_down", key = "f", modifiers = { ctrl = true } },
+  { op = "key_up", key = "f" },
+  { op = "text_input", text = "/layout board" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
 ]
 
 [[app.scene]]
@@ -710,22 +930,9 @@ platforms = ["desktop"]
 
 [[app.scene]]
 platform = "desktop"
-name = "Storage"
-key = "storage"
-alt = "The first page of the setup wizard with the address of a storage server and a team drive ID filled in."
-steps = [
-  { op = "click", selector = "#workspace-storage-server" },
-  { op = "text_input", text = "storage.azlin.io" },
-  { op = "click", selector = "#workspace-storage-drive" },
-  { op = "text_input", text = "design-team" },
-]
-
-[[app.scene]]
-platform = "desktop"
-name = "Table"
-key = "table"
-alt = "The table of the installed apps with their versions and sizes. Four apps show a newer version."
-args = ["--screen", "apps"]
+name = "Welcome"
+key = "welcome"
+alt = "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
 
 [[app.scene]]
 platform = "desktop"
@@ -748,4 +955,465 @@ steps = [
   { op = "click", text = "Next >" },
   { op = "click", text = "Next >" },
   { op = "click", text = "Next >" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzWidgets"
+slug = "widgets"
+name = "AzWidgets"
+platforms = ["desktop", "mobile"]
+sample = false
+
+[[app.scene]]
+platform = "mobile"
+name = "Controls"
+key = "controls"
+alt = "Built-in widgets on a phone in the Flora theme."
+
+[[app.scene]]
+platform = "desktop"
+name = "Controls"
+key = "controls"
+alt = "Built-in widgets and form controls in the Flora theme."
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMaps"
+slug = "maps"
+name = "AzMaps"
+platforms = ["desktop", "mobile"]
+sample = false
+
+[[app.scene]]
+platform = "mobile"
+name = "Map"
+key = "map"
+alt = "A map with a place opened on a phone."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "simulate_open", action = "view", urls = ["geo:48.7784,9.18?z=15"] },
+  { op = "wait", ms = 1500, real = true },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Map"
+key = "map"
+alt = "A map with the panel and a selected place on desktop."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "simulate_open", action = "view", urls = ["geo:48.7784,9.18?z=15"] },
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPaint"
+slug = "paint"
+name = "AzPaint"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Canvas"
+key = "canvas"
+alt = "Sample brush strokes on the paint canvas on a phone."
+
+[[app.scene]]
+platform = "desktop"
+name = "Canvas"
+key = "canvas"
+alt = "Sample brush strokes, tool bar and layers in AzPaint."
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCompanion"
+slug = "companion"
+name = "AzCompanion"
+platforms = ["desktop", "mobile"]
+sample = false
+
+[[app.scene]]
+platform = "mobile"
+name = "Touchpad"
+key = "touchpad"
+alt = "The phone companion touchpad with quick instruction buttons."
+steps = [
+  { op = "click", selector = "#az-demo" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Touchpad"
+key = "touchpad"
+alt = "The companion view with quick instruction buttons and review canvas."
+steps = [
+  { op = "click", selector = "#az-demo" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCalculator"
+slug = "calculator"
+name = "AzCalculator"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Standard"
+key = "standard"
+alt = "The standard calculator on a phone after a calculation."
+steps = [
+  { op = "azcalculator_load_sample" },
+  { op = "azcalculator_type", text = "12*7=" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Standard"
+key = "standard"
+alt = "The calculator with keypad and calculation history beside it."
+steps = [
+  { op = "azcalculator_load_sample" },
+  { op = "azcalculator_type", text = "12*7=" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzClock"
+slug = "clock"
+name = "AzClock"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Alarms"
+key = "alarms"
+alt = "Repeating alarms and the next alarm banner on a phone."
+steps = [
+  { op = "azclock_load_sample" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "World clock"
+key = "world"
+alt = "World cities, times and the time-zone offset list."
+args = ["--screen", "world"]
+steps = [
+  { op = "azclock_load_sample" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzCode"
+slug = "code"
+name = "AzCode"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Editor"
+key = "editor"
+alt = "A Rust file open in the code editor on a phone."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "click", selector = "#__azcode_drawer-button" },
+  { op = "click", selector = "#__azcode_tree-src-" },
+  { op = "click", selector = "#__azcode_tree-src-main-rs" },
+  { op = "wait", ms = 800, real = true },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Editor"
+key = "editor"
+alt = "The sample workspace with the explorer, open file tabs and syntax highlighting."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+  { op = "click", selector = "#__azcode_tree-src-" },
+  { op = "click", selector = "#__azcode_tree-src-main-rs" },
+  { op = "wait", ms = 800, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzReader"
+slug = "reader"
+name = "AzReader"
+platforms = ["desktop", "mobile"]
+sample = true
+
+[[app.scene]]
+platform = "mobile"
+name = "Reading"
+key = "reading"
+alt = "A sample book page rendered on a phone screen."
+steps = [
+  { op = "azreader_open_sample" },
+  { op = "azreader_wait", for = "chapter" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Reading"
+key = "reading"
+alt = "A sample book open with toolbar and page strip at the side."
+steps = [
+  { op = "azreader_open_sample" },
+  { op = "azreader_wait", for = "chapter" },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzBuilder"
+slug = "builder"
+name = "AzBuilder"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Canvas"
+key = "canvas"
+alt = "A card layout built in AzBuilder's live preview window."
+steps = [
+  { op = "builder_load_document", document = { format = "azul-builder-document", version = 1, stylesheet = "body { font-family: sans-serif; padding: 32px; background-color: #f4f1ea; display: flex; flex-direction: column; gap: 16px; } .hdr { display: flex; flex-direction: row; justify-content: space-between; align-items: center; } h1 { font-size: 24px; color: #1f2a24; margin: 0; } .grid { display: flex; flex-direction: row; gap: 16px; } .card { background-color: #ffffff; border: 1px solid #d7d0c0; border-radius: 10px; padding: 20px; flex-grow: 1; display: flex; flex-direction: column; gap: 8px; } .k { font-size: 13px; color: #5b635a; } .v { font-size: 28px; font-weight: bold; color: #2d5a3c; } .btn { background-color: #2d5a3c; color: #ffffff; padding: 8px 16px; border-radius: 6px; }", root = { kind = "element", tag = "body", children = [ { kind = "element", tag = "div", attrs = { class = "hdr" }, children = [ { kind = "element", tag = "h1", children = [ { kind = "text", text = "Harbor overview" } ] }, { kind = "element", tag = "button", attrs = { class = "btn" }, children = [ { kind = "text", text = "Publish layout" } ] } ] }, { kind = "element", tag = "div", attrs = { class = "grid" }, children = [ { kind = "element", tag = "div", attrs = { class = "card" }, children = [ { kind = "element", tag = "p", attrs = { class = "k" }, children = [ { kind = "text", text = "Active docks" } ] }, { kind = "element", tag = "p", attrs = { class = "v" }, children = [ { kind = "text", text = "12" } ] } ] }, { kind = "element", tag = "div", attrs = { class = "card" }, children = [ { kind = "element", tag = "p", attrs = { class = "k" }, children = [ { kind = "text", text = "Open alerts" } ] }, { kind = "element", tag = "p", attrs = { class = "v" }, children = [ { kind = "text", text = "2" } ] } ] } ] } ] } } },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzReview"
+slug = "review"
+name = "AzReview"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Code"
+key = "code"
+alt = "Source files rendered as paper pages with ink tools and the file tree."
+data = "scripts/site_screens/samples"
+args = ["{data}/review-code"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzDashboard"
+slug = "dashboard"
+name = "AzDashboard"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Orders"
+key = "orders"
+alt = "Charts above a sortable and filterable table of sample orders."
+steps = [
+  { op = "wait", ms = 2500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzSetup"
+slug = "setup"
+name = "AzSetup"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Components"
+key = "components"
+alt = "The components page of the setup wizard with a checklist tree."
+args = ["--screen", "components"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzShells"
+slug = "shells"
+name = "AzShells"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Shell"
+key = "shell"
+alt = "The three-pane application shell with navigation, list and reading panes."
+args = ["--screen", "S4"]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPlayer"
+slug = "player"
+name = "AzPlayer"
+platforms = ["desktop"]
+sample = false
+
+[[app.scene]]
+platform = "desktop"
+name = "Pictures"
+key = "pictures"
+alt = "The pictures gallery in AzPlayer showing sample photos."
+data = "scripts/site_screens/samples"
+args = ["--pictures-dir", "{data}/drive-home", "--screen", "pictures"]
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPhoto"
+slug = "photo"
+name = "AzPhoto"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Editor"
+key = "editor"
+alt = "A sample photo open in the editor with layers and adjustments."
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzVideoCut"
+slug = "videocut"
+name = "AzVideoCut"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Timeline"
+key = "timeline"
+alt = "A sample video project open on the multitrack timeline."
+steps = [
+  { op = "wait", ms = 15000, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzERP"
+slug = "erp"
+name = "AzERP"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Register"
+key = "register"
+alt = "The asset register with categories, locations and depreciation values."
+steps = [
+  { op = "wait", ms = 800, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMonitor"
+slug = "monitor"
+name = "AzMonitor"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Processes"
+key = "processes"
+alt = "System processes, CPU usage and memory readings in AzMonitor."
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzMusic"
+slug = "music"
+name = "AzMusic"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Library"
+key = "library"
+alt = "The music library with sample tracks and playback controls."
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzNews"
+slug = "news"
+name = "AzNews"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Articles"
+key = "articles"
+alt = "Subscribed feeds and sample articles open in the reading pane."
+steps = [
+  { op = "wait", ms = 1200, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPasswordManager"
+slug = "passwordmanager"
+name = "AzPasswordManager"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Vault"
+key = "vault"
+alt = "An unlocked sample vault with logins, cards and one-time codes."
+steps = [
+  { op = "wait", ms = 15000, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzPdf"
+slug = "pdf"
+name = "AzPdf"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Document"
+key = "document"
+alt = "The sample PDF document open with page thumbnails and zoom toolbar."
+steps = [
+  { op = "wait", ms = 1500, real = true },
+]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzTerm"
+slug = "term"
+name = "AzTerm"
+platforms = ["desktop"]
+sample = true
+
+[[app.scene]]
+platform = "desktop"
+name = "Terminal"
+key = "terminal"
+alt = "A sample terminal session with ANSI colors and scrollback."
+steps = [
+  { op = "wait", ms = 1200, real = true },
 ]

@@ -8021,6 +8021,11 @@
                         "shots": [
                             {
                                 "scene": "folders",
+                                "device": "mobile",
+                                "alt": "The drawer on a phone, with notebooks, tags and pages."
+                            },
+                            {
+                                "scene": "folders",
                                 "device": "desktop",
                                 "alt": "The notes window with the notebooks and tags at the left, the pages of the chosen notebook under them and the open page."
                             }
@@ -8032,6 +8037,11 @@
                             "A formatting bar and Markdown shortcuts: type a hash sign or a dash at the start of a line for a heading or a list."
                         ],
                         "shots": [
+                            {
+                                "scene": "editor",
+                                "device": "mobile",
+                                "alt": "An open note on a phone with a heading, a list and a check list."
+                            },
                             {
                                 "scene": "editor",
                                 "device": "desktop",
@@ -8160,6 +8170,11 @@
                         "shots": [
                             {
                                 "scene": "book",
+                                "device": "mobile",
+                                "alt": "Contacts on a phone with the A to Z strip and the card pane below."
+                            },
+                            {
+                                "scene": "book",
                                 "device": "desktop",
                                 "alt": "The address book with groups at the left, a list with an A to Z bar and a contact card."
                             }
@@ -8184,6 +8199,11 @@
                             "AzContacts finds contacts that share a name, an email address or a phone number. The merge screen shows both side by side."
                         ],
                         "shots": [
+                            {
+                                "scene": "merge",
+                                "device": "mobile",
+                                "alt": "The merge screen on a phone, comparing two possible duplicate contacts."
+                            },
                             {
                                 "scene": "merge",
                                 "device": "desktop",
@@ -8289,6 +8309,11 @@
                             "Today, Upcoming, Scheduled, Flagged, All and Completed show a count. Your own lists sit below them, in groups."
                         ],
                         "shots": [
+                            {
+                                "scene": "lists",
+                                "device": "mobile",
+                                "alt": "The tasks of Today on a phone, with the detail pane below."
+                            },
                             {
                                 "scene": "lists",
                                 "device": "desktop",
