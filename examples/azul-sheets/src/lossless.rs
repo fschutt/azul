@@ -7,24 +7,30 @@
 //! 1. Nothing changed: the file as it was.
 //! 2. Only the contents of cells changed: the cells that differ are written into the sheet parts of the original, and every other part is
 //!    copied byte for byte (`azoffice::xlsx_patch`).
-//! 3. The widths of columns, the heights of rows, the merged cells, the frozen panes and the grid lines: the state the engine has for the
-//!    sheets that were touched is written into the sheet parts (`azoffice::xlsx_layout`), next to the cells.
-//! 4. Anything else (formats it cannot write, sheets, names, inserted rows, a formula the patch cannot write): the engine writes the
-//!    file, and [`Saved::lossy`] names why. The caller does not write such a file over the original.
+//! 3. The widths of columns, the heights of rows, the merged cells, the frozen panes, the grid lines and the colours of the tabs: the state
+//!    the engine has for the sheets that were touched is written into the sheet parts (`azoffice::xlsx_layout`), next to the cells.
+//! 4. Sheets that were added, deleted, renamed or moved, and defined names: the structure of the workbook is written into `xl/workbook.xml`
+//!    (`azoffice::xlsx_structure`) before the cells go in, by the names the sheets have now. `azoffice::sheet_track` follows which sheet of
+//!    the file each sheet is.
+//! 5. Anything else (formats it cannot write, inserted rows, a formula the patch cannot write, a sheet that other parts name): the engine
+//!    writes the file, and [`Saved::lossy`] names why. The caller does not write such a file over the original.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
     hash::{Hash, Hasher},
 };
 
 use azoffice::{
+    sheet_track::SheetTrack,
     xlsx_layout::{ColumnSize, Layout, Merge, RowSize},
     xlsx_patch::{self, Cell, Edit, Restyle, Unpatchable, Value},
+    xlsx_structure::{self, NameDrop, NameSet, SheetPlan, Structure},
     xlsx_style::Look,
 };
 
 use crate::{
-    engine::{CellAddr, CellStyle, CellValue, EngineError, HAlign, SheetEngine, VAlign, COLUMN_PX_PER_UNIT, LAST_COLUMN, LAST_ROW, ROW_PX_PER_POINT},
+    engine::{CellAddr, CellStyle, CellValue, DefinedName, EngineError, HAlign, SheetEngine, VAlign, COLUMN_PX_PER_UNIT, LAST_COLUMN, LAST_ROW, ROW_PX_PER_POINT},
     worker::Command,
 };
 
@@ -42,6 +48,7 @@ enum Touch {
     Merges { sheet: u32 },
     Panes { sheet: u32 },
     Grid { sheet: u32 },
+    Color { sheet: u32 },
 }
 
 /// What a command does to the workbook, as far as a patch of cells is concerned.
@@ -54,6 +61,10 @@ enum Class {
     /// It changes the size of columns or rows, the merged cells, the panes or the grid lines of a sheet (and what a merge does to its cells),
     /// which a patch writes from the state the engine has at the save.
     Layout(Touch),
+    /// It adds, deletes, renames or moves a sheet.
+    Sheets,
+    /// It defines or deletes a name.
+    Names,
     /// It changes something a patch cannot write: the name of the sentence that says what.
     Other(&'static str),
 }
@@ -91,8 +102,9 @@ fn classify(command: &Command) -> Class {
         Command::Filter { .. } => Class::Other("azsheets-lossy-filter"),
         Command::MergeCenter { area } | Command::Unmerge { area } => Class::Layout(Touch::Merges { sheet: area.sheet }),
         Command::AddConditional { .. } | Command::ClearConditional { .. } => Class::Other("azsheets-lossy-conditional"),
-        Command::AddSheet | Command::RenameSheet { .. } | Command::DeleteSheet { .. } | Command::MoveSheet { .. } | Command::SheetColor { .. } => Class::Other("azsheets-lossy-sheets"),
-        Command::DefineName { .. } | Command::DeleteName { .. } => Class::Other("azsheets-lossy-names"),
+        Command::AddSheet | Command::RenameSheet { .. } | Command::DeleteSheet { .. } | Command::MoveSheet { .. } => Class::Sheets,
+        Command::SheetColor { sheet, .. } => Class::Layout(Touch::Color { sheet: *sheet }),
+        Command::DefineName { .. } | Command::DeleteName { .. } => Class::Names,
     }
 }
 
@@ -100,14 +112,16 @@ fn classify(command: &Command) -> Class {
 type Mark = (u64, u64);
 
 struct Snapshot {
-    sheets: Vec<String>,
+    /// The defined names the workbook had.
+    names: Vec<DefinedName>,
     /// For each sheet, the cells that hold something or look another way than an untouched cell, by (row, column).
     cells: Vec<HashMap<(i32, i32), Mark>>,
     /// The looks of those cells by their hash: what a cell looked like before, to tell what changed.
     looks: HashMap<u64, CellStyle>,
 }
 
-/// What of the layout of the sheets was touched since the file was loaded: the save writes the state the engine has for exactly these.
+/// What of the layout of the sheets was touched since the file was loaded: the save writes the state the engine has for exactly these. A sheet
+/// is named by its identity in the [`SheetTrack`], which stays the same when the sheets are moved.
 #[derive(Default)]
 struct Touched {
     /// (sheet, column), 1-based columns.
@@ -117,17 +131,19 @@ struct Touched {
     merges: BTreeSet<u32>,
     panes: BTreeSet<u32>,
     grid: BTreeSet<u32>,
+    colors: BTreeSet<u32>,
 }
 
 impl Touched {
     fn is_empty(&self) -> bool {
-        self.columns.is_empty() && self.rows.is_empty() && self.merges.is_empty() && self.panes.is_empty() && self.grid.is_empty()
+        self.columns.is_empty() && self.rows.is_empty() && self.merges.is_empty() && self.panes.is_empty() && self.grid.is_empty() && self.colors.is_empty()
     }
 
     fn sheets(&self) -> BTreeSet<u32> {
         let from_columns = self.columns.iter().map(|&(sheet, _)| sheet);
         let from_rows = self.rows.iter().map(|&(sheet, _)| sheet);
-        from_columns.chain(from_rows).chain(self.merges.iter().copied()).chain(self.panes.iter().copied()).chain(self.grid.iter().copied()).collect()
+        let others = self.merges.iter().chain(&self.panes).chain(&self.grid).chain(&self.colors).copied();
+        from_columns.chain(from_rows).chain(others).collect()
     }
 }
 
@@ -142,8 +158,10 @@ pub struct Origin {
     other: BTreeSet<&'static str>,
     /// The compared area was too big.
     too_big: bool,
-    /// The sheets whose sizes, merges, panes or grid lines were changed.
+    /// The sheets whose sizes, merges, panes, grid lines or tab colours were changed.
     touched: Touched,
+    /// Which sheet of the file each sheet is; made with the picture of the cells.
+    track: Option<SheetTrack>,
 }
 
 /// A save.
@@ -274,7 +292,7 @@ impl Origin {
             Class::Other(what) => {
                 self.other.insert(what);
             }
-            Class::Contents => {
+            Class::Contents | Class::Names => {
                 if self.snapshot.is_none() {
                     self.snapshot = self.take(engine);
                 }
@@ -286,69 +304,91 @@ impl Origin {
                 }
                 self.touch(touch);
             }
+            Class::Sheets => {
+                if self.snapshot.is_none() {
+                    self.snapshot = self.take(engine);
+                }
+                if let Some(track) = self.track.as_mut() {
+                    let place = |sheet: &u32| usize::try_from(*sheet).unwrap_or(usize::MAX);
+                    match command {
+                        Command::AddSheet => track.add(),
+                        Command::RenameSheet { sheet, name } => track.rename(place(sheet), name),
+                        Command::DeleteSheet { sheet } => track.delete(place(sheet)),
+                        Command::MoveSheet { sheet, to } => track.move_to(place(sheet), place(to)),
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
     fn touch(&mut self, touch: Touch) {
+        // the sheet of the command is a place among the sheets now; what is kept is the identity of the sheet
+        let Some(track) = self.track.as_ref() else { return };
+        let identity = |sheet: u32| track.id_at(usize::try_from(sheet).unwrap_or(usize::MAX)).and_then(|id| u32::try_from(id).ok());
         match touch {
             Touch::Columns { sheet, first, last } => {
                 let (first, last) = (first.max(1), last.min(LAST_COLUMN));
-                self.touched.columns.extend((first..=last).map(|column| (sheet, column)));
+                if let Some(id) = identity(sheet) {
+                    self.touched.columns.extend((first..=last).map(|column| (id, column)));
+                }
             }
             Touch::Rows { sheet, first, last } => {
                 let (first, last) = (first.max(1), last.min(LAST_ROW));
                 let count = usize::try_from(i64::from(last) - i64::from(first) + 1).unwrap_or(0);
                 if count > MAX_ROWS_TOUCHED || self.touched.rows.len() + count > MAX_ROWS_TOUCHED {
                     self.other.insert("azsheets-lossy-sizes");
-                } else {
-                    self.touched.rows.extend((first..=last).map(|row| (sheet, row)));
+                } else if let Some(id) = identity(sheet) {
+                    self.touched.rows.extend((first..=last).map(|row| (id, row)));
                 }
             }
-            Touch::Merges { sheet } => {
-                self.touched.merges.insert(sheet);
-            }
-            Touch::Panes { sheet } => {
-                self.touched.panes.insert(sheet);
-            }
-            Touch::Grid { sheet } => {
-                self.touched.grid.insert(sheet);
-            }
+            Touch::Merges { sheet } => self.touched.merges.extend(identity(sheet)),
+            Touch::Panes { sheet } => self.touched.panes.extend(identity(sheet)),
+            Touch::Grid { sheet } => self.touched.grid.extend(identity(sheet)),
+            Touch::Color { sheet } => self.touched.colors.extend(identity(sheet)),
         }
     }
 
-    /// The sheets that were touched, each with the state the engine has now.
+    /// The sheets that were touched, each with the state the engine has now. `sheets` are the names the sheets have now.
     fn layouts(&self, engine: &dyn SheetEngine, sheets: &[String]) -> Vec<Layout> {
         let touched = &self.touched;
+        let Some(track) = self.track.as_ref() else { return Vec::new() };
         let positive = |n: i32| u32::try_from(n).unwrap_or(0);
         touched
             .sheets()
             .into_iter()
-            .filter_map(|sheet| {
+            .filter_map(|id| {
+                // a sheet that was deleted since is not written
+                let sheet = u32::try_from(track.index_of(usize::try_from(id).ok()?)?).ok()?;
                 let name = sheets.get(usize::try_from(sheet).ok()?)?.clone();
                 let mut layout = Layout { sheet: name, ..Layout::default() };
-                for &(_, column) in touched.columns.range((sheet, i32::MIN)..=(sheet, i32::MAX)) {
+                for &(_, column) in touched.columns.range((id, i32::MIN)..=(id, i32::MAX)) {
                     // a column the engine holds hidden keeps the setting the file has
                     let px = engine.column_width(sheet, column);
                     if px > 0.0 {
                         layout.columns.push(ColumnSize { col: positive(column), width: px / COLUMN_PX_PER_UNIT });
                     }
                 }
-                for &(_, row) in touched.rows.range((sheet, i32::MIN)..=(sheet, i32::MAX)) {
+                for &(_, row) in touched.rows.range((id, i32::MIN)..=(id, i32::MAX)) {
                     let px = engine.row_height(sheet, row);
                     if px > 0.0 {
                         layout.rows.push(RowSize { row: positive(row), height: px / ROW_PX_PER_POINT });
                     }
                 }
-                if touched.merges.contains(&sheet) {
+                if touched.merges.contains(&id) {
                     let areas = engine.merges(sheet);
                     layout.merges = Some(areas.iter().map(|a| Merge { row: positive(a.row), col: positive(a.column), last_row: positive(a.row + a.height - 1), last_col: positive(a.column + a.width - 1) }).collect());
                 }
-                if touched.panes.contains(&sheet) {
+                if touched.panes.contains(&id) {
                     let (rows, columns) = engine.frozen(sheet);
                     layout.frozen = Some((positive(rows), positive(columns)));
                 }
-                if touched.grid.contains(&sheet) {
+                if touched.grid.contains(&id) {
                     layout.grid_lines = Some(engine.show_grid_lines(sheet));
+                }
+                if touched.colors.contains(&id) {
+                    let color = engine.sheets().into_iter().nth(usize::try_from(sheet).ok()?).and_then(|info| info.color);
+                    layout.tab_color = Some(color);
                 }
                 Some(layout)
             })
@@ -376,23 +416,26 @@ impl Origin {
             }
             cells.push(marks);
         }
-        Some(Snapshot { sheets, cells, looks })
+        self.track = Some(SheetTrack::new(&sheets));
+        Some(Snapshot { names: engine.defined_names(), cells, looks })
     }
 
     /// The cells that differ from the picture, as edits of their contents and changes of their look; `Err` names what a patch cannot write.
-    fn edits(&self, engine: &dyn SheetEngine, snapshot: &Snapshot) -> Result<(Vec<Edit>, Vec<Restyle>), &'static str> {
-        let sheets: Vec<String> = engine.sheets().into_iter().map(|s| s.name).collect();
-        if sheets != snapshot.sheets {
-            return Err("azsheets-lossy-sheets");
-        }
+    /// `plan` says for each sheet now which sheet of the file it is: a new sheet has no cells in the picture.
+    fn edits(&self, engine: &dyn SheetEngine, snapshot: &Snapshot, plan: &[SheetPlan]) -> Result<(Vec<Edit>, Vec<Restyle>), &'static str> {
+        let nothing: HashMap<(i32, i32), Mark> = HashMap::new();
         let mut edits = Vec::new();
         let mut restyles = Vec::new();
         let mut room = MAX_CELLS;
-        for (index, name) in sheets.iter().enumerate() {
+        for (index, planned) in plan.iter().enumerate() {
+            let name = &planned.name;
             let sheet = u32::try_from(index).unwrap_or(0);
             let plain_style = plain_style(engine, sheet);
             let plain = hash_of(&plain_style);
-            let before_marks = &snapshot.cells[index];
+            let before_marks = match planned.from {
+                Some(from) => snapshot.cells.get(from).ok_or("azsheets-lossy-sheets")?,
+                None => &nothing,
+            };
             // the cells that are there now and the cells that were there before: a cleared cell is one of the second kind
             let Some(now_cells) = cells_of(engine, sheet, room) else { return Err("azsheets-lossy-size") };
             room -= now_cells.len();
@@ -440,18 +483,68 @@ impl Origin {
             // nothing was changed: the file as it was
             return Ok(Saved { bytes: original.clone(), lossy: Vec::new() });
         };
-        let (edits, restyles) = match self.edits(engine, snapshot) {
+        // which sheet of the file each sheet is; the engine must have the sheets the commands led to
+        let names: Vec<String> = engine.sheets().into_iter().map(|s| s.name).collect();
+        let Some(plan) = self.track.as_ref().and_then(|track| track.plan(&names)) else { return lossy(vec!["azsheets-lossy-sheets"]) };
+        let Some((set, drop)) = name_changes(&snapshot.names, &engine.defined_names(), &plan) else { return lossy(vec!["azsheets-lossy-names"]) };
+        let original_names = self.track.as_ref().map(|track| track.original().to_vec()).unwrap_or_default();
+        let structure = Structure { original: original_names, sheets: plan.clone(), set, drop };
+        let base: Cow<[u8]> = if structure.is_unchanged() {
+            Cow::Borrowed(original.as_slice())
+        } else {
+            match xlsx_structure::apply(original, &structure) {
+                Ok(bytes) => Cow::Owned(bytes),
+                Err(_) => return lossy(vec![if structure.keeps_sheets() { "azsheets-lossy-names" } else { "azsheets-lossy-sheets" }]),
+            }
+        };
+        let (edits, restyles) = match self.edits(engine, snapshot, &plan) {
             Ok(changes) => changes,
             Err(why) => return lossy(vec![why]),
         };
-        let layouts = if self.touched.is_empty() { Vec::new() } else { self.layouts(engine, &snapshot.sheets) };
-        match xlsx_patch::patch_all(original, &edits, &restyles, &layouts) {
+        let layouts = if self.touched.is_empty() { Vec::new() } else { self.layouts(engine, &names) };
+        match xlsx_patch::patch_all(&base, &edits, &restyles, &layouts) {
             Ok(bytes) => Ok(Saved { bytes, lossy: Vec::new() }),
             Err(Unpatchable::SharedFormula { .. }) => lossy(vec!["azsheets-lossy-shared"]),
             Err(Unpatchable::ArrayFormula { .. }) => lossy(vec!["azsheets-lossy-array"]),
             Err(_) => lossy(vec!["azsheets-lossy-layout"]),
         }
     }
+}
+
+/// Where a defined name lives, for telling the names before and now apart: the workbook, a sheet of the file, or a sheet that is new.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Scope {
+    Workbook,
+    File(usize),
+    New(usize),
+}
+
+/// The defined names now against the names the file had: those that are new or have another formula, and those that are gone. `None` when a
+/// name belongs to a sheet that is not there.
+fn name_changes(before: &[DefinedName], now: &[DefinedName], plan: &[SheetPlan]) -> Option<(Vec<NameSet>, Vec<NameDrop>)> {
+    let place = |scope: u32| usize::try_from(scope).ok();
+    let key_before = |name: &DefinedName| (name.name.to_lowercase(), name.scope.and_then(place).map_or(Scope::Workbook, Scope::File));
+    let by_key: HashMap<(String, Scope), &DefinedName> = before.iter().map(|name| (key_before(name), name)).collect();
+    let mut keys_now: HashSet<(String, Scope)> = HashSet::new();
+    let mut set = Vec::new();
+    for name in now {
+        let scope = match name.scope {
+            None => Scope::Workbook,
+            Some(sheet) => {
+                let sheet = place(sheet)?;
+                plan.get(sheet)?.from.map_or(Scope::New(sheet), Scope::File)
+            }
+        };
+        let key = (name.name.to_lowercase(), scope);
+        let formula = name.formula.trim_start_matches('=').to_string();
+        let same = by_key.get(&key).is_some_and(|old| old.formula.trim_start_matches('=') == formula);
+        keys_now.insert(key);
+        if !same {
+            set.push(NameSet { name: name.name.clone(), scope: name.scope.and_then(place), formula });
+        }
+    }
+    let drop = before.iter().filter(|name| !keys_now.contains(&key_before(name))).map(|name| NameDrop { name: name.name.clone(), scope: name.scope.and_then(place) }).collect();
+    Some((set, drop))
 }
 
 /// What the cell at `at` is now, as an edit.
@@ -479,3 +572,7 @@ mod lossless_test;
 #[cfg(test)]
 #[path = "layout_save_test.rs"]
 mod layout_save_test;
+
+#[cfg(test)]
+#[path = "sheets_save_test.rs"]
+mod sheets_save_test;

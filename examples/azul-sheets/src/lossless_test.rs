@@ -121,7 +121,6 @@ fn what_a_patch_cannot_write_is_named_and_the_engine_writes_the_file() {
         (Command::ClearFormats { areas: vec![CellArea::cell(at(1, 1))] }, "azsheets-lossy-formats"),
         (Command::Styles { areas: vec![CellArea { sheet: 0, row: 1, column: 2, width: 1, height: crate::engine::LAST_ROW }], patches: vec![StylePatch::Bold(true)] }, "azsheets-lossy-formats"),
         (Command::InsertRows { sheet: 0, row: 2, count: 1 }, "azsheets-lossy-rows"),
-        (Command::AddSheet, "azsheets-lossy-sheets"),
     ] {
         let mut session = Session::open(&original);
         session.set(1, 2, "50");
@@ -183,5 +182,4 @@ fn every_command_is_classified() {
     // a command that reads changes nothing; the contents of cells are patched; the rest is named
     assert_eq!(classify(&Command::Save), Class::Reads);
     assert_eq!(classify(&Command::Undo), Class::Contents);
-    assert_eq!(classify(&Command::AddSheet), Class::Other("azsheets-lossy-sheets"));
 }
