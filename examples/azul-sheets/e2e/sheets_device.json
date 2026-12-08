@@ -5,7 +5,7 @@
    "android",
    "ios"
   ],
-  "description": "AzSheets on a phone, as the device is: the Home band is 106 px tall, the rows (where the person is, the selected range and the cell, the search bar) fit it, the bar is in it, and a phone has no status bar while there is nothing to say. Then a tap on the search bar brings the soft keyboard up, and the bar stays above it. Two pictures.",
+  "description": "AzSheets on a phone, as the device is: the tab strip stands in the status bar's band (the window draws under the system bars, as in the other apps), the Home band is 106 px tall, the rows (where the person is, the selected range and the cell, the search bar) fit it, the bar is in it, and a phone has no status bar while there is nothing to say. Then a tap on the search bar brings the soft keyboard up, and the bar stays above it. Two pictures.",
   "steps": [
    {
     "op": "set_mode",
@@ -24,6 +24,13 @@
    {
     "op": "wait_settled",
     "timeout_ms": 8000
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-ribbon-tabbar",
+    "property": "y",
+    "expected": 0.0,
+    "tolerance": 0.5
    },
    {
     "op": "assert_layout",

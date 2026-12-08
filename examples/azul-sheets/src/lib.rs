@@ -4228,7 +4228,8 @@ pub fn start(args: Args) {
     state.window = args.size().unwrap_or((1280.0, 800.0));
     eprintln!("[azsheets] data folder {}", state.data_root.display());
     state.args = Some(args);
-    let window = kit::window_options(&kit_ref, layout, (1280.0, 800.0), (720.0, 480.0), startup);
+    // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band, as in the other apps.
+    let window = shell::for_the_phone(kit::window_options(&kit_ref, layout, (1280.0, 800.0), (720.0, 480.0), startup));
     App::create(RefAny::new(state), config).run(window);
 }
 
