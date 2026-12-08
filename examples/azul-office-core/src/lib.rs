@@ -57,6 +57,8 @@ pub mod pptx_read;
 pub mod recover;
 pub mod report;
 #[cfg(feature = "calamine")]
+mod ods_formula;
+#[cfg(feature = "calamine")]
 pub mod sheets_import;
 pub mod xlsx;
 pub mod xlsx_book;

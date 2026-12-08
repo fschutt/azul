@@ -66,7 +66,14 @@ fn read_unguarded(bytes: &[u8]) -> Result<Vec<Sheet>, Refusal> {
     let names: Vec<String> = book.sheet_names().into_iter().take(MAX_SHEETS).collect();
     let mut sheets = Vec::with_capacity(names.len());
     let mut total = 0usize;
-    for name in names {
+    // the names the sheets have in the package ([`sheet_name`] changes a name Excel does not take): a formula of an `.ods` file names a sheet by its old name
+    let mut kept: Vec<String> = Vec::with_capacity(names.len());
+    for name in &names {
+        let made = sheet_name(name, &kept);
+        kept.push(made);
+    }
+    let renamed = |old: &str| names.iter().position(|n| n == old).and_then(|at| kept.get(at).cloned()).unwrap_or_else(|| old.to_string());
+    for name in names.iter().cloned() {
         let range = book.worksheet_range(&name).map_err(|e| Refusal::Unreadable(e.to_string()))?;
         let formulas = book.worksheet_formula(&name).ok();
         let mut cells: Vec<(u32, u32, Cell)> = Vec::new();
@@ -75,8 +82,12 @@ fn read_unguarded(bytes: &[u8]) -> Result<Vec<Sheet>, Refusal> {
             if let Some(formulas) = &formulas {
                 if let Some((frow, fcol)) = formulas.start() {
                     for (r, c, f) in formulas.cells() {
-                        if !f.is_empty() {
-                            formula_at.insert((frow + u32::try_from(r).unwrap_or(0), fcol + u32::try_from(c).unwrap_or(0)), f.trim_start_matches('=').to_string());
+                        if f.is_empty() {
+                            continue;
+                        }
+                        // an `.ods` formula is written in Excel's form; one that has none keeps the cell's value only
+                        if let Some(formula) = crate::ods_formula::to_excel(f, &renamed) {
+                            formula_at.insert((frow + u32::try_from(r).unwrap_or(0), fcol + u32::try_from(c).unwrap_or(0)), formula);
                         }
                     }
                 }
