@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     package::{read_part, Package},
     patch::{self, Patch},
+    xlsx_layout::{self, Layout},
     xlsx_style::{Look, StyleBook},
 };
 
@@ -409,14 +410,14 @@ pub(crate) fn cell_xml(p: &str, row: u32, col: u32, cell: &Cell, style: Option<&
 // ---- the patch of a sheet ----
 
 /// One change of the text: the range `start..end` becomes `text`. An insertion has `start == end`.
-struct Splice {
-    start: usize,
-    end: usize,
-    text: String,
+pub(crate) struct Splice {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) text: String,
 }
 
 /// The text of a start tag without the attribute `name`.
-fn strip_attribute(tag: &str, name: &str) -> String {
+pub(crate) fn strip_attribute(tag: &str, name: &str) -> String {
     let key = format!(" {name}=");
     match tag.find(&key) {
         Some(at) => {
@@ -579,7 +580,14 @@ fn patch_sheet(xml: &str, sheet: &str, edits: &[&Edit], restyles: &[&Restyle], m
             splices.push(Splice { start: close_start, end: close_start, text: tail });
         }
     }
-    // two changes of the same place cannot both be made: the sheet is not what this patch reads
+    Ok((apply_splices(xml, &splices)?, formulas_changed, max))
+}
+
+/// `xml` with every splice made.
+///
+/// # Errors
+/// [`Unpatchable::Malformed`] when two changes touch the same place: the sheet is not what the patch reads.
+pub(crate) fn apply_splices(xml: &str, splices: &[Splice]) -> Result<String, Unpatchable> {
     let mut ascending: Vec<&Splice> = splices.iter().collect();
     ascending.sort_by_key(|s| (s.start, s.end));
     if ascending.windows(2).any(|w| w[0].end > w[1].start) {
@@ -594,7 +602,7 @@ fn patch_sheet(xml: &str, sheet: &str, edits: &[&Edit], restyles: &[&Restyle], m
         let s = &splices[k];
         out.replace_range(s.start..s.end, &s.text);
     }
-    Ok((out, formulas_changed, max))
+    Ok(out)
 }
 
 /// The part name of the sheet called `name`, from the workbook and its relationships.
@@ -688,6 +696,14 @@ pub fn patch(original: &[u8], edits: &[Edit]) -> Result<Vec<u8>, Unpatchable> {
 /// # Errors
 /// [`Unpatchable`] when a change cannot be made into the file as it is.
 pub fn patch_with(original: &[u8], edits: &[Edit], restyles: &[Restyle]) -> Result<Vec<u8>, Unpatchable> {
+    patch_all(original, edits, restyles, &[])
+}
+
+/// [`patch_with`], and the sizes of columns and rows, the merged cells, the frozen panes and the grid lines of sheets (`crate::xlsx_layout`).
+///
+/// # Errors
+/// [`Unpatchable`] when a change cannot be made into the file as it is.
+pub fn patch_all(original: &[u8], edits: &[Edit], restyles: &[Restyle], layouts: &[Layout]) -> Result<Vec<u8>, Unpatchable> {
     let info = patch::listing(original).map_err(|_| Unpatchable::NoWorkbook)?;
     let workbook = read_part(original, "xl/workbook.xml", 64 << 20).ok_or(Unpatchable::NoWorkbook)?;
     let rels = read_part(original, "xl/_rels/workbook.xml.rels", 64 << 20).unwrap_or_default();
@@ -703,7 +719,7 @@ pub fn patch_with(original: &[u8], edits: &[Edit], restyles: &[Restyle]) -> Resu
         let xml = String::from_utf8(bytes).map_err(|_| Unpatchable::Malformed("the style sheet is no UTF-8".into()))?;
         Some(StyleBook::open(&xml)?)
     };
-    let mut sheets: Vec<&str> = edits.iter().map(|e| e.sheet.as_str()).chain(restyles.iter().map(|r| r.sheet.as_str())).collect();
+    let mut sheets: Vec<&str> = edits.iter().map(|e| e.sheet.as_str()).chain(restyles.iter().map(|r| r.sheet.as_str())).chain(layouts.iter().map(|l| l.sheet.as_str())).collect();
     sheets.sort_unstable();
     sheets.dedup();
     for name in sheets {
@@ -712,9 +728,16 @@ pub fn patch_with(original: &[u8], edits: &[Edit], restyles: &[Restyle]) -> Resu
         let xml = String::from_utf8(bytes).map_err(|_| Unpatchable::Malformed(format!("{part} is no UTF-8")))?;
         let mine: Vec<&Edit> = edits.iter().filter(|e| e.sheet == name).collect();
         let looks: Vec<&Restyle> = restyles.iter().filter(|r| r.sheet == name).collect();
-        let (patched, formulas, max) = patch_sheet(&xml, name, &mine, &looks, book.as_mut())?;
-        formulas_changed |= formulas;
-        patch.set(&part, widen_dimension(&patched, max).into_bytes(), &info);
+        let mut text = xml;
+        if !mine.is_empty() || !looks.is_empty() {
+            let (patched, formulas, max) = patch_sheet(&text, name, &mine, &looks, book.as_mut())?;
+            formulas_changed |= formulas;
+            text = widen_dimension(&patched, max);
+        }
+        for layout in layouts.iter().filter(|l| l.sheet == name) {
+            text = xlsx_layout::apply(&text, layout)?;
+        }
+        patch.set(&part, text.into_bytes(), &info);
     }
     if let Some(new_styles) = book.as_ref().and_then(StyleBook::finish) {
         patch.set(&styles_part, new_styles.into_bytes(), &info);

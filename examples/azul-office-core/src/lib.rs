@@ -13,6 +13,7 @@
 //! - [`sheets_import`] (feature `calamine`): old `.xls`, `.xlsb` and `.ods` spreadsheets, read by calamine and written as a small `.xlsx`.
 //! - [`report`]: what a file has that the apps do not keep, counted from the package.
 //! - [`xlsx_patch`]: changes cells in the sheet parts of an Excel file and copies the rest.
+//! - [`xlsx_layout`]: writes the widths and heights, the merged cells, the frozen panes and the grid lines of a sheet into its part.
 //! - [`xlsx_style`]: adds cell formats to the style sheet of an Excel file, for cells that look another way.
 //! - [`xlsx`]: the repair of the style sheet that keeps IronCalc's importer from panicking on a workbook that leaves optional parts out.
 //! - [`xlsx_scan`]: the pre-analysis of a workbook (cells, formulas, saved values, volatile functions, whole-column references), one cheap
@@ -62,6 +63,7 @@ mod ods_formula;
 pub mod sheets_import;
 pub mod xlsx;
 pub mod xlsx_book;
+pub mod xlsx_layout;
 pub mod xlsx_patch;
 pub mod xlsx_peek;
 pub mod xlsx_scan;
