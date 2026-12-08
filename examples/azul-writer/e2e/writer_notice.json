@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter: a press on the sync pie of a document says what the pie means in a notice. The pie is in the sidebar of a desktop, so the window starts as a desktop and becomes a phone. A phone shows the notice as a thin message bar and has no bar otherwise. The bar is there after two seconds. After twenty more the kit's timer has emptied the notice and the bar is gone. A picture with the notice and one without.",
+  "description": "AzWriter: a press on the sync pie of a document says what the pie means in a notice. A typed letter is news: the pie is there for the document that has changes. The pie is in the sidebar of a desktop, so the window starts as a desktop and becomes a phone. A phone shows the notice as a thin message bar and has no bar otherwise. The bar is there after two seconds. After twenty more the kit's timer has emptied the notice and the bar is gone. A picture with the notice and one without.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -24,6 +24,38 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "click",
+    "selector": "#__azwriter_doc-page-0"
+   },
+   {
+    "op": "key_down",
+    "key": "Home",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "Home",
+    "modifiers": {
+     "ctrl": true
+    }
+   },
+   {
+    "op": "text_input",
+    "text": "x"
    },
    {
     "op": "wait_frame"

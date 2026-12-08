@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a Pixel 8: the rail holds fill colour, percent, undo, the function catalogue and the chart (the sum is in the Home band's quadrant): five; a window of 700 px holds three (the first two go), one of 500 px the chart alone, and back at 915 px all five. The drawer shows no pie and no invitation to share on a saved workbook that is not shared.",
+  "description": "AzSheets on a Pixel 8: the rail holds fill colour, percent, undo, the function catalogue and the chart (the sum is in the Home band's quadrant): five; a window of 700 px holds three (the first two go), one of 500 px the chart alone, and back at 915 px all five. The sample workbook starts with changes: its row alone has a pie, its name stays its label and its description says \"Unsaved changes\". No row has an invitation to share.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -162,16 +162,17 @@
    {
     "op": "assert_response",
     "path": "description",
-    "contains": ", Saved\""
+    "contains": ", Unsaved changes\""
    },
    {
     "op": "assert_response",
     "path": "name",
-    "not_contains": ", Saved"
+    "not_contains": "Unsaved"
    },
    {
-    "op": "assert_not_exists",
-    "selector": ".__azul-native-sidebar-row-pie"
+    "op": "assert_node_count",
+    "selector": ".__azul-native-sidebar-row-pie",
+    "expected": 1
    },
    {
     "op": "take_screenshot"

@@ -149,7 +149,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzSheets on a Pixel 8: the rail's quick access and the sidebar are named too. The rail's function button is named Insert function.",
+  "description": "AzSheets on a Pixel 8: the rail's quick access and the sidebar are named too. The rail's function button is named Insert function. The sum is the quadrant's button, named AutoSum, and the rail has none of its own.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -187,7 +187,11 @@
    },
    {
     "op": "assert_response",
-    "contains": "\"name\":\"Sum\""
+    "contains": "\"name\":\"AutoSum\""
+   },
+   {
+    "op": "assert_response",
+    "not_contains": "\"name\":\"Sum\""
    },
    {
     "op": "assert_response",
