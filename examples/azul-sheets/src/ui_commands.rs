@@ -7,7 +7,7 @@ use azul_appkit::command_bar::{BarHost, BarState, Command as BarCommand, Reply, 
 use crate::{ops, send, Action, AppState, Command, Pending, Post, START_TAB};
 
 /// The registered commands, in the order a prefix offers them. A command's action is its position in [`ACTIONS`].
-pub(crate) static COMMANDS: [BarCommand; 24] = [
+pub(crate) static COMMANDS: [BarCommand; 25] = [
     BarCommand::new("bold", 0),
     BarCommand::new("italic", 1),
     BarCommand::new("underline", 2),
@@ -32,10 +32,11 @@ pub(crate) static COMMANDS: [BarCommand; 24] = [
     BarCommand::new("insert row", 21),
     BarCommand::new("insert column", 22),
     BarCommand::new("new sheet", 23),
+    BarCommand::new("collaboration", 24).aliases(&["share"]).keywords(&["together"]),
 ];
 
 /// What each command runs, by tag.
-pub(crate) static ACTIONS: [Action; 24] = [
+pub(crate) static ACTIONS: [Action; 25] = [
     Action::Bold,
     Action::Italic,
     Action::Underline,
@@ -60,6 +61,7 @@ pub(crate) static ACTIONS: [Action; 24] = [
     Action::InsertRow,
     Action::InsertColumn,
     Action::InsertSheet,
+    Action::ToggleCollab,
 ];
 
 /// The action a command's tag runs.

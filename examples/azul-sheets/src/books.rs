@@ -322,6 +322,12 @@ impl AppState {
         id
     }
 
+    /// Switches the collaboration icon of the workbook on screen (the command `/collaboration`; UI only). Returns the new state.
+    pub fn toggle_collab(&mut self) -> bool {
+        self.collab = !self.collab;
+        self.collab
+    }
+
     /// Sets the collaboration icon of workbook `id` (UI only).
     pub fn set_collab(&mut self, id: &str, on: bool) {
         if self.doc.id == id {

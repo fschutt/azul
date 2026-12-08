@@ -308,6 +308,20 @@ fn the_collaboration_icon_is_a_switch_of_each_workbook() {
 }
 
 #[test]
+fn the_command_switches_collaboration_of_the_shown_workbook_alone() {
+    crate::l10n::in_english();
+    let mut s = state();
+    s.blank = false;
+    open(&mut s, "second", "Second");
+    assert!(s.toggle_collab(), "off becomes on");
+    assert!(s.collab);
+    assert!(!s.parked[0].collab, "the parked workbook is untouched");
+    assert!(s.doc_rows()[1].collab);
+    assert!(!s.toggle_collab(), "on becomes off");
+    assert!(!s.doc_rows()[1].collab);
+}
+
+#[test]
 fn a_row_of_the_sidebar_names_its_workbook_by_position() {
     crate::l10n::in_english();
     let mut s = state();

@@ -28,5 +28,6 @@ fn a_name_finds_the_command() {
     assert_eq!(run("fill"), Some(Action::FillYellow), "the exact name is not the longer one");
     assert_eq!(run("new sheet"), Some(Action::InsertSheet));
     assert_eq!(run("chart"), Some(Action::Chart));
+    assert_eq!(run("collaboration"), Some(Action::ToggleCollab));
     assert_eq!(run("unknown"), None);
 }

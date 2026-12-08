@@ -1910,6 +1910,8 @@ pub enum Action {
     DeleteRow,
     DeleteColumn,
     InsertSheet,
+    /// Collaboration of the workbook on screen: on when it is off, off when it is on (the command `/collaboration`; UI only).
+    ToggleCollab,
     DeleteSheet,
     RenameSheet,
     SheetLeft,
@@ -3318,6 +3320,10 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             run(info, app, s, Command::AddSheet);
             s.sheet = next;
             s.view = CellGridView::create();
+        }
+        Action::ToggleCollab => {
+            let on = s.toggle_collab();
+            s.message = if on { t(azul_appkit::docs::COLLAB_NOTE_KEY) } else { String::new() };
         }
         Action::DeleteSheet => {
             if s.cache.snapshot.sheets.len() > 1 {
