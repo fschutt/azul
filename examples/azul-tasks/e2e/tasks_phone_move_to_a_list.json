@@ -161,7 +161,7 @@
       },
       {
         "op": "click",
-        "selector": ".__azul-native-action-sheet-item:nth-child(2)"
+        "text": "Groceries"
       },
       {
         "op": "wait_frame"

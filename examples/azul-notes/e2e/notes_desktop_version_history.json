@@ -1,11 +1,9 @@
 [
   {
     "name": "aznotes_desktop_the_version_history_header_keeps_clear_of_the_window_controls",
-    "description": "The version history on a desktop (a window of its own, replacing the frame; the shortcut Mod+Shift+H opens it): the header holds Back, the title and Restore, and the Restore button at the right end stands clear of the window's controls, not under them.",
+    "description": "The version history on a desktop (a window of its own, replacing the frame; the shortcut Mod+Shift+H opens it): the header holds Back, the title and Restore, and the Restore button at the right end stands clear of the window's controls, not under them. The numbers of the layout asserts are those of the Linux test host.",
     "only_on": [
-      "linux",
-      "windows",
-      "macos"
+      "linux"
     ],
     "steps": [
       {
@@ -104,16 +102,16 @@
         "op": "assert_layout",
         "selector": "#__aznotes_history-restore",
         "property": "x",
-        "expected": 1000,
-        "tolerance": 400,
+        "expected": 967,
+        "tolerance": 15,
         "within": "#__aznotes_history"
       },
       {
         "op": "assert_layout",
         "selector": "#__aznotes_history-restore",
         "property": "width",
-        "expected": 150,
-        "tolerance": 100
+        "expected": 189,
+        "tolerance": 15
       },
       {
         "op": "assert_layout",
