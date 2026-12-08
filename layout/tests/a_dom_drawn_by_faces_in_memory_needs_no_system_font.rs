@@ -548,7 +548,8 @@ fn the_math_symbols_of_a_calculators_keys_wait_for_the_system_until_an_app_face_
         assert!(asks(&garamond, tier, &page("EB Garamond", "", hand, key)).is_empty(), "{key:?}");
         assert!(asks(&both, tier, &page("EB Garamond", "", hand_and_math, key)).is_empty(), "{key:?}");
     }
-    // What it lacks: the layout waits and names the character, until the face draws it.
+    // What it lacks: the layout waits and names the character, until the face draws it. (U+202F, the narrow no-break
+    // space of a group separator, is no glyph to the gate: it never asks for it, so it is no premise here.)
     for (key, code) in [
         ("\u{221a}x", "U+221A"),
         ("\u{221b}x", "U+221B"),
@@ -557,7 +558,7 @@ fn the_math_symbols_of_a_calculators_keys_wait_for_the_system_until_an_app_face_
         ("log\u{2082}", "U+2082"),
         ("\u{232b}", "U+232B"),
         ("\u{393}(x)", "U+0393"),
-        ("1\u{202f}234", "U+202F"),
+        ("1\u{66b}5", "U+066B"),
     ] {
         let asked = asks(&garamond, tier, &page("EB Garamond", "", hand, key));
         assert_eq!(asked.len(), 1, "premise {key:?}: the key waits: {asked:?}");
