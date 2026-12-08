@@ -5,6 +5,7 @@ pub mod apps;
 pub mod blog;
 pub mod blog_header;
 pub mod embed;
+pub mod example_block;
 pub mod notify;
 pub mod orb;
 pub mod donate;
@@ -557,8 +558,7 @@ fn generate_index_html(
     let index_example_html_template = crate::live_templates::get(
         "index.section.template.html",
         include_str!("../../templates/index.section.template.html"),
-    )
-    .replace("$$LANGUAGE_TABS$$", &language_tabs_html);
+    );
 
     let examples_html = index_examples
         .iter()
@@ -569,7 +569,6 @@ fn generate_index_html(
                 .replace("$$EXAMPLE_TITLE$$", &ex.title)
                 .replace("$$EXAMPLE_DESCRIPTION$$", &ex.description)
                 .replace("$$EXAMPLE_ID$$", &ex.id)
-                .replace("$$EXAMPLE_CODE$$", &escape_code(&ex.code_python))
                 .replace("$$EXAMPLE_IMAGE_ALT$$", &ex.alt)
                 .replace(
                     "$$EXAMPLE_IMAGE_SOURCE_LINUX_LIGHT$$",
@@ -593,9 +592,15 @@ fn generate_index_html(
                     &ex.screenshot_windows_dark,
                 )
                 .replace("$$IS_FIRST$$", if is_first { "true" } else { "false" })
+                // The right column is the one component of the examples, see example_block.
                 .replace(
-                    "$$INSTALL_DISPLAY$$",
-                    if is_first { "" } else { "display:none;" },
+                    "$$EXAMPLE_CODE_COLUMN$$",
+                    &example_block::code_column_html(
+                        &language_tabs_html,
+                        &ex.id,
+                        &escape_code(&ex.code_python),
+                        if is_first { "" } else { "display:none;" },
+                    ),
                 )
         })
         .collect::<Vec<_>>()
@@ -610,22 +615,30 @@ fn generate_index_html(
     .unwrap_or_default();
 
     // Generate installation instructions JSON
-    let installation_json =
-        generate_installation_json(&latest_version.installation, latest_version_str, hostname);
+    let installation_json = generate_installation_json(
+        &latest_version.installation,
+        latest_version_str,
+        hostname,
+        true,
+    );
 
     Ok(index_html_template
         .replace("$$INDEX_SECTION_EXAMPLES$$", &examples_html)
-        .replace("$$JAVASCRIPT_EXAMPLES$$", &ex_json)
-        .replace("$$JAVASCRIPT_INSTALLATION$$", &installation_json)
+        .replace(
+            "<!-- EXAMPLE_BLOCKS_SCRIPT -->",
+            &example_block::script_html(&ex_json, &installation_json),
+        )
         .replace("$$LATEST_VERSION$$", latest_version_str)
         .replace("$$LATEST_DATE$$", latest_version_date))
 }
 
-/// Generate JavaScript-compatible installation instructions
-fn generate_installation_json(
+/// Generate JavaScript-compatible installation instructions. With `routes` false the languages
+/// carry no install routes: a page whose product has no package yet shows the tabs and no lines.
+pub(crate) fn generate_installation_json(
     installation: &crate::api::Installation,
     version: &str,
     hostname: &str,
+    routes: bool,
 ) -> String {
     use crate::api::InstallationStep;
 
@@ -754,6 +767,7 @@ fn generate_installation_json(
         let install = lang_config
             .install
             .iter()
+            .filter(|_| routes)
             .map(|v| RouteJson {
                 id: v.id.clone(),
                 label: v.label.clone(),
