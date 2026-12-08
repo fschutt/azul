@@ -63,18 +63,16 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
 }
 
 #[test]
-fn the_entries_of_the_suite_go_to_the_home_page_the_apps_and_the_faq() {
+fn the_entries_of_the_suite_go_to_the_home_page_the_app_of_the_suite_the_apps_and_the_faq() {
     let map = site_map();
     let suite = &map.product("workspace").unwrap().groups[0];
-    // The app of the suite, once the map has one, is a further entry: its page is not one of these.
-    let own = map.suite_app().map(|s| format!("/apps/{}", s.slug));
-    let hrefs: Vec<&str> = suite
-        .pages
-        .iter()
-        .map(|p| p.href.as_str())
-        .filter(|h| own.as_deref() != Some(*h))
-        .collect();
-    assert_eq!(hrefs, ["/", "/#apps", "/apps", "/#faq"]);
+    let hrefs: Vec<&str> = suite.pages.iter().map(|p| p.href.as_str()).collect();
+    assert_eq!(hrefs, ["/", "/apps/workspace", "/apps", "/#faq"]);
+    // The entry Workspace is the page of the app of the suite and stands where that page marks itself.
+    let own = map.suite_app().expect("the map names the app of the suite");
+    let workspace = &suite.pages[1];
+    assert_eq!(workspace.href, format!("/apps/{}", own.slug));
+    assert_eq!(workspace.id, format!("app-{}", own.slug));
 }
 
 #[test]
@@ -1054,7 +1052,7 @@ fn the_name_and_the_address_follow_the_one_entry() {
 }
 
 #[test]
-fn the_app_of_the_suite_is_the_second_entry_of_the_suite_listed_first_and_not_hidden() {
+fn the_app_of_the_suite_is_the_workspace_entry_of_the_suite_listed_first_and_not_hidden() {
     let map = suite_map(suite_entry("Azlin Workspace", "workspace", None));
     let suite = &map.product("workspace").unwrap().groups[0];
     let pages: Vec<(&str, &str)> = suite.pages.iter().map(|p| (p.title.as_str(), p.href.as_str())).collect();
@@ -1062,8 +1060,7 @@ fn the_app_of_the_suite_is_the_second_entry_of_the_suite_listed_first_and_not_hi
         pages,
         [
             ("Overview", "/"),
-            ("Azlin Workspace", "/apps/workspace"),
-            ("Workspace", "/#apps"),
+            ("Workspace", "/apps/workspace"),
             ("Apps", "/apps"),
             ("FAQ", "/#faq")
         ]

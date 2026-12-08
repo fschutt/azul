@@ -30,9 +30,9 @@ title = "Overview"
 href = "/"
 
 [[product.group.page]]
-id = "workspace-inside"
+id = "app-workspace"
 title = "Workspace"
-href = "/#apps"
+href = "/apps/workspace"
 
 [[product.group.page]]
 id = "workspace-apps"

@@ -66,7 +66,7 @@ pub struct GroupApp {
 /// slug of its page under `/apps`.
 ///
 /// The app that holds the suite together is one entry with `suite = true`. It has no card: it has a
-/// section of its own on the front page above the cards, its entry in The suite and its place first
+/// section of its own on the front page above the cards, the entry Workspace in The suite and its place first
 /// in the list of apps. Its name, address, words, picture and downloads all follow this entry.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -364,20 +364,6 @@ impl SiteMap {
     /// The app of the suite: the front app with `suite = true`.
     pub fn suite_app(&self) -> Option<&FrontApp> {
         self.front_apps.iter().find(|f| f.suite)
-    }
-
-    /// Puts `page` into the product `product` right after the page `after`. A product or a page
-    /// that is not there leaves the map as it is.
-    pub fn add_page_after(&mut self, product: &str, after: &str, page: Page) {
-        let Some(product) = self.products.iter_mut().find(|p| p.id == product) else {
-            return;
-        };
-        for group in &mut product.groups {
-            if let Some(at) = group.pages.iter().position(|p| p.id == after) {
-                group.pages.insert(at + 1, page);
-                return;
-            }
-        }
     }
 
     /// The product with the id `id`.

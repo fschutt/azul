@@ -125,8 +125,8 @@ pub fn site_map() -> SiteMap {
     with_apps(SiteMap::embedded(), &Manifest::embedded())
 }
 
-/// `map` with the apps of `manifest` added: the groups of apps in the Workspace, and the app of the
-/// suite as the second entry of The suite, after the Overview.
+/// `map` with the apps of `manifest` added: the groups of apps in the Workspace. The suite menu is
+/// the one of the map: Overview, Workspace (the page of the app of the suite), Apps and FAQ.
 pub fn with_apps(mut map: SiteMap, manifest: &Manifest) -> SiteMap {
     let groups: Vec<Group> = map
         .app_groups
@@ -150,19 +150,6 @@ pub fn with_apps(mut map: SiteMap, manifest: &Manifest) -> SiteMap {
         .filter(|g| !g.pages.is_empty())
         .collect();
     map.add_groups("workspace", groups);
-    if let Some(suite) = map.suite_app().filter(|s| manifest.app(&s.package).is_some()).cloned() {
-        map.add_page_after(
-            "workspace",
-            "workspace",
-            Page {
-                id: format!("app-{}", suite.slug),
-                title: suite.name,
-                href: format!("/apps/{}", suite.slug),
-                external: false,
-                planned: false,
-            },
-        );
-    }
     map
 }
 
