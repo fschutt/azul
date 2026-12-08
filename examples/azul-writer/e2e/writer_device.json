@@ -1,11 +1,11 @@
 [
  {
-  "name": "azwriter_device_the_home_band_fits_and_the_bar_stays_above_the_soft_keyboard",
+  "name": "azwriter_device_the_quadrant_fits_and_the_bar_stays_above_the_soft_keyboard",
   "only_on": [
    "android",
    "ios"
   ],
-  "description": "AzWriter on a phone, as the device is (the band starts folded there, and the first step unfolds it with the op, so that the steps do not depend on where an earlier step left it): the Home band is 106 px tall, the rows (where the person is, the page, the search bar) fit it, the bar is in it, and a phone has no status bar while there is nothing to say. The four buttons stand in one row (176 px on iOS where a button is 44 pt at the least, 192 px on Android where it is 48 dp). Then a tap on the search bar brings the soft keyboard up, and the bar stays above it. Two pictures.",
+  "description": "AzWriter on a phone, as the device is (the band starts folded there, and the first step unfolds it with the op, so that the steps do not depend on where an earlier step left it): the Home band is 106 px tall and the four buttons stand in a quadrant of cells of 48 px (the touch area on Android and on iOS), each button drawn 40 px: the widget's own floor of 48 dp / 44 pt does not make it larger. The search bar is in the band, and a phone has no status bar while there is nothing to say. Then a tap on the search bar brings the soft keyboard up, and the bar stays above it. Two pictures.",
   "steps": [
    {
     "op": "set_mode",
@@ -55,37 +55,213 @@
     "op": "assert_layout",
     "selector": "#__azwriter_band",
     "property": "height",
-    "expected": 103.0,
+    "expected": 106.0,
     "tolerance": 4.0
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azwriter_band_context"
    },
    {
     "op": "assert_layout",
     "selector": "#__azwriter_band_thing",
-    "property": "height",
-    "expected": 34.0,
-    "tolerance": 3.0
+    "property": "width",
+    "expected": 284.0,
+    "tolerance": 8.0
    },
    {
     "op": "assert_layout",
     "selector": "#__azwriter_band_buttons",
     "property": "width",
-    "expected": 184.0,
-    "tolerance": 9.0
+    "expected": 96.0,
+    "tolerance": 2.0
    },
    {
     "op": "assert_layout",
-    "selector": "#__azwriter_band_buttons > div:nth-child(4)",
+    "selector": "#__azwriter_band_buttons",
+    "property": "height",
+    "expected": 96.0,
+    "tolerance": 2.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1)",
+    "property": "x",
+    "expected": 0.0,
+    "tolerance": 1.0,
+    "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1)",
     "property": "y",
     "expected": 0.0,
-    "tolerance": 0.5,
+    "tolerance": 1.0,
     "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
    },
    {
     "op": "assert_layout",
     "selector": "#__azwriter_band_buttons > div:nth-child(1)",
     "property": "height",
     "expected": 48.0,
-    "tolerance": 4.0
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(2)",
+    "property": "x",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(2)",
+    "property": "y",
+    "expected": 0.0,
+    "tolerance": 1.0,
+    "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(2)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(2)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(3)",
+    "property": "x",
+    "expected": 0.0,
+    "tolerance": 1.0,
+    "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(3)",
+    "property": "y",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(3)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(3)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4)",
+    "property": "x",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4)",
+    "property": "y",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azwriter_band_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "width",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "height",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "x",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azwriter_band_buttons > div:nth-child(1)"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "y",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azwriter_band_buttons > div:nth-child(1)"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "width",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "height",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "x",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azwriter_band_buttons > div:nth-child(4)"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azwriter_band_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "y",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azwriter_band_buttons > div:nth-child(4)"
    },
    {
     "op": "assert_exists",

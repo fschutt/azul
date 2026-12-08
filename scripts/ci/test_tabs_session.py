@@ -302,6 +302,25 @@ class DocAppsPhoneJobTests(unittest.TestCase):
                 self.assertNotIn("resize", ops, test["name"])
                 self.assertNotIn("set_display_preset", ops, test["name"])
 
+    def test_the_scenarios_measure_the_quadrant_of_the_band_and_not_the_one_row_of_the_old_one(self):
+        import json
+        root = HERE.parent.parent / "examples"
+        for stem, grid in (("writer", "#__azwriter_band_buttons"), ("sheets", "#__azsheets_formula-row_buttons"), ("show", "#__azshow_band_buttons")):
+            for name in (f"{stem}_device.json", f"{stem}_quadrant.json"):
+                path = root / f"azul-{stem}" / "e2e" / name
+                text = path.read_text(encoding="utf-8")
+                steps = [step for test in json.loads(text) for step in test["steps"]]
+                measured = {(step["selector"], step["property"], step["expected"]) for step in steps if step["op"] == "assert_layout"}
+                self.assertIn((grid, "width", 96.0), measured, path)
+                self.assertIn((grid, "height", 96.0), measured, path)
+                self.assertIn((f"{grid} > div:nth-child(4)", "x", 48.0), measured, path)
+                self.assertIn((f"{grid} > div:nth-child(4)", "y", 48.0), measured, path)
+                self.assertIn((f"{grid} > div:nth-child(1) > .__azul-native-button", "width", 40.0), measured, path)
+                # the numbers of the one-row band of 2026-12-07 (192 / 176 / 184 wide, 103 tall) are gone
+                for old in (192.0, 176.0, 184.0):
+                    self.assertNotIn((grid, "width", old), measured, path)
+            self.assertFalse((root / f"azul-{stem}" / "e2e" / f"{stem}_long_title.json").exists(), stem)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -6,7 +6,7 @@
       "windows",
       "macos"
     ],
-    "description": "AzSheets on a Pixel 8: the Home band (the range small, the content big, four buttons of one size, the search bar) is exactly as tall as the band of the File tab (106 px). A phone has no sheet tab strip, no status bar and no column letters or row numbers; the selection carries its address. One picture of each, and one with B3 selected.",
+    "description": "AzSheets on a Pixel 8: the Home band (the range small, the content big, the quadrant of four buttons, the search bar; its cells are measured in sheets_quadrant.json) is exactly as tall as the band of the File tab (106 px). A phone has no sheet tab strip, no status bar and no column letters or row numbers; the selection carries its address. One picture of each, and one with B3 selected.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -44,13 +44,6 @@
       },
       {
         "op": "assert_layout",
-        "selector": "#__azsheets_formula-row",
-        "property": "height",
-        "expected": 102.0,
-        "tolerance": 6.0
-      },
-      {
-        "op": "assert_layout",
         "selector": "#__azsheets_name-box",
         "property": "height",
         "expected": 20.0,
@@ -62,14 +55,6 @@
         "property": "height",
         "expected": 34.0,
         "tolerance": 3.0
-      },
-      {
-        "op": "assert_layout",
-        "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
-        "property": "y",
-        "expected": 0.0,
-        "tolerance": 0.5,
-        "within": "#__azsheets_formula-row_buttons"
       },
       {
         "op": "assert_not_exists",

@@ -91,7 +91,7 @@
       },
       {
         "op": "assert_response",
-        "contains": "Slide 1 of 2000"
+        "contains": "SLIDE 1 OF 2000"
       },
       {
         "op": "click",
@@ -122,7 +122,7 @@
       },
       {
         "op": "assert_response",
-        "not_contains": "Slide 1 of 2000"
+        "not_contains": "SLIDE 1 OF 2000"
       },
       {
         "op": "take_screenshot"

@@ -1,0 +1,272 @@
+[
+ {
+  "name": "azsheets_quadrant_phone",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "description": "AzSheets on a Pixel 8: the Home band is the quadrant. It is 106 px tall; its small line (the cell address) stays because it carries information; the title has about 284 px beside the quadrant; the four buttons stand in a grid of 2 by 2, each cell 48 px (the touch area), the drawn button 40 px in the middle of its cell. One picture.",
+  "steps": [
+   {
+    "op": "set_display_preset",
+    "preset": "pixel8"
+   },
+   {
+    "op": "resize",
+    "width": 412,
+    "height": 915
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "assert_layout",
+    "selector": ".__azul-native-ribbon-content",
+    "property": "height",
+    "expected": 106.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row",
+    "property": "height",
+    "expected": 106.0,
+    "tolerance": 4.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_name-box",
+    "property": "height",
+    "expected": 20.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula",
+    "property": "height",
+    "expected": 34.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula",
+    "property": "width",
+    "expected": 284.0,
+    "tolerance": 12.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons",
+    "property": "width",
+    "expected": 96.0,
+    "tolerance": 2.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons",
+    "property": "height",
+    "expected": 96.0,
+    "tolerance": 2.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1)",
+    "property": "x",
+    "expected": 0.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1)",
+    "property": "y",
+    "expected": 0.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(2)",
+    "property": "x",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(2)",
+    "property": "y",
+    "expected": 0.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(2)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(2)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(3)",
+    "property": "x",
+    "expected": 0.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(3)",
+    "property": "y",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(3)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(3)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
+    "property": "x",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
+    "property": "y",
+    "expected": 48.0,
+    "tolerance": 1.0,
+    "within": "#__azsheets_formula-row_buttons"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
+    "property": "width",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4)",
+    "property": "height",
+    "expected": 48.0,
+    "tolerance": 1.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "width",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "height",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "x",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azsheets_formula-row_buttons > div:nth-child(1)"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(1) > .__azul-native-button",
+    "property": "y",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azsheets_formula-row_buttons > div:nth-child(1)"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "width",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "height",
+    "expected": 40.0,
+    "tolerance": 3.0
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "x",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azsheets_formula-row_buttons > div:nth-child(4)"
+   },
+   {
+    "op": "assert_layout",
+    "selector": "#__azsheets_formula-row_buttons > div:nth-child(4) > .__azul-native-button",
+    "property": "y",
+    "expected": 4.0,
+    "tolerance": 2.0,
+    "within": "#__azsheets_formula-row_buttons > div:nth-child(4)"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]
