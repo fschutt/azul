@@ -73,7 +73,7 @@
     "op": "assert_layout",
     "selector": "#__azshow_title",
     "property": "width",
-    "expected": 284.0,
+    "expected": 255.0,
     "tolerance": 12.0
    },
    {

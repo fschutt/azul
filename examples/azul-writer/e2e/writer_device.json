@@ -66,7 +66,7 @@
     "op": "assert_layout",
     "selector": "#__azwriter_band_thing",
     "property": "width",
-    "expected": 284.0,
+    "expected": 255.0,
     "tolerance": 8.0
    },
    {

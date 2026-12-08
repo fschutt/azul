@@ -76,7 +76,7 @@
     "op": "assert_layout",
     "selector": "#__azsheets_formula",
     "property": "width",
-    "expected": 284.0,
+    "expected": 255.0,
     "tolerance": 12.0
    },
    {

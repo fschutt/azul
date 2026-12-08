@@ -54,7 +54,4 @@ fn the_save_icon_says_no_file_path_and_no_word_but_the_states() {
     }
 }
 
-#[test]
-fn the_dot_is_smaller_than_the_disk_and_both_are_sized_in_dp() {
-    assert!(SAVE_DOT_PX < SAVE_ICON_PX);
-}
+const _: () = assert!(SAVE_DOT_PX < SAVE_ICON_PX, "the dot is smaller than the disk");

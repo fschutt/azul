@@ -84,11 +84,21 @@ pub const BAND_QUADRANT_GAP_PX: u32 = 8;
 /// The side padding of a compact band, in dp.
 pub const BAND_SIDE_PX: u32 = 12;
 
-/// What a compact band leaves its text column on a window `width` dp wide: the width, less the padding on both sides and the quadrant. A
-/// title has this room, 280 dp on a 412 dp phone.
+/// The width of the rail on a phone, in dp (azul's `RAIL_WIDTH_PHONE`): it stands left of the band, so the band is this much narrower than
+/// the window.
+pub const PHONE_RAIL_PX: u32 = 29;
+
+/// What a compact band leaves its text column when the band is `width` dp wide: the width, less the padding on both sides and the quadrant.
 #[must_use]
 pub const fn band_text_room(width: u32) -> u32 {
     width.saturating_sub(2 * BAND_SIDE_PX + BAND_QUADRANT_PX)
+}
+
+/// What a phone window `window` dp wide leaves the title: the band is the window less the rail, 255 dp on a 412 dp phone (not the 280 dp of
+/// the picture, which left the rail out).
+#[must_use]
+pub const fn phone_text_room(window: u32) -> u32 {
+    band_text_room(window.saturating_sub(PHONE_RAIL_PX))
 }
 
 /// The height of the quadrant of a compact band, in dp: two cells.

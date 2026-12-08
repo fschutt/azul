@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzShow on a Pixel 8: the Home band is the quadrant. It is 106 px tall; no small line stands over the title; the title has about 284 px beside the quadrant; the four buttons stand in a grid of 2 by 2, each cell 48 px (the touch area), the drawn button 40 px in the middle of its cell. One picture.",
+  "description": "AzShow on a Pixel 8: the Home band is the quadrant. It is 106 px tall; no small line stands over the title; the title has 255 px beside the quadrant (412 less the 29 px rail, the 24 px of the two sides and the 104 px of the quadrant); the four buttons stand in a grid of 2 by 2, each cell 48 px (the touch area), the drawn button 40 px in the middle of its cell. One picture.",
   "steps": [
    {
     "op": "set_display_preset",
@@ -64,7 +64,7 @@
     "op": "assert_layout",
     "selector": "#__azshow_title",
     "property": "width",
-    "expected": 284.0,
+    "expected": 255.0,
     "tolerance": 12.0
    },
    {
