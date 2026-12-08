@@ -1,0 +1,32 @@
+The lines of api.json (apps, sections) that the pictures of the widget family UI no longer match.
+Written by the screenshots agent on 2026-12-08. The copy agent changes api.json. The scenes are in scripts/site_screens.toml.
+
+Each entry: the section, the line now, the picture shows, a line that is true.
+
+1. AzTasks, section "Steps, repeats and reminders", scene details, desktop.
+   text now:  The right pane holds the steps, the due date, the repeat, the reminder and the notes of a task.
+   alt now:   A task selected, with its steps, due date, repeat and reminder in the pane at the right.
+   picture:   the task in the pane with its title, due day, list and tag. The steps, the schedule, the notes and the files are behind
+              five small (?) buttons in the header of the pane, one popover each. A popover is a window of its own and is not in the picture.
+   alt true:  A task selected: its title, due day, list and tag in the pane at the right, with small buttons for its schedule, steps, notes and files.
+   text true: The right pane shows the task. Five small buttons open its schedule, steps, notes, properties and files.
+
+2. AzNotes, section "Notes in folders", scene folders, desktop.
+   text now:  Folders can nest. Pinned notes come first. The tags are the words with a hash sign in your text.
+   alt now:   The notes window with folders and tags at the left, a list of notes and an open note.
+   picture:   the sidebar with the notebooks (nested), the pages of the chosen notebook under them and the tags; the open page fills the window.
+              There is no list of notes any more.
+   alt true:  The notes window with the notebooks and tags at the left, the pages of the chosen notebook under them and the open page.
+   text note: "Folders" are notebooks now. "Pinned notes come first" holds for the pages under All pages; check it against the app.
+
+3. AzNotes, section "Search as you type", scene search, desktop.
+   text now:  The search box looks through the title, the text, the tags and the folder as you type.
+   alt now:   The note list narrowed by a word in the search box.
+   picture:   the search line with the word and a count (1 / 4), and the sidebar section "Results for" the word listing the pages.
+   alt true:  The pages narrowed by a word typed in the search line, listed at the left as results for the word.
+
+4. AzNotes, section "Version history" and "A rich-text editor": the pictures still match. The history picture shows the versions at the left
+   and the changes below the version.
+
+5. AzMail, sections of the AzMail page: three scenes of the AzMail block have no section and wait in scripts/site_screens_held_azmail.toml:
+   mobile folders, mobile attachment, desktop thread. A section that names each one (device and key) brings it back.
