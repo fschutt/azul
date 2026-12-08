@@ -394,8 +394,28 @@ steps = [
 package = "AzNotes"
 slug = "notes"
 name = "AzNotes"
-platforms = ["desktop"]
-app_bytes = 400000
+platforms = ["desktop", "mobile"]
+# Four desktop scenes and two phone scenes.
+app_bytes = 600000
+
+[[app.scene]]
+platform = "mobile"
+name = "Editor"
+key = "editor"
+strip = false
+alt = "An open note on a phone with a heading, a list and a check list."
+env = { AZNOTES_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Folders"
+key = "folders"
+strip = false
+alt = "The drawer on a phone, with notebooks, tags and pages."
+env = { AZNOTES_FORM = "phone" }
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+]
 
 [[app.scene]]
 platform = "desktop"
@@ -446,8 +466,26 @@ steps = [
 package = "AzContacts"
 slug = "contacts"
 name = "AzContacts"
-platforms = ["desktop"]
-app_bytes = 400000
+platforms = ["desktop", "mobile"]
+# Three desktop scenes and two phone scenes.
+app_bytes = 600000
+
+[[app.scene]]
+platform = "mobile"
+name = "Book"
+key = "book"
+strip = false
+alt = "Contacts on a phone with the A to Z strip and the card pane below."
+env = { AZCONTACTS_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Merge"
+key = "merge"
+strip = false
+alt = "The merge screen on a phone, comparing two possible duplicate contacts."
+env = { AZCONTACTS_FORM = "phone" }
+args = ["--screen", "duplicates"]
 
 [[app.scene]]
 platform = "desktop"
@@ -805,10 +843,39 @@ env = { AZCAL_FORM = "phone" }
 package = "AzTasks"
 slug = "tasks"
 name = "AzTasks"
-platforms = ["desktop"]
-app_bytes = 600000
+platforms = ["desktop", "mobile"]
+# Four desktop scenes and two phone scenes.
+app_bytes = 750000
+prelude_mobile = [
+  { op = "click", selector = "#__aztasks_dismiss-reminder" },
+]
 prelude_desktop = [
   { op = "click", selector = "#__aztasks_dismiss-reminder" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Lists"
+key = "lists"
+strip = false
+alt = "The tasks of Today on a phone, with the detail pane below."
+env = { AZTASKS_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Board"
+key = "board"
+strip = false
+alt = "A task list as a one-column board under a three-part switch on a phone."
+env = { AZTASKS_FORM = "phone" }
+steps = [
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "click", text = "Work" },
+  { op = "key_down", key = "f", modifiers = { ctrl = true } },
+  { op = "key_up", key = "f" },
+  { op = "text_input", text = "/layout board" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
 ]
 
 [[app.scene]]
