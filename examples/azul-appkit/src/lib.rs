@@ -145,6 +145,7 @@ pub mod qr;
 pub mod settings;
 pub mod shared_endpoint;
 pub mod shortcuts;
+pub mod size_class_rules;
 pub mod tool_groups;
 pub mod update;
 pub mod window_place;
@@ -209,6 +210,8 @@ pub mod ribbon;
 pub mod share;
 #[cfg(feature = "azul")]
 pub mod shell;
+#[cfg(feature = "azul")]
+pub mod size_class;
 #[cfg(feature = "look")]
 pub mod secret_clipboard;
 #[cfg(feature = "azul")]
