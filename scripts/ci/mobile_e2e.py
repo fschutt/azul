@@ -40,6 +40,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -1706,16 +1707,40 @@ def e2e_session(args):
                 except Exception:  # noqa: BLE001
                     return None
 
+            def swipe_traced(label, x1, y1, x2, y2):
+                """The adb swipe and the 1.5 s after it, with the scroll offsets of every scroller read every 100 ms (the server answers at the
+                engine's frames): logs/swipe-<label>-trace.json says WHICH node moved, how far and when. Run 48023826638 (the tab strip's finger
+                hit test, cc63119589): the page scrolled 74 dp of a 366 dp swipe, and the swipe back moved nothing; a final offset cannot tell
+                a pan that stopped early from one that was sprung back."""
+                samples, stop, t0 = [], threading.Event(), time.time()
+
+                def poll():
+                    while not stop.is_set():
+                        try:
+                            states = la.scroll_states(srv.op("get_scroll_states"))
+                            moved = {str(x.get("node_id")): round(x.get("scroll_y", 0) or 0, 1) for x in states if (x.get("scroll_y", 0) or 0) or (x.get("max_scroll_y", 0) or 0) > 0}
+                            samples.append([round(time.time() - t0, 2), moved])
+                        except Exception as ex:  # noqa: BLE001
+                            samples.append([round(time.time() - t0, 2), {"error": str(ex)[:80]}])
+                        stop.wait(0.1)
+
+                poller = threading.Thread(target=poll, daemon=True)
+                poller.start()
+                dev.swipe(x1, y1, x2, y2, 350)
+                swiped = round(time.time() - t0, 2)
+                dev.settle(1.5)
+                stop.set()
+                poller.join(timeout=5)
+                (run.logs_dir / f"swipe-{label}-trace.json").write_text(json.dumps({"swipe_returned_at": swiped, "samples": samples}), encoding="utf-8")
+
             offset0 = page_offset()
-            dev.swipe(sx, h * y_start, sx, h * y_end, 350)
-            dev.settle(1.5)
+            swipe_traced("up", sx, h * y_start, sx, h * y_end)
             down = device_shot(s, "after-adb-swipe-up")
             offset1 = page_offset()
             moved_down = offset0 is not None and offset1 is not None and offset1 - offset0 > 20
             s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW or moved_down,
                     f"differs {q.sig_diff(down, after):.3f}, offset {offset0} -> {offset1}", required=not short_sample)
-            dev.swipe(sx, h * y_end, sx, h * y_start, 350)
-            dev.settle(1.5)
+            swipe_traced("back", sx, h * y_end, sx, h * y_start)
             back = device_shot(s, "after-adb-swipe-back")
             offset2 = page_offset()
             moved_back = offset1 is not None and offset2 is not None and offset1 - offset2 > 20
