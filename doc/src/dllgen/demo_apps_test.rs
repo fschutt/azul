@@ -802,7 +802,7 @@ fn unbalanced_tag(html: &str) -> Option<String> {
 }
 
 #[test]
-fn the_section_is_well_formed_html_and_has_one_id() {
+fn the_section_is_well_formed_html_and_its_only_ids_are_the_list_and_the_anchors_of_the_web_rows() {
     let m = manifest();
     let html = section(&m);
     assert_eq!(unbalanced_tag(&html), None);
@@ -811,7 +811,11 @@ fn the_section_is_well_formed_html_and_has_one_id() {
         .skip(1)
         .map(|p| p.split('\'').next().unwrap())
         .collect();
-    assert_eq!(ids, ["demo-list"]);
+    // The list, then the anchor of the commands of each web app (the buttons of the pages of the
+    // apps link to them), in the order of the manifest. No other id.
+    let mut want = vec!["demo-list".to_string()];
+    want.extend(m.apps.iter().filter_map(web_anchor));
+    assert_eq!(ids, want);
     // a manifest with every awkward text is well formed too
     let mut app = made("AzText", &[Platform::Linux, Platform::Android]);
     app.name = Some("an <b>app</b> & \"more\"".to_string());
