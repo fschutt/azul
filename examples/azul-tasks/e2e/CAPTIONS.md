@@ -114,6 +114,18 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 2. The board on the phone itself: the switch of the three columns, one column with its count and cards
 3. Doing chosen
 
-## tasks_desktop_export_goes_to_the_share_sheet
+## tasks_desktop_export_names_the_file_and_goes_to_the_share_sheet
 0. The bar with /export lists Export as iCalendar, the one command that starts with it
-1. Exported: the status line says how many to-dos and where the file is, and the file went to the system's share sheet
+1. Exported: the notice says how many to-dos and the name of the file, and the file went to the system's share sheet
+
+## tasks_phone_the_band_has_the_title_alone
+
+On a phone the Home band has the name of the shown list (or the title of the selected task) as its one big line and no small line over it.
+
+0. The band on a phone: the title alone, the quadrant of four buttons and the bar
+
+## tasks_desktop_the_status_line_ends_in_the_save_icon
+
+The status line at the foot says what is due and how many tasks are open. It ends in the save state as one icon, a floppy disk with a green dot, not in the word Saved.
+
+0. The status line at the foot: what is due and open, and the save state as a disk with a dot

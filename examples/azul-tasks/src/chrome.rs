@@ -347,7 +347,7 @@ pub fn export_list(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks) {
     println!("AZTASKS_EXPORTED {count} {key}");
     s.io_message = t_args(
         "aztasks-exported",
-        &[("count", Arg::from(count)), ("path", Arg::from(path.display().to_string()))],
+        &[("count", Arg::from(count)), ("path", Arg::from(azul_appkit::arrive::file_label(&path)))],
     );
     // the undo of a delete is gone with its line: the deleted tasks' files go too
     if let Some(undo) = s.undo.take() {
@@ -382,7 +382,8 @@ extern "C" fn on_import_file_picked(mut data: RefAny, mut info: CallbackInfo, re
     let path = PathBuf::from(path.as_string().as_str());
     crate::with_tasks(&mut data, &mut info, |info, app, s| {
         s.import_path = path.display().to_string();
-        s.io_message = t_args("aztasks-import-reading", &[("path", Arg::from(s.import_path.as_str()))]);
+        s.import_arrived = true;
+        s.io_message = t_args("aztasks-import-reading", &[("path", Arg::from(azul_appkit::arrive::file_label(&path)))]);
         s.notice = s.io_message.clone();
         jobs::spawn(info, app, s, jobs::Job::ReadImport(path));
     })

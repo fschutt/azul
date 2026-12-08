@@ -38,3 +38,20 @@ fn a_phone_has_no_standing_status_line_and_speaks_only_while_a_write_fails() {
         assert!(!is_silent(false, state), "a desktop keeps its status line");
     }
 }
+
+#[test]
+fn the_status_line_keeps_words_only_for_what_the_icon_cannot_say() {
+    crate::l10n::in_english();
+    assert_eq!(save_words(SaveState::Saved), None);
+    assert_eq!(save_words(SaveState::Saving(3)), None);
+    assert_eq!(save_words(SaveState::Reading), Some("Reading...".to_string()));
+    assert_eq!(save_words(SaveState::Failed(2)), Some("2 not saved - retry".to_string()));
+}
+
+#[test]
+fn the_icon_shows_the_save_state_and_none_while_the_files_are_read() {
+    assert_eq!(sync_of(SaveState::Saved), Some(DocSync::Saved));
+    assert_eq!(sync_of(SaveState::Saving(1)), Some(DocSync::Saving));
+    assert_eq!(sync_of(SaveState::Failed(1)), Some(DocSync::Failed));
+    assert_eq!(sync_of(SaveState::Reading), None);
+}

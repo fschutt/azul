@@ -139,6 +139,8 @@ pub struct Tasks {
     pub language: azul_appkit::args::LanguagePref,
     /// The Data settings' import path, and what the last import or export did.
     pub import_path: String,
+    /// `import_path` is a file the picker gave: the field shows its name only. What the person types is shown as typed.
+    pub import_arrived: bool,
     pub io_message: String,
     /// Fill an empty data folder with the sample once it is read.
     pub sample_requested: bool,
@@ -284,6 +286,7 @@ impl Tasks {
             appearance: azul_appkit::settings::AppSettings::default(),
             language: azul_appkit::args::LanguagePref::System,
             import_path: String::new(),
+            import_arrived: false,
             io_message: String::new(),
             sample_requested: false,
             view,
@@ -635,6 +638,17 @@ impl Tasks {
         }
         let sections = self.sections(now);
         nav::rows_of(&self.list_plan(&sections).0)
+    }
+
+    /// What the import file field says: the name of a file the picker gave (the folders of the person's machine do not belong on a
+    /// screen), else what was typed. The file is read from `import_path` either way.
+    #[must_use]
+    pub fn import_field_text(&self) -> String {
+        if self.import_arrived {
+            azul_appkit::arrive::file_label(std::path::Path::new(&self.import_path))
+        } else {
+            self.import_path.clone()
+        }
     }
 
     /// The selected task, when exactly one is selected.
@@ -1207,6 +1221,10 @@ impl Tasks {
 #[cfg(test)]
 #[path = "state_follow_test.rs"]
 mod state_follow_test;
+
+#[cfg(test)]
+#[path = "state_import_test.rs"]
+mod state_import_test;
 
 #[cfg(test)]
 mod tests {

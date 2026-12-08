@@ -308,7 +308,7 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                     for p in &problems {
                         eprintln!("[aztasks] {}: {p}", path.display());
                     }
-                    let file = azul_appkit::l10n::Arg::from(path.display().to_string());
+                    let file = azul_appkit::l10n::Arg::from(arrive::file_label(&path));
                     let added = azul_appkit::l10n::Arg::from(added);
                     match problems.first() {
                         None => azul_appkit::l10n::t_args(

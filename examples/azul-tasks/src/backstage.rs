@@ -379,7 +379,7 @@ fn import_export(s: &Tasks, app: &RefAny) -> Dom {
                 .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px;")
                 .with_child(
                     TextInput::create()
-                        .with_text(s.import_path.as_str())
+                        .with_text(s.import_field_text().as_str())
                         .with_placeholder("/path/to/tasks.ics")
                         .with_accessibility_name(label("aztasks-settings-import-file"))
                         .with_on_text_input(
@@ -622,6 +622,7 @@ extern "C" fn on_language(mut data: RefAny, mut info: CallbackInfo, state: Segme
 extern "C" fn on_import_path(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<Tasks>() {
         s.import_path = state.get_text().as_str().to_string();
+        s.import_arrived = false;
     }
     OnTextInputReturn {
         update: Update::DoNothing,
@@ -648,7 +649,10 @@ extern "C" fn on_import_picked(mut data: RefAny, mut info: CallbackInfo, result:
         return Update::DoNothing; // cancelled
     };
     let path = path.as_string().as_str().to_string();
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| s.import_path = path)
+    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
+        s.import_path = path;
+        s.import_arrived = true;
+    })
 }
 
 /// Import: the file is read on a job thread (`jobs::Job::ReadImport`).
@@ -659,7 +663,8 @@ extern "C" fn on_import(mut data: RefAny, mut info: CallbackInfo) -> Update {
             s.io_message = t("aztasks-import-give-file");
             return;
         }
-        s.io_message = t_args("aztasks-import-reading", &[("path", Arg::from(path.as_str()))]);
+        let name = azul_appkit::arrive::file_label(std::path::Path::new(&path));
+        s.io_message = t_args("aztasks-import-reading", &[("path", Arg::from(name))]);
         crate::jobs::spawn(info, app, s, crate::jobs::Job::ReadImport(PathBuf::from(path)));
     })
 }
