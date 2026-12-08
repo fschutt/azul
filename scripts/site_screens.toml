@@ -526,3 +526,39 @@ steps = [
   { op = "click", selector = "#__aztasks_quick-add" },
   { op = "text_input", text = "Pay rent tomorrow 9am #home !high" },
 ]
+
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzWorkspace"
+slug = "workspace"
+name = "Azlin Workspace"
+platforms = ["desktop"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Welcome"
+key = "welcome"
+alt = "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+
+[[app.scene]]
+platform = "desktop"
+name = "Apps"
+key = "apps"
+alt = "The page of the apps to install, in groups, with a box to tick for each app."
+steps = [
+  { op = "click", text = "Next >" },
+  { op = "click", text = "Next >" },
+  { op = "click", text = "Next >" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Updates"
+key = "updates"
+alt = "The page for the update channel, with Stable and Beta to choose from."
+steps = [
+  { op = "click", text = "Next >" },
+  { op = "click", text = "Next >" },
+  { op = "click", text = "Next >" },
+  { op = "click", text = "Next >" },
+]

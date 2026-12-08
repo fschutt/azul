@@ -11104,6 +11104,47 @@
                     "- Check for updates on demand. A background check stages updates for the banner that the apps show.",
                     "- It speaks English and German."
                 ],
+                "sections": [
+                    {
+                        "title": "A setup wizard",
+                        "text": [
+                            "The first run is a wizard. Its first page asks where your storage is: the address of a storage server and a team drive ID. Both are optional."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "welcome",
+                                "device": "desktop",
+                                "alt": "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Pick your apps",
+                        "text": [
+                            "Tick the apps you want, in groups. They go into a folder of your own, and the wizard never asks for administrator rights."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "apps",
+                                "device": "desktop",
+                                "alt": "The page of the apps to install, in groups, with a box to tick for each app."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Stable or Beta",
+                        "text": [
+                            "Choose the Stable or the Beta channel. Choose whether the apps update on their own."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "updates",
+                                "device": "desktop",
+                                "alt": "The page for the update channel, with Stable and Beta to choose from."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Getting started",
                     "",
