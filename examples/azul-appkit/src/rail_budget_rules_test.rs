@@ -102,7 +102,7 @@ fn the_number_left_out_is_what_fit_drops() {
     let items = ["a", "b", "c", "d", "e"];
     for fixed in 0..3 {
         for budget in 0..8 {
-            assert_eq!(left_out(items.len(), fixed, budget), items.len() - fit(&items, fixed, budget).len(), "{fixed} of its own, {budget} slots");
+            assert_eq!(left_out(items.len() + fixed, fixed, budget), items.len() - fit(&items, fixed, budget).len(), "{fixed} of its own, {budget} slots");
         }
     }
 }
