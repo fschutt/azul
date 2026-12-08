@@ -8330,7 +8330,7 @@
                     "",
                     "<!-- shot:desktop:sentence -->",
                     "",
-                    "Use #tag to add a tag, @list to place the task in a specific list, !low, !medium or !high to set priority, or a single ! to flag it. If a word was recognized as a chip that you actually want to keep in the task title, simply click the chip to turn it back into plain text.",
+                    "Use #tag to add a tag, pick a target list from the bar, type !low, !medium or !high to set priority, or add a single ! to flag it. If a word was recognized as a chip that you actually want to keep in the task title, simply click the chip to turn it back into plain text.",
                     "",
                     "## Smart lists, custom lists and tags",
                     "",

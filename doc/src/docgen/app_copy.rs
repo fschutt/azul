@@ -677,7 +677,10 @@ fn line_problems(what: &str, lines: &[String], out: &mut Vec<String>) {
             out.push(format!("{at}: the page has its own title, start at ##"));
         }
         let plain = outside_code(line);
-        if plain.contains('<') && !(what.ends_with(" docs") && parse_shot_marker(line).is_some()) {
+        if what.ends_with(" docs") && parse_shot_marker(line).is_some() {
+            continue;
+        }
+        if plain.contains('<') {
             out.push(format!("{at}: no HTML"));
         }
         let lower = line.to_lowercase();
