@@ -566,7 +566,7 @@ pub fn regenerate_layout(
 
     // The words this pass says, set for the whole call as a callback's are: the window's language and
     // its localizer. The layout callback takes them from the thread's slot (its info has none of its
-    // own), so `t()` in a layout says them with no `begin_layout`, on whichever thread the loop runs.
+    // own), so `t()` in a layout says them with no call first, on whichever thread the loop runs.
     // A window that has a localizer (the app registered translations) says words in its layout, so
     // the layout depends on the language: a switch builds it again.
     let layout_words = layout_window.callback_words(Some(&**system_style));
