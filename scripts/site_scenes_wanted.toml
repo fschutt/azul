@@ -135,38 +135,6 @@ sample = "A name, for example Alex."
 alt = "The waiting room on a phone with the switches for the microphone and the camera."
 
 [[scene]]
-package = "AzDrive"
-device = "desktop"
-key = "connect"
-shows = "The window to connect a data source (Add drive, Connect data source) with an S3 drive chosen and the fields filled in with obviously fake values."
-sample = "Fake values only: a sample drive name and bucket, no real keys."
-alt = "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
-
-[[scene]]
-package = "AzDrive"
-device = "desktop"
-key = "layouts"
-shows = "A sample folder of about twelve files in the Details layout, with the sidebar open and the preview docked at the right showing a picture."
-sample = "A sample folder with twelve files: pictures, text, a PDF and two folders."
-alt = "A folder in the details layout with the preview of a picture docked at the right."
-
-[[scene]]
-package = "AzDrive"
-device = "desktop"
-key = "search"
-shows = "The Search tab open after a search for one word: results ranked, grouped by folder, with names first and then files whose text holds the word, each with a line of text around the match."
-sample = "The sample folder tree with the word in two file names and in four text files."
-alt = "The Search tab with results grouped by folder, each with a line of text around the match."
-
-[[scene]]
-package = "AzDrive"
-device = "desktop"
-key = "tabs"
-shows = "Two folder tabs open, and the bar at the foot after /sh with a command and its output."
-sample = "Two sample folders; the command is /sh with a directory listing."
-alt = "Two folder tabs and the bar at the foot with the output of a command."
-
-[[scene]]
 package = "AzShow"
 device = "desktop"
 key = "sorter"

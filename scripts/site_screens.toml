@@ -368,6 +368,101 @@ alt = "The merge screen with two contacts side by side and a choice of value for
 args = ["--screen", "duplicates"]
 
 # ---------------------------------------------------------------------------------------------------
+# AzDrive reads a copy of the sample folder as its home, in the data folder of the run: that is not a git checkout, so the
+# status bar shows no branch. It shows its dialogs inside the window.
+[[app]]
+package = "AzDrive"
+slug = "drive"
+name = "AzDrive"
+platforms = ["desktop"]
+sample = false
+app_bytes = 400000
+
+[[app.scene]]
+platform = "desktop"
+name = "Connect"
+key = "connect"
+strip = false
+alt = "The form to connect a data source, with the fields of an S3 drive filled in with sample values."
+args = ["--dialogs", "inline"]
+steps = [
+  { op = "click", selector = "#__azdrive_side_add_drive" },
+  { op = "click", text = "Connect data source" },
+  { op = "click", selector = "#__azdrive_add_service_s3" },
+  { op = "click", selector = "#__azdrive_add_name" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "Family photos" },
+  { op = "click", selector = "#__azdrive_add_field_endpoint" },
+  { op = "text_input", text = "https://s3.example.com" },
+  { op = "click", selector = "#__azdrive_add_field_region" },
+  { op = "text_input", text = "eu-central-1" },
+  { op = "click", selector = "#__azdrive_add_field_bucket" },
+  { op = "text_input", text = "family-photos" },
+  { op = "click", selector = "#__azdrive_add_field_access_key_id" },
+  { op = "text_input", text = "AKIAEXAMPLE0000" },
+  { op = "click", selector = "#__azdrive_add_field_secret_access_key" },
+  { op = "text_input", text = "example-secret-key" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Layouts"
+key = "layouts"
+strip = false
+alt = "A folder in the details layout with the preview of a picture docked at the right."
+data = "scripts/site_screens/samples"
+args = ["--home", "{data}/drive-home", "--open", "Home", "--layout", "details"]
+steps = [
+  { op = "wait", ms = 500 },
+  { op = "click", x = 100.0, y = 298.0 },
+  { op = "click", selector = ".__azul-native-sidebar-toggle" },
+  { op = "wait", ms = 500 },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Search"
+key = "search"
+strip = false
+alt = "The Search tab with results grouped by folder, each with a line of text around the match."
+data = "scripts/site_screens/samples"
+args = ["--home", "{data}/drive-home", "--open", "Home"]
+steps = [
+  { op = "click", selector = "#__azbar_input" },
+  { op = "text_input", text = "garden" },
+  { op = "wait", ms = 1000 },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Tabs"
+key = "tabs"
+strip = false
+alt = "Two folder tabs and the command line at the foot with the output of a command."
+data = "scripts/site_screens/samples"
+args = ["--home", "{data}/drive-home", "--open", "Home"]
+steps = [
+  { op = "wait", ms = 500 },
+  { op = "key_down", key = "t", modifiers = { ctrl = true } },
+  { op = "key_up", key = "t" },
+  { op = "key_down", key = "f", modifiers = { ctrl = true, meta = true } },
+  { op = "key_up", key = "f" },
+  { op = "text_input", text = "/go Home/Garden" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "wait", ms = 800 },
+  { op = "key_down", key = "f", modifiers = { ctrl = true, meta = true } },
+  { op = "key_up", key = "f" },
+  { op = "key_down", key = "a", modifiers = { ctrl = true } },
+  { op = "key_up", key = "a" },
+  { op = "text_input", text = "/sh ls -l" },
+  { op = "key_down", key = "Return" },
+  { op = "key_up", key = "Return" },
+  { op = "wait", ms = 1500 },
+]
+
+# ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzMail"
 slug = "mail"
