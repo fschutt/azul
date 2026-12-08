@@ -205,7 +205,7 @@ fn the_files_of_the_other_languages_are_what_the_printers_print() {
         }
         let printed = &programs[at];
         if write {
-            let dir = manifest_dir().join("../examples/sync-sdk").join(id);
+            let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/sync-sdk").join(id);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(format!("{}.{ext}", example.id)), printed).unwrap();
             continue;
