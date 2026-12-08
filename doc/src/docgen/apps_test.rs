@@ -284,12 +284,17 @@ fn the_docs_page_holds_the_readme_when_there_is_one_and_nothing_invented() {
     let map = site_map();
     let m = manifest();
     let a = app(&m, "AzReview");
-    let with = docs_html(&map, a, Some("# Using it\n\nOpen a file."), None);
+    let with = docs_html(&map, a, Some("# Using it\n\nOpen a file."), &[], None);
+    assert!(
+        with.contains("<h1>Review</h1>") && with.contains("<title>Review - Azlin</title>"),
+        "{with}"
+    );
+    assert!(!with.contains("Review documentation"), "{with}");
     assert!(
         with.contains("<h1>Using it</h1>") && with.contains("Open a file."),
         "{with}"
     );
-    let without = docs_html(&map, a, None, None);
+    let without = docs_html(&map, a, None, &[], None);
     assert!(
         without.contains("<div class=\"app-readme\">\n</div>"),
         "{without}"
@@ -507,7 +512,7 @@ fn the_page_header_the_list_and_the_other_pages_of_an_app_carry_the_web_link() {
         "the link is in the header, above the page"
     );
     assert!(releases_html(&map, a, "0.2.0", Some(&c), "").contains(link));
-    assert!(docs_html(&map, a, None, Some(&c)).contains(link));
+    assert!(docs_html(&map, a, None, &[], Some(&c)).contains(link));
     let mut copies = IndexMap::new();
     copies.insert("AzReview".to_string(), c.clone());
     let list = index_html(&map, &m, &copies);
@@ -712,9 +717,94 @@ fn the_docs_page_has_the_docs_of_the_copy_before_the_readme() {
     let map = site_map();
     let m = manifest();
     let c = copy();
-    let html = docs_html(&map, app(&m, "AzReview"), Some("# Readme\n\nOld."), Some(&c));
-    assert!(html.contains("<h2>Getting started</h2>") && html.contains("Open a file."), "{html}");
+    let html = docs_html(&map, app(&m, "AzReview"), Some("# Readme\n\nOld."), &[], Some(&c));
+    assert!(
+        html.contains("<h2 id=\"getting-started\">Getting started</h2>") && html.contains("Open a file."),
+        "{html}"
+    );
     assert!(!html.contains("Old."), "{html}");
+}
+
+#[test]
+fn the_docs_page_uses_the_product_docs_sidebar_layout_and_clean_title() {
+    let map = site_map();
+    let m = manifest();
+    let mut c = copy();
+    c.docs = vec![
+        "## Getting started".to_string(),
+        "Open a file.".to_string(),
+        "".to_string(),
+        "## Keyboard shortcuts".to_string(),
+        "- Press Ctrl+S to save.".to_string(),
+    ];
+    let html = docs_html(&map, app(&m, "AzReview"), None, &[], Some(&c));
+    assert!(html.contains("<title>Review - Azlin</title>"), "{html}");
+    assert!(html.contains("<h1>Review</h1>"), "{html}");
+    assert!(!html.contains("Review documentation"), "{html}");
+    assert!(html.contains("<body class=\"docs\">"), "{html}");
+    assert!(html.contains("href='/azul-docs.css'"), "{html}");
+    assert!(html.contains(".pd-layout"), "{html}");
+    assert!(html.contains("<nav class=\"pd-toc\" aria-label=\"Contents\">"), "{html}");
+    assert!(html.contains("<li><a href=\"#getting-started\">Getting started</a></li>"), "{html}");
+    assert!(html.contains("<li><a href=\"#keyboard-shortcuts\">Keyboard shortcuts</a></li>"), "{html}");
+    assert!(html.contains("<h2 id=\"getting-started\">Getting started</h2>"), "{html}");
+    assert!(html.contains("<h2 id=\"keyboard-shortcuts\">Keyboard shortcuts</h2>"), "{html}");
+    assert!(html.contains("IntersectionObserver"), "{html}");
+    assert!(html.contains("<p><a href=\"/apps/review\">Review</a></p>"), "{html}");
+}
+
+#[test]
+fn the_docs_page_renders_shot_markers_with_real_screens_or_placeholders() {
+    let map = site_map();
+    let m = manifest();
+    let mut c = copy_with_sections();
+    c.docs = vec![
+        "## Overview".to_string(),
+        "See the chart view.".to_string(),
+        "<!-- shot:desktop:chart -->".to_string(),
+        "<!-- shot:mobile:notes -->".to_string(),
+    ];
+    let with_screens = docs_html(&map, app(&m, "AzReview"), None, &job_screens(), Some(&c));
+    assert!(
+        with_screens.contains(
+            "<figure class=\"pd-figure\"><img src=\"/apps/review/desktop-1.webp\" alt=\"chart on a desktop\" width=\"1280\" height=\"800\" loading=\"lazy\"></figure>"
+        ),
+        "{with_screens}"
+    );
+    assert!(
+        with_screens.contains(
+            "<figure class=\"pd-figure\"><img src=\"/apps/review/mobile-1.webp\" alt=\"notes on a mobile\" width=\"412\" height=\"891\" loading=\"lazy\"></figure>"
+        ),
+        "{with_screens}"
+    );
+    assert!(!with_screens.contains("<!-- shot:"), "{with_screens}");
+
+    let without_screens = docs_html(&map, app(&m, "AzReview"), None, &placeholder_screens(), Some(&c));
+    assert!(
+        without_screens.contains(
+            "<figure class=\"pd-figure\"><img src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\" loading=\"lazy\"></figure>"
+        ),
+        "{without_screens}"
+    );
+    assert!(
+        without_screens.contains(
+            "<figure class=\"pd-figure\"><img src=\"/apps/placeholder-mobile.svg\" alt=\"\" width=\"412\" height=\"891\" loading=\"lazy\"></figure>"
+        ),
+        "{without_screens}"
+    );
+}
+
+#[test]
+fn the_docs_page_falls_back_gracefully_without_section_headings() {
+    let map = site_map();
+    let m = manifest();
+    let mut c = copy();
+    c.docs = vec!["Just a plain paragraph.".to_string()];
+    let html = docs_html(&map, app(&m, "AzReview"), None, &[], Some(&c));
+    assert!(!html.contains("<nav class=\"pd-toc\""), "{html}");
+    assert!(html.contains("<div class=\"docs-content pd-content\">"), "{html}");
+    assert!(html.contains("Just a plain paragraph."), "{html}");
+    assert!(html.contains("<p><a href=\"/apps/review\">Review</a></p>"), "{html}");
 }
 
 // ---- the screenshot job -------------------------------------------------------------------------

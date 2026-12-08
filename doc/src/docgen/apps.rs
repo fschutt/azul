@@ -14,7 +14,7 @@ use serde_derive::Deserialize;
 use indexmap::IndexMap;
 
 use super::{
-    app_copy,
+    app_copy, product_docs,
     product_page::{hero_html, shell, shell_with_head, top_html},
     site_map::{AppGroup, FrontApp, Group, GroupApp, Page, SiteMap},
     UI_PATH,
@@ -625,40 +625,149 @@ pub fn releases_html(
     )
 }
 
-/// `/apps/<slug>/docs`: the documentation of the app. It holds the docs of the app from api.json.
-/// An app without them shows the README of its folder when there is one, and nothing else.
+/// Splits `lines` of `copy.docs` on `## ` headings (ignoring fenced code blocks) into an optional
+/// preamble before the first heading and `(id, title, body_lines)` sections.
+fn split_doc_sections(lines: &[String]) -> (Vec<String>, Vec<(String, String, Vec<String>)>) {
+    let mut preamble: Vec<String> = Vec::new();
+    let mut sections: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut open: Option<(String, Vec<String>)> = None;
+    let mut fenced = false;
+    let mut used_ids: Vec<String> = Vec::new();
+
+    let push_section = |open: &mut Option<(String, Vec<String>)>,
+                        sections: &mut Vec<(String, String, Vec<String>)>,
+                        used_ids: &mut Vec<String>| {
+        if let Some((title, body)) = open.take() {
+            let base = product_docs::slug(&title);
+            let base = if base.is_empty() {
+                "section".to_string()
+            } else {
+                base
+            };
+            let mut id = base.clone();
+            let mut n = 2usize;
+            while used_ids.contains(&id) {
+                id = format!("{base}-{n}");
+                n += 1;
+            }
+            used_ids.push(id.clone());
+            sections.push((id, title, body));
+        }
+    };
+
+    for line in lines {
+        let fence = line.trim_start().starts_with("```");
+        if !fenced && !fence {
+            if let Some(heading) = line.strip_prefix("## ") {
+                let heading = heading.trim();
+                if !heading.is_empty() {
+                    push_section(&mut open, &mut sections, &mut used_ids);
+                    open = Some((heading.to_string(), Vec::new()));
+                    continue;
+                }
+            }
+        }
+        if fence {
+            fenced = !fenced;
+        }
+        match open.as_mut() {
+            Some((_, body)) => body.push(line.clone()),
+            None => preamble.push(line.clone()),
+        }
+    }
+    push_section(&mut open, &mut sections, &mut used_ids);
+    (preamble, sections)
+}
+
+/// `/apps/<slug>/docs`: the documentation of the app. It holds the docs of the app from api.json
+/// in the two-column product-docs layout (`.pd-layout` with `.pd-toc` left sidebar built from `## `
+/// headings and `.docs-content` main column), with inline `<!-- shot:desktop:<key> -->` and
+/// `<!-- shot:mobile:<key> -->` screenshot figures. An app whose docs have no `## ` headings or no
+/// copy falls back gracefully to a single-column docs body (or its folder README).
 pub fn docs_html(
     map: &SiteMap,
     app: &App,
     readme: Option<&str>,
+    screens: &[Screen],
     copy: Option<&AppCopy>,
 ) -> String {
     let slug = slug(map, app);
-    let docs = app_copy::docs_html(copy);
-    let docs = if docs.is_empty() {
+    let name = name_of(map, app);
+    let web = web_of(name, copy);
+    let web_line = if web.is_empty() {
+        String::new()
+    } else {
+        format!("<p class=\"app-actions\">{web}</p>\n")
+    };
+    let back_link = format!("<p><a href=\"/apps/{slug}\">{}</a></p>\n", esc(name));
+
+    let has_copy_docs = copy.is_some_and(|c| c.docs.iter().any(|l| !l.trim().is_empty()));
+    let (body_section, script) = if has_copy_docs {
+        let lines = &copy.unwrap().docs;
+        let (preamble, sections) = split_doc_sections(lines);
+        if sections.is_empty() {
+            let content = app_copy::docs_markdown_html(lines, &slug, copy, screens);
+            (
+                format!(
+                    "<div class=\"docs-content pd-content\">\n<div class=\"app-copy app-docs\">\n{content}</div>\n{back_link}</div>\n"
+                ),
+                String::new(),
+            )
+        } else {
+            let toc: String = sections
+                .iter()
+                .map(|(id, title, _)| format!("<li><a href=\"#{id}\">{}</a></li>\n", esc(title)))
+                .collect();
+            let mut body = String::new();
+            if preamble.iter().any(|l| !l.trim().is_empty()) {
+                body.push_str(&app_copy::docs_markdown_html(&preamble, &slug, copy, screens));
+            }
+            for (id, title, sec_lines) in &sections {
+                let html = app_copy::docs_markdown_html(sec_lines, &slug, copy, screens);
+                body.push_str(&format!(
+                    "<section class=\"pd-section\" aria-labelledby=\"{id}\">\n<h2 id=\"{id}\">{title}</h2>\n{html}</section>\n",
+                    title = esc(title),
+                ));
+            }
+            body.push_str(&back_link);
+            (
+                format!(
+                    "<div class=\"pd-layout\">\n\
+                     <nav class=\"pd-toc\" aria-label=\"Contents\">\n<ol>\n{toc}</ol>\n</nav>\n\
+                     <div class=\"docs-content pd-content\">\n{body}</div>\n</div>\n"
+                ),
+                format!("<script>{}</script>\n", product_docs::SPY),
+            )
+        }
+    } else {
         let readme_html = readme
             .map(|md| comrak::markdown_to_html(md, &comrak::Options::default()))
             .unwrap_or_default();
-        format!("<div class=\"app-readme\">\n{readme_html}</div>\n")
-    } else {
-        docs
+        (
+            format!(
+                "<div class=\"docs-content pd-content\">\n<div class=\"app-readme\">\n{readme_html}</div>\n{back_link}</div>\n"
+            ),
+            String::new(),
+        )
     };
-    let body = format!(
-        "{docs}<p><a href=\"/apps/{slug}\">{}</a></p>\n",
-        esc(name_of(map, app))
-    );
+
     let main = format!(
-        "{}{}",
-        hero_html(
-            &format!("{} documentation", name_of(map, app)),
-            &web_of(name_of(map, app), copy)
-        ),
-        section(&body)
+        "<section class=\"docs-hero\">\n<div class=\"container\">\n\
+         <h1>{name}</h1>\n{web_line}</div>\n</section>\n\
+         <section class=\"docs-body\">\n<div class=\"container\">\n\
+         {body_section}</div>\n</section>\n{script}",
+        name = esc(name),
     );
-    app_shell(
-        map,
-        app,
-        &format!("{} documentation - Azlin", name_of(map, app)),
+    let (page_id, extra_head) = if is_listed(map, app) {
+        (format!("app-{slug}"), "")
+    } else {
+        ("workspace-apps".to_string(), NOINDEX)
+    };
+    product_docs::docs_shell(
+        ACCENT,
+        &page_id,
+        &format!("{name} - Azlin"),
+        extra_head,
         &main,
     )
 }
@@ -682,13 +791,14 @@ pub fn pages(
             .iter()
             .map(|n| PathBuf::from(repo).join(&app.dir).join(n))
             .find_map(|p| std::fs::read_to_string(p).ok());
+        let app_screens = screens_or_placeholders(screens, &slug);
         out.push((
             format!("apps/{slug}"),
             app_html(
                 &map,
                 app,
                 version,
-                &screens_or_placeholders(screens, &slug),
+                &app_screens,
                 copy.get(&app.package),
             ),
         ));
@@ -698,7 +808,13 @@ pub fn pages(
         ));
         out.push((
             format!("apps/{slug}/docs"),
-            docs_html(&map, app, readme.as_deref(), copy.get(&app.package)),
+            docs_html(
+                &map,
+                app,
+                readme.as_deref(),
+                &app_screens,
+                copy.get(&app.package),
+            ),
         ));
     }
     out

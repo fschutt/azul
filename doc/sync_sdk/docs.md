@@ -1,4 +1,4 @@
-# Sync SDK documentation
+# Sync SDK
 
 ## Overview
 

@@ -40,7 +40,7 @@ fn the_storage_docs_have_the_sections_of_the_owner_in_order() {
             "planned"
         ]
     );
-    assert_eq!(parsed.title, "Storage Server documentation");
+    assert_eq!(parsed.title, "Storage Server");
 }
 
 #[test]
@@ -224,8 +224,8 @@ fn a_docs_page_has_no_line_above_its_title_no_subtitle_and_no_word_above_the_con
         let hero = &html[html[..h1].rfind("<section").unwrap()..html[h1..].find("</section>").unwrap() + h1];
         assert_eq!(hero.matches("<p").count(), 0, "the hero holds the title only: {hero}");
     }
-    assert!(storage_page().contains("<h1>Storage Server documentation</h1>"));
-    assert!(sdk_page().contains("<h1>Sync SDK documentation</h1>"));
+    assert!(storage_page().contains("<h1>Storage Server</h1>"));
+    assert!(sdk_page().contains("<h1>Sync SDK</h1>"));
 }
 
 #[test]

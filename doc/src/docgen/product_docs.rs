@@ -187,13 +187,39 @@ pub struct Docs<'a> {
 }
 
 /// The script that marks the section the reader is in, in the list of contents.
-const SPY: &str = "(function(){var links=document.querySelectorAll('.pd-toc a');\
+pub const SPY: &str = "(function(){var links=document.querySelectorAll('.pd-toc a');\
 if(!links.length||!('IntersectionObserver' in window))return;\
 var by={};links.forEach(function(a){by[a.getAttribute('href').slice(1)]=a;});var cur=null;\
 var io=new IntersectionObserver(function(es){es.forEach(function(e){if(!e.isIntersecting)return;\
 if(cur)cur.removeAttribute('aria-current');cur=by[e.target.id]||null;\
 if(cur)cur.setAttribute('aria-current','true');});},{rootMargin:'-10% 0px -80% 0px'});\
 document.querySelectorAll('.pd-content h2[id]').forEach(function(h){io.observe(h);});})();";
+
+/// The shared docs shell with `azul-docs.css`, inlined `docs-product.css`, Prism, and Azlin nav/footer.
+pub fn docs_shell(
+    accent: &str,
+    page_id: &str,
+    title: &str,
+    extra_head: &str,
+    main: &str,
+) -> String {
+    let css = crate::live_templates::get("docs-product.css", CSS);
+    let extra = if extra_head.is_empty() {
+        String::new()
+    } else {
+        format!("\n  {extra_head}")
+    };
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\" data-accent=\"{accent}\">\n<head>\n  <title>{title}</title>\n  {head}{extra}\n  {prism}\n</head>\n\
+         <body class=\"docs\">\n  {nav}\n  <main id=\"main-content\" role=\"main\">\n{main}  </main>\n  {footer}\n</body>\n</html>\n",
+        accent = esc(accent),
+        title = esc(title),
+        head = super::get_docs_head_tags(false, Some(css.as_ref())),
+        prism = super::get_prism_script(),
+        nav = super::azlin_nav(page_id),
+        footer = super::azlin_footer(),
+    )
+}
 
 /// The whole page.
 pub fn page_html(docs: &Docs<'_>) -> Result<String, String> {
@@ -221,16 +247,12 @@ pub fn page_html(docs: &Docs<'_>) -> Result<String, String> {
          <script>{SPY}</script>\n",
         title = esc(&parsed.title),
     );
-    let css = crate::live_templates::get("docs-product.css", CSS);
-    Ok(format!(
-        "<!DOCTYPE html>\n<html lang=\"en\" data-accent=\"{accent}\">\n<head>\n  <title>{title}</title>\n  {head}\n  {prism}\n</head>\n\
-         <body class=\"docs\">\n  {nav}\n  <main id=\"main-content\" role=\"main\">\n{main}  </main>\n  {footer}\n</body>\n</html>\n",
-        accent = esc(&docs.product.accent),
-        title = esc(&format!("{} - Azlin", parsed.title)),
-        head = super::get_docs_head_tags(false, Some(css.as_ref())),
-        prism = super::get_prism_script(),
-        nav = super::azlin_nav(docs.page_id),
-        footer = super::azlin_footer(),
+    Ok(docs_shell(
+        &docs.product.accent,
+        docs.page_id,
+        &format!("{} - Azlin", parsed.title),
+        "",
+        &main,
     ))
 }
 

@@ -757,3 +757,39 @@ fn the_front_page_apps_of_the_repository_have_three_to_six_sections() {
         assert!((FRONT_SECTIONS_MIN..=SECTIONS_MAX).contains(&n), "{} has {n} sections", front.package);
     }
 }
+
+#[test]
+fn shot_markers_are_allowed_in_docs_and_rendered_as_figures() {
+    assert_eq!(parse_shot_marker("<!-- shot:desktop:main -->"), Some((Device::Desktop, "main")));
+    assert_eq!(parse_shot_marker("  <!-- shot:mobile:inbox -->  "), Some((Device::Mobile, "inbox")));
+    assert_eq!(parse_shot_marker("<!-- shot:tablet:main -->"), None);
+    assert_eq!(parse_shot_marker("<!-- shot:desktop: -->"), None);
+    assert_eq!(parse_shot_marker("<!-- not a shot -->"), None);
+
+    let mut apps = everything();
+    apps.get_mut("AzWriter").unwrap().docs = lines(&[
+        "## Overview",
+        "",
+        "<!-- shot:desktop:document -->",
+        "<!-- shot:mobile:document -->",
+    ]);
+    assert_eq!(problems_of(&apps), Vec::<String>::new());
+
+    // Shot markers are still rejected outside docs (e.g. in card).
+    apps.get_mut("AzWriter").unwrap().card = lines(&["<!-- shot:desktop:document -->"]);
+    let found = problems_of(&apps);
+    assert!(found.iter().any(|p| p.contains("no HTML")), "{found:?}");
+
+    let c = copy();
+    let html = docs_markdown_html(
+        &lines(&["Before.", "<!-- shot:desktop:document -->", "```", "<!-- shot:desktop:document -->", "```"]),
+        "docs",
+        Some(&c),
+        &[],
+    );
+    assert!(
+        html.contains("<figure class=\"pd-figure\"><img src=\"/apps/placeholder-desktop.svg\" alt=\"\" width=\"1280\" height=\"800\" loading=\"lazy\"></figure>"),
+        "{html}"
+    );
+    assert!(html.contains("&lt;!-- shot:desktop:document --&gt;"), "fenced code block stays literal: {html}");
+}

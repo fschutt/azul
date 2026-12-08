@@ -204,6 +204,101 @@ pub fn docs_html(copy: Option<&AppCopy>) -> String {
         .unwrap_or_default()
 }
 
+/// Parses a `<!-- shot:desktop:<scene_key> -->` or `<!-- shot:mobile:<scene_key> -->` line from
+/// `copy.docs`.
+pub fn parse_shot_marker(line: &str) -> Option<(Device, &str)> {
+    let inner = line.trim().strip_prefix("<!-- shot:")?.strip_suffix("-->")?.trim();
+    let (dev, key) = inner.split_once(':')?;
+    let device = match dev.trim() {
+        "desktop" => Device::Desktop,
+        "mobile" => Device::Mobile,
+        _ => return None,
+    };
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    Some((device, key))
+}
+
+/// Resolves a `<!-- shot:<device>:<scene_key> -->` marker to a `<figure class="pd-figure">` using
+/// [`shot_source`], which falls back to the properly sized placeholder SVG when the screenshot is
+/// not present.
+pub fn docs_figure_html(
+    slug: &str,
+    device: Device,
+    scene_key: &str,
+    copy: Option<&AppCopy>,
+    screens: &[Screen],
+) -> String {
+    let platform = device.name();
+    let alt = copy
+        .and_then(|c| {
+            c.sections
+                .iter()
+                .flat_map(|s| s.shots.iter())
+                .find(|s| s.device == device && s.scene == scene_key)
+                .map(|s| s.alt.clone())
+        })
+        .or_else(|| {
+            screens
+                .iter()
+                .find(|s| s.platform == platform && !s.file.starts_with('/') && s.scene_key() == scene_key)
+                .filter(|s| !s.alt.is_empty())
+                .map(|s| s.alt.clone())
+        })
+        .unwrap_or_default();
+    let shot = SectionShot {
+        device,
+        scene: scene_key.to_string(),
+        alt,
+    };
+    let (src, width, height, alt) = shot_source(slug, &shot, screens);
+    format!(
+        "<figure class=\"pd-figure\"><img src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\"></figure>\n",
+        esc(&src),
+        esc(&alt),
+        width,
+        height
+    )
+}
+
+/// Renders Markdown lines of `copy.docs` to HTML, turning `<!-- shot:desktop:<scene_key> -->` and
+/// `<!-- shot:mobile:<scene_key> -->` lines (outside fenced code blocks) into
+/// `<figure class="pd-figure">` elements.
+pub fn docs_markdown_html(
+    lines: &[String],
+    slug: &str,
+    copy: Option<&AppCopy>,
+    screens: &[Screen],
+) -> String {
+    let mut out = String::new();
+    let mut chunk: Vec<String> = Vec::new();
+    let mut fenced = false;
+    let flush = |chunk: &mut Vec<String>, out: &mut String| {
+        if !chunk.is_empty() {
+            out.push_str(&markdown_html(chunk));
+            chunk.clear();
+        }
+    };
+    for line in lines {
+        let fence = line.trim_start().starts_with("```");
+        if !fenced && !fence {
+            if let Some((device, key)) = parse_shot_marker(line) {
+                flush(&mut chunk, &mut out);
+                out.push_str(&docs_figure_html(slug, device, key, copy, screens));
+                continue;
+            }
+        }
+        if fence {
+            fenced = !fenced;
+        }
+        chunk.push(line.clone());
+    }
+    flush(&mut chunk, &mut out);
+    out
+}
+
 /// The name of an app in its web address: its name on its page without the `Az`, in lower case.
 /// An app of the front page has the name of its card without `Azlin ` (`Azlin Docs` is `docs`).
 pub fn web_name(map: &SiteMap, package: &str) -> String {
@@ -582,7 +677,7 @@ fn line_problems(what: &str, lines: &[String], out: &mut Vec<String>) {
             out.push(format!("{at}: the page has its own title, start at ##"));
         }
         let plain = outside_code(line);
-        if plain.contains('<') {
+        if plain.contains('<') && !(what.ends_with(" docs") && parse_shot_marker(line).is_some()) {
             out.push(format!("{at}: no HTML"));
         }
         let lower = line.to_lowercase();
