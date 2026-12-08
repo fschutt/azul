@@ -7947,7 +7947,7 @@
                     "",
                     "## Audio, video and privacy",
                     "",
-                    "Open Settings from the gear icon in the top corner to pick your camera, choose whether to mirror your self-view and set your preferred video quality: Automatic for crisp HD up to 720p, Data saver for lighter connections or Low for minimal bandwidth. Built-in echo cancellation keeps voices clear and natural.",
+                    "Open Settings from the gear icon in the top corner to pick your camera and choose whether to mirror your self-view. You can also set your preferred video quality: Automatic for HD up to 720p, Data saver for lighter connections, or Low for minimal bandwidth. Built-in echo cancellation keeps voices clear and natural.",
                     "",
                     "<!-- shot:desktop:settings -->",
                     "",
@@ -8089,7 +8089,7 @@
                     "",
                     "<!-- shot:desktop:search -->",
                     "",
-                    "Start a line in the bar with a forward slash to run quick commands without lifting your hands from the keyboard: open a note, move the current page to another notebook, filter by tag, create a notebook or switch between light and dark mode.",
+                    "Start a line in the bar with a forward slash to run quick commands from the keyboard. You can open a note, move the current page to another notebook, filter by tag, create a notebook, or switch between light and dark mode.",
                     "",
                     "## Version history and recovery",
                     "",
@@ -8213,7 +8213,7 @@
                     "",
                     "<!-- shot:desktop:import -->",
                     "",
-                    "Before anything is added to your address book, the import preview marks every entry as a new contact, an update to an existing person or a possible duplicate, and nothing changes until you confirm. From the Share tab, you can copy a contact as a vCard, export a single contact or your current list as a .vcf file (in vCard 3.0 or 4.0 format) or print a contact or directory list to a clean PDF.",
+                    "Before anything is added to your address book, the import preview marks every entry as a new contact, an update to an existing person or a possible duplicate, and nothing changes until you confirm. From the Share tab, you can copy a contact as a vCard or export a contact or list as a .vcf file in vCard 3.0 or 4.0 format. You can also print a contact or directory list to a clean PDF.",
                     "",
                     "## Finding and merging duplicates",
                     "",
@@ -8338,7 +8338,7 @@
                     "",
                     "<!-- shot:desktop:lists -->",
                     "",
-                    "Overdue dates stand out clearly in red so nothing important gets buried. You can select multiple tasks with Shift or Ctrl, drag tasks to reorder them, or drop them right onto any sidebar item: drop on a list to move them, on Today or Upcoming to schedule them, on Flagged to flag them, on Completed to finish them or on a tag to label them.",
+                    "Overdue dates stand out clearly in red so nothing important gets buried. Select multiple tasks with Shift or Ctrl and drag them to reorder or drop them onto any sidebar item. Drop on a list to move them, on Today or Upcoming to schedule them, on Flagged to flag them, on Completed to finish them, or on a tag to label them.",
                     "",
                     "## Planning with boards and calendars",
                     "",
@@ -8483,7 +8483,7 @@
                     "",
                     "Keep several folders open side by side using location tabs along the top of the window, just like in a web browser. The path bar shows every parent folder as a clickable link so you can step back up with a single click, or click the edit icon to type a path directly. When you open a folder inside a code repository, a handy branch indicator appears right in the bar.",
                     "",
-                    "At the bottom of the window sits the quick bar. Start typing to filter and search the current folder and everything inside it. If you begin a line with a forward slash, the bar turns into a command runner: type a single slash to see every available command, jump straight to a folder with /go, or run a quick command in the open folder with /sh.",
+                    "At the bottom of the window sits the quick bar. Start typing to filter and search the current folder and everything inside it. Begin a line with a forward slash to turn the bar into a command runner. Type a single slash to see every command, jump straight to a folder with /go, or run a command in the open folder with /sh.",
                     "",
                     "<!-- shot:desktop:tabs -->",
                     "",
@@ -8569,8 +8569,8 @@
                     {
                         "title": "Read, search, fill, and sign",
                         "text": [
-                            "Scroll smoothly through every page in one continuous column, jump using thumbnails or bookmarks, and search across the whole document with surrounding context for every match.",
-                            "Complete form fields directly on the page or draw a signature to place with a single click, then save a new copy while keeping your original PDF untouched."
+                            "Scroll smoothly through every page in one continuous column, or jump using thumbnails and bookmarks. Search across the whole document with context for every match.",
+                            "Fill form fields directly on the page or draw a signature to place with one click. Save a new copy while keeping your original PDF untouched."
                         ],
                         "shots": [
                             {
@@ -8594,7 +8594,7 @@
                     "",
                     "The navigation pane beside the document offers two views: Pages and Outline. Switch to Pages to scan visual thumbnails of every sheet and click any thumbnail to jump there immediately. Switch to Outline to browse the document's bookmarks and table of contents.",
                     "",
-                    "You can also move through a document from the keyboard using Page Up and Page Down, jump straight to the first or last page with Ctrl+Home and Ctrl+End, or type a page number into the toolbar page box and press Enter.",
+                    "Move through a document from the keyboard using Page Up and Page Down, or jump to the first or last page with Ctrl+Home and Ctrl+End. You can also type a page number into the toolbar box and press Enter.",
                     "",
                     "## Searching document text",
                     "",
@@ -8740,9 +8740,9 @@
                 ],
                 "sections": [
                     {
-                        "title": "A wireless touch pad beside your pen tablet",
+                        "title": "Wireless touchpad beside your pen",
                         "text": [
-                            "Pair your phone once over local Wi-Fi to pan pages, pinch to zoom around your pen, double-tap to fit width, and swipe along the edge to turn pages.",
+                            "Pair your phone once over local Wi-Fi to pan pages and pinch to zoom around your pen. Double-tap to fit width and swipe the edge to turn pages.",
                             "The dark interface stays gentle on your eyes beside a bright monitor and buzzes softly when an agent finishes a suggestion."
                         ],
                         "shots": [
@@ -8750,11 +8750,16 @@
                                 "scene": "touchpad",
                                 "device": "mobile",
                                 "alt": "AzCompanion on a phone showing the review touchpad and quick instruction buttons."
+                            },
+                            {
+                                "scene": "touchpad",
+                                "device": "desktop",
+                                "alt": "The companion view with quick instruction buttons and review canvas."
                             }
                         ]
                     },
                     {
-                        "title": "Browse files and trigger quick instructions",
+                        "title": "Browse files and send prompts",
                         "text": [
                             "Jump to any file in your workspace right from the Files screen, with clear status indicators showing reviewed files, waiting suggestions, and active agents.",
                             "Tap any of four customizable quick buttons to send your favorite prompts with the exact code context under your pen."
@@ -8763,7 +8768,7 @@
                             {
                                 "scene": "touchpad",
                                 "device": "desktop",
-                                "alt": "AzCompanion showing the review canvas overview alongside quick instruction buttons."
+                                "alt": "The companion view with quick instruction buttons and review canvas."
                             }
                         ]
                     }
@@ -8832,7 +8837,7 @@
                     {
                         "title": "Design visually, preview natively",
                         "text": [
-                            "Drag components from the palette into the document tree or directly onto the live canvas image, and watch the native preview window redraw after every change.",
+                            "Drag components from the palette into the document tree or straight onto the live canvas. The native preview window redraws after every change.",
                             "Fine-tune node properties and stylesheets, convert any layout block into a reusable component, and export clean code when your interface is ready."
                         ],
                         "shots": [
@@ -8855,7 +8860,7 @@
                     "",
                     "## Building layouts with components and properties",
                     "",
-                    "Browse the Components palette for ready-to-use UI cards with visual thumbnails. Drag a card onto any row of the document tree to insert it before, after, or inside a container, double-click a card to insert it at your current selection, or drop it straight onto the Inspector preview image to place it visually.",
+                    "Browse the Components palette for ready-to-use UI cards with visual thumbnails. Drag a card onto any row of the document tree to insert it before, after, or inside a container. You can also double-click a card to insert it at your selection, or drop it straight onto the Inspector preview image.",
                     "",
                     "Select any node to edit its text, ID, classes, inline style, and component arguments in the Properties panel. Duplicate elements with Ctrl+D (Cmd+D on macOS), rename text with F2 or Enter, remove items with Delete, and step backward or forward anytime with Ctrl+Z and Ctrl+Shift+Z.",
                     "",
@@ -8909,7 +8914,7 @@
                 ],
                 "sections": [
                     {
-                        "title": "Standard, programmer, and graphing views in one window",
+                        "title": "Standard, programmer, and graph views",
                         "text": [
                             "Start with a compact standard keypad and calculation history, or widen the window to reveal bitwise programmer tools and an interactive function plotter.",
                             "Exact decimal math eliminates floating-point surprises, while memory keys and a 200-entry history keep past results ready to reuse."
@@ -8933,6 +8938,11 @@
                                 "scene": "standard",
                                 "device": "mobile",
                                 "alt": "AzCalculator running in standard mode on a phone after completing a calculation."
+                            },
+                            {
+                                "scene": "standard",
+                                "device": "desktop",
+                                "alt": "AzCalculator on desktop showing the standard keypad and calculation history panel."
                             }
                         ]
                     }
@@ -9023,9 +9033,9 @@
                         ],
                         "shots": [
                             {
-                                "scene": "alarms",
-                                "device": "mobile",
-                                "alt": "AzClock on a phone listing repeating alarms and a banner for the next alarm."
+                                "scene": "world",
+                                "device": "desktop",
+                                "alt": "AzClock showing the world clock with cities, local times, and time-zone offsets."
                             }
                         ]
                     }
@@ -9115,6 +9125,11 @@
                                 "scene": "editor",
                                 "device": "mobile",
                                 "alt": "A Rust source file open in AzCode on a phone screen."
+                            },
+                            {
+                                "scene": "editor",
+                                "device": "desktop",
+                                "alt": "AzCode on desktop with the file explorer, open file tabs, and syntax-highlighted Rust code."
                             }
                         ]
                     }
@@ -9186,7 +9201,7 @@
                 ],
                 "sections": [
                     {
-                        "title": "Real-time processes and performance graphs",
+                        "title": "Live processes and performance graphs",
                         "text": [
                             "Inspect every running process with name, PID, user, CPU, and memory readings, then filter or sort by multiple columns to spot bottlenecks immediately.",
                             "Track per-core CPU rings, memory and swap usage, and live network traffic over a smooth 60-reading history you can export as CSV."
@@ -9332,7 +9347,7 @@
                 ],
                 "sections": [
                     {
-                        "title": "Tabbed shells with rich color and deep scrollback",
+                        "title": "Tabbed shells with deep scrollback",
                         "text": [
                             "Keep multiple shells side by side in a compact tab strip that doubles as the window title bar, complete with 16, 256, and true-color rendering.",
                             "Scroll back through 10,000 lines without losing your place as new output arrives, and search past output in an instant."
@@ -9405,7 +9420,7 @@
                     {
                         "title": "Explore the map and find places",
                         "text": [
-                            "Pan and zoom crisp vector maps in four styles, drop pins with a click, and search by name or quick category chips for food, coffee, fuel, parking, and hotels."
+                            "Pan and zoom crisp vector maps in four styles and drop pins with a click. Search by name or tap category chips for food, coffee, fuel, parking, and hotels."
                         ],
                         "shots": [
                             {
@@ -9425,6 +9440,11 @@
                                 "scene": "map",
                                 "device": "mobile",
                                 "alt": "A map with a selected place open in a bottom sheet on a phone."
+                            },
+                            {
+                                "scene": "map",
+                                "device": "desktop",
+                                "alt": "A map with the side panel and a selected place on desktop."
                             }
                         ]
                     }
@@ -9515,7 +9535,7 @@
                 ],
                 "sections": [
                     {
-                        "title": "Expressive strokes with brush and metaballs",
+                        "title": "Expressive brush and metaball strokes",
                         "text": [
                             "Draw fluidly on a full-window canvas with live pen pressure, tilt, and twist support, and switch between standard brush strokes and smooth blending metaballs."
                         ],
@@ -9530,13 +9550,18 @@
                     {
                         "title": "Sketch anywhere with touch and stylus",
                         "text": [
-                            "On a phone or tablet, six large touch-friendly controls put undo, redo, clear, stroke effect, export, and settings right under your thumb while your canvas stays front and center."
+                            "On a phone or tablet, six large touch controls put undo, redo, clear, effects, export, and settings under your thumb. Your canvas stays front and center."
                         ],
                         "shots": [
                             {
                                 "scene": "canvas",
                                 "device": "mobile",
                                 "alt": "Sample brush strokes on the AzPaint canvas on a phone."
+                            },
+                            {
+                                "scene": "canvas",
+                                "device": "desktop",
+                                "alt": "Sample brush strokes, toolbar, and header controls in AzPaint on desktop."
                             }
                         ]
                     }
@@ -9608,7 +9633,7 @@
                     {
                         "title": "Browse albums, artists, and songs",
                         "text": [
-                            "Scan your music folder once to explore album cover grids, artist views, genres, and dense song tables with instant full-library search in dark or light mode."
+                            "Scan your music folder once to browse album grids, artist views, genres, and song tables. Instant full-library search works in dark or light mode."
                         ],
                         "shots": [
                             {
@@ -9619,7 +9644,7 @@
                         ]
                     },
                     {
-                        "title": "Playlists, play queue, and gapless playback",
+                        "title": "Playlists, queue, and gapless play",
                         "text": [
                             "Build file-backed playlists, queue tracks to play next with shuffle and repeat, and enjoy seamless gapless playback with a live level meter."
                         ],
@@ -9627,7 +9652,7 @@
                             {
                                 "scene": "library",
                                 "device": "desktop",
-                                "alt": "AzMusic playback bar with position slider, volume control, and track list."
+                                "alt": "The AzMusic library showing sample tracks, sidebar navigation, and playback controls."
                             }
                         ]
                     }
@@ -9703,15 +9728,15 @@
                         ]
                     },
                     {
-                        "title": "Full articles, podcasts, and private images",
+                        "title": "Full articles, podcasts, and privacy",
                         "text": [
-                            "Fetch the full text of summary-only feeds on demand, play podcast episodes right above the reader, and choose whether article images load automatically, on click, or never."
+                            "Fetch the full text of summary-only feeds on demand and play podcasts right above the reader. Choose whether article images load automatically, on click, or never."
                         ],
                         "shots": [
                             {
                                 "scene": "articles",
                                 "device": "desktop",
-                                "alt": "AzNews three-column reader showing feed folders, articles, and formatted text."
+                                "alt": "Subscribed feeds and sample articles open in the reading pane of AzNews."
                             }
                         ]
                     }
@@ -9799,7 +9824,7 @@
                             {
                                 "scene": "editor",
                                 "device": "desktop",
-                                "alt": "AzPhoto workspace showing a photo canvas with editing tools and history."
+                                "alt": "A sample photo open in AzPhoto with the tool rail, layers, and adjustments panels."
                             }
                         ]
                     }
@@ -9869,7 +9894,7 @@
                 ],
                 "sections": [
                     {
-                        "title": "Pictures, slide shows, and music together",
+                        "title": "Pictures, slide shows, and music",
                         "text": [
                             "Browse photo folders as crisp thumbnails, launch pan-and-zoom or cross-fade slide shows, and play your favorite music albums seamlessly in the background."
                         ],
@@ -9882,15 +9907,15 @@
                         ]
                     },
                     {
-                        "title": "Big-screen movies, videos, and easy navigation",
+                        "title": "Big-screen movies and easy browsing",
                         "text": [
-                            "Glide through categories with arrow keys or a remote, play H.264 MP4 and MOV videos from disk or web links, and resume movies right where you left off."
+                            "Glide through categories with arrow keys or a remote. Play H.264 MP4 and MOV videos from disk or web links and resume right where you left off."
                         ],
                         "shots": [
                             {
                                 "scene": "pictures",
                                 "device": "desktop",
-                                "alt": "AzPlayer media center browsing interface in deep blue full-screen style."
+                                "alt": "The pictures gallery in AzPlayer showing sample photos."
                             }
                         ]
                     }
@@ -9920,7 +9945,7 @@
                     "",
                     "## Full-screen playback and controls",
                     "",
-                    "Press F, F11, or double-click to switch into distraction-free full screen, and press Escape to exit. Playback controls automatically fade away when the pointer rests unless you disable auto-hide in settings. While playing, use Space to pause, Left and Right to skip, Shift+Left and Shift+Right to jump a minute, Page Up and Page Down for previous or next tracks and photos, Up and Down for volume, M to mute, and I or Ctrl+D for details."
+                    "Press F, F11, or double-click to switch into distraction-free full screen, and press Escape to exit. Playback controls automatically fade away when the pointer rests unless you disable auto-hide in settings. While playing, use Space to pause, Left and Right to skip, and Shift+Left or Shift+Right to jump a minute. Use Page Up and Page Down for previous or next items, Up and Down for volume, M to mute, and I or Ctrl+D for details."
                 ],
                 "changelog": [
                     {
@@ -9956,9 +9981,9 @@
                 ],
                 "sections": [
                     {
-                        "title": "Comfortable reading with customizable pages",
+                        "title": "Comfortable reading with custom pages",
                         "text": [
-                            "Arrange your library by cover and reading status, then open books in one-page or two-page views with adjustable font size, serif or sans-serif type, margins, and paper colors."
+                            "Arrange your library by cover and reading status, then open books in one-page or two-page views. Adjust font size, typeface, margins, and paper colors."
                         ],
                         "shots": [
                             {
@@ -9978,6 +10003,11 @@
                                 "scene": "reading",
                                 "device": "mobile",
                                 "alt": "A sample book page rendered on a phone screen in AzReader."
+                            },
+                            {
+                                "scene": "reading",
+                                "device": "desktop",
+                                "alt": "A sample book open in AzReader on desktop with toolbar and page strip at the side."
                             }
                         ]
                     }
@@ -10067,13 +10097,13 @@
                     {
                         "title": "Monitors, effects, and MP4 export",
                         "text": [
-                            "Mark in and out points in the source monitor, review cuts with live audio meters in the program monitor, adjust clip framing and transitions, and export finished H.264 MP4 files."
+                            "Mark in and out points in the source monitor and review cuts with live audio meters. Adjust clip framing and transitions, then export H.264 MP4 files."
                         ],
                         "shots": [
                             {
                                 "scene": "timeline",
                                 "device": "desktop",
-                                "alt": "AzVideoCut editor displaying the media bin, preview monitors, and timeline."
+                                "alt": "A sample video project open on the multitrack timeline in AzVideoCut."
                             }
                         ]
                     }
@@ -10101,7 +10131,7 @@
                     "",
                     "## Playback and keyboard editing",
                     "",
-                    "Press Space to play or pause the program monitor, or use J, K, and L to shuttle backward, stop, and shuttle forward through footage. Step one frame at a time with Left and Right, hold Shift to jump a full second, and use Up and Down to leap between edit points or Home and End to jump to the start and end of the sequence.",
+                    "Press Space to play or pause the program monitor, or use J, K, and L to shuttle backward, stop, and shuttle forward through footage. Step one frame at a time with Left and Right, or hold Shift to jump a full second. Use Up and Down to leap between edit points, and Home and End to jump to the start or end of the sequence.",
                     "",
                     "## Exporting finished MP4 videos",
                     "",
@@ -10146,7 +10176,7 @@
                     {
                         "title": "Live controls, dialogs, and themes",
                         "text": [
-                            "Try inputs, selectors, progress bars, navigation controls, date and time pickers, popovers, dockable panels, and modal dialogs side by side with instant theme and color-mode switching."
+                            "Try inputs, selectors, progress bars, date pickers, popovers, dockable panels, and modal dialogs side by side. Switch themes and color modes instantly."
                         ],
                         "shots": [
                             {
@@ -10166,6 +10196,11 @@
                                 "scene": "controls",
                                 "device": "mobile",
                                 "alt": "Built-in widgets arranged for a phone screen in AzWidgets."
+                            },
+                            {
+                                "scene": "controls",
+                                "device": "desktop",
+                                "alt": "Built-in widgets and form controls in AzWidgets in the Flora theme on desktop."
                             }
                         ]
                     }
@@ -10191,7 +10226,7 @@
                     "",
                     "## Forms, accessibility, and system sounds",
                     "",
-                    "Further down the page, try a full HTML form that prints every submitted field value and clears cleanly on reset, inspect your device's active accessibility preferences (text size, bold text, contrast, reduced motion, and reduced transparency), and test system notifications, an optional global hotkey, and a sound board for system sounds and haptic patterns. AzWidgets speaks your system language and stores no files on disk."
+                    "Further down the page, try a full HTML form that prints every submitted field value and clears cleanly on reset. You can also inspect your device's active accessibility preferences (text size, bold text, contrast, reduced motion, and reduced transparency) and test system notifications, an optional global hotkey, and a sound board for system sounds and haptic patterns. AzWidgets speaks your system language and stores no files on disk."
                 ],
                 "changelog": [
                     {
@@ -10247,7 +10282,7 @@
                 ],
                 "sections": [
                     {
-                        "title": "Half a million rows with live charts",
+                        "title": "Fast tables with live charts",
                         "text": [
                             "Scroll effortlessly through 500,000 orders across 25 columns with multi-column sorting, instant filtering, and inline cell validation.",
                             "Charts sit right beside the table and automatically reflect every filter, letting you click any bar or point to highlight matching rows."
@@ -10313,7 +10348,7 @@
                 ],
                 "sections": [
                     {
-                        "title": "Fixed assets, depreciation, and lifecycle tracking",
+                        "title": "Fixed assets and depreciation",
                         "text": [
                             "Track every asset by category, location, serial number, and custodian in one responsive register with instant book-value totals.",
                             "Generate monthly straight-line or declining-balance depreciation schedules, log upcoming service dates, and manage check-outs from one place."
@@ -10530,7 +10565,7 @@
                             {
                                 "scene": "components",
                                 "device": "desktop",
-                                "alt": "AzSetup component checklist and installation frame."
+                                "alt": "The components page of the AzSetup installation wizard with a checklist tree."
                             }
                         ]
                     }
@@ -10587,7 +10622,7 @@
                     {
                         "title": "Eleven ready-made application layouts",
                         "text": [
-                            "Pick any of the eleven numbered shells or the settings layout from the top switcher to see how ribbons, navigation panes, tree views, address bars, and status bars fit together."
+                            "Pick any of the eleven numbered shells or the settings layout from the top switcher. See how ribbons, navigation panes, tree views, address bars, and status bars fit together."
                         ],
                         "shots": [
                             {
@@ -10606,7 +10641,7 @@
                             {
                                 "scene": "shell",
                                 "device": "desktop",
-                                "alt": "AzShells window showing live chrome widgets and labeled placeholder panes."
+                                "alt": "A three-pane application shell in AzShells with navigation, list, and reading panes."
                             }
                         ]
                     }

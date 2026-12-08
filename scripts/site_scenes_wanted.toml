@@ -85,3 +85,251 @@ key = "sorter"
 shows = "The slide sorter of the sample deck: every slide as a thumbnail in a grid."
 sample = "The sample deck of AzShow."
 alt = "The slides of the deck as a grid of thumbnails."
+
+[[scene]]
+package = "AzPdf"
+device = "desktop"
+key = "document"
+shows = "A PDF document open in AzPdf with page thumbnails on the left and the zoom and search toolbar above."
+sample = "The sample data of AzPdf."
+alt = "A PDF document open in AzPdf with page thumbnails on the left and the zoom and search toolbar above."
+
+[[scene]]
+package = "AzReview"
+device = "desktop"
+key = "code"
+shows = "Source code displayed as pages in AzReview with ink markup tools and the project file tree."
+sample = "The sample data of AzReview."
+alt = "Source code displayed as pages in AzReview with ink markup tools and the project file tree."
+
+[[scene]]
+package = "AzCompanion"
+device = "mobile"
+key = "touchpad"
+shows = "AzCompanion on a phone showing the review touchpad and quick instruction buttons."
+sample = "The sample data of AzCompanion."
+alt = "AzCompanion on a phone showing the review touchpad and quick instruction buttons."
+
+[[scene]]
+package = "AzCompanion"
+device = "desktop"
+key = "touchpad"
+shows = "The companion view with quick instruction buttons and review canvas."
+sample = "The sample data of AzCompanion."
+alt = "The companion view with quick instruction buttons and review canvas."
+
+[[scene]]
+package = "AzBuilder"
+device = "desktop"
+key = "canvas"
+shows = "A card-based dashboard layout rendered in AzBuilder's live native preview window."
+sample = "The sample data of AzBuilder."
+alt = "A card-based dashboard layout rendered in AzBuilder's live native preview window."
+
+[[scene]]
+package = "AzCalculator"
+device = "desktop"
+key = "standard"
+shows = "AzCalculator on desktop showing the standard keypad and calculation history panel."
+sample = "The sample data of AzCalculator."
+alt = "AzCalculator on desktop showing the standard keypad and calculation history panel."
+
+[[scene]]
+package = "AzCalculator"
+device = "mobile"
+key = "standard"
+shows = "AzCalculator running in standard mode on a phone after completing a calculation."
+sample = "The sample data of AzCalculator."
+alt = "AzCalculator running in standard mode on a phone after completing a calculation."
+
+[[scene]]
+package = "AzClock"
+device = "desktop"
+key = "world"
+shows = "AzClock showing the world clock with cities, local times, and time-zone offsets."
+sample = "The sample data of AzClock."
+alt = "AzClock showing the world clock with cities, local times, and time-zone offsets."
+
+[[scene]]
+package = "AzCode"
+device = "desktop"
+key = "editor"
+shows = "AzCode on desktop with the file explorer, open file tabs, and syntax-highlighted Rust code."
+sample = "The sample data of AzCode."
+alt = "AzCode on desktop with the file explorer, open file tabs, and syntax-highlighted Rust code."
+
+[[scene]]
+package = "AzCode"
+device = "mobile"
+key = "editor"
+shows = "A Rust source file open in AzCode on a phone screen."
+sample = "The sample data of AzCode."
+alt = "A Rust source file open in AzCode on a phone screen."
+
+[[scene]]
+package = "AzMonitor"
+device = "desktop"
+key = "processes"
+shows = "AzMonitor displaying the live process table with CPU and memory readings."
+sample = "The sample data of AzMonitor."
+alt = "AzMonitor displaying the live process table with CPU and memory readings."
+
+[[scene]]
+package = "AzPasswordManager"
+device = "desktop"
+key = "vault"
+shows = "An unlocked AzPasswordManager vault showing logins, cards, and live one-time codes."
+sample = "The sample data of AzPasswordManager."
+alt = "An unlocked AzPasswordManager vault showing logins, cards, and live one-time codes."
+
+[[scene]]
+package = "AzTerm"
+device = "desktop"
+key = "terminal"
+shows = "A terminal session in AzTerm displaying colored output and scrollback."
+sample = "The sample data of AzTerm."
+alt = "A terminal session in AzTerm displaying colored output and scrollback."
+
+[[scene]]
+package = "AzMaps"
+device = "desktop"
+key = "map"
+shows = "A map with the side panel and a selected place on desktop."
+sample = "The sample data of AzMaps."
+alt = "A map with the side panel and a selected place on desktop."
+
+[[scene]]
+package = "AzMaps"
+device = "mobile"
+key = "map"
+shows = "A map with a selected place open in a bottom sheet on a phone."
+sample = "The sample data of AzMaps."
+alt = "A map with a selected place open in a bottom sheet on a phone."
+
+[[scene]]
+package = "AzPaint"
+device = "desktop"
+key = "canvas"
+shows = "Sample brush strokes, toolbar, and header controls in AzPaint on desktop."
+sample = "The sample data of AzPaint."
+alt = "Sample brush strokes, toolbar, and header controls in AzPaint on desktop."
+
+[[scene]]
+package = "AzPaint"
+device = "mobile"
+key = "canvas"
+shows = "Sample brush strokes on the AzPaint canvas on a phone."
+sample = "The sample data of AzPaint."
+alt = "Sample brush strokes on the AzPaint canvas on a phone."
+
+[[scene]]
+package = "AzMusic"
+device = "desktop"
+key = "library"
+shows = "The AzMusic library showing sample tracks, sidebar navigation, and playback controls."
+sample = "The sample data of AzMusic."
+alt = "The AzMusic library showing sample tracks, sidebar navigation, and playback controls."
+
+[[scene]]
+package = "AzNews"
+device = "desktop"
+key = "articles"
+shows = "Subscribed feeds and sample articles open in the reading pane of AzNews."
+sample = "The sample data of AzNews."
+alt = "Subscribed feeds and sample articles open in the reading pane of AzNews."
+
+[[scene]]
+package = "AzPhoto"
+device = "desktop"
+key = "editor"
+shows = "A sample photo open in AzPhoto with the tool rail, layers, and adjustments panels."
+sample = "The sample data of AzPhoto."
+alt = "A sample photo open in AzPhoto with the tool rail, layers, and adjustments panels."
+
+[[scene]]
+package = "AzPlayer"
+device = "desktop"
+key = "pictures"
+shows = "The pictures gallery in AzPlayer showing sample photos."
+sample = "The sample data of AzPlayer."
+alt = "The pictures gallery in AzPlayer showing sample photos."
+
+[[scene]]
+package = "AzReader"
+device = "desktop"
+key = "reading"
+shows = "A sample book open in AzReader on desktop with toolbar and page strip at the side."
+sample = "The sample data of AzReader."
+alt = "A sample book open in AzReader on desktop with toolbar and page strip at the side."
+
+[[scene]]
+package = "AzReader"
+device = "mobile"
+key = "reading"
+shows = "A sample book page rendered on a phone screen in AzReader."
+sample = "The sample data of AzReader."
+alt = "A sample book page rendered on a phone screen in AzReader."
+
+[[scene]]
+package = "AzVideoCut"
+device = "desktop"
+key = "timeline"
+shows = "A sample video project open on the multitrack timeline in AzVideoCut."
+sample = "The sample data of AzVideoCut."
+alt = "A sample video project open on the multitrack timeline in AzVideoCut."
+
+[[scene]]
+package = "AzWidgets"
+device = "desktop"
+key = "controls"
+shows = "Built-in widgets and form controls in AzWidgets in the Flora theme on desktop."
+sample = "The sample data of AzWidgets."
+alt = "Built-in widgets and form controls in AzWidgets in the Flora theme on desktop."
+
+[[scene]]
+package = "AzWidgets"
+device = "mobile"
+key = "controls"
+shows = "Built-in widgets arranged for a phone screen in AzWidgets."
+sample = "The sample data of AzWidgets."
+alt = "Built-in widgets arranged for a phone screen in AzWidgets."
+
+[[scene]]
+package = "AzDashboard"
+device = "desktop"
+key = "orders"
+shows = "AzDashboard showing live charts above a sortable and filterable table of sample orders."
+sample = "The sample data of AzDashboard."
+alt = "AzDashboard showing live charts above a sortable and filterable table of sample orders."
+
+[[scene]]
+package = "AzERP"
+device = "desktop"
+key = "register"
+shows = "The AzERP asset register displaying equipment categories, locations, and depreciation values."
+sample = "The sample data of AzERP."
+alt = "The AzERP asset register displaying equipment categories, locations, and depreciation values."
+
+[[scene]]
+package = "AzWorkspace"
+device = "desktop"
+key = "welcome"
+shows = "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+sample = "The sample data of AzWorkspace."
+alt = "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+
+[[scene]]
+package = "AzSetup"
+device = "desktop"
+key = "components"
+shows = "The components page of the AzSetup installation wizard with a checklist tree."
+sample = "The sample data of AzSetup."
+alt = "The components page of the AzSetup installation wizard with a checklist tree."
+
+[[scene]]
+package = "AzShells"
+device = "desktop"
+key = "shell"
+shows = "A three-pane application shell in AzShells with navigation, list, and reading panes."
+sample = "The sample data of AzShells."
+alt = "A three-pane application shell in AzShells with navigation, list, and reading panes."
