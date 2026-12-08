@@ -39,9 +39,10 @@
 //!   (`ui` applies it with `CallbackInfo::set_locale`). The words said in `start()`, before a
 //!   window exists, are in the system's language too: [`register`] hands the thread the language
 //!   of the app's config ([`follow_system`]), and a language the app chose first
-//!   ([`set_locale`]) stays. On Android the config of the library's constructor knows no
-//!   language yet, so words stored at the start are English there; the first callback says the
-//!   window's.
+//!   ([`set_locale`]) stays. The phones tell it too: Android's Java shell puts the phone's
+//!   language in the environment before the library loads (`AZ_SYSTEM_LANGUAGE`), iOS reads
+//!   `NSLocale.preferredLanguages`. An Android app with no Java shell says English until the
+//!   first callback says the window's words.
 
 use std::{
     cell::RefCell,
