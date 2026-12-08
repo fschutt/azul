@@ -222,6 +222,29 @@ def scrolled_column(values):
     return None
 
 
+def grid_scroller(states):
+    """AzCalendar's time grid among the scroll states of `get_scroll_states`: the scroller with the tallest content (a day on a phone has one scroller; the grid is 24 hours high). -> its state or None."""
+    best = None
+    for st in states or []:
+        if best is None or (st.get("content_height") or 0.0) > (best.get("content_height") or 0.0):
+            best = st
+    return best
+
+
+def grid_opens_at(now_minutes, hour_dp, max_scroll):
+    """Where AzCalendar's time grid opens on today (week::first_minute_shown and y_of_minute): an hour before now, on the hour, held to the end of its range. `now_minutes` = minutes after midnight."""
+    first = max(now_minutes - 60, 0) // 60 * 60
+    return min(first * hour_dp / 60.0, max_scroll)
+
+
+def offset_drift(readings, slack=1.5):
+    """The readings of one offset taken one after the other: -> (the first reading, the readings that differ from it by more than `slack`, as (label, value) pairs). A reading is (label, value)."""
+    if not readings:
+        return None, []
+    first = readings[0][1]
+    return first, [(label, value) for label, value in readings[1:] if abs(value - first) > slack]
+
+
 def layers_key_verdict(now, later, window):
     """WP-E2 / main, 2 Dec 2026: the layers key of AzMaps opens nothing on a phone with a REAL tap, and it opens on the host (a Pixel 8 sized host window: popup_count 1 after the tap, the popover drawn inside
     the window below the key). Three candidates: (A) the real tap never reaches the invoker's click, (B) the popup opens and closes in the same pass (an 'outside' dismiss or a focus move after the tap),
@@ -332,6 +355,60 @@ def e2e_session(args):
     if not state["ready"]:
         run.write()
         return run
+
+    # ---- AzCalendar's day grid: its offset is READ after the start and after each action, and never set by this harness before the last reading of the start.
+    # Why: the audit moments below (e03 and the ones after) scroll EVERY scroller to its top before they dump the layout. A grid that opened at 722 (e02, an hour before now
+    # at the end of its range) and read 0 at e03 looked like a reset by the app. It was this harness. The two steps here read the offset without touching it.
+    calendar_on_android = args.platform == "android" and str(getattr(args, "package", "") or "").endswith("AzCalendar")
+
+    def grid_now():
+        """The tallest scroller's state (the grid), or None."""
+        return grid_scroller(la.scroll_states(srv.op("get_scroll_states", timeout=30)))
+
+    def device_minutes():
+        """The device's clock as minutes after midnight (the grid opens from the app's local time)."""
+        text = dev.sh("date +%H:%M", timeout=20).strip().split()
+        h, m = text[-1].split(":")
+        return int(h) * 60 + int(m)
+
+    def s_grid_after_start(s):
+        before = device_minutes()
+        try:
+            srv.op("wait_settled", timeout_ms=3000, timeout=15)
+        except Exception as e:  # noqa: BLE001
+            s.note(f"wait_settled: {str(e)[:100]}")
+        readings, nodes = [], []
+        first_state = None
+        t0 = time.time()
+        for at in (0.0, 3.0, 6.0, 10.0):
+            wait = at - (time.time() - t0)
+            if wait > 0:
+                time.sleep(wait)
+            st = grid_now()
+            if st is None:
+                s.note(f"{at:.0f} s after the start: no scroller")
+                continue
+            first_state = first_state or st
+            readings.append((f"{time.time() - t0:.1f} s after the first reading", float(st.get("scroll_y", 0.0))))
+            nodes.append(st.get("node_id"))
+        after = device_minutes()
+        s.check("the day grid is among the scrollers (the tallest content, 24 hours)", first_state is not None and (first_state.get("content_height") or 0) > 0,
+                json.dumps(first_state)[:200] if first_state else "get_scroll_states names no scroller")
+        if not readings:
+            return
+        for (label, value), node in zip(readings, nodes):
+            s.note(f"offset {value:.1f} dp at {label} (node {node})")
+        first, drifted = offset_drift(readings)
+        s.check("the grid keeps its offset for ten seconds after the start (nothing scrolls it back to midnight)", not drifted,
+                f"readings {[round(v, 1) for _l, v in readings]}; moved: {drifted}")
+        s.check("the grid keeps its node", len({n for n in nodes if n is not None}) <= 1, f"nodes {nodes}")
+        hour_dp = (first_state.get("content_height") or 0.0) / 24.0
+        wanted = {round(grid_opens_at(m, hour_dp, first_state.get("max_scroll_y", 0.0)), 1) for m in (before, after)}
+        s.check("the grid opened an hour before now (on the hour), or at the end of its range", any(abs(first - w) < 2.0 for w in wanted),
+                f"offset {first:.1f} dp, wanted {sorted(wanted)} for the device clock {before // 60:02d}:{before % 60:02d} to {after // 60:02d}:{after % 60:02d}, hour {hour_dp:.1f} dp", required=False)
+
+    if calendar_on_android:
+        run.step("e01a-day-grid-offset-after-the-start", "AzCalendar's day grid: the offset read at the start and for ten seconds after it, never set", s_grid_after_start)
 
     # ---- the engine's frame against the device's frame
     def s_frames(s):
@@ -1700,6 +1777,54 @@ def e2e_session(args):
             device_shot(s, f"after-{name}")
 
         full_step(f"e{10 + i}-scenario-{name}", f"the scenario file {path} through the server", s_scenario)
+
+    # ---- AzCalendar's day grid after each action: the harness puts the offset at a known place ONCE, then only reads
+    def s_grid_after_actions(s):
+        x, y, how = dev.tap_label("Cancel")
+        if x is not None:
+            s.note(f"the event editor of the scenario before is left with Cancel ({how})")
+            dev.settle(1.5)
+        srv.op("azcal_reset")
+        srv.op("wait_frame")
+        dev.settle(1.0)
+        st = grid_now()
+        s.check("the day grid is among the scrollers", st is not None, "get_scroll_states names no scroller" if st is None else "")
+        if st is None:
+            return
+        target = min(300.0, float(st.get("max_scroll_y", 0.0)) / 2.0)
+        srv.op("scroll_node_to", node_id=st["node_id"], x=0.0, y=target, timeout=30)
+        srv.op("wait_frame")
+        dev.settle(0.5)
+        base = grid_now()
+        readings = [("set by the harness", float(base.get("scroll_y", 0.0)) if base else -1.0)]
+        s.note(f"the harness set the offset to {target:.1f} dp and read {readings[0][1]:.1f} dp (node {base.get('node_id') if base else None})")
+        s.check("the harness's own scroll arrives (the base of the readings below)", abs(readings[0][1] - target) < 2.0, f"set {target:.1f}, read {readings[0][1]:.1f}")
+
+        def after_action(label, act, required):
+            act()
+            try:
+                srv.op("wait_settled", timeout_ms=3000, timeout=15)
+            except Exception as e:  # noqa: BLE001
+                s.note(f"wait_settled: {str(e)[:100]}")
+            srv.op("wait_frame")
+            dev.settle(1.0)
+            now = grid_now()
+            value = float(now.get("scroll_y", 0.0)) if now else -1.0
+            s.note(f"after {label}: offset {value:.1f} dp of {float(now.get('max_scroll_y', 0.0)) if now else 0.0:.1f} (node {now.get('node_id') if now else None})")
+            moved = abs(value - readings[0][1]) > 1.5
+            s.check(f"the grid keeps its offset after {label}", not moved, f"{readings[0][1]:.1f} dp before, {value:.1f} dp after", required=required)
+            return value
+
+        after_action("ten seconds without input", lambda: time.sleep(10.0), True)
+        after_action("events are loaded (a rebuild with new data)", lambda: srv.op("azcal_load_many", count=3), True)
+        after_action("the View tab and back to the Home tab", lambda: (srv.op("azcal_tab", index=2), srv.op("wait_frame"), srv.op("azcal_tab", index=1)), True)
+        # a selected event opens the bottom pane: the grid gets shorter, and the app may reveal the event: informational
+        after_action("an event is selected (the bottom pane opens)", lambda: srv.op("azcal_select_event", title="Team standup"), False)
+        srv.op("azcal_reset")
+        srv.op("wait_frame")
+
+    if calendar_on_android:
+        full_step("e19-day-grid-offset-after-each-action", "AzCalendar's day grid: the offset read after ten idle seconds, a data load, a tab change and a selection", s_grid_after_actions)
 
     # ---- AZ_QA_PROBES=hover: touch has no hover (Android: real taps through adb)
     def s_probe_hover(s):
