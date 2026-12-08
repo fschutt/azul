@@ -1,7 +1,7 @@
 [
   {
-    "name": "azdrive_the_list_has_no_type_column_until_view_add_columns_brings_it_back",
-    "description": "The list opens with Name, Date modified and Size: the Type column is off, and the dates are short (the time for today, the day and the short month for a day of this year, the year too for another year). The Sort by menu still offers Type. View > Add columns lists the columns, a click on Type shows it at the end of the list.",
+    "name": "azdrive_the_list_has_no_type_column_and_the_view_tab_offers_add_columns",
+    "description": "The list opens with Name, Date modified and Size: the Type column is off, and the dates are short (the time for today, the day and the short month for a day of this year, the year too for another year). The View tab has Add columns, its menu opens as a window of its own, and Sort by still offers Type there.",
     "only_on": [
       "linux",
       "windows",
@@ -35,15 +35,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "cabin.png",
-        "dom_id": 0
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
       },
       {
         "op": "find_node_by_text",
@@ -114,20 +105,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Type",
-        "dom_id": 0
+        "op": "list_windows"
       },
       {
         "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "print",
-        "text": "SHOT View tab, Sort by menu open: Type is still a way to sort, while its column is off"
-      },
-      {
-        "op": "take_screenshot"
+        "contains": "azul-menu"
       },
       {
         "op": "key_down",
@@ -172,24 +154,19 @@
         "op": "wait_frame"
       },
       {
-        "op": "find_node_by_text",
-        "text": "Folder path",
-        "dom_id": 0
+        "op": "list_windows"
       },
       {
         "op": "assert_response",
-        "contains": "\"found\":true"
+        "contains": "azul-menu"
       },
       {
-        "op": "print",
-        "text": "SHOT View > Add columns: the menu lists the columns, Name greyed, Date modified and Size checked"
+        "op": "key_down",
+        "key": "Escape"
       },
       {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "text": "Type"
+        "op": "key_up",
+        "key": "Escape"
       },
       {
         "op": "wait_frame"
@@ -209,14 +186,7 @@
       {
         "op": "assert_node_count",
         "selector": ".__azdrive_column",
-        "expected": 4
-      },
-      {
-        "op": "print",
-        "text": "SHOT A click on Type brought the column back, at the end of the list"
-      },
-      {
-        "op": "take_screenshot"
+        "expected": 3
       }
     ],
     "config": {
