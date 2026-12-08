@@ -41,6 +41,11 @@ let space = client.open_space("notes")
 let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
 let status = folder.status()
 say "waiting: " status.pending ", conflicts: " status.conflicts
+let run = folder.sync()
+say "sent " run.sent " files"
+let phone = space.add_sync_folder("/home/user/Phone", "notes", SyncMode.TwoWay)
+let phone_run = phone.sync()
+say "received " phone_run.received " files, conflicts: " phone_run.conflicts
 end
 
 usecase service-logs

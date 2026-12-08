@@ -16,7 +16,7 @@
 
 enum LinkAccess ReadOnly ReadWrite
 enum SpaceRole Reader Writer Admin
-enum SyncMode TwoWay UploadOnly DownloadOnly
+enum SyncMode TwoWay UploadOnly
 
 class SyncError
   field message string
@@ -35,8 +35,14 @@ class SyncStatus
   field pending u64
   field conflicts u64
 
+class SyncRun
+  field sent u64
+  field received u64
+  field conflicts u64
+
 class SyncFolder
   method status() -> SyncStatus
+  method sync() -> SyncRun!
 
 class StorageLog
   method append(line: string) -> unit!
