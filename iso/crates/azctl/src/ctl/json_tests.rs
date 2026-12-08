@@ -207,6 +207,26 @@ fn an_error_says_who_did_not_answer_and_where() {
     );
 }
 
+/// A typed read holds the database's error inside its own, with no `source`: it is read as the
+/// database's own all the same (the Setup page's first read of a control plane nobody answers on).
+#[test]
+fn a_typed_reads_database_error_is_read_as_the_databases() {
+    let down: anyhow::Error = azlin_proto::q::Error::Db(HranaError::Transport(
+        "error sending request for url (http://127.0.0.1:9/v2/pipeline)".into(),
+    ))
+    .into();
+    let t = out::classify(&down);
+    assert_eq!(t.kind, "unreachable");
+    assert_eq!(t.peer, Some(out::Peer::ControlDb));
+    assert_eq!(t.address.as_deref(), Some("127.0.0.1:9"));
+    let refused: anyhow::Error =
+        azlin_proto::q::Error::Db(HranaError::Http(401, "no".into())).into();
+    assert_eq!(out::kind_of(&refused), "denied");
+    let other: anyhow::Error =
+        azlin_proto::q::Error::Db(HranaError::Http(500, "no".into())).into();
+    assert_eq!(out::kind_of(&other), "failed");
+}
+
 #[test]
 fn a_question_under_json_is_an_error_that_tells_how_to_answer_it() {
     let e = out::needs_confirmation("order 3 x EX-HDD in dc-a (costs money)?");

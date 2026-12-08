@@ -251,6 +251,26 @@ fn control_db_url(url: &reqwest::Url) -> bool {
         || url.path().starts_with("/v2/pipeline")
 }
 
+/// What the control database's own error says: nobody answers, the credentials are refused, or the
+/// database answered with an error of its own (`failed`).
+fn control_db_trouble(h: &azlin_proto::hrana::HranaError) -> Trouble {
+    use azlin_proto::hrana::HranaError;
+    let kind = match h {
+        HranaError::Transport(_) => UNREACHABLE,
+        h if h.refused_credentials() => DENIED,
+        _ => return Trouble::of(FAILED),
+    };
+    let address = match h {
+        HranaError::Transport(m) => quoted_url(m).as_ref().and_then(address_of),
+        _ => None,
+    };
+    Trouble {
+        kind,
+        peer: Some(Peer::ControlDb),
+        address,
+    }
+}
+
 /// The one mapping from errors to what the GUI says of them: a typed [`CtlError`] anywhere in
 /// the chain, else what its cause says (Turso or a server not answering, credentials refused)
 /// with who and where, else `failed`.
@@ -277,20 +297,13 @@ pub fn classify(e: &anyhow::Error) -> Trouble {
             };
         }
         if let Some(h) = cause.downcast_ref::<HranaError>() {
-            let kind = match h {
-                HranaError::Transport(_) => UNREACHABLE,
-                h if h.refused_credentials() => DENIED,
-                _ => return Trouble::of(FAILED),
-            };
-            let address = match h {
-                HranaError::Transport(m) => quoted_url(m).as_ref().and_then(address_of),
-                _ => None,
-            };
-            return Trouble {
-                kind,
-                peer: Some(Peer::ControlDb),
-                address,
-            };
+            return control_db_trouble(h);
+        }
+        // a typed read keeps the database's error inside its own error and shows it only through its
+        // text (`q::Error::Db` has no `source`): without this a control plane nobody answers on read
+        // as `failed`, not `unreachable`
+        if let Some(azlin_proto::q::Error::Db(h)) = cause.downcast_ref::<azlin_proto::q::Error>() {
+            return control_db_trouble(h);
         }
         if let Some(r) = cause.downcast_ref::<reqwest::Error>() {
             let kind = if r.is_connect() || r.is_timeout() {
