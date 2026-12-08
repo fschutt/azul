@@ -519,13 +519,13 @@ steps = [
 # AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
 # The word {service} in the arguments is the address of a stand-in meetings service that the run starts, so the start
 # screen does not say that the service is silent. The rooms and the chat need a real service and other devices, so the
-# scenes show the screens that do not. AzMeet shows the desktop only until its phone layout has landed.
+# scenes show the screens that do not.
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzMeet"
 slug = "meet"
 name = "AzMeet"
-platforms = ["desktop"]
+platforms = ["desktop", "mobile"]
 app_bytes = 500000
 
 [[app.scene]]
@@ -535,6 +535,29 @@ key = "start"
 strip = false
 alt = "The start screen with New meeting, New chat room, Schedule, Join with a link or a code, and Your rooms."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Room"
+key = "room"
+strip = false
+alt = "A meeting room with its chat, the people at the side and the buttons Join call and Leave room."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+  { op = "azmeet_open_room", room = "release-night" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Waiting room"
+key = "waiting"
+strip = false
+alt = "The waiting room with the preview of the camera, the switches, the name and the button Start meeting."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
 [[app.scene]]
 platform = "desktop"
@@ -543,6 +566,27 @@ key = "settings"
 strip = false
 alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
+
+[[app.scene]]
+platform = "mobile"
+name = "Start"
+key = "start"
+strip = false
+alt = "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "Waiting room"
+key = "waiting"
+strip = false
+alt = "The waiting room on a phone with the switches for the microphone and the camera."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
 # ---------------------------------------------------------------------------------------------------
 # AzCalendar shows the desktop until its phone layout has landed: on a phone the desktop layout is cut off.

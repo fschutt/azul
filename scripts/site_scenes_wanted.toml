@@ -103,38 +103,6 @@ sample = "A sample week with six events in two calendars."
 alt = "A week on a phone, with events in colors."
 
 [[scene]]
-package = "AzMeet"
-device = "desktop"
-key = "room"
-shows = "The view of one chat room: a chat of three sample messages, the members with their names at the side, and the button Join call."
-sample = "A room with three members and a chat of three short messages."
-alt = "A room with a chat of three messages, the members at the side and the button Join call."
-
-[[scene]]
-package = "AzMeet"
-device = "desktop"
-key = "waiting"
-shows = "The waiting room before a meeting: the camera preview area (a sample picture, or the empty state if there is no camera), the switches, the name field and the button Start meeting."
-sample = "A name, for example Alex."
-alt = "The waiting room with the preview of the camera, the switches, the name and the button Start meeting."
-
-[[scene]]
-package = "AzMeet"
-device = "mobile"
-key = "start"
-shows = "The start screen: New meeting, Join with a link or a code, and Your rooms with two sample rooms, one with an unread count. If the start screen shows a notice that no meetings service is set, show the state where one is set."
-sample = "Two sample rooms (Team, Family) with one unread message."
-alt = "The start screen on a phone with the buttons New meeting and Join, and the list of rooms."
-
-[[scene]]
-package = "AzMeet"
-device = "mobile"
-key = "waiting"
-shows = "The waiting room before a meeting: the camera preview area (a sample picture, or the empty state if there is no camera), the switches for the microphone and the camera, the name field and the button Start meeting."
-sample = "A name, for example Alex."
-alt = "The waiting room on a phone with the switches for the microphone and the camera."
-
-[[scene]]
 package = "AzShow"
 device = "desktop"
 key = "sorter"
