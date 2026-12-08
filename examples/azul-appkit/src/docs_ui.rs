@@ -1,5 +1,5 @@
 //! The open documents of a document app as azul's sidebar rows (feature `azul`): the rows of
-//! [`crate::docs`] with their sync pie and collaboration icon, the "New or open" row, the section
+//! [`crate::docs`] with their marks (only news carries one), the "New or open" row, the section
 //! that holds them, the status slot's pie for the shown document, and the decoding of what the
 //! sidebar reports about them. AzWriter, AzSheets and AzShow call these and nothing else about
 //! their documents list, so the three behave the same.
@@ -28,9 +28,14 @@ pub const fn pie_tone(tone: Tone) -> PieTone {
 }
 
 /// The sidebar's rows of the open documents, in the order given: the document's icon (`icon`, a
-/// Material name: `description`, `table_chart`, `slideshow`), its name (`untitled` for a blank
-/// one), its sync pie and its collaboration icon; the shown one is selected. Every row is a
-/// button of the collapsed rail (the pie sits at the corner of its icon there).
+/// Material name: `description`, `table_chart`, `slideshow`) and its name (`untitled` for a blank
+/// one); the shown one is selected. Every row is a button of the collapsed rail.
+///
+/// A row carries a mark only when there is news: the sync pie when the document is not saved (a wedge
+/// while it waits or is being written, red when the write failed: [`DocSync::is_news`]) and the people
+/// glyph when it is shared. A saved document that is not shared shows nothing, so the list is names.
+/// The state is in the row's name whatever the marks are (`"Packing list, Unsaved changes"`), which
+/// is what the rail says under the pointer and a long press says.
 #[must_use]
 pub fn doc_rows(rows: &[DocRow], icon: &str, untitled: &str) -> Vec<SidebarRow> {
     rows.iter()
@@ -38,13 +43,18 @@ pub fn doc_rows(rows: &[DocRow], icon: &str, untitled: &str) -> Vec<SidebarRow> 
         .enumerate()
         .map(|(index, row)| {
             let name = row.shown_name(untitled);
-            SidebarRow::create(name.clone())
+            let mut built = SidebarRow::create(name.clone())
                 .with_icon(icon)
                 .with_tag(docs::doc_tag(index))
                 .with_selected(row.selected)
-                .with_pie(row.sync.fraction(), pie_tone(row.sync.tone()))
-                .with_collab(if row.collab { SidebarCollab::On } else { SidebarCollab::Off })
-                .with_tooltip(format!("{name}, {}", t(row.sync.key())))
+                .with_tooltip(format!("{name}, {}", t(row.sync.key())));
+            if row.sync.is_news() {
+                built = built.with_pie(row.sync.fraction(), pie_tone(row.sync.tone()));
+            }
+            if row.collab {
+                built = built.with_collab(SidebarCollab::On);
+            }
+            built
         })
         .collect()
 }

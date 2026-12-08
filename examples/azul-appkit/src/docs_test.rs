@@ -174,3 +174,11 @@ fn the_dots_have_the_themes_success_warning_and_danger_inks_and_no_colour_of_the
     assert_eq!(SaveDot::Yellow.ink(), "system:warning");
     assert_eq!(SaveDot::Red.ink(), "system:danger");
 }
+
+#[test]
+fn only_a_state_other_than_saved_is_news() {
+    assert!(!DocSync::Saved.is_news());
+    for sync in [DocSync::Saving, DocSync::Unsaved, DocSync::Failed] {
+        assert!(sync.is_news(), "{sync:?}");
+    }
+}

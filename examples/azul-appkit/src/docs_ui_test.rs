@@ -19,15 +19,46 @@ fn the_sync_pie_is_named_for_what_it_is_and_says_the_state_in_its_text() {
 #[test]
 fn a_row_of_an_open_document_says_its_name_and_its_state() {
     crate::l10n::keep(&crate::l10n::sources(&[]));
-    let row = DocRow {
-        name: String::from("Budget"),
-        sync: DocSync::Unsaved,
-        collab: false,
-        selected: true,
-    };
+    for sync in STATES {
+        let row = DocRow { name: String::from("Budget"), sync, collab: false, selected: true };
+        let rows = doc_rows(&[row], "table_chart", "Untitled");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tooltip.as_str(), format!("Budget, {}", t(sync.key())), "the state is in the name, marked or not");
+    }
+}
+
+#[test]
+fn a_saved_document_that_is_not_shared_has_no_mark() {
+    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let row = DocRow { name: String::from("Budget"), sync: DocSync::Saved, collab: false, selected: false };
     let rows = doc_rows(&[row], "table_chart", "Untitled");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].tooltip.as_str(), format!("Budget, {}", t(DocSync::Unsaved.key())));
+    assert!(!rows[0].has_pie(), "no green dot for the normal case");
+    assert_eq!(rows[0].collab, SidebarCollab::None, "no invitation to share on every row");
+}
+
+#[test]
+fn a_document_with_news_has_its_pie_in_the_colour_of_the_news() {
+    crate::l10n::keep(&crate::l10n::sources(&[]));
+    for (sync, tone) in [
+        (DocSync::Saving, PieTone::Busy),
+        (DocSync::Unsaved, PieTone::Warning),
+        (DocSync::Failed, PieTone::Danger),
+    ] {
+        let row = DocRow { name: String::from("Budget"), sync, collab: false, selected: false };
+        let rows = doc_rows(&[row], "table_chart", "Untitled");
+        assert!(rows[0].has_pie(), "{sync:?}");
+        assert_eq!(rows[0].pie_tone, tone, "{sync:?}");
+        assert_eq!(rows[0].pie_fraction, sync.fraction(), "{sync:?}");
+    }
+}
+
+#[test]
+fn a_shared_document_has_the_people_glyph_and_nothing_else() {
+    crate::l10n::keep(&crate::l10n::sources(&[]));
+    let row = DocRow { name: String::from("Budget"), sync: DocSync::Saved, collab: true, selected: false };
+    let rows = doc_rows(&[row], "table_chart", "Untitled");
+    assert_eq!(rows[0].collab, SidebarCollab::On);
+    assert!(!rows[0].has_pie(), "shared and saved: the people glyph alone");
 }
 
 #[test]

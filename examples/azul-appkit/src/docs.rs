@@ -3,7 +3,8 @@
 //!
 //! The wireframe's rule: in these apps the left sidebar is the document switcher (the open
 //! documents are its "tabs", so one switches between `book1.xlsx` and `book2.xlsx` at once), and
-//! every row carries a SYNC PIE and a COLLABORATION icon (off / on). The sync kit that would fill
+//! a row carries a SYNC PIE and a COLLABORATION icon only when there is news: a saved document that is not
+//! shared shows its name alone. The sync kit that would fill
 //! them (presence, comments, merging edits; `briefs/sync_kit_todo_2026-11-28.md`) is a TODO, so
 //! this is UI only, and the honest parts of it are real:
 //!
@@ -127,6 +128,12 @@ impl DocSync {
             Self::Saving | Self::Unsaved => SaveDot::Yellow,
             Self::Failed => SaveDot::Red,
         }
+    }
+
+    /// Whether the state is news a row of the sidebar marks: everything but saved. A saved document has nothing to say.
+    #[must_use]
+    pub const fn is_news(self) -> bool {
+        !matches!(self, Self::Saved)
     }
 
     /// What the pie's colour says.
