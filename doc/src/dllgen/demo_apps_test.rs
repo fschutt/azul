@@ -122,8 +122,12 @@ AzWidgets\tios-device\tAzWidgets-ios-device.app.zip\tAzWidgets-ios-device.app.zi
 AzWidgets\tios-sim\tAzWidgets-ios-sim.app.zip\tAzWidgets-ios-sim.app.zip
 ";
 
-/// What `python3 scripts/demo_apps.py assets AzCompanion` prints (a phone-only app).
+/// What `python3 scripts/demo_apps.py assets AzCompanion` prints (desktop and phone, as every app that has both: the owner, 2026-12-08).
 const GOLDEN_AZCOMPANION: &str = "\
+AzCompanion\tlinux\tAzCompanion-linux\tAzCompanion-linux.tar.gz
+AzCompanion\tmacos-arm64\tAzCompanion-macos\tAzCompanion-macos.tar.gz
+AzCompanion\tmacos-intel\tAzCompanion-macos-intel\tAzCompanion-macos-intel.tar.gz
+AzCompanion\twindows\tAzCompanion-windows.exe\tAzCompanion-windows.exe.tar.gz
 AzCompanion\tandroid-arm64\tAzCompanion-android-arm64.apk\tAzCompanion-android-arm64.apk
 AzCompanion\tandroid-x86_64\tAzCompanion-android-x86_64.apk\tAzCompanion-android-x86_64.apk
 AzCompanion\tios-device\tAzCompanion-ios-device.app.zip\tAzCompanion-ios-device.app.zip

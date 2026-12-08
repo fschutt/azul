@@ -7,7 +7,7 @@ description = """
     AzCompanion - the AzReview phone companion: a remote control for the review on the Mac. The
     phone is the touch surface of a desk with a pen tablet that has no touch: drag to pan, pinch to
     zoom around the pen, the files of the workspace, four quick buttons with the user's recurring
-    instructions. One azul app for iOS, Android and a macOS simulator window (companion_sim); it
+    instructions. One azul app for iOS and Android and, the same screens in a window, for Linux, macOS and Windows, plus a macOS simulator window (companion_sim); it
     talks to AzReview over the local network (azul-review-link) and keeps nothing but its pairing.
 """
 publish = false

@@ -75,6 +75,10 @@ GOLDEN_AZWIDGETS = (
     "AzWidgets\tios-sim\tAzWidgets-ios-sim.app.zip\tAzWidgets-ios-sim.app.zip\n"
 )
 GOLDEN_AZCOMPANION = (
+    "AzCompanion\tlinux\tAzCompanion-linux\tAzCompanion-linux.tar.gz\n"
+    "AzCompanion\tmacos-arm64\tAzCompanion-macos\tAzCompanion-macos.tar.gz\n"
+    "AzCompanion\tmacos-intel\tAzCompanion-macos-intel\tAzCompanion-macos-intel.tar.gz\n"
+    "AzCompanion\twindows\tAzCompanion-windows.exe\tAzCompanion-windows.exe.tar.gz\n"
     "AzCompanion\tandroid-arm64\tAzCompanion-android-arm64.apk\tAzCompanion-android-arm64.apk\n"
     "AzCompanion\tandroid-x86_64\tAzCompanion-android-x86_64.apk\tAzCompanion-android-x86_64.apk\n"
     "AzCompanion\tios-device\tAzCompanion-ios-device.app.zip\tAzCompanion-ios-device.app.zip\n"
@@ -165,7 +169,12 @@ class NamesTest(unittest.TestCase):
                     seen[n] = a["package"]
 
     def test_a_phone_app_builds_both_files_of_each_phone_platform(self):
-        self.assertEqual(demo_apps.columns_of(self.app["AzCompanion"]),
+        # the companion ships on desktop as well since 2026-12-08 (the owner: "desktop + mobile always"), so its phone files are the
+        # phone part of its columns; the desktop columns come first
+        columns = demo_apps.columns_of(self.app["AzCompanion"])
+        self.assertEqual(columns, ["linux", "macos-arm64", "macos-intel", "windows",
+                                   "android-arm64", "android-x86_64", "ios-device", "ios-sim"])
+        self.assertEqual([c for c in columns if c not in demo_apps.DESKTOP],
                          ["android-arm64", "android-x86_64", "ios-device", "ios-sim"])
         self.assertEqual(demo_apps.columns_of(self.app["AzBuilder"]), ["linux", "macos-arm64", "macos-intel", "windows"])
 

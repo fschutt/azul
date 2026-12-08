@@ -5,7 +5,7 @@
 #
 # The run is the one whose status table was read (the `demo-status` artifact of rust.yml's run_mode=demos): what is published is exactly
 # the files that run built and tested, under the names scripts/demo_apps.toml gives them (the release page links those names), plus
-# companion.json when AzCompanion's four files are there and demo-status.json, the status of the run. An app that did not build has no
+# companion.json when AzCompanion's files are there and demo-status.json, the status of the run. An app that did not build has no
 # file and so no asset: the release page then drops its link (scripts/prune_dead_release_links.py). The QA builds (demoe2e-* artifacts:
 # the debug server) are never read here.
 #

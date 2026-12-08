@@ -322,8 +322,10 @@ status = "demo"
 dir = "examples/azul-companion"
 name = "AzReview Companion"
 description = "the phone remote control of AzReview: pan and zoom the review from your phone"
-# Phones only: the macOS simulator window (companion_sim) is a development tool, not a demo.
-platforms = ["android", "ios"]
+# Desktop and phone, like every app that has both (the owner, 2026-12-08: "for consistency we should ship desktop + mobile always"). The
+# desktop build is the same phone-first app in a resizable window (no safe area, the iOS look of the chrome); the macOS simulator window
+# (companion_sim) stays a development tool, never a demo and never built here.
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
 bundle_id = "com.azul.azreview_companion"
 mobile_lib = "mobile-iroh"

@@ -8,11 +8,12 @@
 `assemble` writes into --out exactly the files the release page links (doc/src/dllgen/demo_apps.rs builds the
 same names from scripts/demo_apps.toml): a desktop binary as <Name>-<os>[.exe].tar.gz (the macOS ones with the
 unquarantine.sh and README the page's "developer cannot be verified" note refers to), a phone file as it is,
-plus companion.json when AzCompanion's four files are there, and release-assets.json listing everything with its
+plus companion.json when AzCompanion's files are there, and release-assets.json listing everything with its
 sha256 and size. Nothing is uploaded here: the publish job of demos.yml runs `gh release upload` on --out, and
 only when the run was asked to publish.
 
-companion.json is what AzReview's installer reads before it downloads the phone app: {schema, app, version,
+companion.json is what AzReview's installer reads before it downloads the phone app (it lists every AzCompanion file of the run, the desktop ones too: the
+installer picks the phone platforms by the "platform" of each file): {schema, app, version,
 release, git, built, protocol_version, min_protocol_version, min_azreview_version, files: [{name, platform, sha256,
 size}]}. It is UNSIGNED: the release signing key (scripts/sign-release.sh, the minisign chain the updater of
 azul-layout verifies) lives on the owner's machine, not in CI, so signing it is the owner's step
