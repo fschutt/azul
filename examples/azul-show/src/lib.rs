@@ -514,8 +514,8 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                     let cut = t_args("azshow-slides-cut", &[("count", Arg::from(import.slides_cut)), ("max", Arg::from(limits::MAX_SLIDES))]);
                     st.message = format!("{} {cut}", st.message);
                 }
-                if import.legacy {
-                    st.message = format!("{} {}", st.message, azul_appkit::office::legacy_note());
+                if let Some(note) = azul_appkit::office::origin_note(import.origin) {
+                    st.message = format!("{} {note}", st.message);
                 }
                 println!("AZSHOW_IMPORTED {id}");
             }

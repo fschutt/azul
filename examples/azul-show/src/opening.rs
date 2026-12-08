@@ -218,9 +218,9 @@ fn read_whole(drive: &dyn Drive, bytes: Arc<Vec<u8>>, deck_id: &str, title: Stri
     };
     token.check()?;
     token.working("kit-job-word-writing");
-    storage::store_imported(drive, deck_id, &read.imported, (!read.legacy).then_some(bytes.as_slice()), token)?;
-    let storage::PptxRead { imported, lost, legacy } = read;
-    Ok(Whole::Opened(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, legacy }))
+    storage::store_imported(drive, deck_id, &read.imported, storage::keeps_original(read.origin).then_some(bytes.as_slice()), token)?;
+    let storage::PptxRead { imported, lost, origin } = read;
+    Ok(Whole::Opened(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, origin }))
 }
 
 /// The part of the app the board's timer and the Cancel button tell.
@@ -472,9 +472,9 @@ fn finish(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, at: usize, i
         let cut = t_args("azshow-slides-cut", &[("count", Arg::from(import.slides_cut)), ("max", Arg::from(limits::MAX_SLIDES))]);
         st.message = format!("{} {cut}", st.message);
     }
-    // an old binary file was read through a conversion
-    if import.legacy {
-        st.message = format!("{} {}", st.message, azul_appkit::office::legacy_note());
+    // an old binary file was read through a conversion, or the end of the file was missing
+    if let Some(note) = azul_appkit::office::origin_note(import.origin) {
+        st.message = format!("{} {note}", st.message);
     }
     println!("AZSHOW_IMPORTED {id}");
 }

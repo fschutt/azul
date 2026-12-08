@@ -260,3 +260,53 @@ fn the_question_is_asked_once_and_a_second_protected_file_says_to_answer_the_fir
     assert!(st.password_ask.is_none(), "a refusal that is no question opens no dialog");
 }
 
+#[test]
+fn a_file_whose_end_is_missing_opens_with_the_slides_that_are_whole_and_is_not_kept_as_the_original() {
+    use azoffice::open::Origin;
+    crate::l10n::in_english();
+    let file = pptx_file(5);
+    // the list of the parts at the end of the zip is cut: every part itself is whole
+    let cut = &file[..file.len() - 30];
+    let read = storage::read_pptx_with(cut, "talk".into(), "d9", None).expect("a file with its end missing opens");
+    assert_eq!(read.origin, Origin::Recovered);
+    assert_eq!(read.imported.deck.slides.len(), 5);
+    assert_eq!(azul_appkit::office::origin_note(read.origin), Some(azul_appkit::office::recovered_note()));
+    assert!(!storage::keeps_original(read.origin), "a save of the unchanged deck would give back the damaged file");
+    let whole = storage::read_pptx_with(&file, "talk".into(), "d9", None).expect("the whole file");
+    assert_eq!(whole.origin, Origin::Package);
+    assert!(storage::keeps_original(whole.origin));
+    assert_eq!(azul_appkit::office::origin_note(whole.origin), None);
+}
+
+#[test]
+fn an_old_binary_file_is_not_kept_as_the_original_and_a_protected_one_is() {
+    use azoffice::open::Origin;
+    assert!(!storage::keeps_original(Origin::Legacy), "it was written again as a package");
+    for kept in [Origin::Package, Origin::Decrypted, Origin::Renamed] {
+        assert!(storage::keeps_original(kept), "{kept:?}");
+    }
+}
+
+
+const DECK_ODP: &[u8] = include_bytes!("../e2e_files/deck.odp");
+
+#[test]
+fn an_opendocument_presentation_opens_as_a_deck_and_says_it_was_converted() {
+    use azoffice::open::Origin;
+    crate::l10n::in_english();
+    let read = storage::read_pptx_with(DECK_ODP, "deck".into(), "d9", None).expect("an OpenDocument presentation opens");
+    assert_eq!(read.origin, Origin::Legacy);
+    assert_eq!(read.imported.deck.slides.len(), 2);
+    assert!(!storage::keeps_original(read.origin), "a save writes the converted deck, not the file the person has");
+    assert_eq!(azul_appkit::office::origin_note(read.origin), Some(azul_appkit::office::legacy_note()));
+    let slides = &read.imported.deck.slides;
+    assert_eq!((slides[0].title().as_str(), slides[1].title().as_str()), ("Lighthouse tour", "Opening hours"), "the slides carry the text of the file");
+}
+
+#[test]
+fn the_extensions_the_app_takes_include_the_opendocument_presentations() {
+    for name in ["deck.odp", "Deck.ODP", "form.otp"] {
+        assert!(storage::is_pptx(std::path::Path::new(name)), "{name}");
+    }
+    assert!(!storage::is_pptx(std::path::Path::new("memo.odt")));
+}

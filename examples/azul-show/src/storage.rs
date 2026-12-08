@@ -201,8 +201,8 @@ pub struct OfficeImport {
     pub lost: azoffice::report::Report,
     /// Slides past the deck limit that were left out.
     pub slides_cut: usize,
-    /// The file is an old binary file, read through a conversion.
-    pub legacy: bool,
+    /// How the file was read: as a package, an old binary file read through a conversion, or a file whose end was missing.
+    pub origin: azoffice::open::Origin,
 }
 
 fn why(e: DriveError) -> String {
@@ -275,8 +275,9 @@ pub fn pptx_file(drive: &dyn Drive, deck: &Deck) -> Result<Vec<u8>, String> {
     azoffice::pptx::write(&crate::office::to_office(deck, now, &|key| pictures.get(key).cloned()))
 }
 
-/// The extensions of the PowerPoint files the app opens: presentations, macro-enabled files, slide shows, templates, and the old binary form.
-const POWERPOINT_EXTENSIONS: [&str; 9] = ["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot"];
+/// The extensions of the PowerPoint files the app opens: presentations, macro-enabled files, slide shows, templates, the old binary form, and
+/// OpenDocument presentations.
+const POWERPOINT_EXTENSIONS: [&str; 11] = ["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp"];
 
 /// Whether `path` names a PowerPoint file (by its extension).
 #[must_use]
@@ -296,8 +297,15 @@ pub struct PptxRead {
     pub imported: crate::office::Imported,
     /// What the file has that the deck does not keep.
     pub lost: azoffice::report::Report,
-    /// The file is an old binary file, read through a conversion.
-    pub legacy: bool,
+    /// How the file was read: as a package, an old binary file read through a conversion, or a file whose end was missing.
+    pub origin: azoffice::open::Origin,
+}
+
+/// Whether the file itself is kept as what a save of the unchanged deck gives back. An old binary file was written again as a package, which
+/// is not the file to give back, and a file whose end was missing would give back the damaged file.
+#[must_use]
+pub const fn keeps_original(origin: azoffice::open::Origin) -> bool {
+    !matches!(origin, azoffice::open::Origin::Legacy | azoffice::open::Origin::Recovered)
 }
 
 /// A PowerPoint file in `bytes` read as a deck with the id `id` and the title `title`: the file is checked (`azoffice::open`: a package, an
@@ -320,11 +328,11 @@ pub fn read_pptx_with(bytes: &[u8], title: String, id: &str, password: Option<&s
     if opened.family != azoffice::open::Family::PowerPoint {
         return Err(azoffice::package::Refusal::WrongKind { found: opened.family.kind() });
     }
-    let legacy = opened.origin == azoffice::open::Origin::Legacy;
+    let origin = opened.origin;
     let read = azoffice::pptx_read::read(&opened.package, &azoffice::package::STANDARD)?;
     let mut deck_in = read.deck;
     deck_in.title = title;
-    Ok(PptxRead { imported: crate::office::from_office(&deck_in, id, &mut azul_storage::ids::new_uuid), lost: read.report, legacy })
+    Ok(PptxRead { imported: crate::office::from_office(&deck_in, id, &mut azul_storage::ids::new_uuid), lost: read.report, origin })
 }
 
 /// Writes an imported deck into the data tree: its pictures first, then (`original`) the file itself and the deck as it was made, then
@@ -363,12 +371,12 @@ fn import_pptx(drive: &dyn Drive, path: &Path, id: String) -> Result<OfficeImpor
     use azul_appkit::{job::{Failure, Token}, phrase::Text};
     let bytes = azul_appkit::files::read_outside(path).map_err(Text::plain)?;
     let read = read_pptx(&bytes, title_of_path(path), &id)?;
-    store_imported(drive, &id, &read.imported, (!read.legacy).then_some(bytes.as_slice()), &Token::free()).map_err(|failure| match failure {
+    store_imported(drive, &id, &read.imported, keeps_original(read.origin).then_some(bytes.as_slice()), &Token::free()).map_err(|failure| match failure {
         Failure::Said(text) => text,
         Failure::Stopped(stop) => Text::plain(stop.key()),
     })?;
-    let PptxRead { imported, lost, legacy } = read;
-    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, legacy })
+    let PptxRead { imported, lost, origin } = read;
+    Ok(OfficeImport { loaded: (Box::new(imported.deck), imported.media), lost, slides_cut: imported.slides_cut, origin })
 }
 
 /// The media keys a deck uses (pictures and videos, in groups too).

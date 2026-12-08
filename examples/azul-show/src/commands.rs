@@ -620,7 +620,7 @@ fn picture_filter() -> OptionFileTypeList {
 fn show_filter() -> OptionFileTypeList {
     use azul::file::FileTypeList;
     OptionFileTypeList::Some(FileTypeList {
-        document_types: ["*.show", "*.pptx", "*.pptm", "*.ppsx", "*.ppsm", "*.potx", "*.potm", "*.ppt", "*.pps", "*.pot"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
+        document_types: ["*.show", "*.pptx", "*.pptm", "*.ppsx", "*.ppsm", "*.potx", "*.potm", "*.ppt", "*.pps", "*.pot", "*.odp", "*.otp"].iter().map(|t| AzString::from(*t)).collect::<Vec<_>>().into(),
         document_descriptor: AzString::from(t("azshow-show-files")),
     })
 }

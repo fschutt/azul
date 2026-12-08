@@ -346,7 +346,7 @@ azshow-imported-missing = { $count ->
  }
 azshow-import-failed = Die Datei konnte nicht geöffnet werden: { $why }
 azshow-slides-cut = Die Datei hat mehr Folien, als hineinpassen: die ersten { $max } wurden geöffnet, { $count } blieben weg.
-azshow-show-files = AzShow- und PowerPoint-Präsentationen
+azshow-show-files = AzShow-, PowerPoint- und OpenDocument-Präsentationen
 azshow-export-deck-about = Speichert eine Kopie der Präsentation als .show-Datei in show/exports/: eine Datei, die ein anderes AzShow samt Bildern öffnet.
 azshow-save-copy = Kopie als .show speichern
 azshow-where = Folie { $n } von { $count }
