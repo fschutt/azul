@@ -82,9 +82,9 @@ alt = "The message list of an inbox on a phone."
 env = { AZMAIL_FORM = "phone" }
 
 # ---------------------------------------------------------------------------------------------------
-# HELD: three scenes of the AzMail block of scripts/site_screens.toml (the showcase inbox). No section of the AzMail page in api.json
-# names them, and the deploy refuses a picture that no page shows. To bring one back, add it to the `azmail` block with a section
-# that names it (device and key) in api.json, in one commit.
+# HELD: one scene of the AzMail block of scripts/site_screens.toml (the showcase inbox). The attachment and the thread scenes are
+# back in that file with their sections (4b9c234b56). The mobile folders scene has no section: the AzMail page is at its cap of six
+# sections, and its first section shows the folder tree on both devices. A seventh section and a desktop folders scene bring it back.
 #
 # [[app.scene]]
 # platform = "mobile"
@@ -93,23 +93,4 @@ env = { AZMAIL_FORM = "phone" }
 # alt = "The sidebar of a phone with the folders of the account."
 # steps = [
 #   { op = "click", selector = ".__azul-native-sidebar-toggle" },
-# ]
-#
-# [[app.scene]]
-# platform = "mobile"
-# name = "Attachment"
-# key = "attachment"
-# alt = "A message with an attached invoice, open under the list."
-# steps = [
-#   { op = "click", text = "Invoice 2026-11" },
-# ]
-#
-# [[app.scene]]
-# platform = "desktop"
-# name = "Thread"
-# key = "thread"
-# alt = "A reply with its quote, in the dark theme."
-# mode = "dark"
-# steps = [
-#   { op = "click", text = "Re: Spring catalogue: proof and paper" },
 # ]

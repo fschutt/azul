@@ -28,5 +28,5 @@ Each entry: the section, the line now, the picture shows, a line that is true.
 4. AzNotes, section "Version history" and "A rich-text editor": the pictures still match. The history picture shows the versions at the left
    and the changes below the version.
 
-5. AzMail, sections of the AzMail page: three scenes of the AzMail block have no section and wait in scripts/site_screens_held_azmail.toml:
-   mobile folders, mobile attachment, desktop thread. A section that names each one (device and key) brings it back.
+5. The api.json lines of items 1 to 3 are on master (0b93179677). AzMail: attachment and thread are back with sections (4b9c234b56).
+   The mobile folders scene waits in scripts/site_screens_held_azmail.toml: the AzMail page is at its cap of six sections.
