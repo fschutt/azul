@@ -23,6 +23,7 @@
 //! - [`xlsx_peek`]: the first picture of a workbook from its saved values and styles, without an engine (the view shown while the engine loads).
 //! - [`xlsx_book`] and [`xml_lite`]: the sheets of a workbook, and the tolerant tag reader the first look is built on.
 //! - [`text_patch`]: changes the text of runs in a Word file or on the slides of a PowerPoint file and copies the rest.
+//! - [`para_patch`]: adds, removes and formats the paragraphs of a Word file, and works out those changes from the editor's blocks.
 //! - [`docx`]: a Word document as the small model AzWriter edits, and the writer that makes the `.docx` file.
 //! - [`docx_read`]: Word files read into that model (through `office_oxide`), after the package is checked.
 //! - [`docx_peek`]: the first page of a Word file, read from the first bytes of its body without inflating the rest (the view shown
@@ -35,6 +36,7 @@
 //! and cut files to check it.
 
 pub mod docx;
+pub mod para_patch;
 pub mod text_patch;
 #[cfg(feature = "docx")]
 pub mod docx_peek;
