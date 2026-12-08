@@ -1,0 +1,87 @@
+[
+  {
+    "name": "azcontacts_device_the_sheet_closes_with_escape",
+    "description": "AzContacts on a phone itself: a contact's sheet opens over the frame and Escape closes it, so no scrim is left over the frame. The file stands after contacts_device_text_size.json in the order of the names: that file ends with a contact's sheet open for its picture, and the keyboard step of the device session taps the bar's field next, which a scrim would take.",
+    "only_on": [
+      "android",
+      "ios"
+    ],
+    "steps": [
+      {
+        "op": "azcontacts_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcontacts_open_sheet",
+        "index": 0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__azul-native-action-sheet-panel"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": ".__azul-native-action-sheet-panel"
+      },
+      {
+        "op": "azcontacts_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      }
+    ]
+  }
+]
