@@ -710,9 +710,22 @@ platforms = ["desktop"]
 
 [[app.scene]]
 platform = "desktop"
-name = "Welcome"
-key = "welcome"
-alt = "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+name = "Storage"
+key = "storage"
+alt = "The first page of the setup wizard with the address of a storage server and a team drive ID filled in."
+steps = [
+  { op = "click", selector = "#workspace-storage-server" },
+  { op = "text_input", text = "storage.azlin.io" },
+  { op = "click", selector = "#workspace-storage-drive" },
+  { op = "text_input", text = "design-team" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Table"
+key = "table"
+alt = "The table of the installed apps with their versions and sizes. Four apps show a newer version."
+args = ["--screen", "apps"]
 
 [[app.scene]]
 platform = "desktop"

@@ -1537,6 +1537,57 @@ impl Installed {
     }
 }
 
+/// The invented rows of the table for the pictures of the website (`--sample` with `--screen apps`):
+/// the key of the app, its installed version, the newer version if there is one, its size in MB
+/// and the days since its last update. The versions and sizes are made up.
+const SAMPLE_ROWS: [(&str, &str, &str, u64, u64); 8] = [
+    ("azwriter", "0.2.1", "", 31, 3),
+    ("azsheets", "0.2.0", "0.2.2", 38, 19),
+    ("azshow", "0.2.1", "", 29, 3),
+    ("azmail", "0.2.0", "0.2.1", 36, 11),
+    ("azcalendar", "0.2.1", "", 22, 3),
+    ("azmeet", "0.1.9", "0.2.1", 44, 41),
+    ("aznotes", "0.2.1", "", 18, 3),
+    ("azdrive", "0.2.0", "0.2.1", 33, 11),
+];
+
+/// A table of invented installed apps, some of them with a newer version. It is what a person who
+/// installed a few apps sees, and it keeps the screenshots of the website free of the machine
+/// they were taken on. `now_unix` is the day of the picture.
+#[must_use]
+pub fn sample_installed(now_unix: u64) -> Vec<Installed> {
+    SAMPLE_ROWS
+        .iter()
+        .filter_map(|(key, version, newer, mb, days)| {
+            let entry = APPS.iter().find(|e| e.key == *key)?;
+            let updated = now_unix.saturating_sub(days * 86_400);
+            Some(Installed {
+                entry,
+                registration: Registration {
+                    name: entry.name.to_string(),
+                    key: entry.key.to_string(),
+                    version: (*version).to_string(),
+                    binary: format!("/home/sample/.local/share/azlin/{}/{}", entry.key, entry.name),
+                    channel: "stable".to_string(),
+                    size_bytes: mb * MB,
+                    updated_unix: updated,
+                    launched_unix: updated,
+                    managed: true,
+                },
+                owner: Owner::Manager,
+                channel: Channel::Stable,
+                autoupdate: true,
+                previous: None,
+                status: if newer.is_empty() {
+                    Status::UpToDate
+                } else {
+                    Status::Available(Release { version: (*newer).to_string(), ..Release::default() })
+                },
+            })
+        })
+        .collect()
+}
+
 /// Every app with a registration (the runtime too), in the catalog's order, with its owner
 /// (`engine`'s install kind of its program) and its policy.
 #[must_use]

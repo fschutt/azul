@@ -11112,9 +11112,9 @@
                         ],
                         "shots": [
                             {
-                                "scene": "welcome",
+                                "scene": "storage",
                                 "device": "desktop",
-                                "alt": "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+                                "alt": "The first page of the setup wizard with the address of a storage server and a team drive ID filled in."
                             }
                         ]
                     },
@@ -11128,6 +11128,19 @@
                                 "scene": "apps",
                                 "device": "desktop",
                                 "alt": "The page of the apps to install, in groups, with a box to tick for each app."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "All your apps in one table",
+                        "text": [
+                            "The table lists each installed app with its installed and available version, its channel, its size and the day of its last update. An app with a newer version shows Update."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "table",
+                                "device": "desktop",
+                                "alt": "The table of the installed apps with their versions and sizes. Four apps show a newer version."
                             }
                         ]
                     },

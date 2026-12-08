@@ -27,6 +27,8 @@ pub mod model;
 mod settings;
 mod storage;
 #[cfg(test)]
+mod sample_tests;
+#[cfg(test)]
 mod storage_tests;
 mod wizard;
 
@@ -603,6 +605,13 @@ pub fn start() {
         }
     }
     let apps = model::installed(&AzulEngine, &places, &updates);
+    // The screenshots of the website: `--sample --screen apps` shows invented installed apps in
+    // the table, so a picture does not depend on the machine it is taken on.
+    let apps = if args.sample && args.screen.as_deref() == Some("apps") && apply.is_none() {
+        model::sample_installed(update::unix_now())
+    } else {
+        apps
+    };
     let any_app = apps.iter().any(|a| !a.entry.is_runtime());
     let screen = match args.screen.as_deref() {
         Some("wizard") => Screen::Wizard,
