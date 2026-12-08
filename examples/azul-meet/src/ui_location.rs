@@ -1,5 +1,5 @@
 //! The location block at the head of the ribbon's File tab (azul's `LocationBar`): "Rooms" as the
-//! trail, the room's name - "Chat room xq4-8kd-2nm", "Meeting 4k7-29q" - big and bold under it. The
+//! trail, the room's name - "Chat room xq4-8kd-2nm", "4k7-29q" - big and bold under it. The
 //! old File items (the settings, the direct call, the connection to the meeting server) are behind
 //! the `...` beside the name: a desktop's menu, a phone's action sheet. There is no pen: a room has
 //! the name its code gives it, nobody renames it.

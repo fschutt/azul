@@ -135,7 +135,6 @@ azmeet-row-members = { $count ->
    *[other] { $count } Mitglieder
  }
 azmeet-chat-room-code = Chatraum { $code }
-azmeet-meeting-code = Besprechung { $code }
 azmeet-room-member = Ende-zu-Ende-verschlüsselt: Nur die Mitglieder lesen ihn.
 azmeet-room-knocking = Warten, bis ein Mitglied dich einlässt. Vergleiche deinen Sicherheitscode mit ihrem.
 azmeet-room-joining = Beitritt...

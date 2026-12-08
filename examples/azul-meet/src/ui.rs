@@ -133,7 +133,7 @@ pub(crate) struct RoomRow {
     pub room: String,
     /// A chat room (else a meeting).
     pub chat: bool,
-    /// "Chat room xq4-8kd-2nm", "Meeting xq4-8kd-2nm".
+    /// "Chat room xq4-8kd-2nm", "xq4-8kd-2nm" (a meeting is its code alone).
     pub title: String,
     /// "3 members · Fri 9 Oct 2026, 16:00-17:00 · starts in 2 h".
     pub detail: String,

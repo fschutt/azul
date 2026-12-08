@@ -192,11 +192,19 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "Meeting 4k7-29q"
+    "text": "4k7-29q"
    },
    {
     "op": "assert_response",
     "contains": "\"found\":true"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Meeting 4k7-29q"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
    },
    {
     "op": "find_node_by_text",

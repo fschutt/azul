@@ -1530,13 +1530,15 @@ fn room_row(s: &MeetState, entry: &roomlist::RoomEntry) -> ui::RoomRow {
     }
 }
 
-/// A room's title: "Chat room 4K7-29Q", "Meeting 4K7-29Q".
+/// A room's title: a meeting is its code alone ("4K7-29Q"), a chat room says so ("Chat room 4K7-29Q").
+/// The band's title has room for about 280 dp on a phone, and a meeting's icon says what it is.
+/// A meeting with no code yet says "Meeting".
 fn room_title(kind: chatroom::RoomKind, code: &str) -> String {
-    let key = match kind {
-        chatroom::RoomKind::Chat => "azmeet-chat-room-code",
-        chatroom::RoomKind::Meeting => "azmeet-meeting-code",
-    };
-    t_args(key, &[("code", Arg::from(code))])
+    match kind {
+        chatroom::RoomKind::Chat => t_args("azmeet-chat-room-code", &[("code", Arg::from(code))]),
+        chatroom::RoomKind::Meeting if code.is_empty() => t("azmeet-meeting"),
+        chatroom::RoomKind::Meeting => code.to_string(),
+    }
 }
 
 /// The room view of the open room.
@@ -3011,6 +3013,8 @@ fn azul_android_init() {
 
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod room_title_tests;
 #[cfg(test)]
 mod startup_tests;
 #[cfg(test)]
