@@ -26,5 +26,6 @@ fn a_name_finds_the_command() {
     assert_eq!(run("present here"), Some(Command::StartShow { from_current: true }));
     assert_eq!(run("present"), Some(Command::StartShow { from_current: false }), "the exact name is not the longer one");
     assert_eq!(run("sorter"), Some(Command::View(View::Sorter)));
+    assert_eq!(run("collaboration"), Some(Command::ToggleCollab), "collaboration is switched with a command: the rows carry no invitation");
     assert_eq!(run("zzz"), None);
 }

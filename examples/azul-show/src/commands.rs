@@ -61,6 +61,25 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
     apply(&handle, &mut guard, cmd, info)
 }
 
+/// Collaboration of open deck `index` switched on or off (UI only: switching it on says the sync kit is not there yet).
+fn set_collab(s: &mut AppState, index: usize, on: bool) -> Update {
+    let Some(d) = s.open.get_mut(index) else {
+        return Update::DoNothing;
+    };
+    d.collab = on;
+    s.message = if on { t(docs::COLLAB_NOTE_KEY) } else { String::new() };
+    Update::RefreshDom
+}
+
+/// Collaboration of the shown deck switched: on when it is off, off when it is on (the command `/collaboration`).
+fn toggle_collab(s: &mut AppState) -> Update {
+    let index = s.active;
+    match s.open.get(index) {
+        Some(d) => set_collab(s, index, !d.collab),
+        None => Update::DoNothing,
+    }
+}
+
 /// A fresh deck id (the deck's folder under `show/`): random, so no launch
 /// reuses another's - the one id mint of the Azlin apps
 /// (`azul_storage::ids::new_uuid`, INFRA6).
@@ -816,14 +835,8 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
         }
         C::SwitchDeck(index) => return switch_to(s, info, app, *index),
         C::CloseDeckAt(index) => return close_at(s, info, app, *index),
-        C::Collab(index, on) => {
-            let Some(d) = s.open.get_mut(*index) else {
-                return Update::DoNothing;
-            };
-            d.collab = *on;
-            s.message = if *on { t(docs::COLLAB_NOTE_KEY) } else { String::new() };
-            return Update::RefreshDom;
-        }
+        C::Collab(index, on) => return set_collab(s, *index, *on),
+        C::ToggleCollab => return toggle_collab(s),
         C::ExportOf(index, kind) => {
             // the deck of the row is shown first: the export lays out the deck on screen
             if matches!(switch_to(s, info, app, *index), Update::DoNothing) {

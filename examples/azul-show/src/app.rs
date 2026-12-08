@@ -778,6 +778,8 @@ pub enum Command {
     CloseDeckAt(usize),
     /// Switches collaboration on or off for open deck `index` (UI only).
     Collab(usize, bool),
+    /// Switches collaboration for the shown deck: on when it is off, off when it is on (the command `/collaboration`; UI only).
+    ToggleCollab,
     /// Exports open deck `index`; it is shown first.
     ExportOf(usize, Export),
     /// Asks for a `.show` file to open as a new deck.
