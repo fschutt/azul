@@ -110,7 +110,7 @@ terminal = [
   "$ azci run --allow attest:tee --lease 30m -- 'cargo test'",
   "0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
   "$ azci status 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
-  "state: running  node: cloud-02 (attested)  attempt: 1  lease: 30m",
+  "state: running  node: cloud-02 (attested)  attempt 1  lease 30m",
   "agent: detached run, no workspace token on the client",
   "$ azci wait 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
   "success (exit 0) in 34.8s",
