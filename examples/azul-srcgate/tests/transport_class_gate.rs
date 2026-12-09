@@ -79,6 +79,14 @@ const ALLOWED: &[Allow] = &[
         "the download of a model file the person asked for, from the host the catalog names (a public \
          model host, never an Azlin service); nothing of the person's is sent",
     ),
+    Allow::exactly(
+        "examples/azul-workspace/src/ws.rs",
+        FOREIGN,
+        1,
+        "the DNS provider of the user's domain: the Domain Connect settings and template of the \
+         host that the domain's own _domainconnect record names (anybody's, never an Azlin host); \
+         the one transport of the app's services, nothing of Azlin's is sent",
+    ),
 ];
 
 fn rules() -> Vec<Rule> {
