@@ -43,6 +43,7 @@
 //! | [`move_dns`] | "Let Cloudflare look after your DNS": make the zone, find and copy the old lines, the DNSSEC block, the wait for the name servers, the check |
 //! | [`zone_file`] | a pasted BIND zone file, read and never run, and written again for Cloudflare's import |
 //! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
+//! | [`port25_probe`] | "Can this server send mail?": a look from the server at port 25 of a few public mail hosts (a greeting is read, no mail is sent), the verdict, and the state of "I filed it" with the re-probe every four hours |
 //! | [`registrar`] | the Cloudflare Registrar: check a name, buy it with the user's own account, the intent journal, the receipt |
 //! | [`registrar_epik`] | Epik as a registrar: the same rules (one confirmation, one call, the journal, the caps, the receipt); Epik charges the balance the user put there, and the app asks it first |
 //! | [`groups`] | groups and subgroups, who is in them, roles per group, the permission table of groups |
@@ -51,6 +52,9 @@
 //! | [`groups_directory`] | the people and groups as the company directory the other apps read |
 //! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
+//! | [`rep_dmarc`] | the DMARC aggregate reports: one report read from its XML, the sum by sending address, the findings |
+//! | [`rep_dnsbl`] | the block lists (Spamhaus ZEN and DBL, SpamCop, Barracuda) asked by DNS with each list's test entry first, and what the return codes mean |
+//! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
 //! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
 //! | [`vm`] | "Get a server": order a server at the user's own provider account, billed-action safety, the guided path for BuyVM |
 //!
@@ -92,11 +96,15 @@ pub mod policy;
 pub mod mail_relay;
 pub mod mail_relay_probe;
 pub mod mail_settings;
+pub mod port25_probe;
 pub mod presets;
 pub mod rdap;
 pub mod record;
 pub mod registrar;
 pub mod registrar_epik;
+pub mod rep_dmarc;
+pub mod rep_dnsbl;
+pub mod reputation;
 pub mod runner_settings;
 pub mod runners;
 pub mod runners_sample;
