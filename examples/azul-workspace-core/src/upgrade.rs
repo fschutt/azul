@@ -208,8 +208,7 @@ pub fn facts_script(mail_host: &str) -> Option<String> {
     }
     Some(format!(
         r#"echo "AZ-STALWART=$(/opt/stalwart/bin/stalwart --version 2>/dev/null | head -1)"
-echo "AZ-DELIVER=$(/usr/local/bin/azlin-deliver --version 2>/dev/null | head -1)"
-echo "AZ-DRIVE=$(/usr/local/bin/azdrive --version 2>/dev/null | head -1)"
+echo "AZ-DRIVE=$(/usr/local/bin/azdrive version 2>/dev/null | head -1)"
 if command -v apt-get >/dev/null 2>&1; then
   LIST=$(apt list --upgradable 2>/dev/null | grep -v '^Listing' || true)
   echo "AZ-UPDATES=$(printf '%s' "$LIST" | grep -c . || true)"
@@ -227,7 +226,7 @@ echo "AZ-CERT-END=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -s
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerFacts {
     pub stalwart: Option<Version>,
-    pub deliver: Option<Version>,
+    /// `azdrive`, the one program of the mail-to-drive path (both its sides).
     pub drive: Option<Version>,
     /// Packages that can be upgraded; none when the system has no `apt`.
     pub updates: Option<u32>,
@@ -243,7 +242,6 @@ pub fn parse_facts(stdout: &str) -> ServerFacts {
     let one = |key: &str| values(stdout, key, 120).into_iter().next().map(str::trim).unwrap_or_default().to_string();
     ServerFacts {
         stalwart: parse_version(&one("AZ-STALWART")),
-        deliver: parse_version(&one("AZ-DELIVER")),
         drive: parse_version(&one("AZ-DRIVE")),
         updates: one("AZ-UPDATES").parse().ok(),
         security: one("AZ-SECURITY").parse().ok(),
@@ -329,7 +327,7 @@ pub struct UpgradeCard {
     /// "Newer than the newest version Azlin tested (1.2.4)".
     pub untested: Option<Words>,
     pub freshness: Freshness,
-    /// The two programs of the mail-to-drive path, with their versions.
+    /// The program of the mail-to-drive path, with its version.
     pub programs: Vec<CardLine>,
     /// Operating system updates, restart, certificate.
     pub system: Vec<CardLine>,
@@ -372,13 +370,11 @@ pub fn card(refresh: &Refresh, facts: Option<&ServerFacts>, now: i64, renews_by_
     };
     let mut programs = Vec::new();
     if let Some(f) = facts {
-        for (name, version) in [("azlin-deliver", f.deliver), ("azdrive", f.drive)] {
-            let words = match version {
-                Some(v) => Words::new("azworkspace-upgrade-program").arg("name", name).arg("version", v),
-                None => Words::new("azworkspace-upgrade-program-missing").arg("name", name),
-            };
-            programs.push(CardLine { words, level: Level::Ok });
-        }
+        let words = match f.drive {
+            Some(v) => Words::new("azworkspace-upgrade-program").arg("name", "azdrive").arg("version", v),
+            None => Words::new("azworkspace-upgrade-program-missing").arg("name", "azdrive"),
+        };
+        programs.push(CardLine { words, level: Level::Ok });
     }
     UpgradeCard {
         notes_url: newest.as_ref().map(|n| n.notes_url.clone()),

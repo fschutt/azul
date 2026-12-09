@@ -201,6 +201,7 @@ fn the_script_that_reads_the_server_changes_nothing_and_refuses_a_hostile_host()
     let script = facts_script("mail.example.org").unwrap();
     assert!(script.contains("-servername mail.example.org"));
     assert!(script.contains("apt list --upgradable"));
+    assert!(script.contains("/usr/local/bin/azdrive version") && !script.contains("azlin-deliver"), "one program, asked with `azdrive version`");
     for forbidden in ["rm ", "apt-get install", "apt-get upgrade", "systemctl", "> /", "tee "] {
         assert!(!script.contains(forbidden), "{forbidden}");
     }
@@ -211,11 +212,11 @@ fn the_script_that_reads_the_server_changes_nothing_and_refuses_a_hostile_host()
 
 #[test]
 fn what_the_server_printed_is_read_and_a_line_that_does_not_read_is_left_out() {
-    let out = "AZ-STALWART=stalwart 1.2.4\nAZ-DELIVER=azlin-deliver 0.3.1\nAZ-DRIVE=\nAZ-UPDATES=12\nAZ-SECURITY=3\nAZ-REBOOT=yes\nAZ-CERT-END=Mar  9 10:00:00 2027 GMT\n";
+    let out = "AZ-STALWART=stalwart 1.2.4\nAZ-DRIVE=azdrive 0.2.0\nAZ-UPDATES=12\nAZ-SECURITY=3\nAZ-REBOOT=yes\nAZ-CERT-END=Mar  9 10:00:00 2027 GMT\n";
     let facts = parse_facts(out);
     assert_eq!(facts.stalwart, Some(v(1, 2, 4)));
-    assert_eq!(facts.deliver, Some(v(0, 3, 1)));
-    assert_eq!(facts.drive, None);
+    assert_eq!(facts.drive, Some(v(0, 2, 0)));
+    assert_eq!(parse_facts("AZ-DRIVE=\n").drive, None, "a program that is not there prints nothing");
     assert_eq!((facts.updates, facts.security), (Some(12), Some(3)));
     assert!(facts.restart_needed);
     assert_eq!(facts.cert_end, Some(1_804_586_400));
@@ -245,7 +246,7 @@ fn refresh_with(newest: Option<(&str, &str)>, state: RefreshState, checked_at: i
 }
 
 fn facts(stalwart: Option<Version>) -> ServerFacts {
-    ServerFacts { stalwart, deliver: Some(v(0, 3, 1)), drive: None, updates: Some(0), security: Some(0), restart_needed: false, cert_end: None }
+    ServerFacts { stalwart, drive: Some(v(0, 2, 0)), updates: Some(0), security: Some(0), restart_needed: false, cert_end: None }
 }
 
 #[test]
@@ -307,17 +308,19 @@ fn offline_shows_the_last_answer_grey_with_its_age_and_never_as_an_error() {
 }
 
 #[test]
-fn the_two_programs_and_the_system_have_their_own_lines() {
+fn the_program_and_the_system_have_their_own_lines() {
     let r = refresh_with(Some(("v1.2.4", "x")), RefreshState::Fresh, NOW);
     let mut f = facts(Some(v(1, 2, 4)));
     f.updates = Some(12);
     f.security = Some(3);
     f.restart_needed = true;
     let c = card(&r, Some(&f), NOW, false);
-    assert_eq!(c.programs.len(), 2);
+    assert_eq!(c.programs.len(), 1, "one program, azdrive");
     assert_eq!(c.programs[0].words.key, "azworkspace-upgrade-program");
-    assert_eq!(c.programs[0].words.get("version"), Some("0.3.1"));
-    assert_eq!(c.programs[1].words.key, "azworkspace-upgrade-program-missing");
+    assert_eq!((c.programs[0].words.get("name"), c.programs[0].words.get("version")), (Some("azdrive"), Some("0.2.0")));
+    let mut missing = f.clone();
+    missing.drive = None;
+    assert_eq!(card(&r, Some(&missing), NOW, false).programs[0].words.key, "azworkspace-upgrade-program-missing");
     assert_eq!(c.system[0].words.key, "azworkspace-upgrade-updates");
     assert_eq!((c.system[0].words.get("total"), c.system[0].words.get("security")), (Some("12"), Some("3")));
     assert_eq!(c.system[0].level, Level::Warn, "security updates wait");

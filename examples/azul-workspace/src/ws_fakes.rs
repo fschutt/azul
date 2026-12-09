@@ -246,11 +246,11 @@ fn rdap_answer(name: &str) -> HttpReply {
 }
 
 /// What the versions script prints on the sample server: the mail program one version behind the
-/// newest release, the two programs of the sync, twelve system updates (three for security), a
+/// newest release, the program of the sync, twelve system updates (three for security), a
 /// restart waiting and a certificate that ends in 61 and a half days (so that it reads "61 days" for half a day after the look).
 fn sample_facts(now: u64) -> String {
     format!(
-        "AZ-STALWART=Stalwart Mail Server 1.2.4\nAZ-DELIVER=azlin-deliver 0.1.0\nAZ-DRIVE=azdrive 0.1.0\nAZ-UPDATES=12\nAZ-SECURITY=3\nAZ-REBOOT=yes\nAZ-CERT-END={}\n",
+        "AZ-STALWART=Stalwart Mail Server 1.2.4\nAZ-DRIVE=azdrive 0.2.0\nAZ-UPDATES=12\nAZ-SECURITY=3\nAZ-REBOOT=yes\nAZ-CERT-END={}\n",
         openssl_date(now + 61 * 86_400 + 43_200)
     )
 }

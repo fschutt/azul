@@ -940,7 +940,7 @@ azworkspace-ago-days = { $count ->
    *[other] { $count } days ago
 }
 azworkspace-versions-mail = Mail program (Stalwart)
-azworkspace-versions-sync = Sync programs (azlin-deliver, azdrive)
+azworkspace-versions-sync = Sync program (azdrive)
 azworkspace-versions-system = Operating system
 azworkspace-versions-cert = Certificate
 azworkspace-versions-released = Released { $date }
