@@ -99,6 +99,7 @@ pub mod storage;
 pub mod tasks;
 pub mod terminal;
 pub mod textops;
+pub mod timing;
 pub mod ui;
 pub mod workspace;
 
@@ -332,6 +333,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         st.compact = compact;
         st.editor_scale = editor_scale;
         st.insets = insets;
+        if let Some(line) = st.timing.first_layout() {
+            println!("{line}");
+        }
         st.phone.observe(insets.keyboard);
         st.sync_keymap();
     }
@@ -377,6 +381,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     };
     let st = &mut *guard;
     kit::on_window_created(&st.kit, &mut info);
+    println!("{}", st.timing.since_start("window_created"));
     if let Some(root) = st.workspace_to_open.take() {
         commands::open_workspace(st, &mut info, &app, root);
     } else if st.sample {

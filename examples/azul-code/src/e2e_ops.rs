@@ -38,6 +38,12 @@ pub const SET_TEXT_OP: &str = "azcode_set_text";
 pub const QUERY_OP: &str = "azcode_query";
 /// The op that picks row `index` of the list of places in the palette.
 pub const PICK_OP: &str = "azcode_pick";
+/// The op that opens a folder as the workspace (a path starting with `$` names an environment variable).
+pub const OPEN_FOLDER_OP: &str = "azcode_open_folder";
+/// The op that searches the folder for a text, as the side bar's search does.
+pub const SEARCH_OP: &str = "azcode_search";
+/// The op that waits for the search of the folder to end.
+pub const WAIT_SEARCH_OP: &str = "azcode_wait_search";
 /// The op that waits for the code index (also while the sample's files are being written).
 pub const WAIT_INDEX_OP: &str = "azcode_wait_index";
 /// The op that waits for the tool of the Compile tab to end.
@@ -51,7 +57,7 @@ pub fn register_ops(config: &mut AppConfig) {
         (
             STATE_OP,
             "what the window holds: the folder, the file in front and its caret, the palette, the code index, the run",
-            "Answers one JSON object: workspace, file, line, column, lines, dirty, text_first_line, line_text (the text of the caret's line), notice, palette (none, files, commands, buffers, places or symbols), rows (the places listed), first_row, index (none, opening or ready), index_done, index_total, back, tabs, run (none, running or ended), run_exit, run_errors, run_warnings, run_command, problems.",
+            "Answers one JSON object: workspace, file, line, column, lines, dirty, text_first_line, line_text (the text of the caret's line), notice, palette (none, files, commands, buffers, places or symbols), rows (the places listed), first_row, index (none, opening or ready), index_done, index_total, back, tabs, run (none, running or ended), run_exit, run_errors, run_warnings, run_command, problems, frames, frame_work_us, layout_us (the last frame's timings), search (running or idle), search_hits, search_files.",
             "[]",
         ),
         (
@@ -89,6 +95,24 @@ pub fn register_ops(config: &mut AppConfig) {
             "pick a row of the list of places in the palette",
             "index: the row of the list as the palette was given it (the first row is 0).",
             "[{\"name\":\"index\",\"type\":\"integer\"}]",
+        ),
+        (
+            OPEN_FOLDER_OP,
+            "open a folder as the workspace",
+            "path: a folder; a path that starts with $ names an environment variable (a runner's $GITHUB_WORKSPACE).",
+            "[{\"name\":\"path\",\"type\":\"string\"}]",
+        ),
+        (
+            SEARCH_OP,
+            "search the folder for a text",
+            "text: the query, as typed into the search of the side bar.",
+            "[{\"name\":\"text\",\"type\":\"string\"}]",
+        ),
+        (
+            WAIT_SEARCH_OP,
+            "wait until the search of the folder has ended",
+            "Answers pending while it runs.",
+            "[]",
         ),
         (
             WAIT_INDEX_OP,
@@ -143,7 +167,8 @@ fn text_of<'a>(args: &'a serde_json::Value, key: &str) -> &'a str {
 }
 
 /// What `azcode_state` answers.
-fn state_json(st: &AppState) -> serde_json::Value {
+fn state_json(st: &AppState, info: &CallbackInfo) -> serde_json::Value {
+    let frames = info.get_frame_timings();
     let (file, line, column, lines, dirty, first, line_text) = match st.tabs.active() {
         Some(doc) => {
             let (_, head) = doc.selection();
@@ -203,7 +228,20 @@ fn state_json(st: &AppState) -> serde_json::Value {
         "run_warnings": run.map_or(0, |r| r.results.warnings()),
         "run_command": run.map(|r| r.command.clone()).unwrap_or_default(),
         "problems": st.diag.problems().len(),
+        "frames": frames.frame_count,
+        "frame_work_us": frames.frame_work_us,
+        "layout_us": frames.layout_us,
+        "search": if st.search.running { "running" } else { "idle" },
+        "search_hits": st.search.hit_count(),
+        "search_files": st.search.results.len(),
     })
+}
+
+/// The state as the answer; it is on stdout too (`AZCODE_STATE {...}`), for the audit's log.
+fn state_answer(st: &AppState, info: &CallbackInfo) -> CustomE2eOpResult {
+    let json = state_json(st, info);
+    println!("AZCODE_STATE {json}");
+    answer(&json)
 }
 
 /// The window is built again once, after an op changed what it shows.
@@ -213,7 +251,10 @@ extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallba
 
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
     let op = name.as_str();
-    if ![STATE_OP, COMMAND_OP, OPEN_OP, CARET_OP, SET_TEXT_OP, QUERY_OP, PICK_OP, WAIT_INDEX_OP, WAIT_RUN_OP, WAIT_FORMAT_OP].contains(&op) {
+    if ![
+        STATE_OP, COMMAND_OP, OPEN_OP, CARET_OP, SET_TEXT_OP, QUERY_OP, PICK_OP, WAIT_INDEX_OP, WAIT_RUN_OP, WAIT_FORMAT_OP, OPEN_FOLDER_OP,
+        SEARCH_OP, WAIT_SEARCH_OP,
+    ].contains(&op) {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }
     let app = data.clone();
@@ -223,10 +264,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     let st = &mut *guard;
     let args = args_of(&args);
     let result = match op {
-        STATE_OP => return answer(&state_json(st)),
+        STATE_OP => return state_answer(st, &info),
         WAIT_INDEX_OP => {
             return if st.code.ready().is_some() {
-                answer(&state_json(st))
+                state_answer(st, &info)
             } else if st.code.busy() || st.sample {
                 pending()
             } else {
@@ -237,15 +278,20 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             return match st.compile.run.as_ref() {
                 None => fail("no tool was started"),
                 Some(r) if r.running => pending(),
-                Some(_) => answer(&state_json(st)),
+                Some(_) => state_answer(st, &info),
             };
         }
+        WAIT_SEARCH_OP => {
+            return if st.search.running { pending() } else { state_answer(st, &info) };
+        }
         WAIT_FORMAT_OP => {
-            return if st.format.jobs.is_empty() { answer(&state_json(st)) } else { pending() };
+            return if st.format.jobs.is_empty() { state_answer(st, &info) } else { pending() };
         }
         COMMAND_OP => match Action::from_name(text_of(&args, "command")) {
             Some(action) => {
+                let began = std::time::Instant::now();
                 actions::run(st, &mut info, &app, action);
+                println!("AZCODE_TIMING command {:.2} name={}", crate::timing::millis(began), action.name());
                 Ok(())
             }
             None => Err(format!("no command named {}", text_of(&args, "command"))),
@@ -269,8 +315,28 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             }
             None => Err("no file in front".to_string()),
         },
+        OPEN_FOLDER_OP => {
+            let asked = text_of(&args, "path");
+            let path = match asked.strip_prefix('$') {
+                Some(name) => std::env::var(name).unwrap_or_default(),
+                None => asked.to_string(),
+            };
+            if path.is_empty() || !std::path::Path::new(&path).is_dir() {
+                Err(format!("no folder at {asked}"))
+            } else {
+                commands::open_workspace(st, &mut info, &app, commands::folder_root(std::path::Path::new(&path)));
+                Ok(())
+            }
+        }
+        SEARCH_OP => {
+            st.search.query = text_of(&args, "text").to_string();
+            commands::search_folder(st, &mut info, &app);
+            Ok(())
+        }
         QUERY_OP => {
+            let began = std::time::Instant::now();
             palette::typed(st, &mut info, text_of(&args, "text").to_string());
+            println!("AZCODE_TIMING query {:.2} text={} rows={}", crate::timing::millis(began), text_of(&args, "text"), st.places.len());
             Ok(())
         }
         _ => {
@@ -290,7 +356,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
                 .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
             info.add_timer(TimerId::unique(), timer);
-            answer(&state_json(st))
+            state_answer(st, &info)
         }
         Err(why) => fail(&why),
     }

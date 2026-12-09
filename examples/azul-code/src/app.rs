@@ -827,6 +827,8 @@ pub struct AppState {
     pub back: crate::nav::Back,
     /// The command run last (Repeat Last Command runs it again).
     pub last_action: Option<crate::actions::Action>,
+    /// How long the start, a folder, a file, a search and a key took (the audit's lines on stdout).
+    pub timing: crate::timing::Timing,
     /// The completion under way: the file it is in and the words to cycle through.
     pub complete: Option<(String, crate::complete::Cycle)>,
     /// The session kept in the settings.
@@ -892,6 +894,7 @@ impl AppState {
             user_keys: Vec::new(),
             pending: Vec::new(),
             kill: Kill::default(),
+            format: FormatState::default(),
             restore: Restore::default(),
             compile: crate::compile::State::default(),
             walk_search: false,
@@ -900,6 +903,7 @@ impl AppState {
             places_hint: "azcode-nav-outline",
             back: crate::nav::Back::default(),
             last_action: None,
+            timing: crate::timing::Timing::new(),
             complete: None,
             keeping: SessionKeeping::default(),
             index: Vec::new(),

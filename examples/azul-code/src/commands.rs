@@ -142,6 +142,7 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
     st.reveal = None;
     reset_search(st);
     st.workspace = Some(Workspace::new(root.clone()));
+    st.timing.begin_open();
     st.back = crate::nav::Back::default();
     st.complete = None;
     navigate::open_index(st, info, app);
@@ -365,6 +366,7 @@ pub fn open_file_in(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ro
         reveal_active_tab(st, info);
         return;
     }
+    st.timing.begin_read(key);
     storage::spawn_drive_jobs(
         info,
         &root,
@@ -474,6 +476,16 @@ pub fn quick_open(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     focus_soon(info, ids::QUICK_OPEN.as_str());
 }
 
+/// Switch Buffer: the palette over the open files, the last used first, its field focused.
+pub fn switch_buffer(st: &mut AppState, info: &mut CallbackInfo) {
+    st.note_front_file();
+    st.palette = Some(Palette {
+        kind: PaletteKind::Buffers,
+        query: String::new(),
+    });
+    focus_soon(info, ids::QUICK_OPEN.as_str());
+}
+
 /// Mod+F (the find bar) or Mod+H (find and replace), its field focused.
 pub fn open_find(st: &mut AppState, info: &mut CallbackInfo, replace: bool) {
     st.find.open = true;
@@ -567,6 +579,7 @@ pub fn search_folder(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         generation: st.search.generation,
         cancel,
     };
+    st.timing.begin_search();
     storage::spawn_search(info, &root, job, app.clone(), on_search_done);
 }
 
@@ -1535,6 +1548,11 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     w.set_listing(&folder, folders, files);
                 }
                 println!("AZCODE_LISTED {} {n}", if folder.is_empty() { "/" } else { folder.as_str() });
+                if folder.is_empty() {
+                    if let Some(line) = st.timing.listed(n) {
+                        println!("{line}");
+                    }
+                }
                 // A phone's first look is code: the file the start named, once the root is listed (a sample that
                 // has just been written is listed again after it, so this waits for the answer with files in it).
                 if folder.is_empty() && n > 0 {
@@ -1549,6 +1567,9 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     let grammar = st.grammar();
                     let mut doc = Doc::open(id, &root, &key, &bytes, &grammar);
                     println!("AZCODE_OPENED {key} {}", doc.line_count);
+                    if let Some(line) = st.timing.read(&key, bytes.len()) {
+                        println!("{line}");
+                    }
                     st.diag.say(&t_args("azcode-opened-file", &[("file", Arg::from(key.as_str()))]));
                     if let Some((ident, found)) = st.reveal.take() {
                         if ident == doc.ident {
@@ -1726,6 +1747,9 @@ pub extern "C" fn on_search_done(mut app: RefAny, mut msg: RefAny, _info: Callba
         ],
     ));
     println!("AZCODE_SEARCHED {} {}", st.search.hit_count(), st.search.results.len());
+    if let Some(line) = st.timing.searched(st.search.hit_count(), st.search.results.len(), st.search.searched) {
+        println!("{line}");
+    }
     Update::RefreshDom
 }
 

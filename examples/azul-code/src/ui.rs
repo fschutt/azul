@@ -911,8 +911,13 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
         };
         match event.kind {
             CodeViewEventKind::Edit => {
+                let began = std::time::Instant::now();
                 doc.apply_edits(event.edits.as_slice());
                 println!("AZCODE_EDITED {}", doc.caret_label(TAB_WIDTH as usize));
+                let us = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
+                if let Some(line) = st.timing.edit(us) {
+                    println!("{line}");
+                }
             }
             CodeViewEventKind::Undo => doc.undo_redo(false),
             CodeViewEventKind::Redo => doc.undo_redo(true),
