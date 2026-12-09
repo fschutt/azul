@@ -2,14 +2,18 @@
 
 use std::{
     fs,
-    io::Write,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
 use serde::Serialize;
 
 use super::{check_key, Control, OpsError, OpsErrorKind, GET_BYTES_MAX, PIECE};
-use crate::{key, ByteRange, Drive};
+use crate::{
+    beneath::Dir,
+    durable::{self, Expect, Mode, Publish},
+    key, ByteRange, Drive,
+};
 
 /// How a get treats the local side.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -61,16 +65,75 @@ fn destination(local: &Path, key: &str) -> PathBuf {
     }
 }
 
-/// A name beside `target` for the part that is being written.
-fn part_name(target: &Path) -> PathBuf {
-    let mut name = target.file_name().map(std::ffi::OsString::from).unwrap_or_default();
-    name.push(format!(".part-{}", std::process::id()));
-    target.with_file_name(name)
+/// The folder of `target` (made when missing; links followed: it is the user's own) and the file's
+/// name in it.
+fn folder_and_name(target: &Path) -> Result<(Dir, String), OpsError> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| OpsError::from(e).with_path(parent))?;
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| OpsError::usage(format!("{} has a name that cannot be a file name", target.display())))?;
+    let dir = Dir::open_following(parent).map_err(|e| OpsError::from(e).with_path(parent))?;
+    Ok((dir, name.to_string()))
 }
 
-/// Gets `key` into `local`, in pieces of 8 MiB, into a part file that is renamed when whole. A
-/// failed or stopped get leaves the part file removed and the local file as it was. When `local`
-/// is a folder the file is named as the key is.
+/// The bytes of one range of an object, read in pieces of [`PIECE`] as the file is written. The
+/// first failure of the drive is kept here, because the writer only sees an I/O error.
+struct Pieces<'a> {
+    drive: &'a dyn Drive,
+    key: &'a str,
+    at: u64,
+    end: u64,
+    piece: Vec<u8>,
+    used: usize,
+    failed: Option<OpsError>,
+}
+
+impl Read for Pieces<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.used == self.piece.len() {
+            if self.at >= self.end {
+                return Ok(0);
+            }
+            let last = (self.at + PIECE).min(self.end) - 1;
+            let want = last - self.at + 1;
+            match self.drive.get_range(self.key, ByteRange::new(self.at, Some(last))) {
+                Ok(bytes) if bytes.len() as u64 == want => {
+                    self.piece = bytes;
+                    self.used = 0;
+                    self.at = last + 1;
+                }
+                Ok(bytes) => {
+                    self.failed = Some(OpsError::new(
+                        OpsErrorKind::Integrity,
+                        format!(
+                            "asked for {want} bytes of \"{}\" and the drive sent {}",
+                            self.key,
+                            bytes.len()
+                        ),
+                    ));
+                    return Err(io::Error::other("the drive sent the wrong number of bytes"));
+                }
+                Err(error) => {
+                    self.failed = Some(OpsError::from(error));
+                    return Err(io::Error::other("the drive failed"));
+                }
+            }
+        }
+        let n = out.len().min(self.piece.len() - self.used);
+        out[..n].copy_from_slice(&self.piece[self.used..self.used + n]);
+        self.used += n;
+        Ok(n)
+    }
+}
+
+/// Gets `key` into `local` through a temporary file next to it, synced and renamed in
+/// ([`crate::durable::publish`]). A failed or stopped get leaves no temporary file and the local
+/// file as it was. When `local` is a folder the file is named as the key is.
 ///
 /// # Errors
 ///
@@ -98,58 +161,20 @@ pub fn get_file(
     }
     control.stopped()?;
     control.set_total(end - start);
-    let part = part_name(&target);
-    let written = match write_pieces(drive, key, &part, start, end, control) {
-        Ok(written) => written,
-        Err(error) => {
-            // The part file is ours alone; it is not a result.
-            let _ = fs::remove_file(&part);
-            return Err(error);
-        }
-    };
-    if let Err(error) = fs::rename(&part, &target) {
-        let _ = fs::remove_file(&part);
-        return Err(OpsError::from(error).with_path(&target));
+    let (folder, name) = folder_and_name(&target)?;
+    let expect = if options.overwrite { Expect::Any } else { Expect::Absent };
+    let mut pieces = Pieces { drive, key, at: start, end, piece: Vec::new(), used: 0, failed: None };
+    let landed = durable::publish(&folder, &name, &mut pieces, Publish::new(expect, Mode::Shared, control));
+    if let Some(failed) = pieces.failed.take() {
+        return Err(failed);
     }
+    let landed = landed.map_err(|e| OpsError::from(e.into_drive(key)).with_path(&target))?;
     Ok(GetReport {
         path: key.to_string(),
         local: target.display().to_string(),
-        bytes: written,
+        bytes: landed.len,
         etag: info.etag,
     })
-}
-
-fn write_pieces(
-    drive: &dyn Drive,
-    key: &str,
-    part: &Path,
-    start: u64,
-    end: u64,
-    control: &Control<'_>,
-) -> Result<u64, OpsError> {
-    let mut file = fs::File::create(part).map_err(|e| OpsError::from(e).with_path(part))?;
-    let mut at = start;
-    while at < end {
-        control.stopped()?;
-        let last = (at + PIECE).min(end) - 1;
-        let bytes = drive.get_range(key, ByteRange::new(at, Some(last)))?;
-        let want = last - at + 1;
-        if bytes.len() as u64 != want {
-            return Err(OpsError::new(
-                OpsErrorKind::Integrity,
-                format!(
-                    "asked for {want} bytes of \"{key}\" at {at} and the drive sent {}",
-                    bytes.len()
-                ),
-            ));
-        }
-        file.write_all(&bytes).map_err(|e| OpsError::from(e).with_path(part))?;
-        at += want;
-        crate::ctl::Ctl::bytes(control, at - start);
-    }
-    file.flush().map_err(|e| OpsError::from(e).with_path(part))?;
-    file.sync_all().map_err(|e| OpsError::from(e).with_path(part))?;
-    Ok(end - start)
 }
 
 /// Gets `key`, or one range of it, into memory.

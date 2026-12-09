@@ -36,12 +36,24 @@ impl From<CloudError> for OpsError {
                     TokenError::Connect(_) => (OpsErrorKind::TryLater, None, None, None),
                     TokenError::SignIn(_) => (OpsErrorKind::Denied, None, None, None),
                     TokenError::Refused { status, code, .. } => {
-                        let kind = match status {
-                            401 | 403 => OpsErrorKind::Denied,
-                            404 => OpsErrorKind::NotFound,
-                            409 | 412 => OpsErrorKind::Conflict,
-                            402 | 507 => OpsErrorKind::StorageFull,
-                            400 | 422 => OpsErrorKind::Usage,
+                        // What the refusal is is decided by its type ([`Refusal`]), never by the
+                        // status number: the number is only passed on.
+                        let kind = match token.refusal() {
+                            Some(refusal)
+                                if refusal.is_unauthorized()
+                                    || refusal.is_drive_banned()
+                                    || refusal.is_lockdown_pending()
+                                    || refusal.is_useless_token()
+                                    || refusal.is_doubtful_token()
+                                    || refusal.is_blocked_country()
+                                    || refusal.is_lock_refused() =>
+                            {
+                                OpsErrorKind::Denied
+                            }
+                            Some(refusal) if refusal.is_route_missing() || refusal.is_no_such_checkout() => {
+                                OpsErrorKind::NotFound
+                            }
+                            Some(refusal) if refusal.is_checkout_paid() => OpsErrorKind::Conflict,
                             _ => OpsErrorKind::Other,
                         };
                         (kind, Some(*status), Some(code.clone()), None)
