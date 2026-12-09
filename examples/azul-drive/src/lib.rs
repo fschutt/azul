@@ -282,6 +282,8 @@ mod periods_tests;
 mod devices_tests;
 #[cfg(test)]
 mod renewals_tests;
+#[cfg(test)]
+mod confirm_tests;
 /// The opening of an Azlin drive over a fake bucket: the gate it comes out as, the notice, the vault, the Lock.
 #[cfg(all(test, feature = "encryption"))]
 mod open_tests;
@@ -3692,6 +3694,9 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::PlanCancelled { drive_id, result } => {
             renewals::plan_cancelled(s, &drive_id, result);
         }
+        Outcome::PlanAction { drive_id, result } => {
+            renewals::plan_action_seen(&mut info, &handle, s, &drive_id, result);
+        }
         Outcome::ArchiveProven {
             drive_id,
             checkout,
@@ -4049,6 +4054,12 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             EventFilter::Window(WindowEventFilter::Resized),
             app.clone(),
             actions::on_resized,
+        )
+        // The payer comes back from the bank's page: a plan that waits is asked again.
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::WindowFocusReceived),
+            app.clone(),
+            renewals::on_window_focus,
         )
         .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
