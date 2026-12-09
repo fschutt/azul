@@ -45,6 +45,11 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo apt-get install -y clang libgl1-mesa-dev libx11-dev libv4l-dev fonts-dejavu-core fonts-liberation fonts-noto-core
   # The libwebp inside Pillow decides the bytes of a picture. The version is pinned because the budgets are measured with it.
   python3 -m pip install --quiet --user tomli==2.2.1 pillow==11.3.0
+  # A picture may show the data folder of its scene (the Export page of AzWriter names its folder). The scenes keep their data
+  # in a plain home folder, /home/alex/.local/share/Azlin, and not in the runner's temporary place.
+  sudo mkdir -p /home/alex/.local/share
+  sudo chown -R "$(id -u):$(id -g)" /home/alex
+  export SITE_SCREENS_DATA_PARENT=/home/alex/.local/share
 fi
 phase setup
 

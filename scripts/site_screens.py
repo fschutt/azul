@@ -577,6 +577,38 @@ def with_data(args, data):
     return [a.replace(DATA_WORD, data) for a in args]
 
 
+# The folder that holds the data folders of the scenes, when a picture may show one (the Export page of AzWriter names its
+# folder). With it set, a scene keeps its data in <parent>/Azlin, a plain place that reads like a home folder, and not in a
+# temporary folder with a random name. Scenes that run at the same time use <parent>/Azlin2, <parent>/Azlin3 and so on.
+DATA_PARENT_ENV = "SITE_SCREENS_DATA_PARENT"
+
+
+def data_slot_name():
+    """The name of the data folder of the worker that runs this scene: Azlin for the first, Azlin2 for the second."""
+    name = threading.current_thread().name
+    tail = name.rsplit("_", 1)[-1]
+    index = int(tail) if name.startswith("ThreadPoolExecutor") and tail.isdigit() else 0
+    return "Azlin" if index == 0 else "Azlin%d" % (index + 1)
+
+
+@contextlib.contextmanager
+def data_folder():
+    """A fresh, empty data folder for one scene. It is a folder of the system's temporary place unless SITE_SCREENS_DATA_PARENT
+    names the parent of the folders that a picture may show."""
+    parent = os.environ.get(DATA_PARENT_ENV)
+    if not parent:
+        with tempfile.TemporaryDirectory(prefix="Azlin-") as data:
+            yield data
+        return
+    folder = pathlib.Path(parent) / data_slot_name()
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    try:
+        yield str(folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def run_once(item, bins, out, shots):
     """One scene in its app: a process of its own on a fresh data folder. Returns the result, the log and the time."""
     binary = bins / item["package"]
@@ -595,7 +627,7 @@ def run_once(item, bins, out, shots):
     })
     started = time.monotonic()
     # An app may show its data folder in the status bar (AzTasks does), so the name is a plain one.
-    with tempfile.TemporaryDirectory(prefix="Azlin-") as data:
+    with data_folder() as data:
         if item.get("data"):
             # the content the scene starts from: files in the layout the app keeps its data in
             shutil.copytree(ROOT / item["data"], data, dirs_exist_ok=True)

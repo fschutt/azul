@@ -3,6 +3,7 @@
 
     python3 scripts/test_site_screens.py        (Python 3.11+ or tomli; the picture tests need Pillow)
 """
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -12,6 +13,7 @@ import stat
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 import unittest.mock
 
@@ -425,6 +427,43 @@ class StandInService(unittest.TestCase):
         self.assertEqual(out[0]["args"], ["--worker", "http://127.0.0.1:9", "--name", "Alex"])
         self.assertEqual(out[1]["args"], ["--sample"])
         self.assertEqual(plan[0]["args"][1], "{service}")
+
+
+class DataFolder(unittest.TestCase):
+    def test_without_a_parent_the_data_folder_is_a_temporary_one_and_is_gone_afterwards(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(ss.DATA_PARENT_ENV, None)
+            with ss.data_folder() as folder:
+                self.assertTrue(pathlib.Path(folder).is_dir())
+                self.assertIn("Azlin-", folder)
+        self.assertFalse(pathlib.Path(folder).exists())
+
+    def test_with_a_parent_the_data_folder_is_azlin_in_it_and_is_empty_each_time(self):
+        with tempfile.TemporaryDirectory() as parent, unittest.mock.patch.dict(os.environ, {ss.DATA_PARENT_ENV: parent}):
+            with ss.data_folder() as folder:
+                self.assertEqual(folder, str(pathlib.Path(parent) / "Azlin"))
+                (pathlib.Path(folder) / "left.txt").write_text("x")
+            self.assertFalse((pathlib.Path(parent) / "Azlin").exists())
+            with ss.data_folder() as again:
+                self.assertEqual(list(pathlib.Path(again).iterdir()), [])
+
+    def test_a_worker_of_a_pool_has_a_folder_of_its_own(self):
+        names = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            names.append(pool.submit(ss.data_slot_name).result())
+        names.append(ss.data_slot_name())
+        self.assertEqual(names, ["Azlin", "Azlin"])
+        seen = set()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            barrier = threading.Barrier(3)
+
+            def name():
+                barrier.wait(timeout=10)
+                return ss.data_slot_name()
+
+            for future in [pool.submit(name) for _ in range(3)]:
+                seen.add(future.result())
+        self.assertEqual(seen, {"Azlin", "Azlin2", "Azlin3"})
 
 
 class DataWord(unittest.TestCase):
