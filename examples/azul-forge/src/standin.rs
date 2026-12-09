@@ -83,6 +83,13 @@ static COMMITS: [CommitRow; 11] = [
     CommitRow { short: "7a90bd3", message: "build: distroless base", by: "tom-r", ago: 60 * DAY, files: &["Dockerfile"] },
 ];
 
+/// The three commits of pull request 431, oldest first.
+static PR_COMMITS: [CommitRow; 3] = [
+    CommitRow { short: "4e1b9a2", message: "feat: exponential backoff with full jitter", by: "tom-r", ago: DAY + 3 * HOUR, files: &["internal/client.go", "internal/retry.go"] },
+    CommitRow { short: "77c3d10", message: "test: the cap of 30 s", by: "tom-r", ago: DAY + HOUR, files: &["internal/retry_test.go"] },
+    CommitRow { short: "9d41c07", message: "docs: rename the retry page", by: "tom-r", ago: DAY, files: &["docs/backoff.md", "go.mod"] },
+];
+
 /// Branches: name, tip, protected.
 static BRANCHES: [(&str, &str, bool); 4] = [
     ("main", "a3f9c1d", false),
@@ -766,6 +773,12 @@ impl StandIn {
                     json!({"filename": "docs/backoff.md", "previous_filename": "docs/retry.md", "status": "renamed", "additions": 0, "deletions": 0}),
                     json!({"filename": "go.mod", "status": "modified", "additions": 14, "deletions": 12, "patch": "@@ -3,1 +3,1 @@\n-go 1.22\n+go 1.23\n"}),
                 ])
+            }
+            ["pulls", n, "commits"] => {
+                if number(n) != Some(431) {
+                    return paged(Vec::new());
+                }
+                paged(PR_COMMITS.iter().map(|c| self.commit_json(c)).collect())
             }
             ["pulls", n, "reviews"] => {
                 if number(n) != Some(431) {

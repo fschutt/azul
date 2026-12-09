@@ -188,6 +188,13 @@ pub trait Provider {
         page: u32,
     ) -> Result<Page<Commit>, ForgeError>;
 
+    /// The commits of a change, oldest first (as the host lists them).
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn change_commits(&mut self, repo: &RepoPath, number: u64, page: u32) -> Result<Page<Commit>, ForgeError>;
+
     /// How many commits `rev` has, when the host can say: GitHub has no count, so the number is
     /// the last page of a list with one commit per page. `None` when the host cannot say.
     ///

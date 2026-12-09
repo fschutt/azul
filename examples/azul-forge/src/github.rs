@@ -745,6 +745,16 @@ impl Provider for GithubProvider {
         Ok(Page { items, has_next })
     }
 
+    fn change_commits(&mut self, repo: &RepoPath, number: u64, page: u32) -> Result<Page<Commit>, ForgeError> {
+        let (items, has_next) = self.page_of(&format!(
+            "{}/pulls/{number}/commits?per_page={PER_PAGE}&page={}",
+            Self::base(repo),
+            page.max(1)
+        ))?;
+        let items = items.iter().filter_map(|v| commit_from(v, &mut self.notes)).collect();
+        Ok(Page { items, has_next })
+    }
+
     fn commit_count(&mut self, repo: &RepoPath, rev: &str) -> Result<Option<u64>, ForgeError> {
         let reply = self.session.get(&ApiRequest::get(&format!(
             "{}/commits?sha={}&per_page=1&page=1",

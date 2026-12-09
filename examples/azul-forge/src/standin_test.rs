@@ -370,3 +370,20 @@ fn a_job_id_that_is_no_number_never_reaches_the_wire() {
     assert!(matches!(p.job_log(&repo(), ""), Err(ForgeError::Limit(_))));
     assert_eq!(standin.asked().len(), before);
 }
+
+#[test]
+fn the_three_commits_of_pull_request_431_are_listed_through_the_provider() {
+    let (mut p, _) = setup();
+    let page = p.change_commits(&repo(), 431, 1).expect("commits");
+    assert_eq!(page.items.len(), 3);
+    assert!(!page.has_next);
+    assert_eq!(page.items[0].message, "feat: exponential backoff with full jitter");
+    assert!(page.items[2].sha.starts_with("9d41c07"), "the head of the branch");
+    assert_eq!(page.items[2].sha.len(), 40);
+}
+
+#[test]
+fn another_pull_request_has_no_commits_in_the_stand_in() {
+    let (mut p, _) = setup();
+    assert!(p.change_commits(&repo(), 430, 1).expect("page").items.is_empty());
+}

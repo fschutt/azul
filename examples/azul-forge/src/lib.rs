@@ -47,6 +47,7 @@ pub mod algs;
 pub mod caps;
 pub mod cli;
 pub mod credential;
+pub mod diff;
 pub mod error;
 pub mod github;
 pub mod gitconfig;
