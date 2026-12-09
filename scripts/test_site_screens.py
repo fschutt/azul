@@ -1013,5 +1013,17 @@ class Runs(unittest.TestCase):
         self.assertIn("FAIL docs desktop-1: exit 0, 0 picture(s)", err)
 
 
+class LintAppOps(unittest.TestCase):
+    def test_the_ops_of_an_app_are_known_whatever_its_constants_are_called(self):
+        # AzCode names them STATE_OP, COMMAND_OP; AzMeet OP_LOAD_SAMPLE; AzContacts LOAD_SAMPLE.
+        ops, quoted = ss.op_schema()
+        for name in ("azcode_command", "azcode_wait_index", "azmeet_load_sample", "azcontacts_load_sample"):
+            self.assertIn(name, quoted)
+
+    def test_the_scenes_of_the_repository_pass_the_lint(self):
+        m = ss.load()
+        self.assertEqual(ss.lint_steps(m, ss.op_schema()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
