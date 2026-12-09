@@ -549,10 +549,9 @@ pub fn known_host_name(host: &str, port: u16) -> String {
     }
 }
 
-/// The fingerprints pinned for `host:port` in the `known_hosts` file (none when there is no file
-/// or no line for the host).
-#[must_use]
-pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
+/// The lines pinned for `host:port` in the `known_hosts` file (none when there is no file or no
+/// line for the host).
+fn pinned_lines(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
     let name = known_host_name(host, port);
     let Ok(text) = fs::read_to_string(known_hosts) else {
         return Vec::new();
@@ -560,8 +559,22 @@ pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Vec<Str
     text.lines()
         .map(str::trim)
         .filter(|line| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|h| h == name)))
-        .filter_map(|line| fingerprint_of_line(line).ok())
+        .map(str::to_string)
         .collect()
+}
+
+/// The fingerprints pinned for `host:port` in the `known_hosts` file (none when there is no file
+/// or no line for the host).
+#[must_use]
+pub fn pinned_fingerprints(known_hosts: &Path, host: &str, port: u16) -> Vec<String> {
+    pinned_lines(known_hosts, host, port).iter().filter_map(|line| fingerprint_of_line(line).ok()).collect()
+}
+
+/// The public key blobs pinned for `host:port` in the `known_hosts` file: what a transport that
+/// checks the host key itself compares the server's key with, byte for byte.
+#[must_use]
+pub fn pinned_blobs(known_hosts: &Path, host: &str, port: u16) -> Vec<Vec<u8>> {
+    pinned_lines(known_hosts, host, port).iter().filter_map(|line| blob_of_line(line).ok()).collect()
 }
 
 /// Writes the key the user confirmed into the workspace's `known_hosts` (once: the same line is

@@ -24,6 +24,7 @@
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`key_store`] | where a private key lives: the key store of the system, behind one seam; the key is never in a file |
 //! | [`ssh_agent`] | a key held in memory only, given to the computer's OpenSSH through a private agent of its own |
+//! | `ssh_russh` | the pure-Rust SSH client of the phones (feature `russh`): the key in memory, the post-quantum rule, the host key pinned |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
@@ -89,6 +90,8 @@ pub mod signer_client;
 pub mod ssh;
 pub mod ssh_agent;
 pub mod ssh_keys;
+#[cfg(feature = "russh")]
+pub mod ssh_russh;
 pub mod stalwart_flow;
 pub mod stalwart_plan;
 pub mod stalwart_ssh;
@@ -144,6 +147,8 @@ mod server_files_tests;
 mod deliver_local_tests;
 #[cfg(test)]
 mod ssh_keys_memory_tests;
+#[cfg(all(test, feature = "russh"))]
+mod ssh_russh_tests;
 #[cfg(test)]
 mod ssh_keys_tests;
 #[cfg(test)]

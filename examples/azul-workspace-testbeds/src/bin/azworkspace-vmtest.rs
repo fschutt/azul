@@ -40,6 +40,7 @@ use azworkspace_core::{
     server_files::{chosen_binaries, ServerBinary, BIN_DIR, DELIVER_UNIT, DELIVER_USER, PROGRAMS, SHARED_GROUP, SYNC_UNIT, SYNC_USER},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_agent::AgentSsh,
+    ssh_russh::RusshSsh,
     ssh_keys::generate_and_store,
     stalwart_plan::{triple_for, CheckState, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
     stalwart_ssh::{apply_deliver, check_deliver, check_host, create_mailbox, health, install, Event, TcpReach},
@@ -48,7 +49,7 @@ use azworkspace_core::{
 const HELP: &str = "usage:
   azworkspace-vmtest USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
                                [--mailbox test] [--accept-host-key] [--skip-deliver]
-                               [--key-in-memory] [--sign-in-only]";
+                               [--key-in-memory] [--russh] [--sign-in-only]";
 
 struct Options {
     user: String,
@@ -63,6 +64,9 @@ struct Options {
     /// Read the key file into memory and sign in through a private `ssh-agent` (no key file is
     /// given to `ssh`): the way the app connects with a key it keeps in the key store.
     key_in_memory: bool,
+    /// Use the pure-Rust SSH client of the phones (the key is in memory as well): the check that it
+    /// reaches a real OpenSSH server, with the post-quantum key exchange the policy asks for.
+    russh: bool,
     /// Sign in, copy a file, and stop: the check that the way of signing in works on this computer.
     sign_in_only: bool,
 }
@@ -82,6 +86,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         accept_host_key: false,
         skip_deliver: false,
         key_in_memory: false,
+        russh: false,
         sign_in_only: false,
     };
     while let Some(flag) = iter.next() {
@@ -95,6 +100,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--accept-host-key" => options.accept_host_key = true,
             "--skip-deliver" => options.skip_deliver = true,
             "--key-in-memory" => options.key_in_memory = true,
+            "--russh" => options.russh = true,
             "--sign-in-only" => options.sign_in_only = true,
             other => return Err(format!("unknown option {other}\n{HELP}")),
         }
@@ -526,7 +532,13 @@ fn run(options: &Options) -> Result<bool, String> {
         }
     };
     let target = Target { host: options.host.clone(), port: options.port, user: options.user.clone(), key_path: key_path.clone(), known_hosts: known_hosts.clone() };
-    let ssh: Box<dyn SshTransport> = if options.key_in_memory {
+    let ssh: Box<dyn SshTransport> = if options.russh {
+        let text = fs::read_to_string(&key_path).map_err(|e| format!("cannot read the key {}: {e}", key_path.display()))?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let client = RusshSsh::new(&Secret::from_string(text), None, now).map_err(|w| format!("russh: {w}"))?;
+        println!("the pure-Rust client of the phones signs in; it offers {:?}", client.kex.names);
+        Box::new(client)
+    } else if options.key_in_memory {
         let text = fs::read_to_string(&key_path).map_err(|e| format!("cannot read the key {}: {e}", key_path.display()))?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let agent = AgentSsh::new(OpenSsh::default(), None, now, &Secret::from_string(text)).map_err(|w| format!("key in memory: {w}"))?;
@@ -569,8 +581,16 @@ fn run(options: &Options) -> Result<bool, String> {
         let remote = "/tmp/azlin-vmtest-agent-copy";
         ssh.copy_file(&target, &local, remote, Duration::from_secs(60)).map_err(|w| format!("copy: {w}"))?;
         let looked = ssh.run(&target, &format!("test -s {remote} && rm -f {remote} && echo copied"), Duration::from_secs(30)).map_err(|w| format!("check the copy: {w}"))?;
-        let ok = looked.stdout.contains("copied");
-        let how = if options.key_in_memory { " with the key in memory" } else { "" };
+        let mut ok = looked.stdout.contains("copied");
+        let kex = probe.as_ref().ok().and_then(|o| o.kex.clone());
+        if options.russh {
+            // the exchange the connection used must be one of the strong ones of the policy
+            let strong = kex.as_deref().is_some_and(azworkspace_core::policy::is_strong);
+            println!("key exchange used: {}", kex.as_deref().unwrap_or("not known"));
+            println!("{} the key exchange is post-quantum", if strong { "PASS" } else { "FAIL" });
+            ok &= strong;
+        }
+        let how = if options.russh { " with the pure-Rust client" } else if options.key_in_memory { " with the key in memory" } else { "" };
         println!("signed in{how} and copied a file: {ok}");
         return Ok(ok);
     }
