@@ -33,11 +33,13 @@ use std::{
 use azworkspace_core::{
     admin_model::Install,
     checks::Level,
+    dns::Kind,
+    dns_records::{mail_records, DkimKey, DmarcPolicy, MailSpec},
     limits::Limits,
     server_files::{chosen_binaries, ServerBinary, BIN_DIR, PROGRAMS},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_keys::generate_and_store,
-    stalwart_plan::{triple_for, CheckState, Release, Secret, Spec, StepId, StepState},
+    stalwart_plan::{triple_for, CheckState, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
     stalwart_ssh::{apply_deliver, check_deliver, check_host, create_mailbox, health, install, Event, TcpReach},
 };
 
@@ -134,6 +136,9 @@ struct Run {
     steps: Vec<(StepId, StepState)>,
     /// The CPU of the server, as the host check read it.
     arch: String,
+    /// The id of the domain on the server and the keys it signs with.
+    domain_id: String,
+    keys: Vec<DkimKey>,
 }
 
 fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits, label: &str) -> Result<Run, String> {
@@ -154,7 +159,7 @@ fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits, l
     };
     let installed = install(ssh, target, spec, &host, &mut model, limits, &mut on_event).map_err(|w| format!("install: {w}"))?;
     println!("version {}, domain id {}, {} DKIM keys", installed.version, installed.domain_id, installed.keys.len());
-    Ok(Run { steps, arch: host.report.arch.clone() })
+    Ok(Run { steps, arch: host.report.arch.clone(), domain_id: installed.domain_id.clone(), keys: installed.keys.clone() })
 }
 
 /// The list the programs publish, as it is checked in. The vmtest is built from it, so the test
@@ -254,6 +259,113 @@ impl Verdict {
         println!("{} {}", if good { "PASS" } else { "FAIL" }, text.as_ref());
         self.ok &= good;
     }
+}
+
+/// One record of a zone file: the whole name, the type and the value (a TXT value is the quoted
+/// pieces put together).
+type ZoneRecord = (String, String, String);
+
+fn zone_records(zone: &str, domain: &str) -> Vec<ZoneRecord> {
+    const TYPES: [&str; 10] = ["A", "AAAA", "MX", "TXT", "SRV", "CNAME", "TLSA", "CAA", "NS", "SOA"];
+    let mut records = Vec::new();
+    let mut last = domain.to_string();
+    let mut lines = zone.lines();
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('$') {
+            continue;
+        }
+        let mut text = trimmed.to_string();
+        // a record in parentheses goes on over several lines, up to the closing one
+        if text.ends_with('(') {
+            for more in lines.by_ref() {
+                text.push(' ');
+                text.push_str(more.trim());
+                if more.trim_end().ends_with(')') {
+                    break;
+                }
+            }
+            text = text.replace(['(', ')'], " ");
+        }
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        if !line.starts_with(char::is_whitespace) {
+            let name = tokens[0].trim_end_matches('.').to_ascii_lowercase();
+            last = if name == "@" {
+                domain.to_string()
+            } else if name == domain || name.ends_with(&format!(".{domain}")) {
+                name
+            } else {
+                format!("{name}.{domain}")
+            };
+        }
+        let Some(at) = tokens.iter().position(|t| TYPES.contains(t)) else { continue };
+        let rest = tokens[at + 1..].join(" ");
+        let value = if rest.contains('"') { rest.split('"').skip(1).step_by(2).collect::<String>() } else { rest };
+        records.push((last.clone(), tokens[at].to_string(), value));
+    }
+    records
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::A => "A",
+        Kind::Aaaa => "AAAA",
+        Kind::Ns => "NS",
+        Kind::Cname => "CNAME",
+        Kind::Ptr => "PTR",
+        Kind::Mx => "MX",
+        Kind::Txt => "TXT",
+    }
+}
+
+/// The records Stalwart says the domain needs (its own text, `dnsZoneFile`) against the records
+/// the app lists. The mail exchanger and the DKIM keys must agree. A difference in any other
+/// record is printed as a note: it is what the test teaches about the real server.
+fn zone_comparison(ssh: &dyn SshTransport, target: &Target, options: &Options, run: &Run) -> Result<bool, String> {
+    println!("--- the records of the server's own list (dnsZoneFile) against the list of the app");
+    if run.domain_id.is_empty() || !run.domain_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(format!("the domain id {:?} is not usable", run.domain_id));
+    }
+    let script = format!("SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n{CLI_FUNCTION}cli get Domain '{}' --fields dnsZoneFile --json\n", run.domain_id);
+    let output = ssh.run(target, &script, Duration::from_secs(120)).map_err(|w| format!("zone: {w}"))?;
+    let mut v = Verdict { ok: true };
+    let json = output.stdout.find('{').and_then(|a| output.stdout.rfind('}').map(|b| &output.stdout[a..=b]));
+    let text = json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()).and_then(|j| j["dnsZoneFile"].as_str().map(str::to_string));
+    let Some(zone) = text else {
+        v.say(false, format!("the server gave no dnsZoneFile (exit {}): {} {}", output.code, output.stdout.trim(), output.stderr.trim()));
+        return Ok(v.ok);
+    };
+    println!("the zone file of the server:\n{zone}");
+    let domain = options.domain.to_ascii_lowercase();
+    let theirs = zone_records(&zone, &domain);
+    v.say(!theirs.is_empty(), format!("the zone file holds {} records", theirs.len()));
+    let spec = MailSpec { domain: domain.clone(), server_ip: options.host.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()), dkim: run.keys.clone(), dmarc: DmarcPolicy::None };
+    let ours = mail_records(&spec);
+    let squash = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    for row in &ours {
+        let kind = kind_name(row.kind);
+        let same_name: Vec<&ZoneRecord> = theirs.iter().filter(|(name, t, _)| *name == row.fqdn && t == kind).collect();
+        let equal = same_name.iter().any(|(_, _, value)| squash(value.trim_end_matches('.')) == squash(row.value.trim_end_matches('.')));
+        if equal {
+            println!("NOTE both lists have {kind} {}", row.fqdn);
+        } else if same_name.is_empty() {
+            println!("NOTE only the app lists {kind} {} = {}", row.fqdn, row.value);
+        } else {
+            println!("NOTE {kind} {} differs: the app says {:?}, the server says {:?}", row.fqdn, row.value, same_name.iter().map(|r| r.2.as_str()).collect::<Vec<_>>());
+        }
+    }
+    for (name, kind, value) in &theirs {
+        if kind != "SOA" && kind != "NS" && !ours.iter().any(|row| row.fqdn == *name && kind_name(row.kind) == kind) {
+            println!("NOTE only the server lists {kind} {name} = {value}");
+        }
+    }
+    let mx_ok = theirs.iter().any(|(name, t, value)| *name == domain && t == "MX" && value.trim_end_matches('.').ends_with(&format!("mail.{domain}")));
+    v.say(mx_ok, format!("the server lists the mail exchanger mail.{domain}"));
+    let squashed: String = zone.chars().filter(|c| !c.is_whitespace() && *c != '"').collect();
+    for key in &run.keys {
+        v.say(squashed.contains(&key.public_key), format!("the key {} the app reads from the server is in the server's own list", key.selector));
+    }
+    Ok(v.ok)
 }
 
 /// The `Deliver` step on a real server: from the addresses, taken away and installed again, from
@@ -440,6 +552,7 @@ fn run(options: &Options) -> Result<bool, String> {
     say(looked.report.service == "active", format!("the health reads the service as {:?}", looked.report.service));
     say(looked.checks.iter().all(|c| c.level != Level::Fail), "no check of the health is a failure".to_string());
     say(before.1 == after.1 && before.1 != "unknown", format!("the mail count is {} before and {} after", before.1, after.1));
+    ok &= zone_comparison(&ssh, &target, options, &second)?;
     if options.skip_deliver {
         println!("the programs of the mail drive were left out (--skip-deliver)");
     } else {
