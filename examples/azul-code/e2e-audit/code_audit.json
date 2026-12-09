@@ -298,7 +298,27 @@
         "command": "go-to-symbol-in-file"
       },
       {
+        "op": "wait",
+        "ms": 800,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
         "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_pick",
+        "index": 0
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
       },
       {
         "op": "azcode_open",
