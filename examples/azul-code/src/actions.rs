@@ -13,7 +13,8 @@ use crate::{
     commands,
     compile::{self, Tool, Walk},
     keymap::Preset,
-    panel,
+    nav::{self, NavCommand},
+    navigate, panel,
     textops::{self, TextCommand},
     terminal,
 };
@@ -86,6 +87,8 @@ pub enum Action {
     PreviousError,
     /// The place after the current one opened.
     NextError,
+    /// A command that asks the code index: go to definition, back, symbols, usages, hover, a word completed.
+    Nav(NavCommand),
 }
 
 /// Every command, in the order the command palette lists them.
@@ -148,6 +151,7 @@ pub fn extras() -> Vec<Action> {
         Action::PreviousError,
         Action::NextError,
     ]);
+    all.extend(nav::ALL.iter().copied().map(Action::Nav));
     all
 }
 
@@ -210,6 +214,7 @@ impl Action {
             Action::FirstError => "azcode-action-first-error",
             Action::PreviousError => "azcode-action-previous-error",
             Action::NextError => "azcode-action-next-error",
+            Action::Nav(command) => command.label(),
         }
     }
 
@@ -239,6 +244,9 @@ impl Action {
             Action::Settings => "azcode-category-preferences",
             Action::KeyboardShortcuts | Action::About => "azcode-menu-help",
             Action::Text(command) if command.is_motion() => "azcode-menu-go",
+            Action::Nav(NavCommand::CompleteWord) => "azcode-menu-edit",
+            Action::Nav(NavCommand::TestAtCaret) => "azcode-category-compile",
+            Action::Nav(_) => "azcode-menu-go",
             Action::Text(_)
             | Action::SetMark
             | Action::ExchangeMark
@@ -283,6 +291,14 @@ impl Action {
             Action::NewTerminal => "Ctrl+Shift+`",
             Action::Settings => "Mod+,",
             Action::KeyboardShortcuts => "F1",
+            Action::Nav(NavCommand::GoToDefinition) => "F12",
+            Action::Nav(NavCommand::FindUsages) => "Shift+F12",
+            Action::Nav(NavCommand::GoToSymbolInFile) => "Mod+Shift+O",
+            Action::Nav(NavCommand::GoToSymbol) => "Mod+T",
+            Action::Nav(NavCommand::NavigateBack) => "Ctrl+-",
+            Action::Nav(NavCommand::CompleteWord) => "Alt+/",
+            Action::Nav(NavCommand::ShowHover) => "Mod+K Mod+I",
+            Action::Nav(NavCommand::ItemStart | NavCommand::ItemEnd | NavCommand::TestAtCaret) => "",
             Action::OpenFile
             | Action::OpenSample
             | Action::CloseFolder
@@ -362,6 +378,7 @@ impl Action {
             Action::FirstError => "first-error",
             Action::PreviousError => "previous-error",
             Action::NextError => "next-error",
+            Action::Nav(command) => command.name(),
         }
     }
 
@@ -407,6 +424,7 @@ impl Action {
             Action::FirstError => "first_page",
             Action::PreviousError => "navigate_before",
             Action::NextError => "navigate_next",
+            Action::Nav(command) => command.icon(),
         }
     }
 
@@ -556,6 +574,7 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         Action::FirstError => commands::walk_places(st, info, app, Walk::First),
         Action::PreviousError => commands::walk_places(st, info, app, Walk::Previous),
         Action::NextError => commands::walk_places(st, info, app, Walk::Next),
+        Action::Nav(command) => navigate::run(st, info, app, command),
     }
 }
 
@@ -595,6 +614,7 @@ pub fn available(st: &AppState) -> Vec<Action> {
             Action::StopRun => st.compile.running(),
             Action::RepeatTask => st.compile.last.is_some(),
             Action::SwitchBuffer => !st.tabs.docs.is_empty(),
+            Action::Nav(command) => has_file || !command.needs_file(),
             _ => true,
         })
         .collect()

@@ -37,7 +37,9 @@ use crate::{
     highlight::HighlightJob,
     ids, keyfile,
     keymap::{self, Lookup, Preset},
-    keyrow, procrun, sample,
+    keyrow,
+    nav::NavCommand,
+    navigate, procrun, sample,
     search::Found,
     session::{Session, SESSION_KEY},
     storage::{self, DriveJob, DriveOutcome, SearchJob, INDEX_MAX_FILES},
@@ -140,6 +142,9 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
     st.reveal = None;
     reset_search(st);
     st.workspace = Some(Workspace::new(root.clone()));
+    st.back = crate::nav::Back::default();
+    st.complete = None;
+    navigate::open_index(st, info, app);
     st.recent_files.clear();
     st.git = GitState::default();
     st.tasks = TaskState::default();
@@ -176,6 +181,10 @@ pub fn close_folder(st: &mut AppState) {
         return;
     }
     st.workspace = None;
+    st.code.clear();
+    st.back = crate::nav::Back::default();
+    st.complete = None;
+    st.places.clear();
     st.recent_files.clear();
     st.tabs = Tabs::default();
     st.palette = None;
@@ -587,6 +596,7 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
     let primary = m.primary_down();
     let shift = m.shift;
     let action = match key {
+        K::O if primary && shift && has_file => Action::Nav(NavCommand::GoToSymbolInFile),
         K::O if primary => Action::OpenFolder,
         K::P if primary && shift => Action::CommandPalette,
         K::P if primary => Action::QuickOpen,
@@ -602,6 +612,11 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
         K::U if primary && shift => Action::ShowOutput,
         K::G if primary && has_file => Action::GoToLine,
         K::F if shift && m.alt && has_file => Action::FormatFile,
+        K::F12 if shift => Action::Nav(NavCommand::FindUsages),
+        K::F12 => Action::Nav(NavCommand::GoToDefinition),
+        K::T if primary => Action::Nav(NavCommand::GoToSymbol),
+        K::Minus if m.ctrl && !shift => Action::Nav(NavCommand::NavigateBack),
+        K::Slash if m.alt && has_file => Action::Nav(NavCommand::CompleteWord),
         K::F8 if shift => Action::PreviousError,
         K::F8 => Action::NextError,
         K::W if primary => Action::CloseEditor,
@@ -619,6 +634,7 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
 pub fn chord_command(key: VirtualKeyCode, m: KeyModifiers) -> Option<Action> {
     match key {
         VirtualKeyCode::O if m.primary_down() => Some(Action::OpenFolder),
+        VirtualKeyCode::I if m.primary_down() => Some(Action::Nav(NavCommand::ShowHover)),
         VirtualKeyCode::F => Some(Action::CloseFolder),
         _ => None,
     }
@@ -1174,6 +1190,7 @@ fn tool_folder(st: &AppState, tool: Tool) -> Result<PathBuf, String> {
 /// A tool run in the project of the file in front: the files with changes in that project are saved first (the
 /// run starts when the writes are done), then the process starts on a Thread and the Compile tab shows it.
 pub fn run_tool(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool) {
+    st.compile.args = None;
     match tool_folder(st, tool) {
         Ok(folder) => run_tool_in(st, info, app, tool, folder),
         Err(why) => st.notice = why,
@@ -1185,16 +1202,22 @@ fn start_run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Too
     let (generation, cancel) = st.compile.begin(tool, folder.clone());
     st.walk_search = false;
     crate::terminal::show_tab(st, info, app, PanelTab::Compile);
-    let (program, args) = tool.argv();
+    let (program, own) = tool.argv();
     let spec = procrun::Spec {
         program: program.to_string(),
-        args: args.iter().map(|a| (*a).to_string()).collect(),
+        args: st.compile.args.clone().unwrap_or_else(|| own.iter().map(|a| (*a).to_string()).collect()),
         folder,
         path: st.compile.shell_path.clone(),
     };
     println!("AZCODE_COMPILE_START {}", tool.name());
-    st.diag.say(&t_args("azcode-compile-started", &[("command", Arg::from(tool.command_line()))]));
+    st.diag.say(&t_args("azcode-compile-started", &[("command", Arg::from(st.compile.run.as_ref().map_or_else(|| tool.command_line(), |r| r.command.clone())))]));
     procrun::spawn(info, spec, generation, cancel, app.clone(), on_compile_chunk);
+}
+
+/// `tool` run in `folder` with `args` in place of its own (the test at the caret): the same as [`run_tool`] otherwise.
+pub fn run_tool_args(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool, folder: PathBuf, args: Vec<String>) {
+    st.compile.args = Some(args);
+    run_tool_in(st, info, app, tool, folder);
 }
 
 /// The tool that waited for the files to be written, started when nothing is being written any more.
@@ -1260,7 +1283,7 @@ pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: Call
                 let summary = t_args(
                     "azcode-compile-summary",
                     &[
-                        ("command", Arg::from(run.tool.command_line())),
+                        ("command", Arg::from(run.command.as_str())),
                         ("errors", Arg::from(run.results.errors())),
                         ("warnings", Arg::from(run.results.warnings())),
                     ],
@@ -1581,6 +1604,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             reload_keymap(st);
                         }
                         st.diag.say(&t_args("azcode-saved-file", &[("file", Arg::from(key.as_str()))]));
+                        navigate::file_saved(st, &root.folder().join(&key));
                         println!("AZCODE_SAVED {key}");
                     }
                     Err(e) => {

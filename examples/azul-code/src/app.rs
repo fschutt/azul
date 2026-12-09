@@ -231,7 +231,7 @@ impl Doc {
     }
 
     /// The selection or the caret put where `anchor` and `head` say, and brought in sight.
-    fn put_selection(&mut self, anchor: Pos, head: Pos) {
+    pub fn put_selection(&mut self, anchor: Pos, head: Pos) {
         if anchor == head {
             self.view.set_cursor(position(head));
         } else {
@@ -561,6 +561,10 @@ pub enum PaletteKind {
     Commands,
     /// The open files, the one used last first (switch buffer).
     Buffers,
+    /// A list of places ([`AppState::places`]): the outline of a file, the definitions or the usages of a name.
+    Places,
+    /// The symbols of the folder: the list follows what is typed ([`AppState::places`]).
+    Symbols,
 }
 
 /// The palette over the window and what was typed into it.
@@ -813,6 +817,16 @@ pub struct AppState {
     pub format: FormatState,
     /// The keys that step through places (F9 to F11) go through the last search, not the last run.
     pub walk_search: bool,
+    /// The code index of the workspace's folder: its open, and the index once it is ready.
+    pub code: crate::codeidx::CodeIndex,
+    /// The rows of the palette that lists places (the outline, the definitions, the usages, the symbols).
+    pub places: Vec<crate::nav::PlaceRow>,
+    /// The key of the words in the field of that palette.
+    pub places_hint: &'static str,
+    /// The places the jumps started from (navigate back).
+    pub back: crate::nav::Back,
+    /// The completion under way: the file it is in and the words to cycle through.
+    pub complete: Option<(String, crate::complete::Cycle)>,
     /// The session kept in the settings.
     pub keeping: SessionKeeping,
     /// The workspace's files (keys) for quick open.
@@ -879,6 +893,11 @@ impl AppState {
             restore: Restore::default(),
             compile: crate::compile::State::default(),
             walk_search: false,
+            code: crate::codeidx::CodeIndex::default(),
+            places: Vec::new(),
+            places_hint: "azcode-nav-outline",
+            back: crate::nav::Back::default(),
+            complete: None,
             keeping: SessionKeeping::default(),
             index: Vec::new(),
             index_state: IndexState::None,

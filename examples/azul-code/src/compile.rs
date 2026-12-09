@@ -537,6 +537,8 @@ pub struct Run {
     pub exit: Option<i32>,
     /// Why it could not start (the program is not there).
     pub failure: Option<String>,
+    /// The command line as it is shown (`cargo check --message-format=json`).
+    pub command: String,
 }
 
 impl Run {
@@ -544,6 +546,7 @@ impl Run {
     #[must_use]
     pub fn start(tool: Tool, folder: PathBuf, generation: u64) -> Run {
         Run {
+            command: tool.command_line(),
             tool,
             folder,
             generation,
@@ -701,6 +704,9 @@ pub struct State {
     pub cancel: Option<Arc<AtomicBool>>,
     /// The PATH of the user's shell, once asked.
     pub shell_path: Option<String>,
+    /// The arguments the runs use in place of the tool's own (a test of one function, `cargo test -p x --lib
+    /// a::b -- --exact`); `None` for the tool's own.
+    pub args: Option<Vec<String>>,
 }
 
 impl Default for State {
@@ -713,6 +719,7 @@ impl Default for State {
             generation: 0,
             cancel: None,
             shell_path: None,
+            args: None,
         }
     }
 }
@@ -727,7 +734,11 @@ impl State {
         self.cancel = Some(Arc::clone(&cancel));
         self.reader = Reader::new(tool.reading());
         self.last = Some((tool, folder.clone()));
-        self.run = Some(Run::start(tool, folder, self.generation));
+        let mut run = Run::start(tool, folder, self.generation);
+        if let Some(args) = &self.args {
+            run.command = std::iter::once(tool.argv().0).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+        }
+        self.run = Some(run);
         (self.generation, cancel)
     }
 

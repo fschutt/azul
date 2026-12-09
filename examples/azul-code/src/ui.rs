@@ -859,6 +859,15 @@ fn status_bar(app: &RefAny, st: &AppState) -> Dom {
     if st.is_saving() {
         segments.push(StatusBarSegment::create(l10n::label("azcode-status-saving")).with_icon(AzString::from("save")));
     }
+    if let Some(opening) = st.code.opening {
+        // The code index is being opened or brought up to date.
+        let text = if opening.total > 0 {
+            t_args("azcode-status-indexing-count", &[("done", Arg::from(opening.done)), ("total", Arg::from(opening.total))])
+        } else {
+            t_args("azcode-status-indexing", &[])
+        };
+        segments.push(StatusBarSegment::create(AzString::from(text)).with_icon(AzString::from("manage_search")));
+    }
     if !st.notice.is_empty() {
         segments.push(StatusBarSegment::create(AzString::from(st.notice.as_str())).with_marker(ids::NOTICE));
     }

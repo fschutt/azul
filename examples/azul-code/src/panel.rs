@@ -361,7 +361,7 @@ fn compile_view(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     let Some(run) = st.compile.run.as_ref() else {
         return empty("azcode-compile-empty", ids::COMPILE);
     };
-    let command = run.tool.command_line();
+    let command = run.command.clone();
     let folder = run.folder.display().to_string();
     let status = if run.running {
         l10n::t_args("azcode-compile-running", &[("command", l10n::Arg::from(command)), ("folder", l10n::Arg::from(folder))])
