@@ -30,6 +30,7 @@
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
+//! | [`providers`] | other providers' DNS with a pasted key (Porkbun, Gandi, Hetzner, GoDaddy, ...): the one frame, the key in the key store, the writer |
 //! | [`move_dns`] | "Let Cloudflare look after your DNS": make the zone, find and copy the old lines, the DNSSEC block, the wait for the name servers, the check |
 //! | [`zone_file`] | a pasted BIND zone file, read and never run, and written again for Cloudflare's import |
 //! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
@@ -61,6 +62,11 @@ pub mod groups_directory;
 pub mod groups_ops;
 pub mod limits;
 pub mod move_dns;
+pub mod provider_godaddy;
+pub mod provider_gandi;
+pub mod provider_hetzner;
+pub mod provider_porkbun;
+pub mod providers;
 pub mod policy;
 pub mod mail_settings;
 pub mod presets;

@@ -71,6 +71,8 @@ pub struct WriteReport {
     pub kind: WriterKind,
     pub written: Written,
     pub handoff: Handoff,
+    /// What the provider said besides "done" (a warning that the names of the domain are not its own).
+    pub notes: Vec<Words>,
 }
 
 /// Puts records into a zone.
@@ -104,7 +106,7 @@ impl DnsWriter for CloudflareWriter<'_> {
             return Err(Words::new("azworkspace-cf-zone-pending").arg("domain", &wanted.zone).arg("status", &zone.status));
         }
         let written = self.client.apply(&zone.id, &wanted.records, self.replace_conflicts)?;
-        Ok(WriteReport { kind: WriterKind::Cloudflare, written, handoff: Handoff::Nothing })
+        Ok(WriteReport { kind: WriterKind::Cloudflare, written, handoff: Handoff::Nothing, notes: Vec::new() })
     }
 }
 
@@ -126,7 +128,7 @@ impl DnsWriter for DomainConnectWriter<'_> {
         let (service, variables) = wanted.template.as_ref().ok_or_else(|| Words::new("azworkspace-dc-variables-missing").arg("what", "template"))?;
         let request = ApplyRequest { settings: self.settings, service: *service, zone: &wanted.zone, host: None, variables, groups: None, state: self.state, order: self.order };
         let link = apply_url(&request, self.signer)?;
-        Ok(WriteReport { kind: WriterKind::DomainConnect, written: Written::default(), handoff: Handoff::OpenLink(link) })
+        Ok(WriteReport { kind: WriterKind::DomainConnect, written: Written::default(), handoff: Handoff::OpenLink(link), notes: Vec::new() })
     }
 }
 
@@ -143,6 +145,7 @@ impl DnsWriter for RowsWriter {
             kind: WriterKind::Rows,
             written: Written::default(),
             handoff: Handoff::CopyRows { rows: checklist(&wanted.records), zone_text: zone_text(&wanted.records) },
+            notes: Vec::new(),
         })
     }
 }
