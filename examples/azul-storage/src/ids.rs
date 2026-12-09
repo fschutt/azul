@@ -12,19 +12,16 @@
 use std::{
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
-    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// 64 random bits for `azul::uuid::Uuid::from_seed`: std's per-process
-/// random hasher keys (seeded from the OS), over a per-process counter, the
-/// time and the process id - distinct between two calls, two processes and
-/// two machines.
+/// 64 random bits for `azul::uuid::Uuid::from_seed`: the keys of a new std
+/// `RandomState` (seeded from the OS, and different for every one made), over
+/// the time and the process id - distinct between two calls, two processes
+/// and two machines. No counter: nothing here is kept between two calls.
 #[must_use]
 pub fn random_seed() -> u64 {
-    static MINTED: AtomicU64 = AtomicU64::new(0);
     let mut h = RandomState::new().build_hasher();
-    h.write_u64(MINTED.fetch_add(1, Ordering::Relaxed));
     h.write_u128(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
