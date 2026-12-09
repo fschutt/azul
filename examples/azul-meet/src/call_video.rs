@@ -626,6 +626,7 @@ pub(crate) fn take_video(
     let Some(slot) = track_slot(header.track) else {
         return false;
     };
+    s.proof.video_packet(origin, header.track, header.height, header.frame_no, payload.len());
     let now = now_ms(s);
     let mine = shows(s, origin, header.track, header.height);
     let Some(remote) = s.remotes.iter_mut().find(|r| r.key == origin) else {
@@ -680,6 +681,7 @@ pub(crate) fn take_video(
         send_control_up(s, endpoint, origin, via, header.track, &control);
     }
     if let Some(picture) = picture {
+        s.proof.pictures(origin, header.track, header.height, 1, picture.width as u32, picture.height as u32);
         pictures.insert((handle, header.track), picture);
     }
     if inert && s.video.decodes_h264 {
@@ -741,7 +743,7 @@ pub(crate) fn decode_picture(
 pub(crate) fn drain_decoders(s: &mut MeetState, pictures: &mut BTreeMap<(u64, u32), RawImage>) {
     for r in s.remotes.iter_mut() {
         let handle = r.handle;
-        for ((track, _), input) in r.received.iter_mut() {
+        for ((track, rendition), input) in r.received.iter_mut() {
             if !input.shown {
                 continue;
             }
@@ -758,6 +760,7 @@ pub(crate) fn drain_decoders(s: &mut MeetState, pictures: &mut BTreeMap<(u64, u3
                 input.rules.decoded(count);
             }
             if let Some(frame) = newest {
+                s.proof.pictures(r.key, *track, *rendition, count, frame.width, frame.height);
                 pictures.insert((handle, *track), frame_image(frame));
             }
         }

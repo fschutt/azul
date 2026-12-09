@@ -142,6 +142,18 @@ pub const SWITCHES: &[Switch] = &[
         help: "a 440 Hz tone is the microphone, switched on",
     },
     Switch {
+        flag: "--tone-hz",
+        var: "AZMEET_TONE_HZ",
+        takes: Takes::Number("<HZ>"),
+        help: "with the test tone: its pitch, 50 to 8000 Hz (default 440), so a listener tells who it hears",
+    },
+    Switch {
+        flag: "--tone-pulse",
+        var: "AZMEET_TONE_PULSE",
+        takes: Takes::Nothing("1"),
+        help: "with the test tone: it sounds 200 ms at the start of every second of the computer's clock (the delay of a call is read from it)",
+    },
+    Switch {
         flag: "--test-pattern",
         var: "AZMEET_TEST_PATTERN",
         takes: Takes::Nothing("1"),
@@ -465,88 +477,6 @@ mod tests {
         assert!(parse(["--fly"]).unwrap_err().contains("--fly"));
     }
 
-    /// Every `AZMEET_*` variable a script set is a switch now: the E2E starts Ben with
-    /// `--worker <url> --join <link> --waiting-room --relay <url> --relay-only --test-tone
-    /// --test-pattern --panel statistics`.
-    #[test]
-    fn every_azmeet_variable_has_a_switch_that_wins_over_it() {
-        let args = parse([
-            "--worker",
-            "http://127.0.0.1:8790",
-            "--join=azlin://meet/abc",
-            "--waiting-room",
-            "--relay",
-            "http://127.0.0.1:3340",
-            "--relay-only",
-            "--test-tone",
-            "--test-pattern",
-            "--no-echo-cancel",
-            "--video-codec=JPEG",
-            "--mesh-cap",
-            "2",
-            "--uplink-kbps=1000",
-            "--no-forward",
-            "--on-battery",
-            "--layout",
-            "Speaker",
-            "--stage",
-            "Ben",
-            "--panel=statistics",
-            "--autocreate",
-            "--open",
-            "azlin://meet/def#secret",
-            "--chat-room",
-            "--starts-at=2026-10-09T14:00:00Z",
-            "--ends-at",
-            "2026-10-09T15:00:00Z",
-            "--identity-file",
-            "/tmp/ada.identity.json",
-        ])
-        .expect("valid");
-        let given: Vec<&str> = args.switches.keys().copied().collect();
-        let every: Vec<&str> = {
-            let mut vars: Vec<&str> = SWITCHES.iter().map(|s| s.var).collect();
-            vars.sort_unstable();
-            vars
-        };
-        assert_eq!(given, every, "one switch per variable, all given here");
-        let none = |_: &str| None;
-        assert_eq!(args.setting_with("AZMEET_WORKER", none).as_deref(), Some("http://127.0.0.1:8790"));
-        assert_eq!(args.setting_with("AZMEET_JOIN", none).as_deref(), Some("azlin://meet/abc"));
-        assert_eq!(args.setting_with("AZMEET_RELAY", none).as_deref(), Some("http://127.0.0.1:3340"));
-        assert_eq!(args.setting_with("AZMEET_RELAY_ONLY", none).as_deref(), Some("1"));
-        assert_eq!(args.setting_with("AZMEET_ECHO_CANCEL", none).as_deref(), Some("0"));
-        assert_eq!(args.setting_with("AZMEET_VIDEO_CODEC", none).as_deref(), Some("jpeg"));
-        assert_eq!(args.setting_with("AZMEET_MESH_CAP", none).as_deref(), Some("2"));
-        assert_eq!(args.setting_with("AZMEET_LAYOUT", none).as_deref(), Some("speaker"));
-        assert_eq!(args.setting_with("AZMEET_PANEL", none).as_deref(), Some("statistics"));
-        assert_eq!(
-            args.setting_with("AZMEET_OPEN", none).as_deref(),
-            Some("azlin://meet/def#secret")
-        );
-        assert_eq!(args.setting_with("AZMEET_CHAT_ROOM", none).as_deref(), Some("1"));
-        assert_eq!(
-            args.setting_with("AZMEET_STARTS_AT", none).as_deref(),
-            Some("2026-10-09T14:00:00Z")
-        );
-        assert_eq!(
-            args.setting_with("AZMEET_ENDS_AT", none).as_deref(),
-            Some("2026-10-09T15:00:00Z")
-        );
-        assert_eq!(
-            args.setting_with("AZMEET_IDENTITY_FILE", none).as_deref(),
-            Some("/tmp/ada.identity.json")
-        );
-        // A switch wins over its variable.
-        let env = |_: &str| Some(String::from("off"));
-        assert_eq!(args.setting_with("AZMEET_RELAY", env).as_deref(), Some("http://127.0.0.1:3340"));
-        assert_eq!(args.switch("AZMEET_WORKER"), Some("http://127.0.0.1:8790"));
-        for switch in SWITCHES {
-            assert!(usage().contains(switch.flag), "--help lists {}", switch.flag);
-            assert!(usage().contains(switch.var), "--help names {}", switch.var);
-        }
-    }
-
     /// An older script's variables still work where no switch is given; a blank one is unset.
     #[test]
     fn a_variable_is_read_where_its_switch_is_not_given() {
@@ -593,3 +523,7 @@ mod tests {
         assert!(parse(["--chat-room=yes"]).unwrap_err().contains("takes no value"));
     }
 }
+
+#[cfg(test)]
+#[path = "args_switches_test.rs"]
+mod args_switches_test;
