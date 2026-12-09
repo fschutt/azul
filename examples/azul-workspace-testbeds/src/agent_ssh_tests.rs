@@ -47,12 +47,15 @@ fn the_agent_holds_the_key_and_no_file_does_and_it_is_gone_after_the_drop() {
 
 #[test]
 fn a_key_the_agent_refuses_is_the_words_of_an_unusable_key_and_leaves_no_folder() {
-    let before: Vec<_> = fs::read_dir(std::env::temp_dir()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("azl-")).collect();
-    let error = AgentSsh::start(OpenSsh::default(), None, &Secret::new("this is not a key\n"), "ssh-agent", "ssh-add").unwrap_err();
+    // a parent of its own: the other tests make their agent folders in the temporary folder at the same time
+    let parent = std::env::temp_dir().join(format!("azworkspace-testbeds-agent-refused-{}", std::process::id()));
+    fs::create_dir_all(&parent).unwrap();
+    let error = AgentSsh::start_in(&parent, OpenSsh::default(), None, &Secret::new("this is not a key\n"), "ssh-agent", "ssh-add").unwrap_err();
     assert_eq!(error.key, "azworkspace-ssh-key-unusable");
     assert!(!format!("{error:?}").contains("this is not a key"));
-    let after: Vec<_> = fs::read_dir(std::env::temp_dir()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with("azl-")).collect();
-    assert!(after.iter().all(|name| before.contains(name)), "a refused key leaves no folder behind");
+    let left: Vec<_> = fs::read_dir(&parent).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(left.is_empty(), "a refused key leaves no folder behind: {left:?}");
+    fs::remove_dir(&parent).unwrap();
 }
 
 #[test]

@@ -13,7 +13,7 @@ use crate::{
     policy::Refusal,
     rs256::{base64_decode, base64_encode, Algorithm, PrivateKey},
     rs256_tests::{VECTOR_SIGNATURE, VECTOR_SIGNED},
-    service::{valid_key_name, KeyEntry, Mode, SetupError, SignError, SignerService, DEFAULT_KEY_NAME, MAX_REQUEST_BYTES},
+    service::{KeyEntry, Mode, SignError, SignerService, DEFAULT_KEY_NAME, MAX_REQUEST_BYTES},
     site,
     throwaway::{key_one, key_two, KEY_ONE},
 };

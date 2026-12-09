@@ -178,7 +178,7 @@ fn a_file_that_is_not_valid_is_refused_before_the_first_script_runs() {
     assert_eq!(error.key, "azworkspace-drive-link-bad");
     assert_eq!(error.args, vec![("field".to_string(), "endpoint".to_string())]);
     assert!(ssh.calls().is_empty(), "nothing was run on the server");
-    assert!(order.is_empty() && state.steps.is_empty());
+    assert!(order.is_empty() && state.steps.iter().all(|(_, status)| matches!(status, StepStatus::Pending)), "no step began");
 
     let mut inputs = Inputs::new();
     inputs.rules.poll_seconds = 1;

@@ -58,7 +58,7 @@ fn make_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 impl PrivateAgent {
-    fn start(agent_program: &str, add_program: &str, key: &Secret) -> Outcome<PrivateAgent> {
+    fn start(parent: &Path, agent_program: &str, add_program: &str, key: &Secret) -> Outcome<PrivateAgent> {
         let unavailable = || Words::new("azworkspace-ssh-agent-unavailable");
         if !cfg!(unix) {
             return Err(unavailable());
@@ -66,7 +66,7 @@ impl PrivateAgent {
         let mut random = [0u8; 6];
         getrandom::getrandom(&mut random).map_err(|_| Words::new("azworkspace-ssh-random-failed"))?;
         let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let dir = std::env::temp_dir().join(format!("azl-{name}"));
+        let dir = parent.join(format!("azl-{name}"));
         make_private_dir(&dir).map_err(|_| unavailable())?;
         let socket = dir.join("agent");
         let child = match Command::new(agent_program).arg("-D").arg("-a").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
@@ -143,7 +143,17 @@ impl AgentSsh {
     ///
     /// `azworkspace-ssh-agent-unavailable`, or `azworkspace-ssh-key-unusable`.
     pub fn start(ssh: OpenSsh, kex: Option<KexList>, key: &Secret, agent_program: &str, add_program: &str) -> Outcome<AgentSsh> {
-        let agent = PrivateAgent::start(agent_program, add_program, key)?;
+        AgentSsh::start_in(&std::env::temp_dir(), ssh, kex, key, agent_program, add_program)
+    }
+
+    /// As [`AgentSsh::start`], with the folder of the agent made inside `parent` (the temporary
+    /// folder for [`AgentSsh::start`]). A test that counts the folders gives itself a parent.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-agent-unavailable`, or `azworkspace-ssh-key-unusable`.
+    pub fn start_in(parent: &Path, ssh: OpenSsh, kex: Option<KexList>, key: &Secret, agent_program: &str, add_program: &str) -> Outcome<AgentSsh> {
+        let agent = PrivateAgent::start(parent, agent_program, add_program, key)?;
         Ok(AgentSsh { ssh, kex, agent })
     }
 

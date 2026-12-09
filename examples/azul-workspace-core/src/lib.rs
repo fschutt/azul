@@ -113,6 +113,7 @@ mod domain_facts_tests;
 mod drift_tests;
 #[cfg(test)]
 mod groups_tests;
+#[cfg(test)]
 mod key_store_tests;
 #[cfg(test)]
 mod limits_tests;

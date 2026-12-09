@@ -25,6 +25,13 @@ fn body_of(pem: &str) -> String {
     pem.lines().filter(|l| !l.starts_with("-----")).collect()
 }
 
+/// A piece from the middle of the key text. The start of every OpenSSH key is the same bytes
+/// (`openssh-key-v1`), so a search with it finds the key files of the other tests that run at the
+/// same time; the middle holds the bytes of this key only.
+fn middle_of(body: &str) -> &str {
+    &body[body.len() / 2..][..60]
+}
+
 /// A key store that refuses everything, like a locked keyring.
 struct Locked;
 
@@ -171,7 +178,7 @@ fn a_key_made_for_the_app_is_in_the_key_store_and_in_no_file() {
     assert_eq!(parsed.fingerprint, made.fingerprint);
     assert_eq!(parsed.public_line, made.public_line);
     let body = body_of(kept.expose());
-    assert!(some_file_holds(&std::env::temp_dir(), &body[..60], 3).is_none(), "no file in the temporary folder holds the key");
+    assert!(some_file_holds(&std::env::temp_dir(), middle_of(&body), 3).is_none(), "no file in the temporary folder holds the key");
 }
 
 #[test]
@@ -220,7 +227,7 @@ fn no_file_and_no_saved_text_and_no_debug_text_ever_holds_a_pasted_or_made_key()
     }
     let saved = serde_json::to_string_pretty(&workspace).unwrap();
     for body in [&pasted_body, &made_body] {
-        let piece = &body[..60];
+        let piece = middle_of(body);
         assert!(!saved.contains(piece), "the saved workspace holds no key");
         assert!(!saved.contains("PRIVATE KEY"));
         assert!(some_file_holds(work.path(), piece, 4).is_none(), "no file in the workspace folder");
