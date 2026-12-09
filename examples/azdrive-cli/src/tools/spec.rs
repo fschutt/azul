@@ -107,6 +107,63 @@ macro_rules! backup_flags {
     };
 }
 
+/// The flags of the hook commands that say when and how a job runs.
+macro_rules! hook_flags {
+    ($($extra:expr),* $(,)?) => {
+        &[
+            $($extra,)*
+            FlagSpec {
+                long: "every",
+                short: None,
+                value: Some("hour|day|week|month"),
+                help: "how often the job runs; default day",
+            },
+            FlagSpec {
+                long: "at",
+                short: None,
+                value: Some("HH:MM"),
+                help: "the time, in the local time of the computer; default 03:15. For --every hour the minute, like :15",
+            },
+            FlagSpec {
+                long: "on",
+                short: None,
+                value: Some("DAY"),
+                help: "the weekday (mon to sun) for --every week, the day of the month (1 to 28) for --every month",
+            },
+            FlagSpec {
+                long: "scheduler",
+                short: None,
+                value: Some("systemd|cron"),
+                help: "use this scheduler; default: systemd if it is there, else cron",
+            },
+            FlagSpec {
+                long: "system",
+                short: None,
+                value: None,
+                help: "for the whole computer (needs root); the default for root",
+            },
+            FlagSpec {
+                long: "user",
+                short: None,
+                value: None,
+                help: "for the current user only; the default for everyone else",
+            },
+            FlagSpec {
+                long: "run-as",
+                short: None,
+                value: Some("USER"),
+                help: "system scope: the user the job runs as, for example postgres; default root",
+            },
+            FlagSpec {
+                long: "exe",
+                short: None,
+                value: Some("PATH"),
+                help: "the absolute path of azdrive that the scheduler calls; default: this program",
+            },
+        ]
+    };
+}
+
 /// The flags every command takes.
 pub static GLOBAL_FLAGS: &[FlagSpec] = &[
     FlagSpec {
@@ -463,6 +520,92 @@ says what runs. This is what the scheduler entries of azdrive hook run.",
         examples: &["azdrive backup run postgres-shop"],
     },
     CommandSpec {
+        name: "hook install",
+        summary: "run a backup job on a schedule: a systemd timer, or cron",
+        usage: "hook install <job> [--every hour|day|week|month] [--at HH:MM] [--yes] [-- backup db ...]",
+        details: "Puts azdrive backup run <job> on the scheduler of this computer. It uses systemd \
+(a service and a timer) when it is there, else cron: a file of /etc/cron.d for the system, a marked \
+block in the crontab of a user. Everything after -- is the backup and is saved as the job file; \
+without it the job file must be there already.\n\n\
+Nothing is changed without --yes. A dry run prints the files and the commands, and ends with the \
+status the real run would end with, a refusal included.\n\n\
+Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a crontab block \
+without the marker belongs to somebody else and is never touched. Running it again changes \
+nothing. azdrive hook uninstall takes it all away. Times are the local time of the computer. \
+The job gets the PATH of the install, so the dump tools are found.\n\n\
+The job runs from another folder than yours: files in the backup after -- take absolute paths. \
+A user hook of systemd runs only while the user is logged in, unless root runs \
+loginctl enable-linger USER.",
+        flags: hook_flags![FlagSpec {
+            long: "yes",
+            short: None,
+            value: None,
+            help: "do it: write the files and run the commands. Without it only print them",
+        }],
+        examples: &[
+            "azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7 --keep-weekly 4",
+            "sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop",
+            "azdrive hook install www --every week --on sun --user --yes -- backup command --set www -- tar -C /srv/www -c .",
+        ],
+    },
+    CommandSpec {
+        name: "hook status",
+        summary: "show the installed hooks, their next run and the last backups",
+        usage: "hook status [<job>]",
+        details: "Lists the hooks that azdrive installed, for the whole computer and for the current \
+user: the scheduler, the schedule, whether it is enabled, and for systemd the next and the last run. \
+Below them the last run of each backup set from its status file. Nothing is changed and no root is \
+needed.",
+        flags: &[],
+        examples: &["azdrive hook status", "azdrive hook status nightly --json"],
+    },
+    CommandSpec {
+        name: "hook uninstall",
+        summary: "take a hook off the scheduler and remove its files",
+        usage: "hook uninstall <job> [--system|--user] [--keep-job] [--yes]",
+        details: "Stops and removes what azdrive hook install made for the job: the timer and the \
+service, the file of /etc/cron.d or the block of the crontab, and the job file. A file or block \
+without the azdrive marker is left alone and said. Nothing is changed without --yes. A job that is \
+not installed is not an error: the command says so and ends well.",
+        flags: &[
+            FlagSpec {
+                long: "system",
+                short: None,
+                value: None,
+                help: "the hook of the whole computer (needs root); the default for root",
+            },
+            FlagSpec {
+                long: "user",
+                short: None,
+                value: None,
+                help: "the hook of the current user; the default for everyone else",
+            },
+            FlagSpec {
+                long: "keep-job",
+                short: None,
+                value: None,
+                help: "leave the job file in place",
+            },
+            FlagSpec {
+                long: "yes",
+                short: None,
+                value: None,
+                help: "do it. Without it only print what would go",
+            },
+        ],
+        examples: &["azdrive hook uninstall nightly", "sudo azdrive hook uninstall nightly --yes"],
+    },
+    CommandSpec {
+        name: "hook print",
+        summary: "print the files of a hook without looking at this computer",
+        usage: "hook print <job> [--scheduler systemd|cron] [--user] [-- backup db ...]",
+        details: "Prints the text azdrive hook install would write, for a computer you are not on or \
+to keep in a configuration tool. It reads nothing of this computer, starts nothing and writes \
+nothing. The scheduler is systemd unless --scheduler cron.",
+        flags: hook_flags![],
+        examples: &["azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db"],
+    },
+    CommandSpec {
         name: "login",
         summary: "store the login of this computer (no browser needed)",
         usage: "login --from-link FILE [--credentials FILE] [--recipient FILE] [--prefix P] [--system]",
@@ -632,6 +775,7 @@ pub static GROUPS: &[(&str, &[&str])] = &[
         "Backups",
         &["backup db", "backup command", "backup list", "backup prune", "backup verify", "backup run"],
     ),
+    ("Schedules", &["hook install", "hook status", "hook uninstall", "hook print"]),
     ("Login and keys", &["login", "logout", "whoami", "keygen"]),
     ("Help", &["completions", "man", "help"]),
 ];
