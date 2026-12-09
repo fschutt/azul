@@ -386,8 +386,8 @@ fn folders_and_files_read_as_on_github() {
             .into_iter()
             .map(|e| (e.path, e.kind))
             .collect();
-        ours.sort();
-        theirs.sort();
+        ours.sort_by(|a, b| a.0.cmp(&b.0));
+        theirs.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(ours, theirs, "{path:?}");
     }
     let file = p.file(&repo(), "main", "internal/retry.go").expect("file");
