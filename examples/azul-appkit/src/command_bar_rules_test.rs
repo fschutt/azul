@@ -531,3 +531,51 @@ fn a_command_that_needs_an_argument_leaves_its_name_for_the_field() {
     assert_eq!(bar.list_key(Key::Enter, &ctx), PopupKey::Dismiss);
     assert_eq!(bar.take_deferred(), Some(Effect::Complete("/goto ".to_string())), "the field is in the main window");
 }
+
+/// The popup is a console that drops down from the bar. Half the window is the most it covers, whatever room the bar has below it.
+#[test]
+fn the_popup_covers_at_most_half_the_window() {
+    assert_eq!(POPUP_MAX_SHARE, 0.5);
+    // a desktop window of 760 px with the bar at the top: 700 px are free below it, the popup takes 380
+    assert_eq!(popup_room(760.0, 700.0), 380.0);
+    // a phone of 915 px: the popup takes 457 at the most
+    assert_eq!(popup_room(915.0, 800.0), 457.5);
+    // a room that is smaller than half stays what it is
+    assert_eq!(popup_room(915.0, 120.0), 120.0);
+}
+
+#[test]
+fn the_keyboard_counts_through_the_room_below_the_bar_and_the_half_still_holds() {
+    // 915 px with a keyboard of 336 px: the bar at 150 px leaves 915 - 336 - 150 = 429 px above the keyboard, less the edge
+    assert_eq!(popup_room(915.0, 429.0 - 8.0), 421.0, "the keyboard's room is the smaller");
+    // the bar at the top and the keyboard down: the half is the smaller
+    assert_eq!(popup_room(915.0, 915.0 - 150.0 - 8.0), 457.5);
+}
+
+#[test]
+fn a_window_with_no_room_below_the_bar_still_shows_a_row() {
+    assert_eq!(popup_room(915.0, -30.0), ROW_PX_PHONE);
+    assert_eq!(popup_room(915.0, 0.0), ROW_PX_PHONE);
+    assert_eq!(popup_room(60.0, 500.0), ROW_PX_PHONE, "half of 60 is less than a row");
+    let mut bar = BarState::default();
+    bar.set_room_px(popup_room(915.0, -30.0));
+    assert_eq!(bar.room_px(), Some(ROW_PX_PHONE), "the room is stated and the popup is not left without a limit");
+}
+
+#[test]
+fn a_window_height_that_is_no_number_leaves_the_room_as_measured() {
+    assert_eq!(popup_room(f32::NAN, 300.0), 300.0);
+    assert_eq!(popup_room(0.0, 300.0), 300.0);
+    assert_eq!(popup_room(f32::INFINITY, 300.0), 300.0);
+    assert_eq!(popup_room(915.0, f32::NAN), 457.5, "a room that is no number leaves the half as the limit");
+}
+
+/// Nine rows of a phone are 404 px: the cap of half the window gives the list a scroll in a window of 700 px or less.
+#[test]
+fn the_nine_rows_of_a_short_window_scroll_inside_the_cap() {
+    let room = popup_room(600.0, 600.0 - 100.0);
+    assert_eq!(room, 300.0);
+    assert_eq!(popup_height(30, ROW_PX_PHONE, Some(room)), 300.0, "the list scrolls in 300 px");
+    assert_eq!(popup_height(30, ROW_PX_DESKTOP, Some(room)), 9.0 * 28.0 + 8.0, "a desktop's nine rows are 260 and fit");
+    assert_eq!(popup_height(3, ROW_PX_DESKTOP, Some(room)), 3.0 * 28.0 + 8.0, "few rows keep their own height");
+}

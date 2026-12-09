@@ -66,6 +66,26 @@ pub fn popup_height(rows: usize, row_px: f32, room: Option<f32>) -> f32 {
     }
 }
 
+/// The share of the window's height the popup covers at the most. The popup is a console that drops down from the bar, not a page of its
+/// own: past half the window the page behind it is lost, and the list scrolls inside the popup instead.
+pub const POPUP_MAX_SHARE: f32 = 0.5;
+
+/// The room the popup may take, px: the room the window measured between the bar and the window's edge (or the keyboard's top edge,
+/// `below_bar`), and never more than [`POPUP_MAX_SHARE`] of the window's height. One phone row is the least: a window with no room left
+/// below the bar still shows a row, and the bar keeps a room it can state (a room of nothing is no measurement, [`BarState::set_room_px`]).
+///
+/// The keyboard is in `below_bar` already. A phone of 915 px with a keyboard of 336 px has 579 px above the keyboard, and the popup takes
+/// at most 457 of them. A window height that is no number leaves the room as it was measured.
+#[must_use]
+pub fn popup_room(window_height: f32, below_bar: f32) -> f32 {
+    let room = if window_height.is_finite() && window_height > 0.0 {
+        below_bar.min(window_height * POPUP_MAX_SHARE)
+    } else {
+        below_bar
+    };
+    room.max(ROW_PX_PHONE)
+}
+
 /// The most characters of one line of the bar. A longer line is cut and the cut is reported.
 pub const DEFAULT_MAX_CHARS: usize = 512;
 /// The most commands one app registers. Further commands are not listed.

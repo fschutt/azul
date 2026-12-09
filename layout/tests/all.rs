@@ -1179,6 +1179,8 @@ mod a_label_names_the_control_it_is_for;
 mod a_screen_reader_reaches_the_controls_of_an_open_popover;
 #[path = "a_popover_fits_the_room_it_has.rs"]
 mod a_popover_fits_the_room_it_has;
+#[path = "a_list_in_a_popup_stays_as_tall_as_its_own_cap.rs"]
+mod a_list_in_a_popup_stays_as_tall_as_its_own_cap;
 #[path = "a_window_with_one_surface_shows_its_popups_inside_itself.rs"]
 mod a_window_with_one_surface_shows_its_popups_inside_itself;
 #[path = "a_menu_of_a_window_with_one_surface_opens_inside_it.rs"]
