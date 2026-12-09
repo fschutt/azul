@@ -92,6 +92,8 @@ pub fn normalize_name(name: &str, limits: &Limits) -> Outcome<String> {
     for label in cleaned.split('.') {
         let fine = !label.is_empty()
             && label.len() <= limits.label_chars
+            && !label.starts_with('-')
+            && !label.ends_with('-')
             && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
         if !fine {
             return Err(bad());
