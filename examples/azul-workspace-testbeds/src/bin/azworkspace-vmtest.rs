@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! azworkspace-vmtest USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-//!                              [--mailbox test] [--accept-host-key]
+//!                              [--mailbox test] [--accept-host-key] [--skip-deliver]
 //! ```
 //!
 //! It signs in with the app's own SSH code, runs the install (download, service, configure,
@@ -13,25 +13,37 @@
 //! step that changes the server, and the two states must be equal. Any difference is printed and
 //! the program ends with code 1.
 //!
+//! Then it installs the two programs of the mail drive (the `Deliver` step) four ways: from the
+//! published addresses, again after the programs were taken away, from files on this machine (the
+//! local path mode: copied with scp to a stage folder that must be gone afterwards), and with a
+//! file that is not the one of its entry (refused before anything is sent). The server needs to
+//! reach the addresses of the list; `--skip-deliver` leaves this part out.
+//!
 //! The computer is changed for real: Stalwart is installed on it. Use a computer that is meant for
 //! it (a new virtual machine, a container with systemd, a CI runner). The domain is a made-up one
 //! by default; no DNS is needed for this test.
 
-use std::{fs, path::PathBuf, process::ExitCode, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+    time::Duration,
+};
 
 use azworkspace_core::{
     admin_model::Install,
     checks::Level,
     limits::Limits,
+    server_files::{chosen_binaries, ServerBinary, BIN_DIR, PROGRAMS},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_keys::generate_and_store,
-    stalwart_plan::{Release, Secret, Spec, StepId, StepState},
-    stalwart_ssh::{check_host, create_mailbox, health, install, Event, TcpReach},
+    stalwart_plan::{triple_for, CheckState, Release, Secret, Spec, StepId, StepState},
+    stalwart_ssh::{apply_deliver, check_deliver, check_host, create_mailbox, health, install, Event, TcpReach},
 };
 
 const HELP: &str = "usage:
   azworkspace-vmtest USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-                               [--mailbox test] [--accept-host-key]";
+                               [--mailbox test] [--accept-host-key] [--skip-deliver]";
 
 struct Options {
     user: String,
@@ -42,6 +54,7 @@ struct Options {
     domain: String,
     mailbox: String,
     accept_host_key: bool,
+    skip_deliver: bool,
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
@@ -57,6 +70,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         domain: "example.test".to_string(),
         mailbox: "test".to_string(),
         accept_host_key: false,
+        skip_deliver: false,
     };
     while let Some(flag) = iter.next() {
         let mut value = |name: &str| iter.next().cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -67,6 +81,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--domain" => options.domain = value("--domain")?,
             "--mailbox" => options.mailbox = value("--mailbox")?,
             "--accept-host-key" => options.accept_host_key = true,
+            "--skip-deliver" => options.skip_deliver = true,
             other => return Err(format!("unknown option {other}\n{HELP}")),
         }
     }
@@ -117,6 +132,8 @@ rm -f /tmp/azworkspace-vmtest.eml
 struct Run {
     /// `(step, state)` of every step that was run.
     steps: Vec<(StepId, StepState)>,
+    /// The CPU of the server, as the host check read it.
+    arch: String,
 }
 
 fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits, label: &str) -> Result<Run, String> {
@@ -137,7 +154,180 @@ fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits, l
     };
     let installed = install(ssh, target, spec, &host, &mut model, limits, &mut on_event).map_err(|w| format!("install: {w}"))?;
     println!("version {}, domain id {}, {} DKIM keys", installed.version, installed.domain_id, installed.keys.len());
-    Ok(Run { steps })
+    Ok(Run { steps, arch: host.report.arch.clone() })
+}
+
+/// The list the programs publish, as it is checked in. The vmtest is built from it, so the test
+/// installs the programs the app would install.
+const PUBLISHED_LIST: &str = include_str!("../../../azlin-deliver/server-binaries.json");
+
+fn published_list() -> Result<Vec<ServerBinary>, String> {
+    let file: serde_json::Value = serde_json::from_str(PUBLISHED_LIST).map_err(|e| format!("the list of server programs: {e}"))?;
+    if file["published"] != true {
+        return Err("the list of server programs says it is not published, its addresses are empty (run again with --skip-deliver)".to_string());
+    }
+    serde_json::from_value(file["binaries"].clone()).map_err(|e| format!("the list of server programs: {e}"))
+}
+
+/// What is on the server of the programs: the files, the units and the stage folders in `/tmp`.
+struct ServerPrograms {
+    /// `(name, sha256)` of every program that is installed.
+    installed: Vec<(String, String)>,
+    /// The names of the units that are there.
+    units: Vec<String>,
+    /// `/tmp/azlin-stage.*` folders.
+    stages: Vec<String>,
+}
+
+fn look_at_programs(ssh: &dyn SshTransport, target: &Target) -> Result<ServerPrograms, String> {
+    let script = format!(
+        r#"SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo -n"
+for p in {names}; do
+  if $SUDO test -f "{BIN_DIR}/$p"; then echo "PROGRAM=$p $($SUDO sha256sum "{BIN_DIR}/$p" | awk '{{ print $1 }}')"; fi
+  if test -f "/etc/systemd/system/$p.service"; then echo "UNIT=$p"; fi
+done
+for d in /tmp/azlin-stage.*; do if [ -e "$d" ]; then echo "STAGE=$d"; fi; done
+true
+"#,
+        names = PROGRAMS.join(" ")
+    );
+    let output = ssh.run(target, &script, Duration::from_secs(60)).map_err(|w| format!("look at the programs: {w}"))?;
+    let mut found = ServerPrograms { installed: Vec::new(), units: Vec::new(), stages: Vec::new() };
+    for line in output.stdout.lines() {
+        if let Some(rest) = line.strip_prefix("PROGRAM=") {
+            if let Some((name, hash)) = rest.split_once(' ') {
+                found.installed.push((name.to_string(), hash.trim().to_string()));
+            }
+        } else if let Some(unit) = line.strip_prefix("UNIT=") {
+            found.units.push(unit.trim().to_string());
+        } else if let Some(stage) = line.strip_prefix("STAGE=") {
+            found.stages.push(stage.trim().to_string());
+        }
+    }
+    Ok(found)
+}
+
+fn remove_programs(ssh: &dyn SshTransport, target: &Target) -> Result<(), String> {
+    let files: Vec<String> = PROGRAMS.iter().map(|p| format!("{BIN_DIR}/{p}")).collect();
+    let script = format!("SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n$SUDO rm -f {}\n", files.join(" "));
+    let output = ssh.run(target, &script, Duration::from_secs(60)).map_err(|w| format!("take the programs away: {w}"))?;
+    if output.code == 0 {
+        Ok(())
+    } else {
+        Err(format!("the programs could not be taken away: {}", output.stderr.trim()))
+    }
+}
+
+/// Downloads the programs of one CPU into `dir` on this machine and returns the list that names
+/// them by file: no address, a `local_path`. The same list is written next to the files, the way a
+/// person would write it by hand, and read back.
+fn download_local(list: &[ServerBinary], triple: &str, dir: &Path) -> Result<Vec<ServerBinary>, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let mut local = Vec::new();
+    for binary in chosen_binaries(list, triple).map_err(|w| format!("deliver: {w}"))? {
+        let path = dir.join(&binary.name);
+        let status = Command::new("curl")
+            .args(["-fsSL", "--retry", "3", "--max-time", "900", "-o"])
+            .arg(&path)
+            .arg(&binary.url)
+            .status()
+            .map_err(|e| format!("curl on this machine: {e}"))?;
+        if !status.success() {
+            return Err(format!("the download of {} failed ({status})", binary.url));
+        }
+        local.push(ServerBinary { url: String::new(), local_path: Some(binary.name.clone()), ..binary.clone() });
+    }
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "version": 1, "binaries": local })).map_err(|e| e.to_string())?;
+    let file = dir.join("server-binaries-local.json");
+    fs::write(&file, &text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let read: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    serde_json::from_value(read["binaries"].clone()).map_err(|e| format!("the list of local files: {e}"))
+}
+
+/// The verdict of a part of the test: every line is printed, one failure fails the part.
+struct Verdict {
+    ok: bool,
+}
+
+impl Verdict {
+    fn say(&mut self, good: bool, text: impl AsRef<str>) {
+        println!("{} {}", if good { "PASS" } else { "FAIL" }, text.as_ref());
+        self.ok &= good;
+    }
+}
+
+/// The `Deliver` step on a real server: from the addresses, taken away and installed again, from
+/// files on this machine, with a file that differs, and with both an address and a file.
+fn deliver(ssh: &dyn SshTransport, target: &Target, limits: &Limits, work: &Path, arch: &str) -> Result<bool, String> {
+    let triple = triple_for(arch).map_err(|w| format!("deliver: {w}"))?;
+    let list = published_list()?;
+    let wanted: Vec<(String, String)> = chosen_binaries(&list, triple).map_err(|w| format!("deliver: {w}"))?.iter().map(|b| (b.name.clone(), b.sha256.to_ascii_lowercase())).collect();
+    let programs_ok = |found: &ServerPrograms| wanted.iter().all(|w| found.installed.contains(w)) && PROGRAMS.iter().all(|p| found.units.iter().any(|u| u == p));
+    let mut v = Verdict { ok: true };
+
+    println!("--- the programs of the mail drive, from the addresses of the list ({triple})");
+    remove_programs(ssh, target)?;
+    let look = check_deliver(ssh, target, &list, triple, limits).map_err(|w| format!("deliver, look: {w}"))?;
+    v.say(look.state == Some(CheckState::Needed), format!("before the install the look says {:?}", look.state));
+    let done = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver from the addresses: {w}"))?;
+    v.say(done == StepState::Changed, format!("the install from the addresses: {done:?}"));
+    let found = look_at_programs(ssh, target)?;
+    v.say(programs_ok(&found), "both programs are on the server with the pinned hashes and have their units");
+    v.say(found.stages.is_empty(), format!("no stage folder is made when there is no local file ({:?})", found.stages));
+    let look = check_deliver(ssh, target, &list, triple, limits).map_err(|w| format!("deliver, look: {w}"))?;
+    v.say(look.is_unchanged(), format!("after the install the look says {:?}", look.state));
+    let again = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver, second install: {w}"))?;
+    v.say(again == StepState::Unchanged, format!("a second install from the addresses: {again:?}"));
+
+    println!("--- the programs are taken away and installed again from the addresses");
+    remove_programs(ssh, target)?;
+    let look = check_deliver(ssh, target, &list, triple, limits).map_err(|w| format!("deliver, look: {w}"))?;
+    v.say(!look.is_unchanged(), format!("with the programs gone the look says {:?} {:?}", look.state, look.missing));
+    let done = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver, reinstall: {w}"))?;
+    v.say(done == StepState::Changed, format!("the reinstall: {done:?}"));
+    v.say(programs_ok(&look_at_programs(ssh, target)?), "both programs are back with the pinned hashes");
+
+    println!("--- the programs from files on this machine (local path mode)");
+    let local_dir = work.join("programs");
+    let local = download_local(&list, triple, &local_dir)?;
+    remove_programs(ssh, target)?;
+    let first = apply_deliver(ssh, target, &local, triple, &local_dir, limits).map_err(|w| format!("deliver from local files: {w}"))?;
+    v.say(first == StepState::Changed, format!("the install from local files: {first:?}"));
+    let found = look_at_programs(ssh, target)?;
+    v.say(programs_ok(&found), "both programs are on the server with the pinned hashes");
+    v.say(found.stages.is_empty(), format!("the stage folder is gone ({:?})", found.stages));
+    let look = check_deliver(ssh, target, &local, triple, limits).map_err(|w| format!("deliver, look at local files: {w}"))?;
+    v.say(look.is_unchanged(), format!("a look at a list of local files needs no file and says {:?}", look.state));
+    let again = apply_deliver(ssh, target, &local, triple, &local_dir, limits).map_err(|w| format!("deliver, second install from local files: {w}"))?;
+    v.say(again == StepState::Unchanged, format!("a second install from local files: {again:?}"));
+    v.say(look_at_programs(ssh, target)?.stages.is_empty(), "the stage folder is gone after the second install too");
+
+    println!("--- a file that is not the one of its entry");
+    let mut tampered = local.clone();
+    let victim = tampered.iter_mut().find(|b| b.name == PROGRAMS[0]).ok_or_else(|| format!("no entry for {}", PROGRAMS[0]))?;
+    let mut bytes = fs::read(local_dir.join(&victim.name)).map_err(|e| e.to_string())?;
+    bytes[0] ^= 0xff;
+    fs::write(local_dir.join("changed-program"), bytes).map_err(|e| e.to_string())?;
+    victim.local_path = Some("changed-program".to_string());
+    remove_programs(ssh, target)?;
+    let refused = apply_deliver(ssh, target, &tampered, triple, &local_dir, limits);
+    v.say(
+        refused.as_ref().err().is_some_and(|w| w.key == "azworkspace-deliver-binary-bad" && w.get("field") == Some("local_path")),
+        format!("the changed file is refused by field: {}", refused.map_or_else(|w| w.to_string(), |s| format!("accepted ({s:?})"))),
+    );
+    let found = look_at_programs(ssh, target)?;
+    v.say(found.installed.is_empty() && found.stages.is_empty(), format!("nothing was sent: {} programs and {} stage folders on the server", found.installed.len(), found.stages.len()));
+
+    println!("--- a file and an address that cannot be reached: the file wins");
+    let mut both = local.clone();
+    for binary in &mut both {
+        binary.url = "https://127.0.0.1:9/never-fetched".to_string();
+    }
+    let done = apply_deliver(ssh, target, &both, triple, &local_dir, limits).map_err(|w| format!("deliver with both: {w}"))?;
+    v.say(done == StepState::Changed, format!("the install with both set: {done:?}"));
+    let found = look_at_programs(ssh, target)?;
+    v.say(programs_ok(&found) && found.stages.is_empty(), "both programs are on the server and the stage folder is gone");
+    Ok(v.ok)
 }
 
 fn snapshot(ssh: &dyn SshTransport, target: &Target, address: &str, password: &str) -> Result<(String, String), String> {
@@ -250,6 +440,11 @@ fn run(options: &Options) -> Result<bool, String> {
     say(looked.report.service == "active", format!("the health reads the service as {:?}", looked.report.service));
     say(looked.checks.iter().all(|c| c.level != Level::Fail), "no check of the health is a failure".to_string());
     say(before.1 == after.1 && before.1 != "unknown", format!("the mail count is {} before and {} after", before.1, after.1));
+    if options.skip_deliver {
+        println!("the programs of the mail drive were left out (--skip-deliver)");
+    } else {
+        ok &= deliver(&ssh, &target, &limits, &options.work, &second.arch)?;
+    }
     Ok(ok)
 }
 
