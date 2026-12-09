@@ -1,0 +1,145 @@
+[
+  {
+    "name": "azworkspace_phone_permissions",
+    "description": "The Permissions tab of the People section on the phone's layout (Pixel 8, 412 x 915, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "permissions"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-permissions"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-permissions-workspace"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-permissions-group"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-permissions-notes"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-permissions-workspace-row-4"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-permissions-workspace-row-5"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-permissions-group-row-8"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-permissions-group-row-9"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Name owners"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A guest never acts."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "people"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "permissions"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

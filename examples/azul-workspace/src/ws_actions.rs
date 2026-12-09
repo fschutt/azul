@@ -103,6 +103,8 @@ pub(crate) enum Act {
     ServerFix(String, Fix),
     /// A button of the Sync tab of Mail.
     Sync(crate::ws_sync::SyncAct),
+    /// A button of the people sections.
+    People(crate::ws_groups::PeopleAct),
     // ---- the first setup ----
     Next,
     Back,
@@ -501,6 +503,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
+        Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -850,6 +853,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Idea => Some(Act::CheckName),
         Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(Act::SubmitServer),
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
+        Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
+        Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
         _ => None,
     };
     match act {

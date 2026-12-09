@@ -117,6 +117,43 @@ The Sync tab of Mail on a desktop window (1280 x 800, flora): the copy of mail t
 3. The program runs: the setting of each mailbox, the choice for the old mail, the counts and the log
 4. The old mail was decided (copy and keep): the choice is gone and the page says what happens to it
 
+## workspace_desktop_people
+
+The People section on a desktop window (1280 x 800, flora): the people of the workspace, each with a role, the groups they were put into and the state of the mailbox; the person who is chosen is shown on the right with what the role allows and the button that removes them. A role is changed with a second press that says what the person may then do and what not. Then the same page with nobody in the workspace.
+
+1. People: five people with their roles and groups; Ben is chosen, with what the role Member allows and Remove this person
+2. A role was pressed: the question names the person and the role and says what they may then do, with Yes and No
+3. A workspace with nobody in it: one sentence and the button that adds the first person
+
+## workspace_desktop_groups
+
+The Groups tab of the People section on a desktop window (1280 x 800, flora): the tree of departments, teams and projects with the kind of each, how many people are in it and the end day of a project; the open group is on the right with its buttons, its members, and the rules that hold in it, the ones a group above holds back marked. A group that was archived is faded. The group "Everyone" is first and cannot be changed. A person who may not press a button sees it off with the reason.
+
+1. Groups: Everyone, Engineering with the Docs team and Release 2.0, Sales with EMEA, and the archived Old pilot; the Docs team is open
+2. A project: it ends on 5 Apr, the buttons to move the end, and one member whose time ends on 10 Mar
+3. Everyone: every person who is not a guest, with no button, and the sentence that says it cannot be changed
+4. A member of the workspace who is admin of one project, on the team above it: every button is there and off
+
+## workspace_desktop_permissions
+
+The Permissions tab of the People section on a desktop window (1280 x 800, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
+
+1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+
+## workspace_desktop_people_sheets
+
+What lies over the People section on a desktop window (1280 x 800, flora), as dialogs: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, the question before a group is deleted, and the list of what removing a person takes with it before anything is done.
+
+1. One group in a sheet: its buttons, its members and its rules
+2. One person in a sheet: the role, the groups, what the role allows, and Remove this person
+3. Add a person to the Docs team: the search, the list with Dora picked, the role in the group and the end day
+4. A new group in the Docs team: the name, the kind and Make the group
+5. Move Sales: the top level and every group, the ones that cannot take it say why, Engineering is picked
+6. The rules of the Docs team, read only: what holds and where it comes from, with the rule that is held back marked
+7. The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked
+8. Delete the empty Old pilot: one question and a red button
+9. Remove Dora: every step listed before anything is done, the warning, and a red button
+
 ## workspace_desktop_first_setup
 
 The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
@@ -250,6 +287,43 @@ The Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): the copy
 2. A storage is linked and the copy program is not on the server yet: the page says so and touches nothing
 3. The program runs: the setting of each mailbox, the choice for the old mail, the counts and the log
 4. The old mail was decided (copy and keep): the choice is gone and the page says what happens to it
+
+## workspace_phone_people
+
+The People section on the phone's layout (Pixel 8, 412 x 915, flora): the people of the workspace, each with a role, the groups they were put into and the state of the mailbox; one person opens in a sheet. A role is changed with a second press that says what the person may then do and what not. Then the same page with nobody in the workspace.
+
+1. People: five people with their roles and groups; Ben is chosen
+2. A role was pressed: the question names the person and the role and says what they may then do, with Yes and No
+3. A workspace with nobody in it: one sentence and the button that adds the first person
+
+## workspace_phone_groups
+
+The Groups tab of the People section on the phone's layout (Pixel 8, 412 x 915, flora): the tree of departments, teams and projects with the kind of each, how many people are in it and the end day of a project; tapping a group opens it as a sheet. A group that was archived is faded. The group "Everyone" is first and cannot be changed. A person who may not press a button sees it off with the reason.
+
+1. Groups: Everyone, Engineering with the Docs team and Release 2.0, Sales with EMEA, and the archived Old pilot
+2. A project: it ends on 5 Apr, the buttons to move the end, and one member whose time ends on 10 Mar
+3. Everyone: every person who is not a guest, with no button, and the sentence that says it cannot be changed
+4. A member of the workspace who is admin of one project, on the team above it: every button is there and off
+
+## workspace_phone_permissions
+
+The Permissions tab of the People section on the phone's layout (Pixel 8, 412 x 915, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
+
+1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+
+## workspace_phone_people_sheets
+
+What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, the question before a group is deleted, and the list of what removing a person takes with it before anything is done.
+
+1. One group in a sheet: its buttons, its members and its rules
+2. One person in a sheet: the role, the groups, what the role allows, and Remove this person
+3. Add a person to the Docs team: the search, the list with Dora picked, the role in the group and the end day
+4. A new group in the Docs team: the name, the kind and Make the group
+5. Move Sales: the top level and every group, the ones that cannot take it say why, Engineering is picked
+6. The rules of the Docs team, read only: what holds and where it comes from, with the rule that is held back marked
+7. The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked
+8. Delete the empty Old pilot: one question and a red button
+9. Remove Dora: every step listed before anything is done, the warning, and a red button
 
 ## workspace_phone_first_setup
 

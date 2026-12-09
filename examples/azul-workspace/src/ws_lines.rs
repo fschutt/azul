@@ -10,7 +10,7 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::ws_nav::Section;
+use crate::ws_nav::{Section, SECTION_COUNT};
 
 /// Where a line belongs: the page its button opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -191,8 +191,8 @@ pub(crate) fn lines(workspace: &Workspace, updates_ready: usize) -> Vec<Line> {
 }
 
 /// The worst level of each section's lines, in the order of `ws_nav::SECTIONS`.
-pub(crate) fn section_levels(lines: &[Line]) -> [Level; 6] {
-    let mut levels = [Level::Ok; 6];
+pub(crate) fn section_levels(lines: &[Line]) -> [Level; SECTION_COUNT] {
+    let mut levels = [Level::Ok; SECTION_COUNT];
     for line in lines {
         if let Some(i) = Section::all().position(|s| s == line.place.section()) {
             levels[i] = levels[i].max(line.level);

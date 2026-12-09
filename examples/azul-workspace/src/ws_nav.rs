@@ -2,8 +2,8 @@
 //! Plain data: no widgets, nothing to open a window for.
 //!
 //! The sidebar lists the sections, the tabs on top are the views of the section that is open
-//! (the owner's reading of "sidebar plus content", brief section 8.2). Pages, Runners and People
-//! come after the release: they have no row.
+//! (the owner's reading of "sidebar plus content", brief section 8.2). Pages and Runners come
+//! after People: they have no row yet.
 
 use azworkspace_core::checks::Level;
 
@@ -14,6 +14,7 @@ pub(crate) enum Section {
     Servers,
     Domains,
     Mail,
+    People,
     Updates,
     Settings,
 }
@@ -37,6 +38,9 @@ pub(crate) enum View {
     Storage,
     Services,
     Language,
+    People,
+    Groups,
+    Permissions,
 }
 
 /// What a section is: its words, its icon, its tabs.
@@ -51,8 +55,11 @@ pub(crate) struct SectionDef {
     pub(crate) views: &'static [View],
 }
 
+/// How many sections the sidebar has.
+pub(crate) const SECTION_COUNT: usize = 7;
+
 /// The sections, in the order of the sidebar.
-pub(crate) static SECTIONS: [SectionDef; 6] = [
+pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
     SectionDef {
         section: Section::Overview,
         name: "azworkspace-section-overview",
@@ -80,6 +87,13 @@ pub(crate) static SECTIONS: [SectionDef; 6] = [
         icon: "mail",
         id: "workspace-nav-mail",
         views: &[View::Mailboxes, View::Setup, View::Health, View::Sync],
+    },
+    SectionDef {
+        section: Section::People,
+        name: "azworkspace-section-people",
+        icon: "group",
+        id: "workspace-nav-people",
+        views: &[View::People, View::Groups, View::Permissions],
     },
     SectionDef {
         section: Section::Updates,
@@ -125,6 +139,7 @@ impl Section {
             Section::Servers => "servers",
             Section::Domains => "domains",
             Section::Mail => "mail",
+            Section::People => "people",
             Section::Updates => "updates",
             Section::Settings => "settings",
         }
@@ -162,6 +177,9 @@ impl View {
             View::Storage => "azworkspace-view-storage",
             View::Services => "azworkspace-view-services",
             View::Language => "azworkspace-view-language",
+            View::People => "azworkspace-view-people",
+            View::Groups => "azworkspace-view-groups",
+            View::Permissions => "azworkspace-view-permissions",
         }
     }
 
@@ -184,6 +202,9 @@ impl View {
             View::Storage => "cloud",
             View::Services => "hub",
             View::Language => "translate",
+            View::People => "person",
+            View::Groups => "groups",
+            View::Permissions => "lock",
         }
     }
 }
@@ -211,7 +232,7 @@ pub(crate) fn level_glyph(level: Level) -> Option<(&'static str, &'static str)> 
 
 /// The rows of the sidebar: `open` is the selected section, `levels` the worst level of each
 /// section (in the order of [`SECTIONS`]).
-pub(crate) fn rows(open: Section, levels: &[Level; 6]) -> Vec<NavRow> {
+pub(crate) fn rows(open: Section, levels: &[Level; SECTION_COUNT]) -> Vec<NavRow> {
     SECTIONS
         .iter()
         .enumerate()

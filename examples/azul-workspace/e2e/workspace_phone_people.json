@@ -1,0 +1,257 @@
+[
+  {
+    "name": "azworkspace_phone_people",
+    "description": "The People section on the phone's layout (Pixel 8, 412 x 915, flora): the people of the workspace, each with a role, the groups they were put into and the state of the mailbox; one person opens in a sheet. A role is changed with a second press that says what the person may then do and what not. Then the same page with nobody in the workspace.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "people"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-people"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-people-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-people-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-people-row-4"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-people-row-5"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Ben Example"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Emil Partner"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "people"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "people"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.person_open",
+        "equals": "ben@example.org"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": true
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-person-detail"
+      },
+      {
+        "op": "print",
+        "text": "SHOT People: five people with their roles and groups; Ben is chosen"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "people-role-ask"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-person-role-ask"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-person-role-yes"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-person-role-no"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Change the role of Ben Example to Administrator?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "They may then: Add and remove people, Change servers and domains."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A role was pressed: the question names the person and the role and says what they may then do, with Yes and No"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "people-empty"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-people"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-people-add"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-people-row-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Nobody yet. Add the first person with the button above."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "people"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A workspace with nobody in it: one sentence and the button that adds the first person"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
