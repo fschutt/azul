@@ -446,7 +446,7 @@ pub(crate) fn complete(ix: &Index, path: &Path, line: u32, col: u32, text: &str,
         match (&c.item, c.kind) {
             (Some(g), _) if rank < 24 => {
                 let it = *v.item(*g);
-                let data = cache.entry((g.root, g.file)).or_insert_with(|| if v.is_cur(g.root, g.file) { Some(text.as_bytes().to_vec()) } else { read_capped(&v.file_path(g.root, g.file), ix.limits.max_file_bytes) });
+                let data = cache.entry((g.root, g.file)).or_insert_with(|| if v.is_cur(g.root, g.file) { Some(text.as_bytes().to_vec()) } else if let Some(t) = ix.kept_text(g.root, g.file) { Some(t.to_vec()) } else { read_capped(&v.file_path(g.root, g.file), ix.limits.max_file_bytes) });
                 if let Some(src) = data {
                     let a = (it.start as usize).min(src.len());
                     let b = (it.sig_end as usize).clamp(a, src.len());

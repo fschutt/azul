@@ -283,3 +283,38 @@ fn updating_one_file_is_fast() {
     // a debug build is slow: the bound is generous, the release bench holds the real number
     assert!(per_k < 20.0, "{} ms per 1000 lines", per_k);
 }
+
+#[test]
+fn the_text_of_an_unsaved_buffer_is_kept_until_the_file_is_read_from_disk_again() {
+    let t = TempDir::new("ix_overlay_text");
+    t.write("r/Cargo.toml", "[package]\nname = \"r\"\n");
+    t.write("r/a.rs", "pub fn on_disk() {}\n");
+    let mut ix = Index::open(&[t.join("r")], &opts(&t), &quiet());
+    let p = t.join("r/a.rs");
+    ix.update_file(&p, Some("pub fn in_buffer() {}\n"));
+    assert_eq!(ix.kept_text(0, 0), Some(&b"pub fn in_buffer() {}\n"[..]));
+    ix.update_file(&p, None);
+    assert_eq!(ix.kept_text(0, 0), None);
+}
+
+#[test]
+fn buffers_over_the_cap_are_scanned_but_their_text_is_not_kept_and_a_note_says_so() {
+    let t = TempDir::new("ix_overlay_cap");
+    t.write("r/Cargo.toml", "[package]\nname = \"r\"\n");
+    t.write("r/a.rs", "pub fn a() {}\n");
+    let mut ix = Index::open(&[t.join("r")], &opts(&t), &quiet());
+    let line = "// padding padding padding padding padding padding padding\n";
+    let big = line.repeat(3 * 1024 * 1024 / line.len());
+    let n = crate::limits::MAX_OVERLAY_BYTES / big.len() + 2;
+    for i in 0..n {
+        let text = format!("pub fn f{}() {{}}\n{}", i, big);
+        ix.update_file(&t.join(&format!("r/b{}.rs", i)), Some(&text));
+    }
+    let dropped = ix.notes().iter().filter(|x| matches!(x, Note::OverlayTextDropped { .. })).count();
+    assert!(dropped >= 1 && dropped < n, "{} of {}", dropped, n);
+    let kept: usize = ix.roots[0].files.iter().map(|f| f.text.as_ref().map_or(0, |x| x.len())).sum();
+    assert!(kept <= crate::limits::MAX_OVERLAY_BYTES);
+    // the scan is there for every buffer
+    let last = format!(":f{}", n - 1);
+    assert!(names(&ix, 0).iter().any(|x| x.ends_with(&last)));
+}

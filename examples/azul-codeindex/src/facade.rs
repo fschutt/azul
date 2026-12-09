@@ -28,6 +28,9 @@ impl<'a> Texts<'a> {
             return Some(self.cur.as_bytes());
         }
         let e = self.cache.entry((root, file)).or_insert_with(|| {
+            if let Some(t) = v.ix.kept_text(root, file) {
+                return Some(t.to_vec());
+            }
             let p = v.file_path(root, file);
             read_capped(&p, self.max)
         });
@@ -40,6 +43,11 @@ fn cap(limit: usize, max: usize) -> usize {
 }
 
 impl Index {
+    /// The text of the unsaved buffer behind a file of the index, when it was kept.
+    pub(crate) fn kept_text(&self, root: u32, file: u32) -> Option<&[u8]> {
+        self.roots.get(root as usize)?.files.get(file as usize)?.text.as_deref()
+    }
+
     fn view<'a>(&'a self, path: &Path, text: &str) -> View<'a> {
         View::new(self, path, text)
     }
@@ -132,7 +140,7 @@ impl Index {
             if let Some(fid) = self.roots[ri].by_rel.get(&rel).copied() {
                 let f = &self.roots[ri].files[fid as usize];
                 if !f.removed {
-                    let src = if f.overlay { None } else { read_capped(path, self.limits.max_file_bytes) };
+                    let src = if f.overlay { f.text.clone() } else { read_capped(path, self.limits.max_file_bytes) };
                     return outline_of(&f.scan, src.as_deref());
                 }
             }
@@ -242,8 +250,8 @@ impl Index {
     /// Where the name at the position is used, by token (comments and strings are not looked at).
     /// Only files that can see the definition are read, and of those only the files whose identifier
     /// filter (`bloom`) holds the name. The filter is the one of the index: a file that changed on disk
-    /// since the last `update_file` is looked at as the index knows it. The text of other unsaved
-    /// buffers is not known: those files are read from disk.
+    /// since the last `update_file` is looked at as the index knows it. Other unsaved buffers are read
+    /// from the text `update_file` was given (kept up to `MAX_OVERLAY_BYTES` per root).
     pub fn usages(&self, path: &Path, line: u32, col: u32, text: &str, limit: usize) -> Vec<Location> {
         let limit = cap(limit, self.opts.max_results);
         let v = self.view(path, text);
@@ -367,9 +375,11 @@ impl Index {
         // the paths and the buffer are taken out of the view: threads must not share it
         let inputs: Vec<(u32, u32, PathBuf, bool)> = jobs.iter().map(|(r, fl)| (*r, *fl, v.file_path(*r, *fl), v.is_cur(*r, *fl))).collect();
         let max_bytes = self.limits.max_file_bytes;
-        let read = |p: &PathBuf, is_cur: bool| -> Option<Vec<u8>> {
+        let read = |r: u32, fl: u32, p: &PathBuf, is_cur: bool| -> Option<Vec<u8>> {
             if is_cur {
                 Some(text.as_bytes().to_vec())
+            } else if let Some(t) = self.kept_text(r, fl) {
+                Some(t.to_vec())
             } else {
                 read_capped(p, max_bytes)
             }
@@ -391,7 +401,7 @@ impl Index {
                             sc.spawn(move || {
                                 let mut res = Vec::new();
                                 for (r, fl, p, is_cur) in sub {
-                                    if let Some(d) = read(p, *is_cur) {
+                                    if let Some(d) = read(*r, *fl, p, *is_cur) {
                                         let hits = scan_file(*r, *fl, &d);
                                         if !hits.is_empty() {
                                             res.push((*r, *fl, hits));
@@ -407,7 +417,7 @@ impl Index {
             } else {
                 let mut res = Vec::new();
                 for (r, fl, p, is_cur) in part {
-                    if let Some(d) = read(p, *is_cur) {
+                    if let Some(d) = read(*r, *fl, p, *is_cur) {
                         let hits = scan_file(*r, *fl, &d);
                         if !hits.is_empty() {
                             res.push((*r, *fl, hits));

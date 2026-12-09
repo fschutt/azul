@@ -11,7 +11,7 @@
 //! let opts = Options { cache_dir: data_folder, ..Options::default() };
 //! let mut ix = Index::open(&roots, &opts, &|progress| { /* phase, done, total */ });
 //!
-//! ix.update_file(path, Some(buffer_text)); // an unsaved buffer (not persisted)
+//! ix.update_file(path, Some(buffer_text)); // an unsaved buffer (kept in memory, not persisted)
 //! ix.update_file(path, None);              // read the file from disk again; gone = removed
 //! ix.save();                               // write the caches now
 //!

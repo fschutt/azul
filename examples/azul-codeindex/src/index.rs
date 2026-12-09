@@ -118,6 +118,8 @@ pub enum Note {
     CacheDropped { root: usize, why: CacheDrop },
     /// The cache of a root could not be written.
     CacheWriteFailed { root: usize },
+    /// The text of an unsaved buffer was not kept: the buffers of the root are over `MAX_OVERLAY_BYTES`.
+    OverlayTextDropped { root: usize, rel: String },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -187,6 +189,8 @@ pub struct FileRec {
     pub scan: FileScan,
     /// The scan is of an unsaved buffer, not of the file on disk.
     pub overlay: bool,
+    /// The text of the unsaved buffer, so queries see what the scan saw. `None` for a file on disk.
+    pub text: Option<Vec<u8>>,
     /// The file is gone; the slot stays so file numbers stay valid.
     pub removed: bool,
 }
@@ -607,7 +611,7 @@ impl Index {
             match cached.remove(&e.rel) {
                 Some(c) if c.size == e.size && c.mtime_ns == e.mtime_ns && e.mtime_ns != 0 && e.mtime_ns + racy_ns < written_ns && c.scan.lang == lang => {
                     reused += 1;
-                    files.push(FileRec { rel: e.rel.clone(), size: c.size, mtime_ns: c.mtime_ns, hash: c.hash, scan: c.scan, overlay: false, removed: false });
+                    files.push(FileRec { rel: e.rel.clone(), size: c.size, mtime_ns: c.mtime_ns, hash: c.hash, scan: c.scan, overlay: false, text: None, removed: false });
                 }
                 other => {
                     let old = other.map(|c| (c.hash, c.scan));
@@ -618,7 +622,7 @@ impl Index {
                     job_slot.push(files.len());
                     // a placeholder; filled in below
                     let scan = old_scan.unwrap_or_else(|| FileScan::new(lang));
-                    files.push(FileRec { rel: e.rel.clone(), size: e.size, mtime_ns: e.mtime_ns, hash: 0, scan, overlay: false, removed: false });
+                    files.push(FileRec { rel: e.rel.clone(), size: e.size, mtime_ns: e.mtime_ns, hash: 0, scan, overlay: false, text: None, removed: false });
                     jobs.push(Job { path: e.path.clone(), rel: e.rel.clone(), lang, size: e.size, mtime_ns: e.mtime_ns, old_hash });
                 }
             }
@@ -761,7 +765,7 @@ impl Index {
                 s.uses += f.scan.uses.len();
                 s.lines += f.scan.lines as u64;
                 s.source_bytes += f.scan.bytes as u64;
-                mem += f.rel.capacity() + std::mem::size_of::<FileRec>() + f.scan.items.capacity() * std::mem::size_of::<Item>() + f.scan.uses.capacity() * std::mem::size_of::<UseRec>() + f.scan.strings.heap_bytes() + f.scan.bloom.capacity() * 8;
+                mem += f.rel.capacity() + std::mem::size_of::<FileRec>() + f.scan.items.capacity() * std::mem::size_of::<Item>() + f.scan.uses.capacity() * std::mem::size_of::<UseRec>() + f.scan.strings.heap_bytes() + f.scan.bloom.capacity() * 8 + f.text.as_ref().map_or(0, |t| t.capacity());
             }
             mem += r.by_name.capacity() * (8 + 24 + 8);
             for v in r.by_name.values() {
@@ -852,6 +856,19 @@ impl Index {
             Lang::Go => self.go_scanner.scan(&data, &self.limits),
         };
         scan.strings.drop_table();
+        let size = data.len() as u64;
+        // the text of an unsaved buffer stays, within the cap of the root
+        let text = if from_disk {
+            None
+        } else {
+            let kept: usize = self.roots[ri].files.iter().enumerate().filter(|(i, _)| Some(*i as u32) != existing).map(|(_, f)| f.text.as_ref().map_or(0, |t| t.len())).sum();
+            if kept + data.len() <= crate::limits::MAX_OVERLAY_BYTES {
+                Some(data)
+            } else {
+                self.notes.push(Note::OverlayTextDropped { root: ri, rel: rel.clone() });
+                None
+            }
+        };
         let root = &mut self.roots[ri];
         match existing {
             Some(fid) => {
@@ -861,15 +878,16 @@ impl Index {
                 let f = &mut root.files[fid as usize];
                 f.scan = scan;
                 f.hash = hash;
-                f.size = data.len() as u64;
+                f.size = size;
                 f.mtime_ns = mtime;
                 f.overlay = !from_disk;
+                f.text = text;
                 f.removed = false;
                 root.map_add(fid);
             }
             None => {
                 let fid = root.files.len() as u32;
-                root.files.push(FileRec { rel: rel.clone(), size: data.len() as u64, mtime_ns: mtime, hash, scan, overlay: !from_disk, removed: false });
+                root.files.push(FileRec { rel: rel.clone(), size, mtime_ns: mtime, hash, scan, overlay: !from_disk, text, removed: false });
                 root.by_rel.insert(rel, fid);
                 root.map_add(fid);
             }
@@ -923,6 +941,7 @@ impl Index {
                 let lang = f.scan.lang;
                 f.scan = FileScan::new(lang);
                 f.overlay = false;
+                f.text = None;
                 if lang == Lang::Rust {
                     root.rebuild_rust(false);
                 } else {

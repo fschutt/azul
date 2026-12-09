@@ -343,6 +343,30 @@ fn usages_ignore_comments_and_strings() {
 }
 
 #[test]
+fn usages_look_into_the_unsaved_text_of_other_buffers() {
+    let mut f = fixture("q_usages_overlay");
+    let main_path = f.p("q/app/src/main.rs");
+    let edited = MAIN.replace("println!(\"{}\", circle.area());", "println!(\"{}\", circle.area());\n    let extra = circle.area() + circle.area();\n    let _ = extra;");
+    f.ix.update_file(&main_path, Some(&edited));
+    let (l, c) = pos(SHAPES, "area(&self)", 0, 1);
+    let u = f.ix.usages(&f.p("q/base/src/shapes.rs"), l, c, SHAPES, 50);
+    assert_eq!(u.len(), 7, "the declaration, three calls in shapes.rs and the three in the unsaved main.rs: {:?}", u);
+    f.ix.update_file(&main_path, None);
+    let u = f.ix.usages(&f.p("q/base/src/shapes.rs"), l, c, SHAPES, 50);
+    assert_eq!(u.len(), 5, "main.rs on disk again");
+}
+
+#[test]
+fn outline_of_an_unsaved_buffer_has_its_signatures() {
+    let mut f = fixture("q_outline_overlay");
+    let p = f.p("q/base/src/util.rs");
+    f.ix.update_file(&p, Some("pub fn fresh(a: u32, b: u32) -> u32 { a + b }\n"));
+    let o = f.ix.outline(&p);
+    assert_eq!(o.len(), 1);
+    assert!(o[0].detail.contains("a: u32, b: u32"), "{:?}", o[0]);
+}
+
+#[test]
 fn usages_respect_the_limit() {
     let f = fixture("q_usages_limit");
     let (l, c) = pos(SHAPES, "area(&self)", 0, 1);

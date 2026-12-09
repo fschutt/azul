@@ -21,6 +21,9 @@ pub const DEFAULT_MAX_USE_LEAVES: u32 = 4096;
 pub const DEFAULT_MAX_PATH_BYTES: usize = 4096;
 /// The most results any query returns, whatever the caller asks for.
 pub const MAX_QUERY_RESULTS: usize = 5000;
+/// The text of unsaved buffers the index keeps for its queries, per root. A buffer over it is
+/// scanned but its text is not kept (`Note::OverlayTextDropped`); queries then read the file on disk.
+pub const MAX_OVERLAY_BYTES: usize = 64 << 20;
 /// The deepest directory nesting the walker follows.
 pub const MAX_DIR_DEPTH: u32 = 64;
 
