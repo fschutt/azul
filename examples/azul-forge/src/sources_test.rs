@@ -20,11 +20,12 @@ fn key() -> SourceKey {
 
 fn state(watermark: Option<i64>, at_ms: u64) -> SourceState {
     SourceState {
-        drain: DrainState {
+        issues: DrainState {
             watermark,
             resume: None,
             retry: Vec::new(),
         },
+        changes: DrainState::default(),
         at_ms,
     }
 }
@@ -75,7 +76,7 @@ fn a_name_that_cannot_be_a_ref_component_is_refused() {
 #[test]
 fn a_state_reads_back_what_was_written_and_the_bytes_are_the_same_every_time() {
     let full = SourceState {
-        drain: DrainState {
+        issues: DrainState {
             watermark: Some(1_700_000_000_000),
             resume: Some(Resume {
                 high: 1_700_000_500_000,
@@ -83,6 +84,7 @@ fn a_state_reads_back_what_was_written_and_the_bytes_are_the_same_every_time() {
             }),
             retry: vec![430, 427],
         },
+        changes: DrainState::default(),
         at_ms: 1_700_000_600_000,
     };
     for s in [full, state(None, 0), state(Some(5), 9)] {
@@ -97,16 +99,17 @@ fn a_state_reads_back_what_was_written_and_the_bytes_are_the_same_every_time() {
 #[test]
 fn a_negative_time_is_written_as_zero_and_a_long_retry_list_is_cut() {
     let s = SourceState {
-        drain: DrainState {
+        issues: DrainState {
             watermark: Some(-5),
             resume: None,
             retry: (0..(MAX_RETRY as u64 + 50)).collect(),
         },
+        changes: DrainState::default(),
         at_ms: 1,
     };
     let back = SourceState::from_bytes(&s.to_bytes().unwrap()).unwrap();
-    assert_eq!(back.drain.watermark, Some(0));
-    assert_eq!(back.drain.retry.len(), MAX_RETRY);
+    assert_eq!(back.issues.watermark, Some(0));
+    assert_eq!(back.issues.retry.len(), MAX_RETRY);
 }
 
 #[test]
@@ -126,7 +129,7 @@ fn the_newest_run_is_the_state_and_older_runs_are_counted() {
     st.save_source_state(&key(), &state(Some(200), 2000), &hasher())
         .unwrap();
     let read = st.load_source_state(&key(), &hasher()).unwrap();
-    assert_eq!(read.state.unwrap().drain.watermark, Some(300));
+    assert_eq!(read.state.unwrap().issues.watermark, Some(300));
     assert_eq!(read.older, 2);
     // The same state twice is one file.
     let again = st
@@ -157,7 +160,7 @@ fn a_second_device_continues_where_the_first_stopped() {
     let mut a = ShardStore::new(MemRepo::with_remote(&server));
     let mut b = ShardStore::new(MemRepo::with_remote(&server));
     let stopped = SourceState {
-        drain: DrainState {
+        issues: DrainState {
             watermark: Some(100),
             resume: Some(Resume {
                 high: 500,
@@ -165,6 +168,7 @@ fn a_second_device_continues_where_the_first_stopped() {
             }),
             retry: vec![7],
         },
+        changes: DrainState::default(),
         at_ms: 1000,
     };
     a.save_source_state(&key(), &stopped, &hasher()).unwrap();
@@ -200,4 +204,43 @@ fn a_record_that_is_no_state_is_skipped_and_the_rest_is_read() {
     let read = st.load_source_state(&key(), &hasher()).unwrap();
     assert!(read.state.is_some());
     assert_eq!(read.skipped.len(), 1);
+}
+
+#[test]
+fn the_pull_requests_have_a_state_apart_from_the_issues() {
+    let both = SourceState {
+        issues: DrainState {
+            watermark: Some(100),
+            resume: None,
+            retry: vec![3],
+        },
+        changes: DrainState {
+            watermark: Some(900),
+            resume: Some(Resume {
+                high: 950,
+                cursor: 920,
+            }),
+            retry: vec![431, 77],
+        },
+        at_ms: 5,
+    };
+    let back = SourceState::from_bytes(&both.to_bytes().unwrap()).unwrap();
+    assert_eq!(back, both);
+    assert_ne!(back.issues, back.changes);
+}
+
+#[test]
+fn a_record_with_no_state_for_the_pull_requests_reads_as_none_done() {
+    let one = IntMapBuilder::new()
+        .put(1, Value::Uint(FORMAT))
+        .put(2, Value::Uint(7))
+        .put(3, Value::Uint(40))
+        .put(5, Value::Array(vec![Value::Uint(2)]))
+        .build()
+        .unwrap();
+    let bytes = encode(&one, &Limits::OBJECT).unwrap();
+    let state = SourceState::from_bytes(&bytes).unwrap();
+    assert_eq!(state.issues.watermark, Some(40));
+    assert_eq!(state.issues.retry, vec![2]);
+    assert_eq!(state.changes, DrainState::default());
 }

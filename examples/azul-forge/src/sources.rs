@@ -2,8 +2,8 @@
 //!
 //! The ref is `refs/azlin/sources/<host>/<owner>/<repo>`; its tree is a set of immutable records
 //! (see [`crate::records`]) in the folder `s/`. Each record is the state at the end of one run:
-//! the watermark, the resume cursor and the items to retry ([`crate::drain::DrainState`]), and
-//! the time of the run. The reader takes the newest. A second device that opens the repository
+//! the watermark, the resume cursor and the items to retry ([`crate::drain::DrainState`]) of the
+//! issues and of the pull requests, and the time of the run. The reader takes the newest. A second device that opens the repository
 //! then continues where the first stopped; and when two devices drained, the union of their
 //! records holds both and the newer one wins.
 //!
@@ -73,43 +73,82 @@ impl SourceKey {
     }
 }
 
-/// The state of a source after a run.
+/// The state of a source after a run: where the issues and where the pull requests were read up to
+/// (their update orders are separate).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceState {
-    pub drain: DrainState,
+    pub issues: DrainState,
+    pub changes: DrainState,
     /// When the run ended (an import takes the forge's time of the newest item).
     pub at_ms: u64,
 }
 
+/// The keys of the issues' state in a record, and of the pull requests'.
+static ISSUE_KEYS: [u64; 3] = [3, 4, 5];
+static CHANGE_KEYS: [u64; 3] = [6, 7, 8];
+
+fn put_state(mut m: IntMapBuilder, keys: &[u64; 3], state: &DrainState) -> IntMapBuilder {
+    let nat = |n: i64| u64::try_from(n).unwrap_or(0);
+    if let Some(w) = state.watermark {
+        m = m.put(keys[0], Value::Uint(nat(w)));
+    }
+    if let Some(r) = &state.resume {
+        m = m.put(
+            keys[1],
+            Value::Array(vec![Value::Uint(nat(r.high)), Value::Uint(nat(r.cursor))]),
+        );
+    }
+    let retry: Vec<Value> = state
+        .retry
+        .iter()
+        .take(MAX_RETRY)
+        .map(|n| Value::Uint(*n))
+        .collect();
+    m.put(keys[2], Value::Array(retry))
+}
+
+fn read_state(m: &mut IntMap<'_>, keys: &[u64; 3]) -> Result<DrainState, OpsError> {
+    let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    let watermark = m.opt_u64(keys[0])?.map(int);
+    let resume = match m.opt_array(keys[1])? {
+        Some([high, cursor]) => match (high.as_uint(), cursor.as_uint()) {
+            (Some(h), Some(c)) => Some(Resume {
+                high: int(h),
+                cursor: int(c),
+            }),
+            _ => return Err(resume_shape()),
+        },
+        Some(_) => return Err(resume_shape()),
+        None => None,
+    };
+    let retry = match m.opt_array(keys[2])? {
+        Some(list) => list
+            .iter()
+            .take(MAX_RETRY)
+            .filter_map(Value::as_uint)
+            .collect(),
+        None => Vec::new(),
+    };
+    Ok(DrainState {
+        watermark,
+        resume,
+        retry,
+    })
+}
+
 impl SourceState {
-    /// The canonical bytes of this state. A negative time is written as 0 and the retry list is
-    /// cut to [`MAX_RETRY`].
+    /// The canonical bytes of this state. A negative time is written as 0 and a retry list is cut
+    /// to [`MAX_RETRY`].
     ///
     /// # Errors
     ///
     /// The codec's refusal.
     pub fn to_bytes(&self) -> Result<Vec<u8>, OpsError> {
-        let nat = |n: i64| u64::try_from(n).unwrap_or(0);
-        let mut m = IntMapBuilder::new()
+        let m = IntMapBuilder::new()
             .put(1, Value::Uint(FORMAT))
             .put(2, Value::Uint(self.at_ms));
-        if let Some(w) = self.drain.watermark {
-            m = m.put(3, Value::Uint(nat(w)));
-        }
-        if let Some(r) = &self.drain.resume {
-            m = m.put(
-                4,
-                Value::Array(vec![Value::Uint(nat(r.high)), Value::Uint(nat(r.cursor))]),
-            );
-        }
-        let retry: Vec<Value> = self
-            .drain
-            .retry
-            .iter()
-            .take(MAX_RETRY)
-            .map(|n| Value::Uint(*n))
-            .collect();
-        m = m.put(5, Value::Array(retry));
+        let m = put_state(m, &ISSUE_KEYS, &self.issues);
+        let m = put_state(m, &CHANGE_KEYS, &self.changes);
         Ok(encode(&m.build()?, &Limits::OBJECT)?)
     }
 
@@ -126,32 +165,12 @@ impl SourceState {
             return Err(OpsError::Format(format));
         }
         let at_ms = m.req_u64(2)?;
-        let int = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
-        let watermark = m.opt_u64(3)?.map(int);
-        let resume = match m.opt_array(4)? {
-            Some([high, cursor]) => match (high.as_uint(), cursor.as_uint()) {
-                (Some(h), Some(c)) => Some(Resume {
-                    high: int(h),
-                    cursor: int(c),
-                }),
-                _ => return Err(resume_shape()),
-            },
-            Some(_) => return Err(resume_shape()),
-            None => None,
-        };
-        let retry = m
-            .req_array(5)?
-            .iter()
-            .take(MAX_RETRY)
-            .filter_map(Value::as_uint)
-            .collect();
+        let issues = read_state(&mut m, &ISSUE_KEYS)?;
+        let changes = read_state(&mut m, &CHANGE_KEYS)?;
         m.finish()?;
         Ok(SourceState {
-            drain: DrainState {
-                watermark,
-                resume,
-                retry,
-            },
+            issues,
+            changes,
             at_ms,
         })
     }
