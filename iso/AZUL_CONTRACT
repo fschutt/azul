@@ -6,4 +6,4 @@
 # hand; azlin-proto's rf12_pin_azul_contract checks them and writes them under UPDATE_PINS=1.
 contract = 4
 fixtures = fnv1a64:84e9bd8fe0d8a0ef
-commit = 8865a45cc9253546e69dcc7a489830a381181ba2
+commit = 094361a72131c478cbe5ff6d744d1be7e7f45c7c

@@ -967,6 +967,62 @@ pub async fn cancel<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     ))
 }
 
+/// `POST /v1/checkout/{id}/action {"issue_key"}`: whether a recurring plan waits for its payer
+/// (the issuer's confirmation of a month, 3-D Secure), and the provider's own page where the
+/// payer answers. Only the app that holds the checkout's issue key may ask, as for the cancel
+/// button; the key is checked before the provider is read, so a stranger costs no provider call.
+///
+/// Nothing is stored: the provider's state is the one record, read fresh at each question, so the
+/// page's address is current and a payment made on it is seen at once. The answers are
+/// [`azlin_contract::ActionAnswer`]'s; a provider that did not answer is `provider_unavailable`
+/// and the app asks again.
+pub async fn action<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {
+    let (p, c) = open_checkout(svc, id).await?;
+    let body = req.json();
+    let given = body.get("issue_key").and_then(Value::as_str);
+    if given.is_none() {
+        return Err(Response::error(
+            400,
+            "issue_key_required",
+            "the issue key from the signup",
+        ));
+    }
+    if !payments::issue_key_ok(c.issue_key_hash.as_deref(), given) {
+        return Err(Response::error(
+            403,
+            "issue_key_wrong",
+            "not this checkout's issue key",
+        ));
+    }
+    if !c.recurring {
+        return Err(Response::error(
+            409,
+            "not_recurring",
+            "a prepaid checkout has no renewals to confirm",
+        ));
+    }
+    if c.recurring_ended {
+        return Ok(Response::json(200, json!({"status": "plan_ended"})));
+    }
+    let view = adapter_view(&c, objects_of(svc, id).await?);
+    let http = http_of(svc)?;
+    match p.adapter.plan_action(http, &p.keys, &view, now).await {
+        Ok(super::PlanAction::Settled) => Ok(Response::json(200, json!({"status": "none"}))),
+        Ok(super::PlanAction::Ended) => Ok(Response::json(200, json!({"status": "plan_ended"}))),
+        Ok(super::PlanAction::Waiting { since, url }) => Ok(Response::json(
+            200,
+            json!({
+                "status": "needs_confirmation",
+                "kind": "authentication_required",
+                // the day only (D37: the server keeps and tells days, never an exact time)
+                "since": azlin_contract::Rfc3339::from_unix(azlin_proto::time::day_start(since)),
+                "url": url,
+            }),
+        )),
+        Err(e) => Err(unavailable(p, "a plan's action was not read", &e)),
+    }
+}
+
 async fn end_recurring<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -1628,6 +1684,8 @@ pub(crate) async fn apply<H: HttpPost>(
             Ok("recurring ended")
         }
         OutcomeKind::Linked => Ok("linked"),
+        // nothing is written: the payer's app asks for the provider's own state (`action`)
+        OutcomeKind::ActionRequired => Ok("action required"),
     }
 }
 

@@ -20,8 +20,9 @@ use serde_json::Value;
 
 use super::{
     call, clean_country, clean_currency, clean_id, clean_ref, form_encode, ids, AdapterError,
-    BoxFut, Call, Checkout, Http, Outcome, OutcomeKind, ProviderAdapter, ProviderEvent, RefMeta,
-    Reversal, Secrets, Session, SessionRequest, Surface, SurfaceKind, Verified, WebhookError,
+    BoxFut, Call, Checkout, Http, Outcome, OutcomeKind, PlanAction, ProviderAdapter, ProviderEvent,
+    RefMeta, Reversal, Secrets, Session, SessionRequest, Surface, SurfaceKind, Verified,
+    WebhookError, MAX_PAGE_URL,
 };
 use crate::Request;
 
@@ -294,6 +295,43 @@ struct PaymentError {
     message: Option<String>,
 }
 
+/// A subscription as the payer's app's question reads it: its state and its latest invoice's id
+/// (https://docs.stripe.com/api/subscriptions/object).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PlanRead {
+    status: Option<String>,
+    latest_invoice: Option<IdRef>,
+}
+
+/// An invoice as that question reads it: its state, its day, its payments and its hosted page
+/// (https://docs.stripe.com/api/invoices/object). The page's address is a secret of the payer,
+/// so the derived `Debug` never shows it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct InvoiceRead {
+    status: Option<String>,
+    created: Option<i64>,
+    hosted_invoice_url: Option<azlin_proto::Secret<String>>,
+    payments: Option<InvoicePayments>,
+}
+
+/// The PaymentIntent behind an invoice's payment: its state and why its last try failed.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct IntentRead {
+    status: Option<String>,
+    last_payment_error: Option<PaymentError>,
+}
+
+/// The error codes of a payment whose issuer's step was left or failed
+/// (https://docs.stripe.com/error-codes, read 2026-12-09): the payer may confirm again on the
+/// invoice's page, so the plan still waits for them.
+static CONFIRMATION_CODES: [&str; 2] = [
+    "authentication_required",
+    "payment_intent_authentication_failure",
+];
+
 /// The payment method types whose events carry the instrument's country: the two [`MethodDetails`] has a field for
 /// (`payment_method_details.card` and `.sepa_debit`; [`event_of`] reads the country from those and nowhere else).
 /// [`Stripe::reports_instrument_country`] answers by this list; azlin-token's `x_delta_money6_8_*` test drives the
@@ -423,6 +461,13 @@ fn event_of(id: &str, created: i64, kind: &str, o: &Object) -> ProviderEvent {
 /// (https://docs.stripe.com/payments/bank-transfers/accept-a-payment).
 fn method_options(method: &str) -> Vec<(&'static str, &'static str)> {
     match method {
+        // a card asks the issuer for a second factor (3-D Secure, PSD2 strong customer
+        // authentication): the contract's one value, for a one-off payment and for the first
+        // payment of a plan alike (https://docs.stripe.com/payments/3d-secure/authentication-flow)
+        "card" => vec![(
+            azlin_contract::CARD_3DS_FIELD,
+            azlin_contract::CARD_3DS_REQUEST,
+        )],
         "wechat_pay" => vec![("payment_method_options[wechat_pay][client]", "web")],
         "customer_balance" => vec![
             ("payment_method_options[customer_balance][funding_type]", "bank_transfer"),
@@ -459,6 +504,20 @@ impl Stripe {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.api)
+    }
+
+    /// Whether `url` may be handed to the payer's app to open: a web address of at most
+    /// [`MAX_PAGE_URL`] characters without spaces or control characters, `https` (the local
+    /// stand-in's own `http` loopback pages only when the API is that stand-in).
+    fn page_url_ok(&self, url: &str) -> bool {
+        let scheme = if self.api.starts_with("http://") {
+            ["https://", "http://"]
+        } else {
+            ["https://", "https://"]
+        };
+        url.len() <= MAX_PAGE_URL
+            && scheme.iter().any(|s| url.starts_with(s))
+            && url.bytes().all(|b| b.is_ascii_graphic())
     }
 
     async fn send(
@@ -986,6 +1045,11 @@ impl ProviderAdapter for Stripe {
             // a failed renewal is retried by Stripe; when it gives up the subscription ends
             "invoice.paid" | "invoice.payment_failed" => (OutcomeKind::Linked, None),
             "customer.subscription.deleted" => (OutcomeKind::RecurringCancelled, None),
+            // the issuer wants the payer (3-D Secure): the renewal's invoice says so, and the
+            // PaymentIntent behind it; nothing is written, the payer's app asks the provider
+            "invoice.payment_action_required" | "payment_intent.requires_action" => {
+                (OutcomeKind::ActionRequired, None)
+            }
             _ => return None,
         };
         let mut o = Outcome::of(ev, kind);
@@ -1037,6 +1101,114 @@ impl ProviderAdapter for Stripe {
                 Err(AdapterError::Refused { code, .. }) if code == "resource_missing" => Ok(()),
                 Err(e) => Err(e),
             }
+        })
+    }
+
+    /// A plan whose latest invoice is open with a PaymentIntent that waits for the issuer's step
+    /// waits for its payer: the invoice's hosted page is where the payer confirms
+    /// (https://docs.stripe.com/billing/subscriptions/overview, "past_due"; the PaymentIntent's
+    /// `requires_action` is the issuer's step, https://docs.stripe.com/payments/paymentintents/lifecycle).
+    /// Three reads, the last two only for a plan that is `past_due` or `unpaid`.
+    fn plan_action<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a Checkout,
+        _now: i64,
+    ) -> BoxFut<'a, Result<PlanAction, AdapterError>> {
+        Box::pin(async move {
+            let Some(sub) = c
+                .mandate_ref
+                .iter()
+                .chain(c.objects.iter())
+                .find(|o| o.starts_with("sub_"))
+                .and_then(|o| clean_id(Some(o.as_str())))
+            else {
+                // the session has not started its plan yet: nothing is due
+                return Ok(PlanAction::Settled);
+            };
+            let plan: PlanRead = match self
+                .send(
+                    http,
+                    s,
+                    "GET",
+                    &format!("/v1/subscriptions/{sub}"),
+                    None,
+                    None,
+                )
+                .await
+            {
+                Ok(v) => serde_json::from_value(v).map_err(AdapterError::answer)?,
+                // gone at the provider: the plan is over
+                Err(AdapterError::Refused { code, .. }) if code == "resource_missing" => {
+                    return Ok(PlanAction::Ended)
+                }
+                Err(e) => return Err(e),
+            };
+            match plan.status.as_deref() {
+                Some("canceled" | "incomplete_expired") => return Ok(PlanAction::Ended),
+                Some("past_due" | "unpaid") => {}
+                _ => return Ok(PlanAction::Settled),
+            }
+            let Some(invoice) = plan
+                .latest_invoice
+                .as_ref()
+                .and_then(|i| clean_id(Some(i.id())))
+            else {
+                return Ok(PlanAction::Settled);
+            };
+            let path = format!("/v1/invoices/{invoice}?expand%5B%5D=payments");
+            let read: InvoiceRead =
+                serde_json::from_value(self.send(http, s, "GET", &path, None, None).await?)
+                    .map_err(AdapterError::answer)?;
+            if read.status.as_deref() != Some("open") {
+                return Ok(PlanAction::Settled);
+            }
+            let intent = read
+                .payments
+                .as_ref()
+                .into_iter()
+                .flat_map(|p| p.data.iter())
+                .filter_map(|p| p.payment.as_ref())
+                .filter_map(|p| p.payment_intent.as_ref())
+                .find_map(|i| clean_id(Some(i.id())).filter(|i| i.starts_with("pi_")));
+            let Some(intent) = intent else {
+                return Ok(PlanAction::Settled);
+            };
+            let path = format!("/v1/payment_intents/{intent}");
+            let pi: IntentRead =
+                serde_json::from_value(self.send(http, s, "GET", &path, None, None).await?)
+                    .map_err(AdapterError::answer)?;
+            // the issuer's step is the payer's to confirm here: the PaymentIntent holds for it
+            // (`requires_action`), or the payer left or failed it and the invoice stays open
+            // (`requires_payment_method` with the issuer's code). A declined card is the
+            // provider's own retry and the payer's renewal: no page is opened for it.
+            let code = pi
+                .last_payment_error
+                .as_ref()
+                .and_then(|e| e.code.as_deref());
+            let asks_the_payer = match pi.status.as_deref() {
+                Some("requires_action") => true,
+                Some("requires_payment_method") => {
+                    code.is_some_and(|c| CONFIRMATION_CODES.contains(&c))
+                }
+                _ => false,
+            };
+            if !asks_the_payer {
+                return Ok(PlanAction::Settled);
+            }
+            let url = read
+                .hosted_invoice_url
+                .as_ref()
+                .map(|u| u.expose_owned())
+                .filter(|u| self.page_url_ok(u))
+                .ok_or(AdapterError::Unsupported(
+                    "the invoice has no usable page for the payer",
+                ))?;
+            Ok(PlanAction::Waiting {
+                since: read.created.unwrap_or(0),
+                url,
+            })
         })
     }
 

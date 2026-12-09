@@ -2276,6 +2276,9 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "checkout", id, "cancel"]) => {
                 providers::routes::cancel(self, id, &req, now).await
             }
+            ("POST", ["v1", "checkout", id, "action"]) => {
+                providers::routes::action(self, id, &req, now).await
+            }
             ("GET", ["v1", "pay", id]) => Ok(payments::pay_page(self.config().dev, id)),
             ("GET", ["return", page]) => Ok(providers::routes::return_page(page)),
             // the pay site's pages (pay.azlin.io, this server's second origin)

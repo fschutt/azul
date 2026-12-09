@@ -72,7 +72,9 @@ pub fn of(method: &str, segs: &[&str]) -> Option<(&'static str, Class)> {
         ["v1", "recovery", "challenge" | "lookup"] => ("recovery", Strict),
         ["v1", "vouchers", "redeem"] => ("voucher", Strict),
         ["v1", "checkout"] => ("checkout", Strict),
-        ["v1", "checkout", _, "pay" | "surface" | "cancel" | "abandon"] => ("pay", Strict),
+        ["v1", "checkout", _, "pay" | "surface" | "cancel" | "abandon" | "action"] => {
+            ("pay", Strict)
+        }
         ["v1", "drives", _, "claim"] => ("claim", Strict),
         ["v1", "drives", _, "lockdown", ..] => ("lockdown", Strict),
         ["v1", "drives", _, "archive", "challenge" | "proof"] => ("archive", Strict),

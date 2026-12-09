@@ -36,6 +36,10 @@ mod pay_pages_tests;
 mod fakes_tests;
 
 #[cfg(test)]
+#[path = "../tests/sca_tests.rs"]
+mod sca_tests;
+
+#[cfg(test)]
 #[path = "../tests/offer_tests.rs"]
 mod offer_tests;
 
@@ -1178,6 +1182,11 @@ pub enum OutcomeKind {
     Restore,
     /// The recurring plan ended at the provider; the months paid stay.
     RecurringCancelled,
+    /// The issuer wants the payer to confirm a payment (3-D Secure): a renewal made without the
+    /// payer, or a first payment the payer has not answered yet. Nothing is written. The
+    /// provider's own state is the one record: the payer's app asks for it
+    /// ([`ProviderAdapter::plan_action`]) and the provider answers with the page to open.
+    ActionRequired,
     /// The provider paid out (or accounted) the money of an earlier payment: its euros are known
     /// now (GoCardless's payout of a payment in another currency).
     Settled,
@@ -1268,6 +1277,36 @@ impl WebhookError {
     /// quotes (a webhook carries the payer's name and address, ARCH27 RF10).
     pub fn malformed(e: impl std::fmt::Display) -> WebhookError {
         WebhookError::Malformed(azlin_proto::scrub::serde_message(&e.to_string()))
+    }
+}
+
+/// Longest web address of a provider's page that is passed on to the payer's app.
+pub const MAX_PAGE_URL: usize = 2048;
+
+/// What the provider says of a recurring plan's latest payment, for the payer's app.
+#[derive(Clone, PartialEq, Eq)]
+pub enum PlanAction {
+    /// Nothing waits for the payer (also what a provider without such a step says).
+    Settled,
+    /// The payer has to confirm a payment. `since` is the provider's time of the invoice (seconds
+    /// since 1970); `url` is the provider's own page, a secret of the payer.
+    Waiting { since: i64, url: String },
+    /// The plan has ended at the provider.
+    Ended,
+}
+
+impl std::fmt::Debug for PlanAction {
+    /// The page's address is never shown: whoever holds it can open the invoice.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PlanAction::Settled => f.write_str("Settled"),
+            PlanAction::Waiting { since, .. } => f
+                .debug_struct("Waiting")
+                .field("since", since)
+                .field("url", &"<hidden>")
+                .finish(),
+            PlanAction::Ended => f.write_str("Ended"),
+        }
     }
 }
 
@@ -1454,6 +1493,19 @@ pub trait ProviderAdapter: Shared {
         c: &'a Checkout,
         now: i64,
     ) -> BoxFut<'a, Result<(), AdapterError>>;
+    /// Whether the provider waits for the payer on a recurring plan's latest payment (the
+    /// issuer's confirmation, 3-D Secure) and where the payer answers. Read fresh at each call:
+    /// the page's address is the payer's secret and is never stored. A provider without such a
+    /// step answers [`PlanAction::Settled`].
+    fn plan_action<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a Checkout,
+        _now: i64,
+    ) -> BoxFut<'a, Result<PlanAction, AdapterError>> {
+        Box::pin(async move { Ok(PlanAction::Settled) })
+    }
     /// The provider's payment a refund of one paid period names: `period`, the period's own id
     /// where the payment side recorded one (a renewal's invoice or payment), else the checkout's
     /// payment among its linked `objects`; none when they name none, an error when they name
