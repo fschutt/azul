@@ -309,8 +309,9 @@ fn a_burst_ahead_of_the_clock_does_not_hold_up_the_silence_of_a_speaker_who_mute
     let run = run(builtin, options(), "en");
     let ana = feed("Ana", 16_000);
     run.add(&ana);
-    // Ten seconds of speech delivered at once (a jitter buffer let go).
-    push(&ana, in_a_room(16_000, tone(16_000, 9_000, 0.05)));
+    // Two and a half seconds of sound delivered at once (a jitter buffer let go). A steady tone longer than the three seconds the noise
+    // floor looks back over would become the floor itself, so the burst stays under it.
+    push(&ana, in_a_room(16_000, tone(16_000, 2_200, 0.05)));
     let _ = run.until(EventKind::Partial);
     // The clock moves 1.8 s: the burst is no credit beyond one second, so 0.8 s of it is a pause.
     run.clock.advance(1_800);

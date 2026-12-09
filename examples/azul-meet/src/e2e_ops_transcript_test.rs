@@ -108,7 +108,7 @@ fn the_sample_transcript_gives_notes_with_a_decision_an_action_and_a_question() 
     let _words = crate::l10n::in_english();
     let s = call();
     let chat = store::chat_lines(s.chats.get("release-night").expect("the sample room").messages());
-    let out = write_notes::compose("Release night", SAMPLE_TRANSCRIPT, Some(&chat)).expect("notes");
+    let out = write_notes::write_notes("Release night", SAMPLE_TRANSCRIPT, Some(&chat), None, &|| false).expect("notes");
     assert!(!out.empty);
     assert!(out.markdown.contains("We decided to publish the release on Thursday"), "{}", out.markdown);
     assert!(out.markdown.contains("I will check the sizes"), "{}", out.markdown);

@@ -102,7 +102,7 @@ fn a_meeting_id_that_is_no_folder_name_is_made_into_one_and_the_file_stays_in_th
 #[test]
 fn the_thread_picks_the_decisions_the_actions_and_the_open_questions_by_their_cue_words() {
     let _words = crate::l10n::in_english();
-    let out = compose("Release night", TRANSCRIPT, None).expect("notes");
+    let out = write_notes("Release night", TRANSCRIPT, None, None, &|| false).expect("notes");
     assert!(!out.empty);
     assert!(out.markdown.starts_with("# Release night"), "{}", out.markdown);
     assert!(out.markdown.contains("We decided to publish the release on Thursday"), "{}", out.markdown);
@@ -115,11 +115,11 @@ fn the_thread_picks_the_decisions_the_actions_and_the_open_questions_by_their_cu
 fn the_links_of_the_chat_are_listed_and_nothing_is_said_of_a_meeting_nobody_spoke_in() {
     let _words = crate::l10n::in_english();
     let chat = "{\"id\":\"00000000000000000000000000000001\",\"name\":\"Anna\",\"text\":\"The notes: https://example.org/notes\",\"mine\":false,\"ts\":1}\n";
-    let out = compose("Release night", TRANSCRIPT, Some(chat)).expect("notes");
+    let out = write_notes("Release night", TRANSCRIPT, Some(chat), None, &|| false).expect("notes");
     assert!(out.markdown.contains("https://example.org/notes"), "{}", out.markdown);
-    let none = compose("Release night", "", None).expect("notes");
+    let none = write_notes("Release night", "", None, None, &|| false).expect("notes");
     assert!(none.empty);
-    let garbage = compose("Release night", "not json\n{\"t0_us\":\"x\"}\n", None).expect("notes");
+    let garbage = write_notes("Release night", "not json\n{\"t0_us\":\"x\"}\n", None, None, &|| false).expect("notes");
     assert!(garbage.empty, "lines that are no lines of a transcript are not one");
 }
 
@@ -127,7 +127,7 @@ fn the_links_of_the_chat_are_listed_and_nothing_is_said_of_a_meeting_nobody_spok
 fn the_notes_are_written_in_the_language_of_the_thread() {
     let _words = crate::l10n::in_english();
     let _language = azul_appkit::l10n::set_locale("de-DE");
-    let out = compose("Release night", TRANSCRIPT, None).expect("notes");
+    let out = write_notes("Release night", TRANSCRIPT, None, None, &|| false).expect("notes");
     assert!(out.markdown.contains(&t("ai-summary-heading-decisions")));
     assert_ne!(t("ai-summary-heading-decisions"), {
         let _language = azul_appkit::l10n::set_locale("en-US");
@@ -181,8 +181,8 @@ fn a_call_that_begins_stops_the_run_that_goes_on_and_a_run_that_is_over_is_left_
 #[test]
 fn the_thread_leaves_the_work_when_the_flag_is_set_and_a_stopped_run_writes_nothing() {
     let _words = crate::l10n::in_english();
-    assert_eq!(compose_until("Release night", TRANSCRIPT, None, &|| true), Err(Failure::Stopped));
-    assert!(compose_until("Release night", TRANSCRIPT, None, &|| false).is_ok());
+    assert_eq!(write_notes("Release night", TRANSCRIPT, None, None, &|| true), Err(Failure::Stopped));
+    assert!(write_notes("Release night", TRANSCRIPT, None, None, &|| false).is_ok());
     let done = finished("room-1", Err(Failure::Stopped), true);
     assert_eq!(done.file, None, "the notes an earlier run wrote stay as they are");
     assert!(done.excerpt.is_empty());

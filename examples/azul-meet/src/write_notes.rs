@@ -191,27 +191,6 @@ pub(crate) fn excerpt(markdown: &str) -> Vec<String> {
         .collect()
 }
 
-/// The notes from the texts of the two files, on the calling thread: the key sentences, in the language of the thread.
-///
-/// # Errors
-///
-/// The words of why the notes could not be written.
-pub(crate) fn compose(title: &str, transcript: &str, chat: Option<&str>) -> Result<Output, String> {
-    compose_until(title, transcript, chat, &|| false).map_err(|failure| match failure {
-        Failure::Stopped => t("azmeet-notes-stopped"),
-        Failure::Failed(why) => why,
-    })
-}
-
-/// [`compose`], which `stop` ends between its steps.
-///
-/// # Errors
-///
-/// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
-pub(crate) fn compose_until(title: &str, transcript: &str, chat: Option<&str>, stop: &dyn Fn() -> bool) -> Result<Output, Failure> {
-    write_notes(title, transcript, chat, None, stop)
-}
-
 /// The writer for the notes: the model when the device has a generator, else the key sentences.
 fn writer(generator: Option<&mut dyn Generator>) -> Writer<'_> {
     match generator {
@@ -266,7 +245,8 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
         Inputs::Texts { transcript, chat } => (Some(transcript.clone()), chat.clone()),
     };
     let stop = job.stop.clone();
-    let result = compose_until(&job.title, &transcript.unwrap_or_default(), chat.as_deref(), &move || stop.load(Ordering::Relaxed));
+    // No generator is configured on this device yet: the key sentences, in the language of the thread.
+    let result = write_notes(&job.title, &transcript.unwrap_or_default(), chat.as_deref(), None, &move || stop.load(Ordering::Relaxed));
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
         RefAny::new(Done { meeting: job.meeting, result }),
