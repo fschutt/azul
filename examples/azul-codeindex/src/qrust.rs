@@ -369,7 +369,7 @@ impl<'a> View<'a> {
         let Some(f) = site.fn_item else { return Vec::new() };
         let it = self.cur.get().items[f as usize];
         let mut l = fn_locals(self, cx, &it, &site.self_ty);
-        l.retain(|x| (x.start as usize) < cx.off || x.param);
+        l.retain(|x| (x.start as usize) <= cx.off || x.param);
         l
     }
 
@@ -551,6 +551,11 @@ impl<'a> View<'a> {
     pub fn rust_lookup(&self, cx: &Cx, site: &Site, ti: usize) -> (Vec<Hit>, bool) {
         let name = cx.text(ti).to_string();
         let mut hits: Vec<Hit> = Vec::new();
+        if self.cur_root.is_some() {
+            if let Some(g) = self.declared_at(cx.toks[ti].start) {
+                return (vec![Hit::Def(Def::Item(g))], true);
+            }
+        }
         // a macro call
         if cx.is_punct(ti + 1, b'!') && ti >= 1 && !cx.is_punct(ti - 1, b'.') {
             let mut v: Vec<GRef> = self.by_name_all(&name).into_iter().filter(|g| self.item(*g).kind == Kind::Macro).collect();
@@ -626,7 +631,7 @@ impl<'a> View<'a> {
             _ => {}
         }
         let locals = self.rust_locals_at(cx, site);
-        if let Some(l) = locals.iter().rev().find(|l| l.name == name && ((l.start as usize) < cx.off || l.param)) {
+        if let Some(l) = locals.iter().rev().find(|l| l.name == name && ((l.start as usize) <= cx.off || l.param)) {
             // the cursor on the binding itself still answers with the binding
             return (vec![Hit::Local(l.clone())], true);
         }
@@ -678,6 +683,13 @@ impl<'a> View<'a> {
         }
         let ranked = self.rank_refs(site, v);
         (ranked.into_iter().map(|g| Hit::Def(Def::Item(g))).collect(), false)
+    }
+
+    /// The item of the buffer whose name starts at byte `start`: the cursor is on a declaration.
+    pub fn declared_at(&self, start: u32) -> Option<GRef> {
+        let s = self.cur.get();
+        let i = s.items.iter().position(|it| it.name != 0 && it.name_start == start && it.kind != Kind::Impl)?;
+        Some(GRef { root: self.cur_root.unwrap_or(0) as u32, file: self.cur_fid, item: i as u32 })
     }
 
     /// The item sits at the top of a file or directly in a module (not in an impl, trait, enum or body).

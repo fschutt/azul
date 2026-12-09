@@ -55,7 +55,7 @@ impl<'a> View<'a> {
         let Some(f) = site.fn_item else { return Vec::new() };
         let it = self.cur.get().items[f as usize];
         let mut l = fn_locals(self, cx, &it, "");
-        l.retain(|x| (x.start as usize) < cx.off || x.param);
+        l.retain(|x| (x.start as usize) <= cx.off || x.param);
         l
     }
 
@@ -223,7 +223,11 @@ impl<'a> View<'a> {
                     return self.go_member_type(site, &owner, name, false);
                 }
                 if let Some(l) = locals.iter().rev().find(|l| l.name == name) {
-                    return if l.ty.is_empty() { None } else { Some(l.ty.clone()) };
+                    if !l.ty.is_empty() {
+                        return Some(l.ty.clone());
+                    }
+                    let (q, f) = l.init.as_ref()?;
+                    return self.go_call_result(site, q, f);
                 }
                 None
             }
@@ -281,6 +285,22 @@ impl<'a> View<'a> {
         }
     }
 
+    /// The result type of the call `q.f(..)` (`q` an import name) or `f(..)` in the package.
+    pub fn go_call_result(&self, site: &GoSite, q: &str, f: &str) -> Option<String> {
+        let pk: Vec<(u32, u32)> = if q.is_empty() {
+            site.pkgs.iter().map(|p| (site.root, *p)).collect()
+        } else {
+            let (_, path, _) = self.go_imports().into_iter().find(|(n, _, _)| n == q)?;
+            self.go_pkgs_of_import(site, &path)
+        };
+        for g in self.go_pkg_items(&pk, f, !q.is_empty()) {
+            if self.item(g).kind == Kind::Fn && self.item(g).extra != 0 {
+                return Some(self.extra(g).to_string());
+            }
+        }
+        None
+    }
+
     pub fn go_member_type(&self, site: &GoSite, owner: &str, name: &str, call: bool) -> Option<String> {
         let mut found = Vec::new();
         self.go_members(site, owner, name, 0, &mut found);
@@ -303,6 +323,11 @@ impl<'a> View<'a> {
 
     pub fn go_lookup(&self, cx: &Cx, site: &GoSite, ti: usize) -> (Vec<Hit>, bool) {
         let name = cx.text(ti).to_string();
+        if self.cur_root.is_some() {
+            if let Some(g) = self.declared_at(cx.toks[ti].start) {
+                return (vec![Hit::Def(Def::Item(g))], true);
+            }
+        }
         let imports = self.go_imports();
         let here: Vec<(u32, u32)> = site.pkgs.iter().map(|p| (site.root, *p)).collect();
         let locals = self.go_locals_at(cx, site);

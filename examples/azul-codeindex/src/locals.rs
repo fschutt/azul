@@ -468,12 +468,13 @@ pub fn go_locals(src: &[u8], toks: &[Tok], a: usize, b: usize) -> Vec<Local> {
             }
             names.reverse();
             let init = go_init_type(src, toks, i + 1, b);
+            let hint = if init.is_empty() { go_call_hint(src, toks, i + 1, b) } else { None };
             let single = names.len() == 1;
             for n in names {
                 if text(src, &toks[n]) == "_" {
                     continue;
                 }
-                out.push(mk(src, &toks[n], if single { init.clone() } else { String::new() }, None, false));
+                out.push(mk(src, &toks[n], if single { init.clone() } else { String::new() }, if single { hint.clone() } else { None }, false));
             }
         } else if t.kind == T::Ident {
             match text(src, t) {
@@ -521,18 +522,20 @@ fn var_spec(src: &[u8], toks: &[Tok], a: usize, b: usize, out: &mut Vec<Local>) 
         }
     }
     let ty = if k < b && !(toks[k].kind == T::Punct && toks[k].ch == b'=') { go_type_base(src, toks, k, b) } else { String::new() };
+    let eq = (0..b - a).find(|d| toks[a + d].kind == T::Punct && toks[a + d].ch == b'=').map(|d| a + d + 1);
     let ty = if ty.is_empty() {
-        match (0..b - a).find(|d| toks[a + d].kind == T::Punct && toks[a + d].ch == b'=') {
-            Some(d) => go_init_type(src, toks, a + d + 1, b),
+        match eq {
+            Some(e) => go_init_type(src, toks, e, b),
             None => ty,
         }
     } else {
         ty
     };
+    let hint = if ty.is_empty() { eq.and_then(|e| go_call_hint(src, toks, e, b)) } else { None };
     let single = names.len() == 1;
     for n in names {
         if text(src, &toks[n]) != "_" {
-            out.push(mk(src, &toks[n], if single { ty.clone() } else { String::new() }, None, false));
+            out.push(mk(src, &toks[n], if single { ty.clone() } else { String::new() }, if single { hint.clone() } else { None }, false));
         }
     }
 }
@@ -566,6 +569,23 @@ fn go_init_type(src: &[u8], toks: &[Tok], mut i: usize, b: usize) -> String {
         }
     }
     String::new()
+}
+
+/// `pkg.Func(..)` gives (`pkg`, `Func`), `Func(..)` gives (``, `Func`): the call whose result types the binding.
+fn go_call_hint(src: &[u8], toks: &[Tok], mut i: usize, b: usize) -> Option<(String, String)> {
+    while i < b && toks[i].kind == T::Punct && (toks[i].ch == b'&' || toks[i].ch == b'*') {
+        i += 1;
+    }
+    if i >= b || toks[i].kind != T::Ident {
+        return None;
+    }
+    if i + 3 < b && toks[i + 1].kind == T::Punct && toks[i + 1].ch == b'.' && toks[i + 2].kind == T::Ident && toks[i + 3].kind == T::Punct && toks[i + 3].ch == b'(' {
+        return Some((text(src, &toks[i]).to_string(), text(src, &toks[i + 2]).to_string()));
+    }
+    if i + 1 < b && toks[i + 1].kind == T::Punct && toks[i + 1].ch == b'(' {
+        return Some((String::new(), text(src, &toks[i]).to_string()));
+    }
+    None
 }
 
 /// Go parameters in tokens `a..b` (inside the parentheses): `a, b int`, `x *T`, `ctx context.Context`.

@@ -13,6 +13,11 @@
 //! - `CargoJson`: the stdout of `cargo check/build/clippy --message-format=json`, line by line.
 //!   A `compiler-message` is one `Diagnostic` at its primary span. Its children (notes and helps)
 //!   stay in `rendered`. The stderr lines of cargo come out as `Text`.
+//! - `CargoTestText`: the plain text of `cargo test` and `cargo run`. A panic (`thread 'x' panicked
+//!   at file:line:col:` and its message) is one `Diagnostic` with source `test` and the test name as
+//!   code. The plain text diagnostics of rustc (`error[E0308]: msg` and ` --> file:l:c`) are
+//!   diagnostics with source `rustc` or `clippy`. All other lines are `Text`. In `CargoJson` the
+//!   lines that are not JSON are checked for panics in the same way.
 //! - `GoText`: `go build` and `go vet`. `# pkg` headers and tab lines are handled.
 //! - `GoTestText`: the plain output of `go test` (also with `-v`).
 //! - `GolangciJson`: the JSON of `golangci-lint run --out-format json`. It is read in `finish`.
@@ -77,6 +82,8 @@ pub enum Format {
     GoText,
     GolangciJson,
     GoTestText,
+    /// Plain `cargo test` or `cargo run` output (no JSON).
+    CargoTestText,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +112,36 @@ struct PanicState {
     last_func: Option<String>,
 }
 
+/// A panic of a Rust test run (or program), while its message lines are read.
+struct CargoPanic {
+    code: String,
+    file: String,
+    line: u32,
+    column: u32,
+    header: String,
+    message: Vec<String>,
+    /// The old form `panicked at 'msg', file:l:c`: the location comes after the message.
+    old: bool,
+}
+
+/// A rustc diagnostic in plain text, while its lines are read.
+struct RustText {
+    severity: Severity,
+    code: String,
+    source: &'static str,
+    message: String,
+    file: String,
+    line: u32,
+    column: u32,
+    end_column: u32,
+    /// The column of the ` --> ` line, in characters.
+    char_column: u32,
+    has_location: bool,
+    refined: bool,
+    source_line: Option<String>,
+    lines: Vec<String>,
+}
+
 /// Feeds on the lines of one run. Make one per run.
 pub struct LineParser {
     format: Format,
@@ -123,6 +160,10 @@ pub struct LineParser {
     json_started: bool,
     json_buf: String,
     json_over: bool,
+    // cargo test text
+    cpanic: Option<CargoPanic>,
+    csection: Option<String>,
+    rtext: Option<RustText>,
 }
 
 impl LineParser {
@@ -142,6 +183,9 @@ impl LineParser {
             json_started: false,
             json_buf: String::new(),
             json_over: false,
+            cpanic: None,
+            csection: None,
+            rtext: None,
         }
     }
 
@@ -161,6 +205,11 @@ impl LineParser {
                 self.gotest_line(&clean, &mut out);
             }
             Format::GolangciJson => self.golangci_line(line, is_stderr, &mut out),
+            Format::CargoTestText => {
+                let clean = strip_ansi(line);
+                out.push(Event::Text(cut(&clean)));
+                self.rust_test_text(&clean, &mut out, true);
+            }
         }
         out
     }
@@ -174,7 +223,10 @@ impl LineParser {
         if !self.finished {
             self.finished = true;
             match self.format {
-                Format::CargoJson => {}
+                Format::CargoJson | Format::CargoTestText => {
+                    self.finish_cpanic(&mut out);
+                    self.flush_rust_text(&mut out);
+                }
                 Format::GoText => self.flush_pending(&mut out),
                 Format::GoTestText => self.gotest_finish(&mut out),
                 Format::GolangciJson => self.golangci_finish(&mut out),
@@ -215,13 +267,13 @@ impl LineParser {
     fn cargo_line(&mut self, line: &str, is_stderr: bool, out: &mut Vec<Event>) {
         let t = line.trim();
         if is_stderr || !t.starts_with('{') || t.len() > MAX_JSON_LINE_BYTES {
-            out.push(Event::Text(cut(line)));
+            self.cargo_other_line(line, out);
             return;
         }
         let doc = match json::parse(t) {
             Ok(doc) => doc,
             Err(_) => {
-                out.push(Event::Text(cut(line)));
+                self.cargo_other_line(line, out);
                 return;
             }
         };
@@ -233,6 +285,13 @@ impl LineParser {
             Some("compiler-artifact") | Some("build-finished") | Some("build-script-executed") => {}
             _ => out.push(Event::Text(cut(line))),
         }
+    }
+
+    /// A line of a `CargoJson` run that is not a cargo message: text, and maybe a test panic.
+    fn cargo_other_line(&mut self, line: &str, out: &mut Vec<Event>) {
+        out.push(Event::Text(cut(line)));
+        let clean = strip_ansi(line);
+        self.rust_test_text(&clean, out, false);
     }
 
     fn cargo_message(&mut self, msg: &Json, out: &mut Vec<Event>) {
@@ -280,6 +339,222 @@ impl LineParser {
         };
         if self.emit(diag, out) {
             push_rendered(&rendered, out);
+        }
+    }
+
+    // ---------------------------------------------------------------- cargo test text
+
+    /// The part of the cargo output that is not JSON: the panics of tests and, with `rustc_text`,
+    /// the plain text diagnostics of rustc.
+    fn rust_test_text(&mut self, line: &str, out: &mut Vec<Event>, rustc_text: bool) {
+        if self.cpanic.is_some() && self.cpanic_line(line, out) {
+            return;
+        }
+        if let Some(name) = line.strip_prefix("---- ").and_then(|r| r.strip_suffix(" stdout ----")) {
+            self.flush_rust_text(out);
+            self.csection = Some(name.to_owned());
+            return;
+        }
+        if line == "failures:" || line.starts_with("test result:") {
+            self.flush_rust_text(out);
+            self.csection = None;
+            return;
+        }
+        let is_test_line = line.starts_with("test ") && line.contains(" ... ");
+        if is_test_line || line.starts_with("running ") {
+            self.flush_rust_text(out);
+        }
+        // With --nocapture the panic follows `test a::b ... ` on the same line.
+        let candidate = if is_test_line { line.split_once(" ... ").map(|(_, tail)| tail).unwrap_or(line) } else { line };
+        if let Some((thread, rest)) = parse_panic_header(candidate) {
+            self.start_cpanic(thread, rest, candidate, out);
+            return;
+        }
+        if is_test_line {
+            return;
+        }
+        if rustc_text {
+            self.rust_text_line(line, out);
+        }
+    }
+
+    fn start_cpanic(&mut self, thread: &str, rest: &str, header: &str, out: &mut Vec<Event>) {
+        self.flush_rust_text(out);
+        self.finish_cpanic(out);
+        let code = match &self.csection {
+            Some(s) => s.clone(),
+            None if thread == "main" || thread == "<unnamed>" => String::new(),
+            None => thread.to_owned(),
+        };
+        let mut p = CargoPanic {
+            code,
+            file: String::new(),
+            line: 0,
+            column: 0,
+            header: header.to_owned(),
+            message: Vec::new(),
+            old: false,
+        };
+        if let Some((f, l, c)) = rest.strip_suffix(':').and_then(parse_loc) {
+            p.file = f.to_owned();
+            p.line = l;
+            p.column = c;
+            self.cpanic = Some(p);
+        } else if let Some(after) = rest.strip_prefix('\'') {
+            if let Some((msg, f, l, c)) = split_old_panic(after) {
+                p.message.push(msg.to_owned());
+                p.file = f.to_owned();
+                p.line = l;
+                p.column = c;
+                self.cpanic = Some(p);
+                self.finish_cpanic(out);
+            } else {
+                p.message.push(after.to_owned());
+                p.old = true;
+                self.cpanic = Some(p);
+            }
+        } else if let Some((f, l, c)) = parse_loc(rest) {
+            p.file = f.to_owned();
+            p.line = l;
+            p.column = c;
+            self.cpanic = Some(p);
+            self.finish_cpanic(out);
+        }
+    }
+
+    /// Reads a line while a panic is open. Gives true when the line was used up by the panic.
+    fn cpanic_line(&mut self, line: &str, out: &mut Vec<Event>) -> bool {
+        // 0 = keep reading, 1 = finish (line used), 2 = finish (line goes on), 3 = drop (line goes on)
+        let mut step = 0;
+        if let Some(p) = self.cpanic.as_mut() {
+            if p.old {
+                if let Some((msg, f, l, c)) = split_old_panic(line) {
+                    p.message.push(msg.to_owned());
+                    p.file = f.to_owned();
+                    p.line = l;
+                    p.column = c;
+                    step = 1;
+                } else if p.message.len() >= MAX_PANIC_LINES {
+                    step = 3;
+                } else {
+                    p.message.push(line.to_owned());
+                }
+            } else if line.is_empty() {
+                step = 1;
+            } else if line.starts_with("note: run with")
+                || line.starts_with("stack backtrace:")
+                || line.starts_with("---- ")
+                || line == "failures:"
+                || line.starts_with("test result:")
+                || parse_panic_header(line).is_some()
+                || p.message.len() >= MAX_PANIC_LINES
+            {
+                step = 2;
+            } else {
+                p.message.push(line.to_owned());
+            }
+        }
+        match step {
+            1 => {
+                self.finish_cpanic(out);
+                true
+            }
+            2 => {
+                self.finish_cpanic(out);
+                false
+            }
+            3 => {
+                self.cpanic = None;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    fn finish_cpanic(&mut self, out: &mut Vec<Event>) {
+        let p = match self.cpanic.take() {
+            Some(p) => p,
+            None => return,
+        };
+        let message = p.message.join("\n");
+        let message = message.trim_end();
+        let mut rendered = p.header;
+        if !message.is_empty() {
+            rendered.push('\n');
+            rendered.push_str(message);
+        }
+        let diag = Diagnostic {
+            severity: Severity::Error,
+            file: p.file,
+            line: p.line,
+            column: p.column,
+            end_line: 0,
+            end_column: 0,
+            code: p.code,
+            message: cap_message(message),
+            rendered,
+            source: "test",
+        };
+        self.emit(diag, out);
+    }
+
+    /// A line of plain rustc output. A new header ends the diagnostic before it.
+    fn rust_text_line(&mut self, line: &str, out: &mut Vec<Event>) {
+        if line.trim().is_empty() {
+            self.flush_rust_text(out);
+            return;
+        }
+        if let Some((severity, code, message)) = parse_rustc_header(line) {
+            match severity {
+                Severity::Error | Severity::Warning => {
+                    self.flush_rust_text(out);
+                    if is_closing_text(message) {
+                        return;
+                    }
+                    self.rtext = Some(RustText {
+                        severity,
+                        code: code.to_owned(),
+                        source: if code.starts_with("clippy::") { "clippy" } else { "rustc" },
+                        message: cap_message(message),
+                        file: String::new(),
+                        line: 0,
+                        column: 0,
+                        end_column: 0,
+                        char_column: 0,
+                        has_location: false,
+                        refined: false,
+                        source_line: None,
+                        lines: vec![line.to_owned()],
+                    });
+                }
+                Severity::Note | Severity::Help => {
+                    if let Some(r) = self.rtext.as_mut() {
+                        r.add_line(line);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(r) = self.rtext.as_mut() {
+            r.add_line(line);
+        }
+    }
+
+    fn flush_rust_text(&mut self, out: &mut Vec<Event>) {
+        if let Some(r) = self.rtext.take() {
+            let diag = Diagnostic {
+                severity: r.severity,
+                file: r.file,
+                line: r.line,
+                column: r.column,
+                end_line: if r.end_column > 0 { r.line } else { 0 },
+                end_column: r.end_column,
+                code: r.code,
+                message: r.message,
+                rendered: r.lines.join("\n"),
+                source: r.source,
+            };
+            self.emit(diag, out);
         }
     }
 
@@ -721,6 +996,164 @@ fn strip_ansi(line: &str) -> Cow<'_, str> {
     }
     out.push_str(line.get(seg..).unwrap_or(""));
     Cow::Owned(out)
+}
+
+// -------------------------------------------------------------------- rust text
+
+impl RustText {
+    /// Takes a line of the diagnostic: the location, the code of the lint, the source line and its
+    /// underline (they give the byte column and the end of the range).
+    fn add_line(&mut self, line: &str) {
+        if self.lines.len() < MAX_PANIC_LINES {
+            self.lines.push(line.to_owned());
+        }
+        let t = line.trim_start();
+        if !self.has_location {
+            if let Some(loc) = t.strip_prefix("--> ") {
+                if let Some((f, l, c)) = parse_loc(loc.trim_end()) {
+                    self.file = f.to_owned();
+                    self.line = l;
+                    self.column = c;
+                    self.char_column = c;
+                    self.has_location = true;
+                }
+            }
+            return;
+        }
+        if self.code.is_empty() {
+            if let Some(rest) = t.strip_prefix("= note: `#[") {
+                if let Some((kind, after)) = rest.split_once('(') {
+                    if matches!(kind, "warn" | "deny" | "forbid") {
+                        if let Some(name) = after.split(')').next() {
+                            self.code = name.to_owned();
+                            if name.starts_with("clippy::") {
+                                self.source = "clippy";
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if self.refined {
+            return;
+        }
+        if let Some((num, content)) = split_gutter(line) {
+            match num {
+                Some(n) if n == self.line && self.source_line.is_none() => {
+                    self.column = byte_column(Some(content), self.char_column);
+                    self.source_line = Some(content.to_owned());
+                }
+                None => {
+                    if let Some(src) = &self.source_line {
+                        if let Some(start) = content.chars().position(|c| c == '^') {
+                            if start + 1 == self.char_column as usize {
+                                let run = content.chars().skip(start).take_while(|c| *c == '^').count();
+                                self.end_column = byte_column(Some(src), self.char_column + run as u32);
+                                self.refined = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `thread 'name' panicked at REST`. Gives the thread name and REST. A thread id after the name
+/// (`thread 'main' (4242) panicked at`) is skipped.
+fn parse_panic_header(line: &str) -> Option<(&str, &str)> {
+    let rest = line.strip_prefix("thread '")?;
+    let idx = rest.find(" panicked at ")?;
+    let mut head = rest.get(..idx)?;
+    if head.ends_with(')') {
+        if let Some(open) = head.rfind(" (") {
+            let id = head.get(open + 2..head.len() - 1)?;
+            if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+                head = head.get(..open)?;
+            }
+        }
+    }
+    let name = head.strip_suffix('\'')?;
+    let after = rest.get(idx + " panicked at ".len()..)?;
+    Some((name, after))
+}
+
+/// `path:line:col` (the path may hold colons, as `C:\x`).
+fn parse_loc(text: &str) -> Option<(&str, u32, u32)> {
+    let mut parts = text.rsplitn(3, ':');
+    let col = parts.next()?;
+    let line = parts.next()?;
+    let path = parts.next()?;
+    if path.is_empty() {
+        return None;
+    }
+    let (c, ce) = read_digits(col.as_bytes(), 0)?;
+    let (l, le) = read_digits(line.as_bytes(), 0)?;
+    if ce != col.len() || le != line.len() {
+        return None;
+    }
+    Some((path, l, c))
+}
+
+/// The end of the old panic form: `msg', path:line:col`. Gives the message and the location.
+fn split_old_panic(text: &str) -> Option<(&str, &str, u32, u32)> {
+    let mut end = text.len();
+    loop {
+        let pos = text.get(..end)?.rfind("', ")?;
+        if let Some((f, l, c)) = parse_loc(text.get(pos + 3..)?.trim_end()) {
+            return Some((text.get(..pos)?, f, l, c));
+        }
+        end = pos;
+    }
+}
+
+/// The header of a plain rustc diagnostic: `error[E0308]: message`, `warning: message`.
+fn parse_rustc_header(line: &str) -> Option<(Severity, &str, &str)> {
+    let (severity, rest) = if let Some(r) = line.strip_prefix("error") {
+        (Severity::Error, r)
+    } else if let Some(r) = line.strip_prefix("warning") {
+        (Severity::Warning, r)
+    } else if let Some(r) = line.strip_prefix("note") {
+        (Severity::Note, r)
+    } else if let Some(r) = line.strip_prefix("help") {
+        (Severity::Help, r)
+    } else {
+        return None;
+    };
+    let (code, rest) = match rest.strip_prefix('[') {
+        Some(r) => {
+            let end = r.find(']')?;
+            (r.get(..end)?, r.get(end + 1..)?)
+        }
+        None => ("", rest),
+    };
+    if !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
+        return None;
+    }
+    let message = rest.strip_prefix(": ")?;
+    Some((severity, code, message))
+}
+
+/// The closing lines of cargo's plain output are no findings: the summary of rustc, "could not
+/// compile", "test failed, to rerun", "`pkg` (lib) generated 2 warnings".
+fn is_closing_text(message: &str) -> bool {
+    is_summary_message(message)
+        || message.starts_with("test failed")
+        || message.starts_with("process didn't exit successfully")
+        || (message.starts_with('`') && message.contains(" generated "))
+}
+
+/// A line of a code snippet: `12 |     source` gives (Some(12), source), `   |   ^^^` gives
+/// (None, "  ^^^").
+fn split_gutter(line: &str) -> Option<(Option<u32>, &str)> {
+    let t = line.trim_start_matches(' ');
+    let digits = t.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let num = if digits > 0 { Some(t.get(..digits)?.parse::<u32>().ok()?) } else { None };
+    let rest = t.get(digits..)?;
+    let rest = if digits > 0 { rest.strip_prefix(' ')? } else { rest };
+    let content = rest.strip_prefix('|')?;
+    Some((num, content.strip_prefix(' ').unwrap_or(content)))
 }
 
 // -------------------------------------------------------------------- rustc

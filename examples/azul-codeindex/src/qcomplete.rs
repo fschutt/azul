@@ -150,8 +150,12 @@ impl<'a> View<'a> {
                 }
             }
         }
+        let here = crate::cargo::parent_dir_of(&self.rel).to_string();
         for g in gs {
             let it = self.item(g);
+            if self.lang == Lang::Go && !is_exported(self.scan(g.root, g.file).strings.get(it.name)) && crate::cargo::parent_dir_of(&self.rel_of(g.root, g.file)) != here {
+                continue;
+            }
             let ok = match self.lang {
                 Lang::Rust => it.kind == Kind::Field || (it.kind == Kind::Fn && it.has(F_HAS_SELF)),
                 Lang::Go => matches!(it.kind, Kind::Field | Kind::Method | Kind::IfaceMethod),
@@ -238,6 +242,9 @@ pub(crate) fn complete(ix: &Index, path: &Path, line: u32, col: u32, text: &str,
     let off = offset_of(text, line, col);
     let cx = Cx::new(v.lang, text, off, &ix.limits);
     // inside a string, a char or a comment there is nothing to complete
+    if cx.in_comment() {
+        return Vec::new();
+    }
     for t in &cx.toks {
         if (t.start as usize) < off && off < t.end as usize && matches!(t.kind, T::Str | T::Char | T::DocOuter | T::DocInner) {
             return Vec::new();
@@ -249,7 +256,7 @@ pub(crate) fn complete(ix: &Index, path: &Path, line: u32, col: u32, text: &str,
     let (prefix, prev): (String, Option<usize>) = match cx.ti {
         Some(t) => {
             let a = cx.toks[t].start as usize;
-            (text[a..off.max(a)].to_string(), t.checked_sub(1))
+            (text.get(a..off.max(a)).unwrap_or("").to_string(), t.checked_sub(1))
         }
         None => (String::new(), cx.after.checked_sub(1)),
     };
@@ -263,9 +270,11 @@ pub(crate) fn complete(ix: &Index, path: &Path, line: u32, col: u32, text: &str,
                 let p = prev.unwrap_or(0);
                 let locals = v.rust_locals_at(&cx, &site);
                 let ty = if p >= 1 { v.rust_expr_type(&cx, &site, &locals, p - 1, 0) } else { None };
-                match ty {
-                    Some(t) => v.member_names(&t, &mut cands),
-                    None => v.member_names_anywhere(&prefix, &cx, &mut cands),
+                if let Some(t) = &ty {
+                    v.member_names(t, &mut cands);
+                }
+                if cands.is_empty() {
+                    v.member_names_anywhere(&prefix, &cx, &mut cands);
                 }
             } else if after_path {
                 let p = prev.unwrap_or(0);
@@ -343,9 +352,11 @@ pub(crate) fn complete(ix: &Index, path: &Path, line: u32, col: u32, text: &str,
                 }
                 if !done {
                     let ty = if p >= 1 { v.go_expr_type(&cx, &site, &locals, p - 1, 0) } else { None };
-                    match ty {
-                        Some(t) => v.member_names(&t, &mut cands),
-                        None => v.member_names_anywhere(&prefix, &cx, &mut cands),
+                    if let Some(t) = &ty {
+                        v.member_names(t, &mut cands);
+                    }
+                    if cands.is_empty() {
+                        v.member_names_anywhere(&prefix, &cx, &mut cands);
                     }
                 }
             } else if !after_path {

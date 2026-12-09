@@ -277,6 +277,7 @@ impl Index {
         let dkind = def.map(|g| v.item(g).kind);
         let lang = v.lang;
         let limits = self.limits;
+        let decl_start: Option<(u32, u32, u32)> = def.map(|g| (g.root, g.file, v.item(g).name_start));
         let scan_file = |root: u32, file: u32, src: &[u8]| -> Vec<(u32, u32)> {
             let mut res = Vec::new();
             if !contains(src, name.as_bytes()) {
@@ -289,8 +290,24 @@ impl Index {
                 }
                 let after_dot = k > 0 && toks[k - 1].kind == T::Punct && toks[k - 1].ch == b'.';
                 let after_path = k > 0 && toks[k - 1].kind == T::PathSep;
-                let ok = if member {
-                    after_dot || after_path
+                let is_decl = decl_start == Some((root, file, t.start));
+                let ok = if is_decl {
+                    true
+                } else if member {
+                    let next_is_call = toks.get(k + 1).map(|n| n.kind == T::Punct && n.ch == b'(' || n.kind == T::PathSep).unwrap_or(false);
+                    let callable = matches!(dkind, Some(Kind::Fn) | Some(Kind::Method) | Some(Kind::IfaceMethod));
+                    if after_path {
+                        true
+                    } else if after_dot {
+                        // a method is called, a field is not
+                        if callable {
+                            next_is_call
+                        } else {
+                            !next_is_call
+                        }
+                    } else {
+                        false
+                    }
                 } else if lang == Lang::Rust {
                     !after_dot
                 } else {
@@ -301,10 +318,22 @@ impl Index {
                     res.push((t.line, t.col as u32));
                 }
             }
-            let _ = (root, file);
             res
         };
+        if v.cur_root.is_none() {
+            // a buffer outside every root: only the buffer
+            for (l, c) in scan_file(0, u32::MAX, text.as_bytes()) {
+                out.push(Location { path: path.to_path_buf(), line: l, column: c, end_line: l, kind: dkind.map(LocKind::Item).unwrap_or(LocKind::Local), name: name.clone(), container: String::new(), exact });
+            }
+            out.truncate(limit);
+            return out;
+        }
         let mut jobs: Vec<(u32, u32)> = files;
+        if v.cur_fid == u32::MAX {
+            if let Some(r) = v.cur_root {
+                jobs.push((r as u32, u32::MAX));
+            }
+        }
         jobs.sort();
         jobs.dedup();
         let results: Vec<(u32, u32, Vec<(u32, u32)>)> = if jobs.len() > 24 {
@@ -348,13 +377,6 @@ impl Index {
         };
         let mut results = results;
         results.sort_by_key(|(r, f, _)| (*r, *f));
-        // the buffer, when it is not in the index
-        if v.cur_fid == u32::MAX {
-            let hits = scan_file(0, u32::MAX, text.as_bytes());
-            for (l, c) in hits {
-                out.push(Location { path: path.to_path_buf(), line: l, column: c, end_line: l, kind: dkind.map(LocKind::Item).unwrap_or(LocKind::Local), name: name.clone(), container: String::new(), exact });
-            }
-        }
         for (r, f, hs) in results {
             let p = v.file_path(r, f);
             for (l, c) in hs {
@@ -377,6 +399,9 @@ impl Index {
         let Some(g) = def else {
             return if (cur_root as usize) < self.roots.len() { all_of(cur_root) } else { Vec::new() };
         };
+        if g.file == u32::MAX {
+            return vec![(g.root, g.file)];
+        }
         let it = *v.item(g);
         let mut out: Vec<(u32, u32)> = Vec::new();
         match v.lang {

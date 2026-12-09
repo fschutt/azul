@@ -162,7 +162,11 @@ pub fn offset_of(text: &str, line: u32, col: u32) -> usize {
     let Some(ls) = line_start_offset(text, line) else { return text.len() };
     let rest = &text.as_bytes()[ls..];
     let le = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
-    ls + (col as usize).min(le)
+    let mut off = ls + (col as usize).min(le);
+    while off > ls && !text.is_char_boundary(off) {
+        off -= 1;
+    }
+    off
 }
 
 pub(crate) fn squeeze(s: &str) -> String {
@@ -439,6 +443,38 @@ impl<'t> Cx<'t> {
     pub fn text(&self, i: usize) -> &str {
         let t = &self.toks[i];
         std::str::from_utf8(&self.src[t.start as usize..t.end as usize]).unwrap_or("")
+    }
+
+    /// The cursor is inside a `//` comment or an unclosed `/* */` comment (the lexer drops them,
+    /// so the gap between the tokens is read).
+    pub fn in_comment(&self) -> bool {
+        let k = self.toks.partition_point(|t| (t.end as usize) <= self.off);
+        let gap_start = if k == 0 { 0 } else { self.toks[k - 1].end as usize };
+        let gap = &self.src[gap_start.min(self.off)..self.off];
+        let mut i = 0;
+        while i + 1 < gap.len() {
+            if gap[i] == b'/' && gap[i + 1] == b'/' {
+                return !gap[i..].contains(&b'\n');
+            }
+            if gap[i] == b'/' && gap[i + 1] == b'*' {
+                let mut j = i + 2;
+                let mut closed = false;
+                while j + 1 < gap.len() {
+                    if gap[j] == b'*' && gap[j + 1] == b'/' {
+                        closed = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if !closed {
+                    return true;
+                }
+                i = j + 2;
+                continue;
+            }
+            i += 1;
+        }
+        false
     }
 
     pub fn is_punct(&self, i: usize, ch: u8) -> bool {
