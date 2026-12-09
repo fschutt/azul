@@ -65,9 +65,23 @@ pub fn settings_of(kit: &Kit) -> Settings {
     Settings::read(&get, cfg!(any(target_os = "android", target_os = "ios"))).0
 }
 
+/// The variable that tells the page what the device has free, in megabytes, in place of what the system says: a screenshot run of a
+/// phone page says the phone's budget, whatever the runner has. A value that is not a whole number above 0 is ignored.
+pub const FREE_RAM_VAR: &str = "AZLIN_AI_FREE_MB";
+
+/// The free memory the variable names, in megabytes (`None` for a missing or unusable value).
+#[must_use]
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+fn free_ram_from_var(value: Option<&str>) -> Option<u64> {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|mb| *mb > 0)
+}
+
 /// What a computer has free in memory now, megabytes; `None` when the system does not say.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn system_free_ram_mb() -> Option<u64> {
+    if let Some(mb) = free_ram_from_var(std::env::var(FREE_RAM_VAR).ok().as_deref()) {
+        return Some(mb);
+    }
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     let free = system.available_memory() / (1024 * 1024);
@@ -508,3 +522,7 @@ extern "C" fn on_charging(mut data: RefAny, mut info: CallbackInfo, state: Check
 pub fn phrase(key: &str) -> Dom {
     phrase_dom(&Phrase::new(key))
 }
+
+#[cfg(test)]
+#[path = "ai_page_free_ram_test.rs"]
+mod free_ram_test;

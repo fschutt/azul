@@ -758,9 +758,10 @@ platform = "mobile"
 name = "On-device AI"
 key = "ai"
 alt = "The settings page On-device AI on a phone: the models in rows and, under the writers that need more memory than the phone has, the warning that they may be slow or stop."
-env = { AZMEET_FORM = "phone" }
+env = { AZMEET_FORM = "phone", AZLIN_AI_FREE_MB = "3072" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
-# The warning belongs to the writers further down the page (the phone's budget is 3,072 MB): the page scrolls to them.
+# The warning belongs to the writers further down the page. A phone's budget is 3,072 MB (AZLIN_AI_FREE_MB says it: the runner has
+# more), so the 1.7B and the 4B writers show it. The page scrolls to them.
 steps = [
   { op = "scroll_into_view", selector = "#appkit-ai-qwen3-4b-ai-button-download", block = "center", behavior = "instant" },
   { op = "wait", ms = 500, real = true },
