@@ -369,6 +369,8 @@ fn demo_call(s: &mut MeetState, sample: &SampleRoom) -> bool {
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
     let args: serde_json::Value = serde_json::from_str(args.as_str()).unwrap_or(serde_json::Value::Null);
     let text = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+    // A handle to the app for what runs on a thread: taken before the state is borrowed.
+    let app = data.clone();
     let Some(mut s) = data.downcast_mut::<MeetState>() else {
         return failed("the app has no state");
     };
@@ -448,7 +450,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             match s.chats.get(&which).map(|chat| store::chat_lines(chat.messages())) {
                 Some(chat) => {
                     let inputs = write_notes::Inputs::Texts { transcript: SAMPLE_TRANSCRIPT.to_string(), chat: Some(chat) };
-                    write_notes::begin(&mut s, &mut info, data.clone(), &which, Some(inputs));
+                    write_notes::begin(&mut s, &mut info, app, &which, Some(inputs));
                     answer(&serde_json::json!({ "success": true, "room": which }))
                 }
                 None => failed("there is no such room: load the sample first"),

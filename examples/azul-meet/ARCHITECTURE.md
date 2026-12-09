@@ -113,7 +113,7 @@ wire format are in `routes.rs`.
 
 ## Recording and transcripts
 
-Recording is not built yet; this is how it is meant to work (`ROADMAP.md` has the steps).
+Recording is not built yet; this is how it is meant to work (`ROADMAP.md` has the steps). The live transcript, which does not need a recording, is built (see below).
 
 - Whoever records does all of it on their own device: they tell every peer that they record
   (each window then shows it), write the audio (each participant's stream is separate already,
@@ -124,6 +124,29 @@ Recording is not built yet; this is how it is meant to work (`ROADMAP.md` has th
   Azlin storage (`meet/<room id>/`), sealed with the device's key before they leave it. The
   recorder uploads them; the meetings service stores none of it. Other participants get at most
   an access link to read that folder.
+
+## The live transcript of a call
+
+Built. One device writes the transcript of a call, on its own computer.
+
+- Nobody's voice is written unless that person agreed on their own device. The setting "Let others
+  transcribe my voice" is off at first. A room asks once ("Allow" or "Not now"), and the answer is
+  kept for the room. An agreeing device sends one byte to its peers: kind 10 for yes, 11 for no
+  (`transcript.rs`). An AzMeet that does not know the kinds drops them and keeps the connection.
+- The consent reaches only the peers a device is connected to, as the mute state does. A voice that
+  arrives through a forwarder, from a peer this device has no connection to, is not written.
+- The sound of an agreeing voice goes to a speech stream (`SpeechSession::start_feed_stream`), one
+  feed per voice, one thread and one engine for all of them (`transcribe.rs`). The tap is in
+  `receive_audio` for the others and in `send_audio` for the person's own voice (after the echo is
+  removed). A voice that did not agree never reaches a feed.
+- The built-in recognizer is the only one that takes pushed sound. A public build ships without it.
+  Then the call says "No recognizer on this device accepts a call's sound" and goes on.
+- The call's timer takes the finished utterances out and writes `meet/<room id>/transcript.jsonl`
+  whole on the save thread after each line. A call that goes on after a pause continues the file.
+- The banner under the tabs says that transcription is on and whose voices are in it. The call's
+  controls and the Preview have the button.
+- "Write notes" in a room's view reads the transcript and the chat on a thread, picks the key
+  sentences (`notes.rs`) and writes `meet/<room id>/notes.md`.
 
 ## Chat history when nobody else is online
 
