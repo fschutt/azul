@@ -89,7 +89,7 @@ fn the_safety_code_of_a_member_is_the_one_its_device_shows_and_follows_every_key
     assert_eq!(code.len(), 13 * 4 + 12);
     assert_eq!(code.split(' ').count(), 13);
     assert!(code.bytes().all(|c| c == b' ' || crate::crypto::ID_ALPHABET.contains(&c)));
-    assert_eq!(strong::safety_code(a.device(), a.kem(), a.sig_pk()).as_deref(), Some(code.as_str()));
+    assert_eq!(safety_code(a.device(), a.kem(), a.sig_pk()).as_deref(), Some(code.as_str()));
     assert_ne!(b.safety_code(), code);
     // The code is over both bundles: another KEM bundle or another signature bundle changes it.
     assert_ne!(safety_bits(a.device(), b.kem(), a.sig_pk()), safety_bits(a.device(), a.kem(), a.sig_pk()));
@@ -205,7 +205,7 @@ fn a_copy_sealed_before_version_2_still_opens_for_a_device_of_version_2() {
     let key = RoomKey::generate().unwrap();
     let old = seal_key(ROOM, &key, 1, a.device(), b.device(), b.dh(), SECRET).unwrap();
     let (opened, secret) = open_key(&b, ROOM, key.id(), 1, a.device(), &old).unwrap();
-    assert_eq!((opened.id(), &*secret), (key.id(), SECRET));
+    assert_eq!((opened.id(), secret.as_str()), (key.id(), SECRET));
     assert!(open_key(&a, ROOM, key.id(), 1, a.device(), &old).is_err(), "another member");
     assert!(!is_envelope(&bytes_of(&old)));
 }
