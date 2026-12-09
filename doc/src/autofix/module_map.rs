@@ -547,7 +547,7 @@ pub fn get_module_keywords() -> BTreeMap<&'static str, Vec<&'static str>> {
 /// file `x.rs` declares as `#[cfg(test)] #[path = "x_test.rs"] mod x_test;` (the convention of the
 /// crates). The declaration is what makes it one: core's `hit_test.rs` ends in `_test` and is the
 /// hit-testing code, with API types in it.
-fn is_adjacent_test_file(path: &std::path::Path) -> bool {
+pub(crate) fn is_adjacent_test_file(path: &std::path::Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };

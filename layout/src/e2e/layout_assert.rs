@@ -265,7 +265,7 @@ struct Comparison {
 
 /// On which side of another node a node must lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Direction {
+pub(super) enum Relation {
     Below,
     Above,
     LeftOf,
@@ -278,7 +278,7 @@ pub(super) struct Ask {
     property: Option<Property>,
     comparisons: Vec<Comparison>,
     /// The nodes (by selector) the node must lie beside, in the order the step gave them.
-    relations: Vec<(Direction, String)>,
+    relations: Vec<(Relation, String)>,
     /// The selector of the container the places of the node count from, if the step names one.
     within: Option<String>,
     tolerance: f64,
@@ -317,10 +317,10 @@ impl Ask {
         }
         let mut relations = Vec::new();
         for (key, direction) in [
-            ("below", Direction::Below),
-            ("above", Direction::Above),
-            ("left_of", Direction::LeftOf),
-            ("right_of", Direction::RightOf),
+            ("below", Relation::Below),
+            ("above", Relation::Above),
+            ("left_of", Relation::LeftOf),
+            ("right_of", Relation::RightOf),
         ] {
             match given(params, key) {
                 None => {}
@@ -358,7 +358,7 @@ impl Ask {
     }
 
     /// The nodes the step wants its node placed against, with the side, in the order of the step.
-    pub(super) fn relations(&self) -> &[(Direction, String)] {
+    pub(super) fn relations(&self) -> &[(Relation, String)] {
         &self.relations
     }
 
@@ -434,17 +434,17 @@ impl Ask {
     fn relate(
         &self,
         label: &str,
-        direction: Direction,
+        direction: Relation,
         selector: &str,
         subject: &Bounds,
         other: &Bounds,
     ) -> Result<String, AssertionResult> {
         // (the words, the edge of the node, its value, the edge of the other node, its value, the node must be at least that far (else at most))
         let (words, edge, actual, other_edge, limit, at_least) = match direction {
-            Direction::Below => ("below", "y", subject.y, "bottom", other.bottom(), true),
-            Direction::Above => ("above", "bottom", subject.bottom(), "y", other.y, false),
-            Direction::LeftOf => ("left of", "right", subject.right(), "x", other.x, false),
-            Direction::RightOf => ("right of", "x", subject.x, "right", other.right(), true),
+            Relation::Below => ("below", "y", subject.y, "bottom", other.bottom(), true),
+            Relation::Above => ("above", "bottom", subject.bottom(), "y", other.y, false),
+            Relation::LeftOf => ("left of", "right", subject.right(), "x", other.x, false),
+            Relation::RightOf => ("right of", "x", subject.x, "right", other.right(), true),
         };
         let tolerance = self.tolerance;
         let holds = if at_least { actual >= limit - tolerance } else { actual <= limit + tolerance };

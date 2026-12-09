@@ -1479,9 +1479,14 @@ impl TypeIndex {
 /// Whether the index skips `path` of the crate whose sources are in `dir`. The path inside the
 /// crate decides: a crate that is itself below `examples/` is not an example, and its own `tests/`
 /// folder is still a test folder.
+///
+/// A test file next to its code (`x_test.rs`) is known by the declaration in the file beside it, so that check reads the
+/// real path: the path inside the crate does not lead to a file. Without it a `type Frame` of a test file counted as a
+/// second definition of the API type `Frame`.
 fn skipped_in_crate(dir: &Path, path: &Path) -> bool {
     let inside = path.strip_prefix(dir).unwrap_or(path);
     crate::autofix::module_map::should_exclude_path(&Path::new("/").join(inside))
+        || crate::autofix::module_map::is_adjacent_test_file(path)
 }
 
 /// Recursively collect all .rs files in a directory
