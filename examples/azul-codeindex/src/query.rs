@@ -138,6 +138,9 @@ pub(crate) struct View<'a> {
     pub memo: RefCell<Memo>,
     /// The lookups of this query that were not answered from `memo`: the work budget.
     pub steps: Cell<u32>,
+    /// Set when a lookup was refused because the budget was used up: the answer is not complete,
+    /// so the locations say `exact: false`.
+    pub over_budget: Cell<bool>,
 }
 
 pub(crate) struct Cx<'t> {
@@ -235,6 +238,7 @@ impl<'a> View<'a> {
             rel: String::new(),
             memo: RefCell::new(HashMap::new()),
             steps: Cell::new(0),
+            over_budget: Cell::new(false),
         };
         let h = hash64(text.as_bytes(), 0);
         if let Some((ri, rel)) = loc {

@@ -181,6 +181,7 @@ impl<'a> View<'a> {
             None => {}
         }
         if self.steps.get() >= MAX_STEPS {
+            self.over_budget.set(true);
             return;
         }
         self.steps.set(self.steps.get() + 1);

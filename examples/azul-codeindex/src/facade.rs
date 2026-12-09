@@ -85,7 +85,7 @@ impl Index {
                 v.go_lookup(&cx, &site, ti)
             }
         };
-        (hits, exact, cx)
+        (hits, exact && !v.over_budget.get(), cx)
     }
 
     /// The signature and the doc comment of what is at the position.

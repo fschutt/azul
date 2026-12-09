@@ -527,3 +527,38 @@ fn queries_run_on_other_threads() {
         }
     });
 }
+
+/// A crate whose root imports `n` modules by glob; `Target` is declared in the last one.
+fn glob_fan(name: &str, n: usize) -> (Fx, String) {
+    let mut text = String::new();
+    for i in 0..n {
+        text.push_str(&format!("pub mod m{} {{", i));
+        if i + 1 == n {
+            text.push_str(" pub struct Target; ");
+        }
+        text.push_str("}\n");
+    }
+    for i in 0..n {
+        text.push_str(&format!("pub use m{}::*;\n", i));
+    }
+    text.push_str("pub fn user() -> Target { loop {} }\n");
+    let t = TempDir::new(name);
+    t.write("c/Cargo.toml", "[package]\nname = \"c\"\nversion = \"0.1.0\"\n");
+    t.write("c/src/lib.rs", &text);
+    let o = Options { threads: 2, ..Options::default() };
+    let ix = Index::open(&[t.join("c")], &o, &|_p: Progress| {});
+    (Fx { t, ix }, text)
+}
+
+#[test]
+fn a_query_that_runs_out_of_budget_says_exact_false() {
+    let (small, text) = glob_fan("q_budget_small", 50);
+    let (l, c) = pos(&text, "-> Target", 0, 3);
+    let hits = small.ix.goto_definition(&small.p("c/src/lib.rs"), l, c, &text);
+    assert!(hits.first().map(|h| h.exact).unwrap_or(false), "{:?}", hits);
+    let (big, text) = glob_fan("q_budget_big", 4200);
+    let (l, c) = pos(&text, "-> Target", 0, 3);
+    let hits = big.ix.goto_definition(&big.p("c/src/lib.rs"), l, c, &text);
+    assert!(!hits.is_empty(), "the name is still found");
+    assert!(hits.iter().all(|h| !h.exact), "{:?}", hits);
+}
