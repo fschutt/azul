@@ -81,7 +81,8 @@ fi
 # The build script of azul-dll refuses a libazul in the cargo profile directory. It links the copy in $LINK.
 export AZ_LINK_PATH="$LINK"
 export LD_LIBRARY_PATH="$LINK${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-cargo build "${packages[@]}"
+# --keep-going: an app that does not compile fails only its own scenes ("no binary" below), and the pictures of the other apps are made.
+cargo build --keep-going "${packages[@]}" || echo "site screens: an app did not build, its scenes fail below"
 phase apps
 
 if [ -n "${SITE_SCREENS_EXPLORE:-}" ]; then
