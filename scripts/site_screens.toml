@@ -574,13 +574,18 @@ platform = "desktop"
 name = "Search"
 key = "search"
 strip = false
-alt = "The Search tab with results grouped by folder, each with a line of text around the match."
+alt = "A word typed in the bar lists the best results in a panel under it, while the folder stays open."
 data = "scripts/site_screens/samples"
 args = ["--home", "{data}/drive-home", "--open", "Home"]
+# The results are a popover: on a desktop it is a surface of its own that a picture of the window does not hold, on a phone display
+# it shows inside the window (like the Options page of AzMail below).
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
 steps = [
   { op = "click", selector = "#__azbar_input" },
   { op = "text_input", text = "garden" },
-  { op = "wait", ms = 1000 },
+  { op = "wait", ms = 1000, real = true },
 ]
 
 [[app.scene]]
