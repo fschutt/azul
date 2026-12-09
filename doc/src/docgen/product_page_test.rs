@@ -615,33 +615,13 @@ fn the_pages_of_the_site_with_two_column_blocks_all_link_the_stylesheet() {
 
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
 /// the top, unchanged.
-const WASM_CI_IS: &str = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free.";
-const SHAREDOT_PAGES_IS: &str = "Publish websites, documentation, branch previews and interactive team apps straight from a folder in AzDrive. Share any page instantly via an encrypted link, or serve it over HTTPS on your own custom domain.";
+const WASM_CI_IS: &str = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free. It runs independent steps in parallel across your machines.";
+const SHAREDOT_PAGES_IS: &str = "Copy a website, your documentation or a small team app into a folder in AzDrive, and it is online. Share it with an encrypted link, or serve it over HTTPS on your own domain.";
 
 /// The band at the top of a page: from the title to the end of the hero section.
 fn hero_of(html: &str) -> &str {
     let from = html.find("<section class=\"hero\"").expect("the hero");
     &html[from..from + html[from..].find("</section>").unwrap()]
-}
-
-#[test]
-fn what_wasm_ci_is_stands_directly_under_the_headline_and_not_in_a_later_section() {
-    let html = written("ci");
-    let hero = hero_of(&html);
-    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{WASM_CI_IS}</p>")), "{hero}");
-    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
-    assert_eq!(html.matches(WASM_CI_IS).count(), 1, "once, in the hero");
-    assert!(!html.contains("What WASM CI is"), "no block of that name below");
-}
-
-#[test]
-fn what_sharedot_pages_is_stands_directly_under_the_headline_and_not_in_a_later_section() {
-    let html = written("pages");
-    let hero = hero_of(&html);
-    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{SHAREDOT_PAGES_IS}</p>")), "{hero}");
-    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
-    assert_eq!(html.matches(SHAREDOT_PAGES_IS).count(), 1, "once, in the hero");
-    assert!(!html.contains("A small app in one file"), "no block of that name below");
 }
 
 #[test]
@@ -872,4 +852,139 @@ fn a_service_without_downloads_has_its_intro_and_its_own_action_under_the_title_
         }
     }
     assert!(checked >= 3, "the product pages of the data were checked, not {checked}");
+}
+
+// ---- /ci: parallel steps at the top, the secrets, the agents --------------------------------------
+
+#[test]
+fn what_wasm_ci_is_stands_under_the_headline_and_says_that_independent_steps_run_in_parallel() {
+    let html = written("ci");
+    let hero = hero_of(&html);
+    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{WASM_CI_IS}</p>")), "{hero}");
+    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
+    assert!(WASM_CI_IS.contains("in parallel across your machines"));
+    assert_eq!(html.matches(WASM_CI_IS).count(), 1, "once, in the hero");
+    assert!(!html.contains("What WASM CI is"), "no block of that name below");
+    assert!(!html.contains("Runner API"), "the label of the first section is gone");
+}
+
+#[test]
+fn the_first_block_of_ci_explains_the_parallel_steps_to_a_user_and_comes_before_the_others() {
+    let data = data_of("ci");
+    let first = &data.features[0];
+    assert!(first.name.contains("Auto-parallel"), "{}", first.name);
+    assert!(first.text.starts_with("Classical CI runs your steps one after the other."), "{}", first.text);
+    assert!(first.text.contains("fs.Read()"), "the call that the runner interrupts and continues at");
+    let items = first.items.join(" ");
+    assert!(items.contains("sees every call") && items.contains("pause at any fs.Read()"), "{items}");
+    assert!(items.contains("on disk, not in RAM") && items.contains("resumes where it stopped"), "{items}");
+    assert!(items.contains("no pipeline changes"), "{items}");
+    // the first block, not the fourth
+    let html = written("ci");
+    let at = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}"));
+    for later in ["Your pipeline files, unchanged", "Per-runner secret scoping", "Agent cluster offload"] {
+        assert!(at("Auto-parallel") < at(later), "{later}");
+    }
+}
+
+#[test]
+fn the_secret_block_says_that_azworkspace_decides_which_secrets_each_runner_sees() {
+    let data = data_of("ci");
+    let f = data.features.iter().find(|f| f.name.contains("secret")).expect("the secret block");
+    assert!(f.name.contains("AzWorkspace"), "{}", f.name);
+    assert!(f.text.contains("AzWorkspace decides which secrets each runner may see"), "{}", f.text);
+    assert!(f.text.contains("far too many secrets"), "the problem of larger workspaces: {}", f.text);
+    let commands: Vec<&str> = f.terminal.iter().filter_map(|l| l.strip_prefix("$ ")).collect();
+    assert!(commands.iter().any(|c| c.starts_with("azci sources")) && commands.iter().any(|c| c.starts_with("azci policy test")), "{commands:?}");
+}
+
+#[test]
+fn the_agent_block_offloads_runs_with_commands_that_exist_and_names_confidential_compute() {
+    let data = data_of("ci");
+    let f = data.features.iter().find(|f| f.text.contains("Coding agents")).expect("the agent block");
+    assert!(f.text.contains("offload builds and tests to your cluster"), "{}", f.text);
+    assert!(f.text.contains("Opt-in confidential WASM compute"), "{}", f.text);
+    // every azci command on the page is one of the planning (compute-api.md, section 4)
+    const VERBS: &[&str] = &["run", "wait", "log", "watch", "nodes", "queue", "plan", "status", "pipeline", "sources", "policy"];
+    let mut all: Vec<&String> = data.hero_terminal.iter().collect();
+    for f in &data.features {
+        all.extend(f.terminal.iter());
+    }
+    for line in all.iter().filter_map(|l| l.strip_prefix("$ azci ")) {
+        let verb = line.split_whitespace().next().unwrap();
+        assert!(VERBS.contains(&verb), "`azci {line}`: the planning has no command `{verb}`");
+        assert!(!line.contains("--confidential"), "`{line}`: the planning selects an attested node with --allow attest:tee");
+    }
+    let commands: Vec<&String> = f.terminal.iter().filter(|l| l.starts_with("$ ")).collect();
+    assert!(commands[0].contains("--allow attest:tee") && commands[0].contains("--lease 30m"), "{commands:?}");
+}
+
+// ---- /pages: the words from the user's side and the picture of the hero --------------------------
+
+#[test]
+fn what_a_sharedot_page_is_is_said_from_the_users_side_under_the_headline() {
+    let html = written("pages");
+    let hero = hero_of(&html);
+    assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{SHAREDOT_PAGES_IS}</p>")), "{hero}");
+    assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
+    assert_eq!(html.matches(SHAREDOT_PAGES_IS).count(), 1, "once, in the hero");
+    for inside in ["zip", "WebAssembly", "small app. It is"] {
+        assert!(!SHAREDOT_PAGES_IS.contains(inside), "`{inside}` is how it is made, not what the user does");
+    }
+    assert!(SHAREDOT_PAGES_IS.contains("folder in AzDrive") && SHAREDOT_PAGES_IS.contains("encrypted link") && SHAREDOT_PAGES_IS.contains("your own domain"));
+}
+
+#[test]
+fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can_read() {
+    let svg = sharedot_hero_svg();
+    // many AzDrive orbs and the AzWorkspace orb are green, the Sync SDK orbs red, the three Storage
+    // Servers rose and the AzPageProxy VMs black
+    for (accent, count) in [("green", 5), ("pink", 3), ("red", 2), ("black", 4)] {
+        assert_eq!(svg.matches(&format!("<use href=\"#pages-orb-{accent}\"")).count(), count, "{accent}: {svg}");
+    }
+    assert_eq!(svg.matches("<path class=\"pg-arrow\"").count(), 5, "the file, the public link and the page go by arrows: {svg}");
+    assert_eq!(svg.matches("<path class=\"pg-arrow pg-dash\"").count(), 1, "AzWorkspace reaches the VMs by one dashed arrow: {svg}");
+    for words in ["AzDrive", "page.sdt", "Sync SDK", "Storage Server", "ciphertext only", "public link", "AzPageProxy", "The internet (HTTPS)", "AzWorkspace", "domain / DNS"] {
+        assert!(svg.contains(&format!(">{words}</text>")), "{words}");
+    }
+    // a text alternative that names every part, and the same words as the title of the picture
+    assert!(svg.contains("role=\"img\" aria-label=\"How a ShareDot page gets online."), "{svg}");
+    let alt = &svg[svg.find("aria-label=\"").unwrap() + 12..];
+    let alt = &alt[..alt.find('"').unwrap()];
+    assert!(svg.contains(&format!("<title>{alt}</title>")));
+    assert!(alt.split_whitespace().count() <= 60, "{alt}");
+    for part in ["AzDrive", "Sync SDK", "three Storage Servers", "AzPageProxy", "AzWorkspace", "domain", "DNS"] {
+        assert!(alt.contains(part), "the alt text names {part}");
+    }
+    // every text stands inside the 400 x 346 picture
+    for text in svg.split("<text ").skip(1) {
+        let x: i32 = text.split("x=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        let y: i32 = text.split(" y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!((0..=400).contains(&x) && (10..=346).contains(&y), "text at {x},{y}");
+    }
+    assert!(svg.contains("viewBox=\"0 0 400 346\""));
+    // the colors and the text sizes are in the stylesheet: no text under 13 units, none in the markup
+    let css = include_str!("../../templates/flora.css");
+    let rules: Vec<&str> = css.lines().filter(|l| l.starts_with(".pages-hero-svg")).collect();
+    assert!(rules.len() >= 10, "the rules of the picture are in flora.css");
+    for rule in &rules {
+        if let Some(at) = rule.find("font-size: ") {
+            let size: u32 = rule[at + 11..].split("px").next().unwrap().parse().unwrap();
+            assert!(size >= 13, "{rule}");
+        }
+    }
+    assert!(!svg.contains("font-size=") && !svg.contains("fill=\"#F") && !svg.contains("fill=\"#D"), "the text takes its look from flora.css");
+    assert!(css.contains(".hero .hero-terminal,\n.hero .hero-diagram { min-width: 0; order: 2; }"), "under the words on a phone");
+}
+
+#[test]
+fn only_the_important_sections_of_pages_have_a_diagram_and_the_hero_has_one_picture() {
+    let html = written("pages");
+    assert_eq!(html.matches("class=\"hero-diagram\"").count(), 1, "one picture in the hero");
+    assert_eq!(html.matches("class=\"pages-hero-svg\"").count(), 1);
+    let data = data_of("pages");
+    let with = data.features.iter().filter(|f| f.diagram.is_some()).count();
+    assert!(with >= 1 && with * 2 <= data.features.len(), "diagrams on the important sections only: {with} of {}", data.features.len());
+    // the section that shows the user's own steps has no diagram
+    assert!(data.features.iter().filter(|f| f.name.contains("Publish from a folder")).all(|f| f.diagram.is_none()));
 }

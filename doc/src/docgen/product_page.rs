@@ -557,90 +557,93 @@ fn place_orb(accent: &str, cx: f64, cy: f64, diameter: f64) -> String {
     )
 }
 
-/// Inline hero architecture SVG for ShareDot Pages (`/pages`), built from `templates/logo.svg`
-/// tinted via `orb::tones` across `green` (`AzDrive` & `AzWorkspace`), `red` (`Sync SDK`),
-/// `pink` (`Storage Server` ring) and `black` (`AzPageProxy` VMs).
+/// One line of text in the hero picture. `class` is a `.pg-*` class of flora.css.
+fn pg_text(x: i32, y: i32, class: &str, anchor: &str, text: &str) -> String {
+    format!("<text class=\"{class}\" x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor}\">{}</text>\n", esc(text))
+}
+
+/// An arrow from `(x1, y1)` to `(x2, y2)` with its head at the end. `class` is `pg-arrow` or the
+/// dashed `pg-arrow pg-dash`.
+fn pg_arrow(class: &str, x1: f64, y1: f64, x2: f64, y2: f64) -> String {
+    let (dx, dy) = (x2 - x1, y2 - y1);
+    let n = dx.hypot(dy);
+    let (ux, uy) = (dx / n, dy / n);
+    let (hx, hy) = (x2 - ux * 7.0, y2 - uy * 7.0);
+    let (px, py) = (-uy * 4.5, ux * 4.5);
+    format!(
+        "<path class=\"{class}\" d=\"M{x1:.1} {y1:.1} L{x2:.1} {y2:.1} M{:.1} {:.1} L{x2:.1} {y2:.1} L{:.1} {:.1}\"/>\n",
+        hx + px,
+        hy + py,
+        hx - px,
+        hy - py
+    )
+}
+
+/// The hero picture of ShareDot Pages (`/pages`), 400 units wide, built from the orb of
+/// `templates/logo.svg` in the colors of the products. Many green AzDrive orbs sync a `.sdt`
+/// file through the small red Sync SDK orb into a ring of three rose Storage Server orbs. The
+/// public link goes from there through another Sync SDK orb to many black AzPageProxy orbs, which
+/// serve the page to the internet. The green AzWorkspace orb stands outside: it sets up the
+/// public link, the domain and the DNS. The text is at least 13 units, so it is readable at the
+/// width of a phone. The words and the shapes are in flora.css (`.pg-*`).
 pub fn sharedot_hero_svg() -> String {
     let mut defs = String::new();
     for accent in ["green", "pink", "red", "black"] {
         defs.push_str(&orb_symbol_defs(accent));
     }
-    let mut orbs = String::new();
-    // Outside green orb: AzWorkspace Admin GUI configuring Public link <-> Domain / DNS.
-    orbs.push_str(&place_orb("green", 214.0, 51.0, 32.0));
-    // Left: many green AzDrive orbs syncing a .sdt file.
-    for (cx, cy) in [(48.0, 182.0), (96.0, 196.0), (50.0, 234.0), (94.0, 252.0)] {
-        orbs.push_str(&place_orb("green", cx, cy, 26.0));
+    let mut body = String::new();
+    // Many AzDrive devices with the file they sync.
+    body.push_str(&pg_text(70, 26, "pg-label", "middle", "AzDrive"));
+    for (cx, cy) in [(42.0, 72.0), (98.0, 72.0), (42.0, 114.0), (98.0, 114.0)] {
+        body.push_str(&place_orb("green", cx, cy, 30.0));
     }
-    // Via: small red Sync SDK orbs on the sync paths into the storage ring.
-    for cy in [192.0, 226.0, 260.0] {
-        orbs.push_str(&place_orb("red", 168.0, cy, 18.0));
+    body.push_str("<rect class=\"pg-chip\" x=\"34\" y=\"138\" width=\"72\" height=\"22\" rx=\"4\"/>\n");
+    body.push_str(&pg_text(70, 154, "pg-mono", "middle", "page.sdt"));
+    // The file goes through the Sync SDK into the ring of Storage Servers.
+    body.push_str(&pg_arrow("pg-arrow", 124.0, 93.0, 158.0, 93.0));
+    body.push_str(&place_orb("red", 176.0, 93.0, 26.0));
+    body.push_str(&pg_arrow("pg-arrow", 194.0, 93.0, 246.0, 93.0));
+    body.push_str(&pg_text(176, 124, "pg-label", "middle", "Sync SDK"));
+    body.push_str(&pg_text(300, 22, "pg-label", "middle", "Storage Server"));
+    body.push_str(&pg_text(300, 38, "pg-note", "middle", "ciphertext only"));
+    body.push_str("<circle class=\"pg-ring\" cx=\"300\" cy=\"100\" r=\"48\"/>\n");
+    body.push_str("<polygon class=\"pg-tri\" points=\"300,74 277.5,113 322.5,113\"/>\n");
+    for (cx, cy) in [(300.0, 74.0), (277.5, 113.0), (322.5, 113.0)] {
+        body.push_str(&place_orb("pink", cx, cy, 32.0));
     }
-    // Center: ring of three rose (pink) Storage Server orbs.
-    for (cx, cy) in [(276.0, 188.0), (241.0, 250.0), (311.0, 250.0)] {
-        orbs.push_str(&place_orb("pink", cx, cy, 32.0));
+    // The public link goes to the AzPageProxy VMs, which serve it.
+    body.push_str(&pg_arrow("pg-arrow", 300.0, 150.0, 300.0, 163.0));
+    body.push_str(&place_orb("red", 300.0, 176.0, 22.0));
+    body.push_str(&pg_arrow("pg-arrow", 300.0, 189.0, 300.0, 214.0));
+    body.push_str(&pg_text(286, 180, "pg-note", "end", "public link"));
+    for cx in [249.0, 283.0, 317.0, 351.0] {
+        body.push_str(&place_orb("black", cx, 232.0, 26.0));
     }
-    // Via: small red Sync SDK orbs syncing the public link to AzPageProxy VMs.
-    for cy in [192.0, 226.0, 260.0] {
-        orbs.push_str(&place_orb("red", 378.0, cy, 16.0));
-    }
-    // Right: many black AzPageProxy VM orbs serving HTTPS locally to the internet.
-    for (cx, cy) in [(454.0, 184.0), (506.0, 192.0), (454.0, 228.0), (506.0, 236.0)] {
-        orbs.push_str(&place_orb("black", cx, cy, 24.0));
-    }
+    body.push_str(&pg_text(300, 264, "pg-label", "middle", "AzPageProxy"));
+    body.push_str(&pg_arrow("pg-arrow", 300.0, 272.0, 300.0, 297.0));
+    body.push_str("<rect class=\"pg-net\" x=\"212\" y=\"300\" width=\"176\" height=\"34\" rx=\"6\"/>\n");
+    body.push_str(&pg_text(300, 322, "pg-label", "middle", "The internet (HTTPS)"));
+    // AzWorkspace stands outside: it sets up the public link, the domain and the DNS.
+    body.push_str(&place_orb("green", 84.0, 232.0, 36.0));
+    body.push_str(&pg_text(84, 268, "pg-label", "middle", "AzWorkspace"));
+    body.push_str(&pg_text(84, 286, "pg-note", "middle", "maps the public link"));
+    body.push_str(&pg_text(84, 303, "pg-note", "middle", "to your domain and DNS"));
+    body.push_str(&pg_arrow("pg-arrow pg-dash", 108.0, 232.0, 230.0, 232.0));
+    body.push_str(&pg_text(170, 224, "pg-note pg-gold", "middle", "domain / DNS"));
 
-    let alt = "ShareDot Pages architecture: AzDrive devices sync an encrypted .sdt file via the Sync SDK to a three-node Storage Server ring; AzPageProxy VMs sync the public link and serve HTTPS on custom domains configured in AzWorkspace.";
+    let alt = "How a ShareDot page gets online. Many AzDrive devices sync a page.sdt file through the Sync SDK \
+               into a ring of three Storage Servers. Many AzPageProxy VMs sync the public link from there and \
+               serve the page to the internet over HTTPS. AzWorkspace sets up the public link, the domain and the DNS.";
     format!(
-        "<svg class=\"pages-hero-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 560 360\" \
-         style=\"display:block;width:100%;height:auto\" role=\"img\" aria-label=\"{alt}\">\n\
-         <title>{alt}</title>\n\
-         <defs>\n{defs}</defs>\n\
-         <rect x=\"4\" y=\"4\" width=\"552\" height=\"352\" rx=\"6\" fill=\"rgba(255,255,255,0.03)\" stroke=\"rgba(255,255,255,0.14)\" stroke-width=\"1\"/>\n\
-         <text x=\"18\" y=\"38\" fill=\"#DCC17C\" font-family=\"var(--font-caps)\" font-size=\"11.5\" font-weight=\"700\" letter-spacing=\"1.2\">SHAREDOT MESH</text>\n\
-         <text x=\"18\" y=\"57\" fill=\"#F3EFEA\" font-family=\"var(--font-serif)\" font-size=\"13\">Publish once in AzDrive,</text>\n\
-         <text x=\"18\" y=\"74\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"13\">serve globally over HTTPS.</text>\n\
-         <rect x=\"186\" y=\"16\" width=\"358\" height=\"70\" rx=\"5\" fill=\"rgba(255,255,255,0.04)\" stroke=\"rgba(255,255,255,0.18)\" stroke-dasharray=\"4 3\"/>\n\
-         <text x=\"240\" y=\"46\" fill=\"#F3EFEA\" font-family=\"var(--font-sans)\" font-size=\"13\" font-weight=\"700\">AzWorkspace Admin GUI</text>\n\
-         <text x=\"240\" y=\"64\" fill=\"#D2D2D8\" font-family=\"var(--font-mono)\" font-size=\"10.5\">Public link &lt;-&gt; Domain / DNS</text>\n\
-         <path d=\"M276 116 L276 88\" fill=\"none\" stroke=\"rgba(220,193,124,0.45)\" stroke-width=\"1.4\" stroke-dasharray=\"3 3\"/>\n\
-         <text x=\"283\" y=\"105\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"10\">public link</text>\n\
-         <path d=\"M468 86 L468 114 M463 107 L468 114 L473 107\" fill=\"none\" stroke=\"#DCC17C\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n\
-         <text x=\"477\" y=\"105\" fill=\"#E8CF8C\" font-family=\"var(--font-serif)\" font-size=\"10.5\">domain / DNS</text>\n\
-         <rect x=\"16\" y=\"118\" width=\"116\" height=\"200\" rx=\"5\" fill=\"rgba(57,106,78,0.14)\" stroke=\"rgba(255,255,255,0.16)\"/>\n\
-         <text x=\"74\" y=\"137\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-sans)\" font-size=\"13\" font-weight=\"700\">AzDrive</text>\n\
-         <text x=\"74\" y=\"152\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"11\">syncs .sdt file</text>\n\
-         <rect x=\"34\" y=\"284\" width=\"80\" height=\"20\" rx=\"3\" fill=\"rgba(0,0,0,0.38)\" stroke=\"rgba(255,255,255,0.22)\"/>\n\
-         <text x=\"74\" y=\"298\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-mono)\" font-size=\"10.5\">page.sdt</text>\n\
-         <text x=\"74\" y=\"338\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"11\">Team devices</text>\n\
-         <text x=\"170\" y=\"154\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-sans)\" font-size=\"11.5\" font-weight=\"700\">Sync SDK</text>\n\
-         <text x=\"170\" y=\"168\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"10.5\">encrypted</text>\n\
-         <path d=\"M132 192 L206 192 M200 188 L206 192 L200 196 M132 226 L206 226 M200 222 L206 226 L200 230 M132 260 L206 260 M200 256 L206 260 L200 264\" fill=\"none\" stroke=\"rgba(243,239,234,0.62)\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n\
-         <rect x=\"208\" y=\"118\" width=\"136\" height=\"200\" rx=\"5\" fill=\"rgba(146,63,102,0.16)\" stroke=\"rgba(255,255,255,0.18)\"/>\n\
-         <text x=\"276\" y=\"137\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-sans)\" font-size=\"13\" font-weight=\"700\">Storage Server</text>\n\
-         <text x=\"276\" y=\"152\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"11\">3-node storage mesh</text>\n\
-         <circle cx=\"276\" cy=\"229\" r=\"39\" fill=\"none\" stroke=\"rgba(235,185,208,0.45)\" stroke-width=\"1.8\" stroke-dasharray=\"4 3\"/>\n\
-         <polygon points=\"276,188 241,250 311,250\" fill=\"rgba(146,63,102,0.14)\" stroke=\"rgba(235,185,208,0.55)\" stroke-width=\"1.5\"/>\n\
-         <rect x=\"226\" y=\"284\" width=\"100\" height=\"20\" rx=\"3\" fill=\"rgba(0,0,0,0.38)\" stroke=\"rgba(255,255,255,0.22)\"/>\n\
-         <text x=\"276\" y=\"298\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-mono)\" font-size=\"10\">ciphertext mesh</text>\n\
-         <text x=\"276\" y=\"338\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"11\">Encrypted storage</text>\n\
-         <text x=\"380\" y=\"154\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-sans)\" font-size=\"11.5\" font-weight=\"700\">Public link</text>\n\
-         <text x=\"380\" y=\"168\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"10.5\">sync copy</text>\n\
-         <path d=\"M344 192 L414 192 M408 188 L414 192 L408 196 M344 226 L414 226 M408 222 L414 226 L408 230 M344 260 L414 260 M408 256 L414 260 L408 264\" fill=\"none\" stroke=\"rgba(243,239,234,0.62)\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n\
-         <rect x=\"416\" y=\"118\" width=\"128\" height=\"200\" rx=\"5\" fill=\"rgba(255,255,255,0.05)\" stroke=\"rgba(255,255,255,0.20)\"/>\n\
-         <text x=\"480\" y=\"137\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-sans)\" font-size=\"13\" font-weight=\"700\">AzPageProxy</text>\n\
-         <text x=\"480\" y=\"152\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"11\">ShareDot VMs</text>\n\
-         <path d=\"M454 252 L454 280 M450 274 L454 280 L458 274 M506 254 L506 280 M502 274 L506 280 L510 274\" fill=\"none\" stroke=\"#DCC17C\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n\
-         <rect x=\"426\" y=\"284\" width=\"108\" height=\"20\" rx=\"3\" fill=\"rgba(220,193,124,0.18)\" stroke=\"#C6B279\" stroke-width=\"1\"/>\n\
-         <text x=\"480\" y=\"298\" text-anchor=\"middle\" fill=\"#F3EFEA\" font-family=\"var(--font-mono)\" font-size=\"10\" font-weight=\"700\">HTTPS -&gt; Internet</text>\n\
-         <text x=\"480\" y=\"338\" text-anchor=\"middle\" fill=\"#D2D2D8\" font-family=\"var(--font-serif)\" font-size=\"11\">Serves the internet</text>\n\
-         {orbs}</svg>"
+        "<svg class=\"pages-hero-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 346\" \
+         role=\"img\" aria-label=\"{alt}\">\n<title>{alt}</title>\n<defs>\n{defs}</defs>\n{body}</svg>"
     )
 }
 
 fn hero_diagram_html(kind: Option<&str>) -> String {
     match kind {
         Some("sharedot_mesh") => format!(
-            "<div class=\"hero-diagram\" style=\"min-width:0;order:2\">\n{}\n</div>\n",
+            "<div class=\"hero-diagram\">\n{}\n</div>\n",
             sharedot_hero_svg()
         ),
         _ => String::new(),

@@ -12,7 +12,7 @@
 
 [[page]]
 product = "ci"
-intro = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free."
+intro = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free. It runs independent steps in parallel across your machines."
 hero_terminal = [
   "$ azci run --os linux -- 'cargo test'",
   "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
@@ -28,12 +28,12 @@ label = "Download AzDrive"
 href = "/apps/drive"
 
 [[page.feature]]
-name = "Auto-parallel pipelines via WebAssembly fs.Read()"
-text = "WASM CI starts sequential steps concurrently across your machines and intercepts every fs.Read() call. When a step reads an unwritten file, it suspends to disk to free RAM, then streams the verified output and resumes at that exact fs.Read()."
+name = "Auto-parallel pipelines, from a script that runs in sequence"
+text = "Classical CI runs your steps one after the other. WASM CI starts them all at once across your machines, and a step that needs a missing file waits at that exact fs.Read() and goes on when the file arrives."
 items = [
-  "Sequential shell chains start concurrently with zero YAML DAG wiring",
-  "Interrupted fs.Read() calls suspend cleanly to disk using zero RAM",
-  "Verified files stream over and execution continues from fs.Read()",
+  "A sequential script runs in parallel on your machines with no pipeline changes",
+  "The WASM runner sees every call, so it can pause at any fs.Read()",
+  "A waiting step lives on disk, not in RAM, and resumes where it stopped",
 ]
 terminal = [
   "$ azci run --os linux -- 'cargo build && cargo test && ./package.sh'",
@@ -82,7 +82,7 @@ terminal = [
 
 [[page.feature]]
 name = "Per-runner secret scoping via AzWorkspace"
-text = "Classical CI runners in larger workspaces often access far too many secrets. AzWorkspace controls exact secret visibility per runner (none, scoped, or own and attested nodes only), blocking untrusted runners from deploy keys."
+text = "In a large workspace, classical CI runners can reach far too many secrets. AzWorkspace decides which secrets each runner may see, so a runner you do not control never gets a deploy key."
 items = [
   "Set runner secret policy to none, scoped, or own and attested only",
   "Short-lived per-job leases replace static workspace credentials on runners",
@@ -100,21 +100,20 @@ terminal = [
 
 [[page.feature]]
 name = "Agent cluster offload and confidential WASM compute"
-text = "Coding agents offload builds and tests to your workspace cluster via detached azci run leases without holding workspace keys or tokens. Opt-in confidential WASM compute runs cloud overflow inside hardware-attested VMs with encrypted memory."
+text = "Coding agents can offload builds and tests to your cluster, without holding your keys or tokens. Opt-in confidential WASM compute runs the cloud overflow on attested hardware with encrypted memory."
 items = [
-  "Detached lease handles let coding agents run suites with zero stored tokens",
+  "An agent starts a run, collects the result later, and holds no tokens",
   "Signed WebAssembly tools pinned by hash keep builds reproducible everywhere",
-  "Hardware-attested confidential cloud VMs encrypt memory while jobs run",
+  "Attested cloud hardware encrypts memory while a confidential job runs",
 ]
 terminal = [
-  "$ azci run --confidential --lease 30m -- 'cargo test --workspace'",
+  "$ azci run --allow attest:tee --lease 30m -- 'cargo test --workspace'",
   "0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
-  "$ azci inspect 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
-  "runner:      cloud-cvm-02 (hardware memory encryption attested)",
-  "agent-auth:  detached lease (no workspace token on client)",
-  "sandbox:     wasm-pinned  memory: encrypted  secrets: scoped",
+  "$ azci status 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
+  "state: running  node: cloud-02 (attested)  attempt: 1  lease: 30m",
+  "agent: detached run, no workspace token on the client",
   "$ azci wait 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
-  "success (exit 0) in 34.8s, encrypted cache wiped",
+  "success (exit 0) in 34.8s",
 ]
 
 # The content of this page is written elsewhere. Until it lands, it shows the title.
@@ -131,7 +130,7 @@ intro = "The Sync SDK adds encrypted backup and sync to your own app or service,
 
 [[page]]
 product = "pages"
-intro = "Publish websites, documentation, branch previews and interactive team apps straight from a folder in AzDrive. Share any page instantly via an encrypted link, or serve it over HTTPS on your own custom domain."
+intro = "Copy a website, your documentation or a small team app into a folder in AzDrive, and it is online. Share it with an encrypted link, or serve it over HTTPS on your own domain."
 hero_diagram = "sharedot_mesh"
 
 [[page.feature]]
