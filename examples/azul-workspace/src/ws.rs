@@ -118,6 +118,14 @@ pub(crate) enum Field {
     SecretName,
     /// The name of an agent being put into the list of the runners.
     AgentName,
+    /// The file of a page being added (a name in the synced folder).
+    PageFile,
+    /// The name of a page being added.
+    PageName,
+    /// The address of a Proxy page.
+    PageAddress,
+    /// A share link being pasted. It is read at once and never kept as text.
+    PageLink,
 }
 
 /// The drafts, one per field.
@@ -144,6 +152,11 @@ pub(crate) struct Drafts {
     /// The name of a secret of the runners. A text that looks like a secret is refused and cleared.
     pub(crate) runner_secret: String,
     pub(crate) runner_agent: String,
+    pub(crate) page_file: String,
+    pub(crate) page_name: String,
+    pub(crate) page_address: String,
+    /// A pasted share link: cleared as soon as the link is read, or refused.
+    pub(crate) page_link: String,
     /// What the server of the form is for (`None`: the mail server, as the first setup has it).
     pub(crate) server_role: Option<admin_model::ServerRole>,
 }
@@ -170,6 +183,10 @@ impl Drafts {
             Field::GroupName => &self.group_name,
             Field::SecretName => &self.runner_secret,
             Field::AgentName => &self.runner_agent,
+            Field::PageFile => &self.page_file,
+            Field::PageName => &self.page_name,
+            Field::PageAddress => &self.page_address,
+            Field::PageLink => &self.page_link,
         }
     }
 
@@ -193,6 +210,10 @@ impl Drafts {
             Field::GroupName => &mut self.group_name,
             Field::SecretName => &mut self.runner_secret,
             Field::AgentName => &mut self.runner_agent,
+            Field::PageFile => &mut self.page_file,
+            Field::PageName => &mut self.page_name,
+            Field::PageAddress => &mut self.page_address,
+            Field::PageLink => &mut self.page_link,
         };
         *slot = text.to_string();
     }
@@ -293,6 +314,8 @@ pub(crate) enum Sheet {
     Groups(crate::ws_groups::GroupSheet),
     /// A runner, a secret name or an agent, or a question about one (the Runners section).
     Runners(crate::ws_runners::RunnerSheet),
+    /// A page, a Pages VM, or a form or a question about one (the Pages section).
+    Pages(crate::ws_pages::PageSheet),
 }
 
 /// What the last look at the install of one server found: the rows of the drift view.
@@ -415,6 +438,8 @@ pub(crate) struct Ws {
     pub(crate) groups_ui: crate::ws_groups::GroupsUi,
     /// What the Runners section has open.
     pub(crate) runners_ui: crate::ws_runners::RunnersUi,
+    /// What the Pages section has open and what its form holds.
+    pub(crate) pages_ui: crate::ws_pages::PagesUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
 }
@@ -472,6 +497,7 @@ impl Ws {
             onboard: crate::ws_onboard::Transient::default(),
             groups_ui: crate::ws_groups::GroupsUi::default(),
             runners_ui: crate::ws_runners::RunnersUi::default(),
+            pages_ui: crate::ws_pages::PagesUi::default(),
             unreadable,
         }
     }
@@ -511,6 +537,7 @@ impl Ws {
     pub(crate) fn lines(&self) -> Vec<Line> {
         let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
         lines.extend(crate::ws_sync::lines(self));
+        lines.extend(crate::ws_pages::lines(self));
         lines
     }
 

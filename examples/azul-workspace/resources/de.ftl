@@ -2013,3 +2013,88 @@ azworkspace-pages-heal = { $count ->
     [one] Ein Eintrag der Seiten passte nicht mehr und wurde berichtigt.
    *[other] { $count } Einträge der Seiten passten nicht mehr und wurden berichtigt.
 }
+
+# Pages: the section, its tabs, the page, the sheets.
+azworkspace-section-pages = Seiten
+azworkspace-view-pages = Seiten
+azworkspace-view-pages-vms = Pages-VMs
+azworkspace-view-links = Freigabe-Links
+azworkspace-pages-add = Seite hinzufügen
+azworkspace-pages-intro = Eine Seite ist eine .sdt-Datei, die Sie in den Ordner ~/.azlin/pages kopiert haben. Eine Link-Seite wird über ihren Freigabe-Link ausgeliefert. Eine Proxy-Seite wird von Ihren eigenen Pages-VMs unter Ihrer eigenen Adresse ausgeliefert.
+azworkspace-pages-empty = Noch keine Seite. Kopieren Sie eine .sdt-Datei nach ~/.azlin/pages und fügen Sie sie mit der Schaltfläche oben hinzu.
+azworkspace-pages-none-open = Wählen Sie eine Seite.
+azworkspace-pages-served-by-link = Über ihren Freigabe-Link
+azworkspace-pages-no-address-short = Noch keine Adresse
+azworkspace-pages-detail-mode = Wie sie ausgeliefert wird
+azworkspace-pages-mode-note-link = Die Seite wird über ihren Freigabe-Link ausgeliefert. Sie hat keinen eigenen Rechner und keine eigene Adresse.
+azworkspace-pages-mode-note-proxy = Ihre Pages-VMs liefern die Seite unter Ihrer Adresse aus. Sie halten die Dateien im Speicher bereit.
+azworkspace-pages-address-title = Adresse
+azworkspace-pages-address-none = Noch keine Adresse.
+azworkspace-pages-address-set = Adresse festlegen
+azworkspace-pages-address-change = Adresse ändern
+azworkspace-pages-address-note = Die Adresse, die Besucher eintippen, etwa www.example.org. Die DNS-Zeilen dafür stehen auf der Seite.
+azworkspace-pages-vms-title = Pages-VMs
+azworkspace-pages-vms-none = Noch keine Pages-VM. Fügen Sie eine auf dem Tab Pages-VMs hinzu.
+azworkspace-pages-dns-title = DNS-Zeilen
+azworkspace-pages-dns-note = Diese Zeilen kommen in das DNS von { $zone }.
+azworkspace-pages-dns-none = Legen Sie die Adresse fest und wählen Sie eine Pages-VM. Dann stehen die Zeilen hier.
+azworkspace-pages-dns-copy = Zeilen kopieren
+azworkspace-pages-link-title = Freigabe-Link
+azworkspace-pages-link-none = Noch kein Freigabe-Link.
+azworkspace-pages-link-add = Freigabe-Link einfügen
+azworkspace-pages-link-new = Neuen Link einfügen
+azworkspace-pages-link-remove = Link entfernen
+azworkspace-pages-link-tail = Der Schlüssel endet auf { $tail }
+azworkspace-pages-link-store = Die Seite liegt bei { $store }
+azworkspace-pages-link-from = Hinzugefügt { $date }
+azworkspace-pages-link-field = Freigabe-Link
+azworkspace-pages-link-placeholder = https://
+azworkspace-pages-link-note = Der Link öffnet die Seite für jeden, der ihn hat. Hier wird nur sein Ende gezeigt. Der Rest liegt im Schlüsselspeicher dieses Geräts.
+azworkspace-pages-link-go = Diesen Link verwenden
+azworkspace-pages-versions-title = Versionen
+azworkspace-pages-versions-none = Noch keine Version eingetroffen. Kopieren Sie die Datei nach ~/.azlin/pages.
+azworkspace-pages-version-day = { $label }, { $date }
+azworkspace-pages-version-live = Aktiv
+azworkspace-pages-versions-roll-back = Zurückgehen
+azworkspace-pages-versions-all = Alle Versionen
+azworkspace-pages-versions-lead = Die aktive Version bekommen die Besucher. Gehen Sie zur Version davor zurück oder wählen Sie eine.
+azworkspace-pages-make-live = Aktiv schalten
+azworkspace-pages-rename = Umbenennen
+azworkspace-pages-pause = Anhalten
+azworkspace-pages-resume = Wieder ausliefern
+azworkspace-pages-remove = Entfernen
+azworkspace-pages-sheet-page = Seite
+azworkspace-pages-sheet-add = Seite hinzufügen
+azworkspace-pages-sheet-rename = Seite umbenennen
+azworkspace-pages-sheet-address = Die Adresse der Seite
+azworkspace-pages-sheet-link = Der Freigabe-Link
+azworkspace-pages-sheet-versions = Versionen
+azworkspace-pages-sheet-remove = Seite entfernen
+azworkspace-pages-add-lead = Kopieren Sie die .sdt-Datei zuerst nach ~/.azlin/pages. Geben Sie dann hier ihren Namen ein.
+azworkspace-pages-file = Datei
+azworkspace-pages-file-placeholder = Site.sdt
+azworkspace-pages-name = Name
+azworkspace-pages-name-placeholder = Firmenseite
+azworkspace-pages-name-note = Der Name ist freiwillig. Bleibt er leer, wird der Name der Datei verwendet.
+azworkspace-pages-address = Adresse
+azworkspace-pages-address-placeholder = www.example.org
+azworkspace-pages-pick-vms = Pages-VMs, die die Seite ausliefern
+azworkspace-pages-add-go = Seite hinzufügen
+azworkspace-pages-rename-go = Umbenennen
+azworkspace-pages-address-go = Adresse speichern
+azworkspace-pages-remove-title = { $name } entfernen?
+azworkspace-pages-remove-lead = Die Seite wird aus der Liste genommen. Die Datei bleibt in Ihrem Ordner.
+azworkspace-pages-remove-go = Seite entfernen
+azworkspace-pages-vm-add = Pages-VM hinzufügen
+azworkspace-pages-vms-intro = Eine Pages-VM ist ein Rechner, der Ihre Proxy-Seiten ausliefert. Auf ihr läuft AzPageProxy. Sie fügen sie so hinzu, wie Sie den Mailserver hinzugefügt haben.
+azworkspace-pages-vms-empty = Noch keine Pages-VM.
+azworkspace-pages-vm-open = Öffnen
+azworkspace-pages-vm-serves = { $count ->
+    [0] Liefert keine Seite aus
+    [one] Liefert eine Seite aus
+   *[other] Liefert { $count } Seiten aus
+}
+azworkspace-pages-vm-version = Version { $version }
+azworkspace-pages-vm-no-version = Noch nicht installiert
+azworkspace-pages-links-intro = Eine Link-Seite wird über ihren Freigabe-Link ausgeliefert. Von jedem Schlüssel wird nur das Ende gezeigt. Der Rest liegt im Schlüsselspeicher dieses Geräts.
+azworkspace-pages-links-empty = Noch keine Link-Seite.

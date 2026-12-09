@@ -2,8 +2,7 @@
 //! Plain data: no widgets, nothing to open a window for.
 //!
 //! The sidebar lists the sections, the tabs on top are the views of the section that is open
-//! (the owner's reading of "sidebar plus content", brief section 8.2). Pages comes after Runners:
-//! it has no row yet.
+//! (the owner's reading of "sidebar plus content", brief section 8.2).
 
 use azworkspace_core::checks::Level;
 
@@ -16,6 +15,7 @@ pub(crate) enum Section {
     Mail,
     People,
     Runners,
+    Pages,
     Updates,
     Settings,
 }
@@ -46,6 +46,9 @@ pub(crate) enum View {
     Secrets,
     Agents,
     Compute,
+    Pages,
+    PagesVms,
+    Links,
 }
 
 /// What a section is: its words, its icon, its tabs.
@@ -61,7 +64,7 @@ pub(crate) struct SectionDef {
 }
 
 /// How many sections the sidebar has.
-pub(crate) const SECTION_COUNT: usize = 8;
+pub(crate) const SECTION_COUNT: usize = 9;
 
 /// The sections, in the order of the sidebar.
 pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
@@ -106,6 +109,13 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         icon: "memory",
         id: "workspace-nav-runners",
         views: &[View::Runners, View::Secrets, View::Agents, View::Compute],
+    },
+    SectionDef {
+        section: Section::Pages,
+        name: "azworkspace-section-pages",
+        icon: "public",
+        id: "workspace-nav-pages",
+        views: &[View::Pages, View::PagesVms, View::Links],
     },
     SectionDef {
         section: Section::Updates,
@@ -153,6 +163,7 @@ impl Section {
             Section::Mail => "mail",
             Section::People => "people",
             Section::Runners => "runners",
+            Section::Pages => "pages",
             Section::Updates => "updates",
             Section::Settings => "settings",
         }
@@ -197,6 +208,9 @@ impl View {
             View::Secrets => "azworkspace-view-secrets",
             View::Agents => "azworkspace-view-agents",
             View::Compute => "azworkspace-view-compute",
+            View::Pages => "azworkspace-view-pages",
+            View::PagesVms => "azworkspace-view-pages-vms",
+            View::Links => "azworkspace-view-links",
         }
     }
 
@@ -226,6 +240,9 @@ impl View {
             View::Secrets => "password",
             View::Agents => "smart_toy",
             View::Compute => "bolt",
+            View::Pages => "web",
+            View::PagesVms => "cloud",
+            View::Links => "link",
         }
     }
 }

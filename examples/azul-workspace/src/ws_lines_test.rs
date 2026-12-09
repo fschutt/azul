@@ -99,8 +99,8 @@ fn the_levels_of_the_sections_follow_where_the_lines_belong() {
     ws.domains[0].records[0].state = State::Missing;
     let found = lines(&ws, 1);
     let levels = section_levels(&found);
-    // Overview, Servers, Domains, Mail, People, Runners, Updates, Settings
-    assert_eq!(levels, [Level::Ok, Level::Ok, Level::Fail, Level::Ok, Level::Ok, Level::Ok, Level::Warn, Level::Ok]);
+    // Overview, Servers, Domains, Mail, People, Runners, Pages, Updates, Settings
+    assert_eq!(levels, [Level::Ok, Level::Ok, Level::Fail, Level::Ok, Level::Ok, Level::Ok, Level::Ok, Level::Warn, Level::Ok]);
 }
 
 #[test]

@@ -2013,3 +2013,88 @@ azworkspace-pages-heal = { $count ->
     [one] One entry of the pages did not fit any more and was corrected.
    *[other] { $count } entries of the pages did not fit any more and were corrected.
 }
+
+# Pages: the section, its tabs, the page, the sheets.
+azworkspace-section-pages = Pages
+azworkspace-view-pages = Pages
+azworkspace-view-pages-vms = Pages VMs
+azworkspace-view-links = Share links
+azworkspace-pages-add = Add a page
+azworkspace-pages-intro = A page is a .sdt file you copied into the folder ~/.azlin/pages. A Link page is served from its share link. A Proxy page is served by your own Pages VMs, under your own address.
+azworkspace-pages-empty = No page yet. Copy a .sdt file into ~/.azlin/pages and add it with the button above.
+azworkspace-pages-none-open = Choose a page.
+azworkspace-pages-served-by-link = From its share link
+azworkspace-pages-no-address-short = No address yet
+azworkspace-pages-detail-mode = How it is served
+azworkspace-pages-mode-note-link = The page is served from its share link. It has no machine and no address of its own.
+azworkspace-pages-mode-note-proxy = Your Pages VMs serve the page under your address. They keep the files in memory, ready to send.
+azworkspace-pages-address-title = Address
+azworkspace-pages-address-none = No address yet.
+azworkspace-pages-address-set = Set the address
+azworkspace-pages-address-change = Change the address
+azworkspace-pages-address-note = The address that visitors type, such as www.example.org. The DNS lines for it are on the page.
+azworkspace-pages-vms-title = Pages VMs
+azworkspace-pages-vms-none = No Pages VM yet. Add one on the Pages VMs tab.
+azworkspace-pages-dns-title = DNS lines
+azworkspace-pages-dns-note = These lines go into the DNS of { $zone }.
+azworkspace-pages-dns-none = Set the address and choose a Pages VM. The lines are here then.
+azworkspace-pages-dns-copy = Copy the lines
+azworkspace-pages-link-title = Share link
+azworkspace-pages-link-none = No share link yet.
+azworkspace-pages-link-add = Paste the share link
+azworkspace-pages-link-new = Paste a new link
+azworkspace-pages-link-remove = Remove the link
+azworkspace-pages-link-tail = The key ends in { $tail }
+azworkspace-pages-link-store = The page is kept at { $store }
+azworkspace-pages-link-from = Added { $date }
+azworkspace-pages-link-field = Share link
+azworkspace-pages-link-placeholder = https://
+azworkspace-pages-link-note = The link opens the page for anyone who has it. Only its end is shown here. The rest is kept in the key store of this device.
+azworkspace-pages-link-go = Use this link
+azworkspace-pages-versions-title = Versions
+azworkspace-pages-versions-none = No version has come in yet. Copy the file into ~/.azlin/pages.
+azworkspace-pages-version-day = { $label }, { $date }
+azworkspace-pages-version-live = Live
+azworkspace-pages-versions-roll-back = Roll back
+azworkspace-pages-versions-all = All versions
+azworkspace-pages-versions-lead = The live version is the one that visitors get. Roll back to the one before it, or pick one.
+azworkspace-pages-make-live = Make live
+azworkspace-pages-rename = Rename
+azworkspace-pages-pause = Pause
+azworkspace-pages-resume = Serve again
+azworkspace-pages-remove = Remove
+azworkspace-pages-sheet-page = Page
+azworkspace-pages-sheet-add = Add a page
+azworkspace-pages-sheet-rename = Rename the page
+azworkspace-pages-sheet-address = The address of the page
+azworkspace-pages-sheet-link = The share link
+azworkspace-pages-sheet-versions = Versions
+azworkspace-pages-sheet-remove = Remove the page
+azworkspace-pages-add-lead = Copy the .sdt file into ~/.azlin/pages first. Then type its name here.
+azworkspace-pages-file = File
+azworkspace-pages-file-placeholder = Site.sdt
+azworkspace-pages-name = Name
+azworkspace-pages-name-placeholder = Company site
+azworkspace-pages-name-note = The name is optional. The name of the file is used when you leave it empty.
+azworkspace-pages-address = Address
+azworkspace-pages-address-placeholder = www.example.org
+azworkspace-pages-pick-vms = Pages VMs that serve the page
+azworkspace-pages-add-go = Add the page
+azworkspace-pages-rename-go = Rename
+azworkspace-pages-address-go = Save the address
+azworkspace-pages-remove-title = Remove { $name }?
+azworkspace-pages-remove-lead = The page is taken out of the list. The file stays in your folder.
+azworkspace-pages-remove-go = Remove the page
+azworkspace-pages-vm-add = Add a Pages VM
+azworkspace-pages-vms-intro = A Pages VM is a machine that serves your Proxy pages. It runs AzPageProxy. You add it the way you added the mail server.
+azworkspace-pages-vms-empty = No Pages VM yet.
+azworkspace-pages-vm-open = Open
+azworkspace-pages-vm-serves = { $count ->
+    [0] Serves no page
+    [one] Serves one page
+   *[other] Serves { $count } pages
+}
+azworkspace-pages-vm-version = Version { $version }
+azworkspace-pages-vm-no-version = Not installed yet
+azworkspace-pages-links-intro = A Link page is served from its share link. Only the end of each key is shown. The rest is kept in the key store of this device.
+azworkspace-pages-links-empty = No Link page yet.

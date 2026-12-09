@@ -107,6 +107,8 @@ pub(crate) enum Act {
     People(crate::ws_groups::PeopleAct),
     /// A button of the Runners section.
     Runners(crate::ws_runners::RunnersAct),
+    /// A button of the Pages section.
+    Pages(crate::ws_pages::PagesAct),
     /// What the server of the form is for.
     PickServerRole(ServerRole),
     // ---- the first setup ----
@@ -493,6 +495,10 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         },
         crate::ws_lines::Place::Mail => ws.open_section(Section::Mail),
         crate::ws_lines::Place::Updates => ws.open_section(Section::Updates),
+        crate::ws_lines::Place::Page(id) => {
+            ws.open_section(Section::Pages);
+            ws.pages_ui.page = Some(id.clone());
+        }
     }
 }
 
@@ -528,6 +534,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
         Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
+        Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
@@ -874,6 +881,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
         Field::SecretName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
         Field::AgentName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
+        Field::PageFile | Field::PageName | Field::PageAddress | Field::PageLink => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
         _ => None,
     };
     match act {

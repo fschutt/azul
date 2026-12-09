@@ -451,3 +451,46 @@ fn a_health_look_that_cannot_connect_says_so_on_the_server_and_saves() {
     assert_eq!(server.checks.len(), 1);
     assert_eq!(server.checks[0].level, azworkspace_core::checks::Level::Fail);
 }
+
+#[test]
+fn keeping_the_part_of_a_share_link_in_a_sample_run_touches_no_keyring_and_says_the_name() {
+    let name = azworkspace_core::page_link::share_store_name("pag-1");
+    let (_, part) = azworkspace_core::page_link::parse_share_link(
+        "https://view.example.org/s/9f3a1c#k=1111111111111111111111111111111111111111111111111111111111111111",
+        20_833,
+        &Limits::default(),
+    )
+    .expect("a link");
+    let job = WsJob::KeepShare { name: name.clone(), part: Some(part), sample: true };
+    assert_eq!(job.name(), "keep-share");
+    assert!(!format!("{job:?}").contains("1111"), "the log of a job holds no digit of the link");
+    let WsResult::ShareKept { name: kept, result } = run(job, &Limits::default()) else { panic!("a share was kept") };
+    assert_eq!(kept, name);
+    assert!(result.is_ok());
+    let WsResult::ShareKept { result, .. } = run(WsJob::KeepShare { name, part: None, sample: true }, &Limits::default()) else { panic!("a share was forgotten") };
+    assert!(result.is_ok());
+}
+
+#[test]
+fn a_share_that_could_not_be_kept_takes_the_link_off_its_page_and_says_why() {
+    let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), azworkspace_core::pages_sample::sample_with_pages(), Limits::default(), Services::sample(), None);
+    let id = ws.workspace.pages.list.iter().find(|p| p.name == "Product launch").map(|p| p.id.clone()).expect("a page");
+    assert!(ws.workspace.page(&id).expect("the page").link.is_some());
+    let name = azworkspace_core::page_link::share_store_name(&id);
+    let kept = apply(&mut ws, WsResult::ShareKept { name: name.clone(), result: Ok(()) });
+    assert!(!kept.save && kept.jobs.is_empty());
+    assert!(ws.workspace.page(&id).expect("the page").link.is_some(), "a kept key leaves the link where it is");
+    let lost = apply(&mut ws, WsResult::ShareKept { name, result: Err(Words::new("azworkspace-key-store-failed").arg("name", "the key store")) });
+    assert!(lost.save);
+    assert!(ws.workspace.page(&id).expect("the page").link.is_none(), "no key, so no link");
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-key-store-failed"));
+}
+
+#[test]
+fn a_forgotten_share_of_another_name_changes_no_page() {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    let before = ws.workspace.clone();
+    let next = apply(&mut ws, WsResult::ShareKept { name: "something-else".to_string(), result: Err(Words::new("azworkspace-key-store-failed").arg("name", "x")) });
+    assert!(next.save);
+    assert_eq!(ws.workspace, before);
+}

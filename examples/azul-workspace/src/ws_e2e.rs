@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 96] = [
+pub(crate) static SCENES: [&str; 112] = [
     "overview",
     "servers",
     "server-detail",
@@ -139,6 +139,22 @@ pub(crate) static SCENES: [&str; 96] = [
     "sheet-compute-on",
     "sheet-compute-understood",
     "sheet-add-runner",
+    "pages",
+    "pages-empty",
+    "pages-limited",
+    "page-detail",
+    "page-link-detail",
+    "pages-vms",
+    "links",
+    "sheet-page-add",
+    "sheet-page-add-proxy",
+    "sheet-page-refused",
+    "sheet-page-address",
+    "sheet-page-link",
+    "sheet-page-link-refused",
+    "sheet-page-versions",
+    "sheet-page-remove",
+    "sheet-pages-vm-add",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -155,6 +171,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Password { .. } => "password",
         Sheet::Groups(sheet) => crate::ws_group_sheets::name(sheet),
         Sheet::Runners(sheet) => crate::ws_runner_sheets::name(sheet),
+        Sheet::Pages(sheet) => crate::ws_page_sheets::name(sheet),
     }
 }
 
@@ -198,6 +215,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.onboard = Transient::default();
     ws.groups_ui = crate::ws_groups::GroupsUi::default();
     ws.runners_ui = crate::ws_runners::RunnersUi::default();
+    ws.pages_ui = crate::ws_pages::PagesUi::default();
     ws.onboarding_open = false;
     ws.unreadable = None;
 }
@@ -749,6 +767,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         other if crate::ws_e2e_groups::is_scene(other) => crate::ws_e2e_groups::scene(ws, other)?,
         other if crate::ws_e2e_runners::is_scene(other) => crate::ws_e2e_runners::scene(ws, other)?,
+        other if crate::ws_e2e_pages::is_scene(other) => crate::ws_e2e_pages::scene(ws, other)?,
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
             _ => return Err(format!("no scene named {other}; the scenes are {}", SCENES.join(", "))),
@@ -819,6 +838,9 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "runner_open": crate::ws_runners::open_runner(ws),
         "secrets": ws.workspace.runners.secrets.len(),
         "agents": ws.workspace.runners.agents.len(),
+        "pages": ws.workspace.pages.list.len(),
+        "page_open": crate::ws_pages::open_page(ws),
+        "pages_vms": ws.workspace.pages_vm_servers().len(),
     })
     .to_string()
 }

@@ -25,7 +25,9 @@ use azworkspace_core::{
     domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
     domain_facts::{self, Availability, DomainFacts, WaitStep},
     drift,
+    key_store::KeyStore,
     limits::Limits,
+    page_link::SharePart,
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, Given, KeyRef},
@@ -97,6 +99,9 @@ pub(crate) enum WsJob {
     Facts { server: String, target: Target, domain: String, services: Services },
     /// Work of the Sync tab of Mail: look at the copy program, write its rule, stop its deleting.
     Sync(Box<crate::ws_sync::Job>),
+    /// Keep the part of a share link that opens a page in the key store (`Some`), or forget what was
+    /// kept (`None`). `sample`: a sample run touches no keyring.
+    KeepShare { name: String, part: Option<SharePart>, sample: bool },
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -129,6 +134,7 @@ impl WsJob {
             WsJob::Releases { .. } => "releases",
             WsJob::Facts { .. } => "facts",
             WsJob::Sync(_) => "sync",
+            WsJob::KeepShare { .. } => "keep-share",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
         }
@@ -184,6 +190,8 @@ pub(crate) enum WsResult {
     Facts { server: String, result: Result<Box<ServerFacts>, Words>, at: u64 },
     /// What the work of the Sync tab found.
     Sync(Box<crate::ws_sync::Answer>),
+    /// The key store kept (or forgot) the part of a share link that opens a page.
+    ShareKept { name: String, result: Result<(), Words> },
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -479,6 +487,18 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
                 Err(_) => Err(Words::new("azworkspace-model-save-failed").arg("path", path.display())),
             })
         }
+        WsJob::KeepShare { name, part, sample } => {
+            let result = if sample {
+                Ok(())
+            } else {
+                let keys = crate::ws_keystore::DeviceKeys::new(azul_storage::keyring::Asking::User);
+                match &part {
+                    Some(part) => keys.put(&name, part.secret()),
+                    None => keys.remove(&name),
+                }
+            };
+            WsResult::ShareKept { name, result }
+        }
         WsJob::ImportKey { keys_dir, label, pasted } => WsResult::KeyReady(ssh_keys::import(&keys_dir, &label, Given::Pasted(&pasted), limits)),
         WsJob::MakeKey { keys_dir, label } => WsResult::KeyReady(ssh_keys::generate_and_store(&keys_dir, &label)),
         WsJob::ScanHostKey { server, host, port, known_hosts, services } => {
@@ -659,6 +679,17 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 Next::nothing()
             }
         },
+        WsResult::ShareKept { name, result } => {
+            // the link of a page whose key could not be kept is no link: the page waits for a new one
+            if let Err(words) = result {
+                if let Some(page) = name.strip_prefix(azworkspace_core::page_link::SHARE_STORE_PREFIX) {
+                    let _gone = ws.workspace.drop_page_link(page);
+                }
+                ws.notice = Some(words);
+                return Next::save();
+            }
+            Next::nothing()
+        }
         WsResult::TextSaved(result) => {
             ws.notice = Some(match result {
                 Ok(path) => Words::new("azworkspace-adv-saved").arg("path", path.display()),
@@ -953,7 +984,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     };
     let m = &mut *guard;
     // a save is no work the window shows: only the other answers end a "running"
-    if !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. }) {
+    if !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. }) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let next = apply(&mut m.ws, result);

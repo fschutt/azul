@@ -19,6 +19,8 @@ pub(crate) enum Place {
     Domain(String),
     Mail,
     Updates,
+    /// A page of the Pages section.
+    Page(String),
 }
 
 impl Place {
@@ -29,6 +31,7 @@ impl Place {
             Place::Domain(_) => Section::Domains,
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,
+            Place::Page(_) => Section::Pages,
         }
     }
 }

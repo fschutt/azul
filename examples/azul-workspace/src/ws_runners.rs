@@ -107,7 +107,7 @@ pub(crate) fn agent_name(ws: &Ws, id: &str) -> String {
 }
 
 /// Whether a model command worked: its first note goes to the notice, its refusal too.
-fn done<T>(ws: &mut Ws, result: Outcome<T>, notes: impl FnOnce(T) -> Vec<Words>, out: &mut Vec<Effect>) -> bool {
+pub(crate) fn done<T>(ws: &mut Ws, result: Outcome<T>, notes: impl FnOnce(T) -> Vec<Words>, out: &mut Vec<Effect>) -> bool {
     match result {
         Ok(value) => {
             ws.notice = notes(value).into_iter().next();
