@@ -155,7 +155,8 @@ pub struct Qwen3 {
     embed: Arc<QTensor>,
     layers: Vec<Layer>,
     out_norm: Tensor,
-    lm_head: QMatMul,
+    /// `None` when the file is read for a model that never writes text (Kev): the table is not turned into a matrix.
+    lm_head: Option<QMatMul>,
     device: Device,
 }
 
@@ -189,6 +190,16 @@ impl Qwen3 {
     ///
     /// A tensor is missing or has the wrong kind.
     pub fn from_gguf<R: Read + Seek>(content: &gguf_file::Content, reader: &mut R) -> Result<Self> {
+        Self::from_gguf_with(content, reader, true)
+    }
+
+    /// [`Self::from_gguf`], and `with_lm_head` says whether the output matrix is built. A model that only reads text (Kev) does not
+    /// need it, and for a file that keeps the table in f16 it would cost a second, f32 copy of the table.
+    ///
+    /// # Errors
+    ///
+    /// A tensor is missing or has the wrong kind.
+    pub fn from_gguf_with<R: Read + Seek>(content: &gguf_file::Content, reader: &mut R, with_lm_head: bool) -> Result<Self> {
         let cfg = Config::from_gguf(content)?;
         let device = Device::Cpu;
         let matmul = |reader: &mut R, name: &str| -> Result<QMatMul> { QMatMul::from_qtensor(content.tensor(reader, name, &device)?) };
@@ -213,7 +224,13 @@ impl Qwen3 {
         }
         let out_norm = vector(reader, "output_norm.weight")?;
         // a model with tied embeddings has no output.weight: the embedding table is the output matrix too, still quantized
-        let lm_head = if content.tensor_infos.contains_key("output.weight") { matmul(reader, "output.weight")? } else { QMatMul::from_arc(embed.clone())? };
+        let lm_head = if !with_lm_head {
+            None
+        } else if content.tensor_infos.contains_key("output.weight") {
+            Some(matmul(reader, "output.weight")?)
+        } else {
+            Some(QMatMul::from_arc(embed.clone())?)
+        };
         Ok(Self { cfg, embed, layers, out_norm, lm_head, device })
     }
 
@@ -318,15 +335,30 @@ impl Qwen3 {
     ///
     /// The shapes do not agree, or a tensor operation failed.
     pub fn forward_packed(&self, ids: &[u32], positions: &[usize], mask: &Tensor) -> Result<Tensor> {
+        match self.forward_packed_with(ids, positions, mask, &|| false)? {
+            Some(h) => Ok(h),
+            None => candle_core::bail!("stopped without being asked"),
+        }
+    }
+
+    /// [`Self::forward_packed`] that asks `cancel` before every layer and returns `None` when it says stop.
+    ///
+    /// # Errors
+    ///
+    /// The shapes do not agree, or a tensor operation failed.
+    pub fn forward_packed_with(&self, ids: &[u32], positions: &[usize], mask: &Tensor, cancel: &dyn Fn() -> bool) -> Result<Option<Tensor>> {
         if ids.is_empty() || ids.len() != positions.len() {
             candle_core::bail!("{} tokens and {} positions", ids.len(), positions.len());
         }
         let (cos, sin) = self.rope_tables(positions)?;
         let mut x = self.embed_ids(ids)?;
         for layer in &self.layers {
+            if cancel() {
+                return Ok(None);
+            }
             x = self.layer(layer, &x, &cos, &sin, None, Some(mask))?;
         }
-        rms_norm(&x, &self.out_norm, self.cfg.rms_eps)
+        rms_norm(&x, &self.out_norm, self.cfg.rms_eps).map(Some)
     }
 
     /// The scores of every token of the vocabulary for the token after the last one of `hidden` (`[1, len, n_embd]`).
@@ -335,9 +367,10 @@ impl Qwen3 {
     ///
     /// A tensor operation failed.
     pub fn logits_last(&self, hidden: &Tensor) -> Result<Vec<f32>> {
+        let Some(lm_head) = &self.lm_head else { candle_core::bail!("this model was loaded without its output matrix") };
         let (_, len, n_embd) = hidden.dims3()?;
         let last = hidden.narrow(1, len - 1, 1)?.contiguous()?.reshape((1, n_embd))?;
-        self.lm_head.forward(&last)?.flatten_all()?.to_vec1::<f32>()
+        lm_head.forward(&last)?.flatten_all()?.to_vec1::<f32>()
     }
 }
 
