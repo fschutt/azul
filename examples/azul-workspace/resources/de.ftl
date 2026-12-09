@@ -909,3 +909,24 @@ azworkspace-wait-lead = Wenn Sie den Namen gekauft haben, erscheint er hier. Azl
 azworkspace-wait-look = Jetzt nachsehen
 azworkspace-wait-yes = Ja, er gehört mir
 azworkspace-wait-no = Nein, er gehört mir nicht
+# Die Einträge bei Cloudflare, geschrieben mit einem Schlüssel, den der Benutzer einfügt
+azworkspace-cf-title = Einträge bei { $host } hinzufügen
+azworkspace-cf-lead = Azlin schreibt die Einträge für Sie. Sie geben ihm einen Schlüssel, der das DNS dieser einen Domain ändern darf. Der Schlüssel bleibt in diesem Fenster. Er wird nie gespeichert. Sie können ihn jederzeit wegnehmen.
+azworkspace-cf-where = Bei Cloudflare: My Profile, API Tokens, Create token, die Vorlage "Edit zone DNS", nur diese Domain. Kopieren Sie den Schlüssel und fügen Sie ihn hier ein.
+azworkspace-cf-key = Schlüssel von Cloudflare
+azworkspace-cf-key-placeholder = Fügen Sie den Schlüssel hier ein
+azworkspace-cf-token-shape = Das sieht nicht nach einem Schlüssel aus. Kopieren Sie ihn noch einmal von Cloudflare, ohne Leerzeichen.
+azworkspace-cf-check = Schlüssel prüfen
+azworkspace-cf-write = Einträge hinzufügen
+azworkspace-cf-need-check = Prüfen Sie zuerst den Schlüssel.
+azworkspace-cf-forget = Schlüssel wegnehmen
+azworkspace-cf-ready = Der Schlüssel funktioniert. { $domain } liegt bei Cloudflare, im Konto { $account }. { $count } Einträge werden hinzugefügt.
+azworkspace-cf-done = { $created } Einträge hinzugefügt, { $kept } waren schon richtig.
+azworkspace-cf-replaced = { $count } Ihrer Einträge wurden ersetzt: { $names }
+azworkspace-cf-conflicts = { $count ->
+    [one] Ein Eintrag von Ihnen ist im Weg und wurde nicht angefasst: { $names }
+   *[other] { $count } Einträge von Ihnen sind im Weg und wurden nicht angefasst: { $names }
+}
+azworkspace-cf-replace = Ersetzen
+azworkspace-cf-replace-note = Ersetzen nimmt Ihren Eintrag weg und setzt unseren dorthin.
+azworkspace-busy-cf = Es wird mit Cloudflare gesprochen

@@ -59,7 +59,7 @@ impl Services {
         Services {
             ssh: Arc::new(ws_fakes::SampleSsh),
             reach: Arc::new(ws_fakes::SampleReach(true)),
-            http: Arc::new(ws_fakes::SampleHttp),
+            http: Arc::new(ws_fakes::SampleHttp::default()),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
             sample_dns: Some(0),
         }
@@ -100,6 +100,8 @@ pub(crate) enum Field {
     Domain,
     /// A name the user would like ("I do not have a domain yet").
     Idea,
+    /// The key pasted for Cloudflare. In memory only.
+    CfToken,
     NameServer,
     FirstAddress,
     PersonName,
@@ -118,6 +120,8 @@ pub(crate) struct Drafts {
     pub(crate) domain: String,
     /// A name the user would like to buy, typed on the page "I do not have a domain yet".
     pub(crate) idea: String,
+    /// The key pasted for Cloudflare: in memory only, never in `workspace.json`, a log or a command line.
+    pub(crate) cf_token: String,
     /// One name server typed for "Check now" (empty: the zone's own).
     pub(crate) name_server: String,
     pub(crate) first_address: String,
@@ -138,6 +142,7 @@ impl Drafts {
             Field::KeyText => &self.key_text,
             Field::Domain => &self.domain,
             Field::Idea => &self.idea,
+            Field::CfToken => &self.cf_token,
             Field::NameServer => &self.name_server,
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
@@ -156,6 +161,7 @@ impl Drafts {
             Field::KeyText => &mut self.key_text,
             Field::Domain => &mut self.domain,
             Field::Idea => &mut self.idea,
+            Field::CfToken => &mut self.cf_token,
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
@@ -202,6 +208,8 @@ pub(crate) struct DomainView {
     pub(crate) adv: Option<Box<AdvancedView>>,
     /// When the last look was made (seconds since 1970; 0: none).
     pub(crate) looked_at: u64,
+    /// Where the lines stand at Cloudflare, for a domain whose names are kept there.
+    pub(crate) cf: crate::ws_cloudflare::Cf,
 }
 
 impl DomainView {
@@ -216,6 +224,7 @@ impl DomainView {
             ask: Ask::ZoneServers,
             adv: None,
             looked_at: 0,
+            cf: crate::ws_cloudflare::Cf::default(),
         }
     }
 

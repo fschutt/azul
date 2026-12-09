@@ -144,10 +144,10 @@ impl Picker {
                     wait.ask = None;
                     None
                 }
-                WaitStep::Appeared { facts, .. } => self.accept(facts),
+                WaitStep::Appeared { facts, .. } => self.accept(Box::new(facts)),
                 WaitStep::AskIfYours { facts, say, .. } => {
                     wait.last = Some(say);
-                    wait.ask = Some(facts);
+                    wait.ask = Some(Box::new(facts));
                     None
                 }
             },

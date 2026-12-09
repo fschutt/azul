@@ -909,3 +909,24 @@ azworkspace-wait-lead = When you have bought the name, it appears here. Azlin lo
 azworkspace-wait-look = Look now
 azworkspace-wait-yes = Yes, it is mine
 azworkspace-wait-no = No, it is not mine
+# The lines at Cloudflare, written with a key the user pastes
+azworkspace-cf-title = Add the lines at { $host }
+azworkspace-cf-lead = Azlin writes the lines for you. You give it a key that may change the DNS of this one domain. The key stays in this window. It is never saved. You can take it away at any time.
+azworkspace-cf-where = At Cloudflare: My Profile, API Tokens, Create token, the template "Edit zone DNS", only this domain. Copy the key and paste it here.
+azworkspace-cf-key = Key from Cloudflare
+azworkspace-cf-key-placeholder = Paste the key here
+azworkspace-cf-token-shape = This does not look like a key. Copy it again from Cloudflare, without spaces.
+azworkspace-cf-check = Check the key
+azworkspace-cf-write = Add the lines
+azworkspace-cf-need-check = Check the key first.
+azworkspace-cf-forget = Take the key away
+azworkspace-cf-ready = The key works. { $domain } is at Cloudflare, in the account { $account }. { $count } lines will be added.
+azworkspace-cf-done = { $created } lines added, { $kept } were already right.
+azworkspace-cf-replaced = { $count } of your lines were replaced: { $names }
+azworkspace-cf-conflicts = { $count ->
+    [one] One line of yours is in the way and was left alone: { $names }
+   *[other] { $count } lines of yours are in the way and were left alone: { $names }
+}
+azworkspace-cf-replace = Replace them
+azworkspace-cf-replace-note = Replacing takes your line away and puts ours there.
+azworkspace-busy-cf = Talking to Cloudflare

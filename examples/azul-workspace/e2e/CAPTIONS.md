@@ -77,6 +77,14 @@ Page 4 of the first setup on a desktop window (1280 x 800, flora), who looks aft
 4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
 
+## workspace_desktop_cloudflare
+
+A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
+
+1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
+2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
+3. The lines are added, the old line was replaced, and the lines are read back from the name servers
+
 ## workspace_desktop_first_setup
 
 The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
@@ -170,6 +178,14 @@ Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who
 3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
 4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
+
+## workspace_phone_cloudflare
+
+A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412 x 915, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
+
+1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
+2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
+3. The lines are added, the old line was replaced, and the lines are read back from the name servers
 
 ## workspace_phone_first_setup
 

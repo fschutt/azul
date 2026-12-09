@@ -8,7 +8,7 @@ use azworkspace_core::{
 use super::*;
 
 fn found(domain: &str) -> azworkspace_core::domain_connect::Discovery {
-    discover(&discovery_dns(), &SampleHttp, domain, Service::MailStalwart, &Limits::default()).expect("the sample DNS answers")
+    discover(&discovery_dns(), &SampleHttp::default(), domain, Service::MailStalwart, &Limits::default()).expect("the sample DNS answers")
 }
 
 #[test]

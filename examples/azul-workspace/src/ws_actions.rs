@@ -18,6 +18,7 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Ask, Busy, Field, Lines, Sheet, Ws},
+    ws_cloudflare::{self, Cf},
     ws_dns,
     ws_jobs::{self, WsJob},
     ws_look,
@@ -59,6 +60,12 @@ pub(crate) enum Act {
     LookNow(String),
     /// "Check now" pressed on the lines of a domain: the look, and on a phone the sheet that shows the answer.
     CheckLines(String),
+    /// "Check the key": the key works and the domain is in the Cloudflare account.
+    CfCheck(String),
+    /// "Add the lines" at Cloudflare, or "Replace them" (`replace`) for the lines of the user's that are in the way.
+    CfWrite { domain: String, replace: bool },
+    /// "Take the key away".
+    CfForget(String),
     /// The page of a link in the browser.
     OpenUrl(String),
     /// "I added them": the sheet of the provider's page closes and the lines are read.
@@ -310,11 +317,18 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
 
 /// Starts the reading of the lines of `domain` from DNS.
 fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
-    let Some(entry) = ws.workspace.domain(domain) else {
-        return;
-    };
+    if let Some(job) = look_job(ws, domain) {
+        work(ws, "azworkspace-busy-names", job, out);
+    }
+}
+
+/// The job that reads the lines of `domain` back from DNS, asking whom the page says (the zone's
+/// own name servers, a public resolver, or the one server typed). `None` when there is nothing to
+/// read, or when the server typed is no address (the notice says so).
+pub(crate) fn look_job(ws: &mut Ws, domain: &str) -> Option<WsJob> {
+    let entry = ws.workspace.domain(domain)?;
     if entry.records.is_empty() {
-        return;
+        return None;
     }
     let records = entry.records.clone();
     let (ask, typed) = {
@@ -328,14 +342,14 @@ fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
             let (addresses, problems) = zone_net::parse_named(&typed);
             if addresses.is_empty() {
                 ws.notice = Some(problems.into_iter().next().unwrap_or_else(|| Words::new("azworkspace-adv-server-invalid").arg("text", &typed)));
-                return;
+                return None;
             }
             CheckSource::Named(addresses)
         }
     };
     let ptr = reverse_name_of(domain, &records);
     let services = ws.services.clone();
-    work(ws, "azworkspace-busy-names", WsJob::Look { domain: domain.to_string(), records, source, ptr, services }, out);
+    Some(WsJob::Look { domain: domain.to_string(), records, source, ptr, services })
 }
 
 /// The reverse name to look at with the lines: the address of the mail host, which has to point
@@ -553,6 +567,28 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
         Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
+        Act::CfCheck(domain) => match ws_cloudflare::token(ws) {
+            Ok(token) => {
+                let services = ws.services.clone();
+                work(ws, "azworkspace-busy-cf", WsJob::CfCheck { domain, token, services }, &mut out);
+            }
+            Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
+        },
+        Act::CfWrite { domain, replace } => {
+            let records = ws.workspace.domain(&domain).map(|d| d.records.clone()).unwrap_or_default();
+            match ws_cloudflare::token(ws) {
+                Ok(_) if records.is_empty() => ws.notice = Some(Words::new("azworkspace-names-no-lines")),
+                Ok(token) => {
+                    let services = ws.services.clone();
+                    work(ws, "azworkspace-busy-cf", WsJob::CfWrite { domain, token, records, replace, services }, &mut out);
+                }
+                Err(words) => ws.domain_view(&domain).cf = Cf::Problem(words),
+            }
+        }
+        Act::CfForget(domain) => {
+            ws.drafts.cf_token.clear();
+            ws.domain_view(&domain).cf = Cf::Idle;
+        }
         Act::QuickAddress => {
             let typed = ws.drafts.domain.trim().to_ascii_lowercase();
             if typed.is_empty() {
@@ -696,7 +732,7 @@ pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
 }
 
 /// The first setup is on its page for the web address.
-fn on_address_page(app: &RefAny) -> bool {
+fn on_address_page(app: &mut RefAny) -> bool {
     app.downcast_ref::<Manager>().is_some_and(|m| m.ws.onboarding_open && m.ws.workspace.onboarding.page == Page::WebAddress)
 }
 

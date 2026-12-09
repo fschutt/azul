@@ -14,6 +14,7 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
@@ -117,14 +118,37 @@ impl ZoneNet for SampleZone {
     }
 }
 
+/// The key of the sample Cloudflare account: what a scenario types into the field of the key.
+pub(crate) const SAMPLE_CF_TOKEN: &str = "sample-cloudflare-key-0000000000000000";
+
 /// The web of a sample run: the Domain Connect settings of the two providers and the probe of
-/// our template at each (Cloudflare knows it, GoDaddy does not).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct SampleHttp;
+/// our template at each (Cloudflare knows it, GoDaddy does not), the registry, and a Cloudflare
+/// account with one zone (`example.org`, with an old mail line of the user's in the way). The
+/// account is one value that every clone shares: what was written is there at the next call.
+#[derive(Clone)]
+pub(crate) struct SampleHttp {
+    cloudflare: azworkspace_testbeds::net::VirtualNet,
+}
+
+impl Default for SampleHttp {
+    fn default() -> SampleHttp {
+        let account = azworkspace_testbeds::cloudflare_sim::CloudflareSim::new();
+        account.add_token(SAMPLE_CF_TOKEN);
+        let zone = account.add_zone(CASE_CONNECT, "active");
+        // a line of the user's own, not Azlin's: it stays unless the user says to replace it
+        account.put_record(&zone, "TXT", CASE_CONNECT, OLD_SPF, None, None);
+        let net = azworkspace_testbeds::net::VirtualNet::new();
+        net.add("api.cloudflare.com", Arc::new(account));
+        SampleHttp { cloudflare: net }
+    }
+}
 
 impl Transport for SampleHttp {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
         let url = call.url.as_str();
+        if url.contains("api.cloudflare.com/client/v4/") && !url.contains("/domainconnect") {
+            return self.cloudflare.send(call);
+        }
         let json = |status: u16, body: &str| HttpReply {
             status,
             headers: vec![("Content-Type".to_string(), "application/json".to_string())],

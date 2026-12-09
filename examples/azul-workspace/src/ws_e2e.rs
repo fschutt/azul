@@ -26,7 +26,7 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Drafts, DriftLook, Lines, Services, Sheet, Ws},
-    ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT},
+    ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_CF_TOKEN, SAMPLE_FINGERPRINT},
     ws_actions::{self, Act, Effect},
     ws_jobs::{self, WsJob},
     ws_nav::Section,
@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 50] = [
+pub(crate) static SCENES: [&str; 53] = [
     "overview",
     "servers",
     "server-detail",
@@ -54,6 +54,9 @@ pub(crate) static SCENES: [&str; 50] = [
     "names-checklist-unknown",
     "names-own-servers",
     "names-wrong-line",
+    "names-cloudflare",
+    "names-cloudflare-conflict",
+    "names-cloudflare-done",
     "advanced-table",
     "advanced-zone",
     "mail-people",
@@ -151,14 +154,27 @@ fn discover(ws: &mut Ws, domain: &str) {
 
 /// A press of a button as the window handles it, with the work done at once and its answers kept.
 fn press(ws: &mut Ws, act: Act) {
-    for effect in ws_actions::reduce(ws, act) {
-        if let Effect::Job(job) = effect {
-            let answer = ws_jobs::run(*job, &ws.limits);
-            ws.running = ws.running.saturating_sub(1);
-            ws_jobs::apply(ws, answer);
-        }
+    let mut queue: Vec<WsJob> = ws_actions::reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).collect();
+    // an answer may ask for more work (the lines read back after they were written)
+    while let Some(job) = queue.pop() {
+        let answer = ws_jobs::run(job, &ws.limits);
+        ws.running = ws.running.saturating_sub(1);
+        let next = ws_jobs::apply(ws, answer);
+        ws.running += next.jobs.len();
+        queue.extend(next.jobs);
     }
     ws.busy = None;
+}
+
+/// The names page of a domain at Cloudflare as a first release has it: no signing service, so no
+/// one-click button, and the page offers the key.
+fn cloudflare_page(ws: &mut Ws) {
+    reset(ws, admin_model::sample());
+    ws.services.signer = None;
+    discover_all(ws);
+    ws.open_section(Section::Domains);
+    ws.tab = 1;
+    ws.domain_open = Some(CASE_CONNECT.to_string());
 }
 
 /// Page 4 with nothing typed and nothing looked up.
@@ -424,6 +440,13 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Domains);
             ws.tab = 1;
             ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
+        }
+        "names-cloudflare" => cloudflare_page(ws),
+        "names-cloudflare-conflict" | "names-cloudflare-done" => {
+            cloudflare_page(ws);
+            ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+            press(ws, Act::CfCheck(CASE_CONNECT.to_string()));
+            press(ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: name == "names-cloudflare-done" });
         }
         "advanced-table" | "advanced-zone" => {
             reset(ws, admin_model::sample());

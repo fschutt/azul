@@ -218,6 +218,12 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
             primary_label(app, &t_args("azworkspace-connect-button", &[("provider", Arg::from(name.as_str()))]), "workspace-connect", Act::ConnectAt(domain.to_string())),
             button(app, "azworkspace-adv-enter", "workspace-adv-enter", Act::Advanced(domain.to_string(), true)),
         ]));
+    } else if let Some(preset) = crate::ws_cloudflare::native_preset(ws, view) {
+        // the app can write the lines at this company with a key the user pastes
+        children.extend(crate::ws_cloudflare::card(ws, app, view, preset, records.len()));
+        if !records.is_empty() {
+            children.push(controls(vec![check_button(ws, app, domain)]));
+        }
     } else {
         // the checklist: the normal page when the provider cannot add the lines; no error styling
         children.push(heading(&t("azworkspace-checklist-title")));

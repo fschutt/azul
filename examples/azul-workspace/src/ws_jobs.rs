@@ -19,6 +19,8 @@ use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Level},
+    cloudflare::{Cloudflare, Endpoints, Written, Zone},
+    dns_writer::{CloudflareWriter, DnsWriter, Wanted},
     dns_records::{Expected, MailSpec, State},
     domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
     domain_facts::{self, Availability, DomainFacts, WaitStep},
@@ -27,7 +29,7 @@ use azworkspace_core::{
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, Given, KeyRef},
-    stalwart_plan::{self, CheckReport, Spec, StepId},
+    stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
     stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
     words::Words,
     zone_net::CheckSource,
@@ -52,6 +54,11 @@ pub(crate) enum WsJob {
     Available { name: String, services: Services },
     /// One look of the waiting screen at a name that was bought.
     Wait { name: String, services: Services },
+    /// Check a key at Cloudflare: it works, and the domain is in its account. The key is in this
+    /// job and nowhere else; the job prints no more than its name.
+    CfCheck { domain: String, token: Secret, services: Services },
+    /// Write the lines at Cloudflare (`replace`: also the lines of the user's that are in the way).
+    CfWrite { domain: String, token: Secret, records: Vec<Expected>, replace: bool, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
     /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
     /// reverse name of the mail server to look at too.
@@ -90,6 +97,8 @@ impl WsJob {
             WsJob::Identify { .. } => "identify",
             WsJob::Available { .. } => "available",
             WsJob::Wait { .. } => "wait",
+            WsJob::CfCheck { .. } => "cf-check",
+            WsJob::CfWrite { .. } => "cf-write",
             WsJob::Look { .. } => "look",
             WsJob::ApplyLink { .. } => "apply-link",
             WsJob::SaveText { .. } => "save-text",
@@ -132,6 +141,10 @@ pub(crate) enum WsResult {
     Available { result: Result<Box<Availability>, Words> },
     /// One look at a name that was bought.
     Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
+    /// What the check of the key at Cloudflare found.
+    CfChecked { domain: String, result: Result<Zone, Words> },
+    /// What was written at Cloudflare.
+    CfWritten { domain: String, result: Result<Written, Words> },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
     ApplyLink { domain: String, result: Result<String, Words> },
     TextSaved(Result<PathBuf, Words>),
@@ -336,6 +349,19 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = domain_facts::look(dns.as_ref(), &rdap, &name, i64::try_from(at).unwrap_or(i64::MAX), limits).map(Box::new);
             WsResult::Waited { result, at }
         }
+        WsJob::CfCheck { domain, token, services } => {
+            let client = Cloudflare::new(services.http.as_ref(), token, Endpoints::production(), limits.clone());
+            let result = client
+                .verify_token()
+                .and_then(|_| client.find_zone(&domain)?.ok_or_else(|| Words::new("azworkspace-cf-no-zone").arg("domain", &domain)));
+            WsResult::CfChecked { domain, result }
+        }
+        WsJob::CfWrite { domain, token, records, replace, services } => {
+            let client = Cloudflare::new(services.http.as_ref(), token, Endpoints::production(), limits.clone());
+            let writer = CloudflareWriter { client: &client, replace_conflicts: replace };
+            let result = writer.write(&Wanted { zone: domain.clone(), records, template: None }).map(|report| report.written);
+            WsResult::CfWritten { domain, result }
+        }
         WsJob::Look { domain, records, source, ptr, services } => {
             let at = now();
             let net = services.zone_net_for(&records);
@@ -440,6 +466,21 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 Err(words) => ws.onboard.picker.failed_name = Some(words),
             }
             Next::nothing()
+        }
+        WsResult::CfChecked { domain, result } => {
+            ws.domain_view(&domain).cf = crate::ws_cloudflare::checked(result);
+            Next::nothing()
+        }
+        WsResult::CfWritten { domain, result } => {
+            let wrote = result.is_ok();
+            ws.domain_view(&domain).cf = crate::ws_cloudflare::written(result);
+            // a sample run: the sample zone now holds every line
+            if wrote && ws.services.sample_dns.is_some() {
+                ws.services.sample_dns = Some(usize::MAX);
+            }
+            // the lines are read back from DNS at once: only that turns a line green
+            let jobs = if wrote { crate::ws_actions::look_job(ws, &domain).into_iter().collect() } else { Vec::new() };
+            Next { save: false, jobs }
         }
         WsResult::Waited { result, at } => {
             if let Some(domain) = ws.onboard.picker.waited(result, at) {
