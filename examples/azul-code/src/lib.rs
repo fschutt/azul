@@ -85,6 +85,7 @@ mod l10n_tests;
 pub mod menu;
 pub mod nav;
 pub mod navigate;
+pub mod notes;
 pub mod palette;
 pub mod panel;
 pub mod phone;

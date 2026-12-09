@@ -676,6 +676,10 @@ pub const UNTABIFY_KEY: &str = "untabify_on_save";
 /// The settings value that formats a file with the formatter of its language before it is saved: `true` or
 /// `false` (off unless the user turns it on).
 pub const FORMAT_ON_SAVE_KEY: &str = "format_on_save";
+
+/// The settings value that turns the editing aids (brackets and quotes closed, a closing bracket pulled back, the bracket
+/// at the caret marked with its partner) off: `false`; they are on otherwise.
+pub const EDIT_AIDS_KEY: &str = "edit_aids";
 /// The settings value that says the column a paragraph is filled to.
 pub const FILL_COLUMN_KEY: &str = "fill_column";
 /// The least and the most columns a paragraph is filled to (a number outside is cut to it).
@@ -970,6 +974,13 @@ impl AppState {
     #[must_use]
     pub fn format_on_save(&self) -> bool {
         self.setting(FORMAT_ON_SAVE_KEY).as_deref() == Some("true")
+    }
+
+    /// Whether the editor closes brackets and quotes, splits a pair on Enter and marks the bracket pair at the caret (the setting; on
+    /// by default).
+    #[must_use]
+    pub fn edit_aids(&self) -> bool {
+        self.setting(EDIT_AIDS_KEY).as_deref() != Some("false")
     }
 
     /// The column a paragraph is filled to: the setting, between [`FILL_COLUMN_MIN`] and [`FILL_COLUMN_MAX`].

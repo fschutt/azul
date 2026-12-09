@@ -32,7 +32,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
-use crate::simple::{self, Lang};
+use crate::{
+    notes,
+    simple::{self, Lang},
+};
 
 /// Lines between two checkpoints.
 pub const EVERY: usize = 64;
@@ -144,7 +147,7 @@ impl Grammar {
         let (parse, scopes) = match &state.engine {
             Engine::Simple(lang, at) => {
                 let (spans, after) = simple::lex_line(*lang, *at, text);
-                return (spans, LineState { engine: Engine::Simple(*lang, after) });
+                return (notes::mark(text, spans), LineState { engine: Engine::Simple(*lang, after) });
             }
             Engine::Syntect { parse, scopes } => (parse, scopes),
         };
@@ -168,7 +171,7 @@ impl Grammar {
         if len > last {
             push_span(&mut spans, last, len, self.classify(scopes.as_slice()));
         }
-        (spans, LineState { engine: Engine::Syntect { parse, scopes } })
+        (notes::mark(text, spans), LineState { engine: Engine::Syntect { parse, scopes } })
     }
 
     /// The kind a run inside `scopes` is (outermost first): inside a comment or a string it is that; else the

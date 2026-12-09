@@ -548,6 +548,7 @@ fn breadcrumbs(doc: &Doc) -> Dom {
 /// million-line file costs a screen).
 pub(crate) fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
     let (width, height) = editor_size(st);
+    let aids = st.edit_aids();
     CodeView::create(doc.line_count)
         .with_font_size(phone::EDITOR_FONT * st.editor_scale)
         .with_line_height(phone::EDITOR_LINE * st.editor_scale)
@@ -556,6 +557,9 @@ pub(crate) fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
         .with_view(doc.view.clone())
         .with_tab_width(TAB_WIDTH)
         .with_app_keys(AzString::from(st.keymap.app_keys()))
+        .with_auto_pairs(aids)
+        .with_smart_indent(aids)
+        .with_match_brackets(aids)
         .with_viewport(width, height)
         .with_data_source(doc.text.clone(), doc_line as CodeViewDataSourceCallbackType)
         .with_on_event(app.clone(), on_code_event as CodeViewOnEventCallbackType)

@@ -280,6 +280,8 @@ pub const SETTING_META: AzString = AzString::from_const_str("__azcode_setting-me
 /// The settings page's choice of clearing tabs on save.
 pub const SETTING_UNTABIFY: AzString = AzString::from_const_str("__azcode_setting-untabify");
 pub const SETTING_FORMAT_ON_SAVE: AzString = AzString::from_const_str("__azcode_setting-format-on-save");
+/// The settings page's choice of the editing aids.
+pub const SETTING_EDIT_AIDS: AzString = AzString::from_const_str("__azcode_setting-edit-aids");
 
 #[cfg(test)]
 #[path = "ids_test.rs"]
