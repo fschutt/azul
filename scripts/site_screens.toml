@@ -810,6 +810,20 @@ steps = [
   { op = "wait", ms = 300 },
 ]
 
+[[app.scene]]
+platform = "desktop"
+name = "Other providers"
+key = "ai-providers"
+alt = "The end of the On-device AI page: the form for another provider with the model, a key field with bullets, Save key and Test connection, and two boxes to allow the use for mail and meetings."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+# The text in the key field is made up. A scene sends nothing: a sample run starts no request.
+steps = [
+  { op = "scroll_into_view", selector = "#appkit-ai-remote-use-meet", block = "end", behavior = "instant" },
+  { op = "click", selector = "#appkit-ai-remote-key" },
+  { op = "text_input", text = "not-a-real-key" },
+  { op = "wait", ms = 300 },
+]
+
 # ---------------------------------------------------------------------------------------------------
 # AzCalendar's Print page and its form for a new event are windows of their own on a desktop, and the picture of the main
 # window does not hold them. The two scenes put the window on a phone display first, which has one surface: both show
