@@ -595,8 +595,8 @@ fn go_params(src: &[u8], toks: &[Tok], a: usize, b: usize, out: &mut Vec<Local>)
     let mut depth = 0i32;
     for k in a..=b {
         let end = k == b;
-        if !end {
-            let tk = &toks[k];
+        let tk = if end { None } else { toks.get(k) };
+        if let Some(tk) = tk {
             if tk.kind == T::Punct {
                 let (o, c) = open_close(tk.ch);
                 if o {
@@ -606,7 +606,8 @@ fn go_params(src: &[u8], toks: &[Tok], a: usize, b: usize, out: &mut Vec<Local>)
                 }
             }
         }
-        if end || (toks[k].kind == T::Punct && toks[k].ch == b',' && depth == 0) {
+        let comma = tk.is_some_and(|t| t.kind == T::Punct && t.ch == b',') && depth == 0;
+        if end || comma {
             if k > s {
                 groups.push((s, k));
             }

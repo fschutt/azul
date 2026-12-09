@@ -62,7 +62,7 @@ pub fn limits_fingerprint(l: &Limits) -> u64 {
     b.extend_from_slice(&l.max_items_per_file.to_le_bytes());
     b.extend_from_slice(&l.max_tokens.to_le_bytes());
     b.extend_from_slice(&l.max_use_leaves.to_le_bytes());
-    hash64(&b, 0x0041_5a43_49)
+    hash64(&b, 0x00_41_5a_43_49)
 }
 
 /// The name of the cache file of the root `root` inside `dir`.

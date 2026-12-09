@@ -119,6 +119,9 @@ impl<'a> CurScan<'a> {
     }
 }
 
+/// The name lookups of one query: (root, module, name hash) to the answer, `None` while in progress.
+pub(crate) type Memo = HashMap<(u32, u32, u64), Option<Vec<crate::qrust::Def>>>;
+
 /// The index seen from one buffer: the buffer's own scan replaces the index's scan of that file.
 pub(crate) struct View<'a> {
     pub ix: &'a Index,
@@ -132,7 +135,7 @@ pub(crate) struct View<'a> {
     pub path: PathBuf,
     pub rel: String,
     /// Name lookups of this query by (root, module, name hash); `None` marks one in progress (a cycle).
-    pub memo: RefCell<HashMap<(u32, u32, u64), Option<Vec<crate::qrust::Def>>>>,
+    pub memo: RefCell<Memo>,
     /// The lookups of this query that were not answered from `memo`: the work budget.
     pub steps: Cell<u32>,
 }
@@ -438,8 +441,7 @@ impl<'t> Cx<'t> {
         let mut ti = None;
         // the token that contains the cursor, or ends exactly at it
         let k = toks.partition_point(|t| (t.end as usize) < off);
-        for j in k..toks.len().min(k + 2) {
-            let t = &toks[j];
+        for (j, t) in toks.iter().enumerate().take(k + 2).skip(k) {
             if t.kind == T::Ident && (t.start as usize) <= off && off <= t.end as usize {
                 ti = Some(j);
                 break;

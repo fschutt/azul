@@ -339,6 +339,10 @@ fn bench_index(root: &std::path::Path, threads: &[usize], reps: usize, queries: 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+static KEYWORDS: [&str; 50] = [
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "func", "go", "defer", "range", "var", "package", "import", "interface", "map", "chan", "select", "switch",
+];
+
 struct Rng(u64);
 
 impl Rng {
@@ -379,6 +383,7 @@ fn bench_queries(ix: &Index, root: &std::path::Path, n: usize, go: bool) {
     let (mut found, mut exact, mut total) = (0usize, 0usize, 0usize);
     let mut names: Vec<String> = Vec::new();
     let mut slow: Vec<(f64, &'static str, String, u32, String)> = Vec::new();
+    let mut misses: Vec<String> = Vec::new();
     let mut toks = Vec::new();
     let mut tries = 0;
     while goto_ms.len() < n && tries < n * 20 {
@@ -408,6 +413,10 @@ fn bench_queries(ix: &Index, root: &std::path::Path, n: usize, go: bool) {
         total += 1;
         if !r.is_empty() {
             found += 1;
+        } else if misses.len() < 60 && !KEYWORDS.contains(&name.as_str()) {
+            let prev = text[..t.start as usize].trim_end().chars().last().unwrap_or(' ');
+            let next = text[t.end as usize..].trim_start().chars().next().unwrap_or(' ');
+            misses.push(format!("{}:{} {}{}{}", f.rel, line + 1, prev, name, next));
         }
         if r.first().map(|l| l.exact).unwrap_or(false) {
             exact += 1;
@@ -443,6 +452,9 @@ fn bench_queries(ix: &Index, root: &std::path::Path, n: usize, go: bool) {
     slow.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     for (ms, kind, rel, line, name) in slow.iter().take(6) {
         println!("what=query_slow kind={} ms={:.1} file={} line={} name={}", kind, ms, rel, line, name);
+    }
+    for m in &misses {
+        println!("what=query_miss {}", m);
     }
     println!("what=query_quality sampled={} found={} exact={}", total, found, exact);
 }
