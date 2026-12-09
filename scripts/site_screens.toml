@@ -957,6 +957,69 @@ steps = [
   { op = "click", text = "Next >" },
 ]
 
+# The scenes below are named scenes of the app (the op azworkspace_scene, examples/azul-workspace/src/ws_e2e.rs): a window with
+# invented servers, domains and mailboxes. No real server, domain or key is in them.
+
+[[app.scene]]
+platform = "desktop"
+name = "Overview"
+key = "overview"
+alt = "The overview with the status line, a tile for each of Servers, Domains, Mail and Updates, and the things to look at."
+steps = [
+  { op = "azworkspace_scene", name = "overview" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Servers"
+key = "servers"
+alt = "The Servers page with the list of servers and the standing of each one."
+steps = [
+  { op = "azworkspace_scene", name = "servers" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Domains"
+key = "domains"
+alt = "The Domains page with each domain, who keeps its names and how many lines need a look."
+steps = [
+  { op = "azworkspace_scene", name = "domains" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Connect a domain"
+key = "connect"
+alt = "A domain at a provider that knows our lines, with the lines found and not yet found."
+steps = [
+  { op = "azworkspace_scene", name = "names-connect" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Mail"
+key = "mail"
+alt = "The Mail page with the people of the workspace and their mailboxes."
+steps = [
+  { op = "azworkspace_scene", name = "mail-people" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "First setup"
+key = "first-setup"
+alt = "The first page of the setup of a workspace, titled Your own mail, your own address."
+steps = [
+  { op = "azworkspace_scene", name = "onboarding-1" },
+  { op = "wait_settled" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzWidgets"

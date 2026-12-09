@@ -1020,6 +1020,11 @@ class LintAppOps(unittest.TestCase):
         for name in ("azcode_command", "azcode_wait_index", "azmeet_load_sample", "azcontacts_load_sample"):
             self.assertIn(name, quoted)
 
+    def test_an_app_may_keep_its_ops_in_a_file_that_is_not_called_e2e_ops(self):
+        # AzWorkspace: examples/azul-workspace/src/ws_e2e.rs
+        ops, quoted = ss.op_schema()
+        self.assertIn("azworkspace_scene", quoted)
+
     def test_the_scenes_of_the_repository_pass_the_lint(self):
         m = ss.load()
         self.assertEqual(ss.lint_steps(m, ss.op_schema()), [])
