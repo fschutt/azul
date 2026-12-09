@@ -31,6 +31,7 @@ use azul_forge::{
 };
 
 use crate::{
+    accounts_page::{AccountsDone, AccountsJob},
     action::{Action, Field},
     actions::{load_actions, ActionsRequest, ActionsView, LogState},
     change::{ChangeParts, PrTab},
@@ -118,7 +119,7 @@ enum Loaded {
 }
 
 /// Work for a thread: connect, ask, give the connection back. Made by [`Place::act`].
-pub struct Job {
+pub struct RepoJob {
     serial: u64,
     request: Request,
     remote: RemoteRef,
@@ -129,9 +130,9 @@ pub struct Job {
     now_ms: i64,
 }
 
-impl std::fmt::Debug for Job {
+impl std::fmt::Debug for RepoJob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Job")
+        f.debug_struct("RepoJob")
             .field("serial", &self.serial)
             .field("request", &self.request)
             .field("connected", &self.link.is_some())
@@ -141,7 +142,7 @@ impl std::fmt::Debug for Job {
 
 /// Why a job found nothing.
 #[derive(Debug)]
-enum Blocked {
+pub(crate) enum Blocked {
     /// Several accounts fit.
     Ask(Vec<AccountId>),
     /// The repository could not be opened.
@@ -152,16 +153,16 @@ enum Blocked {
 }
 
 /// What a job brings back. Hand it to [`Place::finish`].
-pub struct Done {
+pub struct RepoDone {
     serial: u64,
     result: Result<Loaded, Blocked>,
     source: Option<Source>,
     link: Option<Reach>,
 }
 
-impl std::fmt::Debug for Done {
+impl std::fmt::Debug for RepoDone {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Done")
+        f.debug_struct("RepoDone")
             .field("serial", &self.serial)
             .field("ok", &self.result.is_ok())
             .finish_non_exhaustive()
@@ -169,7 +170,7 @@ impl std::fmt::Debug for Done {
 }
 
 /// The source strip's words for what the connection is.
-fn source_of(reach: &Reach, now_ms: i64) -> Source {
+pub(crate) fn source_of(reach: &Reach, now_ms: i64) -> Source {
     Source::live(
         &reach.host,
         reach.login.as_deref(),
@@ -206,7 +207,7 @@ fn with_source(request: &mut Request, source: &Source) {
 
 impl ForgeEnv {
     /// Opens `remote`. The account that fails is named, so the strip can say whose sign-in it is.
-    fn connect(
+    pub(crate) fn connect(
         &self,
         remote: &RemoteRef,
         chosen: Option<&AccountId>,
@@ -237,11 +238,11 @@ impl ForgeEnv {
     }
 }
 
-impl Job {
+impl RepoJob {
     /// Connects when there is no connection yet, asks, and gives the connection back. Blocks: run
     /// it on a worker, never in a callback of the window.
     #[must_use]
-    pub fn run(mut self) -> Done {
+    pub fn run(mut self) -> RepoDone {
         let serial = self.serial;
         let mut reach = match self.link.take() {
             Some(reach) => reach,
@@ -251,7 +252,7 @@ impl Job {
             {
                 Ok(Outcome::Reached(reach)) => reach,
                 Ok(Outcome::Ambiguous(ids)) => {
-                    return Done {
+                    return RepoDone {
                         serial,
                         result: Err(Blocked::Ask(ids)),
                         source: None,
@@ -259,7 +260,7 @@ impl Job {
                     }
                 }
                 Err(blocked) => {
-                    return Done {
+                    return RepoDone {
                         serial,
                         result: Err(blocked),
                         source: None,
@@ -276,13 +277,41 @@ impl Job {
         if self.chosen.is_none() && reach.account.is_some() {
             let _ = reach.remember(&self.env.index, &self.remote, self.now_ms);
         }
-        Done {
+        RepoDone {
             serial,
             result: Ok(loaded),
             source: Some(source),
             link: Some(reach),
         }
     }
+}
+
+/// Work for a thread: connect, ask, give the connection back; or a step of the accounts pages.
+/// Made by [`Place::act`] or [`crate::accounts_page::AccountsPage::act`]. Blocks: run it on a
+/// thread of the app's own, never in a callback of the window.
+#[derive(Debug)]
+pub enum Job {
+    Repo(Box<RepoJob>),
+    Accounts(Box<AccountsJob>),
+}
+
+impl Job {
+    /// Runs the work and returns what it found. Hand the [`Done`] to the `finish` of the page
+    /// that made the job.
+    #[must_use]
+    pub fn run(self) -> Done {
+        match self {
+            Job::Repo(job) => Done::Repo(Box::new(job.run())),
+            Job::Accounts(job) => Done::Accounts(Box::new(job.run())),
+        }
+    }
+}
+
+/// What a [`Job`] brings back. It is `Send`.
+#[derive(Debug)]
+pub enum Done {
+    Repo(Box<RepoDone>),
+    Accounts(Box<AccountsDone>),
 }
 
 /// What the app does after an action.
@@ -300,7 +329,7 @@ pub struct Step {
 }
 
 impl Step {
-    fn draw() -> Step {
+    pub(crate) fn draw() -> Step {
         Step {
             redraw: true,
             ..Step::default()
@@ -525,7 +554,7 @@ impl Place {
     /// Makes the job for `request`. The newest job is the only one whose answer counts.
     fn job_for(&mut self, request: Request, env: &ForgeEnv, now_ms: i64) -> Job {
         self.serial += 1;
-        Job {
+        Job::Repo(Box::new(RepoJob {
             serial: self.serial,
             request,
             remote: self.remote.clone(),
@@ -533,7 +562,7 @@ impl Place {
             env: env.clone(),
             link: self.link.take(),
             now_ms,
-        }
+        }))
     }
 
     /// Asks again for what the screen shows. The old content stays until the answer comes.
@@ -712,6 +741,14 @@ impl Place {
     /// Takes what a job brought back. Returns whether the window is built again. A job that a newer
     /// click outran changes nothing but keeps its connection.
     pub fn finish(&mut self, done: Done) -> bool {
+        match done {
+            Done::Repo(done) => self.finish_repo(*done),
+            // The answer of an accounts page job: not this place's.
+            Done::Accounts(_) => false,
+        }
+    }
+
+    fn finish_repo(&mut self, done: RepoDone) -> bool {
         let current = done.serial == self.serial;
         if let Some(link) = done.link {
             if self.link.is_none() {

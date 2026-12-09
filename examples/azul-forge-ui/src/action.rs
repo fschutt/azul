@@ -101,6 +101,8 @@ pub enum Action {
     CancelAdd,
     /// The account was added; close the dialog.
     DoneAdd,
+    /// The list of accounts (from the Git page, or after the dialog).
+    OpenAccounts,
     /// Remove the account from the list (its id).
     SignOut(String),
     /// Sign in again to an account whose sign-in was rejected (its id).

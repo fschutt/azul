@@ -535,3 +535,5 @@ azforge-map-terminal = Git in the terminal asks the same question, with the path
 azforge-place-ask-title = Which account should open this repository?
 azforge-place-ask-body = Several of your accounts fit { $repo }. Choose one. You can make it a rule on the Git page.
 azforge-place-ask-use = Use { $login }
+azforge-ap-git = Git
+azforge-ap-migrate-none = Open a repository first. Its issues and pull requests are moved from there.

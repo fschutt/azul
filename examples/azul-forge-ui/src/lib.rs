@@ -17,6 +17,8 @@
 //! - [`page`]: the page of one issue or pull request.
 //! - [`place`]: the controller an app embeds: the state of one repository's views, what a click does
 //!   to it, and the jobs (connect, ask) that a thread of the app's own runs; [`place_view`] draws it.
+//! - [`accounts_page`]: the same for the accounts pages: the list, the Add account dialog, the Git
+//!   page and the migration. Its jobs are the same [`place::Job`] and [`place::Done`].
 //! - [`loader`]: fills a view from a provider, on a worker thread.
 //! - [`languages`] and [`readme`]: the languages bar and the README as formatted plain text.
 //! - [`strip`]: the source strip, the one line that says where the data comes from.
@@ -25,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accounts;
+pub mod accounts_page;
 pub mod action;
 pub mod actions;
 pub mod add;
