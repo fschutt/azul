@@ -22,10 +22,15 @@ use crate::{
 /// The environment variable that names the meeting service for this run.
 pub(crate) const SERVER_VAR: &str = "AZCHAT_SERVER";
 
+/// The environment variable that names the iroh relay for this run.
+pub(crate) const RELAY_VAR: &str = "AZCHAT_RELAY";
+
 /// The meeting service: `AZCHAT_SERVER`, else the one the shared Azlin config names (the file's `endpoints.meet`, `AZMEET_WORKER`, the
-/// profile's address). The same service AzMeet uses unless the first is set. Empty: none, nothing is sent.
-pub(crate) fn meeting_server() -> String {
+/// profile's address). The same service AzMeet uses unless the first is set. Empty: none, nothing is sent. And the iroh relay setting
+/// (`AZCHAT_RELAY`, else the shared config's), none when nothing names one.
+pub(crate) fn meeting_endpoints() -> (String, Option<String>) {
     let flag = std::env::var(SERVER_VAR).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let relay_flag = std::env::var(RELAY_VAR).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     let home = azul::file::FilePath::get_home_dir().into_option().map(|dir| std::path::PathBuf::from(dir.inner.as_str()));
     let path = azlin_config::config_path(std::env::var(azlin_config::CONFIG_VAR).ok().as_deref(), home.as_deref());
     let loaded = path.map(|path| {
@@ -37,18 +42,23 @@ pub(crate) fn meeting_server() -> String {
     });
     let file = loaded.as_ref().map(|(path, config)| (path.as_path(), &config.endpoints));
     let env = |var: &str| std::env::var(var).ok();
-    let flags = EndpointFlags { meet: flag, ..EndpointFlags::default() };
+    let flags = EndpointFlags { meet: flag, relay: relay_flag, ..EndpointFlags::default() };
     let resolved = azlin_config::resolve_endpoints(file, &env, &flags);
     for (source, raw, why) in &resolved.get(Endpoint::Meet).rejected {
         eprintln!("[azchat] meet from {} passed over: {raw:?} {why}", source.label());
     }
-    resolved.get(Endpoint::Meet).value.clone().unwrap_or_default()
+    let relay = resolved.get(Endpoint::Relay);
+    let from_profile = matches!(relay.source, azlin_config::Source::Profile(_));
+    let relay = net::shared_relay(relay.value.as_deref(), from_profile).map(str::to_string);
+    (resolved.get(Endpoint::Meet).value.clone().unwrap_or_default(), relay)
 }
 
 /// The device's key is here and the conversations are read: the service is chosen and the conversations are kept up to date, the newest
 /// first (at most [`limits::MAX_LIVE_ROOMS`]).
 pub(crate) fn start(s: &mut ChatApp) {
-    s.net = Net::new(&meeting_server());
+    let (server, relay) = meeting_endpoints();
+    s.net = Net::new(&server);
+    s.peer.set_relay(relay);
     if !s.net.enabled() {
         println!("AZCHAT_SERVER none");
         return;

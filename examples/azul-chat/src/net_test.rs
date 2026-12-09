@@ -144,7 +144,7 @@ fn a_left_conversation_is_let_go_once_its_leave_went_out() {
     let mut net = Net::new(SERVER);
     let sp = space();
     net.track(&sp, "Ada", false, NOW);
-    net.leave(&sp.id);
+    net.leave(&sp.id, NOW + 1);
     assert_eq!(net.state(&sp.id), Some(Membership::Leaving));
     net.reap();
     assert!(net.is_live(&sp.id), "still leaving");

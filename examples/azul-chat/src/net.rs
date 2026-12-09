@@ -24,6 +24,11 @@ use azul_room_core::{
     entry::{Entry, Kind},
 };
 
+#[path = "net_peers.rs"]
+mod peers;
+pub(crate) use peers::{relay_for, shared_relay, Arrived, Dial, Out, Relay, ALPN};
+use peers::{Links, LINKED_SYNC_MS};
+
 /// How often the open conversation is read (ms).
 pub(crate) const OPEN_SYNC_MS: u64 = 1_500;
 /// How often the other conversations are read (ms): their unread counts.
@@ -40,6 +45,12 @@ pub(crate) enum What {
     Meeting,
     /// A request of the room's state machine.
     Call(CallKind),
+    /// `POST /rooms/<room>/peers`: this device's chat-only ticket on the conversation's rendezvous (net_peers.rs).
+    Announce,
+    /// `GET /rooms/<room>/peers`: who else is on it.
+    Peers,
+    /// `DELETE /rooms/<room>/peers/<node>`: the ticket leaves the rendezvous.
+    Unannounce,
 }
 
 /// One request to the meeting service, ready to be sent.
@@ -92,12 +103,14 @@ pub(crate) struct Net {
     slots: BTreeMap<String, Slot>,
     /// Meetings made here that the service does not know yet, by their room id.
     meetings: BTreeMap<String, Register>,
+    /// The devices this one is connected to peer to peer (net_peers.rs).
+    links: Links,
 }
 
 impl Net {
     /// No conversation yet; `server` is the meeting service's address (empty: none is set, nothing is sent).
     pub(crate) fn new(server: &str) -> Net {
-        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new() }
+        Net { server: server.trim().trim_end_matches('/').to_string(), slots: BTreeMap::new(), meetings: BTreeMap::new(), links: Links::default() }
     }
 
     pub(crate) fn server(&self) -> &str {
@@ -148,6 +161,7 @@ impl Net {
             let victim = self.slots.iter().min_by_key(|(_, slot)| slot.touched).map(|(id, _)| id.clone());
             if let Some(id) = victim {
                 self.slots.remove(&id);
+                self.links.forget(&id);
                 evicted = true;
             }
         }
@@ -173,17 +187,32 @@ impl Net {
         }
     }
 
-    /// The conversation is left: its leave goes out next, then it is let go (`reap`).
-    pub(crate) fn leave(&mut self, room: &str) {
+    /// The conversation is left: its ticket leaves the rendezvous and its connections end, its leave goes out next, then it is let go
+    /// (`reap`).
+    pub(crate) fn leave(&mut self, room: &str, now: u64) {
         if let Some(slot) = self.slots.get_mut(room) {
             slot.register = None;
+            if slot.chat.state == Membership::Member {
+                self.links.leave(room, &slot.chat.room, slot.chat.server_now(now));
+            } else {
+                self.links.forget(room);
+            }
             slot.chat.leave();
         }
     }
 
     /// Lets go of the conversations that are left or closed.
     pub(crate) fn reap(&mut self) {
-        self.slots.retain(|_, slot| !matches!(slot.chat.state, Membership::Left | Membership::Closed));
+        let gone: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|(_, slot)| matches!(slot.chat.state, Membership::Left | Membership::Closed))
+            .map(|(room, _)| room.clone())
+            .collect();
+        for room in gone {
+            self.slots.remove(&room);
+            self.links.forget(&room);
+        }
     }
 
     /// Writes `entry` into the conversation: sealed and sent once the room's key is held. The record as it is listed (its id and its
@@ -222,11 +251,14 @@ impl Net {
                 }
                 continue;
             }
+            // The service is a safety net for a conversation whose members are all connected peer to peer.
             let every = if open == Some(room.as_str()) { OPEN_SYNC_MS } else { IDLE_SYNC_MS };
+            let every = if peers::everyone_linked(&slot.chat, &self.links.devices_of(room), me.device()) { every.max(LINKED_SYNC_MS) } else { every };
             if let Some(call) = slot.chat.next_call(me, now, every) {
                 jobs.push(call_job(&slot.chat, me, call, now));
             }
         }
+        jobs.extend(self.peer_jobs(me, now, open));
         jobs
     }
 
@@ -259,6 +291,10 @@ impl Net {
             }
             What::Meeting => Changes::default(),
             What::Call(kind) => slot.chat.on_answer(me, kind, status, body, now),
+            What::Announce | What::Peers | What::Unannounce => {
+                self.peer_answer(room, what, status, body, now);
+                Changes::default()
+            }
         }
     }
 

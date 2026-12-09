@@ -91,7 +91,7 @@ static OPS: [Op; 6] = [
         summary: "what the window holds: the conversation, the list, the thread, the composer, the sidebar",
         description: "Answers one JSON object: spaces, current, kind, listed, unread, reading (conversation, new, join, members, \
                       report or storage), thread, thread_answers, chosen, editing, draft, query, sidebar, tab, notice, \
-                      settings, backup_waiting, backup, live, phone. A scenario reads one with assert_response and a path such as \
+                      settings, backup_waiting, backup, live, peers, phone. A scenario reads one with assert_response and a path such as \
                       result.reading.",
         args: "[]",
     },
@@ -200,6 +200,7 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
             "choose"
         },
         live: s.net.live_count(),
+        peers: s.net.peer_count(),
     }
 }
 

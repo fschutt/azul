@@ -48,6 +48,8 @@ pub(crate) struct Snapshot {
     pub backup: &'static str,
     /// The conversations kept up to date with the meeting service.
     pub live: usize,
+    /// The devices connected peer to peer for chat.
+    pub peers: usize,
 }
 
 /// `text` as a JSON string, quotes included: the quote and the backslash escaped, the control characters as `\n` / `\t` / `\r` or
@@ -97,6 +99,7 @@ impl Snapshot {
             format!("\"backup_waiting\":{}", self.backup_waiting),
             format!("\"backup\":{}", quoted(self.backup)),
             format!("\"live\":{}", self.live),
+            format!("\"peers\":{}", self.peers),
         ];
         format!("{{{}}}", parts.join(","))
     }

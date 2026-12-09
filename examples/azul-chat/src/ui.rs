@@ -182,6 +182,8 @@ pub struct ChatApp {
     pub store: Option<Store>,
     /// The conversations kept up to date with the meeting service.
     pub(crate) net: Net,
+    /// The iroh endpoint of the peer to peer connections (`peer_link`).
+    pub(crate) peer: crate::peer_link::Peer,
     /// The key the backup is sealed under (`backup_run`).
     pub(crate) history: Option<HistoryKey>,
     pub index: Index,
@@ -310,6 +312,7 @@ impl ChatApp {
             identity_source: None,
             store: None,
             net: Net::new(""),
+            peer: crate::peer_link::Peer::default(),
             history: None,
             index: Index::default(),
             logs: HashMap::new(),
@@ -571,6 +574,7 @@ pub fn start() {
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     crate::net_http::start_tick(&mut info, &data);
+    crate::peer_link::start_pump(&mut info, &data);
     crate::backup_run::start_timer(&mut info, &data);
     let Some(mut s) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;

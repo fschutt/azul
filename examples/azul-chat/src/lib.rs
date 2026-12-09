@@ -27,6 +27,7 @@ mod l10n_tests;
 mod nav;
 mod net;
 mod net_http;
+mod peer_link;
 mod snapshot;
 mod ui_band;
 mod ui_composer;

@@ -238,6 +238,8 @@ azchat-limit-channel-people = Ein Kanal fasst höchstens { $limit } Personen.
 azchat-limit-history = Dieses Gerät behält höchstens { $limit } Nachrichten einer Unterhaltung.
 azchat-limit-spaces = Dieses Gerät listet höchstens { $limit } Unterhaltungen.
 azchat-limit-live-rooms = Dieses Gerät hält höchstens { $limit } Unterhaltungen gleichzeitig aktuell. Öffne eine, um sie zu aktualisieren.
+azchat-limit-peers = Dieses Gerät verbindet sich direkt mit höchstens { $limit } anderen Geräten gleichzeitig. Alle anderen bekommen deine Nachrichten über den Meeting-Dienst.
+azchat-no-network = Direkte Verbindungen sind nicht verfügbar ({ $why }). Nachrichten laufen über den Meeting-Dienst.
 azchat-store-failed = Die Chats konnten nicht gespeichert werden: { $why }
 azchat-segments-skipped = { $count ->
     [one] 1 gespeichertes Stück des Verlaufs konnte nicht gelesen werden

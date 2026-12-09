@@ -489,7 +489,7 @@ fn leave(s: &mut ChatApp) {
 
 fn delete_current(s: &mut ChatApp) {
     let Some(id) = s.current.take() else { return };
-    s.net.leave(&id);
+    s.net.leave(&id, s.now_ms());
     s.index.remove(&id);
     s.logs.remove(&id);
     if let Some(store) = s.store.as_mut() {

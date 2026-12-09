@@ -238,6 +238,8 @@ azchat-limit-channel-people = A channel holds at most { $limit } people.
 azchat-limit-history = This device keeps at most { $limit } messages of one conversation.
 azchat-limit-spaces = This device lists at most { $limit } conversations.
 azchat-limit-live-rooms = This device keeps at most { $limit } conversations up to date at once. Open one to bring it up to date.
+azchat-limit-peers = This device connects directly to at most { $limit } other devices at once. The others get your messages through the meeting service.
+azchat-no-network = Direct connections are not available ({ $why }). Messages go through the meeting service.
 azchat-store-failed = The chats could not be saved: { $why }
 azchat-segments-skipped = { $count ->
     [one] 1 stored piece of the history could not be read
