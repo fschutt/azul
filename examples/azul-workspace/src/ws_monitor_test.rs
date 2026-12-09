@@ -1,0 +1,444 @@
+use std::sync::Mutex;
+
+use azworkspace_core::{
+    admin_model::sample,
+    limits::Limits,
+    metrics::{alerts::AlertState, dump, Key, Kind, Limits as MetricLimits, Store},
+    ssh::{HostKey, Output},
+};
+
+use super::*;
+use crate::{
+    ws::Services,
+    ws_actions::Effect,
+    ws_e2e::made_key,
+    ws_monitor_scenes,
+};
+
+fn window() -> Ws {
+    Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample(), Limits::default(), Services::sample(), None)
+}
+
+/// A server that keeps a history timer. It answers the dump of the timer, the question whether the
+/// timer is alive and the install of it. Everything else it does not know, and says so as the shell
+/// does: exit 127. (The testbeds hold a fuller machine; this one only has what the window asks.)
+struct TimerServer {
+    history: Store,
+    now: Time,
+    timer: Mutex<bool>,
+    scripts: Mutex<Vec<String>>,
+}
+
+impl TimerServer {
+    /// A server whose timer wrote one value of the processor a minute for `minutes`, the last of
+    /// them ten minutes ago.
+    fn with_history(minutes: u64) -> Arc<TimerServer> {
+        let now = now();
+        let base = (now - (minutes + 10) * 60) / 60 * 60;
+        let mut history = Store::standard();
+        let key = Key::new("server.cpu.pct", &[], &MetricLimits::default()).expect("a key");
+        for minute in 0..minutes {
+            history.push(&key, Kind::Gauge, base + minute * 60, 10.0 + minute as f64).expect("a point");
+        }
+        Arc::new(TimerServer { history, now, timer: Mutex::new(minutes > 0), scripts: Mutex::new(Vec::new()) })
+    }
+
+    fn timer_on(&self) -> bool {
+        *self.timer.lock().expect("the flag")
+    }
+}
+
+impl SshTransport for TimerServer {
+    fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
+        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
+    }
+
+    fn run(&self, _target: &Target, script: &str, _timeout: std::time::Duration) -> Outcome<Output> {
+        self.scripts.lock().expect("the list").push(script.to_string());
+        let said = |code: i32, stdout: &str| Ok(Output { code, stdout: stdout.to_string(), ..Output::default() });
+        if script.contains("monitor dump") {
+            let since: Time = script.split("--since ").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);
+            said(0, &dump::dump(&self.history, since, self.now).text)
+        } else if script.contains("monitor check") {
+            said(0, if self.timer_on() { "STATE=ok\n" } else { "AZ-SAMPLER=missing\n" })
+        } else if script.contains("enable --now azlin-monitor.timer") {
+            *self.timer.lock().expect("the flag") = true;
+            said(0, "AZ-STATE=changed\n")
+        } else {
+            said(127, "")
+        }
+    }
+}
+
+/// The window of a workspace whose first server is `server`, looked at for real (what the stand-ins
+/// of a scene never do).
+fn window_on(server: &Arc<TimerServer>) -> Ws {
+    let mut ws = window();
+    ws.workspace.servers[0].key = Some(made_key());
+    ws.services.ssh = server.clone();
+    ws.monitor.invented = false;
+    ws
+}
+
+/// The job a button asked for, if it asked for one.
+fn job_of(out: Vec<Effect>) -> Option<Job> {
+    out.into_iter().find_map(|effect| match effect {
+        Effect::Job(job) => match *job {
+            WsJob::Monitor(job) => Some(*job),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+#[test]
+fn a_window_of_invented_history_never_looks_at_anything_by_itself() {
+    let mut ws = window();
+    assert!(ws.monitor.invented);
+    assert!(!due(&ws, now() + 1_000_000));
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::Refresh, &mut out);
+    assert!(out.is_empty(), "not even a press of Look now");
+    assert!(!ws.monitor.busy);
+}
+
+#[test]
+fn a_look_is_due_when_a_step_has_passed_and_nothing_else_runs_or_asks() {
+    let mut ws = window();
+    ws.monitor.invented = false;
+    ws.services.sample_dns = None;
+    let at = now();
+    assert!(due(&ws, at), "never looked: due");
+    ws.monitor.engine.looked_at = at;
+    assert!(!due(&ws, at));
+    assert!(!due(&ws, at + step_of(&ws) - 1));
+    assert!(due(&ws, at + step_of(&ws)));
+    ws.monitor.busy = true;
+    assert!(!due(&ws, at + 10_000));
+    ws.monitor.busy = false;
+    ws.onboarding_open = true;
+    assert!(!due(&ws, at + 10_000), "the first setup is on the screen");
+}
+
+#[test]
+fn the_step_of_the_looks_follows_the_settings_and_has_a_floor() {
+    let mut ws = window();
+    assert_eq!(step_of(&ws), u64::from(ws.workspace.monitor.settings.look_seconds).max(LOOK_MIN));
+    ws.workspace.monitor.settings.look_seconds = 1;
+    assert_eq!(step_of(&ws), LOOK_MIN);
+    ws.workspace.monitor.settings.look_seconds = 300;
+    assert_eq!(step_of(&ws), 300);
+}
+
+#[test]
+fn the_first_look_reads_the_timer_of_the_server_and_the_next_ones_only_ask_what_is_due() {
+    let sim = TimerServer::with_history(30);
+    let mut ws = window_on(&sim);
+    let server = ws.workspace.servers[0].id.clone();
+
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::Refresh, &mut out);
+    assert!(ws.monitor.busy);
+    let job = job_of(out).expect("a look");
+    match &job {
+        Job::Look { sources, fetches, checks, .. } => {
+            assert!(sources.iter().any(|s| s.id().starts_with("server:")), "the server is looked at");
+            assert_eq!(fetches.len(), 1, "the timer is read once");
+            assert_eq!(fetches[0].server, server);
+            assert!(checks.is_empty());
+        }
+        Job::Install { .. } => panic!("a look was asked for"),
+    }
+    let next = apply(&mut ws, run(job));
+    assert!(!next.save && next.jobs.is_empty());
+    assert!(!ws.monitor.busy);
+    assert!(ws.monitor.fetched.contains(&server));
+    assert!(ws.monitor.engine.looked_at > 0);
+    let answer = ws.monitor.engine.answer(&Query::of("server.cpu.pct", Range::H1), now());
+    assert!(!answer.lines.is_empty(), "the numbers of the timer are in the history");
+    assert!(answer.lines[0].points.len() >= 20, "{}", answer.lines[0].points.len());
+
+    // the next look reads nothing again, and asks no timer before ten minutes have passed
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::Refresh, &mut out);
+    match job_of(out).expect("a look") {
+        Job::Look { fetches, checks, .. } => assert!(fetches.is_empty() && checks.is_empty()),
+        Job::Install { .. } => panic!("a look was asked for"),
+    }
+}
+
+#[test]
+fn only_one_look_runs_at_a_time() {
+    let sim = TimerServer::with_history(5);
+    let mut ws = window_on(&sim);
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::Refresh, &mut out);
+    assert_eq!(out.len(), 1);
+    reduce(&mut ws, MonitorAct::Refresh, &mut out);
+    reduce(&mut ws, MonitorAct::Tick, &mut out);
+    assert_eq!(out.len(), 1, "the second press waits for the first look");
+}
+
+#[test]
+fn a_server_without_a_key_is_not_looked_at_and_gets_no_zero() {
+    let mut ws = window();
+    ws.monitor.invented = false;
+    // the sample server has its code confirmed and no key
+    assert!(ws.workspace.servers[0].key.is_none());
+    let job = look_job(&ws, now(), true).expect("the other sources are looked at");
+    match job {
+        Job::Look { sources, fetches, .. } => {
+            assert!(fetches.is_empty());
+            assert!(!sources.iter().any(|s| s.id().starts_with("server:") || s.id().starts_with("mail:") || s.id().starts_with("drive:")));
+        }
+        Job::Install { .. } => panic!("a look was asked for"),
+    }
+}
+
+#[test]
+fn the_timer_is_put_on_a_server_that_has_a_key_and_a_server_without_one_says_why_not() {
+    let sim = TimerServer::with_history(0);
+    assert!(!sim.timer_on());
+    let mut ws = window_on(&sim);
+    let server = ws.workspace.servers[0].id.clone();
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::InstallTimer(server.clone()), &mut out);
+    assert!(ws.monitor.installing.contains(&server));
+    let job = job_of(out).expect("an install");
+    assert!(matches!(job, Job::Install { .. }));
+    // a second press while it is put on does nothing
+    let mut again = Vec::new();
+    reduce(&mut ws, MonitorAct::InstallTimer(server.clone()), &mut again);
+    assert!(again.is_empty());
+    let _next = apply(&mut ws, run(job));
+    assert!(ws.monitor.installing.is_empty());
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-monitor-installed"));
+    assert!(sim.timer_on());
+    assert_eq!(ws.monitor.engine.looked_at, 0, "the next look reads what the timer wrote");
+
+    let mut bare = window();
+    bare.monitor.invented = false;
+    let mut out = Vec::new();
+    let id = bare.workspace.servers[0].id.clone();
+    reduce(&mut bare, MonitorAct::InstallTimer(id), &mut out);
+    assert!(out.is_empty());
+    assert_eq!(bare.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-monitor-install-needs-key"));
+}
+
+#[test]
+fn the_form_of_a_panel_makes_the_panel_or_says_what_is_wrong() {
+    let mut editor = Editor::new("mine");
+    assert_eq!(editor.build().unwrap_err().key, "azworkspace-monitor-title-empty");
+    editor.title = "Disk".to_string();
+    editor.warn = "abc".to_string();
+    assert_eq!(editor.build().unwrap_err().key, "azworkspace-monitor-threshold-invalid");
+    editor.warn = "85,5".to_string();
+    editor.fail = "95".to_string();
+    let panel = editor.build().expect("a panel");
+    assert_eq!(panel.thresholds.len(), 2);
+    assert!(panel.thresholds.iter().any(|t| (t.value.get() - 85.5).abs() < 1e-9 && t.level == Level::Warn));
+    assert_eq!(panel.title, Title::Text("Disk".to_string()));
+}
+
+#[test]
+fn a_metric_brings_the_way_it_is_folded_and_drawn() {
+    let mut editor = Editor::new("mine");
+    let at = |name: &str| CATALOG.iter().position(|i| i.name == name).expect("a metric of the catalog");
+    editor.pick_metric(at("server.net.rx.bytes"));
+    assert_eq!((editor.agg, editor.kind), (Agg::Rate, PanelKind::Area));
+    editor.pick_metric(at("server.reach.down"));
+    assert_eq!((editor.agg, editor.kind), (Agg::Max, PanelKind::StateTimeline));
+    editor.pick_metric(at("server.cpu.pct"));
+    assert_eq!((editor.agg, editor.kind), (Agg::Avg, PanelKind::Line));
+    editor.pick_metric(usize::MAX);
+    assert_eq!(editor.metric, CATALOG.len() - 1);
+}
+
+#[test]
+fn a_dashboard_of_the_user_is_made_filled_moved_and_deleted_through_its_buttons() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::NewDashboard, &mut out);
+    assert!(out.iter().any(|e| matches!(e, Effect::Save)));
+    assert_eq!(ws.workspace.monitor.dashboards.len(), 1);
+    let id = ws.monitor.dashboard.clone();
+    assert_ne!(id, "overview");
+
+    reduce(&mut ws, MonitorAct::PanelNew, &mut out);
+    let editor = ws.monitor.editor.as_mut().expect("the form");
+    editor.title = "Queue".to_string();
+    reduce(&mut ws, MonitorAct::EditorSave, &mut out);
+    assert!(ws.monitor.editor.is_none());
+    for title in ["Second", "Third"] {
+        reduce(&mut ws, MonitorAct::PanelNew, &mut out);
+        ws.monitor.editor.as_mut().expect("the form").title = title.to_string();
+        reduce(&mut ws, MonitorAct::EditorSave, &mut out);
+    }
+    let dashboard = open_dashboard(&ws).expect("the dashboard");
+    let ids: Vec<String> = dashboard.rows.iter().flat_map(|r| r.panels.iter().map(|p| p.id.clone())).collect();
+    assert_eq!(ids.len(), 3);
+
+    // a copy of a panel, a move, a change, a delete
+    reduce(&mut ws, MonitorAct::PanelCopy(ids[0].clone()), &mut out);
+    assert_eq!(open_dashboard(&ws).expect("the dashboard").rows.iter().map(|r| r.panels.len()).sum::<usize>(), 4);
+    reduce(&mut ws, MonitorAct::PanelMove(ids[2].clone(), Move::Up), &mut out);
+    reduce(&mut ws, MonitorAct::PanelEdit(ids[1].clone()), &mut out);
+    let editor = ws.monitor.editor.as_mut().expect("the form with the panel");
+    assert_eq!(editor.title, "Second");
+    editor.title = "Renamed".to_string();
+    reduce(&mut ws, MonitorAct::EditorSave, &mut out);
+    let titles: Vec<String> = open_dashboard(&ws).expect("the dashboard").rows.iter().flat_map(|r| r.panels.iter()).map(|p| format!("{:?}", p.title)).collect();
+    assert!(titles.iter().any(|t| t.contains("Renamed")), "{titles:?}");
+    reduce(&mut ws, MonitorAct::PanelDelete(ids[0].clone()), &mut out);
+    assert_eq!(open_dashboard(&ws).expect("the dashboard").rows.iter().map(|r| r.panels.len()).sum::<usize>(), 3);
+
+    reduce(&mut ws, MonitorAct::RenameOpen, &mut out);
+    ws.monitor.rename = Some("Mail health".to_string());
+    reduce(&mut ws, MonitorAct::RenameSave, &mut out);
+    assert!(ws.monitor.rename.is_none());
+    reduce(&mut ws, MonitorAct::DeleteDashboard, &mut out);
+    assert!(ws.workspace.monitor.dashboards.is_empty());
+    assert_eq!(ws.monitor.dashboard, "overview");
+}
+
+#[test]
+fn a_shipped_dashboard_cannot_be_changed_and_says_so() {
+    let mut ws = window();
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::DeleteDashboard, &mut out);
+    assert!(ws.workspace.monitor.dashboards.is_empty());
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-monitor-shipped"));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_form_with_a_problem_stays_open_with_what_was_typed() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::NewDashboard, &mut out);
+    reduce(&mut ws, MonitorAct::PanelNew, &mut out);
+    reduce(&mut ws, MonitorAct::EditorSave, &mut out);
+    let editor = ws.monitor.editor.as_ref().expect("the form stays");
+    assert_eq!(editor.problem.as_ref().map(|w| w.key.as_str()), Some("azworkspace-monitor-title-empty"));
+    reduce(&mut ws, MonitorAct::EditorCancel, &mut out);
+    assert!(ws.monitor.editor.is_none());
+}
+
+#[test]
+fn a_dashboard_goes_out_as_json_and_comes_back_as_one_of_the_users() {
+    let mut ws = window();
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::ExportDashboard, &mut out);
+    let shown = ws.monitor.export.clone().expect("the export");
+    assert_eq!(shown.title, "azworkspace-graphs-export-dashboard");
+    assert_eq!(shown.file, "dashboard-overview.json");
+    reduce(&mut ws, MonitorAct::ExportClose, &mut out);
+    assert!(ws.monitor.export.is_none());
+
+    reduce(&mut ws, MonitorAct::ImportOpen, &mut out);
+    ws.monitor.import = Some(shown.text.clone());
+    reduce(&mut ws, MonitorAct::ImportApply, &mut out);
+    assert!(ws.monitor.import.is_none());
+    assert_eq!(ws.workspace.monitor.dashboards.len(), 1);
+    assert!(!open_dashboard(&ws).expect("the imported one").shipped);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-graphs-imported"));
+
+    // text that is no dashboard changes nothing and stays in the box
+    reduce(&mut ws, MonitorAct::ImportOpen, &mut out);
+    ws.monitor.import = Some("{ not a dashboard".to_string());
+    reduce(&mut ws, MonitorAct::ImportApply, &mut out);
+    assert_eq!(ws.monitor.import.as_deref(), Some("{ not a dashboard"));
+    assert_eq!(ws.workspace.monitor.dashboards.len(), 1);
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-monitor-import-invalid"));
+}
+
+#[test]
+fn the_values_of_a_panel_are_offered_as_csv_to_copy_or_to_save() {
+    let mut ws = window();
+    ws_monitor_scenes::apply(&mut ws, "monitor-overview");
+    let panel = open_dashboard(&ws).and_then(|d| d.rows.get(2).and_then(|r| r.panels.first().cloned())).expect("the cpu panel");
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::Csv(panel.id.clone()), &mut out);
+    let shown = ws.monitor.export.clone().expect("the csv");
+    assert_eq!(shown.title, "azworkspace-graphs-export-csv");
+    assert_eq!(shown.file, "server.cpu.pct-24h.csv");
+    assert!(shown.text.starts_with("time,series,value,unit"));
+    assert!(shown.text.lines().count() > 100);
+    reduce(&mut ws, MonitorAct::ExportCopy, &mut out);
+    assert!(out.iter().any(|e| matches!(e, Effect::Copy(text) if *text == shown.text)));
+    reduce(&mut ws, MonitorAct::ExportSave, &mut out);
+    assert!(out.iter().any(|e| matches!(e, Effect::Job(job) if matches!(**job, WsJob::SaveText { .. }))));
+}
+
+#[test]
+fn the_range_and_the_refresh_are_chosen_with_chips_and_the_refresh_is_kept() {
+    let mut ws = window();
+    let mut out = Vec::new();
+    reduce(&mut ws, MonitorAct::Range(Range::D7), &mut out);
+    assert_eq!(ws.monitor.range, Range::D7);
+    assert!(out.is_empty());
+    reduce(&mut ws, MonitorAct::AutoRefresh(30), &mut out);
+    assert_eq!(ws.workspace.monitor.settings.refresh_seconds, 30);
+    assert!(out.iter().any(|e| matches!(e, Effect::Save)));
+}
+
+#[test]
+fn the_page_is_drawn_again_by_itself_only_on_graphs_and_alerts_and_only_once_a_step() {
+    let mut ws = window();
+    ws_monitor_scenes::apply(&mut ws, "monitor-overview");
+    ws.workspace.monitor.settings.refresh_seconds = 30;
+    ws.monitor.redrawn = now() - 31;
+    assert!(redraw_due(&ws, now()));
+    ws.monitor.redrawn = now();
+    assert!(!redraw_due(&ws, now()));
+    ws.monitor.redrawn = now() - 31;
+    ws.workspace.monitor.settings.refresh_seconds = 0;
+    assert!(!redraw_due(&ws, now()), "off");
+    ws.workspace.monitor.settings.refresh_seconds = 30;
+    ws.open_section(Section::Servers);
+    assert!(!redraw_due(&ws, now()), "the Servers tab shows no numbers of the history");
+    ws_monitor_scenes::apply(&mut ws, "monitor-alerts");
+    ws.workspace.monitor.settings.refresh_seconds = 30;
+    ws.monitor.redrawn = now() - 31;
+    assert!(redraw_due(&ws, now()));
+}
+
+#[test]
+fn an_alert_that_fires_is_told_once_and_a_line_of_the_list_that_belongs_to_its_page() {
+    let mut ws = window();
+    ws_monitor_scenes::apply(&mut ws, "monitor-alerts");
+    let server = ws.workspace.servers[0].id.clone();
+    let lines = lines(&ws);
+    let disk = lines.iter().find(|l| l.id.starts_with("alert:disk-85")).expect("the disk line");
+    assert_eq!(disk.place, Place::Server(server));
+    assert_eq!(disk.level, Level::Warn);
+    assert_eq!(disk.source, ws.workspace.servers[0].name);
+    let cert = lines.iter().find(|l| l.id.starts_with("alert:cert-14")).expect("the certificate line");
+    assert_eq!(cert.place, Place::Mail);
+    assert!(cert.fix.is_some(), "the certificate can be asked for again");
+
+    // a window that starts with no memory of the alerts judges them again and asks once
+    ws.monitor.engine.alerts = AlertState::default();
+    ws.monitor.to_notify.clear();
+    let events = ws.monitor.engine.judge(now());
+    tell(&mut ws, &events);
+    let keys: Vec<&str> = ws.monitor.to_notify.iter().map(|w| w.key.as_str()).collect();
+    assert_eq!(keys.len(), 2, "{keys:?}");
+    assert!(keys.contains(&"azworkspace-alert-disk-85") && keys.contains(&"azworkspace-alert-cert-14"));
+    let again = ws.monitor.engine.judge(now());
+    assert!(again.is_empty(), "{again:?}");
+}
+
+#[test]
+fn an_answer_with_nothing_in_it_ends_the_look_and_changes_nothing_else() {
+    let mut ws = window();
+    ws.monitor.invented = false;
+    ws.monitor.busy = true;
+    let at = now();
+    let answer = Answer::Looked { collected: Collected::default(), looked: Vec::new(), fetched: Vec::new(), checked: Vec::new(), at };
+    let next = apply(&mut ws, answer);
+    assert!(!ws.monitor.busy && !next.save && next.jobs.is_empty());
+    assert_eq!(ws.monitor.engine.looked_at, at);
+}

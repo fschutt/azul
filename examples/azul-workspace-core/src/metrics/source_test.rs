@@ -458,3 +458,39 @@ fn a_registry_that_says_no_such_name_or_has_no_service_gives_no_date_and_a_failu
     assert!(expiry.expires("example.com").is_err());
     assert_eq!(broken.calls.load(Ordering::SeqCst), 1, "a failed question is not asked again at once");
 }
+
+fn answers_with(code: i32, stdout: &str) -> FakeSsh {
+    let stdout = stdout.to_string();
+    FakeSsh::new(move |_| Ok(crate::ssh::Output { code, stdout: stdout.clone(), ..crate::ssh::Output::default() }))
+}
+
+#[test]
+fn the_timer_is_put_on_a_server_and_a_server_that_cannot_take_it_says_why_in_words() {
+    assert_eq!(source_server::install(&answers_with(0, "AZ-STATE=changed\n"), &target()), Ok(()));
+    let why = |code| source_server::install(&answers_with(code, ""), &target()).unwrap_err().key;
+    assert_eq!(why(20), "azworkspace-monitor-install-no-program");
+    assert_eq!(why(21), "azworkspace-monitor-install-old-program");
+    assert_eq!(why(1), "azworkspace-monitor-install-failed");
+    let unreachable = FakeSsh::new(|_| Err(Words::new("azworkspace-ssh-timeout")));
+    assert_eq!(source_server::install(&unreachable, &target()).unwrap_err().key, "azworkspace-ssh-timeout");
+}
+
+#[test]
+fn a_check_of_the_timer_reads_what_the_program_said() {
+    assert_eq!(source_server::check(&answers_with(0, "STATE=ok\n"), &target()), Ok(Sampler::Ok));
+    assert_eq!(source_server::check(&answers_with(0, "STATE=stale\n"), &target()), Ok(Sampler::Stale));
+    assert_eq!(source_server::check(&answers_with(0, "AZ-SAMPLER=missing\n"), &target()), Ok(Sampler::Missing));
+}
+
+#[test]
+fn what_a_worker_fetched_is_put_in_by_the_thread_that_owns_the_history_and_the_result_equals_a_direct_backfill() {
+    let text = dump_of(10, NOW - 3600);
+    let fetched = source_server::fetch(&FakeSsh::says(&text), &target(), "srv-1", 0).unwrap();
+    assert_eq!(fetched.pages.len(), 1);
+    let mut store = Store::standard();
+    let report = source_server::absorb(&mut store, "srv-1", &fetched);
+    let mut direct = Store::standard();
+    let same = source_server::backfill(&FakeSsh::says(&text), &target(), "srv-1", &mut direct, 0).unwrap();
+    assert_eq!(report, same);
+    assert_eq!(store.len(), direct.len());
+}

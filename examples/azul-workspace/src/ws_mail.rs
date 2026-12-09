@@ -155,7 +155,7 @@ fn setup(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 /// Every line of the mail server and of the names.
 fn health(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let mut rows = Vec::new();
-    for line in lines.iter().filter(|l| !matches!(l.place, Place::Updates)) {
+    for line in lines.iter().filter(|l| !matches!(l.place, Place::Updates | Place::Alerts)) {
         let id = format!("workspace-health-{}", line.id.replace(':', "-"));
         let text = ws_look::say(&line.words);
         let end = line.fix.and_then(ws_lines::fix_label).map(|label| button(app, label, &format!("{id}-fix"), Act::Fix(line.id.clone())));

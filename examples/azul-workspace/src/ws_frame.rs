@@ -248,6 +248,8 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Pages | View::PagesVms | View::Links => crate::ws_pages_ui::page(m, app),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
         View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),
+        View::Graphs => crate::ws_graphs::page(m, app, lines),
+        View::Alerts => crate::ws_alerts::page(m, app, lines),
     };
     let mut column = vec![];
     if let Some(words) = &ws.notice {

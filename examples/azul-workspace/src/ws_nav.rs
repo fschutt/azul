@@ -52,6 +52,10 @@ pub(crate) enum View {
     Pages,
     PagesVms,
     Links,
+    /// The dashboards of the history (every section that has numbers has one).
+    Graphs,
+    /// What fires, what is silenced, the rules and the history of the alerts.
+    Alerts,
 }
 
 /// What a section is: its words, its icon, its tabs.
@@ -76,28 +80,28 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-overview",
         icon: "dashboard",
         id: "workspace-nav-overview",
-        views: &[View::Overview],
+        views: &[View::Overview, View::Graphs, View::Alerts],
     },
     SectionDef {
         section: Section::Servers,
         name: "azworkspace-section-servers",
         icon: "dns",
         id: "workspace-nav-servers",
-        views: &[View::Servers, View::Versions, View::Keys, View::Activity, View::Order],
+        views: &[View::Servers, View::Versions, View::Keys, View::Activity, View::Order, View::Graphs],
     },
     SectionDef {
         section: Section::Domains,
         name: "azworkspace-section-domains",
         icon: "language",
         id: "workspace-nav-domains",
-        views: &[View::Domains, View::Names],
+        views: &[View::Domains, View::Names, View::Graphs],
     },
     SectionDef {
         section: Section::Mail,
         name: "azworkspace-section-mail",
         icon: "mail",
         id: "workspace-nav-mail",
-        views: &[View::Mailboxes, View::Setup, View::Health, View::Sync, View::Sending],
+        views: &[View::Mailboxes, View::Setup, View::Health, View::Sync, View::Sending, View::Graphs],
     },
     SectionDef {
         section: Section::People,
@@ -216,6 +220,8 @@ impl View {
             View::Pages => "azworkspace-view-pages",
             View::PagesVms => "azworkspace-view-pages-vms",
             View::Links => "azworkspace-view-links",
+            View::Graphs => "azworkspace-view-graphs",
+            View::Alerts => "azworkspace-view-alerts",
         }
     }
 
@@ -250,6 +256,8 @@ impl View {
             View::Pages => "web",
             View::PagesVms => "cloud",
             View::Links => "link",
+            View::Graphs => "show_chart",
+            View::Alerts => "notifications",
         }
     }
 }

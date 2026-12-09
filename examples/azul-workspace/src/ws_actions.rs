@@ -115,6 +115,8 @@ pub(crate) enum Act {
     Pages(crate::ws_pages::PagesAct),
     /// What the server of the form is for.
     PickServerRole(ServerRole),
+    /// A button of the Graphs and Alerts tabs.
+    Monitor(crate::ws_monitor::MonitorAct),
     // ---- the first setup ----
     Next,
     Back,
@@ -503,6 +505,10 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             ws.open_section(Section::Pages);
             ws.pages_ui.page = Some(id.clone());
         }
+        crate::ws_lines::Place::Alerts => {
+            ws.open_section(Section::Overview);
+            ws.tab = crate::ws_monitor::tab_of(Section::Overview, crate::ws_nav::View::Alerts).unwrap_or(0);
+        }
     }
 }
 
@@ -510,7 +516,10 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 #[allow(clippy::too_many_lines)] // one match: a button, its effect
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
-    ws.notice = None;
+    // the timer of the monitor is no act of the user: it leaves what was last said where it is
+    if !matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick)) {
+        ws.notice = None;
+    }
     let page_before = ws.workspace.onboarding.page;
     match act {
         Act::Open(section) => {
@@ -542,6 +551,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
         Act::Vm(act) => crate::ws_vm_picker::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
+        Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -987,6 +997,8 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
+    // the monitor looks at its sources once a step on a worker, whatever page is open
+    let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
     let (due, health, waiting, versions, sync, mail, vm) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
@@ -1025,6 +1037,9 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = vm {
         let _updated = run(app, &mut info.callback_info, Act::Vm(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if redraw {
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     TimerCallbackReturn::continue_unchanged()

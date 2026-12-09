@@ -968,6 +968,124 @@ azworkspace-monitor-no-panel = Dieses Panel gibt es nicht.
 azworkspace-monitor-shipped = Ein Dashboard, das mit der App kommt, lässt sich nicht ändern. Duplizieren Sie es zuerst.
 azworkspace-monitor-title-empty = Geben Sie einen Titel an.
 
+## Die Tabs Diagramme und Warnungen
+azworkspace-view-graphs = Diagramme
+azworkspace-view-alerts = Warnungen
+azworkspace-range-1h = 1 Stunde
+azworkspace-range-6h = 6 Stunden
+azworkspace-range-24h = 24 Stunden
+azworkspace-range-7d = 7 Tage
+azworkspace-range-30d = 30 Tage
+azworkspace-range-1y = 1 Jahr
+azworkspace-agg-avg = Mittelwert
+azworkspace-agg-min = Niedrigster
+azworkspace-agg-max = Höchster
+azworkspace-agg-sum = Summe
+azworkspace-agg-rate = Rate pro Sekunde
+azworkspace-agg-last = Letzter Wert
+azworkspace-graphs-new = Neues Dashboard
+azworkspace-graphs-new-title = Dashboard { $number }
+azworkspace-graphs-copy-title = Kopie von { $name }
+azworkspace-graphs-import = Dashboard importieren
+azworkspace-graphs-import-apply = Importieren
+azworkspace-graphs-import-note = Fügen Sie ein Dashboard ein, das aus dieser App exportiert wurde. Es wird geprüft, bevor es benutzt wird.
+azworkspace-graphs-import-placeholder = JSON hier einfügen
+azworkspace-graphs-imported = Das Dashboard wurde importiert.
+azworkspace-graphs-refresh = Jetzt ansehen
+azworkspace-graphs-auto = Aktualisieren alle
+azworkspace-graphs-auto-off = Aus
+azworkspace-graphs-auto-seconds = { $count } s
+azworkspace-graphs-auto-minutes = { $count } Min.
+azworkspace-graphs-add-panel = Panel hinzufügen
+azworkspace-graphs-edit = Bearbeiten
+azworkspace-graphs-duplicate = Duplizieren
+azworkspace-graphs-delete = Löschen
+azworkspace-graphs-rename = Umbenennen
+azworkspace-graphs-save = Speichern
+azworkspace-graphs-cancel = Abbrechen
+azworkspace-graphs-copied = Kopiert.
+azworkspace-graphs-export = Als JSON exportieren
+azworkspace-graphs-export-dashboard = Dashboard als JSON
+azworkspace-graphs-export-csv = Werte als CSV
+azworkspace-graphs-csv = Werte als CSV
+azworkspace-graphs-csv-cut = Die Datei wurde auf { $rows } Zeilen gekürzt.
+azworkspace-graphs-move-left = Nach links
+azworkspace-graphs-move-right = Nach rechts
+azworkspace-graphs-move-up = Nach oben
+azworkspace-graphs-move-down = Nach unten
+azworkspace-graphs-editor-add = Ein Panel hinzufügen
+azworkspace-graphs-editor-edit = Das Panel ändern
+azworkspace-graphs-field-title = Titel
+azworkspace-graphs-field-metric = Anzuzeigender Wert
+azworkspace-graphs-field-kind = Art des Diagramms
+azworkspace-graphs-field-agg = Wie Werte zusammengefasst werden
+azworkspace-graphs-field-by = Linien
+azworkspace-graphs-field-warn = Braucht einen Blick bei
+azworkspace-graphs-field-fail = Braucht eine Änderung bei
+azworkspace-graphs-field-direction = Ein Grenzwert ist überschritten, wenn der Wert
+azworkspace-graphs-limit-above = über dem Grenzwert liegt
+azworkspace-graphs-limit-below = unter dem Grenzwert liegt
+azworkspace-graphs-limit-above-name = { $level }: über { $value }
+azworkspace-graphs-limit-below-name = { $level }: unter { $value }
+azworkspace-graphs-by-every = Eine Linie je Reihe
+azworkspace-graphs-by-one = Eine Linie für alle
+azworkspace-graphs-by-label = Eine Linie je { $label }
+azworkspace-graphs-gaps = Was fehlt
+azworkspace-graphs-no-data = Noch keine Daten.
+azworkspace-graphs-no-data-hint = Die ersten Werte erscheinen nach dem nächsten Blick auf Ihre Server.
+azworkspace-graphs-no-data-invented = Dies ist ein Beispielfenster. Es sieht sich nichts an.
+azworkspace-graphs-no-panels = Dieses Dashboard hat noch keine Panels. Fügen Sie eines hinzu.
+azworkspace-graphs-picked = { $name }: { $value } um { $time }
+azworkspace-graphs-as-of = Gemessen { $ago }.
+azworkspace-graphs-more-series = { $count ->
+    [one] Eine weitere Linie wird nicht gezeichnet.
+   *[other] { $count } weitere Linien werden nicht gezeichnet.
+}
+azworkspace-graphs-history-note = Zeiten sind in UTC. Standardmäßig hält der Verlauf Minuten für 2 Tage, Viertelstunden für 30 Tage und Tage für 2 Jahre.
+azworkspace-monitor-install = Verlaufs-Timer installieren
+azworkspace-monitor-installing = Der Timer wird installiert
+azworkspace-monitor-installed = Der Verlaufs-Timer läuft. Er schreibt jede Minute einen Wert, auch wenn diese App geschlossen ist.
+azworkspace-monitor-install-needs-key = Fügen Sie zuerst einen Schlüssel hinzu und bestätigen Sie den Code des Servers.
+azworkspace-monitor-install-no-program = Das Programm für die Post in Ihren Speicher ist noch nicht auf diesem Server. Richten Sie zuerst die Post ein.
+azworkspace-monitor-install-old-program = Das Programm auf diesem Server ist für den Verlauf zu alt. Aktualisieren Sie es zuerst.
+azworkspace-monitor-install-failed = Der Verlaufs-Timer konnte nicht auf den Server gelegt werden (Code { $code }).
+azworkspace-monitor-threshold-invalid = Ein Grenzwert muss eine Zahl sein.
+azworkspace-monitor-rule-when = { $metric } { $op } { $value }
+azworkspace-monitor-rule-rises = { $metric } steigt um { $value } innerhalb von { $minutes } Minuten
+azworkspace-monitor-rule-for = { $minutes ->
+    [one] eine Minute lang
+   *[other] { $minutes } Minuten lang
+}
+azworkspace-alerts-none = Im Moment meldet sich nichts.
+azworkspace-alerts-count = { $count ->
+    [one] Eine Warnung ist aktiv.
+   *[other] { $count } Warnungen sind aktiv.
+}
+azworkspace-alerts-firing = Jetzt aktiv
+azworkspace-alerts-quiet = Alle Regeln sind ruhig.
+azworkspace-alerts-since = Begann { $ago }.
+azworkspace-alerts-seen = Sie haben es als gesehen markiert.
+azworkspace-alerts-silenced = Es ist stumm geschaltet.
+azworkspace-alerts-ack = Gesehen
+azworkspace-alerts-silence-hour = Eine Stunde stumm
+azworkspace-alerts-silence-day = Einen Tag stumm
+azworkspace-alerts-silences = Stumm geschaltet
+azworkspace-alerts-silence-line = { $rule } ist stumm geschaltet bis { $until }.
+azworkspace-alerts-every-rule = Jede Regel
+azworkspace-alerts-unsilence = Stummschaltung beenden
+azworkspace-alerts-rules = Regeln
+azworkspace-alerts-rules-note = Jede Regel beobachtet einen Wert. Hält ihre Bedingung lange genug an, erscheint eine Zeile in der Liste dessen, was Sie ansehen sollten. Nichts wird per Mail oder an einen Webdienst gesendet.
+azworkspace-alerts-turn-off = Ausschalten
+azworkspace-alerts-turn-on = Einschalten
+azworkspace-alerts-look = Braucht einen Blick
+azworkspace-alerts-broken = Braucht eine Änderung
+azworkspace-alerts-history = Verlauf
+azworkspace-alerts-history-none = Es hat sich noch nichts gemeldet.
+azworkspace-alerts-did-fire = hat sich gemeldet
+azworkspace-alerts-did-resolve = ist vorbei
+azworkspace-alerts-did-ack = wurde als gesehen markiert
+azworkspace-alerts-did-silence = wurde stumm geschaltet
+
 ## The first setup
 azworkspace-ob-step = Schritt { $n } von { $of }
 azworkspace-ob-back = Zurück

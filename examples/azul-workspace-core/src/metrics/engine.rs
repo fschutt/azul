@@ -207,6 +207,11 @@ impl Engine {
         Ok(state)
     }
 
+    /// Notes what the history timer of `server` is doing (a worker asked it).
+    pub fn note_sampler(&mut self, server: &str, state: Sampler) {
+        self.set_sampler(server, state);
+    }
+
     fn set_sampler(&mut self, server: &str, state: Sampler) {
         self.samplers.insert(server.to_string(), state);
         match source_server::sampler_gap(server, state) {

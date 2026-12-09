@@ -457,6 +457,8 @@ pub(crate) struct Ws {
     pub(crate) seen_phone: Option<bool>,
     /// The window is laid out as a phone's.
     pub(crate) phone: bool,
+    /// The width of the window in px at the last layout (0: not laid out yet); the charts are drawn to fit it.
+    pub(crate) width: f32,
     /// The form the window was asked to be (`AZWORKSPACE_FORM`: a scenario or a picture of a desktop
     /// window uses `phone`); else the window decides.
     pub(crate) form: azul::widgets::FormFactor,
@@ -509,6 +511,8 @@ pub(crate) struct Ws {
     pub(crate) vm: crate::ws_vm_picker::VmUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
+    /// The history of the numbers, the alerts, and the work that keeps them.
+    pub(crate) monitor: crate::ws_monitor::MonitorState,
 }
 
 impl Ws {
@@ -520,8 +524,13 @@ impl Ws {
             Err(words) => (Workspace::default(), None, Some(words)),
         };
         let releases = Releases { cache: load_releases(&dir), last: None };
+        let real = services.sample_dns.is_none();
         let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
         ws.releases = releases;
+        // the history is kept in the folder of the workspace, but only by a run that looks at the real world
+        if real && ws.unreadable.is_none() {
+            ws.monitor.keep_in(&ws.dir, &ws.workspace.monitor);
+        }
         ws.sync = crate::ws_sync::SyncState::open(&ws.dir);
         ws.mail_ui = crate::ws_mail_work::MailUi::open(&ws.dir);
         ws.notice = notice;
@@ -532,6 +541,7 @@ impl Ws {
     pub(crate) fn with(dir: PathBuf, workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
         let started = workspace.onboarding.resume_page().is_some() || (workspace.servers.is_empty() && workspace.domains.is_empty());
         let domains = workspace.domains.iter().map(|d| DomainView::new(&d.name)).collect();
+        let monitor = crate::ws_monitor::MonitorState::new(&workspace.monitor, services.sample_dns.is_none(), services.http.clone());
         Ws {
             dir,
             onboarding_open: started && !workspace.onboarding.finished,
@@ -543,6 +553,7 @@ impl Ws {
             sidebar: azul_appkit::shell::initial_sidebar(false),
             seen_phone: None,
             phone: false,
+            width: 0.0,
             form: azul::widgets::FormFactor::Auto,
             sheet: Sheet::None,
             drafts: Drafts::default(),
@@ -570,6 +581,7 @@ impl Ws {
             pages_ui: crate::ws_pages::PagesUi::default(),
             vm: crate::ws_vm_picker::VmUi::default(),
             unreadable,
+            monitor,
         }
     }
 
@@ -611,6 +623,7 @@ impl Ws {
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_pages::lines(self));
         lines.extend(crate::ws_mail_work::lines(self));
+        lines.extend(crate::ws_monitor::lines(self));
         lines
     }
 

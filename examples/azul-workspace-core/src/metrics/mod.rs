@@ -55,6 +55,8 @@ mod export_test;
 #[cfg(test)]
 mod gather_test;
 #[cfg(test)]
+mod num_test;
+#[cfg(test)]
 mod saved_test;
 #[cfg(test)]
 mod source_test;

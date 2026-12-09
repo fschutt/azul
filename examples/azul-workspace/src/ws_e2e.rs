@@ -215,6 +215,8 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.dir = scratch();
     ws.domains = workspace.domains.iter().map(|d| crate::ws::DomainView::new(&d.name)).collect();
     ws.workspace = workspace;
+    // the history is invented, per scene: nothing is looked at and nothing is kept
+    ws.monitor = crate::ws_monitor::MonitorState::new(&ws.workspace.monitor, false, ws.services.http.clone());
     // the sample was looked at a few minutes ago, not in the future of the run
     let now = azul_appkit::update::unix_now();
     for server in ws.workspace.servers.iter_mut().filter(|server| server.checked_at > now) {
@@ -801,9 +803,10 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_pages::is_scene(other) => crate::ws_e2e_pages::scene(ws, other)?,
         other if crate::ws_e2e_mail::is_scene(other) => crate::ws_e2e_mail::scene(ws, other)?,
         other if crate::ws_e2e_vm::is_scene(other) => crate::ws_e2e_vm::scene(ws, other)?,
+        other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
-            _ => return Err(format!("no scene named {other}; the scenes are {}", SCENES.join(", "))),
+            _ => return Err(format!("no scene named {other}; the scenes are {}, {}", SCENES.join(", "), crate::ws_monitor_scenes::NAMES.join(", "))),
         },
     }
     Ok(())
@@ -879,6 +882,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     });
     // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
+    crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }
 
@@ -894,7 +898,7 @@ static OPS: [Op; 3] = [
     Op {
         name: SCENE,
         summary: "put the window into a named scene with invented data",
-        description: "name: a scene (overview, servers, names-connect, names-checklist, advanced-table, mail-people, onboarding-7 and so on). The window starts over with that scene's workspace; the form (phone or desktop) stays. Nothing is written to the user's folder.",
+        description: "name: a scene (overview, servers, names-connect, names-checklist, advanced-table, mail-people, monitor-overview, monitor-alerts, onboarding-7 and so on). The window starts over with that scene's workspace; the form (phone or desktop) stays. Nothing is written to the user's folder.",
         args: r#"[{"name":"name","type":"string"}]"#,
     },
     Op {
@@ -906,7 +910,7 @@ static OPS: [Op; 3] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, history, silences, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
 ];

@@ -33,6 +33,7 @@ mod storage_tests;
 mod wizard;
 mod ws;
 mod ws_actions;
+mod ws_alerts;
 mod ws_certificate;
 mod ws_cloudflare;
 mod ws_dns;
@@ -48,6 +49,7 @@ mod ws_frame;
 mod ws_group_sheets;
 mod ws_groups;
 mod ws_groups_ui;
+mod ws_graphs;
 mod ws_jobs;
 mod ws_keystore;
 mod ws_lines;
@@ -56,6 +58,8 @@ mod ws_mail;
 mod ws_mail_fakes;
 mod ws_mail_sending;
 mod ws_mail_work;
+mod ws_monitor;
+mod ws_monitor_scenes;
 mod ws_nav;
 mod ws_onboard;
 mod ws_onboard_ui;
@@ -366,6 +370,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(mut guard) = data.downcast_mut::<Manager>() {
         let phone = guard.ws.form.resolved() == FormFactor::Phone;
         guard.ws.set_phone(phone);
+        guard.ws.width = info.get_window_width();
     }
     let Some(guard) = data.downcast_ref::<Manager>() else {
         return Dom::create_body();

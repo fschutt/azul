@@ -968,6 +968,124 @@ azworkspace-monitor-no-panel = This panel is not there.
 azworkspace-monitor-shipped = A dashboard that comes with the app cannot be changed. Duplicate it first.
 azworkspace-monitor-title-empty = Give it a title.
 
+## The Graphs and Alerts tabs
+azworkspace-view-graphs = Graphs
+azworkspace-view-alerts = Alerts
+azworkspace-range-1h = 1 hour
+azworkspace-range-6h = 6 hours
+azworkspace-range-24h = 24 hours
+azworkspace-range-7d = 7 days
+azworkspace-range-30d = 30 days
+azworkspace-range-1y = 1 year
+azworkspace-agg-avg = Average
+azworkspace-agg-min = Lowest
+azworkspace-agg-max = Highest
+azworkspace-agg-sum = Sum
+azworkspace-agg-rate = Rate per second
+azworkspace-agg-last = Latest
+azworkspace-graphs-new = New dashboard
+azworkspace-graphs-new-title = Dashboard { $number }
+azworkspace-graphs-copy-title = Copy of { $name }
+azworkspace-graphs-import = Import a dashboard
+azworkspace-graphs-import-apply = Import
+azworkspace-graphs-import-note = Paste a dashboard that was exported from this app. It is checked before it is used.
+azworkspace-graphs-import-placeholder = Paste the JSON here
+azworkspace-graphs-imported = The dashboard was imported.
+azworkspace-graphs-refresh = Look now
+azworkspace-graphs-auto = Refresh every
+azworkspace-graphs-auto-off = Off
+azworkspace-graphs-auto-seconds = { $count } s
+azworkspace-graphs-auto-minutes = { $count } min
+azworkspace-graphs-add-panel = Add panel
+azworkspace-graphs-edit = Edit
+azworkspace-graphs-duplicate = Duplicate
+azworkspace-graphs-delete = Delete
+azworkspace-graphs-rename = Rename
+azworkspace-graphs-save = Save
+azworkspace-graphs-cancel = Cancel
+azworkspace-graphs-copied = Copied.
+azworkspace-graphs-export = Export as JSON
+azworkspace-graphs-export-dashboard = Dashboard as JSON
+azworkspace-graphs-export-csv = Values as CSV
+azworkspace-graphs-csv = Values as CSV
+azworkspace-graphs-csv-cut = The file was cut to { $rows } rows.
+azworkspace-graphs-move-left = Move left
+azworkspace-graphs-move-right = Move right
+azworkspace-graphs-move-up = Move up
+azworkspace-graphs-move-down = Move down
+azworkspace-graphs-editor-add = Add a panel
+azworkspace-graphs-editor-edit = Change the panel
+azworkspace-graphs-field-title = Title
+azworkspace-graphs-field-metric = Number to show
+azworkspace-graphs-field-kind = Kind of chart
+azworkspace-graphs-field-agg = How values are combined
+azworkspace-graphs-field-by = Lines
+azworkspace-graphs-field-warn = Needs a look at
+azworkspace-graphs-field-fail = Needs a change at
+azworkspace-graphs-field-direction = A limit is passed when the value is
+azworkspace-graphs-limit-above = above the limit
+azworkspace-graphs-limit-below = below the limit
+azworkspace-graphs-limit-above-name = { $level }: above { $value }
+azworkspace-graphs-limit-below-name = { $level }: below { $value }
+azworkspace-graphs-by-every = One line per series
+azworkspace-graphs-by-one = One line for all
+azworkspace-graphs-by-label = One line per { $label }
+azworkspace-graphs-gaps = What is missing
+azworkspace-graphs-no-data = No data yet.
+azworkspace-graphs-no-data-hint = The first numbers appear after the next look at your servers.
+azworkspace-graphs-no-data-invented = This is a sample window. It looks at nothing.
+azworkspace-graphs-no-panels = This dashboard has no panels yet. Add one.
+azworkspace-graphs-picked = { $name }: { $value } at { $time }
+azworkspace-graphs-as-of = Measured { $ago }.
+azworkspace-graphs-more-series = { $count ->
+    [one] One more line is not drawn.
+   *[other] { $count } more lines are not drawn.
+}
+azworkspace-graphs-history-note = Times are shown in UTC. By default the history keeps minutes for 2 days, quarter hours for 30 days and days for 2 years.
+azworkspace-monitor-install = Install the history timer
+azworkspace-monitor-installing = Installing the timer
+azworkspace-monitor-installed = The history timer is on. It writes a number every minute, also while this app is closed.
+azworkspace-monitor-install-needs-key = Add a key and confirm the code of the server first.
+azworkspace-monitor-install-no-program = The program of the mail to your storage is not on this server yet. Set up the mail first.
+azworkspace-monitor-install-old-program = The program on this server is too old for the history. Update it first.
+azworkspace-monitor-install-failed = The history timer could not be put on the server (code { $code }).
+azworkspace-monitor-threshold-invalid = A limit must be a number.
+azworkspace-monitor-rule-when = { $metric } { $op } { $value }
+azworkspace-monitor-rule-rises = { $metric } rises by { $value } within { $minutes } minutes
+azworkspace-monitor-rule-for = { $minutes ->
+    [one] for one minute
+   *[other] for { $minutes } minutes
+}
+azworkspace-alerts-none = Nothing fires right now.
+azworkspace-alerts-count = { $count ->
+    [one] One alert fires now.
+   *[other] { $count } alerts fire now.
+}
+azworkspace-alerts-firing = Firing now
+azworkspace-alerts-quiet = All rules are quiet.
+azworkspace-alerts-since = Started { $ago }.
+azworkspace-alerts-seen = You marked it as seen.
+azworkspace-alerts-silenced = It is silenced.
+azworkspace-alerts-ack = Seen
+azworkspace-alerts-silence-hour = Silence for an hour
+azworkspace-alerts-silence-day = Silence for a day
+azworkspace-alerts-silences = Silenced
+azworkspace-alerts-silence-line = { $rule } is silenced until { $until }.
+azworkspace-alerts-every-rule = Every rule
+azworkspace-alerts-unsilence = End the silence
+azworkspace-alerts-rules = Rules
+azworkspace-alerts-rules-note = Each rule watches one number. When its condition holds long enough, a line appears in the list of things to look at. Nothing is sent by mail or to a web service.
+azworkspace-alerts-turn-off = Turn off
+azworkspace-alerts-turn-on = Turn on
+azworkspace-alerts-look = Needs a look
+azworkspace-alerts-broken = Needs a change
+azworkspace-alerts-history = History
+azworkspace-alerts-history-none = Nothing has fired yet.
+azworkspace-alerts-did-fire = fired
+azworkspace-alerts-did-resolve = went away
+azworkspace-alerts-did-ack = was marked as seen
+azworkspace-alerts-did-silence = was silenced
+
 ## The first setup
 azworkspace-ob-step = Step { $n } of { $of }
 azworkspace-ob-back = Back

@@ -24,8 +24,9 @@ fn a_view_index_past_the_last_tab_is_the_last_tab() {
     assert_eq!(Section::Servers.view_at(1), View::Versions);
     assert_eq!(Section::Servers.view_at(3), View::Activity);
     assert_eq!(Section::Servers.view_at(4), View::Order);
-    assert_eq!(Section::Servers.view_at(99), View::Order);
-    assert_eq!(Section::Overview.view_at(5), View::Overview);
+    assert_eq!(Section::Servers.view_at(5), View::Graphs, "the Servers section has a last tab, Graphs");
+    assert_eq!(Section::Servers.view_at(99), View::Graphs);
+    assert_eq!(Section::Overview.view_at(5), View::Alerts, "the Overview has three tabs now: Overview, Graphs, Alerts");
 }
 
 #[test]
@@ -46,4 +47,16 @@ fn people_runners_and_pages_have_a_row_each_before_updates() {
     assert_eq!(Section::People.views(), &[View::People, View::Groups, View::Permissions]);
     assert_eq!(Section::Runners.views(), &[View::Runners, View::Secrets, View::Agents, View::Compute]);
     assert_eq!(Section::Pages.views(), &[View::Pages, View::PagesVms, View::Links]);
+}
+
+#[test]
+fn the_graphs_tab_comes_last_in_each_section_that_has_numbers_and_no_old_tab_moved() {
+    for section in [Section::Servers, Section::Domains, Section::Mail] {
+        assert_eq!(section.views().last(), Some(&View::Graphs), "{}", section.name());
+    }
+    assert_eq!(Section::Overview.views(), &[View::Overview, View::Graphs, View::Alerts]);
+    assert_eq!(Section::Servers.views()[..4], [View::Servers, View::Versions, View::Keys, View::Activity]);
+    assert_eq!(Section::Domains.views()[..2], [View::Domains, View::Names]);
+    assert_eq!(Section::Mail.views()[..4], [View::Mailboxes, View::Setup, View::Health, View::Sync]);
+    assert!(Section::Updates.views().iter().chain(Section::Settings.views()).all(|v| *v != View::Graphs && *v != View::Alerts));
 }

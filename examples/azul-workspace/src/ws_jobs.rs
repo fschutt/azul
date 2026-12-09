@@ -115,6 +115,8 @@ pub(crate) enum WsJob {
     Mail(Box<crate::ws_mail_work::Job>),
     /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
     Vm(Box<crate::ws_vm_jobs::Job>),
+    /// Work of the monitor: a look at the sources, the install of the history timer.
+    Monitor(Box<crate::ws_monitor::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -151,6 +153,7 @@ impl WsJob {
             WsJob::KeepShare { .. } => "keep-share",
             WsJob::Mail(_) => "mail",
             WsJob::Vm(_) => "vm",
+            WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
         }
@@ -214,6 +217,8 @@ pub(crate) enum WsResult {
     Mail(Box<crate::ws_mail_work::Answer>),
     /// What the work of "Get a server" found.
     Vm(Box<crate::ws_vm_jobs::Answer>),
+    /// What the monitor found.
+    Monitor(Box<crate::ws_monitor::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -603,6 +608,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, limits))),
         WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
+        WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -860,6 +866,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Sync(answer) => crate::ws_sync::apply(ws, *answer),
         WsResult::Mail(answer) => crate::ws_mail_work::apply(ws, *answer),
         WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
+        WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()
@@ -1041,8 +1048,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         return Update::DoNothing;
     };
     let m = &mut *guard;
-    // a save is no work the window shows: only the other answers end a "running"
-    if !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. }) {
+    // a save is no work the window shows, and neither is the monitor's: only the other answers end a "running"
+    if !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let next = apply(&mut m.ws, result);
@@ -1052,7 +1059,11 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     }
     let save = (next.save && m.ws.unreadable.is_none()).then(|| (m.ws.dir.clone(), m.ws.workspace.clone()));
     let limits = m.ws.limits.clone();
+    let alerts = std::mem::take(&mut m.ws.monitor.to_notify);
     drop(guard);
+    for words in &alerts {
+        crate::ws_monitor::post(&mut info, words);
+    }
     for job in next.jobs {
         spawn(&mut info, &app, job, limits.clone());
     }

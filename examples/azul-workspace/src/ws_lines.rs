@@ -21,6 +21,8 @@ pub(crate) enum Place {
     Updates,
     /// A page of the Pages section.
     Page(String),
+    /// An alert that has no page of its own: the Alerts tab of the Overview.
+    Alerts,
 }
 
 impl Place {
@@ -32,6 +34,7 @@ impl Place {
             Place::Mail => Section::Mail,
             Place::Updates => Section::Updates,
             Place::Page(_) => Section::Pages,
+            Place::Alerts => Section::Overview,
         }
     }
 }
@@ -218,7 +221,7 @@ pub(crate) fn to_look_at(lines: &[Line]) -> usize {
 /// servers, the names, the mail itself; not the updates), the first of them when several are as
 /// bad. `None` when there is nothing to complain about.
 pub(crate) fn worst_for_mail(lines: &[Line]) -> Option<&Line> {
-    let about_mail = || lines.iter().filter(|l| l.place != Place::Updates && l.level != Level::Ok);
+    let about_mail = || lines.iter().filter(|l| !matches!(l.place, Place::Updates | Place::Alerts) && l.level != Level::Ok);
     let level = about_mail().map(|l| l.level).max()?;
     about_mail().find(|l| l.level == level)
 }

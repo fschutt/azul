@@ -187,6 +187,35 @@ pub fn sampler_gap(server: &str, state: Sampler) -> Option<Gap> {
     Some(Gap::not_available(Part::Servers, &format!("server:{server}"), "history", Words::new(key)))
 }
 
+/// How long the install of the timer may take.
+pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Asks the server whether its timer is alive.
+///
+/// # Errors
+///
+/// The server could not be reached.
+pub fn check(ssh: &dyn SshTransport, target: &Target) -> Outcome<Sampler> {
+    let output = ssh.run(target, &check_script(), LOOK_TIMEOUT)?;
+    Ok(parse_check(&output.stdout))
+}
+
+/// Puts the history timer on the server ([`install_script`]).
+///
+/// # Errors
+///
+/// The server could not be reached, or it said why the timer could not be put there: the program is
+/// not on it, or it is too old to know `monitor`.
+pub fn install(ssh: &dyn SshTransport, target: &Target) -> Outcome<()> {
+    let output = ssh.run(target, &install_script(), INSTALL_TIMEOUT)?;
+    match output.code {
+        0 => Ok(()),
+        20 => Err(Words::new("azworkspace-monitor-install-no-program")),
+        21 => Err(Words::new("azworkspace-monitor-install-old-program")),
+        code => Err(Words::new("azworkspace-monitor-install-failed").arg("code", code)),
+    }
+}
+
 /// What a backfill did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Backfill {

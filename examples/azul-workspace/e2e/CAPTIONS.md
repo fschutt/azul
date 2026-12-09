@@ -571,3 +571,49 @@ Get a server, the last tab of the Servers section, on the phone's layout (Pixel 
 9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
 10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
 11. The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand
+
+## workspace_desktop_monitor
+
+AzWorkspace on a desktop window (1280 x 800, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, the Alerts tab with what fires and what was seen or silenced, a workspace with no history yet, the form of a panel, and the CSV of a panel.
+
+1. The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing
+2. The same dashboard over 7 days
+3. The Servers dashboard: load, memory, disks as dials, the network in and out
+4. Graphs under Servers: the server without a history timer says so and offers to install it
+5. Graphs under Mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read
+6. The Alerts tab: the disk and the certificate fire, each with Seen, a silence for an hour or a day and its fix; then the rules and what happened
+7. The disk alert was marked as seen and the certificate alert is silenced for an hour: both stay in the list, the silence has its own card
+8. A workspace that was not looked at yet: every panel says No data yet and draws no zero
+9. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
+10. The values of one panel as CSV, to copy or to save as a file
+
+## workspace_phone_monitor
+
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with invented history of the monitor (a week of numbers of two servers, a mail server whose disk is 88 percent full, a certificate with 12 days left, a queue that swelled and drained): the Graphs tab with its dashboards, ranges and limits, the Alerts tab with what fires and what was seen or silenced, a workspace with no history yet, the form of a panel, and the CSV of a panel.
+
+1. The Graphs tab of the Overview: the dashboards, the range, the refresh, the machines' numbers over 24 hours with their limits, and what is missing
+2. The same dashboard over 7 days
+3. The Servers dashboard: load, memory, disks as dials, the network in and out
+4. Graphs under Servers: the server without a history timer says so and offers to install it
+5. Graphs under Mail: the queue, the certificate with its days left, delivered mail, and the numbers only the app can read
+6. The Alerts tab: the disk and the certificate fire, each with Seen, a silence for an hour or a day and its fix; then the rules and what happened
+7. The disk alert was marked as seen and the certificate alert is silenced for an hour: both stay in the list, the silence has its own card
+8. A workspace that was not looked at yet: every panel says No data yet and draws no zero
+9. A panel is added to a dashboard of your own: its title, the number, the kind of chart and the limits
+10. The values of one panel as CSV, to copy or to save as a file
+
+## workspace_desktop_monitor_dark
+
+AzWorkspace on a desktop window (1280 x 800) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, the Alerts tab, and Graphs under Servers.
+
+1. The Graphs tab of the Overview in the dark mode: the charts, the dials and the limit lines keep their colours
+2. The Alerts tab in the dark mode: what fires, the rules and the history
+3. Graphs under Servers in the dark mode: the server without a history timer and its Install button
+
+## workspace_phone_monitor_dark
+
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915) in the dark mode (flora) with the invented history of the monitor: the Graphs tab of the Overview, the Alerts tab, and Graphs under Servers.
+
+1. The Graphs tab of the Overview in the dark mode: the charts, the dials and the limit lines keep their colours
+2. The Alerts tab in the dark mode: what fires, the rules and the history
+3. Graphs under Servers in the dark mode: the server without a history timer and its Install button

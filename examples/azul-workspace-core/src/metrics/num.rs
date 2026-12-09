@@ -6,7 +6,9 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A finite number.
+/// A finite number, kept to twelve significant digits. That is more than a reading of a server is
+/// worth, and it is what a text file gives back exactly: the saved workspace holds the number and
+/// is compared as a whole, so a number that came back one step off would be a change.
 #[derive(Clone, Copy)]
 pub struct Num(f64);
 
@@ -14,7 +16,11 @@ impl Num {
     /// The number, or `None` for NaN and the infinities.
     #[must_use]
     pub fn new(v: f64) -> Option<Num> {
-        v.is_finite().then_some(Num(v))
+        if !v.is_finite() {
+            return None;
+        }
+        let kept = format!("{v:.11e}").parse::<f64>().unwrap_or(v);
+        Some(Num(kept))
     }
 
     /// The number; a value that is not finite becomes 0.
