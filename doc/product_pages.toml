@@ -36,17 +36,17 @@ items = [
   "A waiting step lives on disk, not in RAM, and resumes where it stopped",
 ]
 terminal = [
-  "$ azci run --os linux -- 'cargo build && cargo test && ./package.sh'",
+  "$ azci run --os linux -- './ci.sh'",
   "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
   "$ azci watch 0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
   " 00.0s  build    started on desktop",
   " 00.0s  test     started on server (concurrent)",
   " 00.0s  package  started on server (concurrent)",
-  " 01.4s  test     fs.Read(\"target/debug/deps\") -> suspended to disk (0 MB RAM)",
-  " 01.6s  package  fs.Read(\"target/release/app\") -> suspended to disk (0 MB RAM)",
+  " 01.4s  test     fs.Read(\"target/deps\") -> suspended to disk",
+  " 01.6s  package  fs.Read(\"target/app\") -> suspended to disk",
   " 38.2s  build    done, streaming verified target/ to server",
   " 38.9s  test     resumed at fs.Read(), 214 passed (exit 0)",
-  " 41.2s  package  resumed at fs.Read(), bundle ready in 41.2s (vs 84s serial)",
+  " 41.2s  package  resumed at fs.Read(), bundle ready (84s serial)",
 ]
 
 [[page.feature]]
@@ -61,7 +61,7 @@ terminal = [
   "    steps:",
   "      - uses: actions/checkout@v4",
   "      - run: cargo test",
-  "$ azci pipeline submit .github/workflows/rust.yml --event push",
+  "$ azci pipeline submit .github/workflows/rust.yml",
   "rust.yml: 1 job, 1 compatible (0 incompatible steps)",
   "  test  scheduled across desktop, server",
 ]
@@ -75,9 +75,9 @@ terminal = [
   " desktop  own    open     2 of 4      cache warm",
   " server   own    open     5 of 8      cache warm",
   " phone    own    closed   0 of 1      not charging on Wi-Fi",
-  " cloud    burst  standby  -           used only when own slots are 0",
+  " cloud    burst  standby  -           only when own slots are 0",
   "$ azci queue 0193a512-0d3a-7f61-b5e9-7a2c4018d9f3",
-  "own machines full (0 of 12 slots free) -> bursting 1 job to cloud",
+  "own slots full (0 of 12) -> bursting 1 job to cloud",
 ]
 
 [[page.feature]]
@@ -94,7 +94,7 @@ terminal = [
   " own-cluster  own    scoped   build, test, release",
   " pr-runners   own    none     pull-request",
   " cloud-burst  cloud  none     build, test (attested: scoped)",
-  "$ azci policy test --source pr-runners --secret PROD_DEPLOY_KEY",
+  "$ azci policy test --source pr-runners --secret DEPLOY_KEY",
   "denied by AzWorkspace policy: source pr-runners has secrets=none",
 ]
 
@@ -107,7 +107,7 @@ items = [
   "Attested cloud hardware encrypts memory while a confidential job runs",
 ]
 terminal = [
-  "$ azci run --allow attest:tee --lease 30m -- 'cargo test --workspace'",
+  "$ azci run --allow attest:tee --lease 30m -- 'cargo test'",
   "0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
   "$ azci status 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
   "state: running  node: cloud-02 (attested)  attempt: 1  lease: 30m",

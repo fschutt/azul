@@ -132,6 +132,24 @@ fn a_showcase_without_a_block_and_a_duplicate_picture_are_refused() {
 }
 
 #[test]
+fn the_blocks_without_a_picture_have_lines_that_fit_the_code_column() {
+    let content = Content::parse(CONTENT).unwrap();
+    let words_only: Vec<_> = content.showcase.blocks.iter().filter(|b| b.picture.is_empty()).collect();
+    assert!(words_only.len() >= 4, "logs, network, backups and certificates have no picture");
+    for b in words_only {
+        assert!(!b.terminal.is_empty(), "{}: a block without a picture has a printed session", b.name);
+        for line in &b.terminal {
+            // A command has the Copy button beside it, so it holds a little less.
+            let (len, max) = match line.strip_prefix("$ ") {
+                Some(command) => (command.chars().count(), 58),
+                None => (line.chars().count(), 64),
+            };
+            assert!(len <= max, "{}: `{line}` is {len} characters, the column holds {max}", b.name);
+        }
+    }
+}
+
+#[test]
 fn the_pictures_exist_and_stay_small() {
     let content = Content::parse(CONTENT).unwrap();
     let dir = manifest_dir().join("storage_pages").join("img");

@@ -198,16 +198,16 @@ name = "Read a server's log without logging in"
 text = "Servers boot a read-only image with no remote shell. They report their log lines and their boots, and you read them from your desk."
 terminal = [
   "$ azctl node logs n2 --since 30m --level warn",
-  "12:04:11  s3d   warn  azlin-data7: 4 read errors, served from parity",
+  "12:04:11  s3d   warn  n2/sdd: 4 read errors, served from parity",
   "12:04:12  init  warn  smartd: sdd has 12 waiting sectors",
-  "12:19:40  s3d   warn  repair queued for 3 placement groups on azlin-data7",
+  "12:19:40  s3d   warn  repair queued for 3 placement groups",
   "$ azctl node logs n2 --boot",
   "BOOT        PHASE    RELEASE  SLOT  UPGRADE  LAST ERROR",
   "2026-12-02  running  v1.3.2   a     done     none",
   "2026-11-14  retired  v1.3.1   b     done     none",
   "$ azctl trace n2-8841207",
-  "request n2-8841207: PUT d_8f2a/pack-00419.azp, 16.0 MiB, 200 in 38 ms",
-  "  events: accepted, placed 6 shards, committed (4 of 6 nodes acknowledged)",
+  "request n2-8841207: PUT pack-00419.azp, 16 MiB, 200 in 38 ms",
+  "  events: accepted, placed 6 shards, committed on 4 of 6 nodes",
 ]
 
 [[showcase.block]]
@@ -341,14 +341,14 @@ name = "Back up the control data and test that it restores"
 text = "Export every table of the cluster's control data, encrypted, and upload it off-site every night. A drill opens an export and checks every table, so you know a restore works before you need one."
 terminal = [
   "$ azctl backup schedule",
-  "daily at 03:30: export --offsite, keep 14 days (systemd user timer written)",
+  "daily at 03:30, off-site, keep 14 days (timer written)",
   "$ azctl backup export --offsite --out control-live.azlb",
-  "exported 41 tables, 2.3 MiB, encrypted for 3 recipients -> control-live.azlb",
-  "uploaded to the off-site target (backups/); older exports removed, the newest stays",
+  "exported 41 tables, 2.3 MiB, 3 recipients -> control-live.azlb",
+  "uploaded off-site (backups/), older exports removed",
   "$ azctl backup drill --from control-live.azlb",
-  "opened the export and loaded it into memory: 41 tables, 186204 rows, all readable",
+  "loaded in memory: 41 tables, 186204 rows, all readable",
   "$ azctl offsite status --node n1",
-  "node n1: copier running, lag 4m10s, 312 bundles copied, last error: none",
+  "n1: copier running, lag 4m10s, 312 bundles, no error",
 ]
 
 [[showcase.block]]
@@ -359,7 +359,7 @@ terminal = [
   "BLOCK  VALID UNTIL  DAYS LEFT  RENEWAL",
   "b1     2027-02-14   67         due 2027-01-15 (at 30 days left)",
   "$ azctl cert renew --dry-run",
-  "nothing to renew: 1 of 1 certificates is less than two thirds through its life",
+  "nothing to renew: the 1 certificate is under two thirds old",
   "$ azctl dns stale",
   "NODE  STALE NAMES  NXDOMAIN",
   "n1    0            0",
@@ -368,7 +368,7 @@ terminal = [
   "n4    0            0",
   "n5    0            0",
   "n6    0            0",
-  "n2 serves 1 name from an old answer: backup.example.net (38 s old)",
+  "n2 answers 1 name from old DNS: backup.example.net (38 s)",
 ]
 
 [[showcase.block]]

@@ -614,6 +614,24 @@ fn the_storage_page_has_a_section_for_each_block_an_image_column_for_each_pictur
 }
 
 
+/// What the code column holds at the widest layout before a line scrolls sideways. A command has the
+/// Copy button beside it, so it holds a little less.
+const COLUMN_CHARS: usize = 64;
+const COMMAND_CHARS: usize = 58;
+
+#[test]
+fn every_line_of_the_printed_sessions_of_wasm_ci_fits_the_code_column() {
+    let data = data_of("ci");
+    let lines = data.hero_terminal.iter().chain(data.features.iter().flat_map(|f| f.terminal.iter()));
+    for line in lines {
+        let (len, max) = match line.strip_prefix("$ ") {
+            Some(command) => (command.chars().count(), COMMAND_CHARS),
+            None => (line.chars().count(), COLUMN_CHARS),
+        };
+        assert!(len <= max, "`{line}` is {len} characters, the column holds {max}");
+    }
+}
+
 // ---- what the product is, under the title -------------------------------------------------------
 
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
