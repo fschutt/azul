@@ -1,0 +1,84 @@
+//! What the SDK needs from the host program, in one value the caller owns: where the sync state
+//! lives, the name of this device, how bytes reach the network, and a folder that stands in for
+//! the service. Nothing here is global: every client and every space holds its own copy.
+
+use std::{path::PathBuf, time::Duration};
+
+use azcloud_kit::drive::TransportFactory;
+
+/// The default wait between two passes of a started synced folder.
+pub const DEFAULT_POLL_MS: u64 = 15_000;
+
+/// The shortest wait a host may ask for. A shorter one is raised to it.
+pub const MIN_POLL_MS: u64 = 20;
+
+/// The host's side of the SDK.
+#[derive(Clone)]
+pub struct Seams {
+    /// How a request reaches the network. `None`: this host has no network, and a drive that needs
+    /// one answers an error.
+    pub transports: Option<TransportFactory>,
+    /// The folder the sync state of every synced folder is kept under.
+    pub state_root: PathBuf,
+    /// The name of this device, as the other devices see it.
+    pub device: String,
+    /// A folder that acts as the service: each space is a folder in it. Test builds set it, and
+    /// so does `connect("folder:<path>", ..)`.
+    pub service_folder: Option<PathBuf>,
+    /// How long a started synced folder waits between two passes.
+    pub poll: Duration,
+}
+
+impl Seams {
+    /// Seams with no network, keeping the sync state under `state_root`.
+    #[must_use]
+    pub fn new(state_root: impl Into<PathBuf>) -> Seams {
+        Seams {
+            transports: None,
+            state_root: state_root.into(),
+            device: azcloud_kit::sync::session::device_name(),
+            service_folder: None,
+            poll: Duration::from_millis(DEFAULT_POLL_MS),
+        }
+    }
+
+    /// The same seams with another device name.
+    #[must_use]
+    pub fn with_device(mut self, device: &str) -> Seams {
+        self.device = device.to_string();
+        self
+    }
+
+    /// The same seams with a folder that stands in for the service.
+    #[must_use]
+    pub fn with_service_folder(mut self, folder: impl Into<PathBuf>) -> Seams {
+        self.service_folder = Some(folder.into());
+        self
+    }
+
+    /// The same seams with another wait between two passes. At least `MIN_POLL_MS`.
+    #[must_use]
+    pub fn with_poll(mut self, poll: Duration) -> Seams {
+        self.poll = poll.max(Duration::from_millis(MIN_POLL_MS));
+        self
+    }
+
+    /// The same seams with a way to reach the network.
+    #[must_use]
+    pub fn with_transports(mut self, transports: TransportFactory) -> Seams {
+        self.transports = Some(transports);
+        self
+    }
+}
+
+impl std::fmt::Debug for Seams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seams")
+            .field("state_root", &self.state_root)
+            .field("device", &self.device)
+            .field("service_folder", &self.service_folder)
+            .field("poll", &self.poll)
+            .field("network", &self.transports.is_some())
+            .finish()
+    }
+}

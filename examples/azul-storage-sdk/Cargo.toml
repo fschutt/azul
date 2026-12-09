@@ -1,0 +1,32 @@
+[package]
+name = "azul-storage-sdk"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The facade of the Sync SDK: the repr(C) types and the handles the C API of the storage module
+    is made of, and the conversions from the engine (azul-storage, azcloud-kit). It is the
+    development home of what moves into libazul as source (dll/src/unified/storage*): one handle
+    per kind of thing (client, drive, space, synced folder, cancel flag), plain data around them,
+    one error with a kind and a message, no generics, no traits, no global state. Its layout
+    tests compare every type with the layout of a C struct.
+"""
+publish = false
+
+[dependencies]
+# The plain data the C API shares: AzString, the Vec and Option wrappers, and RefAny. No windowing:
+# the same two crates azul-appkit takes with their default features off.
+azul-css = { path = "../../css", default-features = false }
+azul-core = { path = "../../core", default-features = false, features = ["std"] }
+# The engine behind the handles.
+azul-storage = { path = "../azul-storage", features = ["encryption"] }
+azcloud-kit = { path = "../azcloud-kit", features = ["encryption"] }
+
+[lib]
+name = "azul_storage_sdk"
+path = "src/lib.rs"
+
+[dev-dependencies]
+# The one temporary folder for tests (azul_storage::testing::TempDir).
+azul-storage = { path = "../azul-storage", features = ["encryption", "testing"] }
