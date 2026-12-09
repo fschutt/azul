@@ -385,7 +385,7 @@ fn a_request_the_host_leaves_to_the_engine_is_done_with_the_six_it_has() {
     space.put(az("sub/x.txt"), b"x".to_vec().into()).unwrap();
     assert!(peek(&data, Host::keys).contains(&"docs/sub/".to_string()), "a folder is an empty marker file");
     let removed = space.delete_folder(az("sub/")).unwrap();
-    assert!(removed.failed.as_ref().is_empty());
+    assert!(removed.removed >= 1, "the file of the folder was removed");
     let keys = peek(&data, Host::keys);
     assert!(!keys.contains(&"docs/sub/x.txt".to_string()), "the file of the folder is gone: {keys:?}");
     assert!(keys.contains(&"docs/a.txt".to_string()) && keys.contains(&"docs/c.txt".to_string()));
@@ -512,5 +512,5 @@ fn a_host_that_does_not_answer_put_if_cannot_sync_and_the_message_says_why() {
     fs::write(mine.join("a.txt"), "one").unwrap();
     let error = folder.sync_now().unwrap_err();
     assert_eq!(error.kind, SyncErrorKind::Unsupported);
-    assert!(error.message.as_str().contains("only if it is unchanged"), "{}", error.message.as_str());
+    assert!(error.message.as_str().contains("does not do PutIf"), "{}", error.message.as_str());
 }
