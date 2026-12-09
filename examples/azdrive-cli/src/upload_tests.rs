@@ -7,7 +7,7 @@ use azul_storage::{AzlinError, DriveError, ServiceError};
 use serde_json::json;
 
 use crate::{
-    mem_drive::MemOpener,
+    mem_drive_tests::MemOpener,
     status,
     testdir::TestDir,
     time::FixedClock,

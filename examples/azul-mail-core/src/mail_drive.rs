@@ -314,12 +314,12 @@ pub fn file_drops(
         }
     }
     if let Some(secret) = hybrid {
-        delivered += hybrid_drop::ingest(bucket, &secret, drive_id, &mut |dropped| {
+        delivered += hybrid_drop::ingest(bucket, &secret, &mut |dropped| {
             file_drop(drive.as_ref(), dropped)
         })?
         .delivered;
         for previous in hybrid_drop::load_previous_keys(bucket, &drive_key, drive_id)? {
-            delivered += hybrid_drop::ingest(bucket, &previous, drive_id, &mut |dropped| {
+            delivered += hybrid_drop::ingest(bucket, &previous, &mut |dropped| {
                 file_drop(drive.as_ref(), dropped)
             })?
             .delivered;

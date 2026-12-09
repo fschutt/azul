@@ -1,6 +1,6 @@
 //! A folder for one test, removed when the test ends. Tests only.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A fresh folder under the system's temporary folder, named after the test and this process.
 pub struct TestDir {
@@ -17,11 +17,6 @@ impl TestDir {
         let path = std::env::temp_dir().join(format!("azdrive-cli-{}-{stamp}-{name}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
         TestDir { path }
-    }
-
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     /// A path of this folder.

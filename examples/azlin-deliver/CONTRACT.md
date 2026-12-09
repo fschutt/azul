@@ -115,6 +115,17 @@ azdrive print-unit | version
 - `deliver-status.json` and `azdrive-status.json`, rewritten every pass: counts per mailbox (`seen sealed verified deleted kept skipped failed`: `verified` waits for its delay, `kept` is verified and stays), `spool_files`, `spool_bytes`, `oldest_unverified_age`, `next_delete_at`, `held`, `jmap` (`ok|denied|down`), `drop_suite`, `drop_key_id`, `unreachable_since` (storage), `last_error` (a code), `credentials_expire`. `status --json` prints both as one object. The Health line "storage not reachable for N hours" is `now - unreachable_since`.
 - `hold` (all mailboxes) or `hold.<mbx8>`: while the file exists nothing is deleted. `azlin-deliver hold` and `release` make and remove it.
 
-## 7. What the loopback tests and the end-to-end prove
+## 7. The device side: opening the drops
+
+The program on the server never opens a drop. A device of the drive does (AzMail, the bridge), with code in `azul-storage` (`crypto::hybrid_drop`) and `azul-mail-core` (`mail_drive::file_drops`).
+
+- The key pair is made by `Account::enable_server_mail_drop` (azcloud-kit). It returns the `drop` record for `drive.json`. The secret half stays in the bucket as `.azlin/keys/_drop-hybrid.key`, sealed under a key derived from the drive key. `Account::server_mail_drop_record` reads the record again.
+- A drive-key change ("I was hacked: new keys") makes a NEW pair. The old pair is kept, sealed under the new drive key, as `_drop-hybrid-previous.key` (up to 8 pairs). The `Drive` step must write the new `drop` record into `drive.json` after such a change. Until it does, new mail is sealed to the old public half, and the device still opens it through the previous keys.
+- A key file sealed under another drive key than the device holds is never written over (`KeyRefused`). The mail waits in the bucket and nothing is deleted.
+- `file_drops` opens every `AZX` drop in `.azlin/drop/`, files the message as `mail/<Inbox|Spam>/<received>-<hash>.eml`, writes the flags `$seen`, `$flagged` and `$answered` as the state markers `mail/.state/<id>/<flag>`, and deletes the drop. Filing twice gives the same name, so a stop in between loses and duplicates nothing.
+- A drop that does not open stays in the bucket. `wrong-key` is a drop for an older pair, `auth` is a drop that was changed or moved to another name, `truncated` is too short to be one. Drops of the Cloudflare Worker (`AZD1`) are not touched by this opener, and the Worker's opener does not touch these.
+- The context of a drop is `drop:<name>`. A drop copied to another name does not open.
+
+## 8. What the loopback tests and the end-to-end prove
 
 `azlin-drop`, `azlin-deliver` and `azdrive-cli` have unit tests and a loopback test (a JMAP stand-in on a TCP port, an S3 stand-in on a TCP port, the real HTTP clients, the real engine). The real server run (steps 3 to 16 twice, hashes equal) is WS-20.

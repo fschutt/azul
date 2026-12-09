@@ -402,7 +402,6 @@ pub fn context_of(name: &str) -> Vec<u8> {
 pub fn ingest(
     bucket: &dyn Drive,
     secret: &DropSecret,
-    drive: &str,
     deliver: &mut dyn FnMut(&Dropped) -> Result<(), DriveError>,
 ) -> Result<IngestReport, DriveError> {
     let mut report = IngestReport::default();

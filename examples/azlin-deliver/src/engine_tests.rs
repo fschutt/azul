@@ -17,7 +17,7 @@ use crate::{
     rules::{mailbox_id, Backlog, MailboxRule, Rules},
     status,
     testdir::TestDir,
-    time::FixedClock,
+    time::{Clock, FixedClock},
 };
 
 const T0: u64 = 1_765_300_000;

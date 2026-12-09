@@ -135,12 +135,6 @@ impl Stand {
         self.with(|s| s.accounts.get(login).is_some_and(|a| a.mails.iter().any(|m| m.id == id)))
     }
 
-    /// The state now.
-    #[must_use]
-    pub fn state(&self, login: &str) -> String {
-        self.with(|s| format!("s{}", s.accounts.get(login).map_or(0, |a| a.state)))
-    }
-
     /// From now on a state before this one cannot be asked about.
     pub fn forget_changes(&self, login: &str) {
         self.with(|s| {

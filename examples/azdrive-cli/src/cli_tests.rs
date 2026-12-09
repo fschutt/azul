@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::{
     cli::{execute, exit_of, parse, Command, Flags, Parts},
-    mem_drive::MemOpener,
+    mem_drive_tests::MemOpener,
     testdir::TestDir,
     time::FixedClock,
     upload::PassReport,
@@ -84,7 +84,7 @@ fn check_says_unchanged_needed_or_drift() {
 #[test]
 fn once_uploads_and_exits_by_what_happened_and_status_reads_it_back() {
     let s = setup();
-    fs::write(s.dir.join(format!("spool/{}.azx", "ab".repeat(16))), vec![7u8; 3000]).unwrap();
+    fs::write(s.dir.join(&format!("spool/{}.azx", "ab".repeat(16))), vec![7u8; 3000]).unwrap();
     let out = s.run("once");
     assert_eq!(out.code, 0, "{}", out.stdout);
     assert!(out.stdout.starts_with("UPLOADED=1\nACKED=1\nFAILED=0\n"), "{}", out.stdout);
@@ -93,7 +93,7 @@ fn once_uploads_and_exits_by_what_happened_and_status_reads_it_back() {
     let both: Value = serde_json::from_str(&s.run("status --json").stdout).unwrap();
     assert_eq!(both["azdrive"]["acked"], 1);
     assert!(both["deliver"].is_null());
-    fs::write(s.dir.join(format!("spool/{}.azx", "cd".repeat(16))), vec![8u8; 3000]).unwrap();
+    fs::write(s.dir.join(&format!("spool/{}.azx", "cd".repeat(16))), vec![8u8; 3000]).unwrap();
     s.opener.drive.with(|d| d.faults.put = Some(DriveError::Transport("refused".to_string())));
     let down = s.run("once");
     assert_eq!(down.code, 75, "{}", down.stdout);

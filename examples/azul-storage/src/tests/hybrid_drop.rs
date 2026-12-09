@@ -127,7 +127,7 @@ fn a_key_change_makes_a_new_pair_and_keeps_the_old_one_for_the_waiting_mail() {
     // The mail sealed to the first pair is opened with the previous key, not the new one.
     let current = load_key(&bucket, &k2, DRIVE).unwrap().unwrap();
     let mut delivered = 0;
-    let report = ingest(&bucket, &current, DRIVE, &mut |_| {
+    let report = ingest(&bucket, &current, &mut |_| {
         delivered += 1;
         Ok(())
     })
@@ -136,7 +136,7 @@ fn a_key_change_makes_a_new_pair_and_keeps_the_old_one_for_the_waiting_mail() {
     assert_eq!(report.left.len(), 1);
     assert_eq!(report.left[0].0, waiting);
     assert_eq!(report.left[0].1, "wrong-key");
-    let report = ingest(&bucket, &previous[0], DRIVE, &mut |_| Ok(())).unwrap();
+    let report = ingest(&bucket, &previous[0], &mut |_| Ok(())).unwrap();
     assert_eq!(report.delivered, 1);
     assert!(bucket.object(&waiting).is_none());
 
@@ -238,7 +238,7 @@ fn ingest_files_every_hybrid_drop_once_and_leaves_what_it_cannot_open() {
     bucket.put(".azlin/drop/notes.txt", b"not a drop name").unwrap();
 
     let mut delivered = Vec::new();
-    let report = ingest(&bucket, &secret, DRIVE, &mut |dropped| {
+    let report = ingest(&bucket, &secret, &mut |dropped| {
         delivered.push((
             dropped.received,
             dropped.folder,
@@ -279,10 +279,10 @@ fn ingest_files_every_hybrid_drop_once_and_leaves_what_it_cannot_open() {
     assert!(bucket.object(&one_more).is_some());
 
     // A delivery that fails stops the run and keeps the drop for the next one.
-    let failed = ingest(&bucket, &secret, DRIVE, &mut |_| Err(DriveError::Io(String::from("the drive is offline"))));
+    let failed = ingest(&bucket, &secret, &mut |_| Err(DriveError::Io(String::from("the drive is offline"))));
     assert!(matches!(failed, Err(DriveError::Io(_))));
     assert!(bucket.object(&one_more).is_some());
-    let again = ingest(&bucket, &secret, DRIVE, &mut |_| Ok(())).unwrap();
+    let again = ingest(&bucket, &secret, &mut |_| Ok(())).unwrap();
     assert_eq!(again.delivered, 1);
     assert!(bucket.object(&one_more).is_none());
 }
@@ -296,7 +296,7 @@ fn a_drop_over_the_size_a_message_can_be_is_left_unread() {
     let key = handover::object_key(&drop_name("big")).unwrap();
     bucket.put(&key, &vec![b'A'; (drops::MAX_DROP_LEN + 1) as usize]).unwrap();
     let gets = bucket.gets();
-    let report = ingest(&bucket, &secret, DRIVE, &mut |_| Ok(())).unwrap();
+    let report = ingest(&bucket, &secret, &mut |_| Ok(())).unwrap();
     assert_eq!(report.delivered, 0);
     assert_eq!(report.left, vec![(key.clone(), String::from("bigger than a message can be"))]);
     assert_eq!(bucket.gets(), gets, "the object is not even fetched");

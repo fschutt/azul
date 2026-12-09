@@ -34,7 +34,7 @@ mod link_tests;
 #[cfg(test)]
 mod loopback_tests;
 #[cfg(test)]
-mod mem_drive;
+mod mem_drive_tests;
 #[cfg(test)]
 mod s3_stub;
 #[cfg(test)]
