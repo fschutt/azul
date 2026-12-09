@@ -11,6 +11,10 @@ use crate::query::*;
 use crate::scan_go::is_exported;
 use crate::tok::T;
 
+static GO_KEYWORDS: [&str; 25] = [
+    "break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var",
+];
+
 pub(crate) struct GoSite {
     pub root: u32,
     /// The packages of the file's folder with its package name (usually one).
@@ -327,6 +331,9 @@ impl<'a> View<'a> {
             if let Some(g) = self.declared_at(cx.toks[ti].start) {
                 return (vec![Hit::Def(Def::Item(g))], true);
             }
+        }
+        if GO_KEYWORDS.contains(&name.as_str()) {
+            return (Vec::new(), true);
         }
         let imports = self.go_imports();
         let here: Vec<(u32, u32)> = site.pkgs.iter().map(|p| (site.root, *p)).collect();

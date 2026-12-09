@@ -2,7 +2,7 @@
 //! user sees. Queries borrow the index (`&self`): they can run on any thread.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::index::Index;
 use crate::limits::MAX_QUERY_RESULTS;
@@ -336,47 +336,77 @@ impl Index {
         }
         jobs.sort();
         jobs.dedup();
-        let results: Vec<(u32, u32, Vec<(u32, u32)>)> = if jobs.len() > 24 {
-            let threads = self.opts.thread_count().clamp(1, 8);
-            let chunk = jobs.len().div_ceil(threads).max(1);
-            std::thread::scope(|sc| {
-                let hs: Vec<_> = jobs
-                    .chunks(chunk)
-                    .map(|part| {
-                        let v = &v;
-                        let scan_file = &scan_file;
-                        sc.spawn(move || {
-                            let mut res = Vec::new();
-                            for (r, f) in part {
-                                let data = if v.is_cur(*r, *f) { Some(text.as_bytes().to_vec()) } else { std::fs::read(v.file_path(*r, *f)).ok() };
-                                if let Some(d) = data {
-                                    let hits = scan_file(*r, *f, &d);
-                                    if !hits.is_empty() {
-                                        res.push((*r, *f, hits));
+        let here_dir = crate::cargo::parent_dir_of(&v.rel).to_string();
+        jobs.sort_by_key(|(r, fl)| {
+            if v.is_cur(*r, *fl) {
+                0
+            } else if v.cur_root == Some(*r as usize) && *fl != u32::MAX && crate::cargo::parent_dir_of(&self.roots[*r as usize].files[*fl as usize].rel) == here_dir {
+                1
+            } else if v.cur_root == Some(*r as usize) {
+                2
+            } else {
+                3
+            }
+        });
+        // the paths and the buffer are taken out of the view: threads must not share it
+        let inputs: Vec<(u32, u32, PathBuf, bool)> = jobs.iter().map(|(r, fl)| (*r, *fl, v.file_path(*r, *fl), v.is_cur(*r, *fl))).collect();
+        let read = |p: &PathBuf, is_cur: bool| -> Option<Vec<u8>> {
+            if is_cur {
+                Some(text.as_bytes().to_vec())
+            } else {
+                std::fs::read(p).ok()
+            }
+        };
+        // in batches: stop when the limit is reached; the nearest files come first
+        let threads = self.opts.thread_count().clamp(1, 8);
+        let batch = if inputs.len() > 24 { (threads * 8).max(8) } else { inputs.len().max(1) };
+        let mut results: Vec<(u32, u32, Vec<(u32, u32)>)> = Vec::new();
+        let mut counted = 0usize;
+        for part in inputs.chunks(batch) {
+            let mut got: Vec<(u32, u32, Vec<(u32, u32)>)> = if part.len() > 8 && threads > 1 {
+                let chunk = part.len().div_ceil(threads).max(1);
+                std::thread::scope(|sc| {
+                    let hs: Vec<_> = part
+                        .chunks(chunk)
+                        .map(|sub| {
+                            let scan_file = &scan_file;
+                            let read = &read;
+                            sc.spawn(move || {
+                                let mut res = Vec::new();
+                                for (r, fl, p, is_cur) in sub {
+                                    if let Some(d) = read(p, *is_cur) {
+                                        let hits = scan_file(*r, *fl, &d);
+                                        if !hits.is_empty() {
+                                            res.push((*r, *fl, hits));
+                                        }
                                     }
                                 }
-                            }
-                            res
+                                res
+                            })
                         })
-                    })
-                    .collect();
-                hs.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
-            })
-        } else {
-            let mut res = Vec::new();
-            for (r, f) in &jobs {
-                let data = if v.is_cur(*r, *f) { Some(text.as_bytes().to_vec()) } else { std::fs::read(v.file_path(*r, *f)).ok() };
-                if let Some(d) = data {
-                    let hits = scan_file(*r, *f, &d);
-                    if !hits.is_empty() {
-                        res.push((*r, *f, hits));
+                        .collect();
+                    hs.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
+                })
+            } else {
+                let mut res = Vec::new();
+                for (r, fl, p, is_cur) in part {
+                    if let Some(d) = read(p, *is_cur) {
+                        let hits = scan_file(*r, *fl, &d);
+                        if !hits.is_empty() {
+                            res.push((*r, *fl, hits));
+                        }
                     }
                 }
+                res
+            };
+            counted += got.iter().map(|(_, _, h)| h.len()).sum::<usize>();
+            results.append(&mut got);
+            if counted >= limit {
+                break;
             }
-            res
-        };
-        let mut results = results;
-        results.sort_by_key(|(r, f, _)| (*r, *f));
+        }
+        let order: HashMap<(u32, u32), usize> = inputs.iter().enumerate().map(|(i, x)| ((x.0, x.1), i)).collect();
+        results.sort_by_key(|(r, f, _)| order.get(&(*r, *f)).copied().unwrap_or(usize::MAX));
         for (r, f, hs) in results {
             let p = v.file_path(r, f);
             for (l, c) in hs {

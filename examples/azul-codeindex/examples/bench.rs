@@ -23,10 +23,11 @@ struct Args {
     cut: bool,
     go_oracle: Option<PathBuf>,
     index: bool,
+    queries: usize,
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { root: PathBuf::from("."), ext: "rs".into(), threads: vec![1, 2, 4, 8], reps: 3, cut: false, go_oracle: None, index: false };
+    let mut a = Args { root: PathBuf::from("."), ext: "rs".into(), threads: vec![1, 2, 4, 8], reps: 3, cut: false, go_oracle: None, index: false, queries: 0 };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -49,6 +50,10 @@ fn parse_args() -> Args {
             }
             "--cut" => a.cut = true,
             "--index" => a.index = true,
+            "--queries" => {
+                i += 1;
+                a.queries = v.get(i).and_then(|x| x.parse().ok()).unwrap_or(0);
+            }
             "--go-oracle" => {
                 i += 1;
                 a.go_oracle = v.get(i).map(PathBuf::from);
@@ -109,7 +114,7 @@ fn main() {
     println!("what=walk root={} files={} bytes={} ms={:.1} notes={}", a.root.display(), files.len(), total, walk_ms, w.notes.len());
     let go = want == FileKind::Go;
     if a.index {
-        bench_index(&a.root, &a.threads, a.reps);
+        bench_index(&a.root, &a.threads, a.reps, a.queries, go);
         return;
     }
     if let Some(o) = &a.go_oracle {
@@ -284,7 +289,7 @@ fn compare_go(oracle: &std::path::Path, lim: &Limits) {
 }
 
 /// The index: a cold open (no cache), a warm open (the cache just written), one-file updates.
-fn bench_index(root: &std::path::Path, threads: &[usize], reps: usize) {
+fn bench_index(root: &std::path::Path, threads: &[usize], reps: usize, queries: usize, go: bool) {
     let th = threads.last().copied().unwrap_or(4);
     let dir = std::env::temp_dir().join(format!("codeindex-bench-{}", std::process::id()));
     let opts = Options { cache_dir: dir.clone(), threads: th, ..Options::default() };
@@ -328,5 +333,116 @@ fn bench_index(root: &std::path::Path, threads: &[usize], reps: usize) {
         let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
         println!("what=index_update file={} lines={} ms_per_update={:.3} ms_per_1000_lines={:.3}", big.rel, lines, ms, ms / (lines as f64 / 1000.0));
     }
+    if queries > 0 {
+        bench_queries(&ix, root, queries, go);
+    }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+fn percentile(v: &mut [f64], p: f64) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    v[((v.len() - 1) as f64 * p) as usize]
+}
+
+/// Query latencies on real positions: random identifier tokens of random files, with the text of
+/// the file as the buffer. One line per query kind: median, 99th percentile, worst, in milliseconds.
+fn bench_queries(ix: &Index, root: &std::path::Path, n: usize, go: bool) {
+    let w = walk(root, &WalkOpts::default());
+    let want = if go { FileKind::Go } else { FileKind::Rust };
+    let files: Vec<&FileEntry> = w.files.iter().filter(|f| f.kind == want && f.size > 400 && f.size < 400_000).collect();
+    if files.is_empty() {
+        return;
+    }
+    let lim = Limits::default();
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut goto_ms = Vec::new();
+    let mut complete_ms = Vec::new();
+    let mut hover_ms = Vec::new();
+    let mut usages_ms = Vec::new();
+    let (mut found, mut exact, mut total) = (0usize, 0usize, 0usize);
+    let mut names: Vec<String> = Vec::new();
+    let mut slow: Vec<(f64, &'static str, String, u32, String)> = Vec::new();
+    let mut toks = Vec::new();
+    let mut tries = 0;
+    while goto_ms.len() < n && tries < n * 20 {
+        tries += 1;
+        let f = files[rng.below(files.len())];
+        let Ok(text) = std::fs::read_to_string(&f.path) else { continue };
+        if go {
+            azul_codeindex::lex_go::lex_go(text.as_bytes(), &lim, &mut toks);
+        } else {
+            azul_codeindex::lex_rust::lex_rust(text.as_bytes(), &lim, &mut toks);
+        }
+        let idents: Vec<usize> = (0..toks.len()).filter(|k| toks[*k].kind == azul_codeindex::tok::T::Ident).collect();
+        if idents.is_empty() {
+            continue;
+        }
+        let t = toks[idents[rng.below(idents.len())]];
+        let name = text[t.start as usize..t.end as usize].to_string();
+        if names.len() < 400 {
+            names.push(name.clone());
+        }
+        let (line, col) = (t.line, t.col as u32);
+        let t0 = Instant::now();
+        let r = ix.goto_definition(&f.path, line, col, &text);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        goto_ms.push(ms);
+        slow.push((ms, "goto", f.rel.clone(), line, name.clone()));
+        total += 1;
+        if !r.is_empty() {
+            found += 1;
+        }
+        if r.first().map(|l| l.exact).unwrap_or(false) {
+            exact += 1;
+        }
+        let t0 = Instant::now();
+        let _ = ix.complete(&f.path, line, col + (name.len() as u32).min(2), &text, 50);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        complete_ms.push(ms);
+        slow.push((ms, "complete", f.rel.clone(), line, name.clone()));
+        let t0 = Instant::now();
+        let _ = ix.hover(&f.path, line, col, &text);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        hover_ms.push(ms);
+        slow.push((ms, "hover", f.rel.clone(), line, name.clone()));
+        if usages_ms.len() < 60 && goto_ms.len() % 20 == 0 {
+            let t0 = Instant::now();
+            let _ = ix.usages(&f.path, line, col, &text, 200);
+            usages_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let mut sym_ms = Vec::new();
+    for nm in names.iter().take(200) {
+        let q: String = nm.chars().take(3).collect();
+        let t0 = Instant::now();
+        let _ = ix.symbols(&q, 50);
+        sym_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    for (what, v) in [("goto", &mut goto_ms), ("complete", &mut complete_ms), ("hover", &mut hover_ms), ("usages", &mut usages_ms), ("symbols", &mut sym_ms)] {
+        let (p50, p99) = (percentile(v, 0.5), percentile(v, 0.99));
+        let worst = v.last().copied().unwrap_or(0.0);
+        println!("what=query kind={} n={} p50_ms={:.3} p99_ms={:.3} max_ms={:.3}", what, v.len(), p50, p99, worst);
+    }
+    slow.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    for (ms, kind, rel, line, name) in slow.iter().take(6) {
+        println!("what=query_slow kind={} ms={:.1} file={} line={} name={}", kind, ms, rel, line, name);
+    }
+    println!("what=query_quality sampled={} found={} exact={}", total, found, exact);
 }

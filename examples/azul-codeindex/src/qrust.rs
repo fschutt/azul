@@ -8,7 +8,14 @@ use crate::model::*;
 use crate::query::*;
 use crate::tok::T;
 
-const MAX_DEPTH: u8 = 8;
+const MAX_DEPTH: u8 = 12;
+/// The most module lookups one query makes.
+const MAX_STEPS: u32 = 4000;
+
+/// Words that never name an item (`self`, `Self`, `crate` and `super` do and are not in the list).
+static RUST_KEYWORDS: [&str; 41] = [
+    "as", "async", "await", "break", "const", "continue", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "union", "box", "do", "final", "try", "yield", "macro",
+];
 
 /// What a path can name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -154,10 +161,41 @@ impl<'a> View<'a> {
     }
 
     /// Resolves `name` as seen from module `node`: declared items, `use` bindings, glob imports.
+    /// Each (module, name) is worked out once per query; a cycle of imports gives nothing.
     pub fn name_in_module(&self, root: u32, node: u32, name: &str, depth: u8, out: &mut Vec<Def>) {
         if depth > MAX_DEPTH || node == NO_NODE {
             return;
         }
+        let key = (root, node, crate::index::name_key(name.as_bytes()));
+        let cached = self.memo.borrow().get(&key).cloned();
+        match cached {
+            Some(Some(v)) => {
+                for d in v {
+                    if !out.contains(&d) {
+                        out.push(d);
+                    }
+                }
+                return;
+            }
+            Some(None) => return,
+            None => {}
+        }
+        if self.steps.get() >= MAX_STEPS {
+            return;
+        }
+        self.steps.set(self.steps.get() + 1);
+        self.memo.borrow_mut().insert(key, None);
+        let mut local: Vec<Def> = Vec::new();
+        self.name_in_module_uncached(root, node, name, depth, &mut local);
+        self.memo.borrow_mut().insert(key, Some(local.clone()));
+        for d in local {
+            if !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+
+    fn name_in_module_uncached(&self, root: u32, node: u32, name: &str, depth: u8, out: &mut Vec<Def>) {
         let before = out.len();
         self.declared_in(root, node, name, out);
         let m = self.rust_meta(root);
@@ -555,6 +593,9 @@ impl<'a> View<'a> {
             if let Some(g) = self.declared_at(cx.toks[ti].start) {
                 return (vec![Hit::Def(Def::Item(g))], true);
             }
+        }
+        if RUST_KEYWORDS.contains(&name.as_str()) {
+            return (hits, true);
         }
         // a macro call
         if cx.is_punct(ti + 1, b'!') && ti >= 1 && !cx.is_punct(ti - 1, b'.') {

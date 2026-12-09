@@ -5,8 +5,9 @@
 //! folder when `cwd` is `None`), and feeds the output lines to `diag::LineParser`.
 //!
 //! The Rust commands:
-//! - `check`, `build` and `lint` (clippy) get `--message-format=json`, format `CargoJson`.
-//! - `test`, `bench`, `run`, `doc`, `fmt` and `clean` are plain text.
+//! - `check`, `build` and `lint` (clippy) get `--message-format=json`, format `CargoJson`; `test`,
+//!   `bench` and `run` are read as `CargoTestText`.
+//! - `doc`, `fmt` and `clean` are plain text.
 //! - A cargo command gets the variable `CARGO_TERM_COLOR=never`.
 //!
 //! The Go commands: `check` and `vet` are `go vet`, `test` is `go test` (no `-v`, no `-json`,
@@ -290,13 +291,13 @@ fn rust_command(kind: CommandKind, scope: &Scope) -> Option<Command> {
         CommandKind::Test | CommandKind::Bench => {
             let mut args = vec![if kind == CommandKind::Test { "test" } else { "bench" }.to_owned()];
             rust_test_scope(&mut args, scope);
-            cargo(args, None)
+            cargo(args, Some(Format::CargoTestText))
         }
         CommandKind::Run => match scope {
-            Scope::Workspace | Scope::File(_) => cargo(strings(&["run"]), None),
-            Scope::Package(p) => cargo(strings(&["run", "-p", p]), None),
-            Scope::Bin(n) => cargo(strings(&["run", "--bin", n]), None),
-            Scope::Example(n) => cargo(strings(&["run", "--example", n]), None),
+            Scope::Workspace | Scope::File(_) => cargo(strings(&["run"]), Some(Format::CargoTestText)),
+            Scope::Package(p) => cargo(strings(&["run", "-p", p]), Some(Format::CargoTestText)),
+            Scope::Bin(n) => cargo(strings(&["run", "--bin", n]), Some(Format::CargoTestText)),
+            Scope::Example(n) => cargo(strings(&["run", "--example", n]), Some(Format::CargoTestText)),
             Scope::Test(_) => None,
         },
         CommandKind::Fmt => match scope {

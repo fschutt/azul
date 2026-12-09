@@ -831,3 +831,370 @@ fn go_frames_are_read() {
     assert_eq!(go_test_func("testing.tRunner(0x1, 0x2)"), None);
     assert_eq!(go_test_func("main.BenchmarkX(0x1)"), Some("BenchmarkX"));
 }
+
+// ------------------------------------------------------------------ cargo test text
+
+/// Real `cargo test` output (the form since Rust 1.73): two failed tests.
+const CT_NEW: &str = "   Compiling proj v0.1.0 (/w/proj)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s\n     Running unittests src/lib.rs (target/debug/deps/proj-0a1b2c3d4e5f6a7b)\n\nrunning 3 tests\ntest tab::tests::adds ... ok\ntest tab::tests::boom ... FAILED\ntest tab::tests::fails ... FAILED\n\nfailures:\n\n---- tab::tests::boom stdout ----\n\nthread 'tab::tests::boom' panicked at src/tab.rs:20:5:\nexplicit panic\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- tab::tests::fails stdout ----\n\nthread 'tab::tests::fails' panicked at src/tab.rs:14:9:\nassertion `left == right` failed\n  left: 3\n right: 4\n\n\nfailures:\n    tab::tests::boom\n    tab::tests::fails\n\ntest result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p proj --lib`\n";
+
+/// The form before Rust 1.73: the message is in quotes and the location follows it.
+const CT_OLD: &str = "running 2 tests\ntest tests::fails ... FAILED\ntest tests::ok ... ok\n\nfailures:\n\n---- tests::fails stdout ----\nthread 'tests::fails' panicked at 'assertion failed: `(left == right)`\n  left: `3`,\n right: `4`', src/lib.rs:14:9\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    tests::fails\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+
+/// Plain rustc output: an error with a label, a warning with a note, the closing lines.
+const RUSTC_TEXT: &str = "error[E0308]: mismatched types\n --> src/main.rs:2:18\n  |\n2 |     let x: u32 = \"hello\";\n  |            ---   ^^^^^^^ expected `u32`, found `&str`\n  |            |\n  |            expected due to this\n\nwarning: unused variable: `y`\n --> src/main.rs:3:9\n  |\n3 |     let y = 5;\n  |         ^ help: if this is intentional, prefix it with an underscore: `_y`\n  |\n  = note: `#[warn(unused_variables)]` on by default\n\nerror: aborting due to 1 previous error; 1 warning emitted\n\nFor more information about this error, try `rustc --explain E0308`.\n";
+
+const CLIPPY_TEXT: &str = "warning: unneeded `return` statement\n --> src/lib.rs:3:5\n  |\n3 |     return 1;\n  |     ^^^^^^^^ help: remove `return`: `1`\n  |\n  = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#needless_return\n  = note: `#[warn(clippy::needless_return)]` on by default\n\nwarning: `proj` (lib) generated 1 warning\n";
+
+#[test]
+fn cargo_test_panics_become_diagnostics_with_the_test_name() {
+    let ev = run_text(Format::CargoTestText, CT_NEW);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 2);
+    assert_eq!((ds[0].severity, ds[0].source), (Severity::Error, "test"));
+    assert_eq!(ds[0].code, "tab::tests::boom");
+    assert_eq!((ds[0].file.as_str(), ds[0].line, ds[0].column), ("src/tab.rs", 20, 5));
+    assert_eq!(ds[0].message, "explicit panic");
+    assert_eq!(ds[1].code, "tab::tests::fails");
+    assert_eq!((ds[1].file.as_str(), ds[1].line, ds[1].column), ("src/tab.rs", 14, 9));
+    assert_eq!(ds[1].message, "assertion `left == right` failed\n  left: 3\n right: 4");
+    assert_eq!(ds[1].rendered, "thread 'tab::tests::fails' panicked at src/tab.rs:14:9:\nassertion `left == right` failed\n  left: 3\n right: 4");
+    assert_eq!(done(&ev), (2, 0));
+}
+
+#[test]
+fn cargo_test_every_line_is_text_and_the_blocks_stay_text() {
+    let ev = run_text(Format::CargoTestText, CT_NEW);
+    let t = texts(&ev);
+    assert_eq!(t.len(), CT_NEW.split('\n').count());
+    assert!(t.contains(&"test tab::tests::fails ... FAILED"));
+    assert!(t.contains(&"failures:"));
+    assert!(t.contains(&"    tab::tests::boom"));
+    assert!(t.contains(&"test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"));
+    assert!(t.contains(&"error: test failed, to rerun pass `-p proj --lib`"));
+}
+
+#[test]
+fn cargo_test_the_old_panic_form_with_a_message_over_three_lines() {
+    let ev = run_text(Format::CargoTestText, CT_OLD);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!(ds[0].code, "tests::fails");
+    assert_eq!((ds[0].file.as_str(), ds[0].line, ds[0].column), ("src/lib.rs", 14, 9));
+    assert_eq!(ds[0].message, "assertion failed: `(left == right)`\n  left: `3`,\n right: `4`");
+    assert_eq!(done(&ev), (1, 0));
+}
+
+#[test]
+fn cargo_test_the_old_panic_form_on_one_line() {
+    let ev = run_text(Format::CargoTestText, "thread 'main' panicked at 'explicit panic', src/main.rs:2:5\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n");
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    // The main thread is no test name.
+    assert_eq!((ds[0].code.as_str(), ds[0].file.as_str(), ds[0].line, ds[0].column), ("", "src/main.rs", 2, 5));
+    assert_eq!(ds[0].message, "explicit panic");
+}
+
+#[test]
+fn cargo_test_a_message_with_quotes_and_commas_in_the_old_form() {
+    let ev = run_text(Format::CargoTestText, "thread 'x' panicked at 'called `Result::unwrap()` on an `Err` value: \"a', b\"', src/m.rs:7:3\n");
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!(ds[0].message, "called `Result::unwrap()` on an `Err` value: \"a', b\"");
+    assert_eq!((ds[0].file.as_str(), ds[0].line, ds[0].column), ("src/m.rs", 7, 3));
+}
+
+#[test]
+fn cargo_test_a_thread_id_after_the_name_is_skipped() {
+    let ev = run_text(Format::CargoTestText, "thread 'main' (4242) panicked at src/main.rs:2:5:\nexplicit panic\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n");
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!((ds[0].file.as_str(), ds[0].line, ds[0].column, ds[0].message.as_str()), ("src/main.rs", 2, 5, "explicit panic"));
+}
+
+#[test]
+fn cargo_test_a_panic_with_nocapture_follows_the_test_line() {
+    let text = "running 1 test\ntest a::b ... thread 'a::b' panicked at src/lib.rs:5:9:\nboom\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nFAILED\n\nfailures:\n    a::b\n";
+    let ev = run_text(Format::CargoTestText, text);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!((ds[0].code.as_str(), ds[0].file.as_str(), ds[0].line, ds[0].column, ds[0].message.as_str()), ("a::b", "src/lib.rs", 5, 9, "boom"));
+}
+
+#[test]
+fn cargo_test_other_threads_name_the_code() {
+    let ev = run_text(Format::CargoTestText, "thread 'worker-1' panicked at x.rs:1:1:\nmsg\n\nthread '<unnamed>' panicked at y.rs:2:2:\nmsg2\n");
+    let ds = diags(&ev);
+    assert_eq!(ds.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["worker-1", ""]);
+}
+
+#[test]
+fn cargo_test_a_panic_at_the_end_of_the_text_is_given_at_the_finish() {
+    let mut p = LineParser::new(Format::CargoTestText);
+    assert!(diags(&p.push_line("thread 'x' panicked at a.rs:1:1:", true)).is_empty());
+    assert!(diags(&p.push_line("msg", true)).is_empty());
+    let ev = p.finish(Some(101));
+    assert_eq!(diags(&ev).len(), 1);
+    assert_eq!(done(&ev), (1, 0));
+}
+
+#[test]
+fn cargo_test_an_old_panic_that_never_closes_is_dropped_and_the_next_one_is_read() {
+    let mut lines: Vec<String> = vec!["thread 'x' panicked at 'abc".to_owned()];
+    for i in 0..300 {
+        lines.push(format!("more {}", i));
+    }
+    lines.push("thread 'y' panicked at b.rs:1:2:".to_owned());
+    lines.push("second".to_owned());
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let ev = run(Format::CargoTestText, &refs);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!((ds[0].code.as_str(), ds[0].message.as_str()), ("y", "second"));
+}
+
+#[test]
+fn cargo_test_plain_rustc_errors_and_warnings_are_diagnostics() {
+    let ev = run_text(Format::CargoTestText, RUSTC_TEXT);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 2);
+    assert_eq!((ds[0].severity, ds[0].source, ds[0].code.as_str()), (Severity::Error, "rustc", "E0308"));
+    assert_eq!(ds[0].message, "mismatched types");
+    assert_eq!((ds[0].file.as_str(), ds[0].line, ds[0].column, ds[0].end_line, ds[0].end_column), ("src/main.rs", 2, 18, 2, 25));
+    assert!(ds[0].rendered.starts_with("error[E0308]: mismatched types\n --> src/main.rs:2:18"));
+    assert!(ds[0].rendered.ends_with("expected due to this"));
+    // The code of a lint comes from its note.
+    assert_eq!((ds[1].severity, ds[1].code.as_str(), ds[1].message.as_str()), (Severity::Warning, "unused_variables", "unused variable: `y`"));
+    assert_eq!((ds[1].line, ds[1].column, ds[1].end_column), (3, 9, 10));
+    // The closing lines are text only.
+    assert_eq!(done(&ev), (1, 1));
+    assert!(texts(&ev).contains(&"error: aborting due to 1 previous error; 1 warning emitted"));
+}
+
+#[test]
+fn cargo_test_plain_rustc_columns_are_bytes() {
+    let underline = format!("  | {}^^^ expected `u32`, found `&str`", " ".repeat(30));
+    let text = format!("error[E0308]: mismatched types\n --> src/a.rs:1:31\n  |\n1 |     let s = \"\u{e9}\"; let t: u32 = \"x\";\n{}\n", underline);
+    let ev = run_text(Format::CargoTestText, &text);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!((ds[0].line, ds[0].column, ds[0].end_line, ds[0].end_column), (1, 32, 1, 35));
+}
+
+#[test]
+fn cargo_test_plain_clippy_lints_have_the_source_clippy() {
+    let ev = run_text(Format::CargoTestText, CLIPPY_TEXT);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!((ds[0].source, ds[0].code.as_str(), ds[0].severity), ("clippy", "clippy::needless_return", Severity::Warning));
+    assert_eq!((ds[0].file.as_str(), ds[0].line, ds[0].column, ds[0].end_column), ("src/lib.rs", 3, 5, 13));
+    assert!(ds[0].rendered.contains("= help: for further information visit"));
+    assert_eq!(done(&ev), (0, 1));
+}
+
+#[test]
+fn cargo_test_a_header_without_a_location_is_a_diagnostic_without_one() {
+    let ev = run_text(Format::CargoTestText, "warning: unused manifest key: package.foo\n\n   Compiling x v0.1.0\n");
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!((ds[0].file.as_str(), ds[0].line, ds[0].column), ("", 0, 0));
+    assert_eq!(ds[0].message, "unused manifest key: package.foo");
+}
+
+#[test]
+fn cargo_test_notes_and_helps_at_the_left_edge_are_part_of_the_diagnostic() {
+    let text = "error: x\n --> a.rs:1:1\n  |\n1 | x\n  | ^\n\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nerror: y\n --> a.rs:2:2\nnote: the lint level is defined here\n --> a.rs:1:9\n";
+    let ev = run_text(Format::CargoTestText, text);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 2);
+    assert_eq!((ds[1].message.as_str(), ds[1].line, ds[1].column), ("y", 2, 2));
+    assert!(ds[1].rendered.contains("the lint level is defined here"));
+    assert!(ds[1].rendered.contains("--> a.rs:1:9"));
+}
+
+#[test]
+fn cargo_test_ansi_colour_codes_are_removed() {
+    let ev = run_text(Format::CargoTestText, "\u{1b}[1m\u{1b}[31merror[E0425]\u{1b}[0m: cannot find value `x`\n \u{1b}[34m-->\u{1b}[0m src/a.rs:3:5\n");
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert_eq!((ds[0].code.as_str(), ds[0].file.as_str(), ds[0].line, ds[0].column), ("E0425", "src/a.rs", 3, 5));
+}
+
+#[test]
+fn cargo_test_a_run_without_findings_has_no_diagnostics() {
+    let text = "running 2 tests\ntest a ... ok\ntest b ... ignored, slow\n\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+    let ev = run_text(Format::CargoTestText, text);
+    assert!(diags(&ev).is_empty());
+    assert_eq!(done(&ev), (0, 0));
+}
+
+#[test]
+fn cargo_json_stderr_panics_become_test_diagnostics_too() {
+    let mut p = LineParser::new(Format::CargoJson);
+    let mut all = Vec::new();
+    all.extend(p.push_line(E0308, false));
+    all.extend(p.push_line("thread 'main' panicked at src/main.rs:3:5:", true));
+    all.extend(p.push_line("explicit panic", true));
+    all.extend(p.push_line("note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace", true));
+    all.extend(p.finish(Some(101)));
+    let ds = diags(&all);
+    assert_eq!(ds.len(), 2);
+    assert_eq!(ds[0].source, "rustc");
+    assert_eq!((ds[1].source, ds[1].code.as_str(), ds[1].file.as_str(), ds[1].line, ds[1].column), ("test", "", "src/main.rs", 3, 5));
+    assert_eq!(ds[1].message, "explicit panic");
+    assert!(texts(&all).contains(&"explicit panic"));
+    assert_eq!(done(&all), (2, 0));
+}
+
+#[test]
+fn cargo_json_test_run_gives_the_test_name_from_the_stdout_section() {
+    let ev = run(
+        Format::CargoJson,
+        &[
+            UNUSED,
+            "running 1 test",
+            "test a::b ... FAILED",
+            "",
+            "---- a::b stdout ----",
+            "thread 'a::b' panicked at src/lib.rs:9:5:",
+            "boom",
+            "",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        ],
+    );
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 2);
+    assert_eq!((ds[0].source, ds[0].severity), ("rustc", Severity::Warning));
+    assert_eq!((ds[1].code.as_str(), ds[1].file.as_str(), ds[1].line, ds[1].message.as_str()), ("a::b", "src/lib.rs", 9, "boom"));
+}
+
+#[test]
+fn cargo_json_plain_rustc_text_is_not_read_as_diagnostics() {
+    // Only the panic check applies to the text lines of a JSON run.
+    let ev = run_text(Format::CargoJson, "error[E0308]: mismatched types\n --> src/main.rs:2:18\n");
+    assert!(diags(&ev).is_empty());
+    assert_eq!(texts(&ev).len(), 3);
+}
+
+#[test]
+fn cargo_test_a_flood_of_panics_is_capped_and_counted() {
+    let mut p = LineParser::new(Format::CargoTestText);
+    let mut diag_events = 0;
+    for _ in 0..10_000 {
+        for line in ["thread 'a' panicked at x.rs:1:1:", "boom", ""] {
+            for e in p.push_line(line, false) {
+                if matches!(e, Event::Diagnostic(_)) {
+                    diag_events += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(diag_events, MAX_DIAGNOSTICS);
+    assert_eq!(done(&p.finish(None)), (10_000, 0));
+}
+
+#[test]
+fn cargo_test_a_flood_of_rustc_errors_is_capped_and_counted() {
+    let mut p = LineParser::new(Format::CargoTestText);
+    for _ in 0..6000 {
+        for line in ["error[E0425]: cannot find value `x` in this scope", " --> src/a.rs:1:1", ""] {
+            p.push_line(line, true);
+        }
+    }
+    assert_eq!(done(&p.finish(None)), (6000, 0));
+}
+
+#[test]
+fn cargo_test_a_huge_message_is_capped() {
+    let huge = "m".repeat(2 * 1024 * 1024);
+    let mut p = LineParser::new(Format::CargoTestText);
+    p.push_line("thread 'x' panicked at a.rs:1:1:", false);
+    for e in p.push_line(&huge, false) {
+        if let Event::Text(t) = e {
+            assert!(t.chars().count() <= MAX_TEXT_CHARS + 1);
+        }
+    }
+    let ev = p.finish(None);
+    let ds = diags(&ev);
+    assert_eq!(ds.len(), 1);
+    assert!(ds[0].message.len() <= 64 * 1024);
+}
+
+#[test]
+fn cargo_test_every_prefix_never_panics() {
+    for sample in [CT_NEW, CT_OLD, RUSTC_TEXT, CLIPPY_TEXT] {
+        for end in 0..=sample.len() {
+            if let Some(prefix) = sample.get(..end) {
+                let ev = run_text(Format::CargoTestText, prefix);
+                assert!(matches!(ev.last(), Some(Event::Done { .. })));
+            }
+        }
+    }
+}
+
+#[test]
+fn cargo_test_garbage_never_panics() {
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    for f in [Format::CargoTestText, Format::CargoJson] {
+        let mut p = LineParser::new(f);
+        for _ in 0..400 {
+            let len = (rng.next() % 120) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            let line = String::from_utf8_lossy(&bytes);
+            let _ = p.push_line(&line, rng.next() % 2 == 0);
+        }
+        assert!(matches!(p.finish(Some(1)).last(), Some(Event::Done { .. })));
+    }
+}
+
+#[test]
+fn cargo_test_lines_made_of_the_right_pieces_never_panic() {
+    let pieces = [
+        "thread '", "' panicked at ", "src/lib.rs:1:2:", "src/lib.rs:1:2", "', ", "'", "(12)", " (", ")", "---- ", " stdout ----", "failures:",
+        "test ", " ... ", "FAILED", "error[E0308]: ", "error: ", "warning: ", "note: ", "help: ", " --> ", "  |", "|", "^^^", "12 |", "= note: `#[warn(", "clippy::x", ")]`",
+        "\u{1b}[", "\u{e9}", "\t", "    ", ":", "9999999999999",
+    ];
+    let mut rng = Rng(99);
+    for f in [Format::CargoTestText, Format::CargoJson] {
+        let mut p = LineParser::new(f);
+        for _ in 0..1500 {
+            let n = (rng.next() % 9) as usize;
+            let line: String = (0..n).map(|_| pieces[(rng.next() % pieces.len() as u64) as usize]).collect();
+            let _ = p.push_line(&line, rng.next() % 2 == 0);
+        }
+        assert!(matches!(p.finish(None).last(), Some(Event::Done { .. })));
+    }
+}
+
+#[test]
+fn the_new_format_works_for_an_empty_run_and_a_second_finish() {
+    let mut p = LineParser::new(Format::CargoTestText);
+    assert_eq!(p.finish(None), vec![Event::Done { errors: 0, warnings: 0 }]);
+    assert_eq!(p.finish(None), vec![Event::Done { errors: 0, warnings: 0 }]);
+}
+
+#[test]
+fn panic_headers_and_locations_are_read() {
+    assert_eq!(parse_panic_header("thread 'a::b' panicked at x.rs:1:2:"), Some(("a::b", "x.rs:1:2:")));
+    assert_eq!(parse_panic_header("thread 'main' (77) panicked at 'm', x.rs:1:2"), Some(("main", "'m', x.rs:1:2")));
+    assert_eq!(parse_panic_header("thread 'it's' panicked at x.rs:1:2:"), Some(("it's", "x.rs:1:2:")));
+    assert_eq!(parse_panic_header("thread 'a' died"), None);
+    assert_eq!(parse_panic_header("not a thread line"), None);
+    assert_eq!(parse_loc("src/a.rs:12:3"), Some(("src/a.rs", 12, 3)));
+    assert_eq!(parse_loc("C:\\a\\b.rs:12:3"), Some(("C:\\a\\b.rs", 12, 3)));
+    assert_eq!(parse_loc("a.rs:12"), None);
+    assert_eq!(parse_loc("a.rs:x:3"), None);
+    assert_eq!(parse_loc(":1:2"), None);
+    assert_eq!(split_old_panic("msg', a.rs:1:2"), Some(("msg", "a.rs", 1, 2)));
+    assert_eq!(split_old_panic("no location"), None);
+    assert_eq!(parse_rustc_header("error[E0308]: mismatched types"), Some((Severity::Error, "E0308", "mismatched types")));
+    assert_eq!(parse_rustc_header("warning: unused"), Some((Severity::Warning, "", "unused")));
+    assert_eq!(parse_rustc_header("error[bad code!]: x"), None);
+    assert_eq!(parse_rustc_header("errors: x"), None);
+    assert_eq!(parse_rustc_header("  error: x"), None);
+    assert_eq!(split_gutter("12 |     let x;"), Some((Some(12), "    let x;")));
+    assert_eq!(split_gutter("   |   ^^^ label"), Some((None, "  ^^^ label")));
+    assert_eq!(split_gutter(" --> a.rs:1:1"), None);
+    assert!(is_closing_text("test failed, to rerun pass `--lib`"));
+    assert!(is_closing_text("`proj` (lib) generated 2 warnings"));
+    assert!(!is_closing_text("unused variable"));
+}

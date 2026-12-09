@@ -3,6 +3,8 @@
 //! does not say in a few tokens stays unknown. A query takes the text of the buffer and scans it
 //! again when the index does not have exactly that text, so the answer always fits the buffer.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::hash::hash64;
@@ -129,6 +131,10 @@ pub(crate) struct View<'a> {
     pub fresh: bool,
     pub path: PathBuf,
     pub rel: String,
+    /// Name lookups of this query by (root, module, name hash); `None` marks one in progress (a cycle).
+    pub memo: RefCell<HashMap<(u32, u32, u64), Option<Vec<crate::qrust::Def>>>>,
+    /// The lookups of this query that were not answered from `memo`: the work budget.
+    pub steps: Cell<u32>,
 }
 
 pub(crate) struct Cx<'t> {
@@ -224,6 +230,8 @@ impl<'a> View<'a> {
             fresh: true,
             path: path.to_path_buf(),
             rel: String::new(),
+            memo: RefCell::new(HashMap::new()),
+            steps: Cell::new(0),
         };
         let h = hash64(text.as_bytes(), 0);
         if let Some((ri, rel)) = loc {

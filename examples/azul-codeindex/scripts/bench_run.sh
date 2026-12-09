@@ -35,6 +35,7 @@ echo "runner: $(uname -sm) cpus=$( (nproc 2>/dev/null || sysctl -n hw.ncpu) ) me
 step build_bench cargo build -r -p azul-codeindex --examples
 if [ "${BENCH_RUST:-1}" = 1 ]; then
   step scan_azul_rust timed "$BIN/bench" --root "$TREE" --threads 1,2,4,8 --reps 5 --cut
+  step index_azul_rust timed "$BIN/bench" --root "$TREE" --index --threads 4 --reps 5 --queries 3000
   step syn_azul_rust timed "$BIN/bench_syn" --root "$TREE" --threads 1,2,4,8 --reps 3 --cut
 fi
 
@@ -42,6 +43,7 @@ fi
 if [ "${BENCH_GO:-1}" = 1 ]; then
   WORK="${RUNNER_TEMP:-/tmp}/codeindex-go"
   mkdir -p "$WORK"
+  if [ "$(uname)" = Darwin ]; then step go_install bash -c 'command -v go >/dev/null || brew install go'; fi
   step go_version go version
   step goast_build bash -c "cd examples/azul-codeindex/scripts/goast && go build -o '$WORK/goast' ."
   for repo in kubernetes/kubernetes etcd-io/etcd; do
@@ -50,6 +52,7 @@ if [ "${BENCH_GO:-1}" = 1 ]; then
     for j in 1 2 4 8; do
       step "goparser_${name}_j$j" "$WORK/goast" -root "$WORK/$name" -j "$j" $( [ "$j" = 4 ] && echo "-dump $WORK/$name.oracle" )
     done
+    step "index_go_$name" timed "$BIN/bench" --root "$WORK/$name" --ext go --index --threads 4 --reps 5 --queries 3000
     step "scan_go_$name" timed "$BIN/bench" --root "$WORK/$name" --ext go --threads 1,2,4,8 --reps 5 --go-oracle "$WORK/$name.oracle"
   done
 fi

@@ -100,10 +100,10 @@ fn rust_check_of_the_tests() {
 }
 
 #[test]
-fn rust_test_of_the_workspace_and_a_package_is_plain() {
+fn rust_test_of_the_workspace_and_a_package_is_read_as_cargo_test_text() {
     let c = make(CommandKind::Test, ProjectKind::Rust, Scope::Workspace);
     assert_eq!(c.shell_line(), "cargo test --workspace");
-    assert_eq!(c.format, None);
+    assert_eq!(c.format, Some(Format::CargoTestText));
     assert_eq!(rust(CommandKind::Test, Scope::Package("mycrate".to_owned())), "cargo test -p mycrate");
 }
 
@@ -159,7 +159,7 @@ fn rust_run_has_the_right_target_flag() {
     assert_eq!(rust(CommandKind::Run, Scope::Package("p".to_owned())), "cargo run -p p");
     assert_eq!(rust(CommandKind::Run, Scope::Bin("tool".to_owned())), "cargo run --bin tool");
     assert_eq!(rust(CommandKind::Run, Scope::Example("demo".to_owned())), "cargo run --example demo");
-    assert_eq!(make(CommandKind::Run, ProjectKind::Rust, Scope::Workspace).format, None);
+    assert_eq!(make(CommandKind::Run, ProjectKind::Rust, Scope::Workspace).format, Some(Format::CargoTestText));
     assert_eq!(command_for(CommandKind::Run, ProjectKind::Rust, Scope::Test(TestTarget::default())), Err(Unsupported { kind: CommandKind::Run, project: ProjectKind::Rust }));
 }
 
@@ -333,6 +333,7 @@ fn only_commands_with_a_parser_name_a_format() {
             if let Ok(c) = command_for(kind, project, Scope::Workspace) {
                 let expect = match (project, kind) {
                     (ProjectKind::Rust, CommandKind::Check | CommandKind::Build | CommandKind::Lint) => Some(Format::CargoJson),
+                    (ProjectKind::Rust, CommandKind::Test | CommandKind::Bench | CommandKind::Run) => Some(Format::CargoTestText),
                     (ProjectKind::Go, CommandKind::Check | CommandKind::Vet | CommandKind::Build) => Some(Format::GoText),
                     (ProjectKind::Go, CommandKind::Test | CommandKind::Bench) => Some(Format::GoTestText),
                     (ProjectKind::Go, CommandKind::Lint) => Some(Format::GolangciJson),

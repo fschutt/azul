@@ -191,27 +191,51 @@ impl<'a> View<'a> {
             }
         }
         if q.len() >= 2 {
-            let mut count = 0;
-            'roots: for (ri, r) in self.ix.roots.iter().enumerate() {
+            // every member name of the index that matches: in parallel over the files
+            let mut all: Vec<(usize, usize)> = Vec::new();
+            let mut total_items = 0usize;
+            for (ri, r) in self.ix.roots.iter().enumerate() {
                 for (fi, f) in r.files.iter().enumerate() {
-                    if f.removed || f.scan.lang != self.lang {
-                        continue;
+                    if !f.removed && f.scan.lang == self.lang {
+                        all.push((ri, fi));
+                        total_items += f.scan.items.len();
                     }
+                }
+            }
+            let threads = if total_items > 100_000 { self.ix.opts.thread_count().clamp(1, 8) } else { 1 };
+            let chunk = all.len().div_ceil(threads).max(1);
+            let work = |part: &[(usize, usize)]| -> Vec<(usize, usize, usize)> {
+                let mut found = Vec::new();
+                for (ri, fi) in part {
+                    let f = &self.ix.roots[*ri].files[*fi];
                     for (ii, it) in f.scan.items.iter().enumerate() {
                         let member = it.kind == Kind::Field || it.kind == Kind::Method || it.kind == Kind::IfaceMethod || (it.kind == Kind::Fn && it.parent != NO_PARENT && it.has(F_HAS_SELF));
                         if !member || it.name == 0 || it.has(F_IN_BODY) {
                             continue;
                         }
                         if fuzzy_score(f.scan.strings.get(it.name), q) >= 200 {
-                            let g = GRef { root: ri as u32, file: fi as u32, item: ii as u32 };
-                            push(out, f.scan.strings.text(it.name), CompletionKind::Item(it.kind), self.container_of(g), Some(g), 0);
-                            count += 1;
-                            if count > 4000 {
-                                break 'roots;
+                            found.push((*ri, *fi, ii));
+                            if found.len() > 2000 {
+                                return found;
                             }
                         }
                     }
                 }
+                found
+            };
+            let found: Vec<(usize, usize, usize)> = if threads <= 1 {
+                work(&all)
+            } else {
+                std::thread::scope(|sc| {
+                    let hs: Vec<_> = all.chunks(chunk).map(|part| sc.spawn(|| work(part))).collect();
+                    hs.into_iter().filter_map(|h| h.join().ok()).flatten().collect()
+                })
+            };
+            for (ri, fi, ii) in found.into_iter().take(4000) {
+                let f = &self.ix.roots[ri].files[fi];
+                let it = &f.scan.items[ii];
+                let g = GRef { root: ri as u32, file: fi as u32, item: ii as u32 };
+                push(out, f.scan.strings.text(it.name), CompletionKind::Item(it.kind), self.container_of(g), Some(g), 0);
             }
         }
     }
