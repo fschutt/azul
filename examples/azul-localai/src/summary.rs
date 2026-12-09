@@ -167,6 +167,8 @@ pub struct Summary {
     pub unverified: Vec<String>,
     pub notes: Vec<Note>,
     pub chunks: usize,
+    /// Links that were shared in the meeting's chat, in the order they came. Found by a plain scan, never by a model.
+    pub links: Vec<String>,
 }
 
 fn bullet(line: &str) -> String {
@@ -339,6 +341,7 @@ pub fn summarize(
         unverified: unverified_terms(&all, &transcript),
         notes: note.into_iter().collect(),
         chunks: parts.len(),
+        links: Vec::new(),
     })
 }
 
@@ -369,7 +372,7 @@ pub fn extractive(lines: &[Line], per_heading: usize) -> Summary {
             open.push(cut(l));
         }
     }
-    Summary { summary: String::new(), decisions, actions, open, source: Source::Extractive, unverified: Vec::new(), notes: Vec::new(), chunks: 0 }
+    Summary { summary: String::new(), decisions, actions, open, source: Source::Extractive, unverified: Vec::new(), notes: Vec::new(), chunks: 0, links: Vec::new() }
 }
 
 /// The words of the written file, in the app's language.
@@ -379,9 +382,35 @@ pub struct Headings {
     pub decisions: String,
     pub actions: String,
     pub open: String,
+    /// The heading over the links of the chat.
+    pub links: String,
     /// "Written on this device by {model}. Check names and numbers against the transcript."
     pub footer: String,
     pub unverified: String,
+}
+
+/// The web links in `texts` (the lines of a meeting's chat): `http://` and `https://` only, the closing punctuation of a sentence cut off,
+/// each link once, in the order they came, at most `max`. A plain scan: a link is never made up.
+#[must_use]
+pub fn shared_links(texts: &[&str], max: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for text in texts {
+        for word in text.split_whitespace() {
+            let word = word.trim_start_matches(['(', '<', '"', '\'', '[']);
+            if !(word.starts_with("https://") || word.starts_with("http://")) {
+                continue;
+            }
+            let link = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '>', '"', '\'', ']']);
+            // "https://" alone is not a link
+            if link.len() > "https://".len() && !out.iter().any(|l| l == link) {
+                if out.len() >= max {
+                    return out;
+                }
+                out.push(link.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// `summary.md`.
@@ -403,6 +432,7 @@ pub fn to_markdown(title: &str, s: &Summary, h: &Headings) -> String {
     section(&mut out, &h.decisions, &s.decisions);
     section(&mut out, &h.actions, &s.actions);
     section(&mut out, &h.open, &s.open);
+    section(&mut out, &h.links, &s.links);
     if !s.unverified.is_empty() {
         out.push_str(&format!("{}: {}\n\n", h.unverified, s.unverified.join(", ")));
     }

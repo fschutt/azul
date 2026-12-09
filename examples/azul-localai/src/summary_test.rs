@@ -2,7 +2,7 @@ use crate::{
     ask::{AiError, Flow, GenLimits, Generated, Generator},
     limits::Limits,
     summary::{
-        chunk_prompt, chunks, extractive, merge_prompt, parse_sections, parse_transcript, render, split_long_turns, summarize, to_markdown, unverified_terms, Headings, Line, Source, Step,
+        chunk_prompt, chunks, extractive, merge_prompt, parse_sections, parse_transcript, render, split_long_turns, shared_links, summarize, to_markdown, unverified_terms, Headings, Line, Source, Step,
     },
 };
 
@@ -205,6 +205,7 @@ fn the_written_file_uses_the_apps_headings_and_leaves_out_empty_sections() {
         decisions: "Entscheidungen".to_string(),
         actions: "Aufgaben".to_string(),
         open: "Offene Fragen".to_string(),
+        links: "Links aus dem Chat".to_string(),
         footer: "Auf diesem Gerät geschrieben.".to_string(),
         unverified: "Bitte prüfen".to_string(),
     };
@@ -248,4 +249,31 @@ fn a_monologue_is_summarised_in_pieces_that_each_fit() {
     let s = summarize(&mut fake, &lines, &limits, &|| false, &mut |_| {}).expect("summary");
     assert!(s.chunks >= 9, "{} chunks", s.chunks);
     assert!(fake.prompts.iter().all(|p| p.split_whitespace().count() < 900), "no prompt holds the whole monologue");
+}
+
+#[test]
+fn links_of_the_chat_are_found_once_each_in_order_without_the_punctuation_of_the_sentence() {
+    let chat = ["see https://example.org/plan. And (https://example.org/budget), thanks", "again https://example.org/plan and http://intranet/x?y=1;", "no link: https:// or ftp://old"];
+    let links = shared_links(&chat, 10);
+    assert_eq!(links, vec!["https://example.org/plan", "https://example.org/budget", "http://intranet/x?y=1"]);
+}
+
+#[test]
+fn the_links_are_capped_and_the_written_file_has_them_under_their_heading() {
+    let many: Vec<String> = (0..20).map(|i| format!("https://example.org/{i}")).collect();
+    let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert_eq!(shared_links(&refs, 5).len(), 5);
+    let h = Headings {
+        summary: "Summary".to_string(),
+        decisions: "Decisions".to_string(),
+        actions: "Action items".to_string(),
+        open: "Open questions".to_string(),
+        links: "Links from the chat".to_string(),
+        footer: "Written here.".to_string(),
+        unverified: "Check".to_string(),
+    };
+    let mut s = extractive(&[], 3);
+    s.links = vec!["https://example.org/plan".to_string()];
+    let md = to_markdown("Talk", &s, &h);
+    assert!(md.contains("## Links from the chat\n\n- https://example.org/plan\n"), "{md}");
 }
