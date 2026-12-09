@@ -53,3 +53,12 @@ fn derived_bytes_depend_on_the_secret_and_the_purpose_and_nothing_else() {
     assert_ne!(a, derive_bytes(b"s", "azchat/test/b").unwrap());
     assert_ne!(a, derive_bytes(b"t", "azchat/test/a").unwrap());
 }
+
+#[test]
+fn a_copy_of_a_key_opens_what_the_key_sealed_and_names_the_same_id() {
+    let k = key(b"device secret");
+    let copy = k.duplicate();
+    assert_eq!(copy.id(), k.id());
+    let blob = seal(&k, "c", b"text").unwrap();
+    assert_eq!(open(&copy, "c", &blob).unwrap(), b"text");
+}

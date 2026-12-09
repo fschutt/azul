@@ -440,8 +440,8 @@ impl Links {
     }
 
     /// The device keys connected for `room`.
-    pub(crate) fn devices_of(&self, room: &str) -> BTreeSet<&str> {
-        self.conns_of(room).map(|c| c.device.as_str()).collect()
+    pub(crate) fn devices_of<'a>(&'a self, room: &str) -> BTreeSet<&'a str> {
+        self.conns.iter().filter(|c| c.room == room).map(|c| c.device.as_str()).collect()
     }
 
     /// How many connections carry chat.

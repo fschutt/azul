@@ -43,7 +43,7 @@ tests() {
   local cabi_dir
   cabi_dir="$(mktemp -d)"
   cp target/debug/libazul.so "$cabi_dir/" 2>/dev/null
-  AZ_LINK_PATH="$cabi_dir" LD_LIBRARY_PATH="$cabi_dir" cargo test -p AzChat --lib --no-fail-fast 2>&1 | tee demo-out/azchat-tests.txt
+  AZ_LINK_PATH="$cabi_dir" LD_LIBRARY_PATH="$cabi_dir" cargo test -p AzChat -p azul-chat-core --lib --no-fail-fast 2>&1 | tee demo-out/azchat-tests.txt
   return "${PIPESTATUS[0]}"
 }
 step tests tests

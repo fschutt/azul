@@ -9,6 +9,7 @@
 //!   icons: a scenario has no text to tap them by);
 //! - `azchat_incoming` (`from`: the device id of a person of the sample, `text`): a message of that person arrives in the open
 //!   conversation, as a peer's record does;
+//! - `azchat_link`: the invite link of the open conversation (a proof run hands it to the second device);
 //! - `azchat_state`: what the window holds, as JSON (`snapshot.rs`).
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff, widgets::SidebarState};
@@ -33,6 +34,8 @@ pub const INCOMING: &str = "azchat_incoming";
 pub const STATE: &str = "azchat_state";
 /// The op that sets where the backup stands.
 pub const BACKUP: &str = "azchat_backup";
+/// The op that tells the invite link of the open conversation.
+pub const LINK: &str = "azchat_link";
 
 /// The history key the sample shows (a fixed one: a picture is the same every time).
 const SAMPLE_HISTORY_KEY: [u8; 32] = [
@@ -50,7 +53,7 @@ struct Op {
 }
 
 /// The ops, in the order the server lists them.
-static OPS: [Op; 6] = [
+static OPS: [Op; 7] = [
     Op {
         name: LOAD_SAMPLE,
         summary: "fill the app with the sample conversations",
@@ -85,6 +88,13 @@ static OPS: [Op; 6] = [
         description: "stage: none (no team drive), choose (a drive and no key yet) or ready (a key; waiting: the segments waiting, \
                       default 0). The drive of the sample is a fake: nothing is copied.",
         args: r#"[{"name":"stage","type":"string"},{"name":"waiting","type":"number"}]"#,
+    },
+    Op {
+        name: LINK,
+        summary: "the invite link of the open conversation",
+        description: "Answers {success, link}: the link a person sends to another to join the open conversation. The debug server \
+                      is the only place that shows it outside the window.",
+        args: "[]",
     },
     Op {
         name: STATE,
@@ -240,6 +250,12 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         match name.as_str() {
             // a reading changes nothing: no rebuild
             STATE => return reply(&snapshot_of(s).to_json()),
+            LINK => {
+                return reply(&match s.current_space().map(|sp| sp.link.clone()).filter(|link| !link.is_empty()) {
+                    Some(link) => format!("{{\"success\":true,\"link\":{}}}", quoted(&link)),
+                    None => failure("the open conversation has no link"),
+                })
+            }
             LOAD_SAMPLE => {
                 ui::load_sample(s);
                 format!("{{\"success\":true,\"spaces\":{}}}", s.index.spaces.len())

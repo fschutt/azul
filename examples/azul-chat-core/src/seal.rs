@@ -81,6 +81,12 @@ impl SealKey {
     pub fn id(&self) -> KeyId {
         self.id
     }
+
+    /// A second copy of the key (a thread that runs the backup holds its own).
+    #[must_use]
+    pub fn duplicate(&self) -> SealKey {
+        SealKey { key: self.key.duplicate(), id: self.id }
+    }
 }
 
 fn associated(header: &[u8], context: &str) -> Vec<u8> {

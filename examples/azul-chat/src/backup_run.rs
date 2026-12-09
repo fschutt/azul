@@ -50,7 +50,8 @@ pub(crate) enum Outcome {
 struct Init {
     work: Work,
     root: PathBuf,
-    store_secret: String,
+    /// The key the store is sealed under (derived from the device's identity here, so the thread never holds the identity).
+    store_key: SealKey,
     writer: String,
     drive_dir: PathBuf,
     history: HistoryKey,
@@ -80,10 +81,13 @@ pub(crate) fn begin(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, work
     if s.store.is_none() {
         return false;
     }
+    let Ok(store_key) = SealKey::derive(me.to_secret_json().as_bytes(), STORE_PURPOSE) else {
+        return false;
+    };
     let init = Init {
         work,
         root: s.data_root.clone(),
-        store_secret: me.to_secret_json(),
+        store_key,
         writer: s.me.clone(),
         drive_dir,
         history: history.duplicate(),
@@ -98,12 +102,12 @@ pub(crate) fn begin(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, work
 
 extern "C" fn backup_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
     let Some(job) = init.downcast_ref::<Init>().map(|i| {
-        (i.work, i.root.clone(), i.store_secret.clone(), i.writer.clone(), i.drive_dir.clone(), i.history.duplicate(), i.index.clone(), i.rooms.clone(), i.on_done)
+        (i.work, i.root.clone(), i.store_key.duplicate(), i.writer.clone(), i.drive_dir.clone(), i.history.duplicate(), i.index.clone(), i.rooms.clone(), i.on_done)
     }) else {
         return;
     };
-    let (work, root, store_secret, writer, drive_dir, history, index, rooms, on_done) = job;
-    let outcome = match run(work, &root, &store_secret, &writer, &drive_dir, &history, &index, &rooms) {
+    let (work, root, store_key, writer, drive_dir, history, index, rooms, on_done) = job;
+    let outcome = match run(work, &root, store_key, &writer, &drive_dir, &history, &index, &rooms) {
         Ok(outcome) => outcome,
         Err(why) => Outcome::Failed(why),
     };
@@ -114,7 +118,7 @@ extern "C" fn backup_thread(mut init: RefAny, mut sender: ThreadSender, _receive
 fn run(
     work: Work,
     root: &std::path::Path,
-    store_secret: &str,
+    store_key: SealKey,
     writer: &str,
     drive_dir: &std::path::Path,
     history: &HistoryKey,
@@ -125,8 +129,7 @@ fn run(
     let backup = Backup::new(&drive, history.bytes(), writer).map_err(|e| e.to_string())?;
     match work {
         Work::Push => {
-            let key = SealKey::derive(store_secret.as_bytes(), STORE_PURPOSE).map_err(|e| e.to_string())?;
-            let store = Store::open(root, key, writer).map_err(|e| e.to_string())?;
+            let store = Store::open(root, store_key, writer).map_err(|e| e.to_string())?;
             let mut segments = 0;
             for room in rooms {
                 segments += backup.push_room(&store, room).map_err(|e| e.to_string())?.segments;
