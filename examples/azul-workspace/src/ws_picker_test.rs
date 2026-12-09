@@ -235,9 +235,8 @@ fn the_page_has_a_tile_for_every_company_of_the_table_and_the_three_plain_lines(
     let _words = crate::l10n::in_english();
     let tiles: Vec<&str> = presets::PRESETS.iter().map(|p| p.name).collect();
     assert_eq!(tiles.first(), Some(&"Cloudflare"), "Cloudflare is first");
-    assert_eq!(tiles.len(), 12);
     let choices = presets::choices();
-    assert_eq!(choices.len(), 15);
+    assert_eq!(choices.len(), tiles.len() + 3, "a line for every company, then the three plain lines");
     assert_eq!(choices.last().and_then(presets::Choice::words).map(|w| ws_look::say(&w)).as_deref(), Some("I manage my DNS myself"));
 }
 

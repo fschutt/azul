@@ -66,9 +66,10 @@ pub(crate) fn dns_answering(records: &[Expected], found: usize) -> StaticDns {
     dns
 }
 
-/// The old SPF line a sample zone holds while our own is not there: what the page shows as a line
-/// that is in the way.
-pub(crate) const OLD_SPF: &str = "v=spf1 mx include:_spf.google.com ~all";
+/// The old SPF line a sample zone holds while our own is not there: the line of a parked domain,
+/// which lets nobody send. The check calls a line that names a sender (`mx`, `a`, `ip4:`, `include:`)
+/// good, so this one is what the page shows as a line with another value.
+pub(crate) const OLD_SPF: &str = "v=spf1 -all";
 
 /// The address of the sample zone's second name server, the one that does not answer.
 const SILENT_SERVER: [u8; 4] = [192, 0, 2, 54];

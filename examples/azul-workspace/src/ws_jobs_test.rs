@@ -337,7 +337,9 @@ fn a_pasted_key_is_taken_into_the_key_store_and_the_answer_holds_its_public_half
     let WsResult::KeyReady(Ok(key)) = run(job, &Limits::default()) else { panic!("the key was taken") };
     assert!(key.path.is_empty(), "no file holds it: it is in the key store");
     assert!(!key.generated);
-    assert_eq!(key.public_line.as_deref(), Some(pair.public_line.as_str()));
+    // the public half of a pasted key has no comment: the label is the key's name in the store
+    let without_comment = pair.public_line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+    assert_eq!(key.public_line.as_deref(), Some(without_comment.as_str()));
     assert!(key.store_name().is_some_and(|name| name.starts_with("azlin-workspace-ssh-mail-")));
     let saved = serde_json::to_string(&key).expect("the answer is saved with the server");
     assert!(!saved.contains("PRIVATE KEY"), "{saved}");
