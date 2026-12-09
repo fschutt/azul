@@ -63,6 +63,39 @@ pub struct WindowSettings {
     /// limit, for a library job that means it. A value that is not a whole number is the
     /// default.
     pub max_virtual_view_extent: u32,
+    /// `AZ_MAX_TEXT_INPUT` ([`text_limit_from_value`]): how many bytes of text one commit of a text
+    /// field takes: what is typed, a composing step's commit, a paste. `0` takes it all; 16 MiB by
+    /// default.
+    pub max_text_input: usize,
+}
+
+/// Parses a limit of text in bytes (`AZ_MAX_TEXT_INPUT`, `AZ_MAX_CLIPBOARD_TEXT`): a number with an
+/// optional `k`, `m` or `g` (KiB, MiB, GiB) after it; `0` or `unlimited` takes all the text; unset,
+/// empty or no number is the default, 16 MiB
+/// ([`crate::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT`]). A number smaller than 1 KiB is
+/// 1 KiB: a limit that cuts a sentence is a mistake, not a limit.
+#[must_use]
+pub fn text_limit_from_value(value: Option<&str>) -> usize {
+    use crate::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT;
+
+    const MIN: usize = 1024;
+    let Some(text) = value.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else {
+        return DEFAULT_MAX_CLIPBOARD_TEXT;
+    };
+    if text == "unlimited" {
+        return 0;
+    }
+    let (digits, unit) = match text.chars().last() {
+        Some('k') => (&text[..text.len() - 1], 1024_usize),
+        Some('m') => (&text[..text.len() - 1], 1024 * 1024),
+        Some('g') => (&text[..text.len() - 1], 1024 * 1024 * 1024),
+        _ => (text.as_str(), 1),
+    };
+    match digits.trim().parse::<usize>() {
+        Ok(0) => 0,
+        Ok(n) => n.saturating_mul(unit).max(MIN),
+        Err(_) => DEFAULT_MAX_CLIPBOARD_TEXT,
+    }
 }
 
 /// Where a 32-bit float stops counting whole pixels (2^24). A document taller than this has
@@ -99,6 +132,7 @@ impl WindowSettings {
                 .var("AZ_MAX_VIRTUAL_VIEW_EXTENT")
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(DEFAULT_MAX_VIRTUAL_VIEW_EXTENT),
+            max_text_input: text_limit_from_value(env.var("AZ_MAX_TEXT_INPUT").as_deref()),
         }
     }
 }

@@ -68,6 +68,11 @@ const STARTUP: &str = "AZ_STARTUP";
 /// line per request ([`SoundsMode`]).
 const SOUNDS: &str = "AZ_SOUNDS";
 
+/// `AZ_MAX_CLIPBOARD_TEXT`: how much text one paste or one read of the system clipboard takes, in
+/// bytes (a `k`, `m` or `g` after the number counts KiB, MiB and GiB; `0` takes it all); the default
+/// is 16 MiB ([`clipboard_text_limit_from_value`]).
+const MAX_CLIPBOARD_TEXT: &str = "AZ_MAX_CLIPBOARD_TEXT";
+
 /// The channel the telemetry reports when the environment names none.
 const DEFAULT_TELEMETRY_CHANNEL: &str = "default";
 
@@ -93,6 +98,14 @@ pub fn sounds_from_value(value: Option<&str>) -> SoundsMode {
         Some("log") => SoundsMode::Log,
         _ => SoundsMode::On,
     }
+}
+
+/// Parses `AZ_MAX_CLIPBOARD_TEXT`: bytes with an optional `k`, `m` or `g` (KiB, MiB, GiB), `0` or `unlimited`
+/// takes all the text, the default is 16 MiB: the parser of every limit of text
+/// ([`azul_layout::settings::window::text_limit_from_value`]).
+#[must_use]
+pub fn clipboard_text_limit_from_value(value: Option<&str>) -> usize {
+    azul_layout::settings::window::text_limit_from_value(value)
 }
 
 /// Metadata for an environment knob whose implementing Cargo feature is disabled in this build.
@@ -267,6 +280,9 @@ pub struct ShellSettings {
     /// `AZ_SOUNDS` ([`sounds_from_value`]): what the shell does with the system sounds the app
     /// asks for.
     pub sounds: SoundsMode,
+    /// `AZ_MAX_CLIPBOARD_TEXT` ([`clipboard_text_limit_from_value`]): how many bytes of text one
+    /// paste or one read of the system clipboard takes; `0` takes it all. The default is 16 MiB.
+    pub max_clipboard_text: usize,
     /// The names of the knobs of [`gated_knobs`] that are set to something that is not empty.
     gated_knobs_set: Vec<&'static str>,
 }
@@ -317,6 +333,7 @@ impl ShellSettings {
             dump_system_style: env.var(DUMP_SYSTEM_STYLE).as_deref() == Some("1"),
             startup_timeline: startup_from_value(env.var(STARTUP).as_deref()),
             sounds: sounds_from_value(env.var(SOUNDS).as_deref()),
+            max_clipboard_text: clipboard_text_limit_from_value(env.var(MAX_CLIPBOARD_TEXT).as_deref()),
             gated_knobs_set: gated_knobs()
                 .iter()
                 .filter(|knob| not_empty(knob.name).is_some())

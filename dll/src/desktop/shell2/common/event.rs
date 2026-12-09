@@ -3349,6 +3349,26 @@ pub trait PlatformWindow {
         get_system_clipboard(self.registry_window_id())
     }
 
+    /// The system clipboard as the content a paste hands to the app: the richest flavour decoded
+    /// ([`payload_to_clipboard_content`]) and its text cut to `AZ_MAX_CLIPBOARD_TEXT` (16 MiB by default;
+    /// [`azul_layout::managers::clipboard::cap_clipboard_text`]), with a warning that says what was
+    /// cut. Every paste of every backend reads through here.
+    fn read_clipboard_content(&mut self) -> Option<azul_layout::managers::selection::ClipboardContent> {
+        let limit = self.app_settings().shell.max_clipboard_text;
+        let payload = self.read_clipboard_payload()?;
+        let mut content = payload_to_clipboard_content(&payload)?;
+        if let Some(cut) =
+            azul_layout::managers::clipboard::cap_clipboard_text(&mut content, limit)
+        {
+            crate::log_warn!(
+                crate::desktop::shell2::common::debug_server::LogCategory::Window,
+                "{}",
+                cut.describe(limit, "AZ_MAX_CLIPBOARD_TEXT")
+            );
+        }
+        Some(content)
+    }
+
     /// Get immutable access to the layout window
     fn get_layout_window(&self) -> Option<&LayoutWindow>;
 
@@ -6380,10 +6400,7 @@ pub trait PlatformWindow {
 
             CallbackChange::PasteFromClipboard => {
                 // Read and apply the OS clipboard payload just like Ctrl+V.
-                let pasted = self
-                    .read_clipboard_payload()
-                    .as_ref()
-                    .and_then(payload_to_clipboard_content);
+                let pasted = self.read_clipboard_content();
                 match pasted {
                     Some(content) => {
                         self.apply_user_change(&CallbackChange::Paste { content })
@@ -7367,10 +7384,7 @@ pub trait PlatformWindow {
 
             SystemChange::PasteFromClipboard => {
                 // Read clipboard before borrowing `layout_window` (Wayland reads through `self`).
-                let pasted = self
-                    .read_clipboard_payload()
-                    .as_ref()
-                    .and_then(payload_to_clipboard_content);
+                let pasted = self.read_clipboard_content();
                 if let Some(layout_window) = self.get_layout_window_mut() {
                     if let Some(clipboard_content) = pasted {
                         // Delegate paste handling to `LayoutWindow::paste_clipboard_content`.
@@ -7485,10 +7499,7 @@ pub trait PlatformWindow {
                         }
                     }
                     KeyboardShortcut::Paste => {
-                        let pasted = self
-                            .read_clipboard_payload()
-                            .as_ref()
-                            .and_then(payload_to_clipboard_content);
+                        let pasted = self.read_clipboard_content();
                         let Some(clipboard_content) = pasted else {
                             return ProcessEventResult::DoNothing;
                         };
@@ -10757,9 +10768,7 @@ pub trait PlatformWindow {
                 .iter()
                 .any(|c| matches!(c, SystemChange::PasteFromClipboard));
             if has_paste {
-                let pasted = self.read_clipboard_payload()
-                    .as_ref()
-                    .and_then(payload_to_clipboard_content);
+                let pasted = self.read_clipboard_content();
                 if let Some(clipboard_content) = pasted {
                     if let Some(lw) = self.get_layout_window_mut() {
                         lw.clipboard_manager.set_paste_content(clipboard_content);
