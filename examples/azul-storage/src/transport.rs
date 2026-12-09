@@ -328,8 +328,9 @@ impl HttpCall {
     }
 }
 
-/// Header values that must not show up in logs or `Debug` output.
-const HIDDEN_HEADERS: &[&str] = &["authorization", "x-amz-security-token"];
+/// Header values that must not show up in logs or `Debug` output. `x-api-key` and `x-goog-api-key` carry the key of a provider
+/// the person pasted (Anthropic, Google Gemini).
+const HIDDEN_HEADERS: &[&str] = &["authorization", "x-amz-security-token", "x-api-key", "x-goog-api-key"];
 
 impl fmt::Debug for HttpCall {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -6,6 +6,8 @@
 mod asked;
 /// Reads and writes that never go through a link out of the root.
 mod beneath;
+/// The headers that hold a key stay out of the `Debug` text of a call.
+mod hidden_headers;
 /// Objects whose size the index names are asked for within it (feature `encryption`: the encrypted
 /// drive's reads).
 #[cfg(feature = "encryption")]
