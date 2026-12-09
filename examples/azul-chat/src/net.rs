@@ -26,7 +26,7 @@ use azul_room_core::{
 
 #[path = "net_peers.rs"]
 mod peers;
-pub(crate) use peers::{relay_for, shared_relay, Arrived, Dial, Out, Relay, ALPN};
+pub(crate) use peers::{relay_for, shared_relay, Arrived, Relay, ALPN};
 use peers::{Links, LINKED_SYNC_MS};
 
 /// How often the open conversation is read (ms).

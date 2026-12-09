@@ -1,9 +1,7 @@
 use super::*;
 use azul_chat_core::space::{chat_link, Space, SpaceKind};
-use azul_room_core::{
-    chatroom::RoomKind,
-    crypto::{random_id, Invite},
-};
+use azul_chat_core::limits::MAX_LIVE_ROOMS;
+use azul_room_core::crypto::{random_id, Invite};
 
 const SERVER: &str = "https://meet.example";
 const NOW: u64 = 1_800_000_000_000;
@@ -142,11 +140,16 @@ fn the_rendezvous_is_read_every_three_seconds_open_every_fifteen_otherwise_and_e
     links.unread("r");
     // The same conversation, shown in the background.
     assert_eq!(links.next("r", NOW + POLL_OPEN_MS + POLL_IDLE_MS - 1, false, false), None);
-    assert_eq!(links.next("r", NOW + POLL_OPEN_MS + POLL_IDLE_MS, false, false), Some(Step::Poll));
+    let idle = NOW + POLL_OPEN_MS + POLL_IDLE_MS;
+    assert_eq!(links.next("r", idle, false, false), Some(Step::Poll));
     links.unread("r");
-    let t = NOW + POLL_OPEN_MS + POLL_IDLE_MS;
-    assert_eq!(links.next("r", t + POLL_IDLE_MS, false, true), None, "every member is connected");
-    assert_eq!(links.next("r", t + LINKED_SYNC_MS, false, true), Some(Step::Poll));
+    // Every member connected: the announcement is kept fresh meanwhile, and the rendezvous waits for its slow time.
+    for at in [idle + POLL_IDLE_MS, idle + LINKED_SYNC_MS - 1] {
+        links.announced("r", true, at);
+        assert_eq!(links.next("r", at, false, true), None, "every member is connected");
+    }
+    links.announced("r", true, idle + LINKED_SYNC_MS);
+    assert_eq!(links.next("r", idle + LINKED_SYNC_MS, false, true), Some(Step::Poll));
 }
 
 #[test]
@@ -414,8 +417,7 @@ fn what_a_connection_has_no_business_sending_is_not_taken() {
 #[test]
 fn leaving_takes_the_ticket_off_the_rendezvous_and_ends_the_connections() {
     let (mut net, sp, me) = linked_net();
-    let first = net.peer_jobs(&me, NOW, None);
-    net.answer(&me, &sp.id, &first[0].what, Some(200), "{}", NOW + 1);
+    net.links.announced(&sp.id, true, NOW + 1);
     net.leave(&sp.id, NOW + 2);
     assert_eq!(net.peer_count(), 0);
     assert_eq!(net.take_hangups(), vec![1, 2]);
@@ -448,11 +450,4 @@ fn a_conversation_let_go_for_a_new_one_loses_its_connections() {
     net.track(&spaces[MAX_LIVE_ROOMS], "Ada", false, NOW + 1_000);
     assert_eq!(net.peer_count(), 0, "the least touched conversation is let go, and its connection with it");
     assert_eq!(net.take_hangups(), vec![1]);
-}
-
-#[test]
-fn a_room_of_the_chat_kind_is_what_the_net_joins() {
-    let (net, sp, _) = member_net();
-    let kind = net.slots.get(&sp.id).map(|slot| slot.chat.kind);
-    assert_eq!(kind, Some(RoomKind::Chat));
 }

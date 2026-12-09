@@ -321,10 +321,12 @@ impl Links {
         let Some(link) = self.rooms.get_mut(room) else { return };
         link.busy = false;
         if ok {
+            // The first announcement: who is there is read at once.
+            if link.announced_at.is_none() {
+                link.polled_at = 0;
+            }
             link.announced_at = Some(now);
             link.announced_ticket = ticket;
-            // Read who is there at once.
-            link.polled_at = 0;
         } else {
             link.announced_at = None;
             link.retry_at = now + ANNOUNCE_RETRY_MS;
