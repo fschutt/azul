@@ -1,7 +1,7 @@
 //! The window's ribbon: File (the location, `ui_location.rs`), Home (New meeting, New chat room, the
 //! open room's Join call, Copy link and Leave room, the settings, the direct call), Call (the
 //! microphone, the camera, sharing, deafening, the sound check, the gallery or the speaker view,
-//! Leave) and View (what the Preview shows in a call, the sidebar, the Preview). The tab strip is the
+//! the transcript, Leave) and View (what the Preview shows in a call, the sidebar, the Preview). The tab strip is the
 //! window's title bar.
 //!
 //! A button shows its words OR its icon, never both (Apple's rule, as the wireframe has it): words
@@ -130,6 +130,14 @@ pub(crate) fn ribbon(view: &CallView, app: &RefAny, actions: &Actions, strip: &u
                     if view.speaker_view { "azmeet-gallery-view" } else { "azmeet-speaker-view" },
                     actions.view,
                 )))
+                .with_item(large(
+                    calling(
+                        "subtitles",
+                        if view.transcribe.on { "azmeet-transcribe-stop" } else { "azmeet-transcribe-start" },
+                        actions.transcribe,
+                    )
+                    .with_toggled(view.transcribe.on),
+                ))
                 .with_item(large(calling("call_end", "azmeet-leave", actions.leave))),
         );
 

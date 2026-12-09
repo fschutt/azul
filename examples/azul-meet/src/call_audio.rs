@@ -279,6 +279,8 @@ pub(crate) fn send_audio(s: &mut MeetState, sample_rate: u32, channels: u16, sam
         Some(mono) => (1, mono),
         None => (channels, samples),
     };
+    // The person's own voice, as the others get it, goes to the transcript when they let the others write one.
+    transcribe::tap_local(s, sample_rate, channels, samples);
     let peers_opus: Vec<Option<bool>> = s.remotes.iter().map(|r| r.opus).collect();
     let opus = audio::send_opus(opus_encoder(s, sample_rate).is_some(), &peers_opus);
     let codec = if opus {
@@ -436,6 +438,7 @@ pub(crate) fn receive_audio(s: &mut MeetState, origin: u64, bytes: &[u8]) -> boo
         if let Some(shared) = s.playout.as_ref() {
             lock(shared).peers.remove(&origin);
         }
+        s.transcription.restart_numbers(origin);
     }
     // Who speaks: the newest packet's level (a frame repeats the two before it). Measured even
     // while deafened, so the stage still follows the conversation.
@@ -445,6 +448,8 @@ pub(crate) fn receive_audio(s: &mut MeetState, origin: u64, bytes: &[u8]) -> boo
     let now = now_ms(s);
     let level = speaker::level_db(&newest.samples);
     let stage_moved = s.speaker.observe(origin, level, now);
+    // The voice goes to the transcript when its person agreed and this device writes one: hearing it or not is another matter.
+    transcribe::tap_remote(s, origin, sample_rate, &packets);
     if s.deafened {
         return stage_moved;
     }
@@ -487,11 +492,13 @@ pub(crate) fn drop_audio(s: &mut MeetState, origin: Option<u64>) {
             s.opus_in.remove(&origin);
             s.audio_codec_in.remove(&origin);
             s.proof.forget(Some(origin));
+            s.transcription.forget_voice(Some(origin));
         }
         None => {
             s.opus_in.clear();
             s.audio_codec_in.clear();
             s.proof.forget(None);
+            s.transcription.forget_voice(None);
         }
     }
     let Some(shared) = s.playout.as_ref() else {

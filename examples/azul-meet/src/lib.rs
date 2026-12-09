@@ -233,6 +233,7 @@ mod soundcheck;
 mod store;
 mod tiles;
 mod times;
+mod transcribe;
 mod transcript;
 mod ui;
 mod ui_frame;
@@ -241,7 +242,9 @@ mod ui_preview;
 mod ui_ribbon;
 mod ui_sheet;
 mod ui_sidebar;
+mod ui_transcribe;
 mod video_wire;
+mod write_notes;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
 mod call_proof;
@@ -969,6 +972,13 @@ struct MeetState {
     /// The seconds the recording button showed last: the window changes once a second while
     /// recording, not with every tick.
     sound_check_shown: u64,
+    /// The transcript of the call: who agreed, the stream that listens, the lines (`transcribe.rs`).
+    transcription: transcribe::Transcription,
+    /// The setting "Let others transcribe my voice", and what was answered in each room.
+    transcribe_me: bool,
+    transcribe_answers: transcribe::Answers,
+    /// The room view's "Write notes": how the last run went (`write_notes.rs`).
+    notes: write_notes::Notes,
 }
 
 /// What the keyring was asked (`identity.rs`).
@@ -1116,6 +1126,10 @@ impl MeetState {
             sound_check: soundcheck::SoundCheck::new(),
             sound_check_ticking: false,
             sound_check_shown: 0,
+            transcription: transcribe::Transcription::new(),
+            transcribe_me: false,
+            transcribe_answers: transcribe::Answers::default(),
+            notes: write_notes::Notes::default(),
         }
     }
 }
@@ -1599,6 +1613,7 @@ fn room_page(s: &MeetState) -> Option<ui::RoomPage> {
         unreadable: chat.unreadable(),
         before_join: chat.before_join(),
         key_line,
+        notes: write_notes::view(s, id),
     })
 }
 
@@ -1774,6 +1789,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
             ),
             identity,
             ai: s.ai.clone(),
+            transcribe_me: s.transcribe_me,
         },
         direct: direct_call::view(s),
         incoming: direct_call::incoming_view(s),
@@ -1790,6 +1806,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         room_title: current_room_title(s),
         link_strength: link_strength_now(s),
         battery: s.battery,
+        transcribe: transcribe::view(s),
     }
 }
 
@@ -1965,6 +1982,11 @@ const ACTIONS: ui::Actions = ui::Actions {
     direct_cancel: direct_call::on_cancel,
     direct_accept: direct_call::on_accept,
     direct_decline: direct_call::on_decline,
+    transcribe: transcribe::on_toggle,
+    transcribe_allow: transcribe::on_allow,
+    transcribe_decline: transcribe::on_decline,
+    transcribe_me: transcribe::on_setting,
+    write_notes: write_notes::on_write,
 };
 
 fn meet_layout(mut data: RefAny, info: &LayoutCallbackInfo) -> Dom {
@@ -2143,6 +2165,9 @@ fn replay_held(s: &mut MeetState, conn: u64, bytes: &[u8]) -> bool {
     if let Some(sync) = routes::decode_sync(bytes) {
         return apply_sync(s, conn, sync);
     }
+    if let Some(kind) = transcript::decode_consent(bytes) {
+        return transcribe::on_consent(s, sender, kind);
+    }
     match video_wire::decode_message(bytes) {
         Some(Message::Control(control)) => apply_video_control(s, conn, sender, None, control),
         Some(Message::Packet(..)) => false,
@@ -2177,6 +2202,8 @@ fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
         }
     }
     send_state(s, &[handle]);
+    // Whether this person lets the peer transcribe their voice (a peer that hears nothing never does).
+    transcribe::send_consent(s, &[handle]);
     // What this side decodes and encodes; until the peer's answer arrives it gets JPEG.
     send_caps(s, &[handle]);
     // The new peer's tiles change what this side shows: everyone hears the new report.
@@ -2336,6 +2363,10 @@ extern "C" fn pump_link(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
                 }
             }
         }
+        // What the people agreed to be transcribed, the lines the stream gave, the file.
+        refresh |= transcribe::pump_all(&mut s, &mut info.callback_info);
+        // Notes are written after a call: one that was going on when this call began is stopped.
+        write_notes::stop_for_call(&mut s);
         // The chat that arrived, the people met: into the meeting's folder. A direct call taken
         // on the way is a recent call in the settings.
         flush_files(&mut s, &mut info.callback_info);
@@ -2890,6 +2921,8 @@ fn apply_launch_args(s: &mut MeetState) {
     s.mirror = prefs.mirror;
     s.join_muted = prefs.join_muted;
     s.join_camera_off = prefs.join_camera_off;
+    s.transcribe_me = prefs.transcribe_me;
+    s.transcribe_answers = transcribe::Answers::from_saved(&prefs.transcribe_asked);
     s.mic_name = prefs.microphone;
     s.speaker_name = prefs.speaker;
     s.direct.recents = direct::recents_from_text(prefs.direct_calls.as_deref().unwrap_or_default());

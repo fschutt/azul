@@ -110,6 +110,13 @@ pub(crate) fn preview(view: &CallView, app: &RefAny, actions: &Actions, _phone: 
                     .with_icon("link"),
                 );
             }
+            // The transcript of the call: the button, and what it needs (behind a button of the header, like the link).
+            if view.transcribe.shown {
+                preview = preview.with_detail(
+                    PreviewDetail::create(label("azmeet-transcribe-title"), crate::ui_transcribe::detail(view, app, actions))
+                        .with_icon("subtitles"),
+                );
+            }
         }
     }
     if !knocks.is_empty() {

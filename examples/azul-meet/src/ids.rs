@@ -14,6 +14,25 @@ pub const VIEW: AzString = AzString::from_const_str("__azmeet_view");
 /// "Drop a video packet" (`AZMEET_TEST_PATTERN=1`).
 pub const DROP: AzString = AzString::from_const_str("__azmeet_drop");
 pub const LEAVE: AzString = AzString::from_const_str("__azmeet_leave");
+/// The button that starts and stops the transcript of the call (the controls bar, the Preview).
+pub const TRANSCRIBE: AzString = AzString::from_const_str("__azmeet_transcribe");
+/// The one-line question of a room, "Let the others transcribe your voice?", and its answers.
+pub const TRANSCRIBE_ASK: AzString = AzString::from_const_str("__azmeet_transcribe_ask");
+pub const TRANSCRIBE_ALLOW: AzString = AzString::from_const_str("__azmeet_transcribe_allow");
+pub const TRANSCRIBE_DECLINE: AzString = AzString::from_const_str("__azmeet_transcribe_decline");
+/// The line of the call that says that transcription is on, and whose voices are in it.
+pub const TRANSCRIBE_BANNER: AzString = AzString::from_const_str("__azmeet_transcribe_banner");
+/// The room view's "Write notes", the line that says how it went, and the notes' first lines.
+pub const WRITE_NOTES: AzString = AzString::from_const_str("__azmeet_write_notes");
+pub const NOTES_STATUS: AzString = AzString::from_const_str("__azmeet_notes_status");
+/// "Sent to <provider>" under the notes a provider wrote, and why a provider could not be used.
+pub const NOTES_SENT: AzString = AzString::from_const_str("__azmeet_notes_sent");
+pub const NOTES_PROBLEM: AzString = AzString::from_const_str("__azmeet_notes_problem");
+pub const NOTES_EXCERPT: AzString = AzString::from_const_str("__azmeet_notes_excerpt");
+/// The Preview's own button for the transcript, and the lines under the banner: no recognizer, the file is full.
+pub const TRANSCRIBE_PREVIEW: AzString = AzString::from_const_str("__azmeet_transcribe_preview");
+pub const TRANSCRIBE_PROBLEM: AzString = AzString::from_const_str("__azmeet_transcribe_problem");
+pub const TRANSCRIBE_FULL: AzString = AzString::from_const_str("__azmeet_transcribe_full");
 
 // ==== The frame (azul's AppFrame: sidebar, tab strip, Preview) ====
 
@@ -100,6 +119,8 @@ pub const SERVICE_RETRY: AzString = AzString::from_const_str("__azmeet_service_r
 pub const MIRROR: AzString = AzString::from_const_str("__azmeet_mirror");
 pub const JOIN_MUTED: AzString = AzString::from_const_str("__azmeet_join_muted");
 pub const JOIN_CAMERA_OFF: AzString = AzString::from_const_str("__azmeet_join_camera_off");
+/// "Let others transcribe my voice" (Settings > On-device AI).
+pub const TRANSCRIBE_ME: AzString = AzString::from_const_str("__azmeet_transcribe_me");
 
 // ==== The settings ====
 
