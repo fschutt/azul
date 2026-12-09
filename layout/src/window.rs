@@ -16373,6 +16373,30 @@ impl LayoutWindow {
             Some(callback_return.materialized.origin),
         );
 
+        // The views INSIDE this document. The render built it anew, so a view whose host node is not the one it was last
+        // invoked for (the same callback and the same dataset instance) renders again: a table in a live view that the app
+        // renders every second is built with a new dataset each time, and the table showed the rows of its first build for
+        // ever. A view whose node is that node stays as it is, and so does one that states the version it was rendered
+        // for (the rule of `unchanged_virtual_views` for the views of a relayout).
+        let renewed_views: Vec<NodeId> = {
+            let nodes = child_styled_dom.node_data.as_container();
+            self.virtual_view_manager
+                .all_view_keys()
+                .into_iter()
+                .filter(|(host, _)| *host == child_dom_id)
+                .filter_map(|(_, view)| {
+                    let now = nodes.get(view).and_then(|nd| nd.get_virtual_view_node_ref())?;
+                    let before = self.virtual_view_manager.invoked_node(child_dom_id, view)?;
+                    let kept = now == before
+                        || (now.version.is_some() && now.version == before.version && now.callback == before.callback);
+                    (!kept).then_some(view)
+                })
+                .collect()
+        };
+        for view in renewed_views {
+            self.virtual_view_manager.force_reinvoke(child_dom_id, view);
+        }
+
         // **RECURSIVE LAYOUT STEP**
         // Perform a full layout pass on the child DOM. This will recursively handle
         // any VirtualViews within this VirtualView. Ownership of the child DOM
