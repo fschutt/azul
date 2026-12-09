@@ -19,13 +19,13 @@ fn shown_of(name: &str) -> (Ws, serde_json::Value) {
 }
 
 #[test]
-fn every_scene_of_the_sending_tab_is_in_the_list_of_all_scenes_and_shows_that_tab() {
+fn every_scene_of_the_mail_tabs_is_in_the_list_of_all_scenes_and_shows_its_tab() {
     for name in SCENES {
         assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
         let (ws, state) = shown_of(name);
         assert_eq!(ws.section, Section::Mail, "{name}");
         assert_eq!(state["section"], "mail", "{name}");
-        assert_eq!(state["view"], "sending", "{name}");
+        assert_eq!(state["view"], if name.starts_with("mail-reputation") { "reputation" } else { "sending" }, "{name}");
         assert!(ws.notice.is_none(), "{name}: a scene starts without a notice");
         assert_eq!(ws.running, 0, "{name}");
     }
@@ -148,4 +148,28 @@ fn no_scene_of_the_relay_shows_a_key_in_its_state() {
         crate::ws_e2e::scene(&mut ws, name).expect("a scene");
         assert!(!crate::ws_e2e::state_json(&ws).contains(SAMPLE_RELAY_KEY), "{name}");
     }
+}
+
+#[test]
+fn the_scenes_of_the_reputation_tab_show_the_findings_their_names_say() {
+    for (name, looked, fails, warns) in [
+        ("mail-reputation", false, 0, 0),
+        ("mail-reputation-good", true, 0, 0),
+        ("mail-reputation-listed", true, 3, 0),
+        ("mail-reputation-no-rdns", true, 1, 0),
+        ("mail-reputation-unsure", true, 0, 2),
+        ("mail-reputation-relay", true, 0, 0),
+        ("mail-reputation-down", true, 0, 0),
+    ] {
+        let (_, state) = shown_of(name);
+        let rep = &state["mail"]["reputation"];
+        assert_eq!(rep["looked"], looked, "{name}");
+        assert_eq!(rep["fails"], fails, "{name}: {rep}");
+        assert_eq!(rep["warns"], warns, "{name}: {rep}");
+    }
+    let (ws, down) = shown_of("mail-reputation-down");
+    assert!(ws.mail_ui.rep.looks.iter().all(|(_, l)| l.server.is_some()));
+    assert_eq!(down["mail"]["reputation"]["domains"][0]["ip"], crate::ws_mail_fakes::IP_DOWN);
+    let (relayed, _) = shown_of("mail-reputation-relay");
+    assert!(relayed.mail_ui.relay.settings.for_domain("example.org").is_some());
 }

@@ -1,0 +1,563 @@
+[
+  {
+    "name": "azworkspace_desktop_mail_reputation",
+    "description": "The Reputation tab of Mail on a desktop window (1280 x 800, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-reputation"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-reputation"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-check-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-not-looked-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-spf"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-dkim"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-dmarc"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-card-gmail-postmaster"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-card-microsoft-snds"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-card-open-gmail-postmaster"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-card-open-microsoft-snds"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-looked-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-0-rep-rdns"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-terms-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Reputation of example.org"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Gmail Postmaster Tools"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Microsoft Smart Network Data Services"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "reputation"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.looked",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Reputation before a look: what the DNS rows say, Not checked yet, Check now, and the two cards that open Gmail Postmaster Tools and Microsoft SNDS"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-reputation-good"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-looked-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-rdns"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-dnsbl"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-delivery"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-tls"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-terms-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-not-looked-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-server-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "None of 4 block lists names you."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.looked",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.fails",
+        "equals": 0
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.warns",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT A look found nothing wrong: the reverse name is confirmed, no block list names the server, the mail is delivered and sent over a protected connection"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-reputation-listed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-dnsbl-spamhaus-zen"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-list-0-spamhaus-zen"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-delivery"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-fix-0-rep-spf"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-fix-0-rep-rdns"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Spamhaus ZEN lists 203.0.113.9"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Too many mails bounce"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.fails",
+        "equals": 3
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.warns",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT Spamhaus lists the address and many mails bounce: each finding has its calm tip, the page of the list opens on request, and the missing SPF row has the button to the DNS records"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-reputation-no-rdns"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-rdns"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-fix-0-rep-rdns"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "has no reverse name"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.fails",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT The address has no reverse name: the finding says that only the company that hosts the server can set it, so it has no button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-reputation-unsure"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-rdns"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-dnsbl-spamcop"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-delivery"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "did not answer the question"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A rate needs at least"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.fails",
+        "equals": 0
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.warns",
+        "equals": 2
+      },
+      {
+        "op": "print",
+        "text": "SHOT The reverse name does not give the address back, one list refuses the question (that is not a listing) and the server is too new for a delivery rate: warnings, no alarm"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-reputation-relay"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-relay-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-rdns"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-tls"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-warmup"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-0-rep-dnsbl-spamhaus-zen"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-no-ip-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "sends through a relay"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.fails",
+        "equals": 0
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.warns",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT The domain sends through a relay: the page says the address checks do not matter, and warming up is the job of the relay"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-reputation-down"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-server-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-rep-0-rep-rdns"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-rep-0-rep-delivery"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "did not answer."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.reputation.looked",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT The server could not be asked: the page says so, the reverse name still shows, and no block list or delivery rate is made up"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

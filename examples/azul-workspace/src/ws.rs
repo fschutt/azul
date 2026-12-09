@@ -105,6 +105,15 @@ impl Services {
         }
     }
 
+    /// The DNS that reads the reverse names of the addresses of servers (public names, asked from this
+    /// computer).
+    pub(crate) fn reverse_dns(&self) -> Box<dyn DnsLookup> {
+        match self.sample_dns {
+            Some(_) => Box::new(crate::ws_mail_fakes::sample_reverse_dns()),
+            None => Box::new(MicroDns::default()),
+        }
+    }
+
     /// The network that reads the lines of a zone back from the zone's own name servers.
     pub(crate) fn zone_net_for(&self, records: &[Expected]) -> Box<dyn ZoneNet> {
         match self.sample_dns {

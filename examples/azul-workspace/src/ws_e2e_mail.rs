@@ -26,24 +26,37 @@
 //! | `sheet-relay-blocked` | the test says the server cannot reach the relay |
 //! | `sheet-relay-wrong` | the test says the relay refuses the login |
 //! | `sheet-relay-failed` | the server cannot be reached: nothing was tested |
+//! | `mail-reputation` | the Reputation tab before a look: the DNS rows, "not checked yet" and the two explain cards |
+//! | `mail-reputation-good` | the look found nothing wrong: reverse name, block lists and delivery are fine |
+//! | `mail-reputation-listed` | Spamhaus lists the address, many mails bounce, SPF is missing |
+//! | `mail-reputation-no-rdns` | the address has no reverse name |
+//! | `mail-reputation-unsure` | the reverse name does not match, a list refuses the question, the server is too new for a rate |
+//! | `mail-reputation-relay` | the domain sends through a relay: the address checks are left out |
+//! | `mail-reputation-down` | the server cannot be asked: the page says so |
 
 use std::sync::Arc;
 
-use azworkspace_core::{admin_model, port25_ticket, vm::unblock};
+use azworkspace_core::{
+    admin_model,
+    dns_records::{Role, State},
+    port25_ticket,
+    vm::unblock,
+};
 
 use crate::{
     ws::Ws,
     ws_e2e::{made_key, press, reset},
     ws_fakes::{Offline, SampleSsh},
-    ws_mail_fakes::{Port25Sample, RelaySample},
+    ws_mail_fakes::{self, Port25Sample, RelaySample},
     ws_mail_relay::{self, RelayAct},
+    ws_mail_reputation::{self, RepAct},
     ws_mail_work::MailField,
     ws_nav::Section,
     ws_port25::{self, Port25Act},
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 22] = [
+const SCENES: [&str; 29] = [
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",
@@ -66,6 +79,13 @@ const SCENES: [&str; 22] = [
     "sheet-relay-blocked",
     "sheet-relay-wrong",
     "sheet-relay-failed",
+    "mail-reputation",
+    "mail-reputation-good",
+    "mail-reputation-listed",
+    "mail-reputation-no-rdns",
+    "mail-reputation-unsure",
+    "mail-reputation-relay",
+    "mail-reputation-down",
 ];
 
 /// The key a scene saves: made up, and in the keyring of the sample run only.
@@ -119,6 +139,28 @@ fn save_key(ws: &mut Ws, id: &str) {
     if let Ok(key) = key {
         let _saved = port25_ticket::save_key(entry, &key, ws.services.keyring.as_ref());
     }
+}
+
+/// The sample workspace on the Reputation tab: the server has the address `ip`, every DNS row is
+/// found and SPF is in the state `spf`.
+fn start_reputation(ws: &mut Ws, ip: &str, spf: State) {
+    reset(ws, admin_model::sample());
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.key = Some(made_key());
+        server.host = ip.to_string();
+        server.ipv4 = Some(ip.to_string());
+    }
+    for domain in &mut ws.workspace.domains {
+        for record in &mut domain.records {
+            record.state = if record.role == Role::Spf { spf.clone() } else { State::Found };
+        }
+    }
+    ws.open_section(Section::Mail);
+    ws.tab = Section::Mail.views().iter().position(|v| *v == crate::ws_nav::View::Reputation).unwrap_or(0);
+}
+
+fn check_reputation(ws: &mut Ws) {
+    press(ws, ws_mail_reputation::act(RepAct::Check(SAMPLE_DOMAIN.to_string())));
 }
 
 fn relay(ws: &mut Ws, act: RelayAct) {
@@ -207,6 +249,33 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             if matches!(name, "sheet-relay-ready" | "sheet-relay-blocked" | "sheet-relay-wrong" | "sheet-relay-failed") {
                 relay(ws, RelayAct::Test);
             }
+        }
+        "mail-reputation" => start_reputation(ws, ws_mail_fakes::IP_GOOD, State::Found),
+        "mail-reputation-good" => {
+            start_reputation(ws, ws_mail_fakes::IP_GOOD, State::Found);
+            check_reputation(ws);
+        }
+        "mail-reputation-listed" => {
+            start_reputation(ws, ws_mail_fakes::IP_LISTED, State::Missing);
+            check_reputation(ws);
+        }
+        "mail-reputation-no-rdns" => {
+            start_reputation(ws, ws_mail_fakes::IP_NO_RDNS, State::Found);
+            check_reputation(ws);
+        }
+        "mail-reputation-unsure" => {
+            start_reputation(ws, ws_mail_fakes::IP_UNSURE, State::Found);
+            check_reputation(ws);
+        }
+        "mail-reputation-relay" => {
+            start_reputation(ws, ws_mail_fakes::IP_GOOD, State::Found);
+            relay_form(ws, Some("mailgun"));
+            relay(ws, RelayAct::SwitchOn);
+            check_reputation(ws);
+        }
+        "mail-reputation-down" => {
+            start_reputation(ws, ws_mail_fakes::IP_DOWN, State::Found);
+            check_reputation(ws);
         }
         other => return Err(format!("no scene named {other}")),
     }

@@ -19,6 +19,7 @@ use crate::{
     ws_jobs::Next,
     ws_lines::Line,
     ws_mail_relay::{self, RelayAct, RelayUi},
+    ws_mail_reputation::{self, RepAct, RepUi},
     ws_port25::{self, Port25Act, Port25Ui},
 };
 
@@ -27,12 +28,13 @@ use crate::{
 pub(crate) struct MailUi {
     pub(crate) port25: Port25Ui,
     pub(crate) relay: RelayUi,
+    pub(crate) rep: RepUi,
 }
 
 impl MailUi {
     /// The state of a window that opens on `dir`: what an earlier run saved.
     pub(crate) fn open(dir: &Path) -> MailUi {
-        MailUi { port25: Port25Ui::open(dir), relay: RelayUi::open(dir) }
+        MailUi { port25: Port25Ui::open(dir), relay: RelayUi::open(dir), rep: RepUi::default() }
     }
 }
 
@@ -157,6 +159,7 @@ pub(crate) fn enter(field: MailField) -> Option<Act> {
 pub(crate) enum MailAct {
     Port25(Port25Act),
     Relay(RelayAct),
+    Reputation(RepAct),
 }
 
 /// The sheets that lie over the tab.
@@ -189,6 +192,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &MailSheet) -> (&'static str, 
 pub(crate) enum Job {
     Port25(ws_port25::Job),
     Relay(ws_mail_relay::Job),
+    Reputation(ws_mail_reputation::Job),
 }
 
 /// What a piece of work found.
@@ -196,6 +200,7 @@ pub(crate) enum Job {
 pub(crate) enum Answer {
     Port25(ws_port25::Answer),
     Relay(ws_mail_relay::Answer),
+    Reputation(ws_mail_reputation::Answer),
 }
 
 /// Runs `job`. Blocking.
@@ -203,6 +208,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
     match job {
         Job::Port25(job) => Answer::Port25(ws_port25::run(job, limits)),
         Job::Relay(job) => Answer::Relay(ws_mail_relay::run(job, limits)),
+        Job::Reputation(job) => Answer::Reputation(ws_mail_reputation::run(job, limits)),
     }
 }
 
@@ -211,6 +217,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     match answer {
         Answer::Port25(answer) => ws_port25::apply(ws, answer),
         Answer::Relay(answer) => ws_mail_relay::apply(ws, answer),
+        Answer::Reputation(answer) => ws_mail_reputation::apply(ws, answer),
     }
 }
 
@@ -219,6 +226,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MailAct, out: &mut Vec<Effect>) {
     match act {
         MailAct::Port25(act) => ws_port25::reduce(ws, act, out),
         MailAct::Relay(act) => ws_mail_relay::reduce(ws, act, out),
+        MailAct::Reputation(act) => ws_mail_reputation::reduce(ws, act, out),
     }
 }
 
@@ -243,7 +251,7 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
 
 /// What the state op shows of the tab.
 pub(crate) fn state_json(ws: &Ws) -> serde_json::Value {
-    serde_json::json!({ "port25": ws_port25::state_json(ws), "relay": ws_mail_relay::state_json(ws) })
+    serde_json::json!({ "port25": ws_port25::state_json(ws), "relay": ws_mail_relay::state_json(ws), "reputation": ws_mail_reputation::state_json(ws) })
 }
 
 #[cfg(test)]

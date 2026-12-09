@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 145] = [
+pub(crate) static SCENES: [&str; 152] = [
     "overview",
     "servers",
     "server-detail",
@@ -188,6 +188,13 @@ pub(crate) static SCENES: [&str; 145] = [
     "sheet-relay-blocked",
     "sheet-relay-wrong",
     "sheet-relay-failed",
+    "mail-reputation",
+    "mail-reputation-good",
+    "mail-reputation-listed",
+    "mail-reputation-no-rdns",
+    "mail-reputation-unsure",
+    "mail-reputation-relay",
+    "mail-reputation-down",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.

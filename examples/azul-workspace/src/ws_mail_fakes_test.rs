@@ -9,6 +9,8 @@ use azworkspace_core::{
     limits::Limits,
     mail_relay_probe::{parse_probe, ProbeMode, RelayVerdict},
     port25_probe::{self, Port25Verdict},
+    rep_dnsbl::{self, BlStatus, DNSBLS},
+    reputation::{self, Rdns},
 };
 
 use super::*;
@@ -102,4 +104,46 @@ fn a_relay_look_of_a_server_that_is_down_and_a_script_that_is_not_the_look_have_
 fn only_a_script_with_the_outbound_strategy_is_taken_for_a_relay_plan() {
     assert!(is_relay_plan("cli apply\n{\"object\":\"MtaOutboundStrategy\"}"));
     assert!(!is_relay_plan("cli apply\n{\"object\":\"Domain\"}"));
+}
+
+#[test]
+fn the_sample_reverse_names_read_back_as_the_address_says() {
+    let dns = sample_reverse_dns();
+    assert_eq!(reputation::fcrdns(&dns, IP_GOOD), Rdns::Confirmed("mail.example.org".to_string()));
+    assert_eq!(reputation::fcrdns(&dns, IP_LISTED), Rdns::Confirmed("mail.example.org".to_string()));
+    assert_eq!(reputation::fcrdns(&dns, IP_NO_RDNS), Rdns::Missing);
+    assert_eq!(reputation::fcrdns(&dns, IP_UNSURE), Rdns::NotConfirmed(vec!["old-host.example.net".to_string()]));
+}
+
+fn look_script(ip: &str) -> String {
+    let mut script = rep_dnsbl::dnsbl_script(&DNSBLS, ip, "example.org", &Limits::default()).expect("a script");
+    script.push_str(&reputation::delivery_script(24));
+    script
+}
+
+#[test]
+fn the_sample_server_answers_the_block_lists_and_the_log_by_its_address() {
+    let limits = Limits::default();
+    let status_of = |ip: &str, id: &str| {
+        let answer = reputation_answer(&look_script(ip), ip).expect("an answer");
+        rep_dnsbl::parse_dnsbl(&answer, &DNSBLS, &limits).into_iter().find(|r| r.id == id).map(|r| r.status)
+    };
+    for ip in [IP_GOOD, IP_NO_RDNS] {
+        for list in &DNSBLS {
+            assert_eq!(status_of(ip, list.id), Some(BlStatus::Clear), "{ip} {}", list.id);
+        }
+    }
+    assert!(matches!(status_of(IP_LISTED, "spamhaus-zen"), Some(BlStatus::Listed(_))));
+    assert_eq!(status_of(IP_LISTED, "spamcop"), Some(BlStatus::Clear));
+    assert_eq!(status_of(IP_UNSURE, "spamcop"), Some(BlStatus::Refused));
+    let delivery = |ip: &str| reputation::parse_delivery(&reputation_answer(&look_script(ip), ip).expect("an answer"), &limits).expect("a line");
+    assert_eq!((delivery(IP_GOOD).delivered, delivery(IP_GOOD).bounced), (120, 2));
+    assert!(delivery(IP_LISTED).bounced * 10 > delivery(IP_LISTED).total());
+    assert!(delivery(IP_UNSURE).total() < reputation::MIN_SAMPLE);
+}
+
+#[test]
+fn a_server_that_is_down_and_a_script_that_is_not_the_look_have_no_reputation_answer() {
+    assert_eq!(reputation_answer(&look_script(IP_DOWN), IP_DOWN), None);
+    assert_eq!(reputation_answer("echo hello", IP_GOOD), None);
 }

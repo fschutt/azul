@@ -46,3 +46,32 @@ fn switching_the_language_changes_a_label_of_azworkspace() {
     );
     let _language = set_locale("en-US");
 }
+
+/// The text of the German section that starts with `heading`: up to the next section or the end.
+fn german_section(heading: &str) -> &'static str {
+    let start = DE.find(heading).unwrap_or_else(|| panic!("de.ftl has no section {heading:?}"));
+    let rest = &DE[start..];
+    let end = rest[heading.len()..].find("\n## ").map_or(rest.len(), |at| at + heading.len());
+    &rest[..end]
+}
+
+/// The words that address a person with "Sie".
+fn formal_words(text: &str) -> Vec<&str> {
+    let formal = ["Sie", "Ihr", "Ihre", "Ihren", "Ihrem", "Ihrer", "Ihres", "Ihnen"];
+    text.split(|c: char| !c.is_alphabetic()).filter(|word| formal.contains(word)).collect()
+}
+
+#[test]
+fn the_new_german_words_of_mail_sending_the_relay_and_the_reputation_speak_to_you_as_du() {
+    for heading in ["## Mail: Versand, Port 25 und das Ticket", "## Mail: ausgehende E-Mails über ein Relay und der Ruf des Servers"] {
+        let section = german_section(heading);
+        assert!(formal_words(section).is_empty(), "{heading}: {:?}", formal_words(section));
+        assert!(section.contains("deine") || section.contains("Deine") || section.contains("dein "), "{heading} has no word in the du form: the check would pass on nothing");
+    }
+}
+
+#[test]
+fn the_check_for_the_formal_address_finds_sie_and_ihr_and_leaves_du_alone() {
+    assert_eq!(formal_words("Prüfen Sie Ihren Server. Dein Server."), vec!["Sie", "Ihren"]);
+    assert!(formal_words("Prüfe deinen Server und sieh nach.").is_empty());
+}

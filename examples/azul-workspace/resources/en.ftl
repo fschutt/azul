@@ -2587,6 +2587,9 @@ azworkspace-vmp-busy-order = Sending the order
 azworkspace-vmp-busy-look = Looking at your orders
 azworkspace-vmp-busy-watch = Looking at the order page
 azworkspace-vmp-busy-forget = Removing the token
+
+## Mail: outgoing mail through a relay and the reputation of the server (ws_mail_relay.rs, ws_mail_reputation.rs)
+
 # Mail: the relay of a domain ("Outgoing mail"), on the Sending tab
 azworkspace-relay-title = Outgoing mail of { $domain }
 azworkspace-relay-direct = Your server sends the mail of this domain directly.
@@ -2640,3 +2643,20 @@ azworkspace-relay-switch-note = "Switch on" tests the relay first. Only when the
 azworkspace-relay-plan-unsafe = A value of the relay cannot be put into the setting safely. Nothing was changed.
 azworkspace-relay-apply-failed = Your server did not accept the relay setting: { $detail }
 azworkspace-port25-use-relay = Use a relay instead
+
+# Mail: the Reputation tab
+azworkspace-view-reputation = Reputation
+azworkspace-busy-reputation = Looking at the reputation of your server
+azworkspace-rep-title = Reputation of { $domain }
+azworkspace-rep-intro = Mail providers look at your server before they let your mail into the inbox. This is what they can see, and what you can do about it.
+azworkspace-rep-not-looked = Not checked yet. The records come from the last DNS check. The reverse name, the block lists and the delivery rates need a look from your server.
+azworkspace-rep-need-server = Set up the mail server first. The look is made from that server.
+azworkspace-rep-look-failed = Your server could not be asked for the block lists and the delivery rates.
+azworkspace-rep-relay-note = This domain sends through a relay. The mail leaves from the addresses of the relay, so the reverse name and the address lists of your server do not matter.
+azworkspace-rep-no-ip = Azlin does not know the public address of your server yet. The reverse name and the block lists of the address are left out.
+azworkspace-rep-fix-dns = Open the DNS records
+azworkspace-rep-open-list = Open the page of { $list }
+azworkspace-rep-cards-title = Where the big providers show your reputation
+azworkspace-rep-cards-note = Azlin does not sign in there for you. You open the page and sign in yourself.
+azworkspace-rep-card-open = Open { $title }
+azworkspace-rep-card-unverified = Azlin has not read this page. The address may have changed.

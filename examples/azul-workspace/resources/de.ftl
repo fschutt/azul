@@ -2401,7 +2401,7 @@ azworkspace-busy-port25-send = Das Ticket wird gesendet
 azworkspace-port25-title = Kann dieser Server E-Mails senden?
 azworkspace-port25-not-looked = Noch nicht geprüft.
 azworkspace-port25-not-looked-note = Azlin verbindet sich mit deinem Server und probiert Port 25 einiger großer Mailserver aus. Es sendet keine E-Mail.
-azworkspace-port25-why = Die meisten Anbieter sperren den ausgehenden Port 25 bei einem neuen Server. Das stoppt Spam. Sie öffnen ihn, wenn du darum bittest.
+azworkspace-port25-why = Die meisten Anbieter sperren den ausgehenden Port 25 bei einem neuen Server. Das stoppt Spam. Die Anbieter öffnen ihn, wenn du darum bittest.
 azworkspace-port25-which = Wo läuft dein Server?
 azworkspace-port25-change = Anderer Anbieter
 azworkspace-port25-asks = Der Anbieter verlangt:
@@ -2587,6 +2587,9 @@ azworkspace-vmp-busy-order = Bestellung wird gesendet
 azworkspace-vmp-busy-look = Bestellungen werden angesehen
 azworkspace-vmp-busy-watch = Bestellseite wird angesehen
 azworkspace-vmp-busy-forget = Token wird entfernt
+
+## Mail: ausgehende E-Mails über ein Relay und der Ruf des Servers (ws_mail_relay.rs, ws_mail_reputation.rs)
+
 # Mail: das Relay einer Domain ("Ausgehende E-Mails"), im Tab Senden
 azworkspace-relay-title = Ausgehende E-Mails von { $domain }
 azworkspace-relay-direct = Dein Server sendet die E-Mails dieser Domain direkt.
@@ -2640,3 +2643,20 @@ azworkspace-relay-switch-note = "Einschalten" testet das Relay zuerst. Nur wenn 
 azworkspace-relay-plan-unsafe = Ein Wert des Relays lässt sich nicht sicher in die Einstellung übernehmen. Es wurde nichts geändert.
 azworkspace-relay-apply-failed = Dein Server hat die Relay-Einstellung nicht angenommen: { $detail }
 azworkspace-port25-use-relay = Stattdessen ein Relay nutzen
+
+# Mail: der Tab Ruf
+azworkspace-view-reputation = Ruf
+azworkspace-busy-reputation = Der Ruf deines Servers wird angesehen
+azworkspace-rep-title = Ruf von { $domain }
+azworkspace-rep-intro = Mail-Anbieter sehen sich deinen Server an, bevor sie deine E-Mails in den Posteingang lassen. Das können sie sehen, und das kannst du dagegen tun.
+azworkspace-rep-not-looked = Noch nicht geprüft. Die Einträge stammen von der letzten DNS-Prüfung. Für den Reverse-Namen, die Sperrlisten und die Zustellraten braucht es einen Blick von deinem Server aus.
+azworkspace-rep-need-server = Richte zuerst den Mailserver ein. Der Blick wird von diesem Server aus gemacht.
+azworkspace-rep-look-failed = Dein Server konnte nach den Sperrlisten und den Zustellraten nicht gefragt werden.
+azworkspace-rep-relay-note = Diese Domain sendet über ein Relay. Die E-Mails verlassen das Netz von den Adressen des Relays aus. Der Reverse-Name und die Adresslisten deines Servers spielen deshalb keine Rolle.
+azworkspace-rep-no-ip = Azlin kennt die öffentliche Adresse deines Servers noch nicht. Der Reverse-Name und die Sperrlisten der Adresse bleiben weg.
+azworkspace-rep-fix-dns = DNS-Einträge öffnen
+azworkspace-rep-open-list = Seite von { $list } öffnen
+azworkspace-rep-cards-title = Wo die großen Anbieter deinen Ruf zeigen
+azworkspace-rep-cards-note = Azlin meldet sich dort nicht für dich an. Du öffnest die Seite und meldest dich selbst an.
+azworkspace-rep-card-open = { $title } öffnen
+azworkspace-rep-card-unverified = Azlin hat diese Seite nicht gelesen. Die Adresse kann sich geändert haben.

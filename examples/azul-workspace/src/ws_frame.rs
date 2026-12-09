@@ -243,6 +243,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Sync => crate::ws_sync::page(m, app),
         View::Sending => crate::ws_mail_sending::page(m, app),
         View::Order => crate::ws_vm_page::page(m, app),
+        View::Reputation => crate::ws_mail_reputation::page(m, app),
         View::People | View::Groups | View::Permissions => crate::ws_people::page(m, app),
         View::Runners | View::Secrets | View::Agents | View::Compute => crate::ws_runners_ui::page(m, app),
         View::Pages | View::PagesVms | View::Links => crate::ws_pages_ui::page(m, app),

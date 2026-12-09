@@ -159,6 +159,18 @@ The sheet Send through a relay on the Sending tab of Mail on a desktop window (1
 6. The test says the relay refused the login and to paste the key again; nothing is changed
 7. The server cannot be reached: the sheet says so in words, nothing was tested and nothing is changed
 
+## workspace_desktop_mail_reputation
+
+The Reputation tab of Mail on a desktop window (1280 x 800, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.
+
+1. Reputation before a look: what the DNS rows say, Not checked yet, Check now, and the two cards that open Gmail Postmaster Tools and Microsoft SNDS
+2. A look found nothing wrong: the reverse name is confirmed, no block list names the server, the mail is delivered and sent over a protected connection
+3. Spamhaus lists the address and many mails bounce: each finding has its calm tip, the page of the list opens on request, and the missing SPF row has the button to the DNS records
+4. The address has no reverse name: the finding says that only the company that hosts the server can set it, so it has no button
+5. The reverse name does not give the address back, one list refuses the question (that is not a listing) and the server is too new for a delivery rate: warnings, no alarm
+6. The domain sends through a relay: the page says the address checks do not matter, and warming up is the job of the relay
+7. The server could not be asked: the page says so, the reverse name still shows, and no block list or delivery rate is made up
+
 ## workspace_desktop_people
 
 The People section on a desktop window (1280 x 800, flora): the people of the workspace, each with a role, the groups they were put into and the state of the mailbox; the person who is chosen is shown on the right with what the role allows and the button that removes them. A role is changed with a second press that says what the person may then do and what not. Then the same page with nobody in the workspace.
@@ -446,6 +458,18 @@ The sheet Send through a relay on the Sending tab of Mail on the phone's layout 
 5. The test says the server cannot reach the relay on this port and what to try; nothing is changed
 6. The test says the relay refused the login and to paste the key again; nothing is changed
 7. The server cannot be reached: the sheet says so in words, nothing was tested and nothing is changed
+
+## workspace_phone_mail_reputation
+
+The Reputation tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.
+
+1. Reputation before a look: what the DNS rows say, Not checked yet, Check now, and the two cards that open Gmail Postmaster Tools and Microsoft SNDS
+2. A look found nothing wrong: the reverse name is confirmed, no block list names the server, the mail is delivered and sent over a protected connection
+3. Spamhaus lists the address and many mails bounce: each finding has its calm tip, the page of the list opens on request, and the missing SPF row has the button to the DNS records
+4. The address has no reverse name: the finding says that only the company that hosts the server can set it, so it has no button
+5. The reverse name does not give the address back, one list refuses the question (that is not a listing) and the server is too new for a delivery rate: warnings, no alarm
+6. The domain sends through a relay: the page says the address checks do not matter, and warming up is the job of the relay
+7. The server could not be asked: the page says so, the reverse name still shows, and no block list or delivery rate is made up
 
 ## workspace_phone_people
 

@@ -436,6 +436,9 @@ impl SshTransport for SampleSsh {
             let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
             return said(format!("AZ-TEST-SENT=1\nAZ-TEST-ARRIVED={nonce}\nAZ-TEST-WAITED=2\n"));
         }
+        if script.contains("AZ-DNSBL=") || script.contains("AZ-DELIVERY=") {
+            return crate::ws_mail_fakes::reputation_answer(script, &target.host).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
+        }
         if script.contains("AZPROBE") {
             return crate::ws_mail_fakes::relay_look_answer(self.relay, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
