@@ -43,7 +43,7 @@ microdns = "0.1"
 # provider and the Mozilla roots.
 lettre = { version = "0.11.23", default-features = false, features = ["smtp-transport", "rustls-no-provider", "webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0" }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.2" }
 # The Mozilla roots when the host hands in no set of its own (tls.rs); in Cargo.lock already.
 webpki-roots = "1.0"
 
