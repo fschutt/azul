@@ -12,6 +12,7 @@
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
+//! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
@@ -28,6 +29,7 @@ pub mod limits;
 pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
+pub mod stalwart_ssh;
 pub mod words;
 
 #[cfg(test)]
@@ -46,5 +48,7 @@ mod ssh_keys_tests;
 mod ssh_tests;
 #[cfg(test)]
 mod stalwart_plan_tests;
+#[cfg(test)]
+mod stalwart_ssh_tests;
 #[cfg(test)]
 mod words_tests;

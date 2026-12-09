@@ -1,0 +1,344 @@
+//! The install engine: runs the plan of [`crate::stalwart_plan`] on a server over SSH, one visible
+//! step at a time, and looks at the server afterwards.
+//!
+//! Every step is safe to run again, so "resume" is "run the steps that are not done". Each step
+//! reports before and after ([`Event`]); the state of the install is the model's [`Install`], which
+//! the caller saves after every event. The last step reads the real state of the server instead of
+//! trusting what the steps said.
+//!
+//! No secret leaves through a problem or a log: what a failed command printed is cut to one line
+//! and blanked of the administrator's secret before it becomes words.
+
+use std::{
+    net::{TcpStream, ToSocketAddrs},
+    time::Duration,
+};
+
+use crate::{
+    admin_model::{Install, StepStatus},
+    checks::{worst, Check, Level},
+    dns_records::DkimKey,
+    limits::Limits,
+    ssh::{Output, SshTransport, Target},
+    stalwart_plan::{
+        acme_plan, apply_script, domain_id, domains_script, health_checks, health_script, host_checks, keys_of, mailbox_plan,
+        mailbox_script, parse_acme_providers, parse_domains, parse_health, parse_probe, parse_state, probe_script, restart_script, script_for, triple_for, undo_script,
+        values, HealthReport, HostReport, Secret, Spec, StepId, StepState, MAIL_PORTS,
+    },
+    words::{redact, Outcome, Words},
+};
+
+/// What happens to a step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    Started,
+    Done(StepState),
+    Failed(Words),
+}
+
+/// What the host check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostCheck {
+    pub report: HostReport,
+    pub checks: Vec<Check>,
+}
+
+impl HostCheck {
+    /// Nothing stops the install.
+    #[must_use]
+    pub fn can_install(&self) -> bool {
+        worst(&self.checks) < Level::Fail
+    }
+}
+
+/// What the install left: the real state of the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub health: HealthReport,
+    pub checks: Vec<Check>,
+    /// The id of the domain on the server.
+    pub domain_id: String,
+    /// The keys the server signs this domain's mail with.
+    pub keys: Vec<DkimKey>,
+    pub version: String,
+}
+
+/// Whether a port of a server answers, asked from this computer.
+pub trait Reach: Send + Sync {
+    fn can_connect(&self, host: &str, port: u16) -> bool;
+}
+
+/// The real thing: a TCP connection with a time limit.
+#[derive(Clone, Debug)]
+pub struct TcpReach {
+    pub timeout: Duration,
+}
+
+impl Default for TcpReach {
+    fn default() -> TcpReach {
+        TcpReach { timeout: Duration::from_secs(4) }
+    }
+}
+
+impl Reach for TcpReach {
+    fn can_connect(&self, host: &str, port: u16) -> bool {
+        (host, port)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut addresses| addresses.next())
+            .is_some_and(|address| TcpStream::connect_timeout(&address, self.timeout).is_ok())
+    }
+}
+
+/// What a server looks like from here and from inside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Health {
+    pub report: HealthReport,
+    pub checks: Vec<Check>,
+}
+
+fn timeout(limits: &Limits, seconds: u64) -> Duration {
+    Duration::from_secs(seconds.min(limits.command_seconds.max(1)))
+}
+
+/// The last line of what a command said, cut to 160 characters and blanked of `secrets`.
+fn last_line(text: &str, secrets: &[&str]) -> String {
+    let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let cut: String = line.chars().take(160).collect();
+    redact(&cut, secrets)
+}
+
+/// What a failed step says, in words. The scripts print `AZ-ERROR=code` for the failures they know.
+fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> Words {
+    let error = values(&output.stderr, "AZ-ERROR", 120).into_iter().next_back().unwrap_or("");
+    let (code, rest) = error.split_once(':').unwrap_or((error, ""));
+    let rest = redact(rest.trim(), secrets);
+    match code {
+        "checksum" => Words::new("azworkspace-install-checksum").arg("file", rest),
+        "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
+        "recovery-mode-not-up" => Words::new("azworkspace-install-recovery"),
+        "archive" => Words::new("azworkspace-install-archive"),
+        _ => {
+            let (detail, _) = crate::limits::cap_text(&last_line(&output.stderr, secrets), limits.name_chars * 2, "azworkspace-limit-name");
+            let step_words = step.name();
+            Words::new("azworkspace-install-failed").arg("step", step_words).arg("code", output.code).arg("detail", detail)
+        }
+    }
+}
+
+/// Runs one script and returns what it printed; a nonzero exit is a failure in words.
+fn run_step(
+    ssh: &dyn SshTransport,
+    target: &Target,
+    step: StepId,
+    script: &str,
+    seconds: u64,
+    secrets: &[&str],
+    limits: &Limits,
+) -> Outcome<Output> {
+    let output = ssh.run(target, script, timeout(limits, seconds))?;
+    if output.code == 0 {
+        Ok(output)
+    } else {
+        Err(failure(step, &output, secrets, limits))
+    }
+}
+
+/// Signs in, looks at the server and says whether the install can go on. Nothing is changed.
+///
+/// # Errors
+///
+/// The connection fails (the words of [`crate::ssh`]).
+pub fn check_host(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outcome<HostCheck> {
+    let probe = probe_script();
+    let output = ssh.run(target, &probe, timeout(limits, 120))?;
+    if output.code != 0 {
+        return Err(Words::new("azworkspace-install-failed").arg("step", StepId::HostCheck.name()).arg("code", output.code).arg("detail", last_line(&output.stderr, &[])));
+    }
+    let report = parse_probe(&output.stdout, limits);
+    let checks = host_checks(&report);
+    Ok(HostCheck { report, checks })
+}
+
+/// Runs the steps of the install that are not done: download, service, configure, firewall,
+/// verify. `host` is what [`check_host`] found; a server with a blocker is refused before any step
+/// runs. `install` records every step, and `on_event` is told before and after each one (the
+/// caller saves the model there).
+///
+/// # Errors
+///
+/// The host cannot take the install (`azworkspace-install-blocked`), a step fails (its words; the
+/// step is `Failed` in `install` and the later ones stay `Pending`), or the server is not as it
+/// should be after the steps (`azworkspace-install-not-running`, `azworkspace-install-no-keys`).
+pub fn install(
+    ssh: &dyn SshTransport,
+    target: &Target,
+    spec: &Spec,
+    host: &HostCheck,
+    install: &mut Install,
+    limits: &Limits,
+    on_event: &mut dyn FnMut(StepId, &Event),
+) -> Outcome<Installed> {
+    if let Some(blocker) = host.checks.iter().find(|c| c.level == Level::Fail) {
+        return Err(Words::new("azworkspace-install-blocked").arg("why", &blocker.id));
+    }
+    let triple = triple_for(&host.report.arch)?;
+    let secret = spec.admin.expose();
+    install.release = spec.release.clone();
+    install.set(StepId::Connect, StepStatus::Done(StepState::Unchanged));
+    install.set(StepId::HostCheck, StepStatus::Done(StepState::Unchanged));
+    let mut installed: Option<Installed> = None;
+    for step in [StepId::Download, StepId::Service, StepId::Configure, StepId::Firewall, StepId::Verify] {
+        // a step that is done is not run again; the last one always looks at the real server
+        if step != StepId::Verify && matches!(install.status(step), StepStatus::Done(_)) {
+            continue;
+        }
+        install.set(step, StepStatus::Running);
+        on_event(step, &Event::Started);
+        let result = run_install_step(ssh, target, spec, step, triple, secret, limits);
+        match result {
+            Ok((state, found)) => {
+                install.set(step, StepStatus::Done(state));
+                on_event(step, &Event::Done(state));
+                if found.is_some() {
+                    installed = found;
+                }
+            }
+            Err(words) => {
+                install.set(step, StepStatus::Failed(words.clone()));
+                on_event(step, &Event::Failed(words.clone()));
+                return Err(words);
+            }
+        }
+    }
+    let installed = installed.ok_or_else(|| Words::new("azworkspace-install-not-running"))?;
+    install.version = Some(installed.version.clone());
+    Ok(installed)
+}
+
+fn run_install_step(
+    ssh: &dyn SshTransport,
+    target: &Target,
+    spec: &Spec,
+    step: StepId,
+    triple: &str,
+    secret: &str,
+    limits: &Limits,
+) -> Outcome<(StepState, Option<Installed>)> {
+    let secrets = [secret];
+    let script = script_for(step, spec, triple)?;
+    let seconds = if step == StepId::Verify { 180 } else { limits.command_seconds };
+    let output = run_step(ssh, target, step, &script.script, seconds, &secrets, limits)?;
+    if step != StepId::Verify {
+        return Ok((parse_state(&output.stdout), None));
+    }
+    let report = parse_health(&output.stdout, limits);
+    if report.service != "active" || report.ready != 200 {
+        return Err(Words::new("azworkspace-install-not-running").arg("state", if report.service.is_empty() { "unknown" } else { &report.service }));
+    }
+    let id = domain_id(&report, &spec.domain).ok_or_else(|| Words::new("azworkspace-install-no-keys"))?.to_string();
+    let keys = keys_of(&report, &id);
+    if keys.is_empty() {
+        return Err(Words::new("azworkspace-install-no-keys"));
+    }
+    let checks = health_checks(&report);
+    let version = report.version.clone();
+    Ok((StepState::Changed, Some(Installed { health: report, checks, domain_id: id, keys, version })))
+}
+
+/// Looks at a running server: from inside (the service, its ports, the disk, the certificate) and
+/// from here (whether the mail ports answer). What cannot be told from here is a warning, never
+/// "down": many home networks block port 25.
+///
+/// # Errors
+///
+/// The connection fails.
+pub fn health(ssh: &dyn SshTransport, target: &Target, spec: &Spec, reach: &dyn Reach, limits: &Limits) -> Outcome<Health> {
+    let output = run_step(ssh, target, StepId::Verify, &health_script(spec, false), 120, &[spec.admin.expose()], limits)?;
+    let report = parse_health(&output.stdout, limits);
+    let mut checks = health_checks(&report);
+    if report.service == "active" {
+        for (port, name) in &MAIL_PORTS {
+            if matches!(*port, 80) {
+                continue;
+            }
+            let open = reach.can_connect(&target.host, *port);
+            let words = if open {
+                Words::new("azworkspace-check-reachable").arg("port", port).arg("name", name)
+            } else {
+                Words::new("azworkspace-check-unreachable").arg("port", port).arg("name", name)
+            };
+            checks.push(Check::new(&format!("reach-{port}"), if open { Level::Ok } else { Level::Warn }, words));
+        }
+    }
+    Ok(Health { report, checks })
+}
+
+/// Makes the mailbox `local_part@domain` on the server (or sets its password when it is there).
+///
+/// # Errors
+///
+/// The connection fails, the domain is not on the server (`azworkspace-mail-no-domain`), or the
+/// server refuses (`azworkspace-mail-failed`).
+pub fn create_mailbox(ssh: &dyn SshTransport, target: &Target, domain: &str, local_part: &str, password: &Secret, limits: &Limits) -> Outcome<()> {
+    let secrets = [password.expose()];
+    let listing = run_step(ssh, target, StepId::Configure, &domains_script(), 120, &secrets, limits)?;
+    let domains = parse_domains(&listing.stdout, limits);
+    let id = domains
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case(domain))
+        .map(|(id, _)| id.as_str())
+        .ok_or_else(|| Words::new("azworkspace-mail-no-domain").arg("domain", domain))?;
+    let plan = mailbox_plan(local_part, id, password);
+    let script = mailbox_script(&plan).ok_or_else(|| Words::new("azworkspace-install-script-unsafe"))?;
+    let output = ssh.run(target, &script, timeout(limits, 120))?;
+    if output.code != 0 {
+        return Err(Words::new("azworkspace-mail-failed").arg("address", format!("{local_part}@{domain}")).arg("detail", last_line(&output.stderr, &secrets)));
+    }
+    Ok(())
+}
+
+/// Tells the server to ask for the domain's certificate by itself. Call it when the domain's names
+/// point at the server: the authority checks that.
+///
+/// # Errors
+///
+/// The connection fails, or the server refuses the plan (`azworkspace-install-failed`).
+pub fn enable_certificate(ssh: &dyn SshTransport, target: &Target, spec: &Spec, contact: &str, limits: &Limits) -> Outcome<StepState> {
+    let secrets = [spec.admin.expose()];
+    let listing = run_step(ssh, target, StepId::Configure, &domains_script(), 120, &secrets, limits)?;
+    let existing = parse_acme_providers(&listing.stdout, limits).into_iter().find(|(_, directory)| *directory == spec.acme_directory).map(|(id, _)| id);
+    let plan = acme_plan(spec, existing.as_deref(), contact);
+    let script = apply_script(&plan).ok_or_else(|| Words::new("azworkspace-install-script-unsafe"))?;
+    let output = run_step(ssh, target, StepId::Configure, &script, 180, &secrets, limits)?;
+    Ok(parse_state(&output.stdout))
+}
+
+/// Starts the service again.
+///
+/// # Errors
+///
+/// The connection fails or the service does not start.
+pub fn restart(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outcome<()> {
+    run_step(ssh, target, StepId::Verify, &restart_script(), 120, &[], limits).map(|_| ())
+}
+
+/// Opens the mail ports in the server's firewall, when it has one that is on.
+///
+/// # Errors
+///
+/// The connection fails or the firewall refuses.
+pub fn open_ports(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits) -> Outcome<StepState> {
+    let script = script_for(StepId::Firewall, spec, "")?;
+    let output = run_step(ssh, target, StepId::Firewall, &script.script, 120, &[spec.admin.expose()], limits)?;
+    Ok(parse_state(&output.stdout))
+}
+
+/// Stops the service and takes its unit away. The mail and the data stay on the server.
+///
+/// # Errors
+///
+/// The connection fails.
+pub fn undo(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outcome<()> {
+    run_step(ssh, target, StepId::Service, &undo_script(), 120, &[], limits).map(|_| ())
+}
