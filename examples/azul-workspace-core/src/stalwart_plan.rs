@@ -290,7 +290,7 @@ const MAKE_SECRET: &str = "make_secret() { head -c 24 /dev/urandom | od -An -tx1
 pub const PASSWORD_PLACEHOLDER: &str = "@@PASSWORD@@";
 
 /// The first lines of every script: `$SUDO` is empty for root and `sudo -n` for another user.
-const PRELUDE: &str = "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n";
+pub(crate) const PRELUDE: &str = "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n";
 
 /// The tool, run on the server with the administrator's secret from its file (never from an
 /// argument).
@@ -337,6 +337,46 @@ for p in apt-get dnf; do command -v "$p" >/dev/null 2>&1 && { echo "PACKAGES=$p"
 $SUDO ss -ltnpH 2>/dev/null | awk '{ print "LISTEN=" $4 " " $NF }'
 echo "INSTALLED=$(/opt/stalwart/bin/stalwart --version 2>/dev/null | head -1)"
 echo "SERVICE=$(systemctl is-active stalwart.service 2>/dev/null || true)"
+"#;
+
+/// Shell functions the steps that write files share. They read `MODE`, `SUDO`, `TMP` and the
+/// counters `CHANGED`, `MISSING` and `DRIFT` (set to 0 before the first call). A look reports what
+/// would be done and does none of it. `put` takes its text from a FILE (`put ... < file`): a pipe
+/// would run it in a subshell and lose the counters.
+pub(crate) const FILE_FUNCTIONS: &str = r#"want_dir() {
+  # want_dir <mode> <owner> <group> <path>...: a folder with that mode and owner; a look only reports
+  mode=$1; owner=$2; group=$3; shift 3
+  for d in "$@"; do
+    if [ "${MODE:-apply}" = check ]; then
+      if ! $SUDO test -d "$d"; then
+        echo "AZ-MISSING=dir:$d"; MISSING=$((MISSING + 1))
+      elif [ "$($SUDO stat -c '%a %U:%G' "$d" 2>/dev/null || true)" != "${mode#0} $owner:$group" ]; then
+        echo "AZ-DRIFT=dir:$d"; DRIFT=$((DRIFT + 1))
+      fi
+    else
+      $SUDO install -d -m "$mode" -o "$owner" -g "$group" "$d"
+    fi
+  done
+}
+put() {
+  # put <mode> <owner:group> <file>: the new text is on the standard input; the file is written only when it differs
+  cat > "$TMP/new"
+  if ! $SUDO test -f "$3"; then
+    if [ "${MODE:-apply}" = check ]; then
+      echo "AZ-MISSING=file:$3"; MISSING=$((MISSING + 1))
+    else
+      $SUDO install -m "$1" -o "${2%%:*}" -g "${2##*:}" "$TMP/new" "$3"
+      CHANGED=1
+    fi
+  elif ! $SUDO cmp -s "$TMP/new" "$3" || [ "$($SUDO stat -c '%a %U:%G' "$3" 2>/dev/null || true)" != "${1#0} $2" ]; then
+    if [ "${MODE:-apply}" = check ]; then
+      echo "AZ-DRIFT=file:$3"; DRIFT=$((DRIFT + 1))
+    else
+      $SUDO install -m "$1" -o "${2%%:*}" -g "${2##*:}" "$TMP/new" "$3"
+      CHANGED=1
+    fi
+  fi
+}
 "#;
 
 const DOWNLOAD: &str = r#"@@PRELUDE@@VER=@@VERSION@@
@@ -430,44 +470,10 @@ if ! id -u stalwart >/dev/null 2>&1; then
   fi
   CHANGED=1
 fi
-want_dir() {
-  # want_dir <mode> <owner> <group> <path>...: a folder with that mode and owner; a look only reports
-  mode=$1; owner=$2; group=$3; shift 3
-  for d in "$@"; do
-    if [ "${MODE:-apply}" = check ]; then
-      if ! $SUDO test -d "$d"; then
-        echo "AZ-MISSING=dir:$d"; MISSING=$((MISSING + 1))
-      elif [ "$($SUDO stat -c '%a %U:%G' "$d" 2>/dev/null || true)" != "${mode#0} $owner:$group" ]; then
-        echo "AZ-DRIFT=dir:$d"; DRIFT=$((DRIFT + 1))
-      fi
-    else
-      $SUDO install -d -m "$mode" -o "$owner" -g "$group" "$d"
-    fi
-  done
-}
-want_dir 0750 stalwart stalwart /var/lib/stalwart /var/lib/stalwart/data
+@@FILE_FUNCTIONS@@want_dir 0750 stalwart stalwart /var/lib/stalwart /var/lib/stalwart/data
 want_dir 0750 root stalwart /etc/stalwart /etc/stalwart/tls
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-put() {
-  # put <mode> <owner:group> <file>: the new text is on the standard input; the file is written only when it differs
-  cat > "$TMP/new"
-  if ! $SUDO test -f "$3"; then
-    if [ "${MODE:-apply}" = check ]; then
-      echo "AZ-MISSING=file:$3"; MISSING=$((MISSING + 1))
-    else
-      $SUDO install -m "$1" -o "${2%%:*}" -g "${2##*:}" "$TMP/new" "$3"
-      CHANGED=1
-    fi
-  elif ! $SUDO cmp -s "$TMP/new" "$3" || [ "$($SUDO stat -c '%a %U:%G' "$3" 2>/dev/null || true)" != "${1#0} $2" ]; then
-    if [ "${MODE:-apply}" = check ]; then
-      echo "AZ-DRIFT=file:$3"; DRIFT=$((DRIFT + 1))
-    else
-      $SUDO install -m "$1" -o "${2%%:*}" -g "${2##*:}" "$TMP/new" "$3"
-      CHANGED=1
-    fi
-  fi
-}
 # put reads its text from a file, not from a pipe: a pipe runs it in a subshell and the counters would be lost
 printf '%s\n' '{"@type":"RocksDb","path":"/var/lib/stalwart/data"}' > "$TMP/text"
 put 0640 root:stalwart /etc/stalwart/config.json < "$TMP/text"
@@ -802,7 +808,7 @@ pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> O
                 ("TRIPLE", &sh_quote(triple)),
             ],
         ),
-        StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET)]),
+        StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET), ("FILE_FUNCTIONS", FILE_FUNCTIONS)]),
         StepId::Configure => fill(
             CONFIGURE,
             &[

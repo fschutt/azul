@@ -1,0 +1,544 @@
+//! The files and programs of the mail to the drive on a server: what the steps `Deliver`, `Drive`
+//! and `SyncRule` write, in the shape that `azlin-deliver` and `azdrive` read (their contract is
+//! `examples/azlin-deliver/CONTRACT.md`).
+//!
+//! The core crate writes the two JSON files from the types here and does not depend on the two
+//! programs. A test in `azul-workspace-testbeds` reads the files with the programs' own types, so a
+//! field that drifts fails there. Every script is a look and an apply in one text (see
+//! [`crate::stalwart_plan::Mode`]); a look prints `AZ-STATE=` and the lines of what differs.
+//!
+//! The drive's upload credential lives in its own file that is read again before every pass, so a
+//! refresh rewrites one small file ([`credentials_script`]). `drive.json` holds no secret.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    limits::Limits,
+    stalwart_plan::{sh_quote, Mode, Secret, StepId, StepScript},
+    words::{Outcome, Words},
+};
+
+/// The programs and where they go.
+pub static PROGRAMS: [&str; 2] = ["azlin-deliver", "azdrive"];
+/// Where the programs are installed.
+pub static BIN_DIR: &str = "/usr/local/bin";
+/// The folder of the files the programs read: owner `azlin`, mode 0700.
+pub static ETC_DIR: &str = "/etc/azlin";
+/// The link to the drive (the `Drive` step).
+pub static DRIVE_FILE: &str = "/etc/azlin/drive.json";
+/// The upload credential of the drive (rewritten when it changes).
+pub static CREDENTIALS_FILE: &str = "/etc/azlin/drive.credentials.json";
+/// The rules of the sync (the `SyncRule` step).
+pub static RULES_FILE: &str = "/etc/azlin/rules.json";
+/// The format version of `drive.json` and `rules.json` this crate writes.
+pub const FILE_VERSION: u32 = 1;
+/// A delay is cut to 30 days (the contract's cap).
+pub const MAX_DELAY_SECONDS: u64 = 30 * 24 * 3600;
+/// The largest program the app downloads to a server: 256 MiB.
+pub const MAX_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
+
+use crate::stalwart_plan::{FILE_FUNCTIONS, PRELUDE};
+
+/// One program at a pinned version, for one CPU. The table comes from the release of the two
+/// programs; the checksum is pinned in the app, so a download that differs is refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerBinary {
+    /// `azlin-deliver` or `azdrive`.
+    pub name: String,
+    /// `0.1.0`.
+    pub version: String,
+    /// `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`.
+    pub target: String,
+    /// The address of the file (https).
+    pub url: String,
+    /// The SHA-256 of the file, 64 hexadecimal digits.
+    pub sha256: String,
+    pub size: u64,
+}
+
+impl ServerBinary {
+    fn check(&self) -> Outcome<()> {
+        let bad = |what: &str| Err(Words::new("azworkspace-deliver-binary-bad").arg("name", &self.name).arg("field", what));
+        if !PROGRAMS.contains(&self.name.as_str()) {
+            return bad("name");
+        }
+        let parts: Vec<&str> = self.version.split('.').collect();
+        if parts.len() != 3 || !parts.iter().all(|p| !p.is_empty() && p.len() <= 4 && p.bytes().all(|b| b.is_ascii_digit())) {
+            return bad("version");
+        }
+        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return bad("sha256");
+        }
+        if !self.url.starts_with("https://") || self.url.len() > 512 || !self.url.bytes().all(|b| b.is_ascii_graphic() && b != b'\'' && b != b'"' && b != b'\\' && b != b'`' && b != b'$') {
+            return bad("url");
+        }
+        if self.size == 0 || self.size > MAX_PROGRAM_BYTES {
+            return bad("size");
+        }
+        Ok(())
+    }
+}
+
+/// The script of the `Deliver` step for the programs of one CPU: the user `azlin`, its folders, the
+/// two programs at their pinned checksums, and the two units (the text each program prints with
+/// `print-unit`). The units are installed and not started.
+///
+/// # Errors
+///
+/// A binary is not valid (`azworkspace-deliver-binary-bad`), the list has not both programs once
+/// (`azworkspace-deliver-binaries`), or a binary is for another CPU than `triple`.
+pub fn deliver_script(binaries: &[ServerBinary], triple: &str, mode: Mode) -> Outcome<StepScript> {
+    let chosen: Vec<&ServerBinary> = PROGRAMS.iter().filter_map(|name| binaries.iter().find(|b| b.name == *name && b.target == triple)).collect();
+    if chosen.len() != PROGRAMS.len() {
+        return Err(Words::new("azworkspace-deliver-binaries").arg("target", triple));
+    }
+    for binary in &chosen {
+        binary.check()?;
+    }
+    let mut script = String::from(PRELUDE);
+    if mode == Mode::Check {
+        script.push_str("MODE=check\n");
+    }
+    script.push_str("CHANGED=0\nMISSING=0\nDRIFT=0\n");
+    script.push_str(FILE_FUNCTIONS);
+    script.push_str(
+        r#"TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+if ! id -u azlin >/dev/null 2>&1; then
+  if [ "${MODE:-apply}" = check ]; then
+    echo 'AZ-MISSING=user:azlin'
+    MISSING=$((MISSING + 1))
+  else
+    NOLOGIN=$(command -v nologin || echo /bin/false)
+    $SUDO useradd --system --home-dir /var/lib/azlin --shell "$NOLOGIN" azlin
+  fi
+  CHANGED=1
+fi
+want_dir 0755 azlin azlin /var/lib/azlin
+want_dir 0700 azlin azlin /etc/azlin /etc/azlin/mailboxes /var/lib/azlin/spool /var/lib/azlin/state
+"#,
+    );
+    script.push_str(
+        r#"fetch_program() {
+  # fetch_program <name> <url> <sha256>: download, compare with the pinned checksum, install
+  curl -fsSL --retry 3 --connect-timeout 20 --max-time 900 -o "$TMP/$1" "$2"
+  got=$(sha256sum "$TMP/$1" | awk '{ print $1 }')
+  if [ "$got" != "$3" ]; then echo "AZ-ERROR=checksum:$1" >&2; exit 21; fi
+  $SUDO install -m 0755 -o root -g root "$TMP/$1" "@@BIN@@/$1"
+  CHANGED=1
+}
+want_program() {
+  # want_program <name> <url> <sha256>
+  have=$($SUDO sha256sum "@@BIN@@/$1" 2>/dev/null | awk '{ print $1 }' || true)
+  if [ "$have" = "$3" ]; then return 0; fi
+  if [ "${MODE:-apply}" = check ]; then
+    if [ -n "$have" ]; then echo "AZ-DRIFT=binary:$1"; DRIFT=$((DRIFT + 1)); else echo "AZ-MISSING=binary:$1"; MISSING=$((MISSING + 1)); fi
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then echo 'AZ-ERROR=missing-tools: curl' >&2; exit 20; fi
+  fetch_program "$1" "$2" "$3"
+}
+want_unit() {
+  # want_unit <name> <sha256>: the unit is the text the program prints (when the program is the pinned one); it is not started here
+  if ! $SUDO test -x "@@BIN@@/$1" || [ "$($SUDO sha256sum "@@BIN@@/$1" 2>/dev/null | awk '{ print $1 }')" != "$2" ]; then
+    echo "AZ-MISSING=unit:$1"; MISSING=$((MISSING + 1)); return 0
+  fi
+  $SUDO "@@BIN@@/$1" print-unit > "$TMP/text"
+  put 0644 root:root "/etc/systemd/system/$1.service" < "$TMP/text"
+}
+"#
+        .replace("@@BIN@@", BIN_DIR)
+        .as_str(),
+    );
+    for binary in &chosen {
+        script.push_str(&format!("want_program {} {} {}\n", sh_quote(&binary.name), sh_quote(&binary.url), sh_quote(&binary.sha256.to_ascii_lowercase())));
+    }
+    for binary in &chosen {
+        script.push_str(&format!("want_unit {} {}\n", sh_quote(&binary.name), sh_quote(&binary.sha256.to_ascii_lowercase())));
+    }
+    script.push_str(&finish(true));
+    Ok(StepScript { id: StepId::Deliver, shown: script.clone(), script })
+}
+
+/// The last lines of a file step: a look prints its state; an apply reloads the units when `units`
+/// is set and a file changed, and prints `changed` or `unchanged`.
+fn finish(units: bool) -> String {
+    let reload = if units { "  $SUDO systemctl daemon-reload\n" } else { "" };
+    format!(
+        "if [ \"${{MODE:-apply}}\" = check ]; then\n  if [ \"$DRIFT\" -gt 0 ]; then echo 'AZ-STATE=drift'\n  elif [ \"$MISSING\" -gt 0 ]; then echo 'AZ-STATE=needed'\n  else echo 'AZ-STATE=unchanged'; fi\n  exit 0\nfi\nif [ \"$CHANGED\" = 1 ]; then\n{reload}  echo 'AZ-STATE=changed'\nelse\n  echo 'AZ-STATE=unchanged'\nfi\n"
+    )
+}
+
+/// The public drop key of the drive (the audit's header: a suite id and the key id).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropKey {
+    pub suite: u16,
+    /// The first 16 bytes of the SHA-384 of the bundle, 32 hexadecimal digits.
+    pub key_id: String,
+    /// The public bundle, in base64 (1600 bytes for suite 5).
+    pub public: String,
+}
+
+/// `drive.json`: how the server reaches the drive. It holds no secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveLink {
+    pub version: u32,
+    pub drive: String,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub path_style: bool,
+    /// Always null in the file the app writes: the credential is in [`CREDENTIALS_FILE`].
+    pub credentials: Option<serde_json::Value>,
+    pub credentials_file: Option<String>,
+    pub credentials_expire: Option<u64>,
+    pub drop: DropKey,
+}
+
+impl DriveLink {
+    /// A link with the credential in its own file.
+    #[must_use]
+    pub fn new(drive: &str, endpoint: &str, region: &str, bucket: &str, drop: DropKey) -> DriveLink {
+        DriveLink {
+            version: FILE_VERSION,
+            drive: drive.to_string(),
+            endpoint: endpoint.to_string(),
+            region: region.to_string(),
+            bucket: bucket.to_string(),
+            path_style: true,
+            credentials: None,
+            credentials_file: Some(CREDENTIALS_FILE.to_string()),
+            credentials_expire: None,
+            drop,
+        }
+    }
+
+    /// Checks every field and writes the file's text.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-drive-link-bad` with the field.
+    pub fn text(&self, limits: &Limits) -> Outcome<String> {
+        let bad = |field: &str| Err(Words::new("azworkspace-drive-link-bad").arg("field", field));
+        let word = |text: &str| !text.is_empty() && text.len() <= limits.name_chars && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
+        if self.version != FILE_VERSION {
+            return bad("version");
+        }
+        if !word(&self.drive) {
+            return bad("drive");
+        }
+        if !word(&self.bucket) {
+            return bad("bucket");
+        }
+        if !word(&self.region) {
+            return bad("region");
+        }
+        if !self.endpoint.starts_with("https://") || self.endpoint.len() > 256 || !self.endpoint.bytes().all(|b| b.is_ascii_graphic()) {
+            return bad("endpoint");
+        }
+        if self.drop.key_id.len() != 32 || !self.drop.key_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return bad("drop.key_id");
+        }
+        if self.drop.public.is_empty() || self.drop.public.len() > 8192 || !self.drop.public.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+            return bad("drop.public");
+        }
+        let mut text = serde_json::to_string_pretty(self).map_err(|_| Words::new("azworkspace-drive-link-bad").arg("field", "json"))?;
+        text.push('\n');
+        Ok(text)
+    }
+}
+
+/// The upload credential of the drive. It is a secret: it is never in a log or in a shown script.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DriveCredentials {
+    pub access_key_id: Secret,
+    pub secret_access_key: Secret,
+    pub session_token: Option<Secret>,
+    /// Unix seconds: when the credential stops working.
+    pub expires: u64,
+}
+
+impl std::fmt::Debug for DriveCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DriveCredentials(***)")
+    }
+}
+
+impl DriveCredentials {
+    /// The text of the credential file, in the shape of `drive.json`'s `credentials` plus the expiry.
+    fn text(&self) -> Outcome<String> {
+        let piece = |s: &Secret| s.expose().to_string();
+        let value = serde_json::json!({
+            "version": FILE_VERSION,
+            "access_key_id": piece(&self.access_key_id),
+            "secret_access_key": piece(&self.secret_access_key),
+            "session_token": self.session_token.as_ref().map(piece),
+            "credentials_expire": self.expires,
+        });
+        let mut text = serde_json::to_string_pretty(&value).map_err(|_| Words::new("azworkspace-drive-link-bad").arg("field", "credentials"))?;
+        text.push('\n');
+        Ok(text)
+    }
+}
+
+/// A file written by `put` from a text on a heredoc. The marker cannot be in the text.
+fn heredoc(marker: &str, text: &str) -> Outcome<String> {
+    if text.lines().any(|l| l.trim() == marker) {
+        return Err(Words::new("azworkspace-install-script-unsafe"));
+    }
+    Ok(format!("cat > \"$TMP/text\" <<'{marker}'\n{text}{marker}\n"))
+}
+
+/// The script of the `Drive` step: writes `drive.json` (and, when `credentials` are given, their
+/// file) and starts the two units. A look compares the file with what would be written, looks at
+/// the expiry of the credential and at whether the units run.
+///
+/// The shown text has the credential blanked. The credential is never an argument of a command.
+///
+/// # Errors
+///
+/// The link is not valid ([`DriveLink::text`]).
+pub fn drive_script(link: &DriveLink, credentials: Option<&DriveCredentials>, now: u64, mode: Mode, limits: &Limits) -> Outcome<StepScript> {
+    // a look never carries the credential: the file is judged by its expiry only
+    let credentials = if mode == Mode::Check { None } else { credentials };
+    let link_text = link.text(limits)?;
+    let build = |credential_text: Option<String>| -> Outcome<String> {
+        let mut script = String::from(PRELUDE);
+        if mode == Mode::Check {
+            script.push_str("MODE=check\n");
+        }
+        script.push_str("CHANGED=0\nMISSING=0\nDRIFT=0\n");
+        script.push_str(FILE_FUNCTIONS);
+        script.push_str("TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\n");
+        script.push_str(&heredoc("AZLIN_DRIVE_LINK", &link_text)?);
+        script.push_str(&format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n", sh_quote(DRIVE_FILE)));
+        if let Some(text) = credential_text {
+            script.push_str(&heredoc("AZLIN_DRIVE_CREDENTIALS", &text)?);
+            script.push_str(&format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n", sh_quote(CREDENTIALS_FILE)));
+        } else {
+            script.push_str(&credential_look(now));
+        }
+        script.push_str(
+            "for u in azlin-deliver azdrive; do\n  if [ \"${MODE:-apply}\" = check ]; then\n    if ! $SUDO systemctl is-active --quiet \"$u.service\"; then echo \"AZ-MISSING=running:$u\"; MISSING=$((MISSING + 1)); fi\n  elif [ \"$CHANGED\" = 1 ]; then\n    $SUDO systemctl enable \"$u.service\" >/dev/null 2>&1\n    $SUDO systemctl restart \"$u.service\"\n  else\n    $SUDO systemctl enable --now \"$u.service\" >/dev/null 2>&1\n  fi\ndone\n",
+        );
+        script.push_str(&finish(false));
+        Ok(script)
+    };
+    let real = build(credentials.map(DriveCredentials::text).transpose()?)?;
+    let shown = build(credentials.map(|_| "{\n  \"credentials\": \"***\"\n}\n".to_string()))?;
+    Ok(StepScript { id: StepId::Drive, script: real, shown })
+}
+
+/// The part of a look that reads the expiry of the credential file.
+fn credential_look(now: u64) -> String {
+    format!(
+        "if [ \"${{MODE:-apply}}\" = check ]; then\n  if ! $SUDO test -f {file}; then\n    echo 'AZ-MISSING=file:{file_plain}'; MISSING=$((MISSING + 1))\n  else\n    EXP=$($SUDO sed -n 's/.*\"credentials_expire\": *\\([0-9][0-9]*\\).*/\\1/p' {file} | head -n 1)\n    if [ -z \"$EXP\" ] || [ \"$EXP\" -le {now} ]; then echo 'AZ-DRIFT=credentials:expired'; DRIFT=$((DRIFT + 1)); fi\n  fi\nfi\n",
+        file = sh_quote(CREDENTIALS_FILE),
+        file_plain = CREDENTIALS_FILE,
+    )
+}
+
+/// The script that only rewrites the credential file (the refresh every twelve hours, or when the
+/// user is asked for a new one). The programs read the file again before every pass.
+///
+/// # Errors
+///
+/// The credential cannot be written as text.
+pub fn credentials_script(credentials: &DriveCredentials) -> Outcome<StepScript> {
+    let mut script = String::from(PRELUDE);
+    script.push_str("CHANGED=0\nMISSING=0\nDRIFT=0\n");
+    script.push_str(FILE_FUNCTIONS);
+    script.push_str("TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\n");
+    let mut shown = script.clone();
+    script.push_str(&heredoc("AZLIN_DRIVE_CREDENTIALS", &credentials.text()?)?);
+    shown.push_str("cat > \"$TMP/text\" <<'AZLIN_DRIVE_CREDENTIALS'\n***\nAZLIN_DRIVE_CREDENTIALS\n");
+    let tail = format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n{}", sh_quote(CREDENTIALS_FILE), finish(false));
+    script.push_str(&tail);
+    shown.push_str(&tail);
+    Ok(StepScript { id: StepId::Drive, script, shown })
+}
+
+/// What happens to old mail when the rule is first written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backlog {
+    /// The user has not decided: old mail is neither copied nor deleted.
+    Undecided,
+    /// Old mail is copied and kept on the server.
+    Copy,
+    /// Old mail is copied, then deleted like new mail.
+    CopyDelete,
+}
+
+/// The sync rule of one mailbox.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailboxRule {
+    pub address: String,
+    pub login: String,
+    pub password_file: String,
+    pub delete_after_sync: bool,
+    pub delay_seconds: u64,
+    pub backlog: Backlog,
+}
+
+/// The path of the file that holds the password of `address` (the `Mailbox` step writes it).
+#[must_use]
+pub fn mailbox_secret_path(address: &str) -> String {
+    format!("{ETC_DIR}/mailboxes/{address}.secret")
+}
+
+impl MailboxRule {
+    /// A rule for `address`, which logs in with the address itself. Mail is deleted after it is in
+    /// the drive, after a day.
+    #[must_use]
+    pub fn new(address: &str) -> MailboxRule {
+        MailboxRule {
+            address: address.to_string(),
+            login: address.to_string(),
+            password_file: mailbox_secret_path(address),
+            delete_after_sync: true,
+            delay_seconds: 24 * 3600,
+            backlog: Backlog::Undecided,
+        }
+    }
+}
+
+/// `rules.json`: what is read from Stalwart and what is done with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rules {
+    pub version: u32,
+    pub jmap: String,
+    pub poll_seconds: u64,
+    pub spool_max_bytes: u64,
+    pub min_free_bytes: u64,
+    pub max_message_bytes: u64,
+    pub mailboxes: Vec<MailboxRule>,
+}
+
+impl Default for Rules {
+    fn default() -> Rules {
+        Rules {
+            version: FILE_VERSION,
+            jmap: crate::stalwart_plan::ADMIN_URL.to_string(),
+            poll_seconds: 20,
+            spool_max_bytes: 1024 * 1024 * 1024,
+            min_free_bytes: 512 * 1024 * 1024,
+            max_message_bytes: 50 * 1024 * 1024,
+            mailboxes: Vec::new(),
+        }
+    }
+}
+
+impl Rules {
+    /// Checks every field and writes the file's text.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-rules-bad` with the field, or `azworkspace-rules-delete-without-rule` for a
+    /// backlog that is deleted when the mailbox does not delete.
+    pub fn text(&self, limits: &Limits) -> Outcome<String> {
+        let bad = |field: &str| Err(Words::new("azworkspace-rules-bad").arg("field", field));
+        if self.version != FILE_VERSION {
+            return bad("version");
+        }
+        if !(5..=3600).contains(&self.poll_seconds) {
+            return bad("poll_seconds");
+        }
+        if self.max_message_bytes == 0 || self.max_message_bytes > 64 * 1024 * 1024 {
+            return bad("max_message_bytes");
+        }
+        if self.mailboxes.len() > 1000 {
+            return bad("mailboxes");
+        }
+        for rule in &self.mailboxes {
+            let safe = |text: &str| {
+                text.len() <= limits.address_chars
+                    && text.matches('@').count() == 1
+                    && !text.starts_with('@')
+                    && !text.ends_with('@')
+                    && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_' | b'@' | b'+'))
+            };
+            if !safe(&rule.address) {
+                return bad("mailboxes.address");
+            }
+            if !safe(&rule.login) {
+                return bad("mailboxes.login");
+            }
+            if rule.password_file != mailbox_secret_path(&rule.address) {
+                return bad("mailboxes.password_file");
+            }
+            if rule.delay_seconds > MAX_DELAY_SECONDS {
+                return bad("mailboxes.delay_seconds");
+            }
+            if rule.backlog == Backlog::CopyDelete && !rule.delete_after_sync {
+                return Err(Words::new("azworkspace-rules-delete-without-rule"));
+            }
+        }
+        let mut text = serde_json::to_string_pretty(self).map_err(|_| Words::new("azworkspace-rules-bad").arg("field", "json"))?;
+        text.push('\n');
+        Ok(text)
+    }
+}
+
+/// The script of the `SyncRule` step: writes `rules.json`; a look compares it with what would be
+/// written. When the file changes and the sync runs, it is restarted so that it reads the rule.
+///
+/// # Errors
+///
+/// The rules are not valid ([`Rules::text`]).
+pub fn rules_script(rules: &Rules, mode: Mode, limits: &Limits) -> Outcome<StepScript> {
+    let text = rules.text(limits)?;
+    let mut script = String::from(PRELUDE);
+    if mode == Mode::Check {
+        script.push_str("MODE=check\n");
+    }
+    script.push_str("CHANGED=0\nMISSING=0\nDRIFT=0\n");
+    script.push_str(FILE_FUNCTIONS);
+    script.push_str("TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\n");
+    script.push_str(&heredoc("AZLIN_SYNC_RULES", &text)?);
+    script.push_str(&format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n", sh_quote(RULES_FILE)));
+    script.push_str("if [ \"${MODE:-apply}\" != check ] && [ \"$CHANGED\" = 1 ] && $SUDO systemctl is-active --quiet azlin-deliver.service; then\n  $SUDO systemctl restart azlin-deliver.service\nfi\n");
+    script.push_str(&finish(false));
+    Ok(StepScript { id: StepId::SyncRule, shown: script.clone(), script })
+}
+
+/// The script that reads what `azlin-deliver check` and `azdrive check` say on the server. Both
+/// end with `AZ-STATE=` and one `AZ-DRIFT=<code>` per problem (the codes of the contract); this
+/// script runs them as the user `azlin` and prints every code, the first program's then the
+/// second's, and one `STATE-<program>=` line each. With `online` they also ask Stalwart and the
+/// storage. Exit 2 of a program is a normal answer.
+#[must_use]
+pub fn program_check_script(online: bool) -> String {
+    let flag = if online { " --online" } else { "" };
+    format!(
+        "{PRELUDE}run_check() {{\n  # run_check <program>: the answer of the program, as the user azlin; exit 2 is a normal answer\n  out=$($SUDO runuser -u azlin -- \"{BIN_DIR}/$1\" check{flag} 2>/dev/null || true)\n  printf '%s\\n' \"$out\" | grep '^AZ-DRIFT=' || true\n  STATE=$(printf '%s\\n' \"$out\" | sed -n 's/^AZ-STATE=//p' | tail -n 1)\n  echo \"STATE-$1=${{STATE:-none}}\"\n}}\nrun_check azlin-deliver\nrun_check azdrive\n"
+    )
+}
+
+/// What the two programs said about themselves.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramCheck {
+    /// The state each program printed (`unchanged`, `needed`, `drift`), or none.
+    pub deliver: Option<String>,
+    pub drive: Option<String>,
+    /// The codes of the problems, in order.
+    pub codes: Vec<String>,
+}
+
+/// Reads what [`program_check_script`] printed.
+#[must_use]
+pub fn parse_program_check(stdout: &str, limits: &Limits) -> ProgramCheck {
+    let state = |name: &str| {
+        crate::stalwart_plan::values(stdout, &format!("STATE-{name}"), 16)
+            .into_iter()
+            .next()
+            .filter(|s| matches!(*s, "unchanged" | "needed" | "drift"))
+            .map(str::to_string)
+    };
+    let codes = crate::stalwart_plan::values(stdout, "AZ-DRIFT", limits.name_chars * 2)
+        .into_iter()
+        .take(limits.dns_records_per_answer)
+        .map(crate::words::redact_hex_runs)
+        .collect();
+    ProgramCheck { deliver: state("azlin-deliver"), drive: state("azdrive"), codes }
+}

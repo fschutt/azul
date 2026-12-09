@@ -8,12 +8,15 @@
 //! | [`checks`] | the check list: one row per thing looked at, with its level and the fix the app offers |
 //! | [`dns`] | DNS lookups through the `microdns` crate, behind the [`dns::DnsLookup`] seam |
 //! | [`dns_records`] | the records a domain has to hold, and the check that they are there |
+//! | [`dns_writer`] | one way to put those records into a zone: Cloudflare, Domain Connect, or rows to copy |
+//! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`drift`] | what a look at the server found, as rows: done, needed, different, and the buttons |
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
+//! | [`server_files`] | the programs and files of the mail to the drive: the units, `drive.json`, `rules.json` |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
@@ -25,13 +28,16 @@
 
 pub mod admin_model;
 pub mod checks;
+pub mod cloudflare;
 pub mod dns;
 pub mod dns_records;
+pub mod dns_writer;
 pub mod domain_connect;
 pub mod drift;
 pub mod limits;
 pub mod policy;
 pub mod record;
+pub mod server_files;
 pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
@@ -40,6 +46,8 @@ pub mod words;
 
 #[cfg(test)]
 mod admin_tests;
+#[cfg(test)]
+mod cloudflare_tests;
 #[cfg(test)]
 mod dns_records_tests;
 #[cfg(test)]
@@ -54,6 +62,8 @@ mod limits_tests;
 mod policy_tests;
 #[cfg(test)]
 mod record_tests;
+#[cfg(test)]
+mod server_files_tests;
 #[cfg(test)]
 mod ssh_keys_tests;
 #[cfg(test)]

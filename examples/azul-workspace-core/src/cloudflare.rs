@@ -1,0 +1,510 @@
+//! The Cloudflare API, with a token the user pasted: check the token, find the zone of a domain,
+//! read its records and write ours in one batch. Written from the public API documentation
+//! (`developers.cloudflare.com/api`); the test server in `azul-workspace-testbeds` follows the same
+//! text, and its README lists where it may differ from the real service.
+//!
+//! What it does and does not do:
+//!
+//! - The token is a secret ([`Secret`]): it is in the `Authorization` header only, never in a URL,
+//!   a log line or a problem.
+//! - A record that Azlin writes carries the comment [`COMMENT`]. A record without that comment is
+//!   never changed or deleted unless the caller says "replace" for a name that conflicts, and then
+//!   the deletes and the new records go in ONE batch.
+//! - A TXT value is compared as text: the quotes that Cloudflare puts around a value, and the cut
+//!   into strings of 255 bytes, do not matter ([`txt_text`]).
+//! - Calls go through the `Transport` seam of the storage crate, so a test (or the local stack of
+//!   the testbeds) answers them without a network. The base address is a setting; production
+//!   accepts https only ([`Endpoints`]).
+
+use std::time::Duration;
+
+use azul_storage::transport::{CallLimits, ExpectedBody, HttpCall, HttpReply, Method, RequestTimeout, Transport};
+use serde_json::{json, Value};
+
+use crate::{
+    dns::Kind,
+    dns_records::{Expected, Role},
+    limits::Limits,
+    stalwart_plan::Secret,
+    words::{redact_hex_runs, Outcome, Words},
+};
+
+/// The address of the API.
+pub const API_BASE: &str = "https://api.cloudflare.com/client/v4";
+/// The comment of every record Azlin writes (at most 100 characters are allowed on a free plan).
+pub static COMMENT: &str = "azlin";
+/// Operations of one batch call; a longer plan is sent as several.
+pub const BATCH_OPERATIONS: usize = 100;
+/// Pages of records that are read (of 100 each): 20, so a zone with more than 2000 records is refused.
+pub const MAX_RECORD_PAGES: u32 = 20;
+/// Pages of zones that are read (of 50 each).
+pub const MAX_ZONE_PAGES: u32 = 4;
+
+/// Where the calls of the app go. Production is https only; a test or the local stack may name
+/// another base (plain http on the loopback), and that is a different value, never a flag that
+/// production code can reach by a typo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Endpoints {
+    /// The base address of the Cloudflare API, without a trailing slash.
+    pub cloudflare_api: String,
+    plain_loopback: bool,
+}
+
+impl Endpoints {
+    /// The real services.
+    #[must_use]
+    pub fn production() -> Endpoints {
+        Endpoints { cloudflare_api: API_BASE.to_string(), plain_loopback: false }
+    }
+
+    /// A local stack: the base may be `http://127.0.0.1:port/...`. Only for tests and the local
+    /// stack of the testbeds.
+    #[must_use]
+    pub fn local(cloudflare_api: &str) -> Endpoints {
+        Endpoints { cloudflare_api: cloudflare_api.trim_end_matches('/').to_string(), plain_loopback: true }
+    }
+
+    /// Whether `url` may be called: https, or (only for a local stack) http on the loopback.
+    #[must_use]
+    pub fn allows(&self, url: &str) -> bool {
+        if url.starts_with("https://") {
+            return true;
+        }
+        let Some(rest) = url.strip_prefix("http://") else { return false };
+        let host = rest.split(['/', ':']).next().unwrap_or_default();
+        self.plain_loopback && matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+    }
+}
+
+/// What `user/tokens/verify` says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenInfo {
+    pub id: String,
+    /// `active`, `disabled` or `expired`.
+    pub status: String,
+}
+
+/// One zone of the account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Zone {
+    pub id: String,
+    pub name: String,
+    /// `active` or `pending` (the name servers are not switched yet).
+    pub status: String,
+    /// The name servers Cloudflare gave this zone.
+    pub name_servers: Vec<String>,
+    pub account_id: String,
+    pub account_name: String,
+}
+
+/// One DNS record as Cloudflare holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CfRecord {
+    pub id: String,
+    /// `A`, `MX`, `TXT`, ...
+    pub kind: String,
+    /// The whole name.
+    pub name: String,
+    pub content: String,
+    pub ttl: u32,
+    pub priority: Option<u16>,
+    pub proxied: bool,
+    pub comment: Option<String>,
+}
+
+impl CfRecord {
+    /// The record was written by Azlin.
+    #[must_use]
+    pub fn is_ours(&self) -> bool {
+        self.comment.as_deref().is_some_and(|c| c.trim_start().starts_with(COMMENT))
+    }
+}
+
+/// What one wanted record needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// The record is there with this value: nothing to do.
+    Keep(String),
+    /// The record is new.
+    Create(Expected),
+    /// A record of ours is there with another value: it is replaced.
+    Replace(Expected, Vec<String>),
+    /// A record that is not ours is in the way. It is left alone unless the caller says replace.
+    Conflict(Expected, Vec<String>),
+}
+
+/// What a plan was turned into.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// `TYPE name` of every record that was created.
+    pub created: Vec<String>,
+    /// Records that were already right.
+    pub kept: Vec<String>,
+    /// Records of ours (or, with `replace`, of the user) that were taken away for a new value.
+    pub replaced: Vec<String>,
+    /// Records that are in the way and were left alone.
+    pub conflicts: Vec<String>,
+}
+
+/// The client: a transport, a token and the base address.
+pub struct Cloudflare<'a> {
+    transport: &'a dyn Transport,
+    token: Secret,
+    endpoints: Endpoints,
+    limits: Limits,
+}
+
+impl<'a> Cloudflare<'a> {
+    /// A client for `token`.
+    #[must_use]
+    pub fn new(transport: &'a dyn Transport, token: Secret, endpoints: Endpoints, limits: Limits) -> Cloudflare<'a> {
+        Cloudflare { transport, token, endpoints, limits }
+    }
+
+    /// One call. Returns the JSON of the answer when Cloudflare says `success`.
+    fn call(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Outcome<Value> {
+        let mut url = format!("{}{path}", self.endpoints.cloudflare_api);
+        if !self.endpoints.allows(&url) {
+            return Err(Words::new("azworkspace-cf-url-refused"));
+        }
+        if !query.is_empty() {
+            let pairs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", crate::domain_connect::percent_encode(v))).collect();
+            url.push('?');
+            url.push_str(&pairs.join("&"));
+        }
+        let call = HttpCall {
+            method,
+            url,
+            headers: vec![
+                ("Authorization".to_string(), format!("Bearer {}", self.token.expose())),
+                ("Accept".to_string(), "application/json".to_string()),
+            ],
+            body: body.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
+            content_type: if body.is_some() { "application/json".to_string() } else { String::new() },
+            limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(30)), answer: ExpectedBody::Json { max: self.limits.web_answer_bytes as u64 } },
+        };
+        let reply = self.transport.send(&call).map_err(|_| Words::new("azworkspace-cf-unreachable"))?;
+        self.read(&reply)
+    }
+
+    /// Reads an answer: the `success` flag, the first error, and the status codes that mean a
+    /// refused token or a rate limit.
+    fn read(&self, reply: &HttpReply) -> Outcome<Value> {
+        let secret = [self.token.expose()];
+        if reply.status == 429 {
+            let wait = reply.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).min(3600);
+            return Err(Words::new("azworkspace-cf-rate-limited").arg("seconds", wait));
+        }
+        let value: Value = serde_json::from_slice(&reply.body).map_err(|_| Words::new("azworkspace-cf-answer-unreadable").arg("status", reply.status))?;
+        if value.get("success").and_then(Value::as_bool) == Some(true) && (200..300).contains(&reply.status) {
+            return Ok(value);
+        }
+        let first = value.get("errors").and_then(Value::as_array).and_then(|e| e.first());
+        let code = first.and_then(|e| e.get("code")).and_then(Value::as_u64).unwrap_or(0);
+        let message = first.and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("");
+        if matches!(reply.status, 401 | 403) || matches!(code, 1000 | 9103 | 9109 | 10000) {
+            return Err(Words::new("azworkspace-cf-token-denied").arg("code", code));
+        }
+        let (message, _) = crate::limits::cap_text(&redact_hex_runs(message), 160, "azworkspace-limit-name");
+        Err(Words::new("azworkspace-cf-error").arg("code", code).arg("message", message).redacted(&secret))
+    }
+
+    /// Asks Cloudflare whether the token works (`GET /user/tokens/verify`). An account-owned token
+    /// has its own address that needs the account id; this app asks for a user token.
+    ///
+    /// # Errors
+    ///
+    /// The token is refused, expired or disabled, or Cloudflare cannot be reached.
+    pub fn verify_token(&self) -> Outcome<TokenInfo> {
+        let value = self.call(Method::Get, "/user/tokens/verify", &[], None)?;
+        let result = value.get("result").cloned().unwrap_or(Value::Null);
+        let status = result.get("status").and_then(Value::as_str).unwrap_or_default().to_string();
+        if status != "active" {
+            return Err(Words::new("azworkspace-cf-token-inactive").arg("status", if status.is_empty() { "unknown" } else { &status }));
+        }
+        let id = result.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        Ok(TokenInfo { id, status })
+    }
+
+    /// The zones the token can see, or the one called `name`.
+    ///
+    /// # Errors
+    ///
+    /// The token cannot list zones (it needs "Zone: Read"), or Cloudflare cannot be reached.
+    pub fn zones(&self, name: Option<&str>) -> Outcome<Vec<Zone>> {
+        let mut out = Vec::new();
+        for page in 1..=MAX_ZONE_PAGES {
+            let mut query = vec![("per_page", "50".to_string()), ("page", page.to_string())];
+            if let Some(name) = name {
+                query.push(("name", name.to_string()));
+            }
+            let value = self.call(Method::Get, "/zones", &query, None)?;
+            let items = value.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
+            let count = items.len();
+            out.extend(items.iter().filter_map(zone_of));
+            let total_pages = value.get("result_info").and_then(|i| i.get("total_pages")).and_then(Value::as_u64).unwrap_or(1);
+            if count == 0 || u64::from(page) >= total_pages {
+                break;
+            }
+        }
+        out.truncate(self.limits.domains.saturating_mul(2));
+        Ok(out)
+    }
+
+    /// The zone that holds `domain`: the domain itself, or the nearest parent that is a zone
+    /// (never a top-level name like `org`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Cloudflare::zones`]. `Ok(None)` when no zone of this token holds the name.
+    pub fn find_zone(&self, domain: &str) -> Outcome<Option<Zone>> {
+        let name = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        let labels: Vec<&str> = name.split('.').collect();
+        for start in 0..labels.len().saturating_sub(1) {
+            let candidate = labels[start..].join(".");
+            if let Some(zone) = self.zones(Some(&candidate))?.into_iter().find(|z| z.name == candidate) {
+                return Ok(Some(zone));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Every record of a zone (at most [`MAX_RECORD_PAGES`] pages of 100).
+    ///
+    /// # Errors
+    ///
+    /// The token cannot read the zone's records, the zone has too many (`azworkspace-cf-too-many`),
+    /// or Cloudflare cannot be reached.
+    pub fn records(&self, zone_id: &str) -> Outcome<Vec<CfRecord>> {
+        let mut out = Vec::new();
+        for page in 1..=MAX_RECORD_PAGES {
+            let query = [("per_page", "100".to_string()), ("page", page.to_string())];
+            let value = self.call(Method::Get, &format!("/zones/{}/dns_records", safe_id(zone_id)?), &query, None)?;
+            let items = value.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
+            out.extend(items.iter().filter_map(record_of));
+            let total_pages = value.get("result_info").and_then(|i| i.get("total_pages")).and_then(Value::as_u64).unwrap_or(1);
+            if u64::from(page) >= total_pages {
+                return Ok(out);
+            }
+        }
+        Err(Words::new("azworkspace-cf-too-many").arg("max", u64::from(MAX_RECORD_PAGES) * 100))
+    }
+
+    /// What has to be done for `wanted` in a zone that holds `existing`.
+    #[must_use]
+    pub fn plan(&self, wanted: &[Expected], existing: &[CfRecord]) -> Vec<Change> {
+        wanted.iter().map(|record| plan_one(record, existing, wanted)).collect()
+    }
+
+    /// Writes what is not there yet, in one batch. Records that are right are kept; a record of
+    /// ours with another value is replaced; a record that is not ours is a conflict and is left
+    /// alone, unless `replace_conflicts` is set (the user said so for these names).
+    ///
+    /// # Errors
+    ///
+    /// The token cannot edit the zone's DNS ("DNS: Edit"), or Cloudflare cannot be reached. A
+    /// refused batch writes nothing.
+    pub fn apply(&self, zone_id: &str, wanted: &[Expected], replace_conflicts: bool) -> Outcome<Written> {
+        let existing = self.records(zone_id)?;
+        let plan = self.plan(wanted, &existing);
+        let mut written = Written::default();
+        let mut deletes: Vec<String> = Vec::new();
+        let mut posts: Vec<Value> = Vec::new();
+        for change in &plan {
+            match change {
+                Change::Keep(label) => written.kept.push(label.clone()),
+                Change::Create(record) => {
+                    posts.push(post_body(record));
+                    written.created.push(label_of(record));
+                }
+                Change::Replace(record, ids) => {
+                    deletes.extend(ids.iter().cloned());
+                    posts.push(post_body(record));
+                    written.replaced.push(label_of(record));
+                    written.created.push(label_of(record));
+                }
+                Change::Conflict(record, ids) if replace_conflicts => {
+                    deletes.extend(ids.iter().cloned());
+                    posts.push(post_body(record));
+                    written.replaced.push(label_of(record));
+                    written.created.push(label_of(record));
+                }
+                Change::Conflict(record, _) => written.conflicts.push(label_of(record)),
+            }
+        }
+        deletes.sort();
+        deletes.dedup();
+        self.send_batches(zone_id, &deletes, &posts)?;
+        Ok(written)
+    }
+
+    /// Takes away the records Azlin wrote (those with the comment [`COMMENT`]): the undo of the
+    /// names step. Returns how many.
+    ///
+    /// # Errors
+    ///
+    /// As [`Cloudflare::apply`].
+    pub fn remove_ours(&self, zone_id: &str) -> Outcome<usize> {
+        let ours: Vec<String> = self.records(zone_id)?.into_iter().filter(CfRecord::is_ours).map(|r| r.id).collect();
+        self.send_batches(zone_id, &ours, &[])?;
+        Ok(ours.len())
+    }
+
+    /// Sends the deletes and the creates in as few batch calls as the cap allows: the deletes
+    /// first, then the creates (Cloudflare runs a batch in that order). A short plan is ONE call.
+    fn send_batches(&self, zone_id: &str, deletes: &[String], posts: &[Value]) -> Outcome<()> {
+        let path = format!("/zones/{}/dns_records/batch", safe_id(zone_id)?);
+        let mut deletes = deletes.iter();
+        let mut posts = posts.iter();
+        loop {
+            let delete_part: Vec<Value> = deletes.by_ref().take(BATCH_OPERATIONS).map(|id| json!({ "id": id })).collect();
+            let room = BATCH_OPERATIONS.saturating_sub(delete_part.len());
+            let post_part: Vec<Value> = posts.by_ref().take(room).cloned().collect();
+            if delete_part.is_empty() && post_part.is_empty() {
+                return Ok(());
+            }
+            let body = json!({ "deletes": delete_part, "posts": post_part });
+            self.call(Method::Post, &path, &[], Some(&body))?;
+        }
+    }
+}
+
+/// An id Cloudflare made (32 hexadecimal digits); nothing else goes into a path.
+fn safe_id(id: &str) -> Outcome<&str> {
+    if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Ok(id)
+    } else {
+        Err(Words::new("azworkspace-cf-answer-unreadable").arg("status", 0))
+    }
+}
+
+fn zone_of(value: &Value) -> Option<Zone> {
+    Some(Zone {
+        id: value.get("id")?.as_str()?.to_string(),
+        name: value.get("name")?.as_str()?.to_ascii_lowercase(),
+        status: value.get("status").and_then(Value::as_str).unwrap_or_default().to_string(),
+        name_servers: value
+            .get("name_servers")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).map(|s| s.trim_end_matches('.').to_ascii_lowercase()).collect())
+            .unwrap_or_default(),
+        account_id: value.get("account").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or_default().to_string(),
+        account_name: value.get("account").and_then(|a| a.get("name")).and_then(Value::as_str).unwrap_or_default().to_string(),
+    })
+}
+
+fn record_of(value: &Value) -> Option<CfRecord> {
+    Some(CfRecord {
+        id: value.get("id")?.as_str()?.to_string(),
+        kind: value.get("type")?.as_str()?.to_ascii_uppercase(),
+        name: value.get("name")?.as_str()?.trim_end_matches('.').to_ascii_lowercase(),
+        content: value.get("content").and_then(Value::as_str).unwrap_or_default().to_string(),
+        ttl: value.get("ttl").and_then(Value::as_u64).and_then(|t| u32::try_from(t).ok()).unwrap_or(1),
+        priority: value.get("priority").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+        proxied: value.get("proxied").and_then(Value::as_bool).unwrap_or(false),
+        comment: value.get("comment").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+/// `TYPE name` of a record, for lists a person reads.
+fn label_of(record: &Expected) -> String {
+    format!("{} {}", record.kind.label(), record.fqdn)
+}
+
+/// The text of a TXT value as Cloudflare answers it: with quotes around it, or around each string
+/// of 255 bytes, or with none. Quotes and the cut into strings are not part of the value.
+#[must_use]
+pub fn txt_text(content: &str) -> String {
+    let trimmed = content.trim();
+    if !trimmed.starts_with('"') {
+        return trimmed.to_string();
+    }
+    let mut out = String::new();
+    let mut chars = trimmed.chars();
+    let mut inside = false;
+    while let Some(ch) = chars.next() {
+        match (ch, inside) {
+            ('"', _) => inside = !inside,
+            ('\\', true) => {
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            (c, true) => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether the record `existing` already holds what `wanted` says.
+fn same_value(wanted: &Expected, existing: &CfRecord) -> bool {
+    match wanted.kind {
+        Kind::Txt => txt_text(&existing.content) == wanted.value,
+        Kind::Mx => {
+            let mut parts = wanted.value.split_whitespace();
+            let priority = parts.next().and_then(|p| p.parse::<u16>().ok());
+            let host = parts.next().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase();
+            existing.priority == priority && existing.content.trim_end_matches('.').to_ascii_lowercase() == host
+        }
+        Kind::A | Kind::Aaaa => existing.content.trim().eq_ignore_ascii_case(wanted.value.trim()),
+        _ => existing.content.trim_end_matches('.').eq_ignore_ascii_case(wanted.value.trim_end_matches('.')),
+    }
+}
+
+/// Records of a name that stand in the way of a wanted one. Roles that may exist only once
+/// (MX at the apex, DMARC, TLS reports, the SPF record, a DKIM selector) conflict with any other
+/// record of that type at that name; an address conflicts with another address of its own type
+/// only when the name is the mail host.
+fn plan_one(wanted: &Expected, existing: &[CfRecord], all: &[Expected]) -> Change {
+    let here: Vec<&CfRecord> = existing.iter().filter(|r| r.kind == wanted.kind.label() && r.name == wanted.fqdn.to_ascii_lowercase()).collect();
+    if here.iter().any(|r| same_value(wanted, r)) {
+        return Change::Keep(label_of(wanted));
+    }
+    let competing: Vec<&CfRecord> = match wanted.role {
+        // an SPF record is the one TXT record that starts with v=spf1; the other TXT records of the apex are not in the way
+        Role::Spf => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_lowercase().starts_with("v=spf1")).collect(),
+        Role::Dmarc => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_uppercase().starts_with("V=DMARC1")).collect(),
+        Role::TlsReport => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_uppercase().starts_with("V=TLSRPTV1")).collect(),
+        Role::Dkim => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_uppercase().starts_with("V=DKIM1")).collect(),
+        Role::MailExchanger => here.clone(),
+        // the address of the mail host is one record, and another address there is in the way; the
+        // addresses of a page on two servers are a set, and each one is added next to the other
+        Role::Address if all.iter().filter(|w| w.role == Role::Address && w.fqdn == wanted.fqdn && w.kind == wanted.kind).count() > 1 => Vec::new(),
+        Role::Address => here.clone(),
+    };
+    if competing.is_empty() {
+        return Change::Create(wanted.clone());
+    }
+    let ids: Vec<String> = competing.iter().map(|r| r.id.clone()).collect();
+    if competing.iter().all(|r| r.is_ours()) {
+        Change::Replace(wanted.clone(), ids)
+    } else {
+        Change::Conflict(wanted.clone(), ids)
+    }
+}
+
+/// The body of one record to create.
+fn post_body(record: &Expected) -> Value {
+    let mut body = json!({
+        "type": record.kind.label(),
+        "name": record.fqdn,
+        "ttl": record.ttl,
+        "comment": COMMENT,
+    });
+    match record.kind {
+        Kind::Mx => {
+            let mut parts = record.value.split_whitespace();
+            let priority = parts.next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(10);
+            body["priority"] = json!(priority);
+            body["content"] = json!(parts.next().unwrap_or_default());
+        }
+        Kind::A | Kind::Aaaa => {
+            // the mail host must answer with the server's own address, never through the proxy
+            body["content"] = json!(record.value);
+            body["proxied"] = json!(false);
+        }
+        _ => body["content"] = json!(record.value),
+    }
+    body
+}
