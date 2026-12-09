@@ -154,23 +154,23 @@ pub fn code_dom(view: &CodeView, now_ms: i64, wide: bool, bound: &Bound) -> Dom 
 }
 
 /// Children one under the other with `gap` px between them.
-fn spaced(children: Vec<Dom>, gap: u32) -> Vec<Dom> {
+pub(crate) fn spaced(children: Vec<Dom>, gap: u32) -> Vec<Dom> {
     children
         .into_iter()
         .map(|child| Dom::create_div().with_css(&format!("margin-bottom: {gap}px;")).with_child(child))
         .collect()
 }
 
-fn muted(text: String) -> Dom {
+pub(crate) fn muted(text: String) -> Dom {
     pieces::text(text).with_css("color: system:secondary-text;")
 }
 
-fn card_css() -> &'static str {
+pub(crate) fn card_css() -> &'static str {
     "background: system:control-background; border: 1px solid system:separator; border-radius: 8px;"
 }
 
 /// A failed call, with a button that looks again.
-fn notice(text: &str, bound: &Bound) -> Dom {
+pub(crate) fn notice(text: &str, bound: &Bound) -> Dom {
     let retry = Button::create(AzString::from(t("azforge-retry")))
         .with_on_click(bound.data_for(Action::Retry), crate::action::on_click)
         .dom();
@@ -346,7 +346,7 @@ fn readme_card(name: &str, text: &str, open: bool) -> Dom {
         .with_child(Dom::create_div().with_css("padding: 10px 18px;").with_children(DomVec::from_vec(shown)))
 }
 
-fn block_dom(block: &Block) -> Dom {
+pub(crate) fn block_dom(block: &Block) -> Dom {
     match block {
         Block::Heading { level, text } => {
             let size = match level {

@@ -8,6 +8,7 @@
 //! - [`errors`]: the sentence for each way a call can fail.
 //! - `preview` (feature `preview`): a window that shows the views on the stand-in GitHub.
 //! - [`items`]: the Issues and Pull requests lists.
+//! - [`page`]: the page of one issue or pull request.
 //! - [`loader`]: fills a view from a provider, on a worker thread.
 //! - [`languages`] and [`readme`]: the languages bar and the README as formatted plain text.
 //! - [`strip`]: the source strip, the one line that says where the data comes from.
@@ -23,6 +24,7 @@ mod l10n;
 pub mod items;
 pub mod languages;
 pub mod loader;
+pub mod page;
 #[cfg(feature = "preview")]
 pub mod preview;
 pub mod readme;

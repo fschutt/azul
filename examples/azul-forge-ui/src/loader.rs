@@ -37,7 +37,7 @@ pub struct CodeRequest {
     pub now_ms: i64,
 }
 
-fn keep(slot: &mut Option<ForgeError>, error: ForgeError) {
+pub(crate) fn keep(slot: &mut Option<ForgeError>, error: ForgeError) {
     if slot.is_none() {
         *slot = Some(error);
     }
@@ -45,7 +45,7 @@ fn keep(slot: &mut Option<ForgeError>, error: ForgeError) {
 
 /// A part that may be missing: `NotFound` is a fact (no README, no releases yet), anything else
 /// is kept as the page's error.
-fn part<T>(result: Result<T, ForgeError>, error: &mut Option<ForgeError>) -> Option<T> {
+pub(crate) fn part<T>(result: Result<T, ForgeError>, error: &mut Option<ForgeError>) -> Option<T> {
     match result {
         Ok(value) => Some(value),
         Err(ForgeError::NotFound) => None,

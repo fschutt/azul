@@ -36,6 +36,8 @@ pub enum Action {
     SetState(StateFilter),
     /// One issue or pull request (its number).
     OpenItem(u64),
+    /// Back from an item's page to the list.
+    CloseItem,
     /// The next page of the list.
     MoreItems,
     /// The form for a new issue or pull request.

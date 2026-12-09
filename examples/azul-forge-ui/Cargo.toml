@@ -34,6 +34,6 @@ name = "azul_forge_ui"
 path = "src/lib.rs"
 
 [[bin]]
-name = "azforge-preview"
-path = "src/bin/azforge-preview.rs"
+name = "forge-preview"
+path = "src/bin/forge-preview.rs"
 required-features = ["preview"]

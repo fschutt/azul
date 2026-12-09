@@ -38,7 +38,7 @@ pub const SCREENS: [&str; 1] = ["code"];
 /// What azul-appkit's switches know about the preview.
 pub const SPEC: AppSpec = AppSpec {
     name: "AzForgePreview",
-    binary: "azforge-preview",
+    binary: "forge-preview",
     summary: "shows the forge views on a made-up GitHub (no network, no account)",
     screens: &SCREENS,
     files_help: "",

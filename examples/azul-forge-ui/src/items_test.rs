@@ -211,10 +211,18 @@ fn the_next_page_is_added_without_a_repeat() {
 }
 
 #[test]
-fn the_icons_are_material_names() {
+fn the_icons_are_material_icons() {
+    let names: Vec<&str> = material_icons::ALL_ICONS.iter().map(material_icons::icon_to_html_name).collect();
     let mut seen = std::collections::HashSet::new();
-    for name in icons::ALL {
-        assert!(seen.insert(name), "{name} twice");
-        assert!(!name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_'));
+    for icon in icons::ALL {
+        assert!(names.contains(&icon), "{icon} is no Material icon");
+        assert!(seen.insert(icon), "{icon} twice");
     }
+}
+
+#[test]
+fn the_source_draws_icons_from_the_icons_module() {
+    let source = include_str!("items.rs");
+    let code = source.split("#[cfg(test)]").next().unwrap_or(source);
+    assert!(!code.contains("create_icon(AzString::from(\""), "draw an icon of the icons module");
 }

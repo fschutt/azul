@@ -22,7 +22,7 @@ use azul_forge::{
 use crate::{
     action::{Action, Bound},
     ago::ago_text,
-    code::initials,
+    code::{initials, notice},
     errors::error_text,
     loader::source_after,
     strip::{strip_dom, Source},
@@ -45,10 +45,9 @@ pub mod icons {
     pub const CHANGE_CLOSED: &str = "cancel";
     pub const CHANGE_DRAFT: &str = "edit";
     pub const COMMENTS: &str = "comment";
-    pub const WARNING: &str = "warning";
 
     /// Every name above.
-    pub static ALL: [&str; 8] = [
+    pub static ALL: [&str; 7] = [
         ISSUE_OPEN,
         ISSUE_CLOSED,
         CHANGE_OPEN,
@@ -56,7 +55,6 @@ pub mod icons {
         CHANGE_CLOSED,
         CHANGE_DRAFT,
         COMMENTS,
-        WARNING,
     ];
 }
 
@@ -191,7 +189,7 @@ pub fn subline(item: &Item, now_ms: i64) -> String {
     line
 }
 
-fn label_chip(name: &str, color: Option<&str>) -> Dom {
+pub(crate) fn label_chip(name: &str, color: Option<&str>) -> Dom {
     let (background, ink) = label_colors(color);
     pieces::text(name.to_string()).with_css(&format!(
         "background: {background}; color: {ink}; font-size: 11px; padding: 1px 8px; \
@@ -258,17 +256,7 @@ fn state_pill(key: &str, selected: bool, bound: &Bound, state: StateFilter) -> D
 pub fn items_dom(view: &ItemsView, now_ms: i64, wide: bool, bound: &Bound) -> Dom {
     let mut page = vec![strip_dom(&view.source, now_ms)];
     if let Some(error) = &view.error {
-        let retry = Button::create(AzString::from(t("azforge-retry")))
-            .with_on_click(bound.data_for(Action::Retry), crate::action::on_click)
-            .dom();
-        page.push(pieces::flex_row(
-            "margin-top: 8px; padding: 6px 12px; background: #fbf1dc; border: 1px solid #e3c98b; border-radius: 6px; color: #5c4a14;",
-            vec![
-                Dom::create_icon(AzString::from(icons::WARNING)).with_css("margin-right: 8px; font-size: 18px;"),
-                pieces::text(error_text(error)).with_css("flex-grow: 1;"),
-                retry,
-            ],
-        ));
+        page.push(notice(&error_text(error), bound));
     }
     let state = view.filter.state;
     let new_key = match view.kind {
