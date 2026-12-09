@@ -451,6 +451,8 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.drafts.first_address = "anna".to_string();
     }
     if page == Page::Done {
+        // the first mailbox was made on the page before
+        ws.workspace.people = admin_model::sample().people;
         ws.workspace.onboarding.first_address = "anna".to_string();
     }
 }

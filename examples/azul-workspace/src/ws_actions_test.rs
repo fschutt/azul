@@ -137,6 +137,8 @@ fn the_look_asks_the_servers_of_the_zone_the_public_resolver_or_the_one_typed() 
     )
     .expect("a server");
     let server = ws.workspace.servers[0].id.clone();
+    // the host check found the address of the server; the lines have an A line only with it
+    ws.workspace.server_mut(&server).expect("the server").ipv4 = Some("203.0.113.10".to_string());
     ws.workspace.plan_mail_records(CASE_CONNECT, &server).expect("lines");
     let asked = |ws: &mut Ws| match reduce(ws, Act::LookNow(CASE_CONNECT.to_string())).into_iter().next() {
         Some(Effect::Job(job)) => match *job {

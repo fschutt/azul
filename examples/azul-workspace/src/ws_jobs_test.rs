@@ -123,19 +123,21 @@ fn a_look_of_the_public_resolvers_asks_one_and_holds_every_line_when_the_sample_
 }
 
 #[test]
-fn an_old_spf_line_is_a_line_in_the_way_and_the_reverse_name_is_a_row_of_its_own() {
+fn an_old_spf_line_is_a_line_with_another_value_and_the_reverse_name_is_a_row_of_its_own() {
     let records = sample().domains[0].records.clone();
     let services = Services { sample_dns: Some(0), ..Services::sample() };
     let ptr = Some(PtrSpec::new("203.0.113.10", "mail.example.org"));
     let job = WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), source: CheckSource::ZoneServers, ptr, services };
     match run(job, &Limits::default()) {
         WsResult::Looked { records: looked, view, .. } => {
-            let in_the_way: Vec<_> = view.rows.iter().filter(|r| r.new_line.is_some()).collect();
-            assert_eq!(in_the_way.len(), 1, "only the SPF line is in the way");
-            assert_eq!(in_the_way[0].old_lines, vec![crate::ws_fakes::OLD_SPF.to_string()]);
+            // providers merge the SPF line into the one that is there: it is no line "in the way"
+            assert_eq!(view.rows.iter().filter(|r| r.new_line.is_some()).count(), 0);
             assert_eq!(view.rows.iter().filter(|r| r.kind == RowKind::Reverse).count(), 1);
             let spf = looked.iter().find(|r| r.value.starts_with("v=spf1")).expect("an SPF line");
-            assert!(matches!(spf.state, State::Wrong(_)), "the line in the way is a line with another value");
+            assert!(matches!(spf.state, State::Wrong(_)), "the line of the user is a line with another value");
+            let row = view.rows.iter().find(|r| r.value.starts_with("v=spf1")).expect("the SPF row");
+            assert_eq!(row.state.key, "azworkspace-adv-state-wrong");
+            assert!(row.state.get("found").is_some_and(|found| found.contains(crate::ws_fakes::OLD_SPF)), "{:?}", row.state);
         }
         other => panic!("a look answers with Looked, not {other:?}"),
     }
@@ -161,7 +163,8 @@ fn a_link_is_made_for_the_automatic_case_and_not_for_the_others() {
     let services = Services::sample();
     let ws = discovered(CASE_CONNECT, services.clone());
     let found = ws.domain_view_of(CASE_CONNECT).and_then(|v| v.discovery.clone()).expect("what was found");
-    let spec = MailSpec { domain: CASE_CONNECT.to_string(), server_ip: Some("203.0.113.10".to_string()), dkim: Vec::new(), dmarc: azworkspace_core::dns_records::DmarcPolicy::None };
+    // the template needs the keys the server made, as they are known after the install
+    let spec = MailSpec { domain: CASE_CONNECT.to_string(), server_ip: Some("203.0.113.10".to_string()), dkim: sample().domains[0].dkim.clone(), dmarc: azworkspace_core::dns_records::DmarcPolicy::None };
     match run(WsJob::ApplyLink { domain: CASE_CONNECT.to_string(), discovery: Box::new(found), spec, services }, &Limits::default()) {
         WsResult::ApplyLink { result: Ok(url), .. } => assert!(url.starts_with("https://"), "{url}"),
         other => panic!("a link was expected, not {other:?}"),

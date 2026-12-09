@@ -139,7 +139,7 @@ fn the_lines_of_the_certificate_are_told_from_the_lines_of_the_system() {
     let (cert, system): (Vec<CardLine>, Vec<CardLine>) = full.system.iter().cloned().partition(is_cert);
     assert_eq!(cert.len(), 2, "the days left and that it renews by itself");
     assert_eq!(system.len(), 2, "the updates and the restart");
-    assert!(system.iter().all(|line| !line.words.key.starts_with(CERT_PREFIX)));
+    assert!(system.iter().all(|line| !line.words.key.contains(CERT_MARK)));
 }
 
 #[test]

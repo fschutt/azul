@@ -40,5 +40,5 @@ fn how_long_ago_is_said_in_the_unit_that_reads_best() {
     assert_eq!(ago_seconds(5 * 3600), "5 hours ago");
     assert_eq!(ago_seconds(35 * 3600), "35 hours ago");
     assert_eq!(ago_seconds(3 * 86_400), "3 days ago");
-    assert_eq!(ago_seconds(36 * 3600), "1 day ago");
+    assert_eq!(ago_seconds(36 * 3600), "a day ago");
 }

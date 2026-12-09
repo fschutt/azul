@@ -29,8 +29,9 @@ use crate::{
 /// The command that updates the system by hand (the app copies it and runs nothing).
 pub(crate) const OS_COMMAND: &str = "sudo apt update && sudo apt upgrade";
 
-/// The words of the certificate lines start with this; the lines of the system card are the others.
-const CERT_PREFIX: &str = "azworkspace-upgrade-cert-";
+/// The keys of the words of the certificate lines hold this; the lines of the system card are the
+/// others. (Only the part after the name of the app: a whole key would be read as a key of words.)
+const CERT_MARK: &str = "-upgrade-cert-";
 
 /// The page: a look at every server.
 pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
@@ -109,7 +110,7 @@ fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
 
 /// A line of the certificate.
 fn is_cert(line: &CardLine) -> bool {
-    line.words.key.starts_with(CERT_PREFIX)
+    line.words.key.contains(CERT_MARK)
 }
 
 /// The worst level of some lines.
