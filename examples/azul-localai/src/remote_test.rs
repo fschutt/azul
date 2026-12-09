@@ -21,11 +21,14 @@ fn secret() -> Secret {
     Secret::new(KEY.to_string())
 }
 
+/// One request the fake provider saw: the address, the headers, the body, the method.
+type Seen = (String, Vec<(String, String)>, String, Method);
+
 /// What the fake provider saw and what it answers.
 struct Provider {
     status: u16,
     body: String,
-    seen: Mutex<Vec<(String, Vec<(String, String)>, String, Method)>>,
+    seen: Mutex<Vec<Seen>>,
 }
 
 impl Provider {
@@ -33,7 +36,7 @@ impl Provider {
         Self { status, body: body.to_string(), seen: Mutex::new(Vec::new()) }
     }
 
-    fn last(&self) -> (String, Vec<(String, String)>, String, Method) {
+    fn last(&self) -> Seen {
         self.seen.lock().unwrap().last().cloned().expect("a request was sent")
     }
 

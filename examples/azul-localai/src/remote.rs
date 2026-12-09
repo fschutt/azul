@@ -219,7 +219,7 @@ impl fmt::Display for RemoteError {
             RemoteError::Status(code) => write!(f, "the provider answered with status {code}"),
             RemoteError::Format => f.write_str("the answer of the provider could not be read"),
             RemoteError::Keyring => f.write_str("the keyring of this device could not be read"),
-            RemoteError::Cancelled => f.write_str("cancelled"),
+            RemoteError::Cancelled => f.write_str("the request was cancelled"),
         }
     }
 }
