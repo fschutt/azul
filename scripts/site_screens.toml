@@ -784,6 +784,11 @@ key = "ai"
 alt = "The settings page On-device AI on a phone: the models in rows and, under the writers that need more memory than the phone has, the warning that they may be slow or stop."
 env = { AZMEET_FORM = "phone" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+# The warning belongs to the writers further down the page (the phone's budget is 3,072 MB): the page scrolls to them.
+steps = [
+  { op = "scroll_into_view", selector = "#appkit-ai-qwen3-4b-ai-button-download", block = "center", behavior = "instant" },
+  { op = "wait", ms = 500, real = true },
+]
 
 [[app.scene]]
 platform = "desktop"
