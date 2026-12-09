@@ -144,7 +144,8 @@ fn the_bottom_grip_has_a_pill_and_the_right_dock_has_only_a_border() {
 
 #[test]
 fn the_grip_is_a_named_focusable_splitter_with_the_size_as_its_value() {
-    let dom = preview().with_form(FormFactor::Phone).with_size(200.0).dom();
+    // no title: `preview()` gives the pane the title "Preview", and the description is then that title as the app wrote it
+    let dom = preview().with_title(AzString::from("")).with_form(FormFactor::Phone).with_size(200.0).dom();
     let grip = first(&dom, PREVIEW_GRIP_CLASS).expect("a grip");
     let a11y = grip.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::Grip);
