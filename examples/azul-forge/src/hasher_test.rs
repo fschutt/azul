@@ -1,7 +1,7 @@
 use azul_crypto::hash::{hash_role, HashRole};
 
 use super::*;
-use crate::algs::{default_hash, BLAKE3_256, SHA256, SHA384, SHA3_512, SHA512};
+use crate::algs::{default_hash, HashId, BLAKE3_256, SHA256, SHA384, SHA3_512, SHA512};
 use crate::ops::{open, seal, EntityKind, Op, OpsError, Pack};
 
 fn hex(bytes: &[u8]) -> String {
