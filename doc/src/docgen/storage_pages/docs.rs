@@ -77,6 +77,7 @@ fn type_name(ty: &Ty) -> String {
         Ty::Str => "string".to_string(),
         Ty::U64 => "u64".to_string(),
         Ty::Enum(name) => name.clone(),
+        Ty::Other(text) => text.clone(),
     }
 }
 
@@ -85,6 +86,7 @@ fn returns_html(ret: &Ret, fallible: bool) -> String {
         Ret::Unit => "nothing".to_string(),
         Ret::Class(c) => format!("<code>{}</code>", esc(c)),
         Ret::List(c) => format!("a list of <code>{}</code>", esc(c)),
+        Ret::Other(t) => format!("<code>{}</code>", esc(t)),
     };
     if fallible {
         format!("{base}, or a <code>SyncError</code>")

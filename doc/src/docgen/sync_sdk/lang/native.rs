@@ -16,6 +16,7 @@ fn ret_class(ret: &Ret) -> String {
         Ret::Class(c) => c.clone(),
         Ret::List(c) => format!("{c}Vec"),
         Ret::Unit => "Void".to_string(),
+        Ret::Other(t) => t.clone(),
     }
 }
 
@@ -137,6 +138,10 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
                     ret_class(&call.ret),
                     c_call(st, call)
                 ));
+                // A list the call returns on its own is freed at the end like a result.
+                if let Ret::List(elem) = &call.ret {
+                    results.push((format!("Az{elem}Vec"), var.clone()));
+                }
             }
             Stmt::Do { call } => {
                 st.counter += 1;
@@ -896,7 +901,13 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
                 ));
                 results.push((format!("AzResult{ok}SyncError"), format!("{name}R")));
             }
-            Stmt::Let { var, call } => c.line(&format!("{} := {};", pascal(var), pas_call(call))),
+            Stmt::Let { var, call } => {
+                c.line(&format!("{} := {};", pascal(var), pas_call(call)));
+                // A list the call returns on its own is freed at the end like a result.
+                if let Ret::List(elem) = &call.ret {
+                    results.push((format!("Az{elem}Vec"), pascal(var)));
+                }
+            }
             Stmt::Do { call } => {
                 *counter += 1;
                 let r = format!("R{counter}");

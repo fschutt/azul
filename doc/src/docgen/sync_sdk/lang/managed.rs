@@ -18,6 +18,7 @@ fn type_name(ret: &Ret) -> String {
         Ret::Class(c) => c.clone(),
         Ret::List(c) => format!("{c}Vec"),
         Ret::Unit => "void".to_string(),
+        Ret::Other(t) => t.clone(),
     }
 }
 

@@ -31,11 +31,29 @@ fn is_type_name(s: &str) -> bool {
     is_ident(s) && s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
+/// The scalar types a class, an argument or a return can have besides `string` and `u64`.
+const SCALARS: &[&str] = &["i64", "u32", "u16", "bool", "bytes", "strings"];
+
+/// True when `s` is a type the API lists: a scalar, an optional (`string?`), a list of a class
+/// (`list StorageLink`) or the name of an enum or a class. A class may be listed below its use, so
+/// a name is checked once the whole file is read ([`check_api`]).
+fn is_listed_type(s: &str) -> bool {
+    let s = s.trim();
+    if let Some(inner) = s.strip_suffix('?') {
+        return matches!(inner, "string" | "u64") || SCALARS.contains(&inner);
+    }
+    if let Some(class) = s.strip_prefix("list ") {
+        return is_type_name(class.trim());
+    }
+    SCALARS.contains(&s) || is_type_name(s)
+}
+
 fn parse_ty(s: &str, api: &Api) -> Result<Ty, String> {
     match s {
         "string" => Ok(Ty::Str),
         "u64" => Ok(Ty::U64),
         other if api.enum_def(other).is_some() => Ok(Ty::Enum(other.to_string())),
+        other if is_listed_type(other) => Ok(Ty::Other(other.to_string())),
         other => Err(format!("unknown type `{other}`")),
     }
 }
@@ -79,14 +97,14 @@ pub fn parse_api(text: &str) -> Result<Api, String> {
             return Err(format!("api.txt line {no}: `{line}` is outside of a class"));
         };
         if let Some(rest) = line.strip_prefix("field ") {
-            let mut words = rest.split_whitespace();
-            let (Some(name), Some(ty), None) = (words.next(), words.next(), words.next()) else {
+            let rest = rest.trim();
+            let Some((name, ty)) = rest.split_once(char::is_whitespace) else {
                 return Err(format!("api.txt line {no}: a field is `field <name> <type>`"));
             };
-            let ty = parse_ty(ty, &api).map_err(|e| format!("api.txt line {no}: {e}"))?;
-            if matches!(ty, Ty::Enum(_)) {
-                return Err(format!("api.txt line {no}: a field is a string or a u64"));
+            if !is_ident(name) {
+                return Err(format!("api.txt line {no}: `{name}` is not a field name"));
             }
+            let ty = parse_ty(ty.trim(), &api).map_err(|e| format!("api.txt line {no}: {e}"))?;
             if let Some(class) = api.classes.last_mut() {
                 class.fields.push(Field {
                     name: name.to_string(),
@@ -154,6 +172,8 @@ fn parse_method(api: &Api, is_static: bool, rest: &str) -> Result<Method, String
         Ret::Unit
     } else if let Some(class) = ret.strip_prefix("list ") {
         Ret::List(class.trim().to_string())
+    } else if ret == "string" || ret == "strings" || ret == "bool" {
+        Ret::Other(ret.to_string())
     } else {
         Ret::Class(ret.to_string())
     };
@@ -170,13 +190,37 @@ fn check_api(api: &Api) -> Result<(), String> {
     if api.class(ERROR_CLASS).is_none() {
         return Err(format!("api.txt lists no class `{ERROR_CLASS}`"));
     }
+    // A listed type that names something must name an enum or a class of the file.
+    let known = |ty: &Ty| -> Option<String> {
+        let Ty::Other(t) = ty else { return None };
+        let name = t.strip_prefix("list ").unwrap_or(t).trim();
+        let is_name = name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+        (is_name && api.class(name).is_none() && api.enum_def(name).is_none())
+            .then(|| name.to_string())
+    };
     for class in &api.classes {
+        for f in &class.fields {
+            if let Some(name) = known(&f.ty) {
+                return Err(format!(
+                    "api.txt: the field {}.{} has the unknown type `{name}`",
+                    class.name, f.name
+                ));
+            }
+        }
         for m in &class.methods {
             if let Ret::Class(c) | Ret::List(c) = &m.ret {
                 if api.class(c).is_none() {
                     return Err(format!(
                         "api.txt: {}.{} returns the unknown class `{c}`",
                         class.name, m.name
+                    ));
+                }
+            }
+            for p in &m.params {
+                if let Some(name) = known(&p.ty) {
+                    return Err(format!(
+                        "api.txt: the argument {} of {}.{} has the unknown type `{name}`",
+                        p.name, class.name, m.name
                     ));
                 }
             }
@@ -408,6 +452,11 @@ fn lower_line(api: &Api, consts: &Consts, _no: usize, line: &str, scope: &mut Sc
             Ret::Unit => return Err(format!("`{var}` would hold nothing: the call returns unit")),
             Ret::Class(c) => scope.insert(var.to_string(), VarTy::Class(c.clone())),
             Ret::List(c) => scope.insert(var.to_string(), VarTy::List(c.clone())),
+            Ret::Other(t) => {
+                return Err(format!(
+                    "`{var}` would hold a `{t}`: the examples cannot keep that yet, call a method that returns a class"
+                ))
+            }
         };
         return Ok(Stmt::Let {
             var: var.to_string(),
@@ -437,16 +486,18 @@ fn lower_say(api: &Api, rest: &str, scope: &Scope) -> Result<Stmt, String> {
         let f = api
             .field(class, field)
             .ok_or_else(|| format!("{class} has no field `{field}`"))?;
-        parts.push(match f.ty {
+        parts.push(match &f.ty {
             Ty::Str => Part::Str {
                 var: var.to_string(),
                 field: field.to_string(),
             },
-            Ty::U64 => Part::Int {
+            ty if ty.is_number() => Part::Int {
                 var: var.to_string(),
                 field: field.to_string(),
             },
-            Ty::Enum(_) => return Err(format!("{class}.{field} cannot be printed")),
+            Ty::Enum(_) | Ty::Other(_) | Ty::U64 => {
+                return Err(format!("{class}.{field} cannot be printed"))
+            }
         });
     }
     if parts.is_empty() {
@@ -494,7 +545,7 @@ fn lower_call(api: &Api, consts: &Consts, text: &str, scope: &Scope) -> Result<C
         args.push(match &param.ty {
             Ty::Str if is_quoted(tok) => Arg::Str(unquote(tok)),
             Ty::Str if consts.contains_key(tok.as_str()) => Arg::Str(consts[tok.as_str()].clone()),
-            Ty::U64 if tok.chars().all(|c| c.is_ascii_digit()) && !tok.is_empty() => {
+            ty if ty.is_number() && tok.chars().all(|c| c.is_ascii_digit()) && !tok.is_empty() => {
                 Arg::Int(tok.parse().map_err(|_| format!("`{tok}` is too large"))?)
             }
             Ty::Enum(e) => {
@@ -509,6 +560,12 @@ fn lower_call(api: &Api, consts: &Consts, text: &str, scope: &Scope) -> Result<C
                     ty: ty.to_string(),
                     variant: variant.to_string(),
                 }
+            }
+            Ty::Other(t) if !param.ty.is_number() => {
+                return Err(format!(
+                    "argument `{}` of {class}.{method} is a `{t}`: an example cannot write one yet",
+                    param.name
+                ))
             }
             _ => {
                 return Err(format!(
