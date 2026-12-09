@@ -246,7 +246,7 @@ pub(crate) fn content(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
     }
     let grid = uses_icon_grid(s);
     // The search view (of This PC and Quick access too) is a folder's view of rows.
-    let searching = s.search_open || s.find.is_some();
+    let searching = s.search_in_leaf();
     let folder = matches!(s.place, Place::Folder { .. }) || searching;
     // A closed drive in view shows when and why it was closed, and nothing else.
     let closed = crate::ban::closed_view(s);
@@ -1360,7 +1360,7 @@ fn tile_cell(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
 /// The height (px) of one line of items in `layout`: every line of a layout is this high, so
 /// the virtual view knows where any line is without laying out the ones before it.
 pub(crate) fn line_px(s: &DriveState, layout: ViewLayout) -> f32 {
-    if s.find.is_some() {
+    if s.search_in_leaf() && s.find.is_some() {
         return ui_find::row_px(s);
     }
     match layout {
@@ -1410,7 +1410,12 @@ pub(crate) struct FolderModel<'a> {
 pub(crate) fn folder_model(s: &DriveState, width: f32) -> FolderModel<'_> {
     let layout = s.view_layout();
     let visible = s.visible_entries();
-    let search_groups = s.find.as_ref().map(|find| find.groups()).unwrap_or_default();
+    let search_groups = s
+        .find
+        .as_ref()
+        .filter(|_| s.search_in_leaf())
+        .map(|find| find.groups())
+        .unwrap_or_default();
     let grouped = s.view_grouping() != model::GroupBy::None || !search_groups.is_empty();
     let (order, groups) = if !search_groups.is_empty() {
         // The search's results, ranked and grouped by their folder (`FindState::shown` is in
@@ -1567,7 +1572,7 @@ extern "C" fn folder_lines(mut data: RefAny, info: VirtualViewCallbackInfo) -> V
 
 /// The Details columns' width, the check boxes' column with them.
 fn details_width(s: &DriveState) -> f32 {
-    if s.find.is_some() {
+    if s.search_in_leaf() && s.find.is_some() {
         return ui_find::width(s);
     }
     let checks = if s.settings.item_checkboxes { 28.0 } else { 0.0 };
@@ -1580,7 +1585,7 @@ fn line_dom(s: &DriveState, app: &RefAny, model: &FolderModel<'_>, index: usize)
     match model.lines[index] {
         Line::Header { group } => {
             let (label, count) = model.groups.get(group).cloned().unwrap_or_default();
-            if s.find.is_some() {
+            if s.search_in_leaf() && s.find.is_some() {
                 ui_find::group_header(&label, count, s.header_px())
             } else {
                 group_header(s, app, &label, count)
@@ -1591,7 +1596,7 @@ fn line_dom(s: &DriveState, app: &RefAny, model: &FolderModel<'_>, index: usize)
             let items = &model.order[start..end];
             match layout {
                 // A search's result: its folder and the line it matched on.
-                ViewLayout::Details if s.find.is_some() => {
+                ViewLayout::Details if s.search_in_leaf() && s.find.is_some() => {
                     ui_find::row(s, app, items[0], start % 2 == 1)
                 }
                 ViewLayout::Details => details_row(s, app, items[0], start % 2 == 1),
@@ -1825,7 +1830,7 @@ pub(crate) fn reveal_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str
 /// The open folder in its layout, grouped or not: the Details header over a virtual view of
 /// the lines (only the lines in view and a screen either side are ever built).
 fn folder_view(s: &DriveState, app: &RefAny) -> Dom {
-    if s.search_open || s.find.is_some() {
+    if s.search_in_leaf() {
         return search_view(s, app);
     }
     if s.visible_entries().is_empty() {
@@ -1979,7 +1984,7 @@ fn icon_grid(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
         .iter()
         .enumerate()
         .filter(|(_, e)| show_hidden || !e.is_hidden())
-        .filter(|(_, e)| browse::matches_search(e, &s.search))
+        .filter(|(_, e)| s.search_popover || browse::matches_search(e, &s.search))
         .map(|(i, _)| i)
         .collect();
     let keys: Vec<&str> = order.iter().map(|&i| s.entries[i].key.as_str()).collect();
