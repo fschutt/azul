@@ -2178,7 +2178,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "turso-azul",
- "turso_core",
+ "turso-core-azul",
  "zeroize",
 ]
 
@@ -14926,59 +14926,23 @@ dependencies = [
 
 [[package]]
 name = "turso-azul"
-version = "0.7.3"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b1977eb3cce657fb50852cbe745ab20cd728bc44076d82e0996f863d4cd3f97"
+checksum = "c95bf96014aef45f22b12221992024b242196e8f82b4374d54ed217362fdf62f"
 dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "tracing-subscriber",
+ "turso-core-azul",
  "turso-sdk-kit-azul",
  "turso-sync-sdk-kit-azul",
- "turso_core",
 ]
 
 [[package]]
-name = "turso-sdk-kit-azul"
-version = "0.7.3"
+name = "turso-core-azul"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d36637e4390087f269da36f7a0a1cfa5e589569c3b4db0c00b550d46c90cbb9"
-dependencies = [
- "bindgen 0.69.5",
- "env_logger",
- "parking_lot",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "turso_core",
- "turso_ext",
- "turso_sdk_kit_macros",
-]
-
-[[package]]
-name = "turso-sync-sdk-kit-azul"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7578daea56060a63345695da6fa125d25cb14b317c67496a0fac10fbd53b1b53"
-dependencies = [
- "bindgen 0.69.5",
- "env_logger",
- "genawaiter",
- "parking_lot",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "turso-sdk-kit-azul",
- "turso_core",
- "turso_sdk_kit_macros",
- "turso_sync_engine",
-]
-
-[[package]]
-name = "turso_core"
-version = "0.7.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a833cc3bf8d4e6c101c504fa470f8ab4270c2202ff2591b61b2e373b4f20d9b"
+checksum = "a3df89efd01a51ddfc8e322c3e08f5d61ef0bdf5b9317763e4b23bae2f93a5e7"
 dependencies = [
  "aegis",
  "aes 0.8.4",
@@ -15035,9 +14999,9 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "tracing-subscriber",
- "turso_ext",
- "turso_macros",
- "turso_parser",
+ "turso-ext-azul",
+ "turso-macros-azul",
+ "turso-parser-azul",
  "twox-hash",
  "uncased",
  "uuid",
@@ -15045,21 +15009,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "turso_ext"
-version = "0.7.2"
+name = "turso-ext-azul"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7452fe676450b6840e9eb80e512d14293265221154eba66aba3845dfc0d659f"
+checksum = "7ef3f21385678d0626596bcbe334480bee7972743a19f11274528bb0f16947a2"
 dependencies = [
  "chrono",
  "getrandom 0.4.3",
- "turso_macros",
+ "turso-macros-azul",
 ]
 
 [[package]]
-name = "turso_macros"
-version = "0.7.2"
+name = "turso-macros-azul"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2825eaa6b7b893693636947f988e252c1196393fa54d4b85637c70d616d92fa"
+checksum = "7dd4fa5d13ed5d92f7f31b5194296e0cb80e4abcaf9f7d5683e0e2d5d90abfae"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -15067,10 +15031,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "turso_parser"
-version = "0.7.2"
+name = "turso-parser-azul"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0e58d029f02e442df4be0b5036ce520b49c553505d9d52ef5a98fc4056e95b7"
+checksum = "c7baa091a86f24b2df26571e5f36744c8dceae1ed314fc3e2496f06de25b806b"
 dependencies = [
  "bitflags 2.13.1",
  "memchr",
@@ -15078,25 +15042,31 @@ dependencies = [
  "strum 0.26.3",
  "strum_macros 0.26.4",
  "thiserror 2.0.20",
- "turso_macros",
+ "turso-macros-azul",
 ]
 
 [[package]]
-name = "turso_sdk_kit_macros"
-version = "0.7.2"
+name = "turso-sdk-kit-azul"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4708b5fe678b8730c85964e3d378f75e18c23c4409971360b2209f4e53e4956"
+checksum = "5bc9e5d5813821dadbd16e8baeeaf57576862fb5d438d945ccc3d18e5f3207e0"
 dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
+ "bindgen 0.69.5",
+ "env_logger",
+ "parking_lot",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "turso-core-azul",
+ "turso-ext-azul",
+ "turso_sdk_kit_macros",
 ]
 
 [[package]]
-name = "turso_sync_engine"
-version = "0.7.2"
+name = "turso-sync-engine-azul"
+version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce8f03e430240d590d209ac874db52773b7382c627cd604a685affde77622b09"
+checksum = "c16c7d0f8052aa979cf7b89c6a309ddb960a5ec38875ba4de702df77c9982067"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -15110,9 +15080,39 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.20",
  "tracing",
- "turso_core",
- "turso_parser",
+ "turso-core-azul",
+ "turso-parser-azul",
  "uuid",
+]
+
+[[package]]
+name = "turso-sync-sdk-kit-azul"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fbc90d8d0226a3b7a588913dc3bab205507e55c699ed96632e0db5123e77a91e"
+dependencies = [
+ "bindgen 0.69.5",
+ "env_logger",
+ "genawaiter",
+ "parking_lot",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "turso-core-azul",
+ "turso-sdk-kit-azul",
+ "turso-sync-engine-azul",
+ "turso_sdk_kit_macros",
+]
+
+[[package]]
+name = "turso_sdk_kit_macros"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4708b5fe678b8730c85964e3d378f75e18c23c4409971360b2209f4e53e4956"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

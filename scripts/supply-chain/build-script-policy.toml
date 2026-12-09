@@ -2366,33 +2366,33 @@ review = "audited"
 reason = "#[instrument] rewrites fn bodies to open tracing spans; syn/quote only"
 reviewed = ["0.1.31:9db0393d52624760ac8a29f35e261a949c3da0cb6e8c7431357696ca18e6cbc0"]
 
+[crate."turso-core-azul"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "the azul fork of turso_core 0.7.4 (0.7.2 plus the macro chain); generates build metadata (cargo env, rustc -V, git HEAD, timestamp) into OUT_DIR/built.rs via built; its build.rs is byte-identical to upstream's, and the pinned digest is the same"
+reviewed = ["0.7.4:f7b8740a0a5ba96c5e853207a42bdb1f9a1e3384b0d51f78fb9d67434ad4f04a"]
+
+[crate."turso-ext-azul"]  # build-script
+allow = true
+risk = "low"
+review = "audited"
+reason = "the azul fork of turso_ext 0.7.4; emits the advapi32 link directive on Windows; library is FFI type declarations only; its build.rs is byte-identical to upstream's, and the pinned digest is the same"
+reviewed = ["0.7.4:0a977dc7bcc03afb2f373a668ae6397712e72b729c7243e3d6784c7862ff18d0"]
+
+[crate."turso-macros-azul"]  # proc-macro
+allow = true
+risk = "low"
+review = "audited"
+reason = "the azul fork of turso_macros 0.7.4: proc-macro deriving turso extension/vtab/vfs FFI glue; pure syn/quote. The one change against upstream 0.7.2 is that the generated helper functions carry #[no_mangle] only with the feature export-symbols (off): read in full, it removes an attribute and adds nothing else"
+reviewed = ["0.7.4:a984fc6dbf82c20d01681b6a3dc4d01187ba87b6edacb0ed43f8b2487b92e2c1"]
+
 [crate."turso-sdk-kit-azul"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
-reason = "The azul fork of turso_sdk_kit 0.7.3 (io_uring/win_iocp and the C API as opt-in features); its build.rs is byte-identical to upstream's 0.7.2, and the pinned digest is the same. Windows-only: writes a VERSIONINFO .rc into OUT_DIR and runs rc.exe/windres on it; returns immediately on every other target"
-reviewed = ["0.7.3:f0b6e90d4258499924ed17f50a21ce45ca60a1890a4ea485fb692f124e43db0c"]
-
-[crate."turso_core"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "generates build metadata (cargo env, rustc -V, git HEAD, timestamp) into OUT_DIR/built.rs via built"
-reviewed = ["0.7.2:f7b8740a0a5ba96c5e853207a42bdb1f9a1e3384b0d51f78fb9d67434ad4f04a"]
-
-[crate."turso_ext"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "emits the advapi32 link directive on Windows; library is FFI type declarations only"
-reviewed = ["0.7.2:0a977dc7bcc03afb2f373a668ae6397712e72b729c7243e3d6784c7862ff18d0"]
-
-[crate."turso_macros"]  # proc-macro
-allow = true
-risk = "low"
-review = "audited"
-reason = "proc-macro deriving turso extension/vtab/vfs FFI glue; pure syn/quote"
-reviewed = ["0.7.2:ecf811b48a25e8fd29214128adf7464565864e274f0f26ac0d57581a036c0d6a"]
+reason = "The azul fork of turso_sdk_kit 0.7.4 (io_uring/win_iocp and the C API as opt-in features); its build.rs is byte-identical to upstream's 0.7.2, and the pinned digest is the same. Windows-only: writes a VERSIONINFO .rc into OUT_DIR and runs rc.exe/windres on it; returns immediately on every other target"
+reviewed = ["0.7.4:f0b6e90d4258499924ed17f50a21ce45ca60a1890a4ea485fb692f124e43db0c"]
 
 [crate."turso_sdk_kit_macros"]  # proc-macro
 allow = true

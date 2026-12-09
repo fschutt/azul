@@ -121,11 +121,11 @@ zeroize = { version = "1.8", features = ["alloc"], optional = true }
 toml = { version = "0.9", optional = true }
 # ---- feature `index-cache`: the drive index's local query cache (src/meta/cache.rs) ----
 # The SQLite azul's own `Db` runs on (the dll's `db-sqlite`): turso, pure Rust, as the
-# published fork `turso-azul` 0.7.3 with default features off (no mimalloc, no FTS, no
+# published fork `turso-azul` 0.7.4 with default features off (no mimalloc, no FTS, no
 # io_uring); aegis with `pure-rust`, so its build script compiles no C. Both are in
 # Cargo.lock already (through the dll). Like the dll, not for 32-bit Linux (turso's sync
 # engine does not compile there).
-turso = { package = "turso-azul", version = "0.7.3", default-features = false, optional = true }
+turso = { package = "turso-azul", version = "0.7.4", default-features = false, optional = true }
 aegis = { version = "0.9", features = ["pure-rust"], optional = true }
 # AZD1, the drops of incoming mail (src/crypto/drops.rs): the customer's Email Worker has Web
 # Crypto only, so X25519 + HKDF-SHA256 + AES-256-GCM. Both in Cargo.lock already (aes-gcm 0.10.3

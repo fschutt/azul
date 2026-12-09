@@ -232,6 +232,13 @@ azul-layout = { path = "layout" }
 # for the dll's `Db`, and an app that depends on turso itself (AzPasswordManager's vault) holds a second: rust-lld and
 # link.exe stop at the duplicates. The C API is now the feature `c-abi` (off); the Rust API (`rsapi`) is what turso-azul
 # uses, and its symbols are hashed per build, so two copies cannot collide.
+# 0.7.4 (2026-12-09), branch azul/0.7.4-no-mangle-macros: 0.7.3 was not enough. turso_core compiles its own extensions
+# (percentile, time, uuid, regexp, vector) with turso_macros, whose derives put `#[no_mangle]` on every helper they
+# generate (`Median_finalize`, `time_*`, ...): the link of 0.7.3 stopped at `Median_finalize`. The macros crate leaves the
+# attribute out unless its feature `export-symbols` is on, and five more crates travel with it under publishable names
+# (turso-macros-azul, turso-ext-azul, turso-parser-azul, turso-core-azul, turso-sync-engine-azul), so that the whole
+# chain below turso-azul is the fork. After it no crate of the Rust API defines an unmangled symbol; the crates of the
+# tree use `turso_core` by `package = "turso-core-azul"`.
 # tfd: use crates.io 0.1.2 (fork published) — the runtime-dlopen Win32 dialog
 # resolver that links on every Windows target incl. legacy i686-rust9x. layout/
 # declares tfd = "0.1", which resolves to 0.1.2.
@@ -362,8 +369,8 @@ debug = 0
 # Cargo ignores a package that a build does not contain, such as zbus off Linux.
 [profile.prod-release.package]
 # The `Db` API (db-sqlite): a SQL engine.
-turso_core = { opt-level = "s" }
-turso_parser = { opt-level = "s" }
+turso-core-azul = { opt-level = "s" }
+turso-parser-azul = { opt-level = "s" }
 turso-sdk-kit-azul = { opt-level = "s" }
 
 # PDF export (pdf).

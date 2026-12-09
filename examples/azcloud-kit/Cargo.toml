@@ -63,7 +63,7 @@ num-bigint-dig = { version = "0.8", default-features = false }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 
 # The sync's base database (feature `state-db`).
-turso = { package = "turso-azul", version = "0.7.3", default-features = false, optional = true }
+turso = { package = "turso-azul", version = "0.7.4", default-features = false, optional = true }
 # The drive folder of the sync chaos harness (sync/folder_remote.rs) keeps compressed files as
 # zlib, unpacked here to at most their declared size (pure Rust, already in Cargo.lock). On EVERY
 # target: folder_remote.rs is compiled everywhere, and a unix-only entry here left the kit
@@ -95,7 +95,7 @@ default = []
 # azcloud) turn it on by default - "we always encrypt and compress".
 encryption = ["azul-storage/encryption"]
 # The sync's base as a SQLite state database (sync/base.rs): a `.db` local index. turso, the
-# pure-Rust SQLite azul's `Db` and azul-storage's index cache run on (turso-azul 0.7.3, default
+# pure-Rust SQLite azul's `Db` and azul-storage's index cache run on (turso-azul 0.7.4, default
 # features off; in Cargo.lock already). Not for 32-bit Linux, like the dll's `db-sqlite`.
 state-db = ["dep:turso"]
 # For other crates' tests: a keyring whose locks are in a folder of the test's own

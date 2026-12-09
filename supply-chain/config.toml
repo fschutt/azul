@@ -4164,31 +4164,35 @@ version = "0.24.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-azul]]
-version = "0.7.3"
+version = "0.7.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso-core-azul]]
+version = "0.7.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso-ext-azul]]
+version = "0.7.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso-macros-azul]]
+version = "0.7.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso-parser-azul]]
+version = "0.7.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-sdk-kit-azul]]
-version = "0.7.3"
+version = "0.7.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.turso-sync-engine-azul]]
+version = "0.7.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-sync-sdk-kit-azul]]
-version = "0.7.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso_core]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso_ext]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso_macros]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.turso_parser]]
-version = "0.7.2"
+version = "0.7.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso_sdk_kit_macros]]
