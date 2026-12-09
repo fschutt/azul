@@ -109,6 +109,8 @@ mod cloudflare_tests;
 #[cfg(test)]
 mod dns_path_tests;
 #[cfg(test)]
+mod dns_path_apply_tests;
+#[cfg(test)]
 mod dns_records_tests;
 #[cfg(test)]
 mod dns_tests;
