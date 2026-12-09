@@ -1309,6 +1309,16 @@ jobs:
           cargo test -p azul-pay-sandbox --no-fail-fast 2>&1 | tee azul-pay-sandbox-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pay-sandbox-tests.txt
 
+      # Strong customer authentication (3-D Secure) in the sandbox: its documented Stripe
+      # behaviours, a renewal the issuer holds, and the webhook attacks. The step above runs them
+      # too; this one names them, so a rename that drops them fails here (a filter that matches
+      # nothing is an empty harness and the guard says so).
+      - name: Run azul-pay-sandbox strong customer authentication tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-pay-sandbox --lib sca_ --no-fail-fast 2>&1 | tee azul-pay-sandbox-sca-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-pay-sandbox-sca-tests.txt
+
       - name: Run azul-search tests
         run: |
           set -o pipefail

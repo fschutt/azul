@@ -636,3 +636,38 @@ fn sca_a_switch_that_does_not_exist_is_refused_with_the_names_that_do() {
     let text = String::from_utf8_lossy(&r.body).into_owned();
     assert!(text.contains("auth_required_next_renewal") && text.contains("bad_signature_next"), "{text}");
 }
+
+#[test]
+fn sca_a_backend_follows_a_plan_to_its_waiting_payment_the_way_stripe_links_them() {
+    let mut c = core();
+    let sub = start_plan(&mut c, ALWAYS, Some("challenge"));
+    // a plan in its free month: the one invoice is paid, nothing waits
+    let (status, plan) = stripe_api(&mut c, "GET", &format!("/v1/subscriptions/{sub}"), &[], None, T);
+    assert_eq!((status, plan["status"].as_str()), (200, Some("trialing")));
+    let first = plan["latest_invoice"].as_str().expect("the first invoice").to_string();
+    let (_, read) = stripe_api(&mut c, "GET", &format!("/v1/invoices/{first}"), &[], None, T);
+    assert_eq!(read["status"], "paid");
+    // the renewal asks the issuer: the plan is past due and its latest invoice is the open one
+    assert_eq!(advance(&mut c), 1);
+    let asked = events(&c.tick(T));
+    let invoice = obj(one(&asked, "invoice.payment_action_required"));
+    let id = invoice["id"].as_str().expect("an invoice").to_string();
+    let (_, plan) = stripe_api(&mut c, "GET", &format!("/v1/subscriptions/{sub}"), &[], None, T);
+    assert_eq!((plan["status"].as_str(), plan["latest_invoice"].as_str()), (Some("past_due"), Some(id.as_str())));
+    let (_, read) = stripe_api(&mut c, "GET", &format!("/v1/invoices/{id}?expand%5B%5D=payments"), &[], None, T);
+    assert_eq!(read["status"], "open");
+    let pi = read["payments"]["data"][0]["payment"]["payment_intent"].as_str().expect("its PaymentIntent").to_string();
+    let (_, intent) = stripe_api(&mut c, "GET", &format!("/v1/payment_intents/{pi}"), &[], None, T);
+    assert_eq!(intent["status"], "requires_action");
+    // the payer confirms on the page: the same invoice is paid, the plan is active again
+    let page = read["hosted_invoice_url"].as_str().expect("its page").to_string();
+    let (status, _) = submit(&mut c, &path_of(&page), &[("action", "complete")], T);
+    assert_eq!(status, 200);
+    let _ = c.tick(T);
+    let (_, plan) = stripe_api(&mut c, "GET", &format!("/v1/subscriptions/{sub}"), &[], None, T);
+    assert_eq!((plan["status"].as_str(), plan["latest_invoice"].as_str()), (Some("active"), Some(id.as_str())));
+    let (_, intent) = stripe_api(&mut c, "GET", &format!("/v1/payment_intents/{pi}"), &[], None, T);
+    assert_eq!(intent["status"], "succeeded");
+    let (_, read) = stripe_api(&mut c, "GET", &format!("/v1/invoices/{id}"), &[], None, T);
+    assert_eq!(read["status"], "paid");
+}

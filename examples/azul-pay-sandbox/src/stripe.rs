@@ -180,6 +180,8 @@ struct Subscription {
     card: Option<sca::Kind>,
     /// The card was authenticated when it was saved, so the issuer takes it off session.
     set_up: bool,
+    /// The plan's latest invoice (Stripe's `latest_invoice`), whatever state it is in.
+    latest_invoice: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -353,7 +355,7 @@ impl FakeStripe {
 
     fn subscription_json(s: &Subscription) -> Value {
         json!({"id": s.id, "object": "subscription", "status": s.status, "metadata": util::ref_meta(&s.metadata_ref),
-               "customer": s.customer, "created": s.created,
+               "customer": s.customer, "created": s.created, "latest_invoice": s.latest_invoice,
                "items": {"object": "list", "data": [{"price": {"unit_amount": s.amount, "currency": s.currency,
                                                                "recurring": {"interval": "month"}}}]}})
     }
@@ -363,6 +365,11 @@ impl FakeStripe {
         if let Some(id) = invoice["id"].as_str() {
             self.invoices.insert(id.to_string(), invoice.clone());
             bound(&mut self.invoices);
+            // the invoice is its plan's latest one (Stripe's `latest_invoice`)
+            let plan = invoice["parent"]["subscription_details"]["subscription"].as_str();
+            if let Some(s) = plan.and_then(|p| self.subscriptions.get_mut(p)) {
+                s.latest_invoice = Some(id.to_string());
+            }
         }
         invoice
     }
@@ -488,6 +495,7 @@ impl FakeStripe {
             created: cx.now,
             card: s.card_kind,
             set_up: s.card_kind.is_some_and(sca::Kind::sets_up),
+            latest_invoice: None,
         };
         if let Some(session) = self.sessions.get_mut(&s.id) {
             session.status = "complete".into();
@@ -504,6 +512,7 @@ impl FakeStripe {
             sub.next_at = start + 30 * DAY;
         }
         let invoice = self.keep_invoice(Self::invoice_json(&sub, first, "subscription_create", None, cx.now));
+        sub.latest_invoice = invoice["id"].as_str().map(String::from);
         cx.emit(event("invoice.paid", invoice, cx.now));
         self.subscriptions.insert(sub_id, sub);
         bound(&mut self.subscriptions);
