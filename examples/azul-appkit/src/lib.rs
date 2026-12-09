@@ -186,6 +186,8 @@ pub mod home_band;
 #[cfg(feature = "azul")]
 pub mod ai_page;
 #[cfg(feature = "azul")]
+pub mod ai_remote;
+#[cfg(feature = "azul")]
 pub mod job_ui;
 #[cfg(feature = "azul")]
 pub mod list;

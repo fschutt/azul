@@ -36,6 +36,7 @@ use azul_localai::{
 use azul_storage::{azul_transport::AzulTransport, beneath::free_space, cap::Cap};
 
 use crate::{
+    ai_remote::{self, RemoteForm},
     data,
     job::{Board, Failure, JobId, Outcome, Stop},
     job_ui::{self, Spec},
@@ -86,9 +87,9 @@ enum Done {
 /// The state of the page: one per app, kept in a `RefAny` by the app.
 pub struct AiPanel {
     /// The kit, for the settings.
-    kit: RefAny,
+    pub(crate) kit: RefAny,
     store_root: PathBuf,
-    board: Board,
+    pub(crate) board: Board,
     /// The download that runs and its model. One at a time.
     running: Option<(JobId, &'static str)>,
     /// The person pressed Pause for this model; the job ends at its next window.
@@ -103,8 +104,10 @@ pub struct AiPanel {
     /// Unknown: no model is called too big. A model that does not fit is shown with the reason and has no Download.
     pub free_ram_mb: Option<u64>,
     /// A `--sample` run (pictures and scenario files): the models folder holds fake files, and a press on the second Download or on
-    /// Check files asks no question and starts no job. Nothing is fetched and nothing is read.
-    sample: bool,
+    /// Check files asks no question and starts no job. Nothing is fetched and nothing is read. Nothing is sent to a provider either.
+    pub(crate) sample: bool,
+    /// The form of the other providers ([`ai_remote`]).
+    pub(crate) remote: RemoteForm,
 }
 
 impl AiPanel {
@@ -113,9 +116,13 @@ impl AiPanel {
     /// In a `--sample` run the folder gets the fake model files of [`azul_localai::sample`] first, and the panel starts no download.
     #[must_use]
     pub fn create(kit: &RefAny, store_root: PathBuf) -> RefAny {
-        let sample = {
+        let (sample, initial_provider) = {
             let mut handle = kit.clone();
-            handle.downcast_ref::<Kit>().is_some_and(|k| k.args.sample)
+            let found = match handle.downcast_ref::<Kit>() {
+                Some(k) => (k.args.sample, ai_remote::chosen_provider(&k)),
+                None => (false, None),
+            };
+            found
         };
         if sample {
             if let Err(e) = azul_localai::sample::install(&store_root) {
@@ -133,6 +140,7 @@ impl AiPanel {
             notice: None,
             free_ram_mb: system_free_ram_mb(),
             sample,
+            remote: RemoteForm::new(initial_provider.as_deref()),
         })
     }
 
@@ -194,6 +202,9 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
             .with_css("font-size: 12px; opacity: 0.75; padding-top: 2px;")
             .with_children(DomVec::from_vec(vec![span(r.role_key, &[]), text(" - ".to_string()), size_dom(r.download_bytes), text(format!(" - {}", r.licence))])),
     ];
+    if let Some(key) = r.quality_key {
+        lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px; overflow-wrap: anywhere;").with_child(span(key, &[])));
+    }
     if let Some(key) = r.time_key {
         lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px;").with_child(span(key, &[])));
     }
@@ -269,6 +280,7 @@ pub fn content(panel: &RefAny) -> Dom {
         "ai-setting-charging",
         CheckBox::create(settings.only_charging).with_on_toggle(setting(), on_charging as CheckBoxOnToggleCallbackType).dom().with_id("appkit-ai-charging"),
     ));
+    children.push(ai_remote::section(panel));
     column("min-width: 0px;", children).with_id("appkit-ai")
 }
 

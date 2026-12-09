@@ -73,6 +73,16 @@ const ALLOWED: &[Allow] = &[
         "a feed, an article and its pictures are anybody's",
     ),
     Allow::exactly(
+        "examples/azul-appkit/src/ai_remote.rs",
+        FOREIGN,
+        1,
+        "a request to the provider the person chose and pasted their own key for, only for the use they allowed (sorting mail, \
+         writing meeting notes) and for the test button, whose request holds no text of theirs: api.openai.com, openrouter.ai, \
+         api.mistral.ai, api.groq.com, api.anthropic.com, generativelanguage.googleapis.com, a server on this computer (Ollama, \
+         LM Studio) and the address the person types for another OpenAI-compatible server; never an Azlin host, the key is kept \
+         in the keyring and sent in one header",
+    ),
+    Allow::exactly(
         "examples/azul-appkit/src/ai_page.rs",
         FOREIGN,
         1,
