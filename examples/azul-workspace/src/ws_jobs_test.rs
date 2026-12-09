@@ -324,10 +324,70 @@ fn a_key_that_is_ready_goes_to_the_form_and_the_pasted_text_is_let_go() {
 
 #[test]
 fn a_job_with_a_pasted_key_never_prints_the_key() {
-    let job = WsJob::ImportKey { keys_dir: PathBuf::from("/keys"), label: "mail".to_string(), pasted: "-----BEGIN OPENSSH PRIVATE KEY----- secret".to_string() };
+    let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string("-----BEGIN OPENSSH PRIVATE KEY----- secret".to_string()), sample: true };
     let shown = format!("{job:?}");
     assert!(!shown.contains("secret") && !shown.contains("BEGIN"), "{shown}");
     assert_eq!(job.name(), "import-key");
+}
+
+#[test]
+fn a_pasted_key_is_taken_into_the_key_store_and_the_answer_holds_its_public_half_only() {
+    let pair = ssh_keys::generate("test").expect("a key pair");
+    let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string(pair.private_pem.clone()), sample: true };
+    let WsResult::KeyReady(Ok(key)) = run(job, &Limits::default()) else { panic!("the key was taken") };
+    assert!(key.path.is_empty(), "no file holds it: it is in the key store");
+    assert!(!key.generated);
+    assert_eq!(key.public_line.as_deref(), Some(pair.public_line.as_str()));
+    assert!(key.store_name().is_some_and(|name| name.starts_with("azlin-workspace-ssh-mail-")));
+    let saved = serde_json::to_string(&key).expect("the answer is saved with the server");
+    assert!(!saved.contains("PRIVATE KEY"), "{saved}");
+    let shown = format!("{:?}", WsResult::KeyReady(Ok(key)));
+    assert!(!shown.contains("PRIVATE KEY"), "{shown}");
+}
+
+#[test]
+fn a_pasted_text_that_is_no_private_key_is_refused_and_its_words_hold_none_of_it() {
+    for text in ["hello this-is-my-secret-text", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo me@example.org"] {
+        let job = WsJob::ImportKey { label: "mail".to_string(), pasted: Secret::from_string(text.to_string()), sample: true };
+        let WsResult::KeyReady(Err(words)) = run(job, &Limits::default()) else { panic!("{text} was refused") };
+        assert!(words.args.iter().all(|(_, value)| !value.contains("this-is-my-secret-text") && !value.contains("AAAAC3")), "{words:?}");
+    }
+}
+
+#[test]
+fn a_key_the_app_makes_is_kept_in_the_key_store_and_the_answer_holds_its_public_half_only() {
+    let WsResult::KeyReady(Ok(key)) = run(WsJob::MakeKey { label: "mail".to_string(), sample: true }, &Limits::default()) else { panic!("the key was made") };
+    assert!(key.path.is_empty(), "no file holds it");
+    assert!(key.generated);
+    assert!(key.public_line.as_deref().is_some_and(|line| line.starts_with("ssh-ed25519 ")));
+    assert!(key.fingerprint.as_deref().is_some_and(|fingerprint| fingerprint.starts_with("SHA256:")));
+    assert!(key.store_name().is_some());
+}
+
+#[test]
+fn a_key_job_of_a_sample_run_touches_no_keyring() {
+    // `sample` picks the key store of the job: one in memory that is gone when the job ends
+    let store = key_store(true);
+    let pair = ssh_keys::generate("test").expect("a key pair");
+    store.put("a-name", &Secret::from_string(pair.private_pem)).expect("kept in memory");
+    assert!(key_store(true).get("a-name").expect("asked").is_none(), "another sample store knows nothing of it");
+}
+
+#[test]
+fn a_server_whose_key_is_in_the_key_store_is_reached_through_the_ssh_that_reads_it_from_there() {
+    let mut services = Services::sample();
+    services.sample_dns = None;
+    let mut ws = window_with(CASE_CONNECT, services);
+    let id = ws
+        .workspace
+        .add_server(NewServer { name: "Mail".to_string(), host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] }, &Limits::default())
+        .expect("a server")
+        .id;
+    let WsResult::KeyReady(Ok(key)) = run(WsJob::MakeKey { label: "mail".to_string(), sample: true }, &Limits::default()) else { panic!("the key was made") };
+    ws.workspace.server_mut(&id).expect("the server").key = Some(key);
+    let Some(WsJob::HostCheck { target, services, .. }) = host_check_job(&ws, &id) else { panic!("a look at the host") };
+    assert!(target.key_path.as_os_str().is_empty(), "the target names no file");
+    assert!(!std::ptr::addr_eq(Arc::as_ptr(&services.ssh), Arc::as_ptr(&ws.services.ssh)), "the job has the ssh of its key");
 }
 
 #[test]
@@ -493,4 +553,71 @@ fn a_forgotten_share_of_another_name_changes_no_page() {
     let next = apply(&mut ws, WsResult::ShareKept { name: "something-else".to_string(), result: Err(Words::new("azworkspace-key-store-failed").arg("name", "x")) });
     assert!(next.save);
     assert_eq!(ws.workspace, before);
+}
+
+// ---- the test mail of a new mailbox ----
+
+fn a_password() -> Secret {
+    Secret::from_string("valve-ocean-31-quiet".to_string())
+}
+
+#[test]
+fn a_mailbox_that_was_made_shows_its_password_once_and_has_a_test_mail_sent_with_it() {
+    let (mut ws, _id) = server_with_key();
+    let next = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Ok(Some(a_password())) });
+    assert!(next.save);
+    assert_eq!(next.jobs.iter().map(WsJob::name).collect::<Vec<_>>(), vec!["test-mail"]);
+    assert!(matches!(&ws.sheet, Sheet::Password { address, .. } if *address == format!("ben@{CASE_CONNECT}")));
+    assert_eq!(ws.mail_test, Some(MailTest { address: format!("ben@{CASE_CONNECT}"), check: None }));
+    let shown = format!("{:?}", next.jobs[0]);
+    assert!(!shown.contains("valve-ocean"), "the job prints no more than its name: {shown}");
+}
+
+#[test]
+fn a_mailbox_that_could_not_be_made_and_a_server_with_no_key_send_no_test_mail() {
+    let (mut ws, _id) = server_with_key();
+    let failed = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Err(Words::new("azworkspace-ssh-timeout").arg("host", "x")) });
+    assert!(failed.jobs.is_empty());
+    assert!(ws.notice.is_some());
+    assert_eq!(ws.mail_test, None);
+    let (mut ws, _id) = with_server();
+    let no_key = apply(&mut ws, WsResult::MailboxMade { domain: CASE_CONNECT.to_string(), local: "ben".to_string(), result: Ok(Some(a_password())) });
+    assert!(no_key.jobs.is_empty());
+    assert_eq!(ws.mail_test, None);
+}
+
+#[test]
+fn the_test_mail_runs_against_the_server_and_says_it_arrived() {
+    let (ws, id) = server_with_key();
+    let target = target_of(&ws, &id).expect("a target");
+    let job = WsJob::TestMail { target, address: "ben@example.org".to_string(), password: a_password(), services: Services::sample() };
+    let WsResult::MailTested { address, check } = run(job, &Limits::default()) else { panic!("a test mail was tried") };
+    assert_eq!(address, "ben@example.org");
+    assert_eq!(check.words.key, "azworkspace-test-mail-ok");
+    assert_eq!(check.level, azworkspace_core::checks::Level::Ok);
+}
+
+#[test]
+fn an_address_that_cannot_go_into_the_script_is_a_failed_line_with_the_words_of_the_core() {
+    let (ws, id) = server_with_key();
+    let target = target_of(&ws, &id).expect("a target");
+    let job = WsJob::TestMail { target, address: "Ben Example@example.org".to_string(), password: a_password(), services: Services::sample() };
+    let WsResult::MailTested { check, .. } = run(job, &Limits::default()) else { panic!("a test mail was tried") };
+    assert_eq!(check.words.key, "azworkspace-test-mail-address-bad");
+    assert_eq!(check.level, azworkspace_core::checks::Level::Fail);
+}
+
+#[test]
+fn what_the_test_mail_found_is_kept_for_its_mailbox_and_goes_to_the_activity() {
+    let (mut ws, _id) = server_with_key();
+    ws.mail_test = Some(MailTest { address: "ben@example.org".to_string(), check: None });
+    let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: false, waited_seconds: 30 };
+    let check = azworkspace_core::test_mail::check_of(&found);
+    let other = azworkspace_core::test_mail::check_of(&azworkspace_core::test_mail::TestMail { address: "dora@example.org".to_string(), ..found.clone() });
+    apply(&mut ws, WsResult::MailTested { address: "dora@example.org".to_string(), check: other });
+    assert_eq!(ws.mail_test.as_ref().and_then(|t| t.check.as_ref()), None, "the line of another mailbox is not this one's");
+    apply(&mut ws, WsResult::MailTested { address: "ben@example.org".to_string(), check: check.clone() });
+    assert_eq!(ws.mail_test.as_ref().and_then(|t| t.check.clone()), Some(check));
+    assert_eq!(ws.activity.len(), 2);
+    assert_eq!(ws.activity[0].words.key, "azworkspace-test-mail-late");
 }

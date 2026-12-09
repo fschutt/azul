@@ -203,6 +203,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.server_open = None;
     ws.activity.clear();
     ws.drift.clear();
+    ws.mail_test = None;
     ws.cert_asked.clear();
     ws.versions.clear();
     ws.releases = crate::ws::Releases::default();
@@ -721,6 +722,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Mail);
             ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string() };
+            let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), sent: true, arrived: true, waited_seconds: 2 };
+            ws.mail_test = Some(crate::ws::MailTest { address: "ben@example.org".to_string(), check: Some(azworkspace_core::test_mail::check_of(&found)) });
         }
         "onboarding-4-list" => address_page_empty(ws),
         "onboarding-4-unknown" => {
@@ -841,6 +844,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "pages": ws.workspace.pages.list.len(),
         "page_open": crate::ws_pages::open_page(ws),
         "pages_vms": ws.workspace.pages_vm_servers().len(),
+        "test_mail": ws.mail_test.as_ref().map(|t| t.check.as_ref().map_or("running", |c| c.words.key.as_str())),
     })
     .to_string()
 }

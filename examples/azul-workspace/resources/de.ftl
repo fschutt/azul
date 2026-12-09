@@ -1327,6 +1327,7 @@ azworkspace-test-mail-ok = Eine Testmail an { $address } ist angekommen und wurd
 azworkspace-test-mail-late = Der Server hat die Testmail an { $address } angenommen, sie kam aber innerhalb von { $seconds } Sekunden nicht an. Versuchen Sie es in einer Minute erneut.
 azworkspace-test-mail-not-sent = Der Server hat die Testmail an { $address } nicht angenommen.
 azworkspace-test-mail-address-bad = { $address } lässt sich nicht für eine Testmail verwenden.
+azworkspace-test-mail-running = Eine Testmail an dieses Postfach wird gesendet. Das Ergebnis erscheint hier.
 
 # Follow-up lane: other providers' DNS with a pasted key (WS-27)
 azworkspace-prov-field-api-key = API-Schlüssel

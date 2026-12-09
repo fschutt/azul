@@ -264,6 +264,26 @@
         "selector": "#workspace-password-copy"
       },
       {
+        "op": "assert_exists",
+        "selector": "#workspace-test-mail"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "arrived and was read back"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.test_mail",
+        "equals": "azworkspace-test-mail-ok"
+      },
+      {
         "op": "azworkspace_state"
       },
       {
@@ -273,7 +293,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT A mailbox password, shown once, with Copy the password"
+        "text": "SHOT A mailbox password, shown once, with Copy the password and the line that says the test mail arrived"
       },
       {
         "op": "take_screenshot"

@@ -396,6 +396,11 @@ impl SshTransport for SampleSsh {
 
     fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
         let said = |stdout: String| Ok(azworkspace_core::ssh::Output { stdout, ..azworkspace_core::ssh::Output::default() });
+        if script.contains("AZ-TEST-SENT=") {
+            // the test mail of a new mailbox: the server took it and the mailbox holds it
+            let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
+            return said(format!("AZ-TEST-SENT=1\nAZ-TEST-ARRIVED={nonce}\nAZ-TEST-WAITED=2\n"));
+        }
         if script.contains("AZ-STALWART=") {
             return said(sample_facts(azul_appkit::update::unix_now()));
         }

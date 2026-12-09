@@ -355,7 +355,8 @@ fn server_target(ws: &Ws) -> Option<(String, Target)> {
 /// The job that looks at the copy on the mail server.
 pub(crate) fn look_job(ws: &Ws) -> Option<WsJob> {
     let (server, target) = server_target(ws)?;
-    Some(WsJob::Sync(Box::new(Job::Look { server, target, services: ws.services.clone() })))
+    let services = ws.services_for(&server);
+    Some(WsJob::Sync(Box::new(Job::Look { server, target, services })))
 }
 
 /// Puts an answer into the state. A look follows a change.
@@ -414,10 +415,11 @@ pub(crate) enum SyncAct {
 
 /// Changes the setting of `address` and has the server take the new rule file.
 fn change(ws: &mut Ws, address: &str, edit: impl FnOnce(&mut Setting), out: &mut Vec<Effect>) {
-    let Some((_server, target)) = server_target(ws) else {
+    let Some((server, target)) = server_target(ws) else {
         ws.notice = Some(Words::new("azworkspace-sync-needs-server"));
         return;
     };
+    let services = ws.services_for(&server);
     let previous = ws.sync.settings.clone();
     let mut setting = setting_of(ws, address);
     edit(&mut setting);
@@ -434,7 +436,7 @@ fn change(ws: &mut Ws, address: &str, edit: impl FnOnce(&mut Setting), out: &mut
     let rules = Box::new(rules_of(ws, &settings));
     ws.sync.settings = settings.clone();
     let store = ws.services.sample_dns.is_none().then(|| ws.dir.join(SETTINGS_FILE));
-    let job = WsJob::Sync(Box::new(Job::Rules { target, rules, settings, previous, store, services: ws.services.clone() }));
+    let job = WsJob::Sync(Box::new(Job::Rules { target, rules, settings, previous, store, services }));
     work(ws, "azworkspace-busy-sync-write", job, out);
 }
 
@@ -451,11 +453,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
         SyncAct::Delay(address, seconds) => change(ws, &address, |s| s.delay_seconds = seconds.min(MAX_DELAY_SECONDS), out),
         SyncAct::Backlog(address, backlog) => change(ws, &address, |s| s.backlog = backlog, out),
         SyncAct::Hold(address, on) => {
-            let Some((_server, target)) = server_target(ws) else {
+            let Some((server, target)) = server_target(ws) else {
                 ws.notice = Some(Words::new("azworkspace-sync-needs-server"));
                 return;
             };
-            let job = WsJob::Sync(Box::new(Job::Hold { target, address, on, services: ws.services.clone() }));
+            let services = ws.services_for(&server);
+            let job = WsJob::Sync(Box::new(Job::Hold { target, address, on, services }));
             work(ws, "azworkspace-busy-sync-write", job, out);
         }
         SyncAct::Export => {

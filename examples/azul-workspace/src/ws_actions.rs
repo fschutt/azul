@@ -11,7 +11,7 @@ use azworkspace_core::{
     dns::Kind,
     dns_records::{self, Expected, MailSpec},
     presets,
-    stalwart_plan::StepId,
+    stalwart_plan::{Secret, StepId},
     words::Words,
     zone_net::{self, CheckSource},
 };
@@ -630,16 +630,17 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::AddServerSheet => open_server_form(ws),
         Act::KeySheet => ws.sheet = Sheet::Key,
         Act::UseKey => {
-            let pasted = std::mem::take(&mut ws.drafts.key_text);
-            if pasted.trim().is_empty() {
+            // the typed text moves into the job and is wiped when the job lets it go
+            let pasted = Secret::from_string(std::mem::take(&mut ws.drafts.key_text));
+            if pasted.expose().trim().is_empty() {
                 ws.notice = Some(Words::new("azworkspace-server-key-empty"));
             } else {
-                let job = WsJob::ImportKey { keys_dir: ws.keys_dir(), label: key_label(ws), pasted };
+                let job = WsJob::ImportKey { label: key_label(ws), pasted, sample: ws.services.sample_dns.is_some() };
                 work(ws, "azworkspace-busy-key", job, &mut out);
             }
         }
         Act::MakeKey => {
-            let job = WsJob::MakeKey { keys_dir: ws.keys_dir(), label: key_label(ws) };
+            let job = WsJob::MakeKey { label: key_label(ws), sample: ws.services.sample_dns.is_some() };
             work(ws, "azworkspace-busy-key", job, &mut out);
         }
         Act::SubmitServer => submit_server(ws, &mut out),

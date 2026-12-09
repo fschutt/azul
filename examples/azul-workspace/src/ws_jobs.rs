@@ -15,6 +15,7 @@ use azul::{
     prelude::*,
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
+use azul_storage::keyring::Asking;
 use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
@@ -25,21 +26,23 @@ use azworkspace_core::{
     domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
     domain_facts::{self, Availability, DomainFacts, WaitStep},
     drift,
-    key_store::KeyStore,
+    key_store::{KeyStore, MemoryKeyStore},
     limits::Limits,
     page_link::SharePart,
     rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
-    ssh_keys::{self, Given, KeyRef},
+    ssh_keys::{self, KeyRef},
     stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
     stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
+    test_mail,
     upgrade::{self, Refresh, RefreshState, ReleaseCache, ServerFacts},
     words::Words,
     zone_net::CheckSource,
 };
 
 use crate::{
-    ws::{DriftLook, Releases, Services, Sheet, VersionsLook, Ws},
+    ws::{DriftLook, MailTest, Releases, Services, Sheet, VersionsLook, Ws},
+    ws_keystore::DeviceKeys,
     ws_onboard::Quick,
 };
 
@@ -70,10 +73,13 @@ pub(crate) enum WsJob {
     ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, services: Services },
     /// Write `text` to `path`.
     SaveText { path: PathBuf, text: String },
-    /// Keep the key the user pasted (written to the keys folder, never to the workspace file).
-    ImportKey { keys_dir: PathBuf, label: String, pasted: String },
-    /// Make a key the user puts on the server.
-    MakeKey { keys_dir: PathBuf, label: String },
+    /// Take the key the user pasted into the key store of the device. The text is in this job and
+    /// nowhere else; it is no file and never in the workspace file. `sample`: a sample run keeps it
+    /// in memory and touches no keyring.
+    ImportKey { label: String, pasted: Secret, sample: bool },
+    /// Make a key the user puts on the server, and keep its private half in the key store of the
+    /// device. `sample`: as for `ImportKey`.
+    MakeKey { label: String, sample: bool },
     /// Read the key a server shows and compare it with what was confirmed.
     ScanHostKey { server: String, host: String, port: u16, known_hosts: PathBuf, services: Services },
     /// Remember the key the user confirmed.
@@ -91,6 +97,9 @@ pub(crate) enum WsJob {
     /// Make the mailbox `local@domain` on the server. The server makes the password; the answer
     /// carries it once.
     MakeMailbox { target: Target, domain: String, local: String, services: Services },
+    /// Send one mail to a mailbox that was just made and read it back from there. The password is in
+    /// this job and nowhere else.
+    TestMail { target: Target, address: String, password: Secret, services: Services },
     /// Ask for the newest published version of the mail program (a conditional request to the
     /// project's public release list; nothing of the user is sent). `previous` is the last answer,
     /// `store` the file it is kept in (none in a sample run).
@@ -131,6 +140,7 @@ impl WsJob {
             WsJob::Health { .. } => "health",
             WsJob::ServerFix { .. } => "server-fix",
             WsJob::MakeMailbox { .. } => "make-mailbox",
+            WsJob::TestMail { .. } => "test-mail",
             WsJob::Releases { .. } => "releases",
             WsJob::Facts { .. } => "facts",
             WsJob::Sync(_) => "sync",
@@ -184,6 +194,8 @@ pub(crate) enum WsResult {
     Fixed { server: String, fix: Fix, result: Result<(), Words>, at: u64 },
     /// A mailbox was made, or why not. The password is the one the server made: it is shown once.
     MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words> },
+    /// What the test mail found: one line of the checks.
+    MailTested { address: String, check: Check },
     /// The answer about the newest published version, or the reason there is none.
     Released { refresh: Box<Refresh> },
     /// What a server said about its versions and its system.
@@ -218,6 +230,16 @@ impl Next {
 
     fn save() -> Next {
         Next { save: true, jobs: Vec::new() }
+    }
+}
+
+/// The key store a job keeps keys in: the keyring of the device, and in a sample run one in memory
+/// (nothing is kept anywhere).
+fn key_store(sample: bool) -> Box<dyn KeyStore> {
+    if sample {
+        Box::new(MemoryKeyStore::new())
+    } else {
+        Box::new(DeviceKeys::new(Asking::User))
     }
 }
 
@@ -303,20 +325,29 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
         target: target_of(ws, server)?,
         domain: mail_domain_of(ws, server)?,
         install: Box::new(entry.install.clone()),
-        services: ws.services.clone(),
+        services: ws.services_for(server),
     })
 }
 
 /// The job that runs `fix` on `server`: it needs the key and the confirmed code of the server.
 pub(crate) fn fix_job(ws: &Ws, server: &str, fix: Fix) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::ServerFix { server: server.to_string(), fix, target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services.clone() })
+    Some(WsJob::ServerFix { server: server.to_string(), fix, target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
 }
 
 /// The job that makes the mailbox of `local@domain` on `server`.
 pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::MakeMailbox { target: target_of(ws, server)?, domain: domain.to_string(), local: local.to_string(), services: ws.services.clone() })
+    Some(WsJob::MakeMailbox { target: target_of(ws, server)?, domain: domain.to_string(), local: local.to_string(), services: ws.services_for(server) })
+}
+
+/// The job that sends a test mail to `address`, a mailbox of `domain` that was just made, with the
+/// password the server made. It asks the page to say "sending".
+fn test_mail_job(ws: &mut Ws, domain: &str, address: &str, password: Secret) -> Option<WsJob> {
+    let server = mail_server_of(ws, domain)?;
+    let target = target_of(ws, &server)?;
+    ws.mail_test = Some(MailTest { address: address.to_string(), check: None });
+    Some(WsJob::TestMail { target, address: address.to_string(), password, services: ws.services_for(&server) })
 }
 
 /// The server that holds the mail of `domain`: the one the domain names, else the one of the first
@@ -353,7 +384,7 @@ pub(crate) fn releases_job(ws: &Ws) -> WsJob {
 /// The job that reads the versions on `server`: it needs the key and the confirmed code of the server.
 pub(crate) fn facts_job(ws: &Ws, server: &str) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::Facts { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services.clone() })
+    Some(WsJob::Facts { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
 }
 
 /// The job that looks at the install of `server`.
@@ -363,14 +394,14 @@ pub(crate) fn look_install_job(ws: &Ws, server: &str) -> Option<WsJob> {
         server: server.to_string(),
         target: target_of(ws, server)?,
         domain: mail_domain_of(ws, server)?,
-        services: ws.services.clone(),
+        services: ws.services_for(server),
     })
 }
 
 /// The job that looks at the running mail server.
 pub(crate) fn health_job(ws: &Ws, server: &str) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
-    Some(WsJob::Health { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services.clone() })
+    Some(WsJob::Health { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services_for(server) })
 }
 
 /// The look a press of "Check" on a server starts: the health of the mail server when the install
@@ -393,7 +424,7 @@ pub(crate) fn apply_step_job(ws: &Ws, server: &str, step: StepId) -> Option<WsJo
         target: target_of(ws, server)?,
         domain: mail_domain_of(ws, server)?,
         step,
-        services: ws.services.clone(),
+        services: ws.services_for(server),
     })
 }
 
@@ -488,19 +519,15 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             })
         }
         WsJob::KeepShare { name, part, sample } => {
-            let result = if sample {
-                Ok(())
-            } else {
-                let keys = crate::ws_keystore::DeviceKeys::new(azul_storage::keyring::Asking::User);
-                match &part {
-                    Some(part) => keys.put(&name, part.secret()),
-                    None => keys.remove(&name),
-                }
+            let keys = key_store(sample);
+            let result = match &part {
+                Some(part) => keys.put(&name, part.secret()),
+                None => keys.remove(&name),
             };
             WsResult::ShareKept { name, result }
         }
-        WsJob::ImportKey { keys_dir, label, pasted } => WsResult::KeyReady(ssh_keys::import(&keys_dir, &label, Given::Pasted(&pasted), limits)),
-        WsJob::MakeKey { keys_dir, label } => WsResult::KeyReady(ssh_keys::generate_and_store(&keys_dir, &label)),
+        WsJob::ImportKey { label, pasted, sample } => WsResult::KeyReady(ssh_keys::import_pasted(key_store(sample).as_ref(), &label, pasted, limits)),
+        WsJob::MakeKey { label, sample } => WsResult::KeyReady(ssh_keys::generate_in_store(key_store(sample).as_ref(), &label)),
         WsJob::ScanHostKey { server, host, port, known_hosts, services } => {
             let result = ssh::check_host_key(services.ssh.as_ref(), &known_hosts, &host, port);
             WsResult::HostScanned { server, result }
@@ -543,6 +570,13 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::MakeMailbox { target, domain, local, services } => {
             let result = stalwart_ssh::create_mailbox(services.ssh.as_ref(), &target, &domain, &local, None, limits);
             WsResult::MailboxMade { domain, local, result }
+        }
+        WsJob::TestMail { target, address, password, services } => {
+            let check = match test_mail::test_mail(services.ssh.as_ref(), &target, &address, &password, limits) {
+                Ok(found) => test_mail::check_of(&found),
+                Err(words) => Check::new("test-mail", Level::Fail, words),
+            };
+            WsResult::MailTested { address, check }
         }
         WsJob::Releases { previous, store, services } => {
             let at = now();
@@ -766,10 +800,12 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         },
         WsResult::MailboxMade { domain, local, result } => {
             let address = format!("{local}@{domain}");
+            let mut next = Next::save();
             let made = match result {
                 Ok(Some(secret)) => {
-                    // the password is shown once, in the sheet, and kept nowhere
+                    // the password is shown once, in the sheet, and kept nowhere; a test mail with it follows
                     ws.sheet = Sheet::Password { address: address.clone(), password: secret.expose().to_string() };
+                    next.jobs.extend(test_mail_job(ws, &domain, &address, secret));
                     Mailbox::Yes
                 }
                 Ok(None) => Mailbox::Failed(Words::new("azworkspace-mailbox-no-password").arg("address", &address)),
@@ -786,7 +822,15 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             if made_now && ws.onboarding_open && ws.workspace.onboarding.page == Page::FirstAddress {
                 ws.workspace.onboarding.next();
             }
-            Next::save()
+            next
+        }
+        WsResult::MailTested { address, check } => {
+            // the line goes to the activity as well: the sheet that shows it may be closed by now
+            ws.log(now(), check.words.clone());
+            if let Some(test) = ws.mail_test.as_mut().filter(|test| test.address == address) {
+                test.check = Some(check);
+            }
+            Next::nothing()
         }
         WsResult::Released { refresh } => {
             let Refresh { cache, state } = *refresh;
@@ -945,7 +989,7 @@ pub(crate) fn host_check_job(ws: &Ws, server: &str) -> Option<WsJob> {
             key_path: PathBuf::from(&key.path),
             known_hosts: ws.known_hosts(),
         },
-        services: ws.services.clone(),
+        services: ws.services_for(server),
     })
 }
 

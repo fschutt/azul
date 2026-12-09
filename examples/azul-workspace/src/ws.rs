@@ -4,7 +4,8 @@
 //! Nothing here draws and nothing waits: the screens read it (`ws_frame` and the section files),
 //! the callbacks change it (`ws_actions`), the worker's answers are put into it (`ws_jobs`). The
 //! saved part is `Workspace` of the core crate, written to `workspace.json` on the worker after
-//! every change. A pasted private key is in `Drafts` and nowhere else; it is never written.
+//! every change. A pasted private key is in `Drafts` until it is taken into the key store; it is
+//! never written to a file.
 
 use std::{
     path::{Path, PathBuf},
@@ -29,6 +30,7 @@ use azworkspace_core::{
 
 use crate::{
     ws_fakes,
+    ws_keystore::StoreSsh,
     ws_lines::{self, Line},
     ws_nav::{Section, View},
 };
@@ -49,12 +51,24 @@ pub(crate) struct Services {
 impl Services {
     /// The real world.
     pub(crate) fn real() -> Services {
+        // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
+        let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(OpenSsh::default()) };
         Services {
-            ssh: Arc::new(OpenSsh::default()),
+            ssh,
             reach: Arc::new(TcpReach::default()),
             http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace")),
             signer: None,
             sample_dns: None,
+        }
+    }
+
+    /// The services of a job that signs in to a server with `key`. A key that is in the key store
+    /// (it has no file) is read from there when a call needs it. A key file, and a sample run, keep the
+    /// services as they are.
+    pub(crate) fn for_key(&self, key: Option<&KeyRef>) -> Services {
+        match key.and_then(KeyRef::store_name) {
+            Some(name) if self.sample_dns.is_none() => Services { ssh: Arc::new(StoreSsh::device(name)), ..self.clone() },
+            _ => self.clone(),
         }
     }
 
@@ -318,6 +332,14 @@ pub(crate) enum Sheet {
     Pages(crate::ws_pages::PageSheet),
 }
 
+/// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
+/// is known (`None` while it runs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MailTest {
+    pub(crate) address: String,
+    pub(crate) check: Option<azworkspace_core::checks::Check>,
+}
+
 /// What the last look at the install of one server found: the rows of the drift view.
 #[derive(Clone, Debug)]
 pub(crate) struct DriftLook {
@@ -413,6 +435,8 @@ pub(crate) struct Ws {
     pub(crate) activity: Vec<Activity>,
     /// The looks at the install, one per server.
     pub(crate) drift: Vec<DriftLook>,
+    /// The test mail of the last mailbox that was made.
+    pub(crate) mail_test: Option<MailTest>,
     /// The servers that were told to ask for their certificate in this run (the card says it takes a
     /// minute or two until the look finds the real one).
     pub(crate) cert_asked: Vec<String>,
@@ -485,6 +509,7 @@ impl Ws {
             server_open: None,
             activity: Vec::new(),
             drift: Vec::new(),
+            mail_test: None,
             cert_asked: Vec::new(),
             versions: Vec::new(),
             releases: Releases::default(),
@@ -528,9 +553,10 @@ impl Ws {
         self.dir.join("known_hosts")
     }
 
-    /// The folder of the keys.
-    pub(crate) fn keys_dir(&self) -> PathBuf {
-        self.dir.join("keys")
+    /// The services a job takes to reach `server`: the ones of the window, and for a server whose
+    /// key is in the key store the SSH that reads the key from there.
+    pub(crate) fn services_for(&self, server: &str) -> Services {
+        self.services.for_key(self.workspace.server(server).and_then(|s| s.key.as_ref()))
     }
 
     /// The lines to look at now.

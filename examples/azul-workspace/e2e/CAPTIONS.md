@@ -72,7 +72,7 @@ What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
-6. A mailbox password, shown once, with Copy the password
+6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_desktop_address
 
@@ -318,7 +318,7 @@ What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bo
 3. Is this your server? The code it shows, to compare with the code at the server company
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
-6. A mailbox password, shown once, with Copy the password
+6. A mailbox password, shown once, with Copy the password and the line that says the test mail arrived
 
 ## workspace_phone_address
 
