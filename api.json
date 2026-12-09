@@ -148812,6 +148812,27 @@
                                         "not know do. An app with a keymap of its own (the keys of another editor) takes the",
                                         "view's keys this way. Empty by default: the view keeps all its keys."
                                     ]
+                                },
+                                "auto_pairs": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Typing an opening bracket (or a double quote, or a backtick) writes the closing one with it.",
+                                        "Typing the closing one steps over it, and Backspace between the two deletes both. With a",
+                                        "selection the pair wraps it. Off by default."
+                                    ]
+                                },
+                                "smart_indent": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Enter between a pair of brackets puts the closing one on a line of its own. A closing",
+                                        "bracket typed on a blank line moves back one level. Off by default."
+                                    ]
+                                },
+                                "match_brackets": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Mark the bracket at the caret and the one that closes or opens it. Off by default."
+                                    ]
                                 }
                             }
                         ],
@@ -148885,6 +148906,20 @@
                                     }
                                 ],
                                 "fn_body": "object.set_app_keys(keys)"
+                            },
+                            "set_auto_pairs": {
+                                "doc": [
+                                    "Pair the brackets and quotes typed (see the field `auto_pairs`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "pairs": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_auto_pairs(pairs)"
                             },
                             "set_data_source": {
                                 "doc": [
@@ -148982,6 +149017,20 @@
                                 ],
                                 "fn_body": "object.set_line_height(px)"
                             },
+                            "set_match_brackets": {
+                                "doc": [
+                                    "Mark the bracket at the caret and its partner (see the field `match_brackets`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "mark": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_match_brackets(mark)"
+                            },
                             "set_on_event": {
                                 "doc": [
                                     "The callback that hears every action."
@@ -149034,6 +149083,20 @@
                                     }
                                 ],
                                 "fn_body": "object.set_show_line_numbers(show)"
+                            },
+                            "set_smart_indent": {
+                                "doc": [
+                                    "Split a pair of brackets on Enter and pull a closing bracket back (see the field `smart_indent`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "indent": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_smart_indent(indent)"
                             },
                             "set_tab_width": {
                                 "doc": [
@@ -149141,6 +149204,23 @@
                                     "type": "CodeView"
                                 },
                                 "fn_body": "object.with_app_keys(keys)"
+                            },
+                            "with_auto_pairs": {
+                                "doc": [
+                                    "Builder method for `set_auto_pairs`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "pairs": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CodeView"
+                                },
+                                "fn_body": "object.with_auto_pairs(pairs)"
                             },
                             "with_data_source": {
                                 "doc": [
@@ -149258,6 +149338,23 @@
                                 },
                                 "fn_body": "object.with_line_height(px)"
                             },
+                            "with_match_brackets": {
+                                "doc": [
+                                    "Builder method for `set_match_brackets`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "mark": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CodeView"
+                                },
+                                "fn_body": "object.with_match_brackets(mark)"
+                            },
                             "with_on_event": {
                                 "doc": [
                                     "Builder method for `set_on_event`."
@@ -149322,6 +149419,23 @@
                                     "type": "CodeView"
                                 },
                                 "fn_body": "object.with_show_line_numbers(show)"
+                            },
+                            "with_smart_indent": {
+                                "doc": [
+                                    "Builder method for `set_smart_indent`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "indent": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CodeView"
+                                },
+                                "fn_body": "object.with_smart_indent(indent)"
                             },
                             "with_tab_width": {
                                 "doc": [
