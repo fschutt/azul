@@ -485,6 +485,8 @@ pub struct PendingScreenshot {
     /// The folder every screenshot is copied to (`AZ_E2E_SHOT_DIR`, the settings of the window
     /// that took it): the thread that encodes the PNG has no window to ask.
     shot_dir: Option<std::path::PathBuf>,
+    /// The name the scenario gave the picture, part of its file name in `shot_dir`.
+    name: Option<String>,
 }
 
 #[cfg(feature = "std")]
@@ -495,10 +497,12 @@ impl DebugResponseData {
     pub fn pending_screenshot(
         pixmap: crate::cpurender::AzulPixmap,
         shot_dir: Option<std::path::PathBuf>,
+        name: Option<String>,
     ) -> Self {
         Self::PendingScreenshot(PendingScreenshot {
             pixmap: Arc::new(Mutex::new(Some(pixmap))),
             shot_dir,
+            name,
         })
     }
 
@@ -527,8 +531,9 @@ impl DebugResponseData {
                         "data:image/png;base64,{}",
                         azul_layout::callbacks::base64_encode(&png)
                     ),
+                    name: pending.name.clone(),
                 };
-                write_shot_to_dir(pending.shot_dir.as_deref(), &data.data);
+                write_shot_to_dir(pending.shot_dir.as_deref(), &data.data, pending.name.as_deref());
                 let data = ResponseData::Screenshot(data);
                 Self::Ok {
                     window_state: None,
@@ -552,7 +557,7 @@ mod pending_screenshot_tests {
     #[test]
     fn a_screenshot_png_is_encoded_by_the_thread_that_answers_the_request() {
         let pixmap = crate::cpurender::AzulPixmap::new(4, 2).expect("a 4x2 pixmap");
-        let response = DebugResponseData::pending_screenshot(pixmap, None);
+        let response = DebugResponseData::pending_screenshot(pixmap, None, None);
         assert!(
             response.is_pending(),
             "the UI thread hands the pixels over unencoded"
@@ -1517,6 +1522,9 @@ pub struct AppStateSetResponse {
 pub struct ScreenshotData {
     /// Base64 encoded PNG with data URI prefix
     pub data: String,
+    /// The name the scenario gave the picture (`take_screenshot` with a `name`), the way its file in the shot folder is named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// Hit test response
@@ -3940,7 +3948,15 @@ pub enum DebugEvent {
     /// NOW, animations mid-flight included. For the window at rest, put
     /// `wait_settled` before it: right after a rebuild, moved nodes are still
     /// sliding and a still of them shows "two layouts at once".
-    TakeScreenshot,
+    ///
+    /// `{ "op": "take_screenshot", "name": "settings-stacked" }` names the picture: the name is part of its
+    /// file name in the shot folder (`shot-001-settings-stacked.png`) and comes back in the answer, so a
+    /// caption pairs with its picture by name and not by the order of the captures. A safe file stem: 1 to
+    /// 64 letters, digits, `.`, `_` and `-`, not starting with a dot; anything else is refused with the reason.
+    TakeScreenshot {
+        #[serde(default)]
+        name: Option<String>,
+    },
     /// `render_shadow` omitted follows `AZ_SCREENSHOT_SHADOW`.
     TakeNativeScreenshot {
         #[serde(default)]
@@ -21451,7 +21467,11 @@ fn serve_debug_event(
             },
         ),
 
-        DebugEvent::TakeScreenshot => {
+        DebugEvent::TakeScreenshot { name } => {
+            if let Some(why) = name.as_deref().and_then(screenshot_name_error) {
+                send_err(request, format!("take_screenshot: the name {why}"));
+                return needs_update;
+            }
             log(
                 LogLevel::Info,
                 Rendering,
@@ -21481,6 +21501,7 @@ fn serve_debug_event(
                                 .e2e
                                 .shot_dir
                                 .clone(),
+                            name.clone(),
                         )));
                 }
                 Err(e) => {
@@ -21544,6 +21565,7 @@ fn serve_debug_event(
                 Ok(data_uri) => {
                     let data = ScreenshotData {
                         data: data_uri.as_str().to_string(),
+                        name: None,
                     };
                     // Same disk sink as the CPU capture above. It used to be
                     // wired to `take_screenshot` alone, so a scenario that
@@ -21560,6 +21582,7 @@ fn serve_debug_event(
                             .shot_dir
                             .as_deref(),
                         &data.data,
+                        None,
                     );
                     send_ok(request, None, Some(ResponseData::Screenshot(data)));
                 }
@@ -28062,15 +28085,33 @@ mod non_interference_can_fail {
     }
 }
 
+/// Why `name` cannot be the name of a screenshot, or `None` when it can: a safe file stem, 1 to 64 characters of letters, digits, `.`, `_`
+/// and `-`, not starting with a dot (the name becomes part of a file name in the shot folder, so it is no path).
+#[cfg(feature = "std")]
+#[must_use]
+pub fn screenshot_name_error(name: &str) -> Option<String> {
+    if name.is_empty() || name.chars().count() > 64 {
+        return Some(format!("'{name}' is {} characters long: a screenshot's name has 1 to 64", name.chars().count()));
+    }
+    if name.starts_with('.') {
+        return Some(format!("'{name}' starts with a dot"));
+    }
+    name.chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+        .map(|c| format!("'{name}' has the character {c:?}: use letters, digits, '.', '_' and '-' (the name is part of a file name)"))
+}
+
 /// Write one captured screenshot to `dir` (`AZ_E2E_SHOT_DIR`, read once at the start into the
-/// window's settings), numbered in capture order (`shot-000.png`, `shot-001.png`, ...).
+/// window's settings), numbered in capture order (`shot-000.png`, `shot-001.png`, ...), and with the
+/// name the scenario gave it appended (`shot-001-settings-stacked.png`): the number keeps the order,
+/// the name pairs a picture with its caption.
 ///
 /// `data_uri` is the `data:image/png;base64,...` string the capture ops hand
 /// back. No folder (the default, and always in CI) this does nothing. The counter
 /// is shared by the CPU and the native capture so the numbering follows the
 /// order the scenario actually asked in, not one sequence per op.
 #[cfg(feature = "std")]
-fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str) {
+fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str, name: Option<&str>) {
     let Some(dir) = dir else {
         return;
     };
@@ -28084,15 +28125,15 @@ fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str) {
     static SHOT_BYTES: AtomicU64 = AtomicU64::new(0);
     let raw = data_uri.rsplit(',').next().unwrap_or("");
     if let Ok(bytes) = base64_decode_for_shot(raw) {
-        let name = format!("shot-{n:03}.png");
+        let file = name.map_or_else(|| format!("shot-{n:03}.png"), |name| format!("shot-{n:03}-{name}.png"));
         let len = bytes.len() as u64;
         let total = SHOT_BYTES.fetch_add(len, Ordering::Relaxed).saturating_add(len);
-        let refusal = super::limits::check_artifact(crate::settings::SHOT_DIR_VAR, &name, bytes.len())
+        let refusal = super::limits::check_artifact(crate::settings::SHOT_DIR_VAR, &file, bytes.len())
             .err()
             .or_else(|| {
                 (total > super::limits::MAX_SHOT_DIR_BYTES).then(|| {
                     format!(
-                        "AZ_E2E_SHOT_DIR: {name} brings the folder to {total} bytes, over the cap \
+                        "AZ_E2E_SHOT_DIR: {file} brings the folder to {total} bytes, over the cap \
                          of {} bytes (2 GiB)",
                         super::limits::MAX_SHOT_DIR_BYTES
                     )
@@ -28100,7 +28141,7 @@ fn write_shot_to_dir(dir: Option<&std::path::Path>, data_uri: &str) {
             });
         match refusal {
             Some(message) => std::eprintln!("[e2e] screenshot not written: {message}"),
-            None => drop(std::fs::write(dir.join(name), bytes)),
+            None => drop(std::fs::write(dir.join(file), bytes)),
         }
     }
 }
