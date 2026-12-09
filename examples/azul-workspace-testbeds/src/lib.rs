@@ -5,9 +5,15 @@
 //! | module | what it simulates |
 //! |---|---|
 //! | [`dns_server`] | an authoritative DNS server on the loopback (UDP and TCP, a zone that changes) |
+//! | [`net`] | a network with no sockets: calls go to the simulator of their host, and are listed |
+//! | [`cloudflare_sim`] | the Cloudflare API: token, zones, records, batch; can mirror into the DNS server |
 
+pub mod cloudflare_sim;
 pub mod dns_server;
+pub mod net;
 
+#[cfg(test)]
+mod cloudflare_sim_tests;
 #[cfg(test)]
 mod dns_adapter_tests;
 #[cfg(test)]
