@@ -1218,10 +1218,10 @@ jobs:
       # The mail server's side of the team drive: the sealed drop (azlin-drop) and the program next to
       # Stalwart (azlin-deliver) and the program that uploads the sealed files (azdrive-cli). Plain
       # Rust, no libazul, no network: a JMAP stand-in and a bucket stand-in answer on loopback ports.
-      - name: Run azlin-drop tests
+      - name: Run azlin-drop and azlin-deliver tests
         run: |
           set -o pipefail
-          cargo test -p azlin-drop --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
+          cargo test -p azlin-drop -p azlin-deliver --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-deliver-tests.txt
 
       # The Azlin engine's own crates: the wire codec, the chains, the content store, the

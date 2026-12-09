@@ -1364,6 +1364,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-deliver"
+version = "0.1.0"
+dependencies = [
+ "azlin-drop",
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-drop"
 version = "0.1.0"
 dependencies = [

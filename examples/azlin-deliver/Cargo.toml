@@ -1,0 +1,33 @@
+[package]
+name = "azlin-deliver"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    azlin-deliver: the program that runs next to Stalwart on the user's own server. It reads new
+    mail through the server's JMAP (loopback only), seals each message to the team drive's public
+    drop key (azlin-drop), hands the sealed file to azdrive through a spool folder, and, when the
+    user chose so, deletes the message from Stalwart after the drive has it and a read-back hash
+    matched. The library part (the rule file, the journal, the engine) is plain Rust without
+    libazul and is shared with the Workspace app.
+"""
+publish = false
+
+[dependencies]
+azlin-drop = { path = "../azlin-drop" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+
+[target.'cfg(unix)'.dependencies]
+# statvfs: the free space of the disk the spool lies on (libc 0.2.189 is in Cargo.lock already).
+libc = "0.2"
+
+[lib]
+name = "azlin_deliver"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azlin-deliver"
+path = "src/main.rs"
