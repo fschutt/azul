@@ -39,6 +39,8 @@ mod dns_server_tests;
 #[cfg(test)]
 mod loopback_tests;
 #[cfg(test)]
+mod mail_files_tests;
+#[cfg(test)]
 mod stack_tests;
 #[cfg(test)]
 mod zone_check_tests;

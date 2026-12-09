@@ -23,6 +23,10 @@ azul-workspace-signer = { path = "../azul-workspace-signer" }
 
 [dev-dependencies]
 microdns = "0.2"
+# The programs on the server read the files the app writes: the tests read the app's files with the programs' own types.
+azlin-deliver = { path = "../azlin-deliver" }
+azdrive-cli = { path = "../azdrive-cli" }
+azlin-drop = { path = "../azlin-drop" }
 
 [lib]
 name = "azworkspace_testbeds"

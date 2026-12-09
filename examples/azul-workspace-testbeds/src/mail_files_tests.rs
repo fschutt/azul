@@ -1,0 +1,156 @@
+//! The files the app writes for the two programs on the server, read with the programs' own types.
+//! The core crate does not depend on `azlin-deliver` or `azdrive`; a field that drifts between the
+//! writer and the reader fails here, and not on a customer's server.
+
+use std::{fs, path::PathBuf};
+
+use azdrive_cli::link::DriveLink as AzdriveLink;
+use azlin_deliver::{link::load_drop, rules::Rules as DeliverRules};
+use azlin_drop::{DropPublic, DropPublicRecord, DropSecret, OsEntropy};
+use azworkspace_core::{
+    limits::Limits,
+    server_files::{credentials_script, deliver_script, Backlog, DriveCredentials, DriveLink, DropKey, MailboxRule, Rules, ServerBinary, CREDENTIALS_FILE},
+    stalwart_plan::{Mode, Secret},
+};
+
+fn drop_public() -> DropPublic {
+    let (_secret, public): (DropSecret, DropPublic) = DropSecret::generate(&mut OsEntropy).unwrap();
+    public
+}
+
+fn drive_link(public: &DropPublic) -> DriveLink {
+    let record = DropPublicRecord::of(public);
+    DriveLink::new("d_1234", "https://s3.example.org", "auto", "azlin-team", DropKey { suite: record.suite, key_id: record.key_id, public: record.public })
+}
+
+#[test]
+fn the_rules_the_app_writes_are_read_by_azlin_deliver_with_no_note_and_no_drift() {
+    let mut first = MailboxRule::new("anna@example.org");
+    first.backlog = Backlog::Copy;
+    let mut second = MailboxRule::new("ben@example.org");
+    second.delete_after_sync = true;
+    second.delay_seconds = 3 * 24 * 3600;
+    second.backlog = Backlog::CopyDelete;
+    let mut third = MailboxRule::new("cora@example.org");
+    third.delete_after_sync = false;
+    let rules = Rules { mailboxes: vec![first, second, third], ..Rules::default() };
+
+    let text = rules.text(&Limits::default()).unwrap();
+    let loaded = DeliverRules::parse(text.as_bytes()).unwrap();
+    assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+    assert!(loaded.drift.is_empty(), "{:?}", loaded.drift);
+    let read = &loaded.rules;
+    assert_eq!(read.mailboxes.len(), 3);
+    assert_eq!(read.jmap, rules.jmap);
+    assert_eq!(read.poll_seconds, rules.poll_seconds);
+    assert_eq!(read.spool_max_bytes, rules.spool_max_bytes);
+    assert_eq!(read.min_free_bytes, rules.min_free_bytes);
+    assert_eq!(read.max_message_bytes, rules.max_message_bytes);
+    for (ours, theirs) in rules.mailboxes.iter().zip(&read.mailboxes) {
+        assert_eq!(ours.address, theirs.address);
+        assert_eq!(ours.login, theirs.login);
+        assert_eq!(ours.password_file, theirs.password_file);
+        assert_eq!(ours.delete_after_sync, theirs.delete_after_sync);
+        assert_eq!(ours.delay_seconds, theirs.delay_seconds);
+        // the same word on the wire for the same choice
+        assert_eq!(serde_json::to_value(ours.backlog).unwrap(), serde_json::to_value(theirs.backlog).unwrap(), "{}", ours.address);
+    }
+}
+
+#[test]
+fn every_backlog_choice_has_the_same_name_on_both_sides() {
+    for (ours, name) in [(Backlog::Undecided, "undecided"), (Backlog::Copy, "copy"), (Backlog::CopyDelete, "copy_delete")] {
+        assert_eq!(serde_json::to_value(ours).unwrap(), serde_json::json!(name));
+        let theirs: azlin_deliver::rules::Backlog = serde_json::from_value(serde_json::json!(name)).unwrap();
+        assert_eq!(serde_json::to_value(theirs).unwrap(), serde_json::json!(name));
+    }
+}
+
+#[test]
+fn a_rule_file_with_no_mailbox_is_read_too() {
+    let text = Rules::default().text(&Limits::default()).unwrap();
+    let loaded = DeliverRules::parse(text.as_bytes()).unwrap();
+    assert!(loaded.rules.mailboxes.is_empty());
+    assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+}
+
+#[test]
+fn the_drive_link_the_app_writes_is_read_by_both_programs() {
+    let public = drop_public();
+    let link = drive_link(&public);
+    let text = link.text(&Limits::default()).unwrap();
+
+    // azlin-deliver reads the drop key and finds the key the app wrote
+    let key = load_drop(text.as_bytes()).unwrap();
+    assert_eq!(key.key_id_hex(), public.key_id_hex());
+    assert_eq!(key.suite(), public.suite());
+
+    // azdrive reads the rest
+    let theirs = AzdriveLink::parse(text.as_bytes()).unwrap();
+    assert_eq!(theirs.endpoint, link.endpoint);
+    assert_eq!(theirs.bucket, link.bucket);
+    assert_eq!(theirs.region, link.region);
+    assert_eq!(theirs.drive, link.drive);
+    assert_eq!(theirs.path_style, link.path_style);
+    assert_eq!(theirs.credentials_file.as_deref(), Some(CREDENTIALS_FILE));
+    assert!(theirs.credentials.is_none(), "the file the app writes holds no secret");
+}
+
+/// The text a script writes to the credential file: between the heredoc lines.
+fn heredoc_text(script: &str, marker: &str) -> String {
+    let start = script.find(&format!("<<'{marker}'\n")).unwrap() + marker.len() + 5;
+    let rest = &script[start..];
+    rest[..rest.find(&format!("\n{marker}\n")).unwrap() + 1].to_string()
+}
+
+fn temp_file(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("azworkspace-testbeds-{}-{name}", std::process::id()))
+}
+
+#[test]
+fn the_credential_file_is_read_by_azdrive_with_its_expiry_and_a_late_clock_is_refused() {
+    let credentials = DriveCredentials {
+        access_key_id: Secret::new("AKIAEXAMPLE"),
+        secret_access_key: Secret::new("secret-example"),
+        session_token: Some(Secret::new("token-example")),
+        expires: 1_900_000_000,
+    };
+    let script = credentials_script(&credentials).unwrap();
+    let text = heredoc_text(&script.script, "AZLIN_DRIVE_CREDENTIALS");
+    // the shown text has no secret in it
+    assert!(!script.shown.contains("secret-example") && !script.shown.contains("AKIAEXAMPLE"));
+
+    let path = temp_file("credentials.json");
+    fs::write(&path, &text).unwrap();
+    let public = drop_public();
+    let drive = drive_link(&public).text(&Limits::default()).unwrap();
+    let mut theirs = AzdriveLink::parse(drive.as_bytes()).unwrap();
+    theirs.credentials_file = Some(path.to_string_lossy().into_owned());
+
+    let (read, expire) = theirs.credentials(1_800_000_000).unwrap();
+    assert_eq!(expire, Some(1_900_000_000), "azdrive must see the expiry the app wrote");
+    assert_eq!(read.access_key_id, "AKIAEXAMPLE");
+    assert_eq!(theirs.credentials(1_900_000_001).unwrap_err(), "credentials-expired");
+    let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn the_server_binaries_the_programs_list_are_read_by_the_app_and_refused_while_they_are_unpublished() {
+    let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../azlin-deliver/server-binaries.json")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["version"], 1);
+    let binaries: Vec<ServerBinary> = serde_json::from_value(file["binaries"].clone()).unwrap();
+    assert_eq!(binaries.len(), 4, "two programs, two CPUs");
+    for name in ["azlin-deliver", "azdrive"] {
+        for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let one = binaries.iter().find(|b| b.name == name && b.target == target).unwrap_or_else(|| panic!("{name} {target}"));
+            assert_eq!(one.sha256.len(), 64, "{name} {target}");
+            assert!(one.size > 0);
+        }
+    }
+    // the list says it is not published: its address is empty, and the step refuses it by field
+    if file["published"] == false {
+        let error = deliver_script(&binaries, "x86_64-unknown-linux-musl", Mode::Apply).unwrap_err();
+        assert!(error.to_string().contains("url"), "{error}");
+    }
+}
