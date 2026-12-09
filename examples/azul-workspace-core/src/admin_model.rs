@@ -21,6 +21,7 @@ use crate::{
     checks::Check,
     dns::normalize_name,
     groups::Groups,
+    runners::Runners,
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
     limits::{cap_text, Limits},
     policy::PeerRule,
@@ -475,6 +476,9 @@ pub struct Workspace {
     /// The groups and who is in them. Old files have none: they get "everyone" only.
     #[serde(default)]
     pub groups: Groups,
+    /// What the company decided about its runners. Old files have nothing: every runner has the defaults.
+    #[serde(default)]
+    pub runners: Runners,
     pub onboarding: Onboarding,
     /// The next number for an id.
     pub counter: u64,
@@ -488,7 +492,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), onboarding: Onboarding::default(), counter: 1 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), onboarding: Onboarding::default(), counter: 1 }
     }
 }
 
@@ -563,6 +567,9 @@ impl Workspace {
         roles.dedup();
         if roles.is_empty() {
             roles.push(ServerRole::Mail);
+        }
+        if roles.contains(&ServerRole::Runner) {
+            self.can_add_runner(limits)?;
         }
         let id = self.next_id("srv");
         self.servers.push(Server {

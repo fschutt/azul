@@ -1522,3 +1522,47 @@ azworkspace-groups-offboard-warning = Das lässt sich nicht rückgängig machen.
 azworkspace-groups-offboard-go = Person entfernen
 azworkspace-groups-handover-to = { $group }: { $person } übernimmt.
 azworkspace-groups-handover-admins = { $group }: Darüber ist kein Inhaber, daher übernehmen die Admins des Arbeitsbereichs.
+
+## The runners (the settings of the company's runner machines)
+azworkspace-limit-runners = Ein Arbeitsbereich hält höchstens { $max } Runner.
+azworkspace-runners-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Runner ändern.
+azworkspace-runners-not-a-runner = Dieser Server ist kein Runner.
+azworkspace-runners-looks-like-value = Das sieht aus wie ein Geheimnis selbst, nicht wie sein Name. Geben Sie einen Namen ein, etwa „Pages-Deploy-Schlüssel“. Das Geheimnis selbst wird hier nie eingegeben.
+azworkspace-runners-secret-name-empty = Geben Sie dem Geheimnis einen Namen.
+azworkspace-runners-secret-exists = Ein Geheimnis namens { $name } steht schon in der Liste.
+azworkspace-runners-limit-secrets = Die Liste hält höchstens { $max } Geheimnisse.
+azworkspace-runners-limit-secrets-runner = Ein Runner darf höchstens { $max } Geheimnisse sehen.
+azworkspace-runners-unknown-secret = Dieses Geheimnis steht nicht in der Liste.
+azworkspace-runners-secret-removed = { $count ->
+    [one] Das Geheimnis wurde einem Runner entzogen.
+   *[other] Das Geheimnis wurde { $count } Runnern entzogen.
+}
+azworkspace-runners-agent-name-empty = Geben Sie dem Agenten einen Namen.
+azworkspace-runners-agent-exists = Ein Agent namens { $name } steht schon in der Liste.
+azworkspace-runners-limit-agents = Die Liste hält höchstens { $max } Agenten.
+azworkspace-runners-unknown-agent = Dieser Agent steht nicht in der Liste.
+azworkspace-runners-agent-unconfirmed = Bestätigen Sie den Agenten zuerst. Er darf erst Läufe an einen Runner senden, wenn ein Admin ihn geprüft hat.
+azworkspace-runners-compute-confirm = Bestätigen Sie zuerst, dass Sie verstehen, was das bewirkt.
+azworkspace-runners-compute-check-failed = Die letzte Prüfung dieses Runners hat ein Problem gefunden. Beheben Sie es, bevor Sie das einschalten.
+azworkspace-runners-heal = { $count ->
+    [one] Ein Eintrag der Runner-Einstellungen passte nicht mehr und wurde entfernt.
+   *[other] { $count } Einträge der Runner-Einstellungen passten nicht mehr und wurden entfernt.
+}
+azworkspace-runners-state-ok = In Ordnung
+azworkspace-runners-state-unknown = Noch nicht geprüft
+azworkspace-runners-duty-build = Baut die Programme
+azworkspace-runners-duty-test = Führt die Tests aus
+azworkspace-runners-sign-failed = Die Einstellungen konnten nicht signiert werden. Grund: { $why }.
+azworkspace-runners-settings-bad = Diese Einstellungsdatei kann diese App nicht lesen.
+azworkspace-runners-settings-too-big = Die Einstellungsdatei ist größer als { $max } Byte.
+azworkspace-runners-settings-too-new = Diese Einstellungsdatei hat das Format { $version }. Diese App liest bis Format { $newest }.
+azworkspace-runners-settings-unverified = Die Signatur der Einstellungen konnte nicht bestätigt werden. Grund: { $why }.
+azworkspace-runners-settings-changed = Die Einstellungen haben sich nach dem Signieren geändert. Signieren Sie sie erneut.
+azworkspace-runners-job-unknown-runner = Dieser Runner steht nicht in den signierten Einstellungen.
+azworkspace-runners-job-no-build = Dieser Runner darf nicht bauen.
+azworkspace-runners-job-no-test = Dieser Runner darf keine Tests ausführen.
+azworkspace-runners-job-compute-off = Dieser Runner nimmt nicht am vertraulichen Rechnen teil.
+azworkspace-runners-job-compute-secret = Ein Auftrag für vertrauliches Rechnen darf kein Geheimnis anfordern.
+azworkspace-runners-job-offload = Dieser Runner nimmt keine schweren Läufe von den Rechnern des Teams an.
+azworkspace-runners-job-agent = Der Agent { $name } darf keine Läufe an diesen Runner senden.
+azworkspace-runners-job-secret = Dieser Runner darf das Geheimnis { $name } nicht sehen.

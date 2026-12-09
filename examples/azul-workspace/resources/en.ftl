@@ -1522,3 +1522,47 @@ azworkspace-groups-offboard-warning = This cannot be undone. The person can be i
 azworkspace-groups-offboard-go = Remove person
 azworkspace-groups-handover-to = { $group }: { $person } takes over.
 azworkspace-groups-handover-admins = { $group }: no owner above it, so the admins of the workspace take over.
+
+## The runners (the settings of the company's runner machines)
+azworkspace-limit-runners = A workspace holds at most { $max } runners.
+azworkspace-runners-not-allowed = Only admins and owners of the workspace may change the runners.
+azworkspace-runners-not-a-runner = This server is not a runner.
+azworkspace-runners-looks-like-value = This looks like a secret itself, not like its name. Type a name such as "Pages deploy key". The secret itself is never typed here.
+azworkspace-runners-secret-name-empty = Give the secret a name.
+azworkspace-runners-secret-exists = A secret named { $name } is already in the list.
+azworkspace-runners-limit-secrets = The list holds at most { $max } secrets.
+azworkspace-runners-limit-secrets-runner = A runner may see at most { $max } secrets.
+azworkspace-runners-unknown-secret = This secret is not in the list.
+azworkspace-runners-secret-removed = { $count ->
+    [one] The secret was taken away from one runner.
+   *[other] The secret was taken away from { $count } runners.
+}
+azworkspace-runners-agent-name-empty = Give the agent a name.
+azworkspace-runners-agent-exists = An agent named { $name } is already in the list.
+azworkspace-runners-limit-agents = The list holds at most { $max } agents.
+azworkspace-runners-unknown-agent = This agent is not in the list.
+azworkspace-runners-agent-unconfirmed = Confirm the agent first. It may send runs to a runner only after an admin has looked at it.
+azworkspace-runners-compute-confirm = Say first that you understand what this does.
+azworkspace-runners-compute-check-failed = The last check of this runner found a problem. Fix it before you turn this on.
+azworkspace-runners-heal = { $count ->
+    [one] One entry of the runner settings did not fit any more and was dropped.
+   *[other] { $count } entries of the runner settings did not fit any more and were dropped.
+}
+azworkspace-runners-state-ok = In order
+azworkspace-runners-state-unknown = Not checked yet
+azworkspace-runners-duty-build = Builds the programs
+azworkspace-runners-duty-test = Runs the tests
+azworkspace-runners-sign-failed = The settings could not be signed. Reason: { $why }.
+azworkspace-runners-settings-bad = This settings file is not one this app can read.
+azworkspace-runners-settings-too-big = The settings file is larger than { $max } bytes.
+azworkspace-runners-settings-too-new = This settings file has layout { $version }. This app reads up to layout { $newest }.
+azworkspace-runners-settings-unverified = The signature of the settings could not be checked. Reason: { $why }.
+azworkspace-runners-settings-changed = The settings changed after they were signed. Sign them again.
+azworkspace-runners-job-unknown-runner = This runner is not in the signed settings.
+azworkspace-runners-job-no-build = This runner may not build.
+azworkspace-runners-job-no-test = This runner may not run tests.
+azworkspace-runners-job-compute-off = This runner does not take part in confidential compute.
+azworkspace-runners-job-compute-secret = A confidential compute job may not ask for a secret.
+azworkspace-runners-job-offload = This runner takes no heavy runs from the team's computers.
+azworkspace-runners-job-agent = The agent { $name } may not send runs to this runner.
+azworkspace-runners-job-secret = This runner may not see the secret { $name }.

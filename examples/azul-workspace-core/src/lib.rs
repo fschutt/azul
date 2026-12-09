@@ -39,6 +39,8 @@
 //! | [`groups_ops`] | the commands that change groups: make, move, archive, add and remove people, offboard |
 //! | [`group_policy`] | the rules a group may make stricter, and what holds for a group in the end |
 //! | [`groups_directory`] | the people and groups as the company directory the other apps read |
+//! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
+//! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -73,6 +75,8 @@ pub mod presets;
 pub mod rdap;
 pub mod record;
 pub mod registrar;
+pub mod runner_settings;
+pub mod runners;
 pub mod server_files;
 pub mod signer_client;
 pub mod ssh;
