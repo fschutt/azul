@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "published": false,
+  "commit": "aa5cfb46f6106202c7455a0dd0a8c7bbc655d6fa",
+  "binaries": [
+    {
+      "name": "azlin-deliver",
+      "version": "0.1.0",
+      "target": "x86_64-unknown-linux-musl",
+      "url": "",
+      "sha256": "db7338990d7eb61a6ce6efd0e82a0f54cbf80a2213aff7020e8f43cda7228ae5",
+      "size": 1164104
+    },
+    {
+      "name": "azdrive",
+      "version": "0.1.0",
+      "target": "x86_64-unknown-linux-musl",
+      "url": "",
+      "sha256": "214f43e0c1a2185a2cb849765fe4a8e7ebcdb523eecdb376758a522e8aeafc79",
+      "size": 3429392
+    },
+    {
+      "name": "azlin-deliver",
+      "version": "0.1.0",
+      "target": "aarch64-unknown-linux-musl",
+      "url": "",
+      "sha256": "d5bdf4ee780abce932f0714dde3aba129a59afd9b0fc44b2ab123d9a958b95a2",
+      "size": 987440
+    },
+    {
+      "name": "azdrive",
+      "version": "0.1.0",
+      "target": "aarch64-unknown-linux-musl",
+      "url": "",
+      "sha256": "f183fa74bf147305110d273eb2d093754f995e08b5932db76bb6e5a511f59a0e",
+      "size": 2834960
+    }
+  ]
+}

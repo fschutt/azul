@@ -129,3 +129,11 @@ The program on the server never opens a drop. A device of the drive does (AzMail
 ## 8. What the loopback tests and the end-to-end prove
 
 `azlin-drop`, `azlin-deliver` and `azdrive-cli` have unit tests and a loopback test (a JMAP stand-in on a TCP port, an S3 stand-in on a TCP port, the real HTTP clients, the real engine). The real server run (steps 3 to 16 twice, hashes equal) is WS-20.
+
+## 9. The release of the two programs
+
+`build-server-binaries.sh <out-dir> [<base-url>]` builds `azlin-deliver` and `azdrive` as static musl binaries, once for `x86_64-unknown-linux-musl` and once for `aarch64-unknown-linux-musl`. The files have no debug information and no symbols. It writes `server-binaries.json` next to them.
+
+- `binaries` is a list in the shape of `ServerBinary` in `azul-workspace-core`: `name`, `version`, `target`, `url`, `sha256`, `size`. The checksum is the one of the file next to it, so the list belongs to exactly these files.
+- Without a `<base-url>` the `url` is empty and `published` is `false`. The app refuses such an entry (`azworkspace-deliver-binary-bad`, field `url`). That is on purpose: the script publishes nothing. Putting the files at an https address is the owner's step.
+- The checked-in `server-binaries.json` is the list of one build on master, with its commit. A second build need not give the same bytes. So the files that are published are the files of one build, and the list of that build (with the base address) replaces the checked-in one.
