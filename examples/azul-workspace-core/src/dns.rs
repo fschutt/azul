@@ -160,7 +160,7 @@ fn values_of(found: &microdns::Lookup, kind: Kind, limits: &Limits) -> Vec<Strin
 }
 
 /// One server of the list: an address with or without a port, or a bracketed IPv6 address.
-fn parse_server(text: &str) -> Option<SocketAddr> {
+pub(crate) fn parse_server(text: &str) -> Option<SocketAddr> {
     let text = text.trim();
     microdns::parse_server_address(text).or_else(|| {
         let inner = text.strip_prefix('[')?.strip_suffix(']')?;
@@ -179,6 +179,9 @@ pub struct MicroDns {
     pub timeout_secs: u64,
     /// The caps of what an answer may hold.
     pub limits: Limits,
+    /// Ask the servers to resolve the name for us (the RD flag). Off for the authoritative
+    /// servers of a zone: they know nothing outside it.
+    pub recursion: bool,
 }
 
 impl Default for MicroDns {
@@ -187,6 +190,7 @@ impl Default for MicroDns {
             servers: microdns::DEFAULT_DNS_SERVERS.iter().map(|s| (*s).to_string()).collect(),
             timeout_secs: 3,
             limits: Limits::default(),
+            recursion: true,
         }
     }
 }
@@ -196,6 +200,12 @@ impl MicroDns {
     #[must_use]
     pub fn with_servers(servers: Vec<String>) -> MicroDns {
         MicroDns { servers, ..MicroDns::default() }
+    }
+
+    /// Asks `servers` directly, as the authoritative servers of a zone: no recursion.
+    #[must_use]
+    pub fn direct(servers: Vec<String>) -> MicroDns {
+        MicroDns { recursion: false, ..MicroDns::with_servers(servers) }
     }
 
     /// The servers as socket addresses; the ones that are no address are left out. An IPv6 address
@@ -208,7 +218,7 @@ impl MicroDns {
     /// The resolver of microdns for this list of servers.
     #[must_use]
     pub fn resolver(&self) -> Resolver {
-        let mut config = ResolverConfig::new(self.addresses());
+        let mut config = if self.recursion { ResolverConfig::new(self.addresses()) } else { ResolverConfig::direct(self.addresses()) };
         config.timeout = Duration::from_secs(self.timeout_secs.max(1));
         Resolver::new(config)
     }

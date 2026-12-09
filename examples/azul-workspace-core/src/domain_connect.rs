@@ -232,7 +232,7 @@ fn https_url(value: &str) -> Option<String> {
 
 /// The zone of `name`: the name itself or the nearest name up the tree that has name servers.
 /// `Ok(None)` when no name of two labels or more has any.
-fn find_zone(dns: &dyn DnsLookup, name: &str) -> Outcome<Option<(String, Vec<String>)>> {
+pub(crate) fn find_zone(dns: &dyn DnsLookup, name: &str) -> Outcome<Option<(String, Vec<String>)>> {
     let labels: Vec<&str> = name.split('.').collect();
     for start in 0..labels.len().saturating_sub(1).min(12) {
         let candidate = labels[start..].join(".");
