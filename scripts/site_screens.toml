@@ -1235,11 +1235,13 @@ key = "code"
 alt = "Source files rendered as paper pages with ink tools and the file tree."
 data = "scripts/site_screens/samples"
 args = ["{data}/review-code"]
-# The folder opens on Cargo.toml, a page of four lines. The scene opens the source file instead.
+# The folder opens on Cargo.toml, a page of four lines. The scene opens the source file instead. The rows of the tree are in a
+# virtual view, which a selector or a text cannot reach: the clicks are at the rows (22 px apart; src is the first, its file
+# the second).
 steps = [
-  { op = "click", text = "src" },
+  { op = "click", x = 60.0, y = 68.0 },
   { op = "wait", ms = 300 },
-  { op = "click", text = "lib.rs" },
+  { op = "click", x = 72.0, y = 90.0 },
   { op = "wait", ms = 800 },
 ]
 
