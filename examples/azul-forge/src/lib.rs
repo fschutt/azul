@@ -34,6 +34,8 @@
 //! - [`drain`]: copies a forge's issues, pull requests, comments, reviews and threads into op
 //!   packs through the neutral provider. A record is a birth pack that never changes plus a
 //!   content pack that does, so two devices that drain the same forge never write one comment twice.
+//! - [`store`]: the packs in a git repository, 256 shard refs per kind, each a set of immutable
+//!   files; the merge of two tips is the union of their trees. Git is reached through one seam.
 //!
 //! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
 //! Azlin apps share; nothing in this crate puts one in a log, a panic, a URL or a file, and no
@@ -72,6 +74,7 @@ pub mod secret;
 pub mod signin;
 #[cfg(any(test, feature = "testing"))]
 pub mod standin;
+pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testkit;
 pub mod time;
