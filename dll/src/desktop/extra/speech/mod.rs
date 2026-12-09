@@ -60,6 +60,10 @@ mod stream_test;
 #[path = "feed_stream_test.rs"]
 mod feed_stream_test;
 
+#[cfg(test)]
+#[path = "feed_rtf_test.rs"]
+mod feed_rtf_test;
+
 #[cfg(target_os = "android")]
 use self::android as platform;
 #[cfg(any(target_os = "ios", target_os = "macos"))]
