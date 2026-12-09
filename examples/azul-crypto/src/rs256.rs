@@ -147,22 +147,35 @@ impl Rs256Key {
         self.key.pkcs1v15_sign_with_rng::<Sha256, _>(&mut Source(rng), message).map_err(|e| map_error(&e))
     }
 
+    /// The size in bits of the RSA key of a `SubjectPublicKeyInfo` (DER), when it is one this module
+    /// takes: what a reader of key records (DNS) asks before it trusts a key.
+    ///
+    /// # Errors
+    ///
+    /// `TooLarge` above [`RS256_MAX_SPKI_LEN`], `BadKey` for bytes that are not an RSA public key
+    /// (also a key under 1024 bits, which the backend does not parse), `CostOutOfRange` with the
+    /// size for a key outside 2048 to 4096 bits.
+    pub fn public_bits(public_spki_der: &[u8]) -> Result<usize, CryptoError> {
+        parse_public(public_spki_der).map(|key| bits_of(&key))
+    }
+
     /// Whether `signature` is RS256 of `message` under the key of `public_spki_der`. Anything that
     /// does not parse, a key outside 2048 to 4096 bits, a signature of the wrong length and a wrong
-    /// signature all give `false`.
+    /// signature all give `false`. [`Rs256Key::public_bits`] tells which of the first two it was.
     #[must_use]
     pub fn verify(public_spki_der: &[u8], message: &[u8], signature: &[u8]) -> bool {
-        if public_spki_der.len() > RS256_MAX_SPKI_LEN {
-            return false;
-        }
-        let Ok(key) = PublicKey::from_public_key_der(public_spki_der) else {
-            return false;
-        };
-        if bits_in_range(bits_of(&key)).is_err() {
-            return false;
-        }
-        key.pkcs1v15_verify::<Sha256>(message, signature).is_ok()
+        parse_public(public_spki_der).is_ok_and(|key| key.pkcs1v15_verify::<Sha256>(message, signature).is_ok())
     }
+}
+
+/// The public key of a `SubjectPublicKeyInfo`, its size checked.
+fn parse_public(der: &[u8]) -> Result<PublicKey, CryptoError> {
+    if der.len() > RS256_MAX_SPKI_LEN {
+        return Err(CryptoError::TooLarge { what: "rsa-spki", len: der.len(), max: RS256_MAX_SPKI_LEN });
+    }
+    let key = PublicKey::from_public_key_der(der).map_err(|_| CryptoError::BadKey("rsa-spki"))?;
+    bits_in_range(bits_of(&key))?;
+    Ok(key)
 }
 
 impl core::fmt::Debug for Rs256Key {

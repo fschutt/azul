@@ -140,3 +140,23 @@ fn the_key_does_not_print() {
     let key = Rs256Key::from_pkcs8_der(&pkcs8).unwrap();
     assert_eq!(format!("{key:?}"), "Rs256Key(..)");
 }
+
+#[test]
+fn the_size_of_a_public_key_is_read_with_the_reason_for_a_refusal() {
+    let (_pkcs8, spki, _message, _signature) = openssl();
+    assert_eq!(Rs256Key::public_bits(&spki), Ok(2048));
+    // A key under the range: the size is in the error.
+    let small = vector("rs256-pkcs1v15-sha256-openssl-small-key").bytes("spki").unwrap();
+    assert_eq!(
+        Rs256Key::public_bits(&small),
+        Err(CryptoError::CostOutOfRange { what: "rsa-bits", value: 1024, min: 2048, max: 4096 })
+    );
+    // Not a key, and too long.
+    assert_eq!(Rs256Key::public_bits(&[]), Err(CryptoError::BadKey("rsa-spki")));
+    assert_eq!(Rs256Key::public_bits(&[0u8; 20]), Err(CryptoError::BadKey("rsa-spki")));
+    assert_eq!(Rs256Key::public_bits(&spki[..spki.len() - 1]), Err(CryptoError::BadKey("rsa-spki")));
+    assert_eq!(
+        Rs256Key::public_bits(&vec![0x30u8; RS256_MAX_SPKI_LEN + 1]),
+        Err(CryptoError::TooLarge { what: "rsa-spki", len: RS256_MAX_SPKI_LEN + 1, max: RS256_MAX_SPKI_LEN })
+    );
+}
