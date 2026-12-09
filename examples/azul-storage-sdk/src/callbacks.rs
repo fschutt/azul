@@ -8,7 +8,8 @@
 //! The six calls every drive has come first (`List`, `Get`, `GetRange`, `Put`, `Delete`, `Head`).
 //! The other requests are optional. A host that answers `Unsupported` to one of them gets the
 //! default of the engine: a copy is a read and a write, a folder is an empty marker file, a move
-//! is a copy and a delete, a folder is removed by listing it.
+//! is a copy and a delete, a folder is removed by listing it. `PutIf` has no default: a synced
+//! folder and a put with a condition need a host that answers it.
 //!
 //! This file imports nothing from the engine, like `types`.
 
@@ -70,6 +71,20 @@ pub struct StorageDrivePutFile {
     pub local_path: AzString,
 }
 
+/// What `PutIf` asks: write a file from memory, only while a condition holds.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageDrivePutIf {
+    /// The file. It is made, or replaced.
+    pub path: AzString,
+    /// What the file holds.
+    pub data: U8Vec,
+    /// Write only when no file is at the path.
+    pub create_only: bool,
+    /// Write only while the file has this tag, as `Head` and `Info` show it.
+    pub if_match: OptionString,
+}
+
 /// What `Copy` and `Rename` ask: a file or folder, and where it goes.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +113,11 @@ pub enum StorageDriveRequest {
     Head(AzString),
     /// Write a file from a local file. Optional. Answer `Info`.
     PutFile(StorageDrivePutFile),
+    /// Write a file only while a condition holds, in one step no other writer can come between.
+    /// Optional, but a synced folder needs it for its index. Answer `Info` with the new tag, or
+    /// `Stored`. When the condition does not hold, write nothing and answer `Failed` with the
+    /// kind `Conflict`.
+    PutIf(StorageDrivePutIf),
     /// Copy a file inside the drive. Optional. Answer `Stored`.
     Copy(StorageCopy),
     /// Move a file, or (both names end in `/`) a folder with all it holds. Optional. Answer

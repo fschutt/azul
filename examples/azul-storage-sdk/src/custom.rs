@@ -18,12 +18,12 @@ use azul_core::{json::OptionI64, refany::RefAny};
 use azul_css::{corety::OptionU64, AzString, U8Vec};
 use azul_storage::{
     ctl::Ctl, key, limits::Limit, ops, transfer::ProgressReader, ByteRange, Drive, DriveError,
-    ListPage, ListRequest, ObjectInfo, ServiceError,
+    ListPage, ListRequest, ObjectInfo, Precondition, ServiceError,
 };
 
 use crate::{
     callbacks::{
-        StorageCopy, StorageDriveCallback, StorageDrivePut, StorageDrivePutFile,
+        StorageCopy, StorageDriveCallback, StorageDrivePut, StorageDrivePutFile, StorageDrivePutIf,
         StorageDriveReply, StorageDriveRequest, StorageGetRange, StorageListRequest,
     },
     error::text,
@@ -179,7 +179,9 @@ fn page_of(page: &StorageListPage) -> Result<ListPage, DriveError> {
     }
     for info in objects {
         let name = info.path.as_str();
-        if key::check_key(name).is_err() {
+        // A folder that was made is an empty object whose name ends in `/`, as in a bucket.
+        let bare = name.strip_suffix('/').unwrap_or(name);
+        if bare.is_empty() || key::check_key(bare).is_err() {
             return Err(DriveError::Protocol(format!(
                 "the custom drive listed \"{name}\": that is not a name a drive may have"
             )));
@@ -305,6 +307,30 @@ impl Drive for CallbackDrive {
                 self.put_from(key, &mut reader)
             }
             other => Err(failure(other, "PutFile", key)),
+        }
+    }
+
+    fn conditional_writes(&self) -> bool {
+        // The host is asked. A host that does not answer `PutIf` fails the calls that need it
+        // with `Unsupported` and a message that names the request.
+        true
+    }
+
+    fn put_if(&self, key: &str, bytes: &[u8], condition: &Precondition) -> Result<Option<String>, DriveError> {
+        let (create_only, if_match) = match condition {
+            Precondition::Absent => (true, azul_css::corety::OptionString::None),
+            Precondition::Matches(tag) => (false, azul_css::corety::OptionString::Some(name(tag))),
+        };
+        let reply = self.ask(StorageDriveRequest::PutIf(StorageDrivePutIf {
+            path: name(key),
+            data: U8Vec::from(bytes.to_vec()),
+            create_only,
+            if_match,
+        }));
+        match &reply {
+            StorageDriveReply::Stored => Ok(None),
+            StorageDriveReply::Info(info) => Ok(object_of(info).etag),
+            other => Err(failure(other, "PutIf", key)),
         }
     }
 

@@ -19,10 +19,10 @@ use azul_css::{
     corety::{OptionString, OptionU64},
     AzString,
 };
-use azul_storage::testing::TempDir;
+use azul_storage::{testing::TempDir, ByteRange, Drive, DriveError, ListRequest};
 
 use crate::{
-    Seams, StorageDrive, StorageDriveCallback, StorageDriveReply, StorageDriveRequest,
+    custom::CallbackDrive, Seams, StorageDrive, StorageDriveCallback, StorageDriveReply, StorageDriveRequest,
     StorageListPage, StorageObjectInfo, StorageSpace, SyncError, SyncErrorKind, SyncMode,
 };
 
@@ -92,13 +92,32 @@ impl Host {
     }
 }
 
-fn info(path: &str, size: usize) -> StorageObjectInfo {
+/// The tag of a file's bytes: the same bytes have the same tag, other bytes another.
+fn tag_of(bytes: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn info(path: &str, bytes: &[u8]) -> StorageObjectInfo {
     StorageObjectInfo {
         path: az(path),
-        size: size as u64,
+        size: bytes.len() as u64,
         modified: OptionI64::None,
-        etag: OptionString::None,
+        etag: OptionString::Some(az(&tag_of(bytes))),
         is_folder: false,
+    }
+}
+
+/// What a host says to a name it does not serve: for the tests of the error kinds.
+fn refusal(path: &str) -> Option<StorageDriveReply> {
+    if path.contains("denied") {
+        Some(failed(SyncErrorKind::Denied, "this one is not for you"))
+    } else if path.contains("flaky") {
+        Some(failed(SyncErrorKind::Transport, "the line dropped"))
+    } else {
+        None
     }
 }
 
@@ -116,7 +135,7 @@ fn listed(files: &BTreeMap<String, Vec<u8>>, prefix: &str, folders_too: bool) ->
             Some(end) => {
                 folders.insert(format!("{prefix}{}", &rest[..=end]));
             }
-            None => objects.push(info(key, bytes.len())),
+            None => objects.push(info(key, bytes)),
         }
     }
     StorageDriveReply::Listed(StorageListPage {
@@ -137,7 +156,7 @@ impl Host {
                 if hostile {
                     return StorageDriveReply::Listed(StorageListPage {
                         folders: Vec::<AzString>::new().into(),
-                        objects: vec![info("../escape", 1)].into(),
+                        objects: vec![info("../escape", b"x")].into(),
                         next: OptionString::None,
                     });
                 }
@@ -149,11 +168,8 @@ impl Host {
                 if hostile {
                     return StorageDriveReply::Stored;
                 }
-                if path.as_str().contains("denied") {
-                    return failed(SyncErrorKind::Denied, "this one is not for you");
-                }
-                if path.as_str().contains("flaky") {
-                    return failed(SyncErrorKind::Transport, "the line dropped");
+                if let Some(refused) = refusal(path.as_str()) {
+                    return refused;
                 }
                 match files.get(path.as_str()) {
                     Some(bytes) => StorageDriveReply::Bytes(bytes.clone().into()),
@@ -167,6 +183,9 @@ impl Host {
                 };
                 if hostile {
                     return StorageDriveReply::Bytes(bytes.clone().into());
+                }
+                if let Some(refused) = refusal(range.path.as_str()) {
+                    return refused;
                 }
                 let start = usize::try_from(range.start).unwrap();
                 if start > bytes.len() {
@@ -191,7 +210,7 @@ impl Host {
             StorageDriveRequest::Head(path) => {
                 self.log("Head");
                 match files.get(path.as_str()) {
-                    Some(bytes) => StorageDriveReply::Info(info(path.as_str(), bytes.len())),
+                    Some(bytes) => StorageDriveReply::Info(info(path.as_str(), bytes)),
                     None => failed(SyncErrorKind::NotFound, "no such file"),
                 }
             }
@@ -201,9 +220,29 @@ impl Host {
                     return StorageDriveReply::Unsupported;
                 }
                 let bytes = fs::read(put.local_path.as_str()).unwrap();
-                let size = bytes.len();
+                let reply = StorageDriveReply::Info(info(put.path.as_str(), &bytes));
                 files.insert(put.path.as_str().to_string(), bytes);
-                StorageDriveReply::Info(info(put.path.as_str(), size))
+                reply
+            }
+            StorageDriveRequest::PutIf(put) => {
+                self.log("PutIf");
+                if !native {
+                    return StorageDriveReply::Unsupported;
+                }
+                let key = put.path.as_str();
+                let now = files.get(key).map(|bytes| tag_of(bytes));
+                let holds = match (&put.if_match, put.create_only) {
+                    (_, true) => now.is_none(),
+                    (OptionString::Some(tag), false) => now.as_deref() == Some(tag.as_str()),
+                    (OptionString::None, false) => true,
+                };
+                if !holds {
+                    return failed(SyncErrorKind::Conflict, "the file is not as it was");
+                }
+                let bytes = put.data.as_ref().to_vec();
+                let reply = StorageDriveReply::Info(info(key, &bytes));
+                files.insert(key.to_string(), bytes);
+                reply
             }
             StorageDriveRequest::Copy(copy) => {
                 self.log("Copy");
@@ -389,13 +428,22 @@ fn what_a_host_answers_wrongly_is_an_error_and_never_reaches_the_engine() {
     let root = TempDir::new("sdk-custom-hostile");
     let data = RefAny::new(Host::new(Mode::Hostile));
     peek(&data, |h| h.files.lock().unwrap().insert("docs/a.txt".to_string(), b"0123456789".to_vec()));
+
+    // Through a space the error is the engine's own, with the host's fault in its message.
     let space = space_over(&data, root.path());
     let listing = space.list(az("")).unwrap_err();
-    assert_eq!(listing.kind, SyncErrorKind::Protocol, "a listed name with `..` is refused");
     assert!(listing.message.as_str().contains("../escape"), "{}", listing.message.as_str());
-    assert_eq!(kind(space.get(az("a.txt"))), SyncErrorKind::Protocol, "Stored is not an answer to Get");
     let range = space.read_range(az("a.txt"), 2, 3).unwrap_err();
-    assert_eq!(range.kind, SyncErrorKind::Protocol, "more bytes than the range holds");
+    assert!(range.message.as_str().contains("10 bytes"), "more bytes than the range holds: {}", range.message.as_str());
+
+    // On the drive itself every fault is a `Protocol` error.
+    let drive = CallbackDrive::new(data.clone(), StorageDriveCallback::create(host), true);
+    assert!(matches!(drive.list(&ListRequest::folder("docs/")), Err(DriveError::Protocol(m)) if m.contains("../escape")));
+    assert!(matches!(drive.get("docs/a.txt"), Err(DriveError::Protocol(m)) if m.contains("Stored")));
+    assert!(matches!(
+        drive.get_range("docs/a.txt", ByteRange::new(2, Some(4))),
+        Err(DriveError::Protocol(_))
+    ));
 }
 
 #[test]
@@ -436,7 +484,7 @@ fn a_host_that_is_not_there_answers_an_error_that_says_so() {
 #[test]
 fn a_synced_folder_syncs_to_a_custom_drive_and_another_device_reads_it_back() {
     let root = TempDir::new("sdk-custom-sync");
-    let data = RefAny::new(Host::new(Mode::Required));
+    let data = RefAny::new(Host::new(Mode::Native));
     let here = space_over(&data, root.path());
     let mine = root.path().join("mine");
     let folder = here.add_sync_folder(az(mine.to_str().unwrap()), az("sync"), SyncMode::TwoWay).unwrap();
@@ -444,7 +492,7 @@ fn a_synced_folder_syncs_to_a_custom_drive_and_another_device_reads_it_back() {
     fs::write(mine.join("a.txt"), "one").unwrap();
     fs::write(mine.join("sub/b.txt"), "two two").unwrap();
     assert_eq!(folder.sync_now().unwrap().files_up, 2);
-    assert!(!peek(&data, Host::keys).is_empty(), "the host holds what the pass sent");
+    assert!(peek(&data, |h| h.count("PutIf")) > 0, "the index is written with a condition");
 
     let there = drive_over(&data, root.path(), "phone", true).space(az("docs")).unwrap();
     let phone = root.path().join("phone");
@@ -452,4 +500,17 @@ fn a_synced_folder_syncs_to_a_custom_drive_and_another_device_reads_it_back() {
     assert_eq!(other.sync_now().unwrap().files_down, 2);
     assert_eq!(fs::read(phone.join("a.txt")).unwrap(), b"one");
     assert_eq!(fs::read(phone.join("sub/b.txt")).unwrap(), b"two two");
+}
+
+#[test]
+fn a_host_that_does_not_answer_put_if_cannot_sync_and_the_message_says_why() {
+    let root = TempDir::new("sdk-custom-no-put-if");
+    let data = RefAny::new(Host::new(Mode::Required));
+    let space = space_over(&data, root.path());
+    let mine = root.path().join("mine");
+    let folder = space.add_sync_folder(az(mine.to_str().unwrap()), az("sync"), SyncMode::TwoWay).unwrap();
+    fs::write(mine.join("a.txt"), "one").unwrap();
+    let error = folder.sync_now().unwrap_err();
+    assert_eq!(error.kind, SyncErrorKind::Unsupported);
+    assert!(error.message.as_str().contains("only if it is unchanged"), "{}", error.message.as_str());
 }

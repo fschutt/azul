@@ -137,6 +137,7 @@ struct_layout!(storage_list_request, StorageListRequest { prefix: AzString, deli
 struct_layout!(storage_get_range, StorageGetRange { path: AzString, start: u64, end: OptionU64 });
 struct_layout!(storage_drive_put, StorageDrivePut { path: AzString, data: U8Vec });
 struct_layout!(storage_drive_put_file, StorageDrivePutFile { path: AzString, local_path: AzString });
+struct_layout!(storage_drive_put_if, StorageDrivePutIf { path: AzString, data: U8Vec, create_only: bool, if_match: OptionString });
 struct_layout!(storage_copy, StorageCopy { from: AzString, to: AzString });
 struct_layout!(storage_drive_callback, StorageDriveCallback { cb: StorageDriveCallbackType, ctx: OptionRefAny });
 
@@ -171,6 +172,7 @@ tagged_layout!(
         of!(AzString),
         of!(AzString),
         of!(StorageDrivePutFile),
+        of!(StorageDrivePutIf),
         of!(StorageCopy),
         of!(StorageCopy),
         of!(AzString),
