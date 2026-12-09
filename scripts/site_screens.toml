@@ -578,9 +578,9 @@ alt = "A word typed in the bar lists the best results in a panel under it, while
 data = "scripts/site_screens/samples"
 args = ["--home", "{data}/drive-home", "--open", "Home"]
 # The results are a popover: on a desktop it is a surface of its own that a picture of the window does not hold, on a phone display
-# it shows inside the window (like the Options page of AzMail below).
+# it shows inside the window. The window of this app starts at the top edge (crop_top 48 cut the tabs of the ribbon in run 48400306480).
 preset = "pixel8"
-crop_top = 48
+crop_top = 0
 crop_bottom = 24
 steps = [
   { op = "click", selector = "#__azbar_input" },
