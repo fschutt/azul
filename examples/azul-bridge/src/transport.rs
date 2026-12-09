@@ -182,7 +182,7 @@ impl UreqTransport {
     pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqTransport {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
+            .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
             .root_certs(roots)
             .build();
         let config = ureq::Agent::config_builder()
