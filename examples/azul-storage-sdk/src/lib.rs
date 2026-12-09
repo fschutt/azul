@@ -28,11 +28,14 @@ extern crate azul_css;
 
 #[cfg(feature = "engine")]
 mod backend;
+pub mod callbacks;
 pub mod cancel;
 #[cfg(feature = "engine")]
 pub mod client;
 #[cfg(feature = "engine")]
 mod convert;
+#[cfg(feature = "engine")]
+mod custom;
 #[cfg(feature = "engine")]
 pub mod drive;
 pub mod error;
@@ -53,6 +56,7 @@ pub use folder::EventSink;
 pub use handles::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
 #[cfg(feature = "engine")]
 pub use seams::Seams;
+pub use callbacks::*;
 pub use types::*;
 
 /// The methods of the handles in a build without the engine. The tool that reads this crate for

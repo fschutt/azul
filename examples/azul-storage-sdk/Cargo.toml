@@ -28,7 +28,11 @@ azul-appkit-config = { path = "../azul-appkit-config", optional = true }
 [features]
 # On by default. Without it the types and handles are the same and every method answers
 # `Unsupported`: what libazul has on a platform that does not carry the engine.
-default = ["engine"]
+default = ["std", "engine"]
+# The host-invoker thunks of the callback kinds (`impl_managed_callback!`) read this feature of the
+# crate they expand in: with it a panic in a host callback is caught at the boundary. Always on in
+# libazul.
+std = []
 engine = ["dep:azul-storage", "dep:azcloud-kit", "dep:azul-appkit-config"]
 
 [lib]

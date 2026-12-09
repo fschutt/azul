@@ -596,6 +596,22 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
+impl StorageSyncEventResult {
+    /// Reads the `result` that a `ResumeCallback` of `SyncFolder.set_on_event` receives.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - The `RefAny` the callback was given as its result.
+    ///
+    /// # Returns
+    ///
+    /// The event, or `None` when `result` holds something else.
+    #[must_use]
+    pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionStorageSyncEventResult {
+        result.downcast_ref::<Self>().map(|r| r.clone()).into()
+    }
+}
+
 /// A file changed on both sides, waiting for an answer.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]

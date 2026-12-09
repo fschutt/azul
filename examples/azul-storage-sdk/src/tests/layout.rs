@@ -7,12 +7,13 @@
 use core::ffi::c_int;
 use core::mem::{align_of, offset_of, size_of};
 
-use azul_core::json::OptionI64;
+use azul_core::{json::OptionI64, refany::OptionRefAny};
 use azul_css::{
     corety::{OptionString, OptionU64},
     AzString, StringVec, U8Vec,
 };
 
+use crate::callbacks::*;
 use crate::types::*;
 use crate::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
 
@@ -132,6 +133,12 @@ struct_layout!(storage_verify_report, StorageVerifyReport { checked: u64, mismat
 struct_layout!(storage_remove_report, StorageRemoveReport { removed: u64, failed: StringVec });
 struct_layout!(storage_get_report, StorageGetReport { path: AzString, local_path: AzString, bytes: u64 });
 struct_layout!(storage_progress, StorageProgress { path: AzString, done: u64, total: OptionU64 });
+struct_layout!(storage_list_request, StorageListRequest { prefix: AzString, delimiter: OptionString, continuation: OptionString, max_keys: u32, refresh: bool });
+struct_layout!(storage_get_range, StorageGetRange { path: AzString, start: u64, end: OptionU64 });
+struct_layout!(storage_drive_put, StorageDrivePut { path: AzString, data: U8Vec });
+struct_layout!(storage_drive_put_file, StorageDrivePutFile { path: AzString, local_path: AzString });
+struct_layout!(storage_copy, StorageCopy { from: AzString, to: AzString });
+struct_layout!(storage_drive_callback, StorageDriveCallback { cb: StorageDriveCallbackType, ctx: OptionRefAny });
 
 // ---- enums without data ----------------------------------------------------------------------
 
@@ -152,6 +159,28 @@ tagged_layout!(
     storage_sync_event,
     StorageSyncEvent,
     [of!(StorageSyncPlan), of!(StorageTransferStart), of!(StorageTransferEnd)]
+);
+tagged_layout!(
+    storage_drive_request,
+    StorageDriveRequest,
+    [
+        of!(StorageListRequest),
+        of!(AzString),
+        of!(StorageGetRange),
+        of!(StorageDrivePut),
+        of!(AzString),
+        of!(AzString),
+        of!(StorageDrivePutFile),
+        of!(StorageCopy),
+        of!(StorageCopy),
+        of!(AzString),
+        of!(AzString)
+    ]
+);
+tagged_layout!(
+    storage_drive_reply,
+    StorageDriveReply,
+    [of!(StorageListPage), of!(U8Vec), (0, 1), of!(StorageObjectInfo), of!(SyncError), (0, 1)]
 );
 tagged_layout!(result_void, ResultVoidSyncError, [(0, 1), of!(SyncError)]);
 tagged_layout!(result_object_info, ResultStorageObjectInfoSyncError, [of!(StorageObjectInfo), of!(SyncError)]);

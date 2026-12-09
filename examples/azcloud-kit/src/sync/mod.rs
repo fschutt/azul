@@ -5257,14 +5257,12 @@ pub(crate) fn evict_file_with(
 }
 
 /// The name "Free up space" takes a file to before it removes it: [`FREEING_PREFIX`], the process and a
-/// counter - short whatever the file's name (a name is at most 255 bytes).
+/// random number - short whatever the file's name (a name is at most 255 bytes).
 pub(crate) fn freeing_name() -> String {
-    use std::sync::atomic::AtomicU32;
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
     format!(
         "{FREEING_PREFIX}{}-{}",
         std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
+        azul_storage::ids::random_seed()
     )
 }
 

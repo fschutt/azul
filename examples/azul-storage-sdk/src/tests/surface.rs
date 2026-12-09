@@ -10,9 +10,10 @@ use crate::{
     StorageFileVersionVec, StorageGetReport, StorageHeldConflictVec, StorageLink, StorageLinkAccess,
     StorageLinkVec, StorageListPage, StorageLog, StorageObjectInfo, StorageObjectInfoVec,
     StoragePutOptions, StorageRemoveReport, StorageRetryPolicy, StorageSpace, StorageSpaceRole,
-    StorageSyncConfig, StorageSyncReport, StorageVerifyReport, SyncClient, SyncError, SyncFolder,
-    SyncMode, SyncProblemVec, SyncResolution, SyncStatus,
+    StorageSyncConfig, StorageSyncEventResult, StorageSyncReport, StorageVerifyReport, SyncClient,
+    SyncError, SyncFolder, SyncMode, SyncProblemVec, SyncResolution, SyncStatus,
 };
+use crate::OptionStorageSyncEventResult;
 
 #[test]
 fn every_method_of_the_c_surface_has_its_type() {
@@ -73,6 +74,7 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&SyncFolder, StringVec) -> Result<StringVec, SyncError> = SyncFolder::free_up;
     let _: fn(&SyncFolder, AzString) -> Result<AzString, SyncError> = SyncFolder::fetch;
     let _: fn(&SyncFolder) -> Result<StorageVerifyReport, SyncError> = SyncFolder::verify;
+    let _: fn(azul_core::refany::RefAny) -> OptionStorageSyncEventResult = StorageSyncEventResult::downcast;
     // The handles that need no engine.
     let _: fn() -> StorageCancel = StorageCancel::create;
     let _: fn(&StorageCancel) = StorageCancel::cancel;

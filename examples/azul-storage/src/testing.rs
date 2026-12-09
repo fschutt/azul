@@ -3,16 +3,13 @@
 //! re-exports it, and AzMail, AzDrive, AzReader and azul-appkit had their own
 //! (scripts/waves/wave9/SMALL_FIXES.md 5.6).
 
-use std::{
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::path::{Path, PathBuf};
 
 /// A folder of its own under the system's temporary folder, removed when dropped.
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {
-    /// A new empty folder (named after the process and a counter: two parallel test runs
+    /// A new empty folder (named after the process and a random number: two parallel test runs
     /// never share one).
     ///
     /// # Panics
@@ -23,17 +20,16 @@ impl TempDir {
     }
 
     /// A new empty folder whose name says what it is for (`what`, as in
-    /// `azul-test-<what>-<process>-<counter>`).
+    /// `azul-test-<what>-<process>-<random>`).
     ///
     /// # Panics
     /// When the folder cannot be made.
     #[must_use]
     pub fn new(what: &str) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
-            "azul-test-{what}-{}-{}",
+            "azul-test-{what}-{}-{:x}",
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
+            crate::ids::random_seed()
         ));
         // A folder of an earlier run with the same process id.
         let _ = std::fs::remove_dir_all(&path);
@@ -61,11 +57,10 @@ pub fn bind_unix_socket(
     dir: &Path,
     name: &str,
 ) -> std::io::Result<std::os::unix::net::UnixListener> {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
     let link = Path::new("/tmp").join(format!(
-        "azs-{}-{}",
+        "azs-{}-{:x}",
         std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
+        crate::ids::random_seed()
     ));
     std::os::unix::fs::symlink(dir, &link)?;
     let bound = std::os::unix::net::UnixListener::bind(link.join(name));

@@ -35,7 +35,7 @@ azul-layout = { path = "../layout", version = "0.0.22", default-features = false
 # classes on every target: without the feature `storage` every method answers `Unsupported`; the
 # feature turns on the engine (`azul-storage-sdk/engine`). Not in `link-dynamic`, which has no
 # azul-core either. A path dependency while the DLL is not published (SDK plan, question 4).
-azul-storage-sdk = { path = "../examples/azul-storage-sdk", default-features = false, optional = true }
+azul-storage-sdk = { path = "../examples/azul-storage-sdk", default-features = false, features = ["std"], optional = true }
 
 # Logging
 log = { version = "0.4.17", default-features = false, optional = true }

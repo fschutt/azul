@@ -10,7 +10,11 @@
 //! without the storage module"), so the C API is the same on every target.
 
 use azul_css::AzString;
-use azul_storage_sdk::{StorageDrive, StorageS3Config, SyncClient, SyncError};
+use azul_core::refany::RefAny;
+use azul_layout::callbacks::ResumeCallback;
+use azul_storage_sdk::{
+    StorageDrive, StorageDriveCallback, StorageS3Config, SyncClient, SyncError, SyncFolder,
+};
 
 /// The seams of this library: the sync state under the data root the Azlin apps share.
 #[cfg(feature = "storage")]
@@ -64,6 +68,25 @@ pub fn s3(config: StorageS3Config) -> Result<StorageDrive, SyncError> {
     StorageDrive::s3_with(seams(), &config)
 }
 
+/// A drive whose files the host program keeps. Every call of the engine becomes a request to
+/// `callback`, which answers it. With `serial` the requests take turns, so `callback` need not be
+/// thread-safe. `callback` must not call the SDK on this drive.
+#[cfg(feature = "storage")]
+pub fn custom(data: RefAny, callback: StorageDriveCallback, serial: bool) -> StorageDrive {
+    StorageDrive::custom_with(seams(), data, callback, serial)
+}
+
+/// Delivers the events of the passes of `folder` to `callback`: the plan, each file that starts
+/// and each that ends. `callback` runs on the UI loop with a `StorageSyncEventResult` that its
+/// `downcast` reads. A new callback replaces the old one.
+#[cfg(feature = "storage")]
+pub fn set_on_event(folder: &SyncFolder, data: RefAny, callback: ResumeCallback) {
+    folder.set_event_sink(std::sync::Arc::new(move |event| {
+        let result = azul_storage_sdk::StorageSyncEventResult { event };
+        let _ = azul_layout::request::complete(data.clone(), callback.clone(), result);
+    }));
+}
+
 /// Connects to the storage service `service` with `login`.
 ///
 /// # Errors
@@ -103,3 +126,18 @@ pub fn local(_path: AzString) -> Result<StorageDrive, SyncError> {
 pub fn s3(_config: StorageS3Config) -> Result<StorageDrive, SyncError> {
     Err(SyncError::no_engine())
 }
+
+/// A drive whose files the host program keeps.
+///
+/// This library was built without the storage module: the drive holds nothing, and every call on
+/// it answers `Unsupported`.
+#[cfg(not(feature = "storage"))]
+pub fn custom(_data: RefAny, _callback: StorageDriveCallback, _serial: bool) -> StorageDrive {
+    StorageDrive::default()
+}
+
+/// Delivers the events of the passes of `folder` to `callback`.
+///
+/// This library was built without the storage module: a folder never passes, so no event comes.
+#[cfg(not(feature = "storage"))]
+pub fn set_on_event(_folder: &SyncFolder, _data: RefAny, _callback: ResumeCallback) {}

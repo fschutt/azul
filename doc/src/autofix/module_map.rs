@@ -788,6 +788,19 @@ const DIFFICULT_TYPE_MODULES: &[(&str, &str)] = &[
     ("SettingState", "css"),
     ("ContrastPreference", "css"),
     ("TextSizeCategory", "css"),
+    // The Sync SDK (`azul_storage_sdk`): every name of it that is not a Vec, an Option, a Result or
+    // an Error belongs to `storage`. The keywords would send `SyncFolder` to `gl` (a GL sync
+    // object), `StorageDriveCallback` to `callbacks`, `StorageFileEntry` to `file` and
+    // `StorageSyncEvent` to `events`. "Storage" and the six "Sync" names are spelled so that no
+    // other type is taken: nothing else of the API starts with them.
+    ("Storage", "storage"),
+    ("SyncClient", "storage"),
+    ("SyncErrorKind", "storage"),
+    ("SyncFolder", "storage"),
+    ("SyncMode", "storage"),
+    ("SyncProblem", "storage"),
+    ("SyncResolution", "storage"),
+    ("SyncStatus", "storage"),
 ];
 
 /// Module for a known-difficult type name, if it is one.
@@ -1456,6 +1469,10 @@ pub fn default_module_doc(module: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "module_map_storage_test.rs"]
+mod storage_test;
 
 #[cfg(test)]
 mod tests {
