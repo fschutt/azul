@@ -16,6 +16,7 @@ use crate::engine::{
     EngineError, FillTo,
     SheetEngine, SheetInfo, StylePatch, LAST_COLUMN, LAST_ROW,
 };
+use crate::undo_groups::UndoGroups;
 
 /// The fake's default column width (IronCalc's), px.
 pub const FAKE_COLUMN_WIDTH: f64 = 90.0;
@@ -80,6 +81,7 @@ pub struct FakeEngine {
     book: FakeBook,
     undo: Vec<FakeBook>,
     redo: Vec<FakeBook>,
+    groups: UndoGroups,
 }
 
 impl Default for FakeEngine {
@@ -96,6 +98,7 @@ impl FakeEngine {
             book: FakeBook::empty("Book1"),
             undo: Vec::new(),
             redo: Vec::new(),
+            groups: UndoGroups::default(),
         }
     }
 
@@ -399,6 +402,7 @@ impl SheetEngine for FakeEngine {
         self.book = FakeBook::empty(name);
         self.undo.clear();
         self.redo.clear();
+        self.groups.clear();
         Ok(())
     }
 
@@ -470,6 +474,7 @@ impl SheetEngine for FakeEngine {
         self.book = book;
         self.undo.clear();
         self.redo.clear();
+        self.groups.clear();
         Ok(())
     }
 
@@ -514,23 +519,35 @@ impl SheetEngine for FakeEngine {
     fn evaluate(&mut self) {}
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        let previous = self
-            .undo
-            .pop()
-            .ok_or_else(|| String::from("Nothing to undo."))?;
-        let current = core::mem::replace(&mut self.book, previous);
-        self.redo.push(current);
+        if self.undo.is_empty() {
+            return Err(String::from("Nothing to undo."));
+        }
+        for _ in 0..self.groups.undo_steps(true) {
+            let Some(previous) = self.undo.pop() else { break };
+            let current = core::mem::replace(&mut self.book, previous);
+            self.redo.push(current);
+        }
         Ok(())
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        let next = self
-            .redo
-            .pop()
-            .ok_or_else(|| String::from("Nothing to redo."))?;
-        let current = core::mem::replace(&mut self.book, next);
-        self.undo.push(current);
+        if self.redo.is_empty() {
+            return Err(String::from("Nothing to redo."));
+        }
+        for _ in 0..self.groups.redo_steps(true) {
+            let Some(next) = self.redo.pop() else { break };
+            let current = core::mem::replace(&mut self.book, next);
+            self.undo.push(current);
+        }
         Ok(())
+    }
+
+    fn group_undo(&mut self, steps: usize) {
+        self.groups.group(steps);
+    }
+
+    fn end_undo_groups(&mut self) {
+        self.groups.clear();
     }
 
     fn can_undo(&self) -> bool {

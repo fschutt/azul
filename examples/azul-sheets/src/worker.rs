@@ -451,6 +451,20 @@ fn run(
     extras: &mut Extras,
     origin: &Origin,
 ) -> Result<(), EngineError> {
+    // a change that is no filter pushes undo steps of its own, which the groups of the filters below it do not know
+    if !matches!(
+        command,
+        Command::Fetch
+            | Command::Save
+            | Command::ExportCsv { .. }
+            | Command::Find { .. }
+            | Command::Evaluate
+            | Command::Undo
+            | Command::Redo
+            | Command::Filter { .. }
+    ) {
+        engine.end_undo_groups();
+    }
     match command {
         Command::Fetch => Ok(()),
         Command::New { name } => engine.new_workbook(name),

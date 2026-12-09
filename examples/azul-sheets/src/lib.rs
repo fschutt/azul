@@ -62,6 +62,7 @@ mod ui_pane;
 mod ui_sheet;
 mod ui_sidebar;
 mod unlock;
+pub mod undo_groups;
 pub mod worker;
 
 use std::{

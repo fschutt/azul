@@ -382,6 +382,11 @@ pub trait SheetEngine: Send {
     fn redo(&mut self) -> Result<(), EngineError>;
     fn can_undo(&self) -> bool;
     fn can_redo(&self) -> bool;
+    /// The last `steps` undo steps were made by one command (a filter hides its rows in runs, one call for each): Undo takes them back
+    /// together, and Redo does them together (`crate::undo_groups`).
+    fn group_undo(&mut self, steps: usize);
+    /// A change that is no group was made, or the workbook was replaced: the groups are forgotten, and Undo is one step at a time again.
+    fn end_undo_groups(&mut self);
 
     // ---- sheets ----
 

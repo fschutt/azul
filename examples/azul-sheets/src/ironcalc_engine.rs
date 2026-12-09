@@ -38,6 +38,7 @@ use crate::engine::{
     ConditionalFormat, DefinedName, EngineError,
     FillTo, HAlign, SheetEngine, SheetInfo, StylePatch, VAlign, LAST_COLUMN, LAST_ROW,
 };
+use crate::undo_groups::UndoGroups;
 
 /// IronCalc's default column width, px (its constant is crate-private).
 const DEFAULT_COLUMN_WIDTH: f64 = 90.0;
@@ -51,6 +52,8 @@ const LANGUAGE: &str = "en";
 /// The real engine.
 pub struct IronCalcEngine {
     model: UserModel<'static>,
+    /// The undo steps that Undo and Redo take together.
+    groups: UndoGroups,
 }
 
 impl Default for IronCalcEngine {
@@ -69,6 +72,7 @@ impl IronCalcEngine {
     pub fn new_empty() -> Self {
         Self {
             model: empty_model("Book1").expect("the built-in locale, time zone and language"),
+            groups: UndoGroups::default(),
         }
     }
 
@@ -106,7 +110,7 @@ impl IronCalcEngine {
         token.working("kit-job-word-calculating");
         model.evaluate();
         token.check().map_err(stopped)?;
-        Ok(Self { model })
+        Ok(Self { model, groups: UndoGroups::default() })
     }
 
     /// `Ok` when the workbook has a sheet at index `sheet`.
@@ -426,6 +430,7 @@ impl IronCalcEngine {
 impl SheetEngine for IronCalcEngine {
     fn new_workbook(&mut self, name: &str) -> Result<(), EngineError> {
         self.model = empty_model(name)?;
+        self.groups.clear();
         Ok(())
     }
 
@@ -447,11 +452,25 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn undo(&mut self) -> Result<(), EngineError> {
-        self.model.undo()
+        for _ in 0..self.groups.undo_steps(self.model.can_undo()) {
+            self.model.undo()?;
+        }
+        Ok(())
     }
 
     fn redo(&mut self) -> Result<(), EngineError> {
-        self.model.redo()
+        for _ in 0..self.groups.redo_steps(self.model.can_redo()) {
+            self.model.redo()?;
+        }
+        Ok(())
+    }
+
+    fn group_undo(&mut self, steps: usize) {
+        self.groups.group(steps);
+    }
+
+    fn end_undo_groups(&mut self) {
+        self.groups.clear();
     }
 
     fn can_undo(&self) -> bool {
