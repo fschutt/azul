@@ -1,7 +1,7 @@
 //! The models the apps know: what each is for, where it comes from and what its files must be.
 //!
 //! Every entry is pinned to a commit of its source repository, so the bytes behind a URL never change, and carries the
-//! size and the SHA-256 of every file. A model is never fetched by name alone. The sizes are shown to the person before
+//! size and the SHA-384 pin of every file. A model is never fetched by name alone. The sizes are shown to the person before
 //! anything is downloaded.
 
 /// What a model is used for.

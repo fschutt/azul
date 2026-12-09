@@ -27,8 +27,8 @@ static SPEC: ModelSpec = ModelSpec {
     languages: &["en"],
     ram_mb: 1,
     files: &[
-        FileSpec { name: "alpha.bin", url: "http://localhost/alpha.bin", bytes: 11, sha256: "22009a0f15c9377aa8d7be7100a8f9ae95d4f2c1ad3c8b161ec273c714baf6d9" },
-        FileSpec { name: "dir/beta.bin", url: "http://localhost/beta.bin", bytes: 4000, sha256: "b984972f286a3d7038f670fb8fcb8a8ba13200bdd50795497d60e4022c44df53" },
+        FileSpec { name: "alpha.bin", url: "http://localhost/alpha.bin", bytes: 11, pin: "33:7228d9bfa0c92a51ee30c7b0bcde1f68ab933e95e3ef358da83b86125fb734ae6ea543977d170c8fda9951a9702b9c03", upstream_sha256: "22009a0f15c9377aa8d7be7100a8f9ae95d4f2c1ad3c8b161ec273c714baf6d9" },
+        FileSpec { name: "dir/beta.bin", url: "http://localhost/beta.bin", bytes: 4000, pin: "33:d5ed1413340ff29ba2157ddda56299e758ccabff24c38e60a139760145402cf046a74c18965c52a1fdba7131b40789a5", upstream_sha256: "b984972f286a3d7038f670fb8fcb8a8ba13200bdd50795497d60e4022c44df53" },
     ],
 };
 
@@ -128,7 +128,7 @@ fn a_file_with_the_wrong_hash_is_deleted_and_named() {
     let mut fake = Fake::new();
     fake.corrupt = true;
     let result = store.download(&SPEC, &Consent::given_for(&SPEC), None, &fake, &no_progress, &|| false);
-    assert_eq!(result, Err(StoreError::Mismatch { file: "alpha.bin".to_string(), what: "the SHA-256 is not the one in the catalog" }));
+    assert_eq!(result, Err(StoreError::Mismatch { file: "alpha.bin".to_string(), what: "the digest is not the one in the catalog" }));
     assert_eq!(store.status(&SPEC), Status::Absent);
     assert_eq!(StoreError::Mismatch { file: String::new(), what: "" }.key(), "ai-error-mismatch");
 }
@@ -182,7 +182,7 @@ fn a_file_changed_after_the_install_is_found_when_the_model_is_opened() {
     let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open");
     file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(5)).expect("set the time");
     drop(file);
-    assert_eq!(store.files(&SPEC), Err(StoreError::Mismatch { file: "dir/beta.bin".to_string(), what: "the SHA-256 is not the one in the catalog" }));
+    assert_eq!(store.files(&SPEC), Err(StoreError::Mismatch { file: "dir/beta.bin".to_string(), what: "the digest is not the one in the catalog" }));
     // a file cut short is found without hashing
     std::fs::write(&path, b"short").expect("write");
     assert_eq!(store.status(&SPEC), Status::Damaged { file: "dir/beta.bin".to_string() });
@@ -218,8 +218,10 @@ fn the_catalog_is_well_formed() {
         assert!(spec.commit.bytes().all(|b| b.is_ascii_hexdigit()), "{}", spec.id);
         assert!(spec.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.'), "{}", spec.id);
         for f in spec.files {
-            assert_eq!(f.sha256.len(), 64, "{} {}", spec.id, f.name);
-            assert!(f.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{} {}", spec.id, f.name);
+            let pin = crate::digest::Digest::parse(f.pin).unwrap_or_else(|e| panic!("{} {}: the pin is malformed: {e:?}", spec.id, f.name));
+            assert_eq!(pin.alg, crate::digest::HashAlg::DEFAULT, "{} {}: a new pin is made with the strong default", spec.id, f.name);
+            assert_eq!(f.upstream_sha256.len(), 64, "{} {}", spec.id, f.name);
+            assert!(f.upstream_sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{} {}", spec.id, f.name);
             assert!(f.url.starts_with("https://huggingface.co/"), "{} {}", spec.id, f.name);
             let after = f.url.split("/resolve/").nth(1).unwrap_or("");
             assert!(after.len() > 41 && after.as_bytes()[40] == b'/' && after[..40].bytes().all(|b| b.is_ascii_hexdigit()), "{} {}: the URL is not pinned to a commit", spec.id, f.name);
@@ -228,4 +230,47 @@ fn the_catalog_is_well_formed() {
         assert!(spec.version.contains('@'), "{}", spec.id);
     }
     assert_eq!(KEV_0_6B.total_bytes(), 1_245_327 + 374_822_912 + 7_031_645 + 2_267);
+}
+
+#[test]
+fn the_manifest_names_its_format_its_version_and_the_hash_it_pins_with() {
+    let dir = TestDir::new("manifest-header");
+    let store = ModelStore::at(dir.path());
+    let fake = Fake::new();
+    store.download(&SPEC, &Consent::given_for(&SPEC), None, &fake, &no_progress, &|| false).expect("download");
+    let text = std::fs::read_to_string(store.dir(&SPEC).join("MANIFEST.json")).expect("manifest");
+    let value: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(value["format"], "azlocalai.model-manifest");
+    assert_eq!(value["fmt_ver"], 1);
+    assert_eq!(value["hash_alg"], 33);
+    assert!(value["files"][0]["pin"].as_str().is_some_and(|p| p.starts_with("33:")));
+}
+
+#[test]
+fn a_manifest_of_another_version_or_an_unknown_hash_is_refused() {
+    let dir = TestDir::new("manifest-version");
+    let store = ModelStore::at(dir.path());
+    let fake = Fake::new();
+    store.download(&SPEC, &Consent::given_for(&SPEC), None, &fake, &no_progress, &|| false).expect("download");
+    let path = store.dir(&SPEC).join("MANIFEST.json");
+    let good = std::fs::read_to_string(&path).expect("manifest");
+    for (from, to) in [("\"fmt_ver\": 1", "\"fmt_ver\": 2"), ("\"hash_alg\": 33", "\"hash_alg\": 99")] {
+        assert!(good.contains(from), "{from}");
+        std::fs::write(&path, good.replace(from, to)).expect("write");
+        assert!(matches!(store.files(&SPEC), Err(StoreError::Mismatch { .. })), "{to}");
+    }
+}
+
+#[test]
+fn a_pin_that_cannot_be_read_is_a_mistake_of_the_catalog_and_nothing_is_kept() {
+    static BAD: ModelSpec = ModelSpec {
+        files: &[FileSpec { name: "alpha.bin", url: "http://localhost/alpha.bin", bytes: 11, pin: "33:short", upstream_sha256: "" }],
+        ..SPEC
+    };
+    let dir = TestDir::new("bad-pin");
+    let store = ModelStore::at(dir.path());
+    let fake = Fake::new();
+    let result = store.download(&BAD, &Consent::given_for(&BAD), None, &fake, &no_progress, &|| false);
+    assert_eq!(result, Err(StoreError::Catalog { file: "alpha.bin".to_string() }));
+    assert_eq!(StoreError::Catalog { file: String::new() }.key(), "ai-error-catalog");
 }

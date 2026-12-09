@@ -161,7 +161,7 @@ pub fn rules_hash(rules: &[Rule]) -> String {
         text.push_str(&r.text);
         text.push('\u{1e}');
     }
-    azul_storage::sigv4::sha256_hex(text.as_bytes())[..16].to_string()
+    strong_hex(text.as_bytes(), 32)
 }
 
 /// Which stage decided.
@@ -301,17 +301,23 @@ pub fn mail_text(mail: &MailView, limits: &Limits) -> (String, Option<Note>) {
     (format!("From: {} <{}>\nSubject: {}\n\n{}", mail.from_name, mail.from_addr, mail.subject, body), note)
 }
 
+/// The first `len` hex digits of the default hash of `data`: a key of the verdict cache and an identity of a mail's text.
+/// 128 bits are kept for a key, so two different mails do not meet by accident.
+fn strong_hex(data: &[u8], len: usize) -> String {
+    crate::digest::hash_bytes(crate::digest::HashAlg::DEFAULT, data).hex[..len].to_string()
+}
+
 /// What a verdict was cached by: the mail's content, the rule's text and the model version.
 #[must_use]
 pub fn cache_key(mail_hash: &str, rule_text: &str, model_version: &str) -> String {
-    azul_storage::sigv4::sha256_hex(format!("{mail_hash}\u{1f}{rule_text}\u{1f}{model_version}").as_bytes())[..32].to_string()
+    strong_hex(format!("{mail_hash}\u{1f}{rule_text}\u{1f}{model_version}").as_bytes(), 32)
 }
 
 /// A hash of what makes a mail's verdict: sender, subject, body (cut like the model sees it) and the calendar flag.
 #[must_use]
 pub fn mail_hash(mail: &MailView, limits: &Limits) -> String {
     let (text, _) = mail_text(mail, limits);
-    azul_storage::sigv4::sha256_hex(format!("{text}\u{1f}{}", mail.has_calendar_part).as_bytes())[..32].to_string()
+    strong_hex(format!("{text}\u{1f}{}", mail.has_calendar_part).as_bytes(), 32)
 }
 
 /// The chances the model gave, kept by [`cache_key`]. The oldest are dropped past the ceiling.
