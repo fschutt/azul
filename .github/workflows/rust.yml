@@ -1595,6 +1595,14 @@ jobs:
           cargo test -p AzWorkspace --lib --no-fail-fast 2>&1 | tee azul-workspace-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-workspace-tests.txt
 
+      - name: Run azul-forge-ui tests
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: |
+          set -o pipefail
+          cargo test -p azul-forge-ui --lib --no-fail-fast 2>&1 | tee azul-forge-ui-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-forge-ui-tests.txt
+
       - name: Run azul-routing tests
         run: |
           set -o pipefail

@@ -1969,6 +1969,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-forge-ui"
+version = "0.1.0"
+dependencies = [
+ "azul-appkit",
+ "azul-dll",
+ "azul-forge",
+ "material-icons",
+]
+
+[[package]]
 name = "azul-icons-haiku"
 version = "0.1.0"
 dependencies = [

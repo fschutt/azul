@@ -77,8 +77,8 @@ static COMMITS: [CommitRow; 9] = [
     CommitRow { short: "c91f3b2", message: "chore(helm): bump the chart to 0.9.4", by: "ana-p", ago: 2 * DAY, files: &["deploy/helm/Chart.yaml"] },
     CommitRow { short: "5d3be90", message: "feat: add the refund worker", by: "mia-k", ago: 3 * DAY, files: &["cmd/refund-worker/main.go"] },
     CommitRow { short: "08ab6e5", message: "refactor: split the money package", by: "mia-k", ago: 21 * DAY, files: &["pkg/money/money.go"] },
-    CommitRow { short: "f2d4a19", message: "ci: add a vet target", by: "mia-k", ago: 35 * DAY, files: &["Makefile"] },
     CommitRow { short: "3e77c40", message: "docs: how to run the worker locally", by: "mia-k", ago: 21 * DAY, files: &["README.md"] },
+    CommitRow { short: "f2d4a19", message: "ci: add a vet target", by: "mia-k", ago: 35 * DAY, files: &["Makefile"] },
 ];
 
 /// Branches: name, tip, protected.
