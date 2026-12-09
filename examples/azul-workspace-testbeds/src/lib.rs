@@ -14,15 +14,21 @@
 //! | [`loopback`] | an HTTP client over a real socket to the loopback, with names routed to ports |
 //! | [`socket_site`] | a simulator (or the signing service) on a real port of the loopback |
 //! | [`stack`] | the lab with real sockets, and the dev-only file that says where it is |
+//! | [`registrar_sim`] | the Cloudflare Registrar: check, register (201, 202, polling), a ledger of what it charged |
+//! | [`cloudflare_account`] | one account on the virtual network: the DNS API and the Registrar behind one host and one set of tokens |
+//! | [`faults`] | a network that loses calls on purpose: never arrived, or handled and the answer lost |
 
 pub mod browser;
+pub mod cloudflare_account;
 pub mod cloudflare_sim;
 pub mod dc_sim;
 pub mod dns_server;
+pub mod faults;
 pub mod handler_site;
 pub mod lab;
 pub mod loopback;
 pub mod net;
+pub mod registrar_sim;
 pub mod socket_site;
 pub mod stack;
 
