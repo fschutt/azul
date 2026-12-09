@@ -78,5 +78,36 @@ pub fn redact(text: &str, secrets: &[&str]) -> String {
     out
 }
 
+/// The longest run of hexadecimal digits that is left in a text shown to the user: a run of
+/// [`SECRET_HEX_DIGITS`] or more is the shape of a secret the server made (48 digits) and is
+/// replaced by `***`, whoever printed it.
+pub const SECRET_HEX_DIGITS: usize = 32;
+
+/// `text` with every run of [`SECRET_HEX_DIGITS`] or more hexadecimal digits replaced by `***`. The
+/// app does not know the secrets the server makes, so it blanks their shape in what a server said.
+#[must_use]
+pub fn redact_hex_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut String| {
+        if run.len() >= SECRET_HEX_DIGITS {
+            out.push_str("***");
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_hexdigit() {
+            run.push(c);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
 /// The result of every fallible call of this crate.
 pub type Outcome<T> = Result<T, Words>;

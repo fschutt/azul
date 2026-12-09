@@ -1,4 +1,4 @@
-//! The Stalwart plan: the scripts are valid shell and keep their secret to one line, the plan that
+//! The Stalwart plan: the scripts are valid shell and hold no secret of the app, the plan that
 //! Stalwart is given is what the real server accepted on a runner, and the readers read what the
 //! real server printed (the lines below were copied from Stalwart 1.2.3 and 1.2.4 runs).
 
@@ -10,15 +10,13 @@ use crate::{
     limits::Limits,
     stalwart_plan::{
         config_plan, domain_id, domains_script, health_checks, health_script, host_checks, install_scripts, keys_of, mailbox_plan,
-        mailbox_script, parse_health, parse_probe, parse_state, ports_in_the_way, script_for, sh_quote, triple_for, undo_script,
-        valid_version, values, CertificateState, Release, Secret, Spec, StepId, StepState, MAIL_PORTS,
+        mailbox_script, parse_health, parse_probe, parse_secret, parse_state, ports_in_the_way, reveal_script, script_for, sh_quote, triple_for, undo_script,
+        valid_version, values, CertificateState, Release, Secret, Spec, StepId, StepState, MAIL_PORTS, PASSWORD_PLACEHOLDER,
     },
 };
 
-const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
-
 fn spec() -> Spec {
-    Spec::new("Example.org", Release::default(), Secret::new(SECRET), &Limits::default()).unwrap()
+    Spec::new("Example.org", Release::default(), &Limits::default()).unwrap()
 }
 
 /// What the probe printed on a fresh Debian server.
@@ -74,14 +72,8 @@ fn the_cpus_the_release_is_built_for_get_a_file_name_and_the_others_are_said() {
 }
 
 #[test]
-fn a_secret_is_never_shown_by_its_debug_form_and_a_random_one_is_long_and_new() {
+fn a_secret_is_never_shown_by_its_debug_form() {
     assert_eq!(format!("{:?}", Secret::new("hunter2hunter2")), "Secret(***)");
-    let (a, b) = (Secret::random().unwrap(), Secret::random().unwrap());
-    assert_eq!(a.expose().len(), 48);
-    assert!(a.expose().bytes().all(|c| c.is_ascii_hexdigit()));
-    assert_ne!(a, b);
-    let spec_text = format!("{:?}", spec());
-    assert!(!spec_text.contains(SECRET), "a Spec printed with {{:?}} shows its secret: {spec_text}");
 }
 
 #[test]
@@ -89,11 +81,11 @@ fn a_spec_names_the_mail_host_and_refuses_a_bad_domain_or_version() {
     let ok = spec();
     assert_eq!((ok.domain.as_str(), ok.mail_host.as_str()), ("example.org", "mail.example.org"));
     let limits = Limits::default();
-    assert_eq!(Spec::new("not a domain", Release::default(), Secret::new(SECRET), &limits).unwrap_err().key, "azworkspace-dns-name-invalid");
+    assert_eq!(Spec::new("not a domain", Release::default(), &limits).unwrap_err().key, "azworkspace-dns-name-invalid");
     let bad = Release { stalwart: "v1.2.4; rm -rf /".to_string(), cli: "v2.0.1".to_string() };
-    assert_eq!(Spec::new("example.org", bad, Secret::new(SECRET), &limits).unwrap_err().key, "azworkspace-install-version");
+    assert_eq!(Spec::new("example.org", bad, &limits).unwrap_err().key, "azworkspace-install-version");
     let bad_cli = Release { stalwart: "v1.2.4".to_string(), cli: "latest".to_string() };
-    assert_eq!(Spec::new("example.org", bad_cli, Secret::new(SECRET), &limits).unwrap_err().get("version"), Some("latest"));
+    assert_eq!(Spec::new("example.org", bad_cli, &limits).unwrap_err().get("version"), Some("latest"));
 }
 
 #[test]
@@ -341,7 +333,7 @@ fn every_listener_is_made_once_by_name_and_the_administration_one_is_for_this_co
 
 #[test]
 fn a_mailbox_plan_holds_the_password_once_and_for_the_given_domain_id() {
-    let plan = mailbox_plan("anna", "b", &Secret::new("a password with \"quotes\" and 'ticks'"));
+    let plan = mailbox_plan("anna", "b", Some(&Secret::new("a password with \"quotes\" and 'ticks'")));
     let parsed = lines(&plan);
     assert_eq!(parsed.len(), 1);
     let account = &parsed[0]["value"]["usr-anna"];
@@ -366,17 +358,60 @@ fn the_install_has_seven_scripts_in_order_and_no_template_word_is_left() {
 }
 
 #[test]
-fn the_secret_is_on_one_line_of_one_script_and_the_shown_text_never_has_it() {
+fn no_script_holds_a_secret_of_the_app_because_the_server_makes_its_own() {
     let scripts = install_scripts(&spec(), "x86_64-unknown-linux-musl").unwrap();
-    let with_secret: Vec<StepId> = scripts.iter().filter(|s| s.script.contains(SECRET)).map(|s| s.id).collect();
-    assert_eq!(with_secret, vec![StepId::Service]);
-    let service = scripts.iter().find(|s| s.id == StepId::Service).unwrap();
-    assert_eq!(service.script.matches(SECRET).count(), 1);
-    assert!(service.script.lines().any(|l| l.starts_with("SECRET='") && l.contains(SECRET)));
     for step in &scripts {
-        assert!(!step.shown.contains(SECRET), "{:?} shows the secret", step.id);
+        assert_eq!(step.script, step.shown, "{:?}: with no secret of ours in it the shown text is the script", step.id);
+        // a literal secret would be a long run of hexadecimal digits
+        for word in step.script.split(|c: char| !c.is_ascii_hexdigit()) {
+            assert!(word.len() < 32, "{:?} holds {word}", step.id);
+        }
     }
-    assert!(service.shown.contains("SECRET='***'"));
+    let service = scripts.iter().find(|s| s.id == StepId::Service).unwrap();
+    assert!(service.script.contains("make_secret() { head -c 24 /dev/urandom"), "the secret is made on the server");
+    assert!(service.script.contains("SECRET=$(make_secret)"));
+    assert!(!service.script.lines().any(|l| l.starts_with("SECRET='") && l.trim_end() != "SECRET=''"), "the app does not send a secret");
+}
+
+#[test]
+fn a_second_run_of_the_service_step_reads_the_secret_back_instead_of_making_a_new_one() {
+    let service = install_scripts(&spec(), "x86_64-unknown-linux-musl").unwrap().into_iter().find(|s| s.id == StepId::Service).unwrap();
+    let read = service.script.find("sed -n 's/^STALWART_PASSWORD=//p' /etc/stalwart/cli.env").expect("reads the file");
+    let make = service.script.find("SECRET=$(make_secret)").expect("makes a secret");
+    assert!(read < make, "the file is read first");
+    assert!(service.script.contains("if [ -z \"$SECRET\" ]; then"), "a secret is made only when the file has none");
+    assert!(service.script.contains("AZ-ERROR=no-random"), "a server without a random source fails with a code");
+    // the two files that hold it are the only places it is written to
+    let written: Vec<&str> = service.script.lines().filter(|l| l.starts_with("printf") && l.contains("\"$SECRET\"")).collect();
+    assert_eq!(written.len(), 2, "{written:?}");
+}
+
+#[test]
+fn a_mailbox_with_no_password_given_gets_one_that_the_server_makes_and_prints_once() {
+    let plan = mailbox_plan("anna", "b", None);
+    assert!(plan.contains(PASSWORD_PLACEHOLDER));
+    let script = mailbox_script(&plan).unwrap();
+    assert!(script.contains("PASSWORD=$(make_secret)"));
+    assert!(script.contains("sed \"s/@@PASSWORD@@/$PASSWORD/g\""));
+    let apply = script.find("cli apply --file").unwrap();
+    let print = script.find("echo \"AZ-SECRET=$PASSWORD\"").unwrap();
+    assert!(print > apply, "the password is printed only after the tool took the plan");
+    assert_valid_shell("generated mailbox", &script);
+    // a password the user typed is not made again and not printed
+    let given = mailbox_script(&mailbox_plan("anna", "b", Some(&Secret::new("typed-by-the-user")))).unwrap();
+    assert!(!given.contains("make_secret") && !given.contains("AZ-SECRET"));
+}
+
+#[test]
+fn the_reveal_script_prints_one_line_and_the_reader_finds_the_secret_in_it() {
+    let script = reveal_script();
+    assert_valid_shell("reveal", &script);
+    assert!(script.contains("/etc/stalwart/cli.env"));
+    let limits = Limits::default();
+    let found = parse_secret("noise\nAZ-SECRET=0123abcd\n", &limits).unwrap();
+    assert_eq!(found.expose(), "0123abcd");
+    assert!(parse_secret("AZ-SECRET=\n", &limits).is_none());
+    assert!(parse_secret("nothing\n", &limits).is_none());
 }
 
 #[test]
@@ -423,8 +458,8 @@ fn the_firewall_step_opens_only_the_public_ports_of_the_listeners() {
 #[test]
 fn a_domain_with_a_quote_cannot_get_out_of_its_word() {
     // normalize_name refuses it before it can get anywhere near a script
-    assert!(Spec::new("exa'mple.org", Release::default(), Secret::new(SECRET), &Limits::default()).is_err());
-    assert!(Spec::new("example.org;id", Release::default(), Secret::new(SECRET), &Limits::default()).is_err());
+    assert!(Spec::new("exa'mple.org", Release::default(), &Limits::default()).is_err());
+    assert!(Spec::new("example.org;id", Release::default(), &Limits::default()).is_err());
 }
 
 /// `sh -n` reads a script and says whether it is valid shell, without running it.
@@ -448,7 +483,7 @@ fn every_script_is_valid_shell() {
     assert_valid_shell("health+keys", &health_script(&spec(), true));
     assert_valid_shell("domains", &domains_script());
     assert_valid_shell("undo", &undo_script());
-    assert_valid_shell("mailbox", &mailbox_script(&mailbox_plan("anna", "b", &Secret::new("pw"))).unwrap());
+    assert_valid_shell("mailbox", &mailbox_script(&mailbox_plan("anna", "b", Some(&Secret::new("pw")))).unwrap());
 }
 
 #[cfg(unix)]

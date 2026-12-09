@@ -17,7 +17,7 @@ use crate::{
     ssh::{HostKey, Output, SshTransport, Target},
     stalwart_plan::{parse_probe, Release, Secret, Spec, StepId, StepState, ACME_LETS_ENCRYPT},
     stalwart_ssh::{
-        check_host, create_mailbox, enable_certificate, health, install, open_ports, restart, undo, Event, HostCheck, Reach, TcpReach,
+        check_host, create_mailbox, enable_certificate, health, install, open_ports, restart, reveal_admin_secret, undo, Event, HostCheck, Reach, TcpReach,
     },
     words::{Outcome, Words},
 };
@@ -58,7 +58,7 @@ fn target() -> Target {
 }
 
 fn spec() -> Spec {
-    Spec::new("example.org", Release::default(), Secret::new(SECRET), &Limits::default()).unwrap()
+    Spec::new("example.org", Release::default(), &Limits::default()).unwrap()
 }
 
 fn ok(stdout: &str) -> Outcome<Output> {
@@ -299,11 +299,16 @@ fn a_very_long_error_line_is_cut() {
 }
 
 #[test]
-fn the_secret_goes_to_the_server_in_one_script_only() {
+fn no_script_of_the_install_carries_a_secret_because_the_server_makes_its_own() {
     let ssh = good_server();
     run_install(&ssh, &mut Install::default()).0.unwrap();
-    let with_secret: Vec<&str> = ssh.calls().iter().filter(|s| s.contains(SECRET)).map(|s| step_of(s)).collect();
-    assert_eq!(with_secret, vec!["service"]);
+    for call in ssh.calls() {
+        for word in call.split(|c: char| !c.is_ascii_hexdigit()) {
+            assert!(word.len() < 32, "a script of the install holds {word}");
+        }
+    }
+    let with_make: Vec<&str> = ssh.calls().iter().filter(|s| s.contains("make_secret")).map(|s| step_of(s)).collect();
+    assert_eq!(with_make, vec!["service"], "only the service step makes a secret, on the server");
 }
 
 #[test]
@@ -359,7 +364,7 @@ fn health_of_a_stopped_service_does_not_ask_the_ports_from_here() {
 fn a_mailbox_is_made_through_two_scripts_and_the_password_goes_in_the_second_only() {
     let password = Secret::new("a-long-password-for-anna");
     let ssh = Fake::new(|script| if script.contains("query Domain") { ok("DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n") } else { ok("AZ-STATE=changed\n") });
-    create_mailbox(&ssh, &target(), "Example.org", "anna", &password, &Limits::default()).unwrap();
+    create_mailbox(&ssh, &target(), "Example.org", "anna", Some(&password), &Limits::default()).unwrap();
     let calls = ssh.calls();
     assert_eq!(calls.len(), 2);
     assert!(!calls[0].contains(password.expose()));
@@ -367,10 +372,45 @@ fn a_mailbox_is_made_through_two_scripts_and_the_password_goes_in_the_second_onl
 }
 
 #[test]
+fn a_mailbox_with_no_password_given_gets_the_one_the_server_made_and_nothing_is_made_here() {
+    let ssh = Fake::new(|script| {
+        if script.contains("query Domain") {
+            ok("DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n")
+        } else {
+            ok("AZ-SECRET=00112233445566778899aabbccddeeff00112233445566778899\nAZ-STATE=changed\n")
+        }
+    });
+    let made = create_mailbox(&ssh, &target(), "example.org", "anna", None, &Limits::default()).unwrap().expect("the server's password comes back");
+    assert_eq!(made.expose(), "00112233445566778899aabbccddeeff00112233445566778899");
+    assert!(ssh.calls()[1].contains("make_secret") && !ssh.calls()[1].contains(made.expose()));
+    // a password the user typed is not returned again
+    let typed = Secret::new("typed-by-the-user");
+    assert!(create_mailbox(&ssh, &target(), "example.org", "anna", Some(&typed), &Limits::default()).unwrap().is_none());
+}
+
+#[test]
+fn the_administrators_secret_is_read_from_the_server_only_when_asked_for() {
+    let ssh = Fake::new(|_| ok("AZ-SECRET=aa11bb22\n"));
+    assert_eq!(reveal_admin_secret(&ssh, &target(), &Limits::default()).unwrap().expose(), "aa11bb22");
+    assert!(ssh.calls()[0].contains("/etc/stalwart/cli.env"));
+    let empty = Fake::new(|_| ok(""));
+    assert_eq!(reveal_admin_secret(&empty, &target(), &Limits::default()).unwrap_err().key, "azworkspace-secret-missing");
+}
+
+#[test]
+fn a_run_of_hexadecimal_digits_the_length_of_a_secret_is_blanked_in_what_a_server_said() {
+    use crate::words::redact_hex_runs;
+    assert_eq!(redact_hex_runs("login 0123456789abcdef0123456789abcdef0123 failed"), "login *** failed");
+    assert_eq!(redact_hex_runs("checksum 0123456789abcdef"), "checksum 0123456789abcdef");
+    assert_eq!(redact_hex_runs("deadbeef"), "deadbeef");
+    assert_eq!(redact_hex_runs(""), "");
+}
+
+#[test]
 fn a_mailbox_for_a_domain_the_server_does_not_have_is_refused_before_the_password_is_sent() {
     let password = Secret::new("a-long-password-for-anna");
     let ssh = Fake::new(|_| ok("DOMAIN={\"name\":\"other.org\",\"id\":\"c\"}\n"));
-    let words = create_mailbox(&ssh, &target(), "example.org", "anna", &password, &Limits::default()).unwrap_err();
+    let words = create_mailbox(&ssh, &target(), "example.org", "anna", Some(&password), &Limits::default()).unwrap_err();
     assert_eq!((words.key.as_str(), words.get("domain")), ("azworkspace-mail-no-domain", Some("example.org")));
     assert!(ssh.calls().iter().all(|c| !c.contains(password.expose())));
 }
@@ -385,7 +425,7 @@ fn a_mailbox_the_server_refuses_is_said_without_the_password() {
             failed(1, "error: password a-long-password-for-anna is too weak\n")
         }
     });
-    let words = create_mailbox(&ssh, &target(), "example.org", "anna", &password, &Limits::default()).unwrap_err();
+    let words = create_mailbox(&ssh, &target(), "example.org", "anna", Some(&password), &Limits::default()).unwrap_err();
     assert_eq!((words.key.as_str(), words.get("address")), ("azworkspace-mail-failed", Some("anna@example.org")));
     assert!(!format!("{words:?}").contains(password.expose()));
 }

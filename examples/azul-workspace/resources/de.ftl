@@ -232,6 +232,7 @@ azworkspace-dc-settings-unreachable = { $host } antwortete nicht.
 azworkspace-dc-probe-status = Der Anbieter antwortete auf die Frage nach unseren Einträgen mit dem Status { $status }.
 azworkspace-dc-no-sync = Dieser Anbieter kann die Einträge nicht für Sie anlegen.
 azworkspace-dc-no-signer = Die Signatur für den Link ist nicht verfügbar. Legen Sie die Einträge stattdessen von Hand an.
+azworkspace-secret-missing = Das Administrator-Geheimnis konnte nicht vom Server gelesen werden.
 azworkspace-dc-signature-algorithm = Die Signatur für den Link nutzt ein Verfahren, das kein Anbieter prüft ({ $algorithm }). Legen Sie die Einträge stattdessen von Hand an.
 azworkspace-conflict-dmarc = { $name } hat schon einen DMARC-Eintrag: { $found }. Wird unserer hinzugefügt, sind es zwei, und ein Empfänger liest dann keinen von beiden. Entfernen Sie zuerst den alten.
 azworkspace-conflict-tls-report = { $name } hat schon einen Eintrag für TLS-Berichte: { $found }. Wird unserer hinzugefügt, sind es zwei. Entfernen Sie zuerst den alten.

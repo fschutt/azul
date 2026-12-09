@@ -22,10 +22,10 @@ use crate::{
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{
         acme_plan, apply_script, domain_id, domains_script, health_checks, health_script, host_checks, keys_of, mailbox_plan,
-        mailbox_script, parse_acme_providers, parse_domains, parse_health, parse_probe, parse_state, probe_script, restart_script, script_for, triple_for, undo_script,
+        mailbox_script, parse_acme_providers, parse_domains, parse_health, parse_probe, parse_secret, parse_state, probe_script, restart_script, reveal_script, script_for, triple_for, undo_script,
         values, HealthReport, HostReport, Secret, Spec, StepId, StepState, MAIL_PORTS,
     },
-    words::{redact, Outcome, Words},
+    words::{redact, redact_hex_runs, Outcome, Words},
 };
 
 /// What happens to a step.
@@ -105,14 +105,14 @@ fn timeout(limits: &Limits, seconds: u64) -> Duration {
 fn last_line(text: &str, secrets: &[&str]) -> String {
     let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let cut: String = line.chars().take(160).collect();
-    redact(&cut, secrets)
+    redact_hex_runs(&redact(&cut, secrets))
 }
 
 /// What a failed step says, in words. The scripts print `AZ-ERROR=code` for the failures they know.
 fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> Words {
     let error = values(&output.stderr, "AZ-ERROR", 120).into_iter().next_back().unwrap_or("");
     let (code, rest) = error.split_once(':').unwrap_or((error, ""));
-    let rest = redact(rest.trim(), secrets);
+    let rest = redact_hex_runs(&redact(rest.trim(), secrets));
     match code {
         "checksum" => Words::new("azworkspace-install-checksum").arg("file", rest),
         "missing-tools" => Words::new("azworkspace-install-tools-missing").arg("tools", rest),
@@ -183,7 +183,6 @@ pub fn install(
         return Err(Words::new("azworkspace-install-blocked").arg("why", &blocker.id));
     }
     let triple = triple_for(&host.report.arch)?;
-    let secret = spec.admin.expose();
     install.release = spec.release.clone();
     install.set(StepId::Connect, StepStatus::Done(StepState::Unchanged));
     install.set(StepId::HostCheck, StepStatus::Done(StepState::Unchanged));
@@ -195,7 +194,7 @@ pub fn install(
         }
         install.set(step, StepStatus::Running);
         on_event(step, &Event::Started);
-        let result = run_install_step(ssh, target, spec, step, triple, secret, limits);
+        let result = run_install_step(ssh, target, spec, step, triple, limits);
         match result {
             Ok((state, found)) => {
                 install.set(step, StepStatus::Done(state));
@@ -222,13 +221,11 @@ fn run_install_step(
     spec: &Spec,
     step: StepId,
     triple: &str,
-    secret: &str,
     limits: &Limits,
 ) -> Outcome<(StepState, Option<Installed>)> {
-    let secrets = [secret];
     let script = script_for(step, spec, triple)?;
     let seconds = if step == StepId::Verify { 180 } else { limits.command_seconds };
-    let output = run_step(ssh, target, step, &script.script, seconds, &secrets, limits)?;
+    let output = run_step(ssh, target, step, &script.script, seconds, &[], limits)?;
     if step != StepId::Verify {
         return Ok((parse_state(&output.stdout), None));
     }
@@ -254,7 +251,7 @@ fn run_install_step(
 ///
 /// The connection fails.
 pub fn health(ssh: &dyn SshTransport, target: &Target, spec: &Spec, reach: &dyn Reach, limits: &Limits) -> Outcome<Health> {
-    let output = run_step(ssh, target, StepId::Verify, &health_script(spec, false), 120, &[spec.admin.expose()], limits)?;
+    let output = run_step(ssh, target, StepId::Verify, &health_script(spec, false), 120, &[], limits)?;
     let report = parse_health(&output.stdout, limits);
     let mut checks = health_checks(&report);
     if report.service == "active" {
@@ -276,12 +273,22 @@ pub fn health(ssh: &dyn SshTransport, target: &Target, spec: &Spec, reach: &dyn 
 
 /// Makes the mailbox `local_part@domain` on the server (or sets its password when it is there).
 ///
+/// With `password` the mailbox gets the one the user typed. With `None` the SERVER makes a password
+/// (the app makes none) and it is returned once: show it, hand it over, keep nothing.
+///
 /// # Errors
 ///
 /// The connection fails, the domain is not on the server (`azworkspace-mail-no-domain`), or the
 /// server refuses (`azworkspace-mail-failed`).
-pub fn create_mailbox(ssh: &dyn SshTransport, target: &Target, domain: &str, local_part: &str, password: &Secret, limits: &Limits) -> Outcome<()> {
-    let secrets = [password.expose()];
+pub fn create_mailbox(
+    ssh: &dyn SshTransport,
+    target: &Target,
+    domain: &str,
+    local_part: &str,
+    password: Option<&Secret>,
+    limits: &Limits,
+) -> Outcome<Option<Secret>> {
+    let secrets: Vec<&str> = password.map(Secret::expose).into_iter().collect();
     let listing = run_step(ssh, target, StepId::Configure, &domains_script(), 120, &secrets, limits)?;
     let domains = parse_domains(&listing.stdout, limits);
     let id = domains
@@ -295,7 +302,18 @@ pub fn create_mailbox(ssh: &dyn SshTransport, target: &Target, domain: &str, loc
     if output.code != 0 {
         return Err(Words::new("azworkspace-mail-failed").arg("address", format!("{local_part}@{domain}")).arg("detail", last_line(&output.stderr, &secrets)));
     }
-    Ok(())
+    Ok(if password.is_some() { None } else { parse_secret(&output.stdout, limits) })
+}
+
+/// Reads the administrator's secret from the server, for the user who asks to see it. It is shown
+/// and not kept: the app never stores it and never writes it to a log.
+///
+/// # Errors
+///
+/// The connection fails, or the server has no such file (`azworkspace-secret-missing`).
+pub fn reveal_admin_secret(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outcome<Secret> {
+    let output = run_step(ssh, target, StepId::Verify, &reveal_script(), 60, &[], limits)?;
+    parse_secret(&output.stdout, limits).ok_or_else(|| Words::new("azworkspace-secret-missing"))
 }
 
 /// Tells the server to ask for the domain's certificate by itself. Call it when the domain's names
@@ -305,12 +323,11 @@ pub fn create_mailbox(ssh: &dyn SshTransport, target: &Target, domain: &str, loc
 ///
 /// The connection fails, or the server refuses the plan (`azworkspace-install-failed`).
 pub fn enable_certificate(ssh: &dyn SshTransport, target: &Target, spec: &Spec, contact: &str, limits: &Limits) -> Outcome<StepState> {
-    let secrets = [spec.admin.expose()];
-    let listing = run_step(ssh, target, StepId::Configure, &domains_script(), 120, &secrets, limits)?;
+    let listing = run_step(ssh, target, StepId::Configure, &domains_script(), 120, &[], limits)?;
     let existing = parse_acme_providers(&listing.stdout, limits).into_iter().find(|(_, directory)| *directory == spec.acme_directory).map(|(id, _)| id);
     let plan = acme_plan(spec, existing.as_deref(), contact);
     let script = apply_script(&plan).ok_or_else(|| Words::new("azworkspace-install-script-unsafe"))?;
-    let output = run_step(ssh, target, StepId::Configure, &script, 180, &secrets, limits)?;
+    let output = run_step(ssh, target, StepId::Configure, &script, 180, &[], limits)?;
     Ok(parse_state(&output.stdout))
 }
 
@@ -330,7 +347,7 @@ pub fn restart(ssh: &dyn SshTransport, target: &Target, limits: &Limits) -> Outc
 /// The connection fails or the firewall refuses.
 pub fn open_ports(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits) -> Outcome<StepState> {
     let script = script_for(StepId::Firewall, spec, "")?;
-    let output = run_step(ssh, target, StepId::Firewall, &script.script, 120, &[spec.admin.expose()], limits)?;
+    let output = run_step(ssh, target, StepId::Firewall, &script.script, 120, &[], limits)?;
     Ok(parse_state(&output.stdout))
 }
 

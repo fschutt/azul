@@ -232,6 +232,7 @@ azworkspace-dc-settings-unreachable = { $host } did not answer.
 azworkspace-dc-probe-status = The provider answered the question about our lines with status { $status }.
 azworkspace-dc-no-sync = This provider cannot add the lines for you.
 azworkspace-dc-no-signer = The signature for the link is not available. Add the lines by hand instead.
+azworkspace-secret-missing = The administrator's secret could not be read from the server.
 azworkspace-dc-signature-algorithm = The signature for the link uses a method no provider checks ({ $algorithm }). Add the lines by hand instead.
 azworkspace-conflict-dmarc = { $name } has a DMARC record already: { $found }. If ours is added, two are there, and a receiver then reads neither. Remove the old one first.
 azworkspace-conflict-tls-report = { $name } has a TLS report record already: { $found }. If ours is added, two are there. Remove the old one first.

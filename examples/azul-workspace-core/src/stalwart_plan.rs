@@ -9,9 +9,12 @@
 //! password. What it does not do: touch other software, open a port that is closed in a firewall
 //! that is switched off, or delete data.
 //!
-//! The server's admin secret is in the script text (a script goes to the standard input of
-//! `sh -s`, never into an argument list). [`StepScript::shown`] is the same text with the secret
-//! blanked: that is what the app shows and logs.
+//! The server's own secrets (the administrator's secret, a generated mailbox password) are made
+//! ON the server, from its random source, and stay there: the app never makes one and never sees
+//! the administrator's secret unless the user asks for it ([`reveal_script`]). A script goes to
+//! the standard input of `sh -s`, never into an argument list. A password the user typed is the
+//! only secret that is ever in a script; [`StepScript::shown`] is the same text with it blanked:
+//! that is what the app shows and logs.
 
 use std::fmt;
 
@@ -23,7 +26,7 @@ use crate::{
     dns::normalize_name,
     dns_records::{mail_host, DkimAlgorithm, DkimKey},
     limits::Limits,
-    words::{redact, Outcome, Words},
+    words::{Outcome, Words},
 };
 
 /// The server version the install uses unless the caller names another. 1.2.4 is the first one
@@ -38,7 +41,9 @@ pub const ROOT: &str = "/opt/stalwart";
 /// The loopback address of the server's administration (the tool talks to it, nothing else).
 pub const ADMIN_URL: &str = "http://127.0.0.1:8080";
 
-/// A password or key: never shown, never logged, never saved in the workspace's data.
+/// A password the user typed, or one the server made and printed once: never shown, never logged,
+/// never saved in the workspace's data. The app makes none itself (secrets of a server are made on
+/// the server).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
@@ -49,18 +54,7 @@ impl Secret {
         Secret(text.to_string())
     }
 
-    /// A new random secret of 192 bits, as 48 hexadecimal digits.
-    ///
-    /// # Errors
-    ///
-    /// `azworkspace-ssh-random-failed` when the computer gives no random numbers.
-    pub fn random() -> Outcome<Secret> {
-        let mut bytes = [0u8; 24];
-        getrandom::getrandom(&mut bytes).map_err(|_| Words::new("azworkspace-ssh-random-failed"))?;
-        Ok(Secret(bytes.iter().map(|b| format!("{b:02x}")).collect()))
-    }
-
-    /// The text. Only for the one place that writes it to a script or a file.
+    /// The text. Only for the one place that writes it to a script or a file, or shows it once.
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
@@ -122,8 +116,6 @@ pub struct Spec {
     /// The name of the mail server (`mail.example.org`).
     pub mail_host: String,
     pub release: Release,
-    /// The administrator's secret on the server.
-    pub admin: Secret,
     /// The address of the certificate authority's directory (ACME).
     pub acme_directory: String,
 }
@@ -135,14 +127,14 @@ impl Spec {
     ///
     /// The domain is no domain name, or a version is no release tag
     /// (`azworkspace-install-version`).
-    pub fn new(domain: &str, release: Release, admin: Secret, limits: &Limits) -> Outcome<Spec> {
+    pub fn new(domain: &str, release: Release, limits: &Limits) -> Outcome<Spec> {
         let domain = normalize_name(domain, limits)?;
         for version in [&release.stalwart, &release.cli] {
             if !valid_version(version) {
                 return Err(Words::new("azworkspace-install-version").arg("version", version));
             }
         }
-        Ok(Spec { mail_host: mail_host(&domain), domain, release, admin, acme_directory: ACME_LETS_ENCRYPT.to_string() })
+        Ok(Spec { mail_host: mail_host(&domain), domain, release, acme_directory: ACME_LETS_ENCRYPT.to_string() })
     }
 }
 
@@ -254,6 +246,13 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     text
 }
 
+/// A shell function: 192 bits from the server's random source as 48 hexadecimal digits. Empty when
+/// the source is not there (the caller checks).
+const MAKE_SECRET: &str = "make_secret() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n'; }";
+
+/// What stands in a mailbox plan where the server puts the password it made.
+pub const PASSWORD_PLACEHOLDER: &str = "@@PASSWORD@@";
+
 /// The first lines of every script: `$SUDO` is empty for root and `sudo -n` for another user.
 const PRELUDE: &str = "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n";
 
@@ -352,7 +351,16 @@ echo 'AZ-STATE=changed'
 "#;
 
 const SERVICE: &str = r#"@@PRELUDE@@MAIL_HOST=@@MAIL_HOST@@
-SECRET=@@SECRET@@
+@@MAKE_SECRET@@
+# the administrator's secret is made on this server once and kept in its file; a second run reads it back
+SECRET=''
+if $SUDO test -r /etc/stalwart/cli.env; then
+  SECRET=$($SUDO sed -n 's/^STALWART_PASSWORD=//p' /etc/stalwart/cli.env | head -n 1)
+fi
+if [ -z "$SECRET" ]; then
+  SECRET=$(make_secret)
+fi
+if [ "${#SECRET}" -lt 32 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi
 CHANGED=0
 if ! id -u stalwart >/dev/null 2>&1; then
   NOLOGIN=$(command -v nologin || echo /bin/false)
@@ -568,14 +576,17 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
     text
 }
 
-/// The plan that adds one mailbox to the domain with the id `domain_id`.
+/// The plan that adds one mailbox to the domain with the id `domain_id`. With no `password` the
+/// server makes one ([`mailbox_script`] puts it in and prints it once); with one, it is the one
+/// the user typed.
 #[must_use]
-pub fn mailbox_plan(local_part: &str, domain_id: &str, password: &Secret) -> String {
+pub fn mailbox_plan(local_part: &str, domain_id: &str, password: Option<&Secret>) -> String {
+    let secret = password.map_or(PASSWORD_PLACEHOLDER, Secret::expose);
     let line = serde_json::json!({
         "@type": "upsert", "object": "Account", "matchOn": ["name"],
         "value": { format!("usr-{local_part}"): {
             "@type": "User", "name": local_part, "domainId": domain_id,
-            "credentials": { "0": { "@type": "Password", "secret": password.expose() } },
+            "credentials": { "0": { "@type": "Password", "secret": secret } },
         } },
     });
     format!("{line}\n")
@@ -586,9 +597,10 @@ fn heredoc_safe(text: &str) -> bool {
     !text.lines().any(|l| l.trim() == "PLAN" || l.trim() == "UNIT")
 }
 
-fn secured(id: StepId, script: String, spec: &Spec) -> StepScript {
-    let shown = redact(&script, &[spec.admin.expose()]);
-    StepScript { id, script, shown }
+/// A step's script. No secret of the app is in it (the server makes its own), so the shown text is
+/// the script itself.
+fn secured(id: StepId, script: String) -> StepScript {
+    StepScript { id, shown: script.clone(), script }
 }
 
 /// The script of one step. `triple` comes from the host check ([`triple_for`]).
@@ -614,10 +626,7 @@ pub fn script_for(step: StepId, spec: &Spec, triple: &str) -> Outcome<StepScript
                 ("TRIPLE", &sh_quote(triple)),
             ],
         ),
-        StepId::Service => fill(
-            SERVICE,
-            &[("PRELUDE", PRELUDE), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("SECRET", &sh_quote(spec.admin.expose()))],
-        ),
+        StepId::Service => fill(SERVICE, &[("PRELUDE", PRELUDE), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET)]),
         StepId::Configure => fill(
             CONFIGURE,
             &[
@@ -631,7 +640,7 @@ pub fn script_for(step: StepId, spec: &Spec, triple: &str) -> Outcome<StepScript
         StepId::Firewall => fill(FIREWALL, &[("PRELUDE", PRELUDE), ("PORTS", &public_ports())]),
         StepId::Verify => health_script(spec, true),
     };
-    Ok(secured(step, script, spec))
+    Ok(secured(step, script))
 }
 
 /// The script of the host check: it only looks.
@@ -664,14 +673,38 @@ pub fn health_script(spec: &Spec, keys: bool) -> String {
     )
 }
 
-/// The script that adds one mailbox: the plan goes in on the standard input of the tool.
+/// The script that adds one mailbox: the plan goes in on the standard input of the tool. When the
+/// plan holds [`PASSWORD_PLACEHOLDER`], the server makes the password and the script prints it once
+/// as `AZ-SECRET=...` after the tool has accepted the plan.
 #[must_use]
 pub fn mailbox_script(plan: &str) -> Option<String> {
     heredoc_safe(plan).then(|| {
+        let generate = if plan.contains(PASSWORD_PLACEHOLDER) {
+            format!(
+                "{MAKE_SECRET}\nPASSWORD=$(make_secret)\nif [ \"${{#PASSWORD}}\" -lt 32 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi\nsed \"s/{PASSWORD_PLACEHOLDER}/$PASSWORD/g\" \"$TMP/mailbox.ndjson\" > \"$TMP/mailbox.new\"\nmv \"$TMP/mailbox.new\" \"$TMP/mailbox.ndjson\"\n"
+            )
+        } else {
+            String::new()
+        };
+        let print = if generate.is_empty() { "" } else { "echo \"AZ-SECRET=$PASSWORD\"\n" };
         format!(
-            "{PRELUDE}{CLI_FUNCTION}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0755 \"$TMP\"\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\ncli apply --file \"$TMP/mailbox.ndjson\"\necho 'AZ-STATE=changed'\n"
+            "{PRELUDE}{CLI_FUNCTION}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0755 \"$TMP\"\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\n{generate}cli apply --file \"$TMP/mailbox.ndjson\"\n{print}echo 'AZ-STATE=changed'\n"
         )
     })
+}
+
+/// The script that prints the administrator's secret from its file on the server, once, as
+/// `AZ-SECRET=...`. The app runs it only when the user asks to see the secret, shows the answer
+/// and keeps nothing.
+#[must_use]
+pub fn reveal_script() -> String {
+    format!("{PRELUDE}$SUDO sed -n 's/^STALWART_PASSWORD=/AZ-SECRET=/p' /etc/stalwart/cli.env | head -n 1\n")
+}
+
+/// The secret a script printed as `AZ-SECRET=...`, if it printed one.
+#[must_use]
+pub fn parse_secret(stdout: &str, limits: &Limits) -> Option<Secret> {
+    values(stdout, "AZ-SECRET", limits.name_chars * 4).first().filter(|v| !v.is_empty()).map(|v| Secret::new(v))
 }
 
 /// The script that lists the server's domains and certificate authorities with their ids.
