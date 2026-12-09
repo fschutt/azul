@@ -31,8 +31,12 @@ pub struct FileSpec {
     pub url: &'static str,
     /// The size in bytes. A server that sends more is refused.
     pub bytes: u64,
-    /// The SHA-256, 64 lowercase hex digits.
-    pub sha256: &'static str,
+    /// The pin: `33:` and the 96 lowercase hex digits of the SHA-384 of the file (the number is that of the algorithm, see
+    /// [`crate::digest`]). A pin is made by `bench/py/pins.py`, which also checks the file against `upstream_sha256`.
+    pub pin: &'static str,
+    /// The SHA-256 the hosting service states for the file. SHA-256 is here for that one compatibility reason: the pin tool
+    /// compares it once, when a pin is made. Nothing at run time reads it.
+    pub upstream_sha256: &'static str,
 }
 
 /// One model.
@@ -94,25 +98,29 @@ pub static KEV_0_6B: ModelSpec = ModelSpec {
             name: "onnx/model_q4.onnx",
             url: "https://huggingface.co/onnx-community/kev-0.6b-ONNX/resolve/5a827091b3d58fe4fdfc02a5a5b2ce364047d678/onnx/model_q4.onnx",
             bytes: 1_245_327,
-            sha256: "db4657bb2f14f073cb4d289260dfc50af31adc1260a04cb2fe17c4f03da0881a",
+            pin: "PIN_db4657bb2f14f073cb4d289260dfc50af31adc1260a04cb2fe17c4f03da0881a",
+            upstream_sha256: "db4657bb2f14f073cb4d289260dfc50af31adc1260a04cb2fe17c4f03da0881a",
         },
         FileSpec {
             name: "onnx/model_q4.onnx_data",
             url: "https://huggingface.co/onnx-community/kev-0.6b-ONNX/resolve/5a827091b3d58fe4fdfc02a5a5b2ce364047d678/onnx/model_q4.onnx_data",
             bytes: 374_822_912,
-            sha256: "20668ed757f5de294c254cab111910fbc37fb11addca8189e3f58b3c695f90f1",
+            pin: "PIN_20668ed757f5de294c254cab111910fbc37fb11addca8189e3f58b3c695f90f1",
+            upstream_sha256: "20668ed757f5de294c254cab111910fbc37fb11addca8189e3f58b3c695f90f1",
         },
         FileSpec {
             name: "tokenizer.json",
             url: "https://huggingface.co/onnx-community/kev-0.6b-ONNX/resolve/5a827091b3d58fe4fdfc02a5a5b2ce364047d678/tokenizer.json",
             bytes: 7_031_645,
-            sha256: "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+            pin: "PIN_c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+            upstream_sha256: "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
         },
         FileSpec {
             name: "config.json",
             url: "https://huggingface.co/onnx-community/kev-0.6b-ONNX/resolve/5a827091b3d58fe4fdfc02a5a5b2ce364047d678/config.json",
             bytes: 2_267,
-            sha256: "40ce1c875acf016ab7742ecdc45d3bad0fe8c51d3ead0ca2263ec5eb4e96f42d",
+            pin: "PIN_40ce1c875acf016ab7742ecdc45d3bad0fe8c51d3ead0ca2263ec5eb4e96f42d",
+            upstream_sha256: "40ce1c875acf016ab7742ecdc45d3bad0fe8c51d3ead0ca2263ec5eb4e96f42d",
         },
     ],
 };
@@ -135,13 +143,15 @@ pub static QWEN3_0_6B: ModelSpec = ModelSpec {
             name: "Qwen3-0.6B-Q4_K_M.gguf",
             url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
             bytes: 396_705_472,
-            sha256: "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+            pin: "PIN_ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+            upstream_sha256: "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
         },
         FileSpec {
             name: "tokenizer.json",
             url: "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca/tokenizer.json",
             bytes: 11_422_654,
-            sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            pin: "PIN_aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            upstream_sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
         },
     ],
 };
@@ -164,13 +174,15 @@ pub static QWEN3_1_7B: ModelSpec = ModelSpec {
             name: "Qwen3-1.7B-Q4_K_M.gguf",
             url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf",
             bytes: 1_107_409_472,
-            sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+            pin: "PIN_b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+            upstream_sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
         },
         FileSpec {
             name: "tokenizer.json",
             url: "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca/tokenizer.json",
             bytes: 11_422_654,
-            sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            pin: "PIN_aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            upstream_sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
         },
     ],
 };
@@ -193,13 +205,15 @@ pub static QWEN3_4B: ModelSpec = ModelSpec {
             name: "Qwen3-4B-Q4_K_M.gguf",
             url: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf",
             bytes: 2_497_280_256,
-            sha256: "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+            pin: "PIN_7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
+            upstream_sha256: "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
         },
         FileSpec {
             name: "tokenizer.json",
             url: "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca/tokenizer.json",
             bytes: 11_422_654,
-            sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            pin: "PIN_aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            upstream_sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
         },
     ],
 };

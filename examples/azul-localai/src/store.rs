@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::{FileSpec, ModelSpec, CATALOG},
+    digest::{self, Digest, HashAlg},
     fetch::{Fetch, FetchError},
 };
 
@@ -82,6 +83,8 @@ pub enum StoreError {
     Fetch(String),
     /// A file does not match the catalog: its name and what it was.
     Mismatch { file: String, what: &'static str },
+    /// A pin of the catalog cannot be read (a mistake of the build, not of the user's files).
+    Catalog { file: String },
     /// The disk said no.
     Io(String),
 }
@@ -97,6 +100,7 @@ impl StoreError {
             StoreError::Cancelled => "ai-error-cancelled",
             StoreError::Fetch(_) => "ai-error-fetch",
             StoreError::Mismatch { .. } => "ai-error-mismatch",
+            StoreError::Catalog { .. } => "ai-error-catalog",
             StoreError::Io(_) => "ai-error-disk",
         }
     }
@@ -111,6 +115,7 @@ impl std::fmt::Display for StoreError {
             StoreError::Cancelled => write!(f, "stopped"),
             StoreError::Fetch(why) => write!(f, "download failed: {why}"),
             StoreError::Mismatch { file, what } => write!(f, "{file}: {what}"),
+            StoreError::Catalog { file } => write!(f, "{file}: the pin in the catalog cannot be read"),
             StoreError::Io(why) => write!(f, "disk: {why}"),
         }
     }
@@ -126,13 +131,25 @@ fn io(e: &std::io::Error) -> StoreError {
 struct ManifestFile {
     name: String,
     bytes: u64,
-    sha256: String,
+    /// The pin the file was verified against, as `number:hex` ([`Digest`]'s text form).
+    pin: String,
     /// Modified time when the file was verified, nanoseconds since 1970.
     mtime_ns: u128,
 }
 
+/// What `format` of a manifest says.
+const MANIFEST_FORMAT: &str = "azlocalai.model-manifest";
+/// The version of the layout of a manifest. A manifest of another version is refused, not guessed.
+const MANIFEST_VERSION: u16 = 1;
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Manifest {
+    /// Always [`MANIFEST_FORMAT`].
+    format: String,
+    /// The layout version of this file.
+    fmt_ver: u16,
+    /// The number (registry of algorithms) of the hash of every pin in `files`.
+    hash_alg: u16,
     id: String,
     commit: String,
     installed_unix: u64,
@@ -166,9 +183,21 @@ fn mtime_ns(path: &Path) -> Result<u128, StoreError> {
     Ok(modified.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()))
 }
 
-fn sha256_of(path: &Path) -> Result<String, StoreError> {
-    let file = fs::File::open(path).map_err(|e| io(&e))?;
-    azul_storage::sigv4::sha256_hex_of(file).map_err(|e| io(&e))
+/// Whether the file at `path` is what the catalog pins. A pin that cannot be read is a mistake of the catalog.
+fn matches_pin(path: &Path, file: &FileSpec) -> Result<bool, StoreError> {
+    let pin = Digest::parse(file.pin).map_err(|_| StoreError::Catalog { file: file.name.to_string() })?;
+    Ok(digest::hash_file(pin.alg, path).map_err(|e| io(&e))? == pin)
+}
+
+/// Reads and checks the header of a manifest.
+fn read_manifest(dir: &Path) -> Result<Manifest, StoreError> {
+    let text = fs::read_to_string(dir.join(MANIFEST)).map_err(|_| StoreError::NotInstalled)?;
+    let unreadable = StoreError::Mismatch { file: MANIFEST.to_string(), what: "the manifest cannot be read" };
+    let manifest: Manifest = serde_json::from_str(&text).map_err(|_| unreadable)?;
+    if manifest.format != MANIFEST_FORMAT || manifest.fmt_ver != MANIFEST_VERSION || HashAlg::from_id(manifest.hash_alg).is_none() {
+        return Err(StoreError::Mismatch { file: MANIFEST.to_string(), what: "the manifest is of a version or a hash this build does not know" });
+    }
+    Ok(manifest)
 }
 
 impl ModelStore {
@@ -292,7 +321,7 @@ impl ModelStore {
             }
             let base = done_before;
             let report = |inside: u64| progress(Progress { file: index, files: spec.files.len(), done: base + inside, total });
-            if !(target.is_file() && fs::metadata(&target).map_err(|e| io(&e))?.len() == file.bytes && sha256_of(&target)? == file.sha256) {
+            if !(target.is_file() && fs::metadata(&target).map_err(|e| io(&e))?.len() == file.bytes && matches_pin(&target, file)?) {
                 self.fetch_one(file, &target, fetch, &report, cancel)?;
             }
             report(file.bytes);
@@ -314,8 +343,8 @@ impl ModelStore {
         let size = fs::metadata(&partial).map_err(|e| io(&e))?.len();
         let wrong = if size != file.bytes {
             Some("the size is not the one in the catalog")
-        } else if sha256_of(&partial)? != file.sha256 {
-            Some("the SHA-256 is not the one in the catalog")
+        } else if !matches_pin(&partial, file)? {
+            Some("the digest is not the one in the catalog")
         } else {
             None
         };
@@ -329,10 +358,17 @@ impl ModelStore {
     fn write_manifest(&self, spec: &ModelSpec, dir: &Path) -> Result<(), StoreError> {
         let mut files = Vec::new();
         for f in spec.files {
-            files.push(ManifestFile { name: f.name.to_string(), bytes: f.bytes, sha256: f.sha256.to_string(), mtime_ns: mtime_ns(&dir.join(f.name))? });
+            files.push(ManifestFile { name: f.name.to_string(), bytes: f.bytes, pin: f.pin.to_string(), mtime_ns: mtime_ns(&dir.join(f.name))? });
         }
         let installed_unix = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let manifest = Manifest { id: spec.id.to_string(), commit: spec.commit.to_string(), installed_unix, files };
+        let manifest = Manifest {
+            format: MANIFEST_FORMAT.to_string(),
+            fmt_ver: MANIFEST_VERSION,
+            hash_alg: HashAlg::DEFAULT.id(),
+            id: spec.id.to_string(), commit: spec.commit.to_string(),
+            installed_unix,
+            files,
+        };
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| StoreError::Io(e.to_string()))?;
         let tmp = dir.join(format!("{MANIFEST}.tmp"));
         fs::write(&tmp, text).map_err(|e| io(&e))?;
@@ -346,8 +382,7 @@ impl ModelStore {
     /// [`StoreError::NotInstalled`] without a manifest, [`StoreError::Mismatch`] when a file is not what the catalog says.
     pub fn files(&self, spec: &ModelSpec) -> Result<InstalledFiles, StoreError> {
         let dir = self.dir(spec);
-        let text = fs::read_to_string(dir.join(MANIFEST)).map_err(|_| StoreError::NotInstalled)?;
-        let manifest: Manifest = serde_json::from_str(&text).map_err(|_| StoreError::Mismatch { file: MANIFEST.to_string(), what: "the manifest cannot be read" })?;
+        let manifest = read_manifest(&dir)?;
         if manifest.commit != spec.commit {
             return Err(StoreError::NotInstalled);
         }
@@ -358,9 +393,9 @@ impl ModelStore {
                 return Err(StoreError::Mismatch { file: f.name.to_string(), what: "the size is not the one in the catalog" });
             }
             let recorded = manifest.files.iter().find(|m| m.name == f.name);
-            let same = recorded.is_some_and(|m| m.sha256 == f.sha256 && m.mtime_ns == mtime_ns(&path).unwrap_or(0));
-            if !same && sha256_of(&path)? != f.sha256 {
-                return Err(StoreError::Mismatch { file: f.name.to_string(), what: "the SHA-256 is not the one in the catalog" });
+            let same = recorded.is_some_and(|m| m.pin == f.pin && m.mtime_ns == mtime_ns(&path).unwrap_or(0));
+            if !same && !matches_pin(&path, f)? {
+                return Err(StoreError::Mismatch { file: f.name.to_string(), what: "the digest is not the one in the catalog" });
             }
         }
         Ok(InstalledFiles { dir, version: spec.version })
@@ -378,8 +413,8 @@ impl ModelStore {
             if !path.is_file() {
                 return Err(StoreError::Mismatch { file: f.name.to_string(), what: "the file is missing" });
             }
-            if sha256_of(&path)? != f.sha256 {
-                return Err(StoreError::Mismatch { file: f.name.to_string(), what: "the SHA-256 is not the one in the catalog" });
+            if !matches_pin(&path, f)? {
+                return Err(StoreError::Mismatch { file: f.name.to_string(), what: "the digest is not the one in the catalog" });
             }
         }
         Ok(())

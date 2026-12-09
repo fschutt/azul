@@ -1,6 +1,7 @@
 //! The on-device AI layer of the Azlin apps, without azul types.
 //!
-//! * [`catalog`]: which models exist, pinned to a commit, with sizes and SHA-256.
+//! * [`catalog`]: which models exist, pinned to a commit, with sizes and a SHA-384 pin per file.
+//! * [`digest`]: the one place that names a hash algorithm (a number from the registry of the crypto audit).
 //! * [`store`]: where the files are, the download (only on the user's request), the check, the delete.
 //! * [`fetch`]: how bytes arrive (a seam; the `http` feature has the real transport).
 //! * [`limits`]: what is capped, and the note that says so.
@@ -15,6 +16,7 @@
 
 pub mod ask;
 pub mod catalog;
+pub mod digest;
 pub mod fetch;
 pub mod kev;
 pub mod limits;

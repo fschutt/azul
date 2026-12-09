@@ -60,6 +60,11 @@ runtime-qwen-gguf)
   done
   ls -l "$CARGO_TARGET_DIR/release/qwen_candle" | tee "$OUT/qwen_candle_size.txt"
   ;;
+pins)
+  cpuinfo
+  step pins python3 -I "$B/py/pins.py" "$B/../src/catalog.rs" "$OUT/pins.json"
+  cat "$OUT/pins.json" 2>/dev/null
+  ;;
 kev-graph)
   cpuinfo
   step pip pip_needs onnx
