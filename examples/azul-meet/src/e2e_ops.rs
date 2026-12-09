@@ -450,7 +450,8 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             match s.chats.get(&which).map(|chat| store::chat_lines(chat.messages())) {
                 Some(chat) => {
                     let inputs = write_notes::Inputs::Texts { transcript: SAMPLE_TRANSCRIPT.to_string(), chat: Some(chat) };
-                    write_notes::begin(&mut s, &mut info, app, &which, Some(inputs));
+                    // A scenario sends nothing to anyone: the notes are written on this device.
+                    write_notes::begin(&mut s, &mut info, app, &which, Some(inputs), None);
                     answer(&serde_json::json!({ "success": true, "room": which }))
                 }
                 None => failed("there is no such room: load the sample first"),

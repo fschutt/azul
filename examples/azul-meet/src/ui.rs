@@ -1185,6 +1185,12 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, shar
     if !page.notes.status.is_empty() {
         facts = facts.with_child(text(&page.notes.status, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_STATUS));
     }
+    if !page.notes.sent.is_empty() {
+        facts = facts.with_child(text(&page.notes.sent, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_SENT));
+    }
+    if !page.notes.problem.is_empty() {
+        facts = facts.with_child(text(&page.notes.problem, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_PROBLEM));
+    }
     if !page.notes.excerpt.is_empty() {
         let mut excerpt = Dom::create_div()
             .with_id(ids::NOTES_EXCERPT)

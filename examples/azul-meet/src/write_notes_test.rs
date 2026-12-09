@@ -10,7 +10,7 @@ const TRANSCRIPT: &str = concat!(
 );
 
 fn output(markdown: &str) -> Output {
-    Output { markdown: markdown.to_string(), source: Source::Extractive, empty: false }
+    Output { markdown: markdown.to_string(), source: Source::Extractive, sent: None, empty: false }
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn a_run_says_it_writes_and_then_how_it_went_and_only_in_the_room_it_is_about() 
 #[test]
 fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
     let _words = crate::l10n::in_english();
-    let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), source: Source::Extractive, empty: true }), true);
+    let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), source: Source::Extractive, sent: None, empty: true }), true);
     assert_eq!(done.file, None);
     assert!(done.excerpt.is_empty());
     assert_eq!(t_text(&done.status), "Nothing was said in this meeting, so there are no notes.");
@@ -254,4 +254,64 @@ fn a_generator_that_fails_leaves_the_key_sentences_and_a_stop_ends_the_run_with_
     assert_eq!(plain.markdown, fallen_back.markdown);
     let mut writing = Writing;
     assert_eq!(write_notes("Release night", TRANSCRIPT, None, Some(&mut writing), &|| true), Err(Failure::Stopped));
+}
+
+fn by_provider(requests: u64, error: Option<RemoteError>) -> Output {
+    Output {
+        markdown: "# Title\n\nA line.\n".to_string(),
+        source: Source::Model { version: "remote:openai:gpt-4o-mini".to_string() },
+        sent: Some(Sent { provider: "OpenAI".to_string(), requests, error }),
+        empty: false,
+    }
+}
+
+#[test]
+fn notes_a_provider_wrote_say_where_the_transcript_went() {
+    let _words = crate::l10n::in_english();
+    let done = finished("room-1", Ok(by_provider(3, None)), true);
+    assert_eq!(done.sent.as_ref().map(t_text), Some("Sent to OpenAI".to_string()));
+    assert_eq!(done.problem, None);
+    assert!(done.file.is_some(), "the notes are written like any others");
+}
+
+#[test]
+fn a_provider_that_could_not_be_used_sends_nothing_and_says_why_and_the_notes_are_the_key_sentences() {
+    let _words = crate::l10n::in_english();
+    let done = finished("room-1", Ok(by_provider(0, Some(RemoteError::NoKey))), true);
+    assert_eq!(done.sent, None, "no request left this device, so no badge");
+    assert_eq!(done.problem.as_ref().map(t_text), Some("No key is saved for this provider.".to_string()));
+    assert!(done.file.is_some());
+    let status = finished("room-1", Ok(by_provider(2, Some(RemoteError::Status(503)))), true);
+    assert!(status.sent.is_some(), "requests left before the provider failed");
+    assert_eq!(status.problem.as_ref().map(t_text), Some("The provider answered with the status 503.".to_string()));
+}
+
+#[test]
+fn notes_written_on_this_device_have_no_badge_and_no_problem_line() {
+    let _words = crate::l10n::in_english();
+    let done = finished("room-1", Ok(output("# Title\n")), true);
+    assert_eq!((done.sent, done.problem), (None, None));
+    let mut s = MeetState::new("Ada", make_kit());
+    s.notes.begin("room-1");
+    s.notes.end("room-1", Text::key("azmeet-notes-written"), Vec::new());
+    s.notes.provider(Some(ai_remote::sent_to("OpenAI")), Some(ai_remote::said(&RemoteError::Network)));
+    let v = view(&s, "room-1");
+    assert_eq!(v.sent, "Sent to OpenAI");
+    assert_eq!(v.problem, "The provider could not be reached.");
+    s.notes.begin("room-1");
+    let v = view(&s, "room-1");
+    assert_eq!((v.sent.as_str(), v.problem.as_str()), ("", ""), "a new run forgets the last run's badge");
+}
+
+#[test]
+fn a_stop_ends_a_provider_run_before_anything_leaves_the_device() {
+    let _words = crate::l10n::in_english();
+    let remote = Remote::from_preset(&azul_localai::remote::PRESETS[0]);
+    assert_eq!(write_notes_at(&remote, "Release night", TRANSCRIPT, None, &|| true), Err(Failure::Stopped));
+}
+
+#[test]
+fn no_choice_on_the_page_means_this_device_writes_the_notes() {
+    let s = MeetState::new("Ada", make_kit());
+    assert_eq!(ai_remote::chosen_of(&s.kit, Use::Meet), None, "nothing is sent until the person allows a provider");
 }

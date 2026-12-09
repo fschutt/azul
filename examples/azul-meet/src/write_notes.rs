@@ -4,8 +4,10 @@
 //!
 //! The notes are written after a call, never during one. While a call is live the button is off and says why. The thread takes no
 //! lock the call takes. A call that begins stops a run that is going on (the stop flag of its job); the notes written before stay.
-//! A model writer ([`Writer::Model`]) joins here when the device has a generator; until then the key sentences are written, under
-//! the footer that says no model picked them.
+//! The engine is the person's choice on the On-device AI page. Without a choice the key sentences are written, under the footer that
+//! says no model picked them ([`write_notes`] takes a generator of this device when there is one). With a provider they allowed for
+//! meeting notes, the transcript goes there on this thread ([`write_with_provider`](notes::write_with_provider)), the footer says so,
+//! and the room's view shows the badge "Sent to <provider>".
 //!
 //! The pieces that need no window (which lines the excerpt keeps, what a finished job says) are plain functions and are tested
 //! without one.
@@ -20,7 +22,14 @@ use std::{
 
 use azul::task::{ThreadReceiveMsg, ThreadWriteBackMsg};
 use azul_appkit::l10n::Voice;
-use azul_localai::{ask::Generator, limits::Limits, summary::Source};
+use azul_appkit::ai_remote;
+use azul_localai::{
+    ask::Generator,
+    limits::Limits,
+    remote::{Remote, RemoteError},
+    remote_settings::Use,
+    summary::Source,
+};
 use azul_storage::{Drive, LocalDrive};
 
 use super::*;
@@ -47,6 +56,8 @@ struct Job {
     inputs: Inputs,
     /// The language of the window, which the thread speaks too.
     voice: Voice,
+    /// The provider the person allowed for meeting notes, read on the window's thread; `None` is this device.
+    remote: Option<Remote>,
     /// Set by the window when a call begins: the thread leaves the work at its next step and writes nothing.
     stop: Arc<AtomicBool>,
 }
@@ -57,6 +68,8 @@ pub(crate) struct Output {
     pub markdown: String,
     /// Who wrote it: the key sentences, or a model by its version. A model that failed leaves the key sentences here.
     pub source: Source,
+    /// Where the transcript went, when a provider was asked.
+    pub sent: Option<Sent>,
     /// The transcript had no line: no file is written.
     pub empty: bool,
 }
@@ -77,6 +90,17 @@ pub(crate) enum Failure {
     Failed(String),
 }
 
+/// Where the transcript went: the provider the person allowed for meeting notes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Sent {
+    /// The provider's name, as the person sees it.
+    pub provider: String,
+    /// How many requests left this device. The badge shows when there was one.
+    pub requests: u64,
+    /// Why the provider could not be used or stopped (no key, a refused key, no network): the notes are the key sentences then.
+    pub error: Option<RemoteError>,
+}
+
 /// What the room's view keeps of the notes.
 #[derive(Default)]
 pub(crate) struct Notes {
@@ -87,6 +111,10 @@ pub(crate) struct Notes {
     stop: Option<Arc<AtomicBool>>,
     status: Text,
     excerpt: Vec<String>,
+    /// "Sent to <provider>", when a request left this device.
+    sent: Option<Text>,
+    /// Why a provider could not be used.
+    problem: Option<Text>,
 }
 
 impl Notes {
@@ -102,6 +130,8 @@ impl Notes {
         self.stop = None;
         self.status = Text::key("azmeet-notes-writing");
         self.excerpt.clear();
+        self.sent = None;
+        self.problem = None;
     }
 
     /// The run that goes on can be stopped with `flag`.
@@ -128,6 +158,14 @@ impl Notes {
         self.stop = None;
         self.status = status;
         self.excerpt = excerpt;
+        self.sent = None;
+        self.problem = None;
+    }
+
+    /// What a provider's run says besides how it went: the badge (when a request left) and why a provider was not used.
+    pub(crate) fn provider(&mut self, sent: Option<Text>, problem: Option<Text>) {
+        self.sent = sent;
+        self.problem = problem;
     }
 
     /// Nothing is said of any room.
@@ -142,6 +180,10 @@ pub(crate) struct View {
     /// A call is live: the notes are written after it, and the button says so.
     pub blocked: bool,
     pub busy: bool,
+    /// "Sent to <provider>" when the transcript went to one, or empty.
+    pub sent: String,
+    /// Why the provider the person allowed could not be used, or empty.
+    pub problem: String,
     /// How it went, or empty.
     pub status: String,
     /// The notes' first lines, or none.
@@ -155,7 +197,14 @@ pub(crate) fn view(s: &MeetState, room: &str) -> View {
     if s.notes.room != room {
         return View { blocked, ..View::default() };
     }
-    View { blocked, busy: s.notes.busy, status: t_text(&s.notes.status), excerpt: s.notes.excerpt.clone() }
+    View {
+        blocked,
+        busy: s.notes.busy,
+        sent: s.notes.sent.as_ref().map(t_text).unwrap_or_default(),
+        problem: s.notes.problem.as_ref().map(t_text).unwrap_or_default(),
+        status: t_text(&s.notes.status),
+        excerpt: s.notes.excerpt.clone(),
+    }
 }
 
 /// A call is live: this device waits to be let in, or is in the room.
@@ -222,7 +271,40 @@ pub(crate) fn write_notes(
         return Err(Failure::Stopped);
     }
     match written {
-        Ok(written) => Ok(Output { markdown: written.markdown, source: written.source, empty: written.empty }),
+        Ok(written) => Ok(Output { markdown: written.markdown, source: written.source, sent: None, empty: written.empty }),
+        Err(azul_localai::ask::AiError::Cancelled) => Err(Failure::Stopped),
+        Err(e) => Err(Failure::Failed(t(e.key()))),
+    }
+}
+
+/// The notes written by the provider the person allowed for meeting notes: the transcript goes there, in pieces, on this thread. The
+/// footer of the notes says where it went. A provider that cannot be used gives the key sentences, and `sent` says why
+/// (`notes::write_with_provider`). After a call only, like [`write_notes`].
+///
+/// # Errors
+///
+/// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
+pub(crate) fn write_notes_at(
+    remote: &Remote,
+    title: &str,
+    transcript: &str,
+    chat: Option<&str>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Output, Failure> {
+    if stop() {
+        return Err(Failure::Stopped);
+    }
+    let sent = notes::write_with_provider(remote, title, transcript, chat, &Limits::DEFAULT, stop, &mut |_| {});
+    if stop() {
+        return Err(Failure::Stopped);
+    }
+    match sent {
+        Ok(sent) => Ok(Output {
+            markdown: sent.written.markdown,
+            source: sent.written.source,
+            sent: Some(Sent { provider: sent.provider, requests: sent.requests, error: sent.error }),
+            empty: sent.written.empty,
+        }),
         Err(azul_localai::ask::AiError::Cancelled) => Err(Failure::Stopped),
         Err(e) => Err(Failure::Failed(t(e.key()))),
     }
@@ -245,8 +327,14 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
         Inputs::Texts { transcript, chat } => (Some(transcript.clone()), chat.clone()),
     };
     let stop = job.stop.clone();
-    // No generator is configured on this device yet: the key sentences, in the language of the thread.
-    let result = write_notes(&job.title, &transcript.unwrap_or_default(), chat.as_deref(), None, &move || stop.load(Ordering::Relaxed));
+    let stopped = move || stop.load(Ordering::Relaxed);
+    let transcript = transcript.unwrap_or_default();
+    let result = match &job.remote {
+        // The person allowed a provider for meeting notes: the transcript goes there.
+        Some(remote) => write_notes_at(remote, &job.title, &transcript, chat.as_deref(), &stopped),
+        // No generator is configured on this device yet: the key sentences, in the language of the thread.
+        None => write_notes(&job.title, &transcript, chat.as_deref(), None, &stopped),
+    };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
         RefAny::new(Done { meeting: job.meeting, result }),
@@ -264,13 +352,16 @@ pub(crate) extern "C" fn on_write(mut data: RefAny, mut info: CallbackInfo) -> U
         return Update::DoNothing;
     };
     let inputs = data_tree::files_root().map(|root| Inputs::Files(root.to_path_buf()));
-    begin(s, &mut info, app, &room, inputs);
+    // The person's choice on the On-device AI page, read here on the window's thread; the thread only gets the answer.
+    let remote = ai_remote::chosen_of(&s.kit, Use::Meet);
+    begin(s, &mut info, app, &room, inputs, remote);
     Update::RefreshDom
 }
 
-/// Starts the notes of `room` on a thread from `inputs` (`None`: this run keeps no files, so there is nothing to read). Not while a
-/// run goes on, and not while a call is live: the notes are written after the call.
-pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, room: &str, inputs: Option<Inputs>) {
+/// Starts the notes of `room` on a thread from `inputs` (`None`: this run keeps no files, so there is nothing to read), written by
+/// `remote` (the provider the person allowed for meeting notes) or on this device. Not while a run goes on, and not while a call is
+/// live: the notes are written after the call.
+pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, room: &str, inputs: Option<Inputs>, remote: Option<Remote>) {
     if s.notes.busy() || call_is_live(s) {
         return;
     }
@@ -282,7 +373,7 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
     s.notes.begin(room);
     let stop = Arc::new(AtomicBool::new(false));
     s.notes.hold(stop.clone());
-    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), stop };
+    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, stop };
     info.add_thread(ThreadId::unique(), Thread::create(RefAny::new(job), app, notes_thread));
 }
 
@@ -305,26 +396,35 @@ pub(crate) struct Finished {
     pub excerpt: Vec<String>,
     /// The key (under the data root) and the bytes of `notes.md`; `None` when nothing is to be written.
     pub file: Option<(String, Vec<u8>)>,
+    /// "Sent to <provider>": the transcript left this device.
+    pub sent: Option<Text>,
+    /// Why the provider the person allowed was not used (the notes are the key sentences then).
+    pub problem: Option<Text>,
 }
 
 /// What a job's result comes to for the meeting `meeting`; `keeps_files` says whether this run has a data tree. A run that was
 /// stopped writes nothing and leaves the notes of an earlier run as they are.
 #[must_use]
 pub(crate) fn finished(meeting: &str, result: Result<Output, Failure>, keeps_files: bool) -> Finished {
-    let nothing = |status: Text| Finished { status, excerpt: Vec::new(), file: None };
+    let nothing = |status: Text| Finished { status, excerpt: Vec::new(), file: None, sent: None, problem: None };
     match result {
         Err(Failure::Stopped) => nothing(Text::key("azmeet-notes-stopped")),
         Err(Failure::Failed(why)) => nothing(data_tree::say("azmeet-notes-failed", &[("why", Arg::from(why))])),
         Ok(out) if out.empty => nothing(Text::key("azmeet-notes-empty")),
         Ok(out) => {
             let excerpt = excerpt(&out.markdown);
+            // The badge only when a request left this device; the reason only when the provider was not used or stopped.
+            let sent = out.sent.as_ref().filter(|sent| sent.requests > 0).map(|sent| ai_remote::sent_to(&sent.provider));
+            let problem = out.sent.as_ref().and_then(|sent| sent.error.as_ref()).map(ai_remote::said);
             match (keeps_files, notes::notes_key(meeting)) {
                 (true, Some(key)) => Finished {
                     status: data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]),
                     excerpt,
                     file: Some((key, out.markdown.into_bytes())),
+                    sent,
+                    problem,
                 },
-                _ => Finished { status: Text::key("azmeet-notes-not-saved"), excerpt, file: None },
+                _ => Finished { status: Text::key("azmeet-notes-not-saved"), excerpt, file: None, sent, problem },
             }
         }
     }
@@ -337,7 +437,10 @@ fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
         Err(Failure::Stopped) => eprintln!("[azmeet] notes of {meeting}: stopped"),
         Err(Failure::Failed(why)) => eprintln!("[azmeet] notes of {meeting}: {why}"),
         Ok(out) if out.empty => println!("AZMEET_NOTES {meeting} empty"),
-        Ok(out) => println!("AZMEET_NOTES {meeting} {}", out.markdown.len()),
+        Ok(out) => match &out.sent {
+            Some(sent) if sent.requests > 0 => println!("AZMEET_NOTES {meeting} {} sent-to {}", out.markdown.len(), sent.provider),
+            _ => println!("AZMEET_NOTES {meeting} {}", out.markdown.len()),
+        },
     }
     let root = data_tree::files_root();
     let done = finished(&meeting, result, root.is_some());
@@ -345,6 +448,7 @@ fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
         store::save(info, root, vec![file]);
     }
     s.notes.end(&meeting, done.status, done.excerpt);
+    s.notes.provider(done.sent, done.problem);
 }
 
 #[cfg(test)]
