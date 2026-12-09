@@ -660,9 +660,12 @@ PY
 # --------------------------------------------------------------------------
 rust_consumer_check() { # $1 label — cwd is a cargo project already depending on azul
   fetch "$(rel hello-world.rs)" src/main.rs
-  fetch "$(rel libazul.so)"
+  case "$(uname -s)" in Darwin) fetch "$(rel libazul.dylib)";; *) fetch "$(rel libazul.so)";; esac
   run cargo build --release || fail "$1: 'cargo build --release' FAILED for the documented consumer"
-  local bin; bin="$(ls target/release/ | grep -v '\.' | grep -v '^build$\|^deps$\|^examples$\|^incremental$' | head -1)"
+  # Both callers make the project with `cargo new --bin hello-azul`: the binary has that name. (A listing of
+  # target/release/ with grep -v '\|' picked the directory `build` with the BSD grep of macOS.)
+  local bin="hello-azul"
+  [ -x "target/release/$bin" ] || fail "$1: 'cargo build --release' left no target/release/$bin"
   frame_run "$1" "./target/release/$bin"
   if ! command -v rust-analyzer >/dev/null 2>&1; then
     rustup component add rust-analyzer >/dev/null 2>&1 || fail "$1: rust-analyzer is not installed and rustup cannot add it"
