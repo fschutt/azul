@@ -14,7 +14,7 @@ pub const SAMPLE_SIZE: usize = 300;
 
 /// The sample's groups.
 pub const GROUPS: [&str; 8] = [
-    "Family", "Work", "Book club", "Football", "Neighbours", "School", "Choir", "Suppliers",
+    "Family", "Work", "Book club", "Football", "Neighbors", "School", "Choir", "Suppliers",
 ];
 
 const GIVEN: [&str; 40] = [
