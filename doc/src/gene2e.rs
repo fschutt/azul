@@ -4704,7 +4704,7 @@ enum ClaudeBackend<'a> {
 fn make_anthropic_agent() -> ureq::Agent {
     let tls_config = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider()))
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider_hybrid()))
         .build();
 
     ureq::Agent::config_builder()
