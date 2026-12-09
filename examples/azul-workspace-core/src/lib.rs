@@ -8,6 +8,7 @@
 //! | [`checks`] | the check list: one row per thing looked at, with its level and the fix the app offers |
 //! | [`dns`] | DNS lookups through the `microdns` crate, behind the [`dns::DnsLookup`] seam |
 //! | [`dns_records`] | the records a domain has to hold, and the check that they are there |
+//! | [`dns_path`] | which way the lines are written (token, provider page, rows) and the calm sentence for the rows |
 //! | [`dns_writer`] | one way to put those records into a zone: Cloudflare, Domain Connect, or rows to copy |
 //! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
@@ -37,6 +38,7 @@ pub mod advanced;
 pub mod checks;
 pub mod cloudflare;
 pub mod dns;
+pub mod dns_path;
 pub mod dns_records;
 pub mod dns_writer;
 pub mod domain_connect;
@@ -62,6 +64,8 @@ mod admin_tests;
 mod advanced_tests;
 #[cfg(test)]
 mod cloudflare_tests;
+#[cfg(test)]
+mod dns_path_tests;
 #[cfg(test)]
 mod dns_records_tests;
 #[cfg(test)]

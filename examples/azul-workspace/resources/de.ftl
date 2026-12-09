@@ -863,3 +863,10 @@ azworkspace-upgrade-restart-needed = Ein Neustart ist nötig.
 azworkspace-upgrade-cert-days = Das Zertifikat ist noch { $days } Tage gültig.
 azworkspace-upgrade-cert-expired = Das Zertifikat ist abgelaufen.
 azworkspace-upgrade-cert-renews = Es erneuert sich von selbst.
+# Auf welchem Weg die DNS-Einträge geschrieben werden
+azworkspace-path-why-own-servers = Ihre Domain nutzt Ihre eigenen Name-Server.
+azworkspace-path-own = Ihre Domain nutzt Ihre eigenen Name-Server. Sie kopieren { $count } Einträge in Ihre Zone. Azlin prüft jeden gegen Ihre Server.
+azworkspace-path-native = Azlin ändert die DNS-Einträge bei { $provider } mit Ihrem Schlüssel.
+azworkspace-path-one-click = { $provider } öffnet eine Seite, die die Einträge zeigt und Ihre Freigabe verlangt.
+azworkspace-path-calm = { $provider } kann Einträge anlegen, aber noch nicht für Azlin. Sie kopieren { $count } Einträge. Azlin prüft jeden für Sie.
+azworkspace-path-calm-unknown = Wir wissen nicht, wer Ihr DNS verwaltet. Sie kopieren { $count } Einträge. Azlin prüft jeden für Sie.

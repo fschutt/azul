@@ -863,3 +863,10 @@ azworkspace-upgrade-restart-needed = A restart is needed.
 azworkspace-upgrade-cert-days = The certificate is valid for { $days } days.
 azworkspace-upgrade-cert-expired = The certificate has expired.
 azworkspace-upgrade-cert-renews = It renews by itself.
+# Which way the DNS lines are written
+azworkspace-path-why-own-servers = Your domain uses your own name servers.
+azworkspace-path-own = Your domain uses your own name servers. You will copy { $count } lines into your zone. Azlin checks each one against your servers.
+azworkspace-path-native = Azlin changes the DNS lines at { $provider } with your key.
+azworkspace-path-one-click = { $provider } opens a page that shows the lines and asks you to approve them.
+azworkspace-path-calm = { $provider } can add lines, but not for Azlin yet. You will copy { $count } lines. Azlin checks each one for you.
+azworkspace-path-calm-unknown = We do not know who looks after your DNS. You will copy { $count } lines. Azlin checks each one for you.
