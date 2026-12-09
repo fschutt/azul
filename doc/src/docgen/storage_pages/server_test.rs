@@ -150,6 +150,25 @@ fn the_blocks_without_a_picture_have_lines_that_fit_the_code_column() {
 }
 
 #[test]
+fn every_line_of_every_block_fits_the_code_column_so_that_nothing_scrolls_sideways() {
+    // The code column shows 66 characters at the widest layout. A command has the Copy button beside it,
+    // so it holds a little less. Both limits leave a margin.
+    let content = Content::parse(CONTENT).unwrap();
+    assert!(content.showcase.blocks.len() >= 14, "every block of the page is checked");
+    for b in &content.showcase.blocks {
+        let output_lines = b.output.lines().map(str::to_string);
+        let commands = b.commands.iter().map(|c| format!("$ {c}"));
+        for line in b.terminal.iter().cloned().chain(output_lines).chain(commands) {
+            let (len, max) = match line.strip_prefix("$ ") {
+                Some(command) => (command.chars().count(), 58),
+                None => (line.chars().count(), 64),
+            };
+            assert!(len <= max, "{}: `{line}` is {len} characters, the column holds {max}", b.name);
+        }
+    }
+}
+
+#[test]
 fn the_pictures_exist_and_stay_small() {
     let content = Content::parse(CONTENT).unwrap();
     let dir = manifest_dir().join("storage_pages").join("img");

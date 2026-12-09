@@ -154,20 +154,20 @@ picture = "disks"
 terminal = [
   "$ azctl disks",
   "72 disks across 6 servers, worst first (top 6 shown)",
-  "NODE  DC    DISK  STATE     WAITING  REPLACED  TEMP  HOURS  ERRORS",
-  "n2    ams1  sdd   warning   12       31        47 C  30412  4",
-  "n5    fra1  sdf   burn-in   0        0         39 C  18     0",
-  "n2    ams1  sdb   in        0        2         41 C  30410  0",
-  "n6    hel1  sdc   in        0        1         39 C  21890  0",
-  "n4    fra1  sda   in        0        0         38 C  14220  0",
-  "n1    ams1  sda   in        0        0         37 C  8760   0",
+  "NODE  DC    DISK  STATE    WAITING  REPLACED  TEMP  ERRORS",
+  "n2    ams1  sdd   warning  12       31        47 C  4",
+  "n5    fra1  sdf   burn-in  0        0         39 C  0",
+  "n2    ams1  sdb   in       0        2         41 C  0",
+  "n6    hel1  sdc   in       0        1         39 C  0",
+  "n4    fra1  sda   in       0        0         38 C  0",
+  "n1    ams1  sda   in       0        0         37 C  0",
   "summary: 70 healthy, 1 warning (n2/sdd), 1 burn-in (n5/sdf)",
   "$ azctl alerts list",
   "1 open alert, 0 muted (checked 12 s ago)",
-  "ID  SEV      ALERT            SUMMARY",
-  "14  warning  disk-health:n2   n2/sdd has 12 waiting sectors and 4 read errors",
+  "ID  SEV      ALERT           SUMMARY",
+  "14  warning  disk-health:n2  n2/sdd: 12 waiting, 4 errors",
   "  next: drain shards safely before pulling bay 4 on n2",
-  "  run:  azctl disk evacuate n2 sdd   (4+2 parity stays intact while draining)",
+  "  run: azctl disk evacuate n2 sdd (parity stays intact)",
 ]
 
 [[showcase.block]]
@@ -177,20 +177,20 @@ picture = "health"
 terminal = [
   "$ azctl check",
   "verdict: ATTENTION (1 warning, 0 critical across 6 servers)",
-  "CHECK               STATE      DETAIL",
-  "quorum & metadata   ok         6/6 nodes up, raft term 19, index 482910",
-  "shard redundancy    degraded   16381/16384 groups 6/6, 3 groups 5/6 (rebuilding)",
-  "deep scrub          ok         100% verified in last 7 d, 0 bit-rot findings",
-  "off-site archive    ok         lag 4m10s (312 encrypted bundles synced)",
-  "certificates & ntp  ok         tls renews in 64 d, max clock skew 1.4 ms",
-  "finding: n2/sdd has 3 degraded placement groups -> repair already running",
+  "CHECK               STATE     DETAIL",
+  "quorum & metadata   ok        6/6 nodes up, raft term 19",
+  "shard redundancy    degraded  3 groups at 5/6, rebuilding",
+  "deep scrub          ok        100% verified in 7 d, no bit rot",
+  "off-site archive    ok        lag 4m10s, 312 bundles synced",
+  "certificates & ntp  ok        tls renews in 64 d, skew 1.4 ms",
+  "finding: n2/sdd, 3 degraded groups, repair is running",
   "$ azctl repair status",
-  "cluster eu1, epoch 14: active rebuild (encrypted shards, zero keys needed)",
+  "cluster eu1, epoch 14: rebuilding (encrypted, no keys needed)",
   "GROUP    MISSING ON  TARGET   LEFT      RATE       ETA",
   "pg-0412  n2/sdd      n2/sdh   612 MiB   148 MiB/s  4 s",
   "pg-1908  n2/sdd      n2/sdj   1.4 GiB   152 MiB/s  9 s",
   "pg-7731  n2/sdd      n2/sdk   1.8 GiB   145 MiB/s  13 s",
-  "total: 3.8 GiB left across 3 groups, settled in ~26 s (0 lost chunks)",
+  "total: 3.8 GiB left in 3 groups, ~26 s, 0 chunks lost",
 ]
 
 [[showcase.block]]
@@ -233,11 +233,11 @@ text = "Every file is encrypted on the client and split into four data parts and
 picture = "protection"
 terminal = [
   "$ azctl status",
-  "BLOCK  LAYOUT  NODES  DISKS  USED / TOTAL      HEALTH  SURVIVES",
-  "b1     4+2     6/6    72/72  68.4 / 192.0 TiB  ok      1 datacenter or 2 servers",
+  "BLOCK  LAYOUT  NODES  USED / TOTAL    HEALTH  SURVIVES",
+  "b1     4+2     6/6    68.4 / 192 TiB  ok      1 DC or 2 servers",
   "nodes: n1,n2 (ams1)  n3,n4 (hel1)  n5,n6 (fra1)  release v1.3.2",
   "$ azctl locate object d_8f2a pack-00419.azp",
-  "object d_8f2a/pack-00419.azp (16.0 MiB, 4+2 rule: three-dc, readable: yes)",
+  "object d_8f2a/pack-00419.azp: 16.0 MiB, 4+2, readable: yes",
   "SHARD   KIND    DC    SERVER  DISK         STATE  SIZE",
   "pos 0   data    ams1  n1      azlin-data2  ok     4.0 MiB",
   "pos 1   data    ams1  n2      azlin-data7  ok     4.0 MiB",
@@ -245,7 +245,7 @@ terminal = [
   "pos 3   data    hel1  n4      azlin-data9  ok     4.0 MiB",
   "pos 4   parity  fra1  n5      azlin-data4  ok     4.0 MiB",
   "pos 5   parity  fra1  n6      azlin-data8  ok     4.0 MiB",
-  "spread: 6 disks, 6 servers, 3 datacenters (max 2 shards/dc, rule kept)",
+  "spread: 6 disks, 6 servers, 3 datacenters (rule three-dc kept)",
 ]
 
 [[showcase.block]]
@@ -254,10 +254,10 @@ text = "Track usable capacity, sold customer quota and daily growth against the 
 picture = "capacity"
 terminal = [
   "$ azctl capacity",
-  "BLOCK  USABLE     USED      FILL   SOLD QUOTA  GROWTH/DAY  ORDER NEXT BY",
-  "b1     128.0 TiB  57.6 TiB  45.0%  94.0 TiB    +185 GiB    2027-01-13 (at 50%)",
+  "BLOCK  USED / USABLE     FILL   SOLD      GROWTH/DAY  ORDER BY",
+  "b1     57.6 / 128.0 TiB  45.0%  94.0 TiB  +185 GiB    2027-01-13",
   "thresholds: warn 40%  order 50%  stop placing 85%",
-  "state: warn (above 40%), 6.4 TiB left before the order threshold, about 35 days",
+  "state: warn (above 40%), 6.4 TiB to the order mark, ~35 days",
   "$ azctl selftest",
   "target b1: 1.0 MiB test object (blake3 5d1f6c0e...0a9b8c7d)",
   "STEP     STATUS  TIME     DETAIL",
@@ -282,14 +282,14 @@ terminal = [
   "n4      hel1  up      12/12   storage   10 Gbit/s  v1.3.2",
   "n5      fra1  up      12/12   voter     10 Gbit/s  v1.3.2",
   "n6      fra1  up      12/12   storage   10 Gbit/s  v1.3.2",
-  "n7..n9  all   staged  36/36   pending   10 Gbit/s  v1.3.2  (burn-in passed)",
+  "n7..n9  all   staged  36/36   pending   10 Gbit/s  v1.3.2",
   "$ azctl map plan",
-  "epoch 14 -> 15: +3 servers (n7 ams1, n8 hel1, n9 fra1), +36 CMR disks",
-  "rebalance: 22.8 TiB across 5460 groups (~6h 20m at 10 Gbit/s transfer cap)",
+  "epoch 14 -> 15: +3 servers (n7, n8, n9), +36 CMR disks",
+  "rebalance: 22.8 TiB, 5460 groups, ~6h 20m at 10 Gbit/s",
   "PHASE   MAX/DISK  MAX/SERVER  MAX/DC  SURVIVES",
-  "before  1         1           2       1 datacenter or any 2 servers",
-  "during  1         1           2       1 datacenter or any 2 servers (no dip)",
-  "after   1         1           2       1 datacenter or any 2 servers (+64 TiB)",
+  "before  1         1           2       1 DC or 2 servers",
+  "during  1         1           2       1 DC or 2 servers, no dip",
+  "after   1         1           2       1 DC or 2 servers, +64 TiB",
 ]
 
 [[showcase.block]]
@@ -298,19 +298,20 @@ text = "Storage nodes boot a minimal, stateless Linux image into RAM and refuse 
 picture = "images"
 terminal = [
   "$ azctl image list",
-  "IMAGE           VERSION  STATE     KERNEL    SIGNED BY     APPROVALS  PROFILES",
-  "generic-x86-v3  v1.4.0   verified  15.1 MiB  op-key-2026a  2 of 2     3 hw profiles",
-  "generic-x86-v3  v1.3.2   active    15.0 MiB  op-key-2026a  2 of 2     3 hw profiles",
-  "generic-x86-v3  v1.3.1   canary    15.0 MiB  op-key-2026a  2 of 2     3 hw profiles",
-  "generic-x86-v3  v1.2.0   retired   14.6 MiB  op-key-2025b  2 of 2     2 hw profiles",
+  "image generic-x86-v3",
+  "VERSION  STATE     KERNEL    SIGNED BY     APPROVALS",
+  "v1.4.0   verified  15.1 MiB  op-key-2026a  2 of 2",
+  "v1.3.2   active    15.0 MiB  op-key-2026a  2 of 2",
+  "v1.3.1   canary    15.0 MiB  op-key-2026a  2 of 2",
+  "v1.2.0   retired   14.6 MiB  op-key-2025b  2 of 2",
   "",
-  "staged candidate: generic-x86-v3 v1.4.0 (reproducible build: MATCH)",
-  "  sha256: 8c4e19a2...7f03b5d1  signatures: 2 valid (quorum 2/2 met)",
+  "staged: generic-x86-v3 v1.4.0 (reproducible build: MATCH)",
+  "  sha256: 8c4e19a2...7f03b5d1  2 signatures valid (2/2)",
   "  diff vs v1.3.2:",
-  "    + linux kernel 6.12.8 -> 6.12.11 (stateless initramfs, no sshd)",
-  "    + profile baremetal-xfs12disk: nvme multipath timeout 30s -> 15s",
+  "    + linux kernel 6.12.8 -> 6.12.11 (no sshd)",
+  "    + profile baremetal-xfs12disk: nvme timeout 30s -> 15s",
   "    + rollback floor kept at v1.3.0",
-  "  ready: run `azctl rollout start v1.4.0 --dry-run` to preview rollout",
+  "  next: azctl rollout start v1.4.0 --dry-run",
 ]
 
 [[showcase.block]]
@@ -319,21 +320,21 @@ text = "Deploy OS updates to one canary server first, then step through the flee
 picture = "releases"
 terminal = [
   "$ azctl rollout start v1.4.0 --dry-run",
-  "dry-run: generic-x86-v3 v1.3.2 -> v1.4.0 across block b1 (6 servers)",
-  "STEP  SERVER  DC    ROLE     HEALTH GATE BEFORE NEXT SERVER",
-  "1     n6      fra1  canary   reboot, 15m soak, 0 degraded groups, selftest ok",
-  "2     n4      hel1  storage  reboot, raft caught up, all 16384 groups 6/6",
-  "3     n5      fra1  voter    reboot, 5/6 voter quorum kept, scrub clean",
-  "4     n3      hel1  voter    reboot, 5/6 voter quorum kept, scrub clean",
-  "5     n2      ams1  voter    reboot, 5/6 voter quorum kept, scrub clean",
-  "6     n1      ams1  leader   stepdown, reboot, full cluster check pass",
+  "dry-run: generic-x86-v3 v1.3.2 -> v1.4.0 on b1 (6 servers)",
+  "STEP  SERVER  DC    ROLE     HEALTH GATE BEFORE THE NEXT",
+  "1     n6      fra1  canary   reboot, 15m soak, selftest ok",
+  "2     n4      hel1  storage  reboot, raft caught up, groups 6/6",
+  "3     n5      fra1  voter    reboot, quorum 5/6, scrub clean",
+  "4     n3      hel1  voter    reboot, quorum 5/6, scrub clean",
+  "5     n2      ams1  voter    reboot, quorum 5/6, scrub clean",
+  "6     n1      ams1  leader   stepdown, reboot, cluster check",
   "no changes made (omit --dry-run to begin rollout)",
   "$ azctl rollout status",
-  "rollout v1.4.0: IN PROGRESS (step 2 of 6, halted: no, rollback: v1.3.2 ready)",
+  "rollout v1.4.0: step 2 of 6, not halted, rollback v1.3.2 ready",
   "SERVER  DC    RUNNING  DESIRED  STATE",
-  "n6      fra1  v1.4.0   v1.4.0   done (canary soak passed in 15m04s)",
-  "n4      hel1  v1.4.0   v1.4.0   verifying shards (16382/16384 groups 6/6)",
-  "n5..n1  --    v1.3.2   v1.4.0   queued (4 servers waiting on health gate)",
+  "n6      fra1  v1.4.0   v1.4.0   done (canary soak 15m04s)",
+  "n4      hel1  v1.4.0   v1.4.0   verifying (16382/16384 groups)",
+  "n5..n1  --    v1.3.2   v1.4.0   queued (4 wait for the gate)",
 ]
 
 [[showcase.block]]
@@ -377,15 +378,15 @@ text = "Publish a cryptographically signed price ladder with monthly and yearly 
 picture = "prices"
 terminal = [
   "$ azctl prices show",
-  "active ladder: v3 (currency EUR, signed by op-key-2026a, capacity gate: OPEN)",
-  "TIER    QUOTA     MONTHLY     YEARLY        SOLD DRIVES  POOL READY",
-  "100GB   100 GB    1.49 EUR    14.99 EUR     184          24 slots",
-  "200GB   200 GB    2.49 EUR    24.99 EUR     112          16 slots",
-  "500GB   500 GB    5.49 EUR    59.99 EUR      68          12 slots",
-  "1TB       1 TB    5.99 EUR    59.99 EUR      39           8 slots",
-  "2TB       2 TB   11.99 EUR   119.99 EUR      11           4 slots",
-  "sold quota: 94.0 TiB of 102.4 TiB sellable cap (91.8%, auto-stops at 100%)",
-  "draft v4: none staged (sign a new ladder before it applies to new signups)",
+  "ladder v3 (EUR, signed by op-key-2026a, capacity gate: OPEN)",
+  "TIER    QUOTA     MONTHLY     YEARLY        SOLD DRIVES",
+  "100GB   100 GB    1.49 EUR    14.99 EUR     184",
+  "200GB   200 GB    2.49 EUR    24.99 EUR     112",
+  "500GB   500 GB    5.49 EUR    59.99 EUR      68",
+  "1TB       1 TB    5.99 EUR    59.99 EUR      39",
+  "2TB       2 TB   11.99 EUR   119.99 EUR      11",
+  "sold: 94.0 TiB of 102.4 TiB sellable (91.8%, stops at 100%)",
+  "draft v4: none staged (sign a new ladder for new signups)",
 ]
 
 [[showcase.block]]
@@ -394,20 +395,20 @@ text = "Offer zero-knowledge encrypted drives to teams or paying customers from 
 picture = "drives"
 terminal = [
   "$ azctl connections",
-  "DRIVES   ACTIVE  READ-ONLY  CANCELLED  SIGNUPS (24H)  CANCELS (24H)",
-  "414      409     3          2          +9             1",
+  "DRIVES  ACTIVE  READ-ONLY  CANCELLED  SIGNUPS 24H  CANCELS 24H",
+  "414     409     3          2          +9           1",
   "",
-  "MEMBERS  DEVICES  ACTIVE (1H)  ACTIVE (24H)  REVOKED  PRE-WARMED POOL",
-  "462      1184     312          847           6        64 drives ready",
+  "MEMBERS  DEVICES  ACTIVE 1H  ACTIVE 24H  REVOKED  POOL",
+  "462      1184     312        847         6        64 ready",
   "",
-  "NODE  DC    REACHABLE  QUIC/S3 SESSIONS  REQ/MIN  ERRORS  GATEWAY",
-  "n1    ams1  yes        84                1420     0       healthy",
-  "n2    ams1  yes        79                1385     0       healthy",
-  "n3    hel1  yes        68                1110     0       healthy",
-  "n4    hel1  yes        71                1190     0       healthy",
-  "n5    fra1  yes        92                1540     0       healthy",
-  "n6    fra1  yes        88                1495     0       healthy",
-  "load balancer: 6/6 backends healthy, 482 open QUIC/S3 sessions, 0 errors",
+  "NODE  DC    REACHABLE  SESSIONS  REQ/MIN  ERRORS  GATEWAY",
+  "n1    ams1  yes        84        1420     0       healthy",
+  "n2    ams1  yes        79        1385     0       healthy",
+  "n3    hel1  yes        68        1110     0       healthy",
+  "n4    hel1  yes        71        1190     0       healthy",
+  "n5    fra1  yes        92        1540     0       healthy",
+  "n6    fra1  yes        88        1495     0       healthy",
+  "load balancer: 6/6 healthy, 482 open sessions, 0 errors",
 ]
 
 [[showcase.block]]
@@ -416,8 +417,8 @@ text = "Launch a complete multi-node storage cluster locally with one command, i
 picture = "local"
 terminal = [
   "$ azctl dev up --processes",
-  "started local 2+1 cluster `b1` (3 storage nodes, metadata raft, lb, sandbox)",
-  "created test drive `d_local01` (100 GB) -> ready for AzDrive & Sync SDK",
+  "started local 2+1 cluster `b1`: 3 nodes, raft, lb, sandbox",
+  "created test drive `d_local01` (100 GB) for AzDrive and the SDK",
   "$ azctl dev status",
   "mode: processes  layout: 2+1  state: healthy (3/3 nodes up)",
   "SERVICE  PID    STATE  ROLE      APPLIED  OBJECTS  MISSING",
