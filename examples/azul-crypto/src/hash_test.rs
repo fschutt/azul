@@ -82,3 +82,20 @@ fn a_hasher_in_pieces_equals_the_one_shot_hash() {
         assert_eq!(Hasher::new(alg).finalize(), hash(alg, b""), "{} of nothing", alg.name());
     }
 }
+
+#[test]
+fn a_hasher_in_pieces_equals_the_hash_of_the_whole_for_every_algorithm_and_role() {
+    let data: Vec<u8> = (0..70_000u32).map(|i| (i * 7 + 3) as u8).collect();
+    for alg in [HashAlg::Sha256, HashAlg::Sha384, HashAlg::Sha512, HashAlg::Sha3_512, HashAlg::Blake3] {
+        let mut odd = Hasher::new(alg);
+        for piece in data.chunks(997) {
+            odd.update(piece);
+        }
+        assert_eq!(odd.finalize(), hash(alg, &data), "{alg:?} in odd pieces");
+    }
+    let mut by_role = Hasher::for_role(HashRole::Content);
+    by_role.update(b"abc");
+    let digest = by_role.finalize();
+    assert_eq!(digest.alg, HashAlg::Sha384.id());
+    assert_eq!(digest, hash_role(HashRole::Content, b"abc"));
+}

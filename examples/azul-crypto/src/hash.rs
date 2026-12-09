@@ -199,6 +199,12 @@ impl Hasher {
         Hasher { alg, state }
     }
 
+    /// A hasher for the algorithm of `role`.
+    #[must_use]
+    pub fn for_role(role: HashRole) -> Hasher {
+        Hasher::new(role.alg())
+    }
+
     /// Adds `data`.
     pub fn update(&mut self, data: &[u8]) {
         match &mut self.state {
