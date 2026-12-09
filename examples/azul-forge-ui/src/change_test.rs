@@ -57,7 +57,8 @@ fn the_tree_lists_folders_with_their_files_under_them() {
         file("internal/backoff.go", FileStatus::Added),
         file("deploy/charts/values.yaml", FileStatus::Modified),
     ];
-    let rows: Vec<(usize, &str, bool)> = tree_rows(&files).iter().map(|r| (r.depth, r.name.as_str(), r.path.is_some())).collect();
+    let tree = tree_rows(&files);
+    let rows: Vec<(usize, &str, bool)> = tree.iter().map(|r| (r.depth, r.name.as_str(), r.path.is_some())).collect();
     assert_eq!(
         rows,
         vec![
@@ -135,7 +136,8 @@ fn threads_come_in_row_order() {
 fn a_thread_with_no_anchor_belongs_to_no_file() {
     let loose = Thread { id: String::from("t"), anchor: None, ..Thread::default() };
     let parsed = azul_forge::diff::parse_patch("@@ -1 +1 @@\n+a\n");
-    let sorted = file_threads(&[loose], "x.go", &parsed);
+    let loose = [loose];
+    let sorted = file_threads(&loose, "x.go", &parsed);
     assert!(sorted.anchored.is_empty() && sorted.outdated.is_empty());
 }
 

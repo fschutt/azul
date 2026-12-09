@@ -232,8 +232,13 @@ pub struct Comment {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Thread {
     pub id: String,
+    /// Where the thread is NOW, for the diff being read (the line moves when the code does).
     #[serde(default)]
     pub anchor: Option<Anchor>,
+    /// Where the first comment was made: the commit and lines of that day, which never change.
+    /// The drain writes this one, so two imports of the same thread are the same record.
+    #[serde(default)]
+    pub origin: Option<Anchor>,
     #[serde(default)]
     pub resolved: Option<bool>,
     #[serde(default)]

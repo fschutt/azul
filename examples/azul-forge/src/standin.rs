@@ -802,6 +802,7 @@ impl StandIn {
                                 "id": id, "user": person(by), "body": text,
                                 "created_at": self.iso(*ago), "updated_at": self.iso(*ago),
                                 "path": "internal/client.go", "commit_id": full("9d41c07"), "side": "RIGHT",
+                                "original_commit_id": full("9d41c07"),
                                 "line": line, "original_line": 47,
                                 "html_url": Self::url(&format!("/pull/431#discussion_r{id}")),
                                 "reactions": {"total_count": 0},

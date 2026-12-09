@@ -136,6 +136,10 @@ fn every_op() -> Vec<Op> {
         Op::Draft(false),
         Op::Head(String::from("0123abcd")),
         Op::Number(99),
+        Op::Branches {
+            base: String::from("main"),
+            head: String::from("topic"),
+        },
     ]
 }
 
@@ -160,7 +164,7 @@ fn every_op_has_its_own_code() {
     let mut codes: Vec<u64> = every_op().iter().map(Op::code).collect();
     codes.sort_unstable();
     codes.dedup();
-    assert_eq!(codes, (1..=19).collect::<Vec<u64>>());
+    assert_eq!(codes, (1..=20).collect::<Vec<u64>>());
 }
 
 #[test]

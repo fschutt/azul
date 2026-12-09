@@ -189,7 +189,7 @@ fn branch_row(view: &CodeView, bound: &Bound) -> Dom {
     let mut names: Vec<String> = view.branches.clone();
     names.extend(view.tags.iter().cloned());
     let selected = names.iter().position(|n| *n == view.rev).unwrap_or(0);
-    let mut drop = DropDown::new(StringVec::from_vec(
+    let mut drop = DropDown::create(StringVec::from_vec(
         view.branches.iter().map(|n| AzString::from(n.as_str())).collect(),
     ));
     if !view.tags.is_empty() {

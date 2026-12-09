@@ -252,6 +252,11 @@ pub enum Op {
     Draft(bool),
     /// The head commit of a pull request.
     Head(String),
+    /// The two branches of a pull request: the one it goes into and the one it comes from.
+    Branches {
+        base: String,
+        head: String,
+    },
     /// The number the numbers chain gave the item.
     Number(u64),
     /// An op code this build does not know. It keeps its value so the pack can be written again.
@@ -285,6 +290,7 @@ impl Op {
             Op::Draft(_) => C_DRAFT,
             Op::Head(_) => C_HEAD,
             Op::Number(_) => C_NUMBER,
+            Op::Branches { .. } => C_BRANCHES,
             Op::Unknown { code, .. } => *code,
         }
     }
@@ -309,6 +315,7 @@ const C_LOCK: u64 = 16;
 const C_DRAFT: u64 = 17;
 const C_HEAD: u64 = 18;
 const C_NUMBER: u64 = 19;
+const C_BRANCHES: u64 = 20;
 
 /// One op pack: the record that is written once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -519,7 +526,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
     let raw = text.as_bytes();
-    if raw.len() % 2 != 0 {
+    if !raw.len().is_multiple_of(2) {
         return None;
     }
     let nibble = |c: u8| -> Option<u8> {
@@ -825,6 +832,10 @@ fn cap_op(op: &mut Op, notes: &mut Notes) {
             cap_opt(url, MAX_URL_LEN, "url", notes);
         }
         Op::Head(sha) => cap_string(sha, MAX_NAME_LEN, "commit", notes),
+        Op::Branches { base, head } => {
+            cap_string(base, MAX_NAME_LEN, "branch", notes);
+            cap_string(head, MAX_NAME_LEN, "branch", notes);
+        }
         Op::Delete { .. }
         | Op::Resolve { .. }
         | Op::Draft(_)
@@ -1170,6 +1181,10 @@ fn op_to_value(op: &Op) -> Result<Value, OpsError> {
         Op::Draft(draft) => head(C_DRAFT).put(2, Value::Bool(*draft)).build()?,
         Op::Head(sha) => head(C_HEAD).put(2, text(sha)).build()?,
         Op::Number(n) => head(C_NUMBER).put(2, Value::Uint(*n)).build()?,
+        Op::Branches { base, head: from } => head(C_BRANCHES)
+            .put(2, text(base))
+            .put(3, text(from))
+            .build()?,
         Op::Unknown { raw, .. } => raw.clone(),
     };
     Ok(value)
@@ -1257,6 +1272,10 @@ fn op_from_value(v: &Value) -> Result<Op, OpsError> {
         C_DRAFT => Op::Draft(m.req_bool(2)?),
         C_HEAD => Op::Head(m.req_text(2)?.to_string()),
         C_NUMBER => Op::Number(m.req_u64(2)?),
+        C_BRANCHES => Op::Branches {
+            base: m.req_text(2)?.to_string(),
+            head: m.req_text(3)?.to_string(),
+        },
         _ => Op::Unknown {
             code,
             raw: v.clone(),

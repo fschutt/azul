@@ -459,9 +459,21 @@ pub fn threads_from(list: &[Value], notes: &mut Notes) -> Vec<Thread> {
                 .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
             context: Vec::new(),
         });
+        let origin = nonempty(v, "path").and_then(|path| {
+            let line = number(v, "original_line")?;
+            Some(Anchor {
+                commit: text(v, "original_commit_id")?,
+                path,
+                side: if text(v, "side").as_deref() == Some("LEFT") { Side::Old } else { Side::New },
+                start_line: Some(u32::try_from(number(v, "original_start_line").unwrap_or(line)).unwrap_or(u32::MAX)),
+                end_line: Some(u32::try_from(line).unwrap_or(u32::MAX)),
+                context: Vec::new(),
+            })
+        });
         threads.push(Thread {
             id: root_id,
             anchor,
+            origin,
             resolved: None,
             outdated: Some(v.get("line").is_some_and(Value::is_null)),
             comments: vec![comment],

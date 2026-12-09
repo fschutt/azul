@@ -549,3 +549,24 @@ fn a_pull_request_says_how_many_commits_it_holds() {
     let item = item_from(&v, ItemKind::Change, &mut notes).expect("item");
     assert_eq!(item.change.as_ref().and_then(|c| c.commits), None);
 }
+
+#[test]
+fn a_thread_keeps_where_its_first_comment_was_made() {
+    let (mut p, api) = provider();
+    ok(&api, &json!([
+        {"id": 10, "user": user("dev-1"), "body": "Why?", "created_at": "2026-12-06T10:00:00Z", "path": "a.go",
+         "commit_id": "h2", "original_commit_id": "h1", "side": "RIGHT", "line": 44, "start_line": 42,
+         "original_line": 40, "original_start_line": 38},
+        {"id": 20, "user": user("dev-2"), "body": "Old host", "created_at": "2026-12-06T11:00:00Z", "path": "b.go",
+         "commit_id": "h2", "side": "RIGHT", "line": 3}
+    ]));
+    let threads = p.threads(&repo(), 12).expect("threads");
+    let origin = threads[0].origin.as_ref().expect("origin");
+    assert_eq!(
+        (origin.commit.as_str(), origin.path.as_str(), origin.start_line, origin.end_line),
+        ("h1", "a.go", Some(38), Some(40))
+    );
+    let now = threads[0].anchor.as_ref().expect("anchor");
+    assert_eq!((now.commit.as_str(), now.start_line, now.end_line), ("h2", Some(42), Some(44)));
+    assert_eq!(threads[1].origin, None, "a host that does not say has no origin");
+}

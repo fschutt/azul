@@ -637,6 +637,15 @@ fn apply_changes(e: &mut Entity, events: &[Event<'_>], problems: &mut Vec<Proble
                 }
             }
             Op::Number(n) => e.number = Some(*n),
+            Op::Branches { base, head } => {
+                if is_pull {
+                    let info = e.pull.get_or_insert_with(PullInfo::default);
+                    info.base.clone_from(base);
+                    info.head.clone_from(head);
+                } else {
+                    problem(problems, ev, ProblemKind::WrongKind(ev.op.code()));
+                }
+            }
             Op::Edit { target, text } => edit(e, ev, target, text, problems),
             Op::Delete { target } => delete(e, ev, target, problems),
             Op::Resolve { thread, resolved } => {

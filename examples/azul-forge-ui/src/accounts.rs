@@ -8,7 +8,6 @@
 //! without a window. A token is never part of a row: the index holds none.
 
 use azul::{
-    dom::AccessibilityRole,
     prelude::*,
     str::String as AzString,
     vec::DomVec,

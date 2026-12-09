@@ -31,6 +31,9 @@
 //!   issues and pull requests. An op pack is one canonical CBOR record, written once, with an id
 //!   made by a hash that goes through a seam. [`fold::fold`] reads an issue from a SET of packs, in
 //!   any arrival order: the merge of two sets is their union.
+//! - [`drain`]: copies a forge's issues, pull requests, comments, reviews and threads into op
+//!   packs through the neutral provider. A record is a birth pack that never changes plus a
+//!   content pack that does, so two devices that drain the same forge never write one comment twice.
 //!
 //! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
 //! Azlin apps share; nothing in this crate puts one in a log, a panic, a URL or a file, and no
@@ -52,6 +55,7 @@ pub mod caps;
 pub mod cli;
 pub mod credential;
 pub mod diff;
+pub mod drain;
 pub mod error;
 pub mod fold;
 pub mod github;
