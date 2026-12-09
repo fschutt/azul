@@ -34,6 +34,7 @@ mod authorization;
 pub mod builtin;
 mod capture;
 pub mod chain;
+pub mod feed;
 mod headless;
 mod json;
 pub mod keeper;
@@ -55,6 +56,9 @@ mod session_test;
 #[cfg(test)]
 #[path = "stream_test.rs"]
 mod stream_test;
+#[cfg(test)]
+#[path = "feed_stream_test.rs"]
+mod feed_stream_test;
 
 #[cfg(target_os = "android")]
 use self::android as platform;
@@ -71,6 +75,7 @@ use self::{
         WHISTLE,
     },
     chain::{Chain, Health},
+    feed::FeedSet,
     keeper::{MicKeeper, DEFAULT_ARMED_IDLE_MS, DEFAULT_KEEP_MS},
     mock::{words_of, MockSpeech},
     order::Preference,
@@ -118,6 +123,7 @@ mod platform {
 /// hears. The installed `azul_core::run_mode::TestHooks` hold their values; the names are
 /// `extra_settings`'.
 pub use crate::desktop::extra::extra_settings::{SPEECH_HEARD_VAR, SPEECH_LOG_VAR, SPEECH_SCRIPT_VAR};
+pub use self::feed::SpeechFeed;
 
 /// What became of a text to say.
 #[repr(C)]
@@ -651,6 +657,9 @@ pub struct SpeechEvent {
     /// What was heard: for a partial or a final the text, the words with their times and who gave
     /// them; for an end how it ended (the status) and why (the message).
     pub heard: SpeechHeard,
+    /// Who was speaking: the label of the `SpeechFeed` the sound came from (empty for a microphone
+    /// stream and for the events that belong to the whole stream).
+    pub source: AzString,
 }
 
 impl_option!(SpeechEvent, OptionSpeechEvent, copy = false, [Debug, Clone, PartialEq]);
@@ -1109,13 +1118,39 @@ impl SpeechSession {
     /// A `SpeechStream` handle for polling or waiting on recognition events.
     #[must_use]
     pub fn start_stream(&self, language: AzString, options: SpeechStreamOptions) -> SpeechStream {
-        let shared = Arc::new(StreamShared::new());
+        self.start(language, options, false)
+    }
+
+    /// Starts continuous speech recognition on sound that the app pushes, and returns a stream handle immediately.
+    ///
+    /// - The stream listens to no microphone. Give it a `SpeechFeed` per speaker with `SpeechStream::add_feed` (also while it runs): the events of a speaker carry the feed's label in `SpeechEvent::source`.
+    /// - One thread and one engine serve all speakers: two who talk at once are two utterances, finals come before partials, and no `Quiet` events are sent.
+    /// - Only the built-in recognizer takes pushed sound. The platform recognizers listen to the device's microphone: they are passed over (not marked refused) and, when the built-in one is not set up either, the stream ends with `Unavailable` and says why.
+    /// - The system recognizers of Apple, Android and Windows may accept buffers; this was not verified, so they are not asked.
+    /// - Subsequent listen calls or streams of this session wait until this stream finishes: use a session of its own for it.
+    ///
+    /// # Arguments
+    ///
+    /// * `language` - BCP 47 language tag (for example `"en-US"` or `"de"`), or an empty string to let the model detect it.
+    /// * `options` - Stream options controlling partial results, endpointing and the time limit (`pre_roll_ms` does not apply: there is no microphone).
+    ///
+    /// # Returns
+    ///
+    /// A `SpeechStream` handle for polling or waiting on recognition events.
+    #[must_use]
+    pub fn start_feed_stream(&self, language: AzString, options: SpeechStreamOptions) -> SpeechStream {
+        self.start(language, options, true)
+    }
+
+    fn start(&self, language: AzString, options: SpeechStreamOptions, fed: bool) -> SpeechStream {
+        let shared = Arc::new(StreamShared::new(fed));
         let handle = SpeechStream::from_shared(Arc::clone(&shared));
         let ended = |status: HeardStatus, message: &str| {
             shared.push(SpeechEvent {
                 kind: SpeechEventKind::Ended,
                 at_ms: 0,
                 heard: SpeechHeard::none(status, message),
+                source: AzString::from(String::new()),
             });
             shared.finish();
         };
@@ -1125,10 +1160,11 @@ impl SpeechSession {
         }
         let session = self.clone();
         let weak = Arc::downgrade(&shared);
+        let feeds = fed.then(|| shared.feeds.clone());
         let language = language.as_str().to_string();
         let spawned = std::thread::Builder::new()
             .name("azul-speech-stream".to_string())
-            .spawn(move || run_stream(&session, &weak, &language, options.into()));
+            .spawn(move || run_stream(&session, &weak, &language, options.into(), feeds));
         if spawned.is_err() {
             ended(HeardStatus::Failed, "no thread could be started for the stream");
         }
@@ -1405,16 +1441,22 @@ struct StreamShared {
     stop: AtomicBool,
     cancel: AtomicBool,
     running: AtomicBool,
+    /// The sound the app pushes (empty for a stream that listens to the microphone).
+    feeds: FeedSet,
+    /// Whether the stream takes feeds (it was started with `start_feed_stream`).
+    fed: bool,
 }
 
 impl StreamShared {
-    fn new() -> Self {
+    fn new(fed: bool) -> Self {
         Self {
             events: Mutex::new(VecDeque::new()),
             arrived: Condvar::new(),
             stop: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             running: AtomicBool::new(true),
+            feeds: FeedSet::new(),
+            fed,
         }
     }
 
@@ -1450,6 +1492,7 @@ fn public_event(event: Event) -> SpeechEvent {
         kind: event.kind.into(),
         at_ms: u32::try_from(event.at_ms).unwrap_or(u32::MAX),
         heard: answer_to_heard(event.answer, event.by),
+        source: AzString::from(event.source),
     }
 }
 
@@ -1530,6 +1573,7 @@ impl Drop for SpeechStream {
             // The last handle going ends the stream: nobody is left to hear it.
             if Arc::strong_count(&shared) == 1 {
                 shared.cancel.store(true, Ordering::SeqCst);
+                shared.feeds.wake();
             }
             drop(shared);
             self.ptr = core::ptr::null_mut();
@@ -1598,6 +1642,7 @@ impl SpeechStream {
     pub fn stop(&self) {
         if let Some(shared) = self.shared() {
             shared.stop.store(true, Ordering::SeqCst);
+            shared.feeds.wake();
         }
     }
 
@@ -1606,6 +1651,50 @@ impl SpeechStream {
     pub fn cancel(&self) {
         if let Some(shared) = self.shared() {
             shared.cancel.store(true, Ordering::SeqCst);
+            shared.feeds.wake();
+        }
+    }
+
+    /// Gives the stream a speaker's sound to recognize (also while it runs).
+    ///
+    /// - Only a stream started with `SpeechSession::start_feed_stream` takes feeds, up to 64 at once.
+    /// - A feed is in one stream. When it is closed and its last utterance is finished, its place is free.
+    ///
+    /// # Arguments
+    ///
+    /// * `feed` - The speaker's feed; keep a handle to push to it.
+    ///
+    /// # Returns
+    ///
+    /// An empty string when the feed is taken, otherwise why it is not.
+    #[must_use]
+    pub fn add_feed(&self, feed: &SpeechFeed) -> AzString {
+        let Some(shared) = self.shared() else {
+            return AzString::from("this stream is closed".to_string());
+        };
+        if !shared.fed {
+            return AzString::from(
+                "this stream listens to the microphone: start it with start_feed_stream to give it sound".to_string(),
+            );
+        }
+        let Some(arc) = feed.arc() else {
+            return AzString::from("this feed is a default handle: make it with SpeechFeed::create".to_string());
+        };
+        if !shared.running.load(Ordering::SeqCst) {
+            return AzString::from("this stream is over".to_string());
+        }
+        match shared.feeds.add(&arc) {
+            Ok(()) => {
+                if shared.running.load(Ordering::SeqCst) {
+                    return AzString::from(String::new());
+                }
+                // The stream ended while the feed was added: nobody will take it.
+                for fresh in shared.feeds.take_new() {
+                    shared.feeds.release(&fresh);
+                }
+                AzString::from("this stream is over".to_string())
+            }
+            Err(why) => AzString::from(why),
         }
     }
 
@@ -1621,7 +1710,13 @@ impl SpeechStream {
 }
 
 /// The thread of a stream: listens through the chain and hands every event to the handles.
-fn run_stream(session: &SpeechSession, shared: &std::sync::Weak<StreamShared>, language: &str, options: StreamOptions) {
+fn run_stream(
+    session: &SpeechSession,
+    shared: &std::sync::Weak<StreamShared>,
+    language: &str,
+    options: StreamOptions,
+    feeds: Option<FeedSet>,
+) {
     let Some(inner) = session.inner() else {
         return;
     };
@@ -1639,14 +1734,17 @@ fn run_stream(session: &SpeechSession, shared: &std::sync::Weak<StreamShared>, l
     {
         let mut chain = inner.chain.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = inner.arrange(&mut chain, language);
-        drop(chain.stream_with(
-            language,
-            &options,
-            &cancelled,
-            &stopped,
-            &|| inner.flowing.store(true, Ordering::SeqCst),
-            &push,
-        ));
+        let flowing = || inner.flowing.store(true, Ordering::SeqCst);
+        match &feeds {
+            Some(feeds) => {
+                drop(chain.feed_with(feeds, language, &options, &cancelled, &stopped, &flowing, &push));
+                // Feeds that were added too late for the thread to see: nobody takes them now.
+                for fresh in feeds.take_new() {
+                    feeds.release(&fresh);
+                }
+            }
+            None => drop(chain.stream_with(language, &options, &cancelled, &stopped, &flowing, &push)),
+        }
     }
     inner.flowing.store(false, Ordering::SeqCst);
     if let Some(shared) = shared.upgrade() {
