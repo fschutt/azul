@@ -458,7 +458,7 @@ jobs:
           exit /b 1
           :scalacli
           curl -fsSL --retry 5 -o "%~dp0scala-cli.zip" https://github.com/VirtusLab/scala-cli/releases/latest/download/scala-cli-x86_64-pc-win32.zip || exit /b 1
-          tar -xf "%~dp0scala-cli.zip" -C "%~dp0" || exit /b 1
+          "%SystemRoot%\System32\tar.exe" -xf "%~dp0scala-cli.zip" -C "%~dp0" || exit /b 1
           exit /b 0
           '@ | Set-Content -Path "$dir\winget.cmd" -Encoding ascii
           $dir | Out-File -FilePath $env:GITHUB_PATH -Append
