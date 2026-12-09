@@ -35,6 +35,11 @@ pub mod head;
 pub mod list;
 pub mod put;
 pub mod remove;
+pub mod retention;
+#[cfg(feature = "sealed-stream")]
+pub mod stream;
+#[cfg(feature = "sealed-stream")]
+pub mod verify;
 
 pub use get::{get_bytes, get_file, GetOptions, GetReport};
 pub use head::head;
