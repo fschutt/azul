@@ -10,7 +10,7 @@ const TRANSCRIPT: &str = concat!(
 );
 
 fn output(markdown: &str) -> Output {
-    Output { markdown: markdown.to_string(), empty: false }
+    Output { markdown: markdown.to_string(), source: Source::Extractive, empty: false }
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn a_run_says_it_writes_and_then_how_it_went_and_only_in_the_room_it_is_about() 
 #[test]
 fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
     let _words = crate::l10n::in_english();
-    let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), empty: true }), true);
+    let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), source: Source::Extractive, empty: true }), true);
     assert_eq!(done.file, None);
     assert!(done.excerpt.is_empty());
     assert_eq!(t_text(&done.status), "Nothing was said in this meeting, so there are no notes.");
@@ -209,15 +209,49 @@ impl azul_localai::ask::Generator for Failing {
     }
 }
 
+/// A generator that answers the way the notes ask.
+struct Writing;
+
+impl azul_localai::ask::Generator for Writing {
+    fn version(&self) -> &str {
+        "writing-1.7b@1"
+    }
+
+    fn generate(
+        &mut self,
+        _system: &str,
+        _user: &str,
+        _limits: &azul_localai::ask::GenLimits,
+        _cancel: &dyn Fn() -> bool,
+        on_text: &mut dyn FnMut(&str) -> azul_localai::ask::Flow,
+    ) -> Result<azul_localai::ask::Generated, azul_localai::ask::AiError> {
+        let text = "Summary: The group planned the release.\nDecisions:\n- Publish on Thursday\nAction items:\n- Bernd: send the sizes report\nOpen questions:\nnone";
+        on_text(text);
+        Ok(azul_localai::ask::Generated { text: text.to_string(), prompt_tokens: 10, new_tokens: 10, cut_short: false })
+    }
+}
+
 #[test]
-fn a_device_without_a_generator_gets_the_key_sentences_and_one_with_a_generator_is_asked_first() {
+fn a_device_without_a_generator_gets_the_key_sentences_and_one_with_a_generator_writes_the_notes_and_is_named() {
     let _words = crate::l10n::in_english();
-    assert!(matches!(writer(None), Writer::KeySentences));
-    let mut failing = Failing;
-    assert!(matches!(writer(Some(&mut failing)), Writer::Model(_)));
-    let plain = compose_with("Release night", TRANSCRIPT, None, None, &|| false).expect("notes");
-    let mut failing = Failing;
-    let fallen_back = compose_with("Release night", TRANSCRIPT, None, Some(&mut failing), &|| false).expect("notes");
-    assert_eq!(plain.markdown, fallen_back.markdown, "a model that fails leaves the key sentences");
+    let plain = write_notes("Release night", TRANSCRIPT, None, None, &|| false).expect("notes");
+    assert_eq!(plain.source, Source::Extractive);
     assert!(plain.markdown.contains(&t("ai-summary-footer-extractive")), "{}", plain.markdown);
+    let mut writing = Writing;
+    let by_model = write_notes("Release night", TRANSCRIPT, None, Some(&mut writing), &|| false).expect("notes");
+    assert_eq!(by_model.source, Source::Model { version: "writing-1.7b@1".to_string() });
+    assert!(by_model.markdown.contains("The group planned the release."), "{}", by_model.markdown);
+    assert!(by_model.markdown.contains("writing-1.7b@1"), "the footer names the model: {}", by_model.markdown);
+}
+
+#[test]
+fn a_generator_that_fails_leaves_the_key_sentences_and_a_stop_ends_the_run_with_a_generator_too() {
+    let _words = crate::l10n::in_english();
+    let plain = write_notes("Release night", TRANSCRIPT, None, None, &|| false).expect("notes");
+    let mut failing = Failing;
+    let fallen_back = write_notes("Release night", TRANSCRIPT, None, Some(&mut failing), &|| false).expect("notes");
+    assert_eq!(fallen_back.source, Source::Extractive, "a model that fails leaves the key sentences");
+    assert_eq!(plain.markdown, fallen_back.markdown);
+    let mut writing = Writing;
+    assert_eq!(write_notes("Release night", TRANSCRIPT, None, Some(&mut writing), &|| true), Err(Failure::Stopped));
 }

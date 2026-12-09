@@ -20,7 +20,7 @@ use std::{
 
 use azul::task::{ThreadReceiveMsg, ThreadWriteBackMsg};
 use azul_appkit::l10n::Voice;
-use azul_localai::{ask::Generator, limits::Limits};
+use azul_localai::{ask::Generator, limits::Limits, summary::Source};
 use azul_storage::{Drive, LocalDrive};
 
 use super::*;
@@ -55,6 +55,8 @@ struct Job {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Output {
     pub markdown: String,
+    /// Who wrote it: the key sentences, or a model by its version. A model that failed leaves the key sentences here.
+    pub source: Source,
     /// The transcript had no line: no file is written.
     pub empty: bool,
 }
@@ -207,23 +209,25 @@ pub(crate) fn compose(title: &str, transcript: &str, chat: Option<&str>) -> Resu
 ///
 /// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
 pub(crate) fn compose_until(title: &str, transcript: &str, chat: Option<&str>, stop: &dyn Fn() -> bool) -> Result<Output, Failure> {
-    compose_with(title, transcript, chat, None, stop)
+    write_notes(title, transcript, chat, None, stop)
 }
 
 /// The writer for the notes: the model when the device has a generator, else the key sentences.
-pub(crate) fn writer(generator: Option<&mut dyn Generator>) -> Writer<'_> {
+fn writer(generator: Option<&mut dyn Generator>) -> Writer<'_> {
     match generator {
         Some(generator) => Writer::Model(generator),
         None => Writer::KeySentences,
     }
 }
 
-/// [`compose_until`] with the device's generator, when it has one. A model that fails gives the key sentences (`notes::write`).
+/// THE call of notes: the summary of a meeting from its transcript (and chat) by `generator` through the trait of the store, or by the
+/// key sentences when there is none. The answer says which engine wrote it. A generator that fails gives the key sentences
+/// (`notes::write`). After a call only: the caller is the thread of "Write notes (after the call)".
 ///
 /// # Errors
 ///
 /// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
-pub(crate) fn compose_with(
+pub(crate) fn write_notes(
     title: &str,
     transcript: &str,
     chat: Option<&str>,
@@ -239,7 +243,7 @@ pub(crate) fn compose_with(
         return Err(Failure::Stopped);
     }
     match written {
-        Ok(written) => Ok(Output { markdown: written.markdown, empty: written.empty }),
+        Ok(written) => Ok(Output { markdown: written.markdown, source: written.source, empty: written.empty }),
         Err(azul_localai::ask::AiError::Cancelled) => Err(Failure::Stopped),
         Err(e) => Err(Failure::Failed(t(e.key()))),
     }
