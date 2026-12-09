@@ -1392,6 +1392,12 @@ const BINDING_FILES: &[BindingFile] = &[
         src: "scala/HelloWorld.scala",
         source: BindingSource::Examples,
     },
+    // The Scala guide curls this next to HelloWorld.scala.
+    BindingFile {
+        dst: "build.sbt",
+        src: "scala/build.sbt",
+        source: BindingSource::Examples,
+    },
 ];
 
 /// Copy every non-whitelist per-language binding + scaffolding file that the
