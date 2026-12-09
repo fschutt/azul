@@ -2286,6 +2286,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-storage-sdk"
+version = "0.1.0"
+dependencies = [
+ "azcloud-kit",
+ "azul-core",
+ "azul-css",
+ "azul-storage",
+]
+
+[[package]]
 name = "azul-termkit"
 version = "0.1.0"
 dependencies = [
