@@ -240,8 +240,8 @@ pub fn add_pasted(
 /// Adds the logins of the user's own `gh` / `glab` for `host`. The active login is asked who it
 /// is; the others are added by name. Returns the accounts, in the order the CLI listed them.
 ///
-/// `glab`: the format of its status text is NOT VERIFIED (no `glab` on the development machine);
-/// the stand-in tests use the `gh` form.
+/// `glab`: the format of its status text is read from its documentation and NOT VERIFIED (no
+/// `glab` on the development machine); see [`crate::cli::parse_glab_status`].
 ///
 /// # Errors
 ///

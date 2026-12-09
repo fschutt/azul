@@ -18,6 +18,8 @@
 //!   config lines that make git ask the helper (shown first, written only after a click).
 //! - [`remote_url`] and [`mapping`]: what a git remote names, and which account serves it (one
 //!   function for the app and the git credential helper; never a guess).
+//! - [`connect`]: from a repository to a provider: the account the mapping chose, its first door
+//!   that works (token over HTTPS, then the user's own CLI), or the anonymous public door.
 //! - [`provider`] and [`github`]: what the views ask a forge for, one page at a time, and the
 //!   GitHub REST API mapped to the model.
 //! - [`standin`] (tests and the `testing` feature): a GitHub that answers from made-up data of one
@@ -70,6 +72,7 @@ pub mod accounts;
 pub mod algs;
 pub mod caps;
 pub mod cli;
+pub mod connect;
 pub mod credential;
 pub mod diff;
 pub mod drain;
