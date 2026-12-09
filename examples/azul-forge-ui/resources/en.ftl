@@ -156,10 +156,22 @@ azforge-page-back-issues = Issues
 azforge-page-back-changes = Pull requests
 azforge-page-no-description = No description given.
 azforge-page-cut = Only the first { $count } comments are shown.
-azforge-page-opened-issue = { $author } opened this issue { $when } - { $count -> [one] 1 comment *[other] { $count } comments }
-azforge-page-wants = { $author } wants to merge { $count -> [one] 1 commit *[other] { $count } commits } into { $base } from { $head }
+azforge-page-opened-issue =
+    { $author } opened this issue { $when } - { $count ->
+        [one] 1 comment
+       *[other] { $count } comments
+    }
+azforge-page-wants =
+    { $author } wants to merge { $count ->
+        [one] 1 commit
+       *[other] { $count } commits
+    } into { $base } from { $head }
 azforge-page-wants-plain = { $author } wants to merge changes into { $base } from { $head }
-azforge-page-merged = { $author } merged { $count -> [one] 1 commit *[other] { $count } commits } into { $base } from { $head }
+azforge-page-merged =
+    { $author } merged { $count ->
+        [one] 1 commit
+       *[other] { $count } commits
+    } into { $base } from { $head }
 azforge-page-merged-plain = { $author } merged changes into { $base } from { $head }
 azforge-event-opened = opened this { $when }
 azforge-event-commented = commented { $when }
@@ -179,13 +191,21 @@ azforge-review-changes = asked for changes
 azforge-review-dismissed = dismissed
 azforge-review-commented = commented
 azforge-review-requested = asked to review
-azforge-merge-approved = { $count -> [one] 1 approving review *[other] { $count } approving reviews }
+azforge-merge-approved =
+    { $count ->
+        [one] 1 approving review
+       *[other] { $count } approving reviews
+    }
 azforge-merge-required-met = Required: { $required }. Met.
 azforge-merge-required-short = Required: { $required }. Not met yet.
 azforge-merge-none-yet = No approving review yet.
 azforge-merge-review-needed = A review is needed
 azforge-merge-changes = Changes were asked for
-azforge-merge-changes-sub = { $count -> [one] 1 reviewer asks for changes. *[other] { $count } reviewers ask for changes. }
+azforge-merge-changes-sub =
+    { $count ->
+        [one] 1 reviewer asks for changes.
+       *[other] { $count } reviewers ask for changes.
+    }
 azforge-merge-checks-none = No checks
 azforge-merge-checks-none-sub = No check has run on this commit.
 azforge-merge-checks-failed = Checks have failed
@@ -193,7 +213,11 @@ azforge-merge-checks-failed-sub = { $failed } of { $total } checks failed.
 azforge-merge-checks-running = Checks are running
 azforge-merge-checks-running-sub = { $done } of { $total } have finished.
 azforge-merge-checks-ok = All checks have passed
-azforge-merge-checks-ok-sub = { $count -> [one] 1 successful check *[other] { $count } successful checks }
+azforge-merge-checks-ok-sub =
+    { $count ->
+        [one] 1 successful check
+       *[other] { $count } successful checks
+    }
 azforge-merge-draft = This is a draft
 azforge-merge-draft-sub = Mark it ready for review to merge it.
 azforge-merge-conflicts = This branch has conflicts with { $base }
@@ -219,7 +243,11 @@ azforge-acct-how-gh = Signed in with the gh CLI. No token is kept here.
 azforge-acct-how-glab = Signed in with the glab CLI. No token is kept here.
 azforge-acct-works = Works
 azforge-acct-works-renews = Works, renews itself
-azforge-acct-expires = { $count -> [one] Expires in 1 day *[other] Expires in { $count } days }
+azforge-acct-expires =
+    { $count ->
+        [one] Expires in 1 day
+       *[other] Expires in { $count } days
+    }
 azforge-acct-expired = The token has run out
 azforge-acct-rejected = Rejected: sign in again
 azforge-acct-signed-out = Signed out
@@ -227,7 +255,11 @@ azforge-acct-desktop-only = Desktop sign-in only
 azforge-acct-orgs = Orgs: { $names }
 azforge-acct-groups = Groups: { $names }
 azforge-acct-personal = Owner: { $login } (personal)
-azforge-acct-more = { $count -> [one] , and 1 more *[other] , and { $count } more }
+azforge-acct-more =
+    { $count ->
+        [one] , and 1 more
+       *[other] , and { $count } more
+    }
 azforge-acct-scopes = Scopes: { $names }
 azforge-acct-scopes-cli = Scopes: as { $tool } holds them
 azforge-acct-scopes-token = Scopes: set by the token itself
@@ -307,7 +339,11 @@ azforge-commits-none = This change has no commits.
 azforge-commits-cut = Only the first commits are shown.
 azforge-checks-none = No check has run on the latest commit.
 azforge-files-none = No file changed.
-azforge-files-summary = { $count -> [one] 1 file *[other] { $count } files }  +{ $add } -{ $del }
+azforge-files-summary =
+    { $count ->
+        [one] 1 file
+       *[other] { $count } files
+    }  +{ $add } -{ $del }
 azforge-files-viewed = Viewed
 azforge-files-renamed = { $from } to { $to }
 azforge-files-no-diff = No diff is shown for this file. It may be binary, or too large.
@@ -351,10 +387,32 @@ azforge-commit-missing = This commit was not found.
 azforge-commit-authored = { $author } authored { $when }
 azforge-commit-parent = parent
 azforge-commit-id = commit
-azforge-commit-checks-passed = { $count -> [one] 1 check passed *[other] { $count } checks passed }
-azforge-commit-checks-failed = { $count -> [one] 1 check failed *[other] { $count } checks failed }
-azforge-commit-checks-running = { $count -> [one] 1 check is running *[other] { $count } checks are running }
-azforge-commit-summary = Showing { $files -> [one] 1 changed file *[other] { $files } changed files } with { $add -> [one] 1 addition *[other] { $add } additions } and { $del -> [one] 1 deletion *[other] { $del } deletions }
+azforge-commit-checks-passed =
+    { $count ->
+        [one] 1 check passed
+       *[other] { $count } checks passed
+    }
+azforge-commit-checks-failed =
+    { $count ->
+        [one] 1 check failed
+       *[other] { $count } checks failed
+    }
+azforge-commit-checks-running =
+    { $count ->
+        [one] 1 check is running
+       *[other] { $count } checks are running
+    }
+azforge-commit-summary =
+    Showing { $files ->
+        [one] 1 changed file
+       *[other] { $files } changed files
+    } with { $add ->
+        [one] 1 addition
+       *[other] { $add } additions
+    } and { $del ->
+        [one] 1 deletion
+       *[other] { $del } deletions
+    }
 azforge-migrate-title = Move { $repo } into the repository
 azforge-migrate-intro = Azlin copies what the forge keeps outside git: issues, pull requests, comments, reviews and labels. It writes them as refs of this repository. You can read them offline, and they travel with the repository to any host.
 azforge-migrate-step-source = Source
@@ -386,7 +444,11 @@ azforge-migrate-labels-note = the ones the items use
 azforge-migrate-people-note = who wrote an item
 azforge-migrate-releases-note = with { $files } files, { $size }
 azforge-migrate-uploads-note = images and files in the descriptions
-azforge-migrate-requests = { $count -> [one] 1 request *[other] { $count } requests }
+azforge-migrate-requests =
+    { $count ->
+        [one] 1 request
+       *[other] { $count } requests
+    }
 azforge-migrate-same-calls = in the same calls
 azforge-migrate-in-change-calls = in the pull request calls
 azforge-migrate-in-item-calls = in the item calls
@@ -411,7 +473,11 @@ azforge-migrate-copy-counts = { $items } items read, { $created } new records.
 azforge-migrate-copy-written = { $files } files written, { $people } people saved.
 azforge-migrate-copy-saved = Saved { $when }.
 azforge-migrate-copy-goes-on = Start the copy again to go on where it stopped.
-azforge-migrate-failed = { $count -> [one] 1 item could not be copied *[other] { $count } items could not be copied }
+azforge-migrate-failed =
+    { $count ->
+        [one] 1 item could not be copied
+       *[other] { $count } items could not be copied
+    }
 azforge-migrate-failed-more = ... and { $count } more.
 azforge-migrate-again = Copy again
 azforge-migrate-cutover-go = Cut over
@@ -422,7 +488,12 @@ azforge-migrate-cut-push = Push the refs to any remote with: git push origin 're
 azforge-migrate-cut-keep = You can copy again until the day you leave the forge. Then stop. Nothing else changes.
 azforge-map-title = Git: which account for which repository
 azforge-map-summary = { $total } repositories found in your workspace folders: { $matched } matched by organisation, { $pinned } pinned by you.
-azforge-map-needs = { $count -> [0] Nothing needs a choice. Nothing to set up per repository. [one] 1 needs a choice. Nothing to set up per repository. *[other] { $count } need a choice. Nothing to set up per repository. }
+azforge-map-needs =
+    { $count ->
+        [0] Nothing needs a choice. Nothing to set up per repository.
+        [one] 1 needs a choice. Nothing to set up per repository.
+       *[other] { $count } need a choice. Nothing to set up per repository.
+    }
 azforge-map-col-repo = Repository
 azforge-map-col-host = Host
 azforge-map-col-account = Account
@@ -435,9 +506,17 @@ azforge-map-why-organisation = organisation
 azforge-map-why-personal = own repository
 azforge-map-why-host-default = the host's default
 azforge-map-why-only-account = the only account on this host
-azforge-map-why-choose = { $count -> [one] 1 account can see it *[other] { $count } accounts can see it }
+azforge-map-why-choose =
+    { $count ->
+        [one] 1 account can see it
+       *[other] { $count } accounts can see it
+    }
 azforge-map-why-none = add an account for this host
-azforge-map-show-others = { $count -> [one] Show the other repository *[other] Show the other { $count } repositories }
+azforge-map-show-others =
+    { $count ->
+        [one] Show the other repository
+       *[other] Show the other { $count } repositories
+    }
 azforge-map-show-fewer = Show fewer repositories
 azforge-map-rules = Rules you made
 azforge-map-rules-none = You made no rules. A rule is made when you choose an account for an owner.
