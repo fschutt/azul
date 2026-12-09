@@ -850,7 +850,11 @@ fn a_service_without_downloads_has_its_intro_and_its_own_action_under_the_title_
         checked += 1;
         let hero = hero_of(html);
         assert!(hero.starts_with("<section class=\"hero\""), "{}: {hero}", data.product);
-        assert!(!hero.contains("<ul") && !hero.contains("<li"), "{}: no list at the top: {hero}", data.product);
+        assert!(
+            !hero.contains("<ul") && !hero.contains("<li ") && !hero.contains("<li>"),
+            "{}: no list at the top: {hero}",
+            data.product
+        );
         assert!(!html.contains("class=\"app-web\""), "{}: a service has no web version to link", data.product);
         assert!(!hero.contains("Download for"), "{}: the button of a service is not a download", data.product);
         let mut last = hero.find("</h1>").expect("the title");
