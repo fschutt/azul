@@ -69,3 +69,16 @@ fn a_digest_is_well_formed_when_its_length_matches() {
     assert!(!Digest { alg: AlgId(77), bytes: vec![0; 65] }.well_formed());
     let _ = decode_hex("00");
 }
+
+#[test]
+fn a_hasher_in_pieces_equals_the_one_shot_hash() {
+    let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+    for alg in [HashAlg::Sha256, HashAlg::Sha384, HashAlg::Sha512, HashAlg::Sha3_512, HashAlg::Blake3] {
+        let mut hasher = Hasher::new(alg);
+        for piece in data.chunks(777) {
+            hasher.update(piece);
+        }
+        assert_eq!(hasher.finalize(), hash(alg, &data), "{}", alg.name());
+        assert_eq!(Hasher::new(alg).finalize(), hash(alg, b""), "{} of nothing", alg.name());
+    }
+}

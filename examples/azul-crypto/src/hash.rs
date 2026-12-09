@@ -170,6 +170,62 @@ pub fn hash_parts(alg: HashAlg, parts: &[&[u8]]) -> Digest {
     Digest { alg: alg.id(), bytes }
 }
 
+/// A hash computed in pieces, for a file that is read in chunks and never held whole. The result is
+/// the same as [`hash`] over the concatenation of the pieces.
+pub struct Hasher {
+    alg: HashAlg,
+    state: HasherState,
+}
+
+enum HasherState {
+    Sha256(sha2::Sha256),
+    Sha384(sha2::Sha384),
+    Sha512(sha2::Sha512),
+    Sha3_512(sha3::Sha3_512),
+    Blake3(Box<blake3::Hasher>),
+}
+
+impl Hasher {
+    /// A hasher for `alg`.
+    #[must_use]
+    pub fn new(alg: HashAlg) -> Hasher {
+        let state = match alg {
+            HashAlg::Sha256 => HasherState::Sha256(sha2::Sha256::new()),
+            HashAlg::Sha384 => HasherState::Sha384(sha2::Sha384::new()),
+            HashAlg::Sha512 => HasherState::Sha512(sha2::Sha512::new()),
+            HashAlg::Sha3_512 => HasherState::Sha3_512(sha3::Sha3_512::new()),
+            HashAlg::Blake3 => HasherState::Blake3(Box::new(blake3::Hasher::new())),
+        };
+        Hasher { alg, state }
+    }
+
+    /// Adds `data`.
+    pub fn update(&mut self, data: &[u8]) {
+        match &mut self.state {
+            HasherState::Sha256(h) => h.update(data),
+            HasherState::Sha384(h) => h.update(data),
+            HasherState::Sha512(h) => h.update(data),
+            HasherState::Sha3_512(h) => h.update(data),
+            HasherState::Blake3(h) => {
+                h.update(data);
+            }
+        }
+    }
+
+    /// The digest of everything added.
+    #[must_use]
+    pub fn finalize(self) -> Digest {
+        let bytes = match self.state {
+            HasherState::Sha256(h) => h.finalize().to_vec(),
+            HasherState::Sha384(h) => h.finalize().to_vec(),
+            HasherState::Sha512(h) => h.finalize().to_vec(),
+            HasherState::Sha3_512(h) => h.finalize().to_vec(),
+            HasherState::Blake3(h) => h.finalize().as_bytes().to_vec(),
+        };
+        Digest { alg: self.alg.id(), bytes }
+    }
+}
+
 /// The digest of `data` for `role`.
 #[must_use]
 pub fn hash_role(role: HashRole, data: &[u8]) -> Digest {
