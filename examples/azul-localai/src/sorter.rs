@@ -395,7 +395,7 @@ pub struct Judged {
 pub fn judge(
     rules: &[Rule],
     mail: &MailView,
-    mut classifier: Option<&mut dyn Classifier>,
+    classifier: Option<&mut dyn Classifier>,
     cache: &mut VerdictCache,
     limits: &Limits,
     cancel: &dyn Fn() -> bool,
@@ -431,7 +431,7 @@ pub fn judge(
         }
     }
     let mut asked = 0;
-    if let (false, Some(c)) = (pending.is_empty(), classifier.as_deref_mut()) {
+    if let (false, Some(c)) = (pending.is_empty(), classifier) {
         let questions: Vec<&str> = pending.iter().map(|(_, ri, _)| rules[*ri].text.as_str()).collect();
         let answers = c.ask(&text, &questions, cancel)?;
         asked = questions.len();
