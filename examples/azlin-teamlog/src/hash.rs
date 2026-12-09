@@ -22,7 +22,7 @@ use azlin_policy::{
 use azlin_seams::{hash32, Hash32};
 
 use crate::devices::{Device, DeviceState, PublicKeys};
-use crate::groups::Group;
+use crate::groups::{Group, Groups};
 use crate::members::{AppSpec, Invite, Member};
 use crate::state::{Delegation, EntitlementFacts, PendingOpen, TeamState};
 
@@ -435,6 +435,32 @@ fn pending_open(enc: &mut Enc, value: &PendingOpen) {
     }
 }
 
+/// The facts of the group ops that sit next to the table v0: the kind, state and end of a group, the
+/// role and end of a membership. They are written only when there are any (after a tag), so a state
+/// that no such entry has touched hashes exactly as it did before these ops existed.
+fn group_facts(enc: &mut Enc, groups: &Groups) {
+    if !groups.has_facts() {
+        return;
+    }
+    enc.u8(1);
+    let of_groups: Vec<_> = groups.facts_iter().collect();
+    enc.count(of_groups.len());
+    for (id, facts) in of_groups {
+        enc.raw(id.as_bytes());
+        enc.str(facts.kind.word());
+        enc.str(facts.state.word());
+        enc.opt(facts.ends, |enc, at| enc.u64(at.as_secs()));
+    }
+    let of_members: Vec<_> = groups.member_facts_iter().collect();
+    enc.count(of_members.len());
+    for ((group_id, member_id), facts) in of_members {
+        enc.raw(group_id.as_bytes());
+        enc.raw(member_id.as_bytes());
+        enc.str(facts.role.word());
+        enc.opt(facts.ends, |enc, at| enc.u64(at.as_secs()));
+    }
+}
+
 impl TeamState {
     /// The canonical encoding of the whole state: every field, every collection in order. The
     /// `state_hash` is the hash of these bytes.
@@ -515,6 +541,7 @@ impl TeamState {
         for value in pending_opens.values() {
             pending_open(&mut enc, value);
         }
+        group_facts(&mut enc, groups);
         enc.0
     }
 
