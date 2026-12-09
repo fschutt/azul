@@ -388,7 +388,7 @@ alt = "The Insert tab above a slide with a shape, a picture and a table."
 open = "scripts/site_screens/samples/show-insert.show"
 steps = [
   { op = "wait", ms = 2000, real = true },
-  { op = "click", text = "Harbour pavilion" },
+  { op = "click", text = "Harbor pavilion" },
   { op = "click", text = "INSERT" },
 ]
 
@@ -1020,6 +1020,8 @@ platform = "mobile"
 name = "Canvas"
 key = "canvas"
 alt = "Sample brush strokes on the paint canvas on a phone."
+# The six keys of the phone sit at the very bottom of the window, where the gesture bar would be: this picture keeps them.
+crop_bottom = 0
 
 [[app.scene]]
 platform = "desktop"
@@ -1263,7 +1265,7 @@ name = "Pictures"
 key = "pictures"
 alt = "The pictures gallery in AzPlayer showing sample photos."
 data = "scripts/site_screens/samples"
-args = ["--pictures-dir", "{data}/drive-home", "--screen", "pictures"]
+args = ["--pictures-dir", "{data}/player-pictures", "--screen", "pictures"]
 steps = [
   { op = "wait", ms = 1500, real = true },
 ]
