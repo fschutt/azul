@@ -616,7 +616,7 @@ fn a_device_keeps_the_keys_it_first_showed_and_a_record_that_drops_them_or_swaps
     // The same device with another KEM key, signed by its own keys (its keys are the device).
     let ts = s.rows[&ben_id].body["ts"].as_u64().unwrap() + 1000;
     let sealed = invite.seal_name(&ben_id, "Ben").unwrap();
-    let text = strong::member_input(&id, &ben_id, cleo.me.kem(), ben.me.sig_pk(), Some(&sealed), None, ts);
+    let text = strong::member_input(&id, &ben_id, cleo.me.kem(), ben.me.sig_pk(), Some(sealed.as_str()), None, ts);
     let before = s.rows[&ben_id].clone();
     let mut swapped = before.clone();
     swapped.body = json!({
@@ -636,7 +636,7 @@ fn a_device_keeps_the_keys_it_first_showed_and_a_record_that_drops_them_or_swaps
     );
 
     // A record of version 1 for the same device: no keys of suite 3 where it showed them.
-    let dh_text = crypto::member_input(&id, &ben_id, ben.me.dh(), Some(&sealed), None, ts + 1000);
+    let dh_text = crypto::member_input(&id, &ben_id, ben.me.dh(), Some(sealed.as_str()), None, ts + 1000);
     let mut downgraded = before;
     downgraded.body = json!({
         "dh": ben.me.dh(), "sealed_name": sealed, "name": null, "ts": ts + 1000,
