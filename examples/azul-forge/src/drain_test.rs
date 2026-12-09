@@ -297,9 +297,13 @@ fn a_comment_that_came_later_is_one_birth_and_one_edit() {
     let next = put(&mut set, &data);
     assert_eq!(next.packs.len(), 2);
     let e = fold(&set, &first.entity).expect("entity");
+    assert_eq!(e.comments.len(), data.comments.len());
     assert_eq!(
-        e.comments.last().map(|c| c.body.as_str()),
-        Some("A late comment.")
+        e.comments
+            .iter()
+            .filter(|c| c.body == "A late comment.")
+            .count(),
+        1
     );
 }
 
