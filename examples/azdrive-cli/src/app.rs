@@ -4,21 +4,23 @@
 //! azdrive deliver run|once|check|status|journal|backlog|hold|release|print-unit [flags]
 //! azdrive sync    run|once|check|status|print-unit [flags]
 //! azdrive version
+//! azdrive put|get|ls|rm|login|logout|whoami|keygen|completions|man|help [flags]
 //! ```
 //!
 //! `deliver` is `azlin-deliver`'s library (the side that sees the plain mail), `sync` is this
 //! crate's (the side that holds the storage credentials and sees only sealed files). There is no
 //! other entry: the program is one file, and what each unit may do is decided by its user and its
-//! sandbox (`print-unit`), not by which file it runs.
+//! sandbox (`print-unit`), not by which file it runs. The commands for people and scripts (files,
+//! streams, backups, the login and the keys) are [`crate::tools`].
 
 use azlin_deliver::cli as deliver;
 
-use crate::cli as sync;
+use crate::{cli as sync, tools};
 
 /// The program's name and version, the first line of `azdrive version`.
 pub static VERSION: &str = concat!("azdrive ", env!("CARGO_PKG_VERSION"));
 
-const USAGE: &str = "usage: azdrive deliver <command> [flags] | azdrive sync <command> [flags] | azdrive version";
+const USAGE: &str = "usage: azdrive <command> [flags] (azdrive --help lists them) | azdrive deliver <command> [flags] | azdrive sync <command> [flags] | azdrive version";
 
 /// Where the arguments lead.
 #[derive(Debug, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub enum Route<'a> {
     Deliver(&'a [String]),
     /// The arguments after `sync`.
     Sync(&'a [String]),
+    /// The whole command line: the commands for people and scripts ([`crate::tools`]).
+    Tools(&'a [String]),
     Version,
 }
 
@@ -40,6 +44,7 @@ pub fn route(args: &[String]) -> Result<Route<'_>, String> {
         Some("deliver") => Ok(Route::Deliver(args.get(1..).unwrap_or(&[]))),
         Some("sync") => Ok(Route::Sync(args.get(1..).unwrap_or(&[]))),
         Some("version") if args.len() == 1 => Ok(Route::Version),
+        Some(word) if tools::is_tools_word(word) => Ok(Route::Tools(args)),
         Some(other) => Err(format!("unknown command {other}. {USAGE}")),
         None => Err(USAGE.to_string()),
     }
@@ -49,9 +54,10 @@ pub fn route(args: &[String]) -> Result<Route<'_>, String> {
 #[must_use]
 pub fn version_text() -> String {
     format!(
-        "{VERSION}\n{}{}",
+        "{VERSION}\n{}{}{}",
         deliver::version_lines(),
-        sync::version_lines()
+        sync::version_lines(),
+        tools::version_lines()
     )
 }
 
@@ -67,6 +73,7 @@ pub fn run(args: &[String]) -> i32 {
             print!("{}", version_text());
             0
         }
+        Ok(Route::Tools(rest)) => run_tools(rest),
         Ok(Route::Deliver(rest)) => match deliver::parse(rest) {
             Err(sentence) => {
                 eprintln!("azdrive deliver: {sentence}");
@@ -96,4 +103,24 @@ pub fn run(args: &[String]) -> i32 {
             }
         },
     }
+}
+
+fn run_tools(args: &[String]) -> i32 {
+    use std::io::Write;
+
+    let mut parts = tools::Parts::system();
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let mut stdout = std::io::stdout().lock();
+    let mut stderr = std::io::stderr().lock();
+    let code = {
+        let mut io = tools::Io {
+            stdin: &mut input,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        tools::run(args, &mut parts, &mut io)
+    };
+    let _ = stdout.flush();
+    code
 }
