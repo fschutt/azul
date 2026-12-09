@@ -15,6 +15,7 @@
 
 use std::fmt;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -832,6 +833,18 @@ fn json_line(line: &str, limits: &Limits) -> Option<serde_json::Value> {
     serde_json::from_str(line.trim()).ok()
 }
 
+/// The algorithm of a DKIM key: by the type the server names when it names one (`Dkim1Ed25519Sha256`),
+/// otherwise by the key itself (an Ed25519 public key is 32 bytes; an RSA one is a DER structure).
+fn algorithm_of(type_name: Option<&str>, public_key: &str) -> DkimAlgorithm {
+    if let Some(name) = type_name {
+        return if name.contains("Ed25519") { DkimAlgorithm::Ed25519 } else { DkimAlgorithm::Rsa };
+    }
+    match STANDARD.decode(public_key) {
+        Ok(bytes) if bytes.len() == 32 => DkimAlgorithm::Ed25519,
+        _ => DkimAlgorithm::Rsa,
+    }
+}
+
 /// Reads what the health script printed. A line that does not read is left out.
 #[must_use]
 pub fn parse_health(stdout: &str, limits: &Limits) -> HealthReport {
@@ -847,23 +860,22 @@ pub fn parse_health(stdout: &str, limits: &Limits) -> HealthReport {
     };
     let domains: Vec<(String, String)> = values(stdout, "DOMAIN", limits.dns_txt_bytes * 2)
         .into_iter()
+        .take(limits.domains)
         .filter_map(|l| json_line(l, limits))
         .filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v.get("name")?.as_str()?.to_string())))
         .collect();
     let keys = values(stdout, "DKIM", limits.dns_txt_bytes * 2)
         .into_iter()
+        .take(limits.dns_records_per_answer)
         .filter_map(|l| json_line(l, limits))
         .filter_map(|v| {
             let stage = v.get("stage")?.as_str()?;
             if !matches!(stage, "active" | "pending") {
                 return None;
             }
-            let algorithm = match v.get("@type")?.as_str().or_else(|| v.get("algorithm").and_then(|a| a.as_str())) {
-                Some(t) if t.contains("Ed25519") => DkimAlgorithm::Ed25519,
-                Some(_) => DkimAlgorithm::Rsa,
-                None => return None,
-            };
-            let key = DkimKey { selector: v.get("selector")?.as_str()?.to_string(), algorithm, public_key: v.get("publicKey")?.as_str()?.trim().to_string() };
+            let public_key = v.get("publicKey")?.as_str()?.trim().to_string();
+            let algorithm = algorithm_of(v.get("@type").and_then(serde_json::Value::as_str), &public_key);
+            let key = DkimKey { selector: v.get("selector")?.as_str()?.to_string(), algorithm, public_key };
             Some((v.get("domainId")?.as_str()?.to_string(), key))
         })
         .collect();

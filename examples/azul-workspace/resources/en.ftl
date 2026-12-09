@@ -261,3 +261,58 @@ azworkspace-ssh-no-such-host = { $host } does not exist. Check the address.
 azworkspace-ssh-key-unusable = The key file cannot be used by ssh.
 azworkspace-ssh-timeout = { $host } took too long to answer. The command was stopped.
 azworkspace-ssh-failed = The connection to { $host } failed.
+
+## Checks and steps of the administration core: looking at a server
+azworkspace-check-system = { $os } on a { $cpu } computer.
+azworkspace-check-not-linux = This server runs { $system }. The mail server needs Linux.
+azworkspace-check-no-privilege = This user cannot act as administrator. Use root, or a user that may run sudo without a password.
+azworkspace-check-no-systemd = This server does not use systemd. The mail server needs it to start by itself.
+azworkspace-check-disk-small = Only { $free } MB of space is free. The mail server needs at least 2 GB.
+azworkspace-check-disk = { $free } GB of space is free.
+azworkspace-check-memory-small = This server has { $ram } MB of memory. Mail works, but 1 GB or more is better.
+azworkspace-check-tools-missing = These programs are missing, and the app cannot install them: { $tools }.
+azworkspace-check-port-taken = Port { $port } is used by { $program }. The mail server needs it.
+azworkspace-check-installed = The mail server is installed: { $version }.
+azworkspace-install-cpu = This server has a { $cpu } processor. The mail server runs on x86_64 and aarch64.
+azworkspace-install-script-unsafe = A text of the setup cannot be sent safely.
+azworkspace-install-version = { $version } is not a version number such as v1.2.4.
+
+## Checks of the administration core: a server that runs
+azworkspace-check-service-running = The mail server is running ({ $version }).
+azworkspace-check-service-stopped = The mail server is not running ({ $state }).
+azworkspace-check-ready = The mail server answers.
+azworkspace-check-not-ready = The mail server is running but does not answer yet (code { $code }).
+azworkspace-check-port-open = Port { $port } ({ $name }) is open.
+azworkspace-check-port-closed = Port { $port } ({ $name }) is closed.
+azworkspace-check-certificate-ok = The certificate is valid.
+azworkspace-check-certificate-temporary = The certificate is a temporary one. Mail programs will warn until you get a real one.
+azworkspace-check-certificate-expiring = The certificate ends in less than two weeks.
+azworkspace-check-certificate-none = The server shows no certificate yet.
+azworkspace-check-disk-full = The disk is { $used } percent full. Free some space now.
+azworkspace-check-disk-filling = The disk is { $used } percent full.
+azworkspace-check-disk-fine = The disk is { $used } percent full.
+
+## The seven steps of the install
+azworkspace-install-step-connect = Sign in to the server
+azworkspace-install-step-host-check = Look at the server
+azworkspace-install-step-download = Fetch the mail server and check it
+azworkspace-install-step-service = Set it up as a service
+azworkspace-install-step-configure = Set up your domain and the mail ports
+azworkspace-install-step-firewall = Open the mail ports
+azworkspace-install-step-verify = Check that it works
+
+## The saved workspace
+azworkspace-limit-name = The name was cut to { $max } characters.
+azworkspace-limit-servers = A workspace holds at most { $max } servers.
+azworkspace-limit-domains = A workspace holds at most { $max } domains.
+azworkspace-limit-people = A workspace holds at most { $max } people.
+azworkspace-model-server-exists = { $host } is already in the list.
+azworkspace-model-domain-exists = { $name } is already in the list.
+azworkspace-model-person-exists = { $address } is already there.
+azworkspace-model-last-owner = A workspace needs at least one owner.
+azworkspace-model-local-part = The part before the @ has letters, digits and . _ - + only, at most { $max } characters.
+azworkspace-model-unknown = { $what } is not in this workspace.
+azworkspace-model-newer = The file { $path } was saved by a newer version of this app. It was not opened.
+azworkspace-model-unreadable = The saved workspace could not be read. Nothing was deleted. The file is { $path }.
+azworkspace-model-too-big = The saved workspace in { $path } is too big.
+azworkspace-model-save-failed = The workspace could not be saved in { $path }.

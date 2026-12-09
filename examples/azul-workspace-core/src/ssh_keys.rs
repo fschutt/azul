@@ -219,7 +219,7 @@ pub fn parse_private(text: &str) -> Outcome<ParsedKey> {
             .and_then(|rest| rest.strip_suffix("PRIVATE KEY-----"))
             .unwrap_or_default()
             .trim();
-        let algorithm = if name.is_empty() { "PKCS#8".to_string() } else { name.to_ascii_lowercase() };
+        let algorithm = if name.is_empty() { "pkcs#8".to_string() } else { name.to_ascii_lowercase() };
         return Ok(ParsedKey { algorithm, public_line: None, fingerprint: None });
     }
     if first.starts_with("PuTTY-User-Key-File") {
