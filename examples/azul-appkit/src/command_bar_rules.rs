@@ -1295,14 +1295,10 @@ impl BarState {
         let open = self.popup_open();
         let last = self.hits.len().saturating_sub(1);
         match key {
+            // Escape clears the line, which closes the popup with it: two presses leave the bar (this one, then the one in the empty bar)
             Key::Escape => {
-                if open {
-                    self.closed = true;
-                    Effect::Redraw
-                } else {
-                    self.reset(ctx);
-                    Effect::Clear
-                }
+                self.reset(ctx);
+                Effect::Clear
             }
             Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown if !open || self.hits.is_empty() => Effect::Pass,
             Key::Up => self.move_to(if self.highlight == 0 { last } else { self.highlight - 1 }),
@@ -1407,3 +1403,7 @@ impl BarState {
 #[cfg(test)]
 #[path = "command_bar_rules_test.rs"]
 mod command_bar_rules_test;
+
+#[cfg(test)]
+#[path = "command_bar_escape_test.rs"]
+mod command_bar_escape_test;

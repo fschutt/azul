@@ -9,8 +9,8 @@
 //!   A popup lists the matching commands: icon, `/name`, argument hint, title and keys.
 //!   Up, Down, Home and End move the highlight. Tab completes the name.
 //!   Enter or a tap runs the command. A command with arguments takes the rest of the line (`/goto B3`).
-//! - Escape closes the popup and keeps the text. A second Escape clears the bar and returns to search.
-//!   A third gives the keyboard back to the view.
+//! - Escape clears the bar, which closes the popup and ends a search, and returns to search. A second Escape gives the keyboard back
+//!   to the view. Two presses leave the bar. A press outside the popup closes it and keeps the text.
 //! - Ctrl and F (Cmd and F on a Mac) focus the bar from anywhere in the window.
 //!   It is the only shortcut. [`attach_shortcut`] registers it once, on the root of the frame.
 //!   The app shows the bar first ([`BarHost::reveal`]): the Home tab comes forward and a folded band opens.
@@ -762,9 +762,8 @@ fn pressed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, key: Ke
         return Update::DoNothing;
     }
     info.stop_propagation();
-    // Escape closed the popup, or cleared the bar: the engine takes the keyboard from the field with the popup and its own Escape lets
-    // go of the focus, so the field asks for it again. The next Escape then clears the bar, and the one after it gives the keyboard to
-    // the view.
+    // Escape cleared the bar: the engine takes the keyboard from the field with the popup and its own Escape lets go of the focus, so
+    // the field asks for it again. The next Escape gives the keyboard to the view.
     let keeps_keyboard = key == Key::Escape && matches!(effect, Effect::Redraw | Effect::Clear);
     let update = apply(s, info, app, effect, &ctx);
     if keeps_keyboard {

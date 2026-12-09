@@ -179,20 +179,6 @@ fn an_unknown_name_shows_a_line_and_enter_does_nothing() {
 }
 
 #[test]
-fn escape_closes_the_popup_then_clears_the_bar_then_gives_the_keyboard_back() {
-    let ctx = ctx();
-    let mut bar = BarState::default();
-    bar.set_text("/bo", &ctx);
-    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Redraw);
-    assert!(!bar.popup_open(), "the popup is closed");
-    assert_eq!(bar.text(), "/bo", "the text stays");
-    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Clear);
-    assert_eq!(bar.text(), "");
-    assert_eq!(bar.mode(), Mode::Search);
-    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Blur);
-}
-
-#[test]
 fn escape_in_a_search_clears_it_and_the_next_one_blurs() {
     let ctx = ctx();
     let mut bar = BarState::default();
