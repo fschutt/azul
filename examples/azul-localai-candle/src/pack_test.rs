@@ -38,7 +38,8 @@ fn a_repacked_kev_file_is_smaller_and_scores_alike() {
     let packed = scratch("q8.gguf");
     std::fs::write(&source, tiny_gguf_shaped(Shape { seed: 4, vocab: 151_700, dtype: GgmlDType::F16, kev: Some(1.0) })).unwrap();
     let report = pack(&source, &packed, Scheme::Q8_0).unwrap();
-    assert!(report.quantized > 20, "{report:?}");
+    // the embedding and the seven matrices of each of the two layers; the norms and the head keep their type
+    assert_eq!((report.tensors, report.quantized), (28, 15), "{report:?}");
     assert!(std::fs::metadata(&packed).unwrap().len() < std::fs::metadata(&source).unwrap().len());
     // the types in the new file
     let mut file = std::fs::File::open(&packed).unwrap();

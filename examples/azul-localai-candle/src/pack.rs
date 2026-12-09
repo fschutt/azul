@@ -67,9 +67,9 @@ pub(crate) fn target(name: &str, dims: &[usize], scheme: Scheme) -> Option<GgmlD
         Scheme::Q4K => GgmlDType::Q4K,
     };
     // a k-quant block holds 256 weights of a row, a Q8_0 block 32
-    if columns % wanted.block_size() == 0 {
+    if columns.is_multiple_of(wanted.block_size()) {
         Some(wanted)
-    } else if columns % GgmlDType::Q8_0.block_size() == 0 {
+    } else if columns.is_multiple_of(GgmlDType::Q8_0.block_size()) {
         Some(GgmlDType::Q8_0)
     } else {
         None

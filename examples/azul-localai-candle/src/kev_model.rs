@@ -187,7 +187,7 @@ impl KevModel {
             candle_core::bail!("{} tokens: a sequence takes 1 to {MAX_PACKED_TOKENS}", ids.len());
         }
         let mask = block_causal_mask(&layout.segments, self.backbone.device())?;
-        Ok(self.backbone.forward_packed_with(ids, &layout.positions, &mask, cancel)?.map(|h| h.squeeze(0)).transpose()?)
+        self.backbone.forward_packed_with(ids, &layout.positions, &mask, cancel)?.map(|h| h.squeeze(0)).transpose()
     }
 
     /// The score of the tokens at `wanted`: the key of the token against the query of the `<decide>` token of its question, times

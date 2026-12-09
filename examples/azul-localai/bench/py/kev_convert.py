@@ -6,6 +6,7 @@ and `Qwen/Qwen3-0.6B-Base`. Merges the adapter into the base weights in fp32 (W 
 
   <out>/kev-f16.gguf      the Qwen3 tensors in llama.cpp's names (matrices f16, norms f32) and the head (f32), with the metadata
                           the candle runtime reads (qwen3.* and kev.*); `parity_gen kev-pack` makes the 8-bit and 4-bit files
+  <out>/kev-f32.gguf      the same with f32 matrices: the merged model as it is, the reference of the runtime's forward pass
   <out>/merged/           the merged weights in fp32 as a Hugging Face Qwen3Model (for the reference of `kev_ref.py`)
   <out>/convert.json      what was found and done: the keys of head.pt, the temperature, counts, sizes, SHA-256 of the outputs
 
@@ -113,53 +114,53 @@ def main(adapter_dir, base_dir, out_dir):
     shutil.copy(os.path.join(base_dir, "config.json"), os.path.join(merged_dir, "config.json"))
     torch.save({"q.weight": q_w, "q.bias": q_b, "k.weight": k_w, "k.bias": k_b, "temperature": temperature, "scale": scale_head}, os.path.join(merged_dir, "head.pt"))
 
-    # the GGUF file
-    path = os.path.join(out_dir, "kev-f16.gguf")
-    w = gguf.GGUFWriter(path, "qwen3")
-    w.add_name("kev-0.6b (merged)")
-    w.add_context_length(cfg["max_position_embeddings"])
-    w.add_embedding_length(hidden)
-    w.add_block_count(cfg["num_hidden_layers"])
-    w.add_feed_forward_length(cfg["intermediate_size"])
-    w.add_head_count(cfg["num_attention_heads"])
-    w.add_head_count_kv(cfg["num_key_value_heads"])
-    w.add_key_length(cfg["head_dim"])
-    w.add_value_length(cfg["head_dim"])
-    w.add_layer_norm_rms_eps(cfg["rms_norm_eps"])
-    w.add_rope_freq_base(float(cfg["rope_theta"]))
-    w.add_file_type(gguf.LlamaFileType.MOSTLY_F16)
-    w.add_uint32("kev.head_dim", dp)
-    w.add_float32("kev.scale", scale_head)
-    w.add_float32("kev.temperature", temperature)
-    for key, value in DELIMITERS.items():
-        w.add_uint32(f"kev.token.{key}", value)
-
+    # the GGUF files: f16 matrices (the source of the packed files) and f32 (the exact merged model, the reference of the runtime)
     names = {"self_attn.q_proj": "attn_q", "self_attn.k_proj": "attn_k", "self_attn.v_proj": "attn_v", "self_attn.o_proj": "attn_output",
              "self_attn.q_norm": "attn_q_norm", "self_attn.k_norm": "attn_k_norm", "input_layernorm": "attn_norm", "post_attention_layernorm": "ffn_norm",
              "mlp.gate_proj": "ffn_gate", "mlp.up_proj": "ffn_up", "mlp.down_proj": "ffn_down"}
-    written = 0
-    for name, t in sorted(base.items()):
-        if name == "embed_tokens.weight":
-            gname, f16 = "token_embd.weight", True
-        elif name == "norm.weight":
-            gname, f16 = "output_norm.weight", False
-        else:
-            m = re.fullmatch(r"layers\.(\d+)\.(.+)\.weight", name)
-            if not m or m.group(2) not in names:
-                raise SystemExit(f"base tensor not understood: {name}")
-            gname = f"blk.{m.group(1)}.{names[m.group(2)]}.weight"
-            f16 = t.dim() == 2
-        arr = t.float().numpy()
-        w.add_tensor(gname, arr.astype(np.float16) if f16 else arr.astype(np.float32))
-        written += 1
-    for gname, t in (("kev.head_q.weight", q_w), ("kev.head_q.bias", q_b), ("kev.head_k.weight", k_w), ("kev.head_k.bias", k_b)):
-        w.add_tensor(gname, t.float().numpy().astype(np.float32))
-        written += 1
-    w.write_header_to_file()
-    w.write_kv_data_to_file()
-    w.write_tensors_to_file()
-    w.close()
-    report.update(gguf_tensors=written, gguf_bytes=os.path.getsize(path), gguf_sha256=sha256(path))
+    for label, dtype, file_type in (("f16", np.float16, gguf.LlamaFileType.MOSTLY_F16), ("f32", np.float32, gguf.LlamaFileType.ALL_F32)):
+        path = os.path.join(out_dir, f"kev-{label}.gguf")
+        w = gguf.GGUFWriter(path, "qwen3")
+        w.add_name("kev-0.6b (merged)")
+        w.add_context_length(cfg["max_position_embeddings"])
+        w.add_embedding_length(hidden)
+        w.add_block_count(cfg["num_hidden_layers"])
+        w.add_feed_forward_length(cfg["intermediate_size"])
+        w.add_head_count(cfg["num_attention_heads"])
+        w.add_head_count_kv(cfg["num_key_value_heads"])
+        w.add_key_length(cfg["head_dim"])
+        w.add_value_length(cfg["head_dim"])
+        w.add_layer_norm_rms_eps(cfg["rms_norm_eps"])
+        w.add_rope_freq_base(float(cfg["rope_theta"]))
+        w.add_file_type(file_type)
+        w.add_uint32("kev.head_dim", dp)
+        w.add_float32("kev.scale", scale_head)
+        w.add_float32("kev.temperature", temperature)
+        for key, value in DELIMITERS.items():
+            w.add_uint32(f"kev.token.{key}", value)
+        written = 0
+        for name, t in sorted(base.items()):
+            if name == "embed_tokens.weight":
+                gname, matrix = "token_embd.weight", True
+            elif name == "norm.weight":
+                gname, matrix = "output_norm.weight", False
+            else:
+                m = re.fullmatch(r"layers\.(\d+)\.(.+)\.weight", name)
+                if not m or m.group(2) not in names:
+                    raise SystemExit(f"base tensor not understood: {name}")
+                gname = f"blk.{m.group(1)}.{names[m.group(2)]}.weight"
+                matrix = t.dim() == 2
+            arr = t.float().numpy()
+            w.add_tensor(gname, arr.astype(dtype) if matrix else arr.astype(np.float32))
+            written += 1
+        for gname, t in (("kev.head_q.weight", q_w), ("kev.head_q.bias", q_b), ("kev.head_k.weight", k_w), ("kev.head_k.bias", k_b)):
+            w.add_tensor(gname, t.float().numpy().astype(np.float32))
+            written += 1
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+        report[f"gguf_{label}"] = dict(tensors=written, bytes=os.path.getsize(path), sha256=sha256(path))
     json.dump(report, open(os.path.join(out_dir, "convert.json"), "w"), indent=1)
     print(json.dumps({k: v for k, v in report.items() if k not in ("head_keys", "base_config")}))
 

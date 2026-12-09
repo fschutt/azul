@@ -42,7 +42,9 @@ for r in mine["results"]:
             ties += 1
         else:
             hard += 1
-            first_diff_hard.append((r["name"], t, chosen, cand_top, round(gap, 3) if math.isfinite(gap) else "not in llama's top 5"))
+            llama_top = [(x["id"], round(x["logprob"], 2)) for x in (probs[t].get("top_logprobs") or [])[:3]]
+            candle_top = [(i, round(v, 2)) for i, v in st["top"][:3]]
+            first_diff_hard.append((r["name"], t, chosen, cand_top, round(gap, 3) if math.isfinite(gap) else "not in llama's top 5", "llama", llama_top, "candle", candle_top))
 diffs.sort()
 def q(p):
     return round(diffs[min(len(diffs) - 1, int(p * len(diffs)))], 4) if diffs else None
