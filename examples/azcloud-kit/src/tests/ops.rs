@@ -90,13 +90,26 @@ fn a_stopped_pass_says_so() {
 }
 
 #[test]
-fn the_errors_of_the_account_keep_their_meaning_and_the_whole_chain() {
-    let refused = CloudError::Token(TokenError::Refused { status: 403, code: "forbidden".into(), message: "no".into() })
+fn the_errors_of_the_account_keep_their_meaning_by_their_type_and_the_whole_chain() {
+    // A refusal is typed by the contract's word; the status number is only passed on.
+    let refused = CloudError::Token(TokenError::Refused { status: 401, code: String::new(), message: "no".into() })
         .context("joining the drive");
     let ops_error = OpError::from(refused);
     assert_eq!(ops_error.kind, OpsErrorKind::Denied);
-    assert_eq!(ops_error.status, Some(403));
+    assert_eq!(ops_error.status, Some(401));
     assert!(ops_error.message.contains("joining the drive"), "{ops_error}");
+    let missing = OpError::from(CloudError::Token(TokenError::Refused {
+        status: 404,
+        code: String::new(),
+        message: "no route".into(),
+    }));
+    assert_eq!((missing.kind, missing.status), (OpsErrorKind::NotFound, Some(404)));
+    let unknown = OpError::from(CloudError::Token(TokenError::Refused {
+        status: 418,
+        code: "teapot".into(),
+        message: "no".into(),
+    }));
+    assert_eq!((unknown.kind, unknown.status), (OpsErrorKind::Other, Some(418)));
 
     let busy = CloudError::Token(TokenError::Busy {
         status: 503,
