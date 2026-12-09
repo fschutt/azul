@@ -107,7 +107,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "azlin-deliver 0.1.0 installed."
+        "text": "azdrive 0.2.0 installed."
       },
       {
         "op": "assert_response",
