@@ -87,6 +87,7 @@ pub mod nav;
 pub mod navigate;
 pub mod notes;
 pub mod palette;
+pub mod panes;
 pub mod panel;
 pub mod phone;
 pub mod phone_model;

@@ -234,6 +234,12 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Meta+R", "revert-file"),
     ("Meta+Shift+R", "revert-file"),
     ("Meta+Shift+B", "switch-buffer"),
+    // The two panes: the other window, a file in it, only this one.
+    ("Ctrl+D", "other-window"),
+    ("Meta+W", "other-window"),
+    ("Ctrl+Shift+O", "find-file-other-window"),
+    ("Ctrl+T", "switch-buffer-other-window"),
+    ("Meta+P", "only-this-window"),
     ("Meta+K", "close-editor"),
     ("Meta+Shift+K", "close-editor"),
     ("Meta+O", "open-folder"),

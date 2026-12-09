@@ -40,7 +40,7 @@ use azul::{
     shells::{OfficeShell, ShellPane, ShellPaneKind},
     str::String as AzString,
     widgets::{
-        CodeView, CodeViewEvent, CodeViewEventKind, OnTextInputReturn, SplitDirection, SplitPane,
+        CodeView, CodeViewEvent, CodeViewEventKind, CodeViewView, OnTextInputReturn, SplitDirection, SplitPane,
         SplitPaneState, StatusBar, StatusBarSegment, TextInput, TextInputState, TextInputValid,
         Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem,
     },
@@ -52,7 +52,9 @@ use azul_appkit::l10n::{self, t, t_args, Arg};
 use crate::{
     actions::{self, Action},
     app::{doc_line, AppState, Doc, PanelTab, Side},
-    commands, explorer, find_in_files, git_panel, ids, palette, panel, phone, run_panel, terminal,
+    commands, explorer, find_in_files, git_panel, ids, palette, panel,
+    panes::Panes,
+    phone, run_panel, terminal,
 };
 
 /// The columns between two tab stops.
@@ -430,15 +432,49 @@ fn editor(app: &RefAny, st: &AppState) -> Dom {
     let Some(doc) = st.tabs.active() else {
         return welcome(app, st);
     };
-    let mut children = vec![tab_strip(app, st), breadcrumbs(doc)];
+    let split = if st.compact { None } else { st.other_pane() };
+    let mut children = vec![tab_strip(app, st)];
+    if split.is_none() {
+        children.push(breadcrumbs(doc, ids::BREADCRUMBS));
+    }
     if st.find.open {
         children.push(find_bar(app, st));
     }
     if let Some(typed) = st.goto.as_ref() {
         children.push(goto_bar(app, typed, false));
     }
-    children.push(code_view(app, st, doc));
+    match split {
+        None => children.push(code_view(app, st, doc)),
+        Some((panes, other)) => children.push(two_panes(app, st, doc, panes, other)),
+    }
     column(children)
+}
+
+/// Two code views side by side: the one that has the focus (the file in front) and the other pane, each under the
+/// path of its file, a rule between them. The focused one is always `ids::EDITOR`, whichever side it is on.
+fn two_panes(app: &RefAny, st: &AppState, doc: &Doc, panes: &Panes<CodeViewView>, other: &Doc) -> Dom {
+    let mine = pane_column(
+        breadcrumbs(doc, ids::BREADCRUMBS),
+        code_view_in(app, st, doc, &doc.view, ids::EDITOR, on_code_event as CodeViewOnEventCallbackType, 0.5),
+    );
+    let theirs = pane_column(
+        breadcrumbs(other, ids::BREADCRUMBS_OTHER),
+        code_view_in(app, st, other, &panes.view, ids::EDITOR_OTHER, on_other_code_event as CodeViewOnEventCallbackType, 0.5),
+    );
+    let (left, right) = if panes.other_right { (mine, theirs) } else { (theirs, mine) };
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-grow: 1; min-height: 0px; min-width: 0px;")
+        .with_child(left)
+        .with_child(Dom::create_div().with_css(format!("width: 1px; flex-shrink: 0; background: {RULE};")))
+        .with_child(right)
+}
+
+/// One pane: its path over its code view.
+fn pane_column(path: Dom, view: Dom) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-height: 0px; min-width: 0px;")
+        .with_child(path)
+        .with_child(view)
 }
 
 /// The tabs, VSCode's way: the file's name and a close button each (a dot
@@ -528,7 +564,7 @@ fn tab(app: &RefAny, index: usize, doc: &Doc, active: bool) -> Dom {
 }
 
 /// The path of the file in front, under the tabs (`src › main.rs`).
-fn breadcrumbs(doc: &Doc) -> Dom {
+fn breadcrumbs(doc: &Doc, id: AzString) -> Dom {
     let path = doc
         .key
         .split('/')
@@ -536,7 +572,7 @@ fn breadcrumbs(doc: &Doc) -> Dom {
         .collect::<Vec<_>>()
         .join("  \u{203A}  ");
     Dom::create_div()
-        .with_id(ids::BREADCRUMBS)
+        .with_id(id)
         .with_css(
             "display: flex; flex-direction: row; align-items: center; height: 22px; flex-shrink: 0; \
              padding: 0px 12px; font-size: 12px; opacity: 0.7;",
@@ -547,22 +583,36 @@ fn breadcrumbs(doc: &Doc) -> Dom {
 /// The code view over `doc`: it builds only the lines in its viewport (a
 /// million-line file costs a screen).
 pub(crate) fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
+    code_view_in(app, st, doc, &doc.view, ids::EDITOR, on_code_event as CodeViewOnEventCallbackType, 1.0)
+}
+
+/// A code view over `doc` showing `view` (its carets and scroll) with the node id `id`, its events going to `on_event`;
+/// `share` is the part of the editor's width it gets (the size it is built with before it is laid out).
+fn code_view_in(
+    app: &RefAny,
+    st: &AppState,
+    doc: &Doc,
+    view: &CodeViewView,
+    id: AzString,
+    on_event: CodeViewOnEventCallbackType,
+    share: f32,
+) -> Dom {
     let (width, height) = editor_size(st);
     let aids = st.edit_aids();
     CodeView::create(doc.line_count)
         .with_font_size(phone::EDITOR_FONT * st.editor_scale)
         .with_line_height(phone::EDITOR_LINE * st.editor_scale)
-        .with_id(ids::EDITOR)
+        .with_id(id)
         .with_accessibility_name(AzString::from(doc.name.as_str()))
-        .with_view(doc.view.clone())
+        .with_view(view.clone())
         .with_tab_width(TAB_WIDTH)
         .with_app_keys(AzString::from(st.keymap.app_keys()))
         .with_auto_pairs(aids)
         .with_smart_indent(aids)
         .with_match_brackets(aids)
-        .with_viewport(width, height)
+        .with_viewport(width * share, height)
         .with_data_source(doc.text.clone(), doc_line as CodeViewDataSourceCallbackType)
-        .with_on_event(app.clone(), on_code_event as CodeViewOnEventCallbackType)
+        .with_on_event(app.clone(), on_event)
         .dom()
 }
 
@@ -931,6 +981,23 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
             st.refresh_find();
         }
     })
+}
+
+/// An event of the code view of the pane that does not have the focus: the focus has moved there (a click, or a key
+/// typed after the focus was moved by the keyboard), so that pane is the one in front from now on, and the event is
+/// the front pane's like any other.
+pub extern "C" fn on_other_code_event(mut data: RefAny, info: CallbackInfo, event: CodeViewEvent) -> Update {
+    if let Some(mut st) = data.downcast_mut::<AppState>() {
+        if event.kind == CodeViewEventKind::Scroll {
+            // A wheel over the other pane scrolls it and moves nothing else.
+            if let Some(panes) = st.panes.as_mut() {
+                panes.view = event.view.clone();
+            }
+            return Update::DoNothing;
+        }
+        st.swap_panes();
+    }
+    on_code_event(data, info, event)
 }
 
 /// The side bar's splitter moved: its share is kept for the next build.

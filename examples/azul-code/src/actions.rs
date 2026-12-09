@@ -14,7 +14,9 @@ use crate::{
     compile::{self, Tool, Walk},
     keymap::Preset,
     nav::{self, NavCommand},
-    navigate, panel,
+    navigate,
+    panel,
+    panes::{self, PaneCommand},
     textops::{self, TextCommand},
     terminal,
 };
@@ -91,6 +93,8 @@ pub enum Action {
     Nav(NavCommand),
     /// The command run last, run again.
     RepeatCommand,
+    /// A command on the two editor panes: split, the other one, only this one, a file in the other one.
+    Pane(PaneCommand),
 }
 
 /// Every command, in the order the command palette lists them.
@@ -155,6 +159,7 @@ pub fn extras() -> Vec<Action> {
     ]);
     all.extend(nav::ALL.iter().copied().map(Action::Nav));
     all.push(Action::RepeatCommand);
+    all.extend(panes::ALL.iter().copied().map(Action::Pane));
     all
 }
 
@@ -219,6 +224,7 @@ impl Action {
             Action::NextError => "azcode-action-next-error",
             Action::Nav(command) => command.label(),
             Action::RepeatCommand => "azcode-action-repeat-command",
+            Action::Pane(command) => command.label(),
         }
     }
 
@@ -258,6 +264,7 @@ impl Action {
             | Action::KillRegion
             | Action::FormatFile => "azcode-menu-edit",
             Action::RevertFile => "azcode-menu-file",
+            Action::Pane(_) => "azcode-menu-view",
             Action::RepeatCommand => "azcode-menu-edit",
             Action::UseKeymap(_) | Action::ReloadKeymap | Action::OpenKeymapFile => "azcode-category-preferences",
             Action::Run(_)
@@ -304,6 +311,8 @@ impl Action {
             Action::Nav(NavCommand::CompleteWord) => "Alt+/",
             Action::Nav(NavCommand::ShowHover) => "Mod+K Mod+I",
             Action::Nav(NavCommand::ItemStart | NavCommand::ItemEnd | NavCommand::TestAtCaret) => "",
+            Action::Pane(PaneCommand::SplitRight) => "Mod+\\",
+            Action::Pane(_) => "",
             Action::OpenFile
             | Action::OpenSample
             | Action::CloseFolder
@@ -386,6 +395,7 @@ impl Action {
             Action::NextError => "next-error",
             Action::Nav(command) => command.name(),
             Action::RepeatCommand => "repeat-last-command",
+            Action::Pane(command) => command.name(),
         }
     }
 
@@ -432,6 +442,7 @@ impl Action {
             Action::PreviousError => "navigate_before",
             Action::NextError => "navigate_next",
             Action::Nav(command) => command.icon(),
+            Action::Pane(command) => command.icon(),
         }
     }
 
@@ -597,6 +608,7 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         Action::PreviousError => commands::walk_places(st, info, app, Walk::Previous),
         Action::NextError => commands::walk_places(st, info, app, Walk::Next),
         Action::Nav(command) => navigate::run(st, info, app, command),
+        Action::Pane(command) => commands::run_pane(st, info, app, command),
         Action::RepeatCommand => {}
     }
 }
@@ -638,6 +650,7 @@ pub fn available(st: &AppState) -> Vec<Action> {
             Action::RepeatTask => st.compile.last.is_some(),
             Action::SwitchBuffer => !st.tabs.docs.is_empty(),
             Action::Nav(command) => has_file || !command.needs_file(),
+            Action::Pane(command) => has_file || !command.needs_file(),
             Action::RepeatCommand => st.last_action.is_some(),
             _ => true,
         })

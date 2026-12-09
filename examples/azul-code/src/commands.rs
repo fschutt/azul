@@ -39,6 +39,7 @@ use crate::{
     keymap::{self, Lookup, Preset},
     keyrow,
     nav::NavCommand,
+    panes::{PaneCommand, Panes},
     navigate, procrun, sample,
     search::Found,
     session::{Session, SESSION_KEY},
@@ -132,6 +133,7 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
         return;
     }
     st.tabs = Tabs::default();
+    st.panes = None;
     st.palette = None;
     st.index.clear();
     st.index_state = IndexState::None;
@@ -188,6 +190,7 @@ pub fn close_folder(st: &mut AppState) {
     st.places.clear();
     st.recent_files.clear();
     st.tabs = Tabs::default();
+    st.panes = None;
     st.palette = None;
     st.index.clear();
     st.index_state = IndexState::None;
@@ -393,6 +396,7 @@ pub fn close_tab_at(st: &mut AppState, index: usize) {
         }
         Some(_) => {
             st.tabs.close(index);
+            st.prune_panes();
             st.refresh_find();
         }
         None => {}
@@ -484,6 +488,48 @@ pub fn switch_buffer(st: &mut AppState, info: &mut CallbackInfo) {
         query: String::new(),
     });
     focus_soon(info, ids::QUICK_OPEN.as_str());
+}
+
+/// A command on the two editor panes. A phone has one pane.
+pub fn run_pane(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, command: PaneCommand) {
+    if st.compact {
+        st.notice = t_args("azcode-pane-not-on-phone", &[]);
+        return;
+    }
+    let Some(front) = st.tabs.active() else {
+        return;
+    };
+    let (key, view) = (front.key.clone(), front.view.clone());
+    match command {
+        PaneCommand::SplitRight => {
+            // A second pane with the file in front; with two panes already, the other one shows the file in front too.
+            st.panes = Some(Panes::split(&key, &view));
+            focus_soon(info, ids::EDITOR.as_str());
+        }
+        PaneCommand::OtherWindow => other_window(st, info),
+        PaneCommand::OnlyThisWindow => st.panes = None,
+        PaneCommand::FindFileOtherWindow => {
+            other_window(st, info);
+            quick_open(st, info, app);
+        }
+        PaneCommand::SwitchBufferOtherWindow => {
+            other_window(st, info);
+            switch_buffer(st, info);
+        }
+    }
+}
+
+/// The focus moves to the other pane; with one pane only, a second one is made (with the file in front) and the focus is in it.
+fn other_window(st: &mut AppState, info: &mut CallbackInfo) {
+    if st.panes.is_none() {
+        let Some(front) = st.tabs.active() else {
+            return;
+        };
+        st.panes = Some(Panes::split(&front.key, &front.view));
+    } else {
+        st.swap_panes();
+    }
+    focus_soon(info, ids::EDITOR.as_str());
 }
 
 /// Mod+F (the find bar) or Mod+H (find and replace), its field focused.
@@ -632,6 +678,7 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
         K::Slash if m.alt && has_file => Action::Nav(NavCommand::CompleteWord),
         K::F8 if shift => Action::PreviousError,
         K::F8 => Action::NextError,
+        K::Backslash if primary && has_file => Action::Pane(PaneCommand::SplitRight),
         K::W if primary => Action::CloseEditor,
         K::J if primary => Action::ToggleTerminal,
         K::Grave if m.ctrl && shift => Action::NewTerminal,

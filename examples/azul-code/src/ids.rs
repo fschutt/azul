@@ -7,6 +7,9 @@ use azul::str::String as AzString;
 
 /// The code view of the file in front.
 pub const EDITOR: AzString = AzString::from_const_str("__azcode_editor");
+/// The code view of the pane that does not have the focus (the focused pane has [`EDITOR`], whichever side it is on).
+pub const BREADCRUMBS_OTHER: AzString = AzString::from_const_str("__azcode_breadcrumbs-other");
+pub const EDITOR_OTHER: AzString = AzString::from_const_str("__azcode_editor-other");
 /// The explorer's tree.
 pub const EXPLORER: AzString = AzString::from_const_str("__azcode_explorer");
 /// The explorer's Refresh button (in the side bar's title row).

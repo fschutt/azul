@@ -831,6 +831,8 @@ pub struct AppState {
     pub back: crate::nav::Back,
     /// The command run last (Repeat Last Command runs it again).
     pub last_action: Option<crate::actions::Action>,
+    /// The second editor pane, the one that does not have the focus (the file in front is in the other).
+    pub panes: Option<crate::panes::Panes<CodeViewView>>,
     /// How long the start, a folder, a file, a search and a key took (the audit's lines on stdout).
     pub timing: crate::timing::Timing,
     /// The completion under way: the file it is in and the words to cycle through.
@@ -907,6 +909,7 @@ impl AppState {
             places_hint: "azcode-nav-outline",
             back: crate::nav::Back::default(),
             last_action: None,
+            panes: None,
             timing: crate::timing::Timing::new(),
             complete: None,
             keeping: SessionKeeping::default(),
@@ -1067,6 +1070,46 @@ impl AppState {
             return;
         };
         touch_recent(&mut self.recent_files, &key);
+    }
+
+    /// The pane that does not have the focus, with the file it shows; `None` when there is one pane (or the file of
+    /// the other pane is closed).
+    #[must_use]
+    pub fn other_pane(&self) -> Option<(&crate::panes::Panes<CodeViewView>, &Doc)> {
+        let panes = self.panes.as_ref()?;
+        let doc = self.tabs.docs.iter().find(|d| d.key == panes.key)?;
+        Some((panes, doc))
+    }
+
+    /// The focus moves to the other pane: its file comes to the front with the carets and scroll it had there, and the
+    /// file that was in front takes its place in the other pane. `false` when there is no other pane (a pane whose
+    /// file has been closed is dropped).
+    pub fn swap_panes(&mut self) -> bool {
+        let Some(front) = self.tabs.active() else {
+            return false;
+        };
+        let (key, view) = (front.key.clone(), front.view.clone());
+        let Some(panes) = self.panes.as_mut() else {
+            return false;
+        };
+        let (next_key, next_view) = panes.swap(&key, &view);
+        let Some(index) = self.tabs.find(&next_key) else {
+            self.panes = None;
+            return false;
+        };
+        self.tabs.active = index;
+        if let Some(doc) = self.tabs.docs.get_mut(index) {
+            doc.view = next_view;
+        }
+        self.note_front_file();
+        true
+    }
+
+    /// The second pane dropped when its file is no longer open.
+    pub fn prune_panes(&mut self) {
+        if self.panes.as_ref().is_some_and(|p| self.tabs.find(&p.key).is_none()) {
+            self.panes = None;
+        }
     }
 
     /// The open files as the buffer list shows them: indices into the tabs, the file used last first, the

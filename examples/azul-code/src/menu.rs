@@ -23,6 +23,7 @@ use crate::{
     app::AppState,
     commands,
     nav::NavCommand,
+    panes::PaneCommand,
     ui,
     workspace::RECENT_MAX,
 };
@@ -120,6 +121,31 @@ nav_callbacks! {
     on_find_usages => FindUsages,
 }
 
+/// One callback per pane command the View menu has.
+macro_rules! pane_callbacks {
+    ($($name:ident => $command:ident),* $(,)?) => {
+        $(
+            extern "C" fn $name(mut data: RefAny, mut info: CallbackInfo) -> Update {
+                run_from_menu(&mut data, &mut info, Action::Pane(PaneCommand::$command))
+            }
+        )*
+
+        /// The callback of `command`, when the View menu has an item for it.
+        fn pane_callback_of(command: PaneCommand) -> CallbackType {
+            match command {
+                $(PaneCommand::$command => $name,)*
+                _ => on_not_in_menu,
+            }
+        }
+    };
+}
+
+pane_callbacks! {
+    on_split_right => SplitRight,
+    on_other_window => OtherWindow,
+    on_only_this_window => OnlyThisWindow,
+}
+
 /// One callback per place in the recent list.
 macro_rules! recent_callbacks {
     ($($name:ident => $index:literal),* $(,)?) => {
@@ -151,6 +177,7 @@ recent_callbacks! {
 fn item(app: &RefAny, action: Action) -> MenuItem {
     let callback = match action {
         Action::Nav(command) => nav_callback_of(command),
+        Action::Pane(command) => pane_callback_of(command),
         other => callback_of(other),
     };
     MenuItem::string(StringMenuItem::create(label(action.label())).with_callback(app.clone(), callback))
@@ -221,6 +248,10 @@ pub fn menu_bar(app: &RefAny, st: &AppState) -> Menu {
                 item(app, Action::ToggleTerminal),
                 item(app, Action::ShowProblems),
                 item(app, Action::ShowOutput),
+                MenuItem::separator(),
+                item(app, Action::Pane(PaneCommand::SplitRight)),
+                item(app, Action::Pane(PaneCommand::OtherWindow)),
+                item(app, Action::Pane(PaneCommand::OnlyThisWindow)),
             ],
         ),
         menu(
