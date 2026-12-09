@@ -22,6 +22,7 @@ use azul::{
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     vec::StyledTextRunVec,
+    widgets::{CodeViewPosition, CodeViewView},
 };
 use azul_appkit::ui as kit;
 
@@ -499,11 +500,11 @@ pub fn run_pane(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, comman
     let Some(front) = st.tabs.active() else {
         return;
     };
-    let (key, view) = (front.key.clone(), front.view.clone());
+    let (ident, view) = (front.ident.clone(), front.view.clone());
     match command {
         PaneCommand::SplitRight => {
             // A second pane with the file in front; with two panes already, the other one shows the file in front too.
-            st.panes = Some(Panes::split(&key, &view));
+            st.panes = Some(Panes::split(&ident, &view));
             focus_soon(info, ids::EDITOR.as_str());
         }
         PaneCommand::OtherWindow => other_window(st, info),
@@ -525,7 +526,7 @@ fn other_window(st: &mut AppState, info: &mut CallbackInfo) {
         let Some(front) = st.tabs.active() else {
             return;
         };
-        st.panes = Some(Panes::split(&front.key, &front.view));
+        st.panes = Some(Panes::split(&front.ident, &front.view));
     } else {
         st.swap_panes();
     }
@@ -1061,6 +1062,18 @@ pub fn restore_session(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny,
         }
         st.restore.positions.insert(ident, Pos::new(entry.line, entry.column));
         open_file_in(st, info, app, root, &key);
+    }
+    // The second pane waits until the files are open.
+    if let Some((entry, right)) = session.other.as_ref().filter(|_| !st.compact) {
+        let path = PathBuf::from(&entry.path);
+        let target = st
+            .workspace
+            .as_ref()
+            .and_then(|w| key_of_path(&w.root, &path).map(|key| (w.root.clone(), key)))
+            .or_else(|| file_root(&path));
+        if let Some((root, key)) = target.filter(|_| path.is_file()) {
+            st.restore.other = Some((doc_ident(&root, &key), *right, Pos::new(entry.line, entry.column)));
+        }
     }
 }
 
@@ -1639,6 +1652,16 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         }
                         if st.restore.positions.is_empty() {
                             st.restore.active = None;
+                            if let Some((ident, right, at)) = st.restore.other.take() {
+                                if st.tabs.find(&ident).is_some() {
+                                    let mut view = CodeViewView::create();
+                                    view.set_cursor(CodeViewPosition::create(
+                                        u32::try_from(at.line).unwrap_or(u32::MAX),
+                                        u32::try_from(at.column).unwrap_or(u32::MAX),
+                                    ));
+                                    st.panes = Some(Panes { ident, view, other_right: right });
+                                }
+                            }
                         }
                     }
                     st.refresh_find();

@@ -73,8 +73,8 @@ impl PaneCommand {
 /// The pane that does not have the focus. `V` is what the editor keeps of a view (its carets and its scroll).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Panes<V> {
-    /// The key of the file it shows.
-    pub key: String,
+    /// The identity of the tab of the file it shows (a document's `ident`, what [`crate::workspace::TabDoc::key`] says).
+    pub ident: String,
     /// Its carets and scroll in that file.
     pub view: V,
     /// Whether it is the pane on the right (the other one is on the left).
@@ -82,17 +82,17 @@ pub struct Panes<V> {
 }
 
 impl<V: Clone> Panes<V> {
-    /// A second pane showing the file `key` with `view`, the focus moved into it: the new pane is on the right and the
+    /// A second pane showing the file `ident` with `view`, the focus moved into it: the new pane is on the right and the
     /// one that was there stays on the left, out of focus.
     #[must_use]
-    pub fn split(key: &str, view: &V) -> Panes<V> {
-        Panes { key: key.to_string(), view: view.clone(), other_right: false }
+    pub fn split(ident: &str, view: &V) -> Panes<V> {
+        Panes { ident: ident.to_string(), view: view.clone(), other_right: false }
     }
 
-    /// The focus moves to this pane: it becomes the one in front, and the pane that was in front (`front_key` with
-    /// `front_view`) takes its place here. Returns what is now in front: the file's key and its view.
-    pub fn swap(&mut self, front_key: &str, front_view: &V) -> (String, V) {
-        let now = (std::mem::replace(&mut self.key, front_key.to_string()), std::mem::replace(&mut self.view, front_view.clone()));
+    /// The focus moves to this pane: it becomes the one in front, and the pane that was in front (`front_ident` with
+    /// `front_view`) takes its place here. Returns what is now in front: the file's identity and its view.
+    pub fn swap(&mut self, front_ident: &str, front_view: &V) -> (String, V) {
+        let now = (std::mem::replace(&mut self.ident, front_ident.to_string()), std::mem::replace(&mut self.view, front_view.clone()));
         self.other_right = !self.other_right;
         now
     }

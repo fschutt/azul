@@ -731,6 +731,8 @@ pub struct Restore {
     pub positions: std::collections::HashMap<String, Pos>,
     /// The tab to bring to the front: a file's ident.
     pub active: Option<String>,
+    /// The second pane to make once the files are open: the ident of its file, whether it is the right pane, and its caret.
+    pub other: Option<(String, bool, Pos)>,
     /// The session of the last run, until the window exists and opens it.
     pub wanted: Option<Session>,
 }
@@ -1018,7 +1020,16 @@ impl AppState {
                 column: head.column as usize,
             });
         }
-        Session { folder, files, active, recent: self.recent_files.iter().take(session::MAX_RECENT).cloned().collect() }
+        let other = self.other_pane().filter(|(_, d)| !d.root.data_tree).map(|(panes, doc)| {
+            let head = panes.view.primary().head;
+            let entry = session::Entry {
+                path: doc.root.folder().join(&doc.key).display().to_string(),
+                line: head.line as usize,
+                column: head.column as usize,
+            };
+            (entry, panes.other_right)
+        });
+        Session { folder, files, active, recent: self.recent_files.iter().take(session::MAX_RECENT).cloned().collect(), other }
     }
 
     /// A fresh document id.
@@ -1080,7 +1091,7 @@ impl AppState {
     #[must_use]
     pub fn other_pane(&self) -> Option<(&crate::panes::Panes<CodeViewView>, &Doc)> {
         let panes = self.panes.as_ref()?;
-        let doc = self.tabs.docs.iter().find(|d| d.key == panes.key)?;
+        let doc = self.tabs.docs.iter().find(|d| d.ident == panes.ident)?;
         Some((panes, doc))
     }
 
@@ -1091,12 +1102,12 @@ impl AppState {
         let Some(front) = self.tabs.active() else {
             return false;
         };
-        let (key, view) = (front.key.clone(), front.view.clone());
+        let (ident, view) = (front.ident.clone(), front.view.clone());
         let Some(panes) = self.panes.as_mut() else {
             return false;
         };
-        let (next_key, next_view) = panes.swap(&key, &view);
-        let Some(index) = self.tabs.find(&next_key) else {
+        let (next_ident, next_view) = panes.swap(&ident, &view);
+        let Some(index) = self.tabs.find(&next_ident) else {
             self.panes = None;
             return false;
         };
@@ -1110,7 +1121,7 @@ impl AppState {
 
     /// The second pane dropped when its file is no longer open.
     pub fn prune_panes(&mut self) {
-        if self.panes.as_ref().is_some_and(|p| self.tabs.find(&p.key).is_none()) {
+        if self.panes.as_ref().is_some_and(|p| self.tabs.find(&p.ident).is_none()) {
             self.panes = None;
         }
     }
