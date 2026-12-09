@@ -1,0 +1,39 @@
+//! azul-forge: the forge layer of AzDrive and AzCode, without azul types.
+//!
+//! A forge is a place that keeps repositories, issues, pull requests and CI runs: GitHub, GitLab,
+//! and later Forgejo, Gitea and Bitbucket. This crate holds what the apps share about them:
+//!
+//! - [`transport`]: ONE seam, [`transport::ApiTransport`], and its two implementations. The
+//!   [`transport::HttpTransport`] sends the stored token over HTTPS through azul-storage's
+//!   `Transport`. The [`cli::CliTransport`] runs the user's own `gh api` or `glab api`: the CLI
+//!   keeps the credential, this process never sees a token. A provider speaks to the seam and
+//!   does not know which door answered.
+//! - [`http`]: what every call needs - the rate state, the conditional requests (ETag), the
+//!   pagination caps, and the classification of a failed answer (401, SSO, rate limit, scope).
+//! //! - [`algs`]: the algorithm ids and versions of every signature, key and hash the forge writes.
+//!   Nothing here names an algorithm in a stored or wire format; a verifier takes a list.
+//!
+//! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
+//! Azlin apps share; nothing in this crate puts one in a log, a panic, a URL or a file, and no
+//! token goes on a command line. Blocking calls belong to worker threads, never to a UI callback.
+//!
+//! The words a person reads (sentences of the account dialog, the views) belong to the UI crate;
+//! this crate returns typed errors ([`error::ForgeError`]) with stable codes. No global state:
+//! every piece of state is owned by a struct the caller holds.
+
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
+
+pub mod algs;
+pub mod cli;
+pub mod error;
+pub mod http;
+pub mod limits;
+pub mod link;
+pub mod secret;
+#[cfg(any(test, feature = "testing"))]
+pub mod testkit;
+pub mod transport;

@@ -1198,6 +1198,15 @@ jobs:
           cargo test -p azul-codeindex --no-fail-fast 2>&1 | tee azul-codeindex-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-codeindex-tests.txt
 
+      # The forge layer of AzDrive and AzCode: the ApiTransport seam (the HTTP door and the gh / glab
+      # CLI door, which runs small real children on this runner), rate state, ETag, paging caps and
+      # the algorithm ids. No libazul, no network: stand-ins answer.
+      - name: Run azul-forge tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-forge --no-fail-fast 2>&1 | tee azul-forge-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-forge-tests.txt
+
       # The client-side compression azul-storage seals: deflate rebuilt bit for bit, Lepton,
       # the codecs, and the format 1 golden vectors that must decode forever.
       - name: Run azlin-preflate and azlin-compress tests

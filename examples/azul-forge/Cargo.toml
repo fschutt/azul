@@ -1,0 +1,46 @@
+[package]
+name = "azul-forge"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The forge layer of AzDrive and AzCode without azul types: several GitHub and GitLab
+    accounts (tokens in the apps' shared keyring), the neutral model of issues, pull requests,
+    reviews and runs, the capability flags of a host, and one seam, `ApiTransport`, with two
+    implementations - the stored token over HTTPS and the user's own `gh` / `glab`. The git
+    credential helper reads the same accounts. Blocking; no libazul without the `os-keyring`
+    feature.
+"""
+publish = false
+
+[dependencies]
+# No new crates in the tree: azul-storage (the `Transport` and `KeyringStore` seams, `durable`),
+# serde and serde_json are in Cargo.lock already.
+azul-storage = { path = "../azul-storage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# `MemoryKeyring` for the tests' keyring.
+azul-storage = { path = "../azul-storage", features = ["testing"] }
+
+[features]
+default = []
+# The stand-ins of `testkit` (a scripted transport, spawner and HTTP) for the tests of crates above this one.
+testing = []
+# The git credential helper's keyring is the OS keyring through libazul (azul-storage's
+# `AzulKeyring`). Without it the helper refuses to run: it never keeps a secret in a file of its own.
+os-keyring = ["azul-storage/azul"]
+
+[lib]
+name = "azul_forge"
+path = "src/lib.rs"
+
+# git's credential helper: `git config credential.helper azlin` runs `git-credential-azlin get`.
+[[bin]]
+name = "git-credential-azlin"
+path = "src/bin/git-credential-azlin.rs"
+required-features = ["os-keyring"]
+# The helper holds no unit tests: its logic is `azul_forge::credential`, tested there.
+test = false

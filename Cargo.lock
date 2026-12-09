@@ -1914,6 +1914,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-forge"
+version = "0.1.0"
+dependencies = [
+ "azul-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azul-icons-haiku"
 version = "0.1.0"
 dependencies = [

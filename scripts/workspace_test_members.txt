@@ -38,6 +38,7 @@ tested: AzCalendar           # dll_tests (the week grid, meeting links, the edit
 tested: azul-calendar-core   # dll_tests (event files, calendars, iCalendar import / export; no libazul)
 tested: AzDrive              # dll_tests (the drive list, browse state, sizes and paths)
 tested: azul-storage         # dll_tests (Drive trait, LocalDrive, S3Drive, SigV4 vectors)
+tested: azul-forge           # azlin_tests (the ApiTransport seam: the HTTP door and the gh / glab CLI door, rate state, ETag, paging caps, algorithm ids; no libazul)
 tested: AzMail               # dll_tests (sync, listing, sending page, the HTML sanitizer)
 tested: azul-office-core     # dll_tests (package limits, bombs, the report of what is not kept, the Word and PowerPoint writers and readers; no libazul)
 tested: azul-mail-core       # dll_tests (accounts, folder keys, mUTF-7, the store's files, the Azlin layout, sending, DKIM, submission; no libazul)
