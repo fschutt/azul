@@ -5,7 +5,8 @@
 #   scripts/remote.sh run <ref> ubuntu-22.04 'DOCAPPS_ONLY=check,tests bash scripts/ci/docapps_gate.sh' --codegen \
 #       --artifacts $'docapps-out/**\napi.json'
 #
-# DOCAPPS_APPS names the apps the gate steps use (default: AzWriter AzSheets AzShow); DOCAPPS_ONLY names the steps (none named = all of them):
+# DOCAPPS_APPS names the apps the gate steps use (default: AzWriter AzSheets AzShow; AzCode too); DOCAPPS_STEMS limits the scenario files the
+# pictures run (a shell pattern such as code_nav_*); DOCAPPS_ONLY names the steps (none named = all of them):
 #   appkit    azul-appkit's plain unit tests (no libazul, no codegen: docs, flow_rules, the localization check)
 #   check     the apps over the generated bindings: `cargo check --lib --tests` (a stub libazul: a check links nothing) and azul-appkit with
 #             its `azul` feature (docs_ui, flow)
@@ -156,6 +157,8 @@ shoot() {
   for file in examples/"$folder"/e2e/*.json; do
     [ -e "$file" ] || continue
     stem="$(basename "$file" .json)"
+    # DOCAPPS_STEMS: a shell pattern of the scenario files to run (code_nav_*), none named = all of them
+    case "$stem" in ${DOCAPPS_STEMS:-*}) ;; *) continue ;; esac
     case "$which" in
       first-look) case "$stem" in *_first_look) ;; *) continue ;; esac ;;
     esac
@@ -177,6 +180,7 @@ folder_of() {
     AzWriter) echo azul-writer ;;
     AzSheets) echo azul-sheets ;;
     AzShow) echo azul-show ;;
+    AzCode) echo azul-code ;;
   esac
 }
 

@@ -103,7 +103,7 @@ fn the_item_edges_are_the_first_and_the_last_line_of_the_item_the_caret_is_in() 
     let (mut st, dir) = state_with_index("edges");
     put_caret(&mut st, 6, 6);
     item_edge(&mut st, true);
-    assert_eq!(caret_at(&st).0, 5, "the line of `pub fn twice`");
+    assert_eq!(caret_at(&st), (5, 0), "the first character of the line of `pub fn twice`");
     put_caret(&mut st, 6, 6);
     item_edge(&mut st, false);
     assert_eq!(caret_at(&st), (7, 1), "after the closing brace");

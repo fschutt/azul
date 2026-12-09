@@ -65,6 +65,7 @@ pub mod commands;
 pub mod compile;
 pub mod complete;
 pub mod diagnostics;
+pub mod e2e_ops;
 pub mod explorer;
 pub mod filter;
 pub mod find_in_files;
@@ -201,6 +202,7 @@ pub fn start() {
     // language chosen (Settings, `--language`) says them from here.
     let mut config = kit::app_config(&kit_ref);
     let _words = crate::l10n::register(&mut config);
+    e2e_ops::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
     let _language = language

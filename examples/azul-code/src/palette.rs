@@ -132,28 +132,31 @@ fn commands_palette(app: &RefAny, st: &AppState, query: &str) -> Dom {
 /// palette (VSCode's way).
 extern "C" fn on_query(mut data: RefAny, mut info: CallbackInfo, query: AzString) -> Update {
     let query = query.as_str().to_string();
-    ui::with_state(&mut data, &mut info, |st, info, _| {
-        let Some(p) = st.palette.as_mut() else {
-            return;
-        };
-        if p.kind == PaletteKind::Files {
-            if let Some(rest) = query.strip_prefix('>') {
-                *p = Palette {
-                    kind: PaletteKind::Commands,
-                    query: rest.trim_start().to_string(),
-                };
-                commands::focus_soon(info, ids::COMMAND_PALETTE.as_str());
-                return;
-            }
-        }
-        if p.kind == PaletteKind::Symbols {
-            // The folder's symbols follow what is typed: the index is asked on every key.
-            p.query.clone_from(&query);
-            st.places = navigate::symbol_rows(st, &query);
+    ui::with_state(&mut data, &mut info, |st, info, _| typed(st, info, query))
+}
+
+/// `query` is what the field of the palette holds now.
+pub fn typed(st: &mut AppState, info: &mut CallbackInfo, query: String) {
+    let Some(p) = st.palette.as_mut() else {
+        return;
+    };
+    if p.kind == PaletteKind::Files {
+        if let Some(rest) = query.strip_prefix('>') {
+            *p = Palette {
+                kind: PaletteKind::Commands,
+                query: rest.trim_start().to_string(),
+            };
+            commands::focus_soon(info, ids::COMMAND_PALETTE.as_str());
             return;
         }
-        p.query = query;
-    })
+    }
+    if p.kind == PaletteKind::Symbols {
+        // The folder's symbols follow what is typed: the index is asked on every key.
+        p.query.clone_from(&query);
+        st.places = navigate::symbol_rows(st, &query);
+        return;
+    }
+    p.query = query;
 }
 
 /// A row picked (a click, or Enter on the first or a chosen row): the file

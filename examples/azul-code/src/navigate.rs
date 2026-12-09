@@ -89,13 +89,14 @@ fn cache_dir(st: &AppState) -> Option<PathBuf> {
 }
 
 /// The index of the workspace's folder opened on a thread: its progress shows in the status bar, and the index
-/// is kept when it is done. Nothing happens on a phone or for the sample.
+/// is kept when it is done. Nothing happens on a phone, or for a folder that is not there yet (the sample before
+/// its files are written: it is opened again when they are).
 pub fn open_index(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     st.code.clear();
     if !codeidx::AVAILABLE {
         return;
     }
-    let Some(root) = st.workspace.as_ref().filter(|w| !w.root.data_tree).map(|w| w.root.folder()) else {
+    let Some(root) = st.workspace.as_ref().map(|w| w.root.folder()).filter(|f| f.is_dir()) else {
         return;
     };
     let Some(cache) = cache_dir(st) else {
@@ -219,14 +220,19 @@ pub fn navigate_back(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     commands::open_place(st, info, app, &place.path, place.line, place.column);
 }
 
+/// The place of the caret in the file in front.
+#[must_use]
+pub fn place_now(st: &AppState) -> Option<BackPlace> {
+    let doc = st.tabs.active()?;
+    let (_, head) = doc.selection();
+    Some(BackPlace { path: doc.root.folder().join(&doc.key), line: head.line, column: head.column })
+}
+
 /// The caret's place noted in the back list: a jump is about to leave it.
 pub fn note_back(st: &mut AppState) {
-    let Some(doc) = st.tabs.active() else {
-        return;
-    };
-    let (_, head) = doc.selection();
-    let place = BackPlace { path: doc.root.folder().join(&doc.key), line: head.line, column: head.column };
-    st.back.push(place);
+    if let Some(place) = place_now(st) {
+        st.back.push(place);
+    }
 }
 
 // ---- symbols, usages, hover ----
@@ -320,8 +326,8 @@ pub fn show_hover(st: &mut AppState) {
 
 // ---- items ----
 
-/// Item start (`Ctrl+Alt+A`) or item end (`Ctrl+Alt+E`): the caret moves to the start or the end of the item it is
-/// in (a function, an `impl`, a module).
+/// Item start (`Ctrl+Alt+A`) or item end (`Ctrl+Alt+E`): the caret moves to the first character of the line the
+/// item it is in starts on, or to the end of the line it ends on (a function, an `impl`, a module).
 pub fn item_edge(st: &mut AppState, start: bool) {
     let Some(caret) = caret_of(st) else {
         return;
@@ -338,7 +344,10 @@ pub fn item_edge(st: &mut AppState, start: bool) {
         return;
     };
     let (line, column) = if start {
-        (item.line as usize, item.column as usize)
+        // The first character of the line the item starts on (its name is further right).
+        let first = item.line as usize;
+        let indent = st.tabs.active().and_then(|d| d.with_text(|t| t.buffer.line(first).len() - t.buffer.line(first).trim_start().len()));
+        (first, indent.unwrap_or(0))
     } else {
         let last = item.end_line as usize;
         let width = st.tabs.active().and_then(|d| d.with_text(|t| t.buffer.line(last).len())).unwrap_or(0);

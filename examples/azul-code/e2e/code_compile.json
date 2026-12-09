@@ -1,0 +1,163 @@
+[
+  {
+    "name": "azul_code_compile_loop",
+    "description": "AzCode's compile loop on the sample: Cargo Check from the palette's command ends with exit 0 and no errors; a file with a type error is saved and checked, the error is counted and First Error opens its place. Pictures: 1 the check that passed, 2 the error found.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "azcode_command",
+        "command": "open-sample"
+      },
+      {
+        "op": "azcode_wait_index"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.index",
+        "equals": "ready"
+      },
+      {
+        "op": "azcode_open",
+        "key": "src/main.rs"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.file",
+        "equals": "src/main.rs"
+      },
+      {
+        "op": "azcode_command",
+        "command": "cargo-check"
+      },
+      {
+        "op": "azcode_wait_run"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run",
+        "equals": "ended"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_exit",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_errors",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_command",
+        "contains": "cargo check"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_set_text",
+        "text": "fn main() {\n    let x: i32 = \"a\";\n}\n"
+      },
+      {
+        "op": "azcode_command",
+        "command": "cargo-check"
+      },
+      {
+        "op": "azcode_wait_run"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run",
+        "equals": "ended"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_errors",
+        "at_least": 1
+      },
+      {
+        "op": "azcode_command",
+        "command": "first-error"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.file",
+        "equals": "src/main.rs"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.line",
+        "equals": 1
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_set_text",
+        "text": "//! A tiny program to edit.\n\nuse std::collections::BTreeMap;\n\n/// Counts the words of `text`.\nfn word_counts(text: &str) -> BTreeMap<String, usize> {\n    let mut counts = BTreeMap::new();\n    for word in text.split_whitespace() {\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\nfn main() {\n    let text = \"the quick brown fox jumps over the lazy dog\";\n    /* the counts, most frequent first */\n    let mut counts: Vec<(String, usize)> = word_counts(text).into_iter().collect();\n    counts.sort_by(|a, b| b.1.cmp(&a.1));\n    for (word, n) in counts.iter().take(3) {\n        println!(\"{word}: {n}\");\n    }\n}\n"
+      },
+      {
+        "op": "azcode_command",
+        "command": "save"
+      },
+      {
+        "op": "wait",
+        "ms": 800,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.dirty",
+        "equals": false
+      }
+    ]
+  }
+]
