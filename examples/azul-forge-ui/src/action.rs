@@ -122,6 +122,7 @@ pub enum Action {
     /// Show all repositories of the Git page, or only the first ones.
     ToggleAllRepos,
     /// Look again at what failed.
+    Retry,
     /// Open the sign-in of the account the source strip names.
     SignIn,
 }
