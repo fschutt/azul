@@ -85,6 +85,7 @@ tested: AzERP                # dll_tests (money, depreciation schedules, record 
 tested: AzWorkspace            # dll_tests (the update source setting and its empty state, the jobs, the install plan)
 tested: azul-routing         # dll_tests (the routing tiles' format and manifest, the cache, A*, the generator, transit, navigation, GNSS; no libazul)
 tested: azul-fonts-calmet    # dll_tests (the packed Calmet UI faces unpack into fonts the parser reads; no libazul)
+tested: azul-codeindex      # "Run azul-codeindex tests" (the scanners, the index, the queries and the diagnostics parsers; std only, reads the real css/ and core/ files)
 tested: azul-srcgate        # "Run azul-srcgate tests (the source gates)" (the gates read the apps' crates and fail when a rule is broken or a counted allowance moved; tests/ci_gate.rs pins the step)
 
 # ── the Azlin engine's crates (no libazul): the step "Run the Azlin engine crates' tests" of dll_tests

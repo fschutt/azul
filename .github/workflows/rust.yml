@@ -1189,6 +1189,15 @@ jobs:
           cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-srcgate-tests.txt
 
+      # The code index inside AzCode: the scanners of Rust and Go, the persistent index, the
+      # queries and the parsers of compiler diagnostics. Std only, no libazul. Its tests also read
+      # the real files of css/ and core/ and expect no unclosed group in any of them.
+      - name: Run azul-codeindex tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-codeindex --no-fail-fast 2>&1 | tee azul-codeindex-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-codeindex-tests.txt
+
       # The client-side compression azul-storage seals: deflate rebuilt bit for bit, Lepton,
       # the codecs, and the format 1 golden vectors that must decode forever.
       - name: Run azlin-preflate and azlin-compress tests
