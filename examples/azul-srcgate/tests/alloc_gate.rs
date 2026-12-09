@@ -31,6 +31,10 @@ const ROOTS: &[Root] = &[
         min_files: 30,
     },
     Root {
+        dir: "examples/azul-storage-azul/src",
+        min_files: 5,
+    },
+    Root {
         dir: "examples/azlin-compress/src",
         min_files: 10,
     },

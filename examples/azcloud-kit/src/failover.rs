@@ -963,7 +963,7 @@ impl Node {
 }
 
 /// What a start may take from a node list kept on disk (`honour`: a build that may take the
-/// routes of its layers - a TEST build, [`azul_appkit::anchors::layers_honoured`]): all of it in
+/// routes of its layers - a TEST build, [`azul_appkit_config::anchors::layers_honoured`]): all of it in
 /// a test build, the HINTS of it ([`Node::as_hint`]) in a shipped one. A cache file is no
 /// authority over where a drive's signed requests go: the node's URL and its iroh id and sockets
 /// come from the token server's answer of this process, which replaces the list at the first

@@ -26,6 +26,10 @@ const ROOTS: &[Root] = &[
         dir: "examples/azul-storage/src",
         min_files: 30,
     },
+    Root {
+        dir: "examples/azul-storage-azul/src",
+        min_files: 5,
+    },
 ];
 
 fn rules() -> Vec<Rule> {

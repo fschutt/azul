@@ -275,7 +275,7 @@ fn iroh_dialer() -> Option<Arc<dyn azcloud_kit::IrohDialer>> {
     #[cfg(feature = "os-keyring")]
     let dialer: Option<Arc<dyn azcloud_kit::IrohDialer>> = Some(Arc::new(
         |target: &azcloud_kit::IrohTarget, relay: Option<&str>| {
-            azul_storage::azul_iroh::dial(&target.id, &target.addrs, relay)
+            azul_storage_azul::azul_iroh::dial(&target.id, &target.addrs, relay)
         },
     ));
     #[cfg(not(feature = "os-keyring"))]

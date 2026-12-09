@@ -31,10 +31,7 @@ use azul::{
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
 };
 use azul_appkit::l10n::{t, t_args, t_label, Arg, Phrase, Text};
-use azul_storage::{
-    azul_keyring::azlin_keyring,
-    keyring::Asking,
-    crypto::{
+use azul_storage::{keyring::Asking, crypto::{
         contacts::{
             contact_from_text, contact_text, open_share, read_share, request_from_text,
             request_text, safety_number, seal_reply, seal_share, share_recipient, CodeShare,
@@ -43,9 +40,8 @@ use azul_storage::{
         device::{forget_request_key, load_contact_key, new_contact_key, request_key},
         keys::{MemberPublic, RecoveryCode},
         Zeroizing,
-    },
-    time::now_unix,
-};
+    }, time::now_unix};
+use azul_storage_azul::{azul_keyring::azlin_keyring};
 
 use crate::{
     encryption::{Dialog, EncryptionJob},
@@ -1107,7 +1103,7 @@ fn request_name(drive_id: &str) -> &str {
 
 /// The one drive the code's findable key belongs to (POST /v1/recovery/lookup).
 fn lookup_drive(code: &RecoveryCode, token_url: &str) -> Result<String, String> {
-    let transport = azul_storage::azul_transport::AzulTransport::azlin(crate::USER_AGENT);
+    let transport = azul_storage_azul::azul_transport::AzulTransport::azlin(crate::USER_AGENT);
     let server = azcloud_kit::TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
     let key = crate::recovery_keys::findable_key_of(code);
     let found = server

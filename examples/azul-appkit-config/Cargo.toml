@@ -1,0 +1,52 @@
+[package]
+name = "azul-appkit-config"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The shared config of the Azlin apps, without any window: the config file and its sections
+    (`azlin_config`), the build's anchors (the update root key, the endpoints, the test-hooks
+    gate), the per-user data layout (`data`), the command-line switches (`args`), and the
+    phrases a program says (`phrase`). It is the part of azul-appkit that azcloud-kit and the
+    command lines link. It does not depend on libazul, so the storage engine can sit under
+    libazul without a cycle. azul-appkit re-exports every module under its old path.
+"""
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+azul-storage = { path = "../azul-storage" }
+# The update root key (`anchors`): a key is checked as the updater will read it, so a constant or a
+# test config that is no minisign key is an error here and not at the first update. In the tree
+# through azul-layout's `updater`; no dependencies of its own.
+minisign-verify = "0.2"
+# The roots the shared config's `trust` section names, as certificates (feature `trust`):
+# azul's own TrustRoots, for a process without libazul (the Azlin Bridge, the command line).
+azul-core = { path = "../../core", default-features = false, features = ["std", "tls-roots"], optional = true }
+# The PEM lists TrustRoots takes (azul-css's StringVec, under azul-core already).
+azul-css = { path = "../../css", default-features = false, optional = true }
+
+[features]
+default = []
+# `TrustPems::certificates_pem`: the trust section's roots for a TLS client of a process that
+# links no libazul (an app with libazul asks azul's `TrustRoots` itself).
+trust = ["dep:azul-core", "dep:azul-css"]
+# The anchors of a TEST build (`anchors`): a shipped build believes the keys and addresses compiled
+# into it and nothing else; with this feature the update root key, the allow-unsigned choice and
+# the endpoints may also come from the shared config, the environment and the switches, as before.
+# The E2E builds and the unit tests of the apps that need a local stack turn it on
+# (`--features azul-appkit/test-hooks`); a build for users never does.
+test-hooks = []
+
+[dev-dependencies]
+# The one temporary folder for tests (azul_storage::testing::TempDir).
+azul-storage = { path = "../azul-storage", features = ["testing"] }
+# Throwaway roots for the trust section's tests (azul-core's tls_testing). Tests only.
+azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }
+azul-css = { path = "../../css", default-features = false }
+
+[lib]
+name = "azul_appkit_config"
+path = "src/lib.rs"

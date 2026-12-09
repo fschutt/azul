@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use azul_forge::accounts::{GrantStore, IndexFile};
 use azul_forge::credential::{parse_request, Action, Helper, Silence, MAX_BYTES};
-use azul_storage::azul_keyring::azlin_keyring;
+use azul_storage_azul::azul_keyring::azlin_keyring;
 use azul_storage::keyring::Asking;
 
 fn main() {

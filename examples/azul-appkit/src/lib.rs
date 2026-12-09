@@ -115,17 +115,16 @@
 //! `cargo test -p azul-appkit`.
 
 pub mod about;
-pub mod anchors;
-pub mod args;
+// The shared config, in a crate of its own so that libazul can contain the storage engine
+// (see azul-appkit-config's description). The modules keep their paths here.
+pub use azul_appkit_config::{anchors, args, azlin_config, data, phrase};
 pub mod arrive;
-pub mod azlin_config;
 pub mod client_health;
 pub mod command_bar_rules;
 pub mod command_line_rules;
 pub mod css;
 #[cfg(feature = "app")]
 pub mod csv;
-pub mod data;
 pub mod docs;
 pub mod edit_line_rules;
 #[cfg(feature = "app")]
@@ -143,7 +142,6 @@ pub mod migrate;
 pub mod notice_rules;
 pub mod oauth_clients;
 pub mod options;
-pub mod phrase;
 pub mod qr;
 pub mod rail_budget_rules;
 pub mod settings;

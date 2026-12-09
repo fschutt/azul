@@ -18,7 +18,7 @@
 # highest version seen, the lowest signing-key generation it accepts).
 #
 # THE ROOT KEY SIGNS NOTHING BUT KEY STATEMENTS, and only on a machine that is not the build
-# server. Its public half is compiled into the app (examples/azul-appkit/src/anchors.rs,
+# server. Its public half is compiled into the app (examples/azul-appkit-config/src/anchors.rs,
 # UPDATE_ROOT_KEYS for the Azlin apps; `AppConfig.updates.root_public_key` for any other).
 # The signing key does the day-to-day work and can be rotated by a new statement with a higher
 # `generation`. Four commands, so that no run of one of them can do what only another may:
@@ -61,7 +61,7 @@
 #      key policy asks for (RELEASES.md: two of three shares) - losing the root key means a new
 #      binary for every user; leaking it means an attacker appoints their own signing key.
 #   2. Put the public half (`root.pub`'s second line) into UPDATE_ROOT_KEYS in
-#      examples/azul-appkit/src/anchors.rs - the current key and, while one is being replaced,
+#      examples/azul-appkit-config/src/anchors.rs - the current key and, while one is being replaced,
 #      the next - and rebuild. Until then every build says "updates are not available in this
 #      build", on purpose.
 #   3. On the build machine: `init-signing`. Carry its signing.pub to the offline machine; there:
@@ -249,7 +249,7 @@ ROOT key pair written to $KEYS_DIR.
     key statements only (\`statement\`), about once a year. Losing it means a new binary for
     every user; leaking it lets an attacker appoint their own signing key.
   * Put the PUBLIC key into the app. The Azlin apps: UPDATE_ROOT_KEYS in
-    examples/azul-appkit/src/anchors.rs. Any other app: AppConfig.updates.root_public_key.
+    examples/azul-appkit-config/src/anchors.rs. Any other app: AppConfig.updates.root_public_key.
 
         $(pub_b64 "$ROOT_PUB")
 
@@ -320,7 +320,7 @@ keys_dir_is_safe
 # switches, and `memory-keyring` keeps the Azlin keyring in a map of the process, so every drive key is
 # gone at exit. cargo unifies features across a workspace build, so a binary can be one by accident.
 # Such a build holds a marker, `AZLIN-BUILD-MARKER:<feature>:` (azul-appkit's and libazul's
-# TEST_HOOKS_MARKER, azul-storage's MEMORY_KEYRING_MARKER; scripts/check_no_test_hooks.py): ANY string
+# TEST_HOOKS_MARKER, azul-storage-azul's MEMORY_KEYRING_MARKER; scripts/check_no_test_hooks.py): ANY string
 # that starts with `AZLIN-BUILD-MARKER:` is refused, so a feature that gets its marker tomorrow needs
 # no change here.
 # grep answers 1 for "no such string" and 2 for a file it could not read: only the first is "no marker".
@@ -464,5 +464,5 @@ Publish the manifest at the app's update source, and the artifact at:
 This release is for app "$APP" on platform "$PLATFORM"; publish one manifest (and one artifact)
 per platform. Clients whose compiled-in root key is
   $ROOT_PUB_B64
-will accept it. (The Azlin apps: UPDATE_ROOT_KEYS in examples/azul-appkit/src/anchors.rs.)
+will accept it. (The Azlin apps: UPDATE_ROOT_KEYS in examples/azul-appkit-config/src/anchors.rs.)
 EOF

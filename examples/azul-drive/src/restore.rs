@@ -26,10 +26,8 @@ use std::time::Duration;
 use azcloud_kit::{restore_bucket_as_of, BucketRestore, SharedKeyring, TokenServer};
 use azul::prelude::*;
 use azul_appkit::l10n::{t, Phrase, Text};
-use azul_storage::{
-    azul_transport::AzulTransport,
-    time::{iso8601, parse_iso8601},
-};
+use azul_storage::{time::{iso8601, parse_iso8601}};
+use azul_storage_azul::{azul_transport::AzulTransport};
 
 use crate::{
     actions::now_secs,

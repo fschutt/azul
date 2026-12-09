@@ -19,7 +19,8 @@ publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-storage = { path = "../azul-storage", features = ["azul"] }
+azul-storage = { path = "../azul-storage" }
+azul-storage-azul = { path = "../azul-storage-azul" }
 # The app skeleton: switches, data root, settings, shortcuts, About, UndoHistory.
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # The write queue the PIM apps save through: one save in flight, the newest waiting, and the

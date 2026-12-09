@@ -17,7 +17,8 @@ publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-storage = { path = "../azul-storage", features = ["azul"] }
+azul-storage = { path = "../azul-storage" }
+azul-storage-azul = { path = "../azul-storage-azul" }
 # The Azlin cloud client: Add drive > Buy storage (tiers, test drives, checkouts) and the
 # Azlin drives that refresh their credentials by themselves.
 azcloud-kit = { path = "../azcloud-kit" }
@@ -62,7 +63,8 @@ ctor = "0.2"
 # (`azlin_keyring()`, which `run` and `wrap` build): a map of the process, never the owner's system
 # keychain (the libazul the tests link ignores AZ_KEYRING=memory; X-TESTFIX-AZUL2-4). Dev only:
 # azul-srcgate's memory_keyring_gate refuses the name in any other table.
-azul-storage = { path = "../azul-storage", features = ["testing", "memory-keyring"] }
+azul-storage = { path = "../azul-storage", features = ["testing"] }
+azul-storage-azul = { path = "../azul-storage-azul", default-features = false, features = ["memory-keyring"] }
 # A keyring of a test's own, with locks of its own (`SharedKeyring::with_lock_root`).
 azcloud-kit = { path = "../azcloud-kit", features = ["testing"] }
 # The tests of the sign-in resolve the provider's endpoints from an environment of their own; a

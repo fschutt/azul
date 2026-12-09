@@ -1,9 +1,9 @@
-//! [`DocumentTree`] over azul's `Documents`, for the apps. Feature `azul`.
+//! [`DocumentTree`] over azul's `Documents`, for the apps.
 //!
 //! `Documents` is what `CallbackInfo::documents()` hands out: the files and folders the person owns, by locator (a path on a desktop, a
 //! `content://` document of a folder Android granted, a folder iOS granted). Take the handle in a callback, make an
-//! [`AzulDocuments`] of it, and give a [`crate::saf::SafDrive`] the locator of a granted folder (a `Place` of `Documents::places()`):
-//! the folder is a [`crate::Drive`] like any other.
+//! [`AzulDocuments`] of it, and give a [`azul_storage::saf::SafDrive`] the locator of a granted folder (a `Place` of `Documents::places()`):
+//! the folder is a [`azul_storage::Drive`] like any other.
 //!
 //! Every call blocks until the platform answers (a cloud provider takes seconds): call the drive from an azul `Thread`, never from a
 //! UI callback.
@@ -13,7 +13,7 @@ use azul::{
     file::{DocumentEntry, Documents},
 };
 
-use crate::saf::{DocumentTree, TreeEntry, TreeError};
+use azul_storage::saf::{DocumentTree, TreeEntry, TreeError};
 
 /// The documents of the platform as a [`DocumentTree`].
 pub struct AzulDocuments {

@@ -3,7 +3,8 @@
 
 use std::{path::Path, sync::Arc};
 
-use azul_storage::{azul_transport::AzulTransport, Transport};
+use azul_storage::{Transport};
+use azul_storage_azul::{azul_transport::AzulTransport};
 
 use crate::{
     account::{Account, Protocol, Secret},

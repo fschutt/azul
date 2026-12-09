@@ -1,5 +1,5 @@
 //! Where the token server of this run is, as azul-appkit's shared config resolves it
-//! ([`azul_appkit::azlin_config::resolve_endpoints`], lowest layer first): the profile's
+//! ([`azul_appkit_config::azlin_config::resolve_endpoints`], lowest layer first): the profile's
 //! built-in address (`local` - the local stack - unless something names another profile), the
 //! shared config file's `endpoints` section (`$AZLIN_CONFIG`, else `~/.azlin/config.json`;
 //! `AZLIN_CONFIG=off` reads none), the environment (`AZLIN_TOKEN_URL`, `AZLIN_PROFILE`), the
@@ -7,13 +7,13 @@
 //! hands in its environment and its home folder.
 //!
 //! That is the order of a TEST build (the cargo feature `test-hooks`). A SHIPPED build asks none
-//! of the layers about the token server: it is the live one, [`azul_appkit::anchors::TOKEN_SERVER`],
+//! of the layers about the token server: it is the live one, [`azul_appkit_config::anchors::TOKEN_SERVER`],
 //! because the next refresh sends the drive token wherever the answer says, and a file, a
 //! variable and a switch are all things a same-user process can set (REVIEW K20, P7).
 
 use std::path::Path;
 
-use azul_appkit::azlin_config::{
+use azul_appkit_config::azlin_config::{
     config_path, resolve_endpoints, AzlinConfig, Endpoint, EndpointFlags, Profile, CONFIG_VAR,
 };
 

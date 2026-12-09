@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use azul_appkit::azlin_config::AzlinConfig;
+use azul_appkit_config::azlin_config::AzlinConfig;
 use azul_storage::{testing::TempDir, HttpReply, Method, Transport};
 
 use super::{bundle, fake_s3::FakeS3, Fake, Shared, TOKEN};

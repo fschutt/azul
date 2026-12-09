@@ -34,7 +34,8 @@ azul-workspace-core = { path = "../azul-workspace-core" }
 azlin-deliver = { path = "../azlin-deliver" }
 # The transport the discovery of a DNS provider sends its HTTPS calls through (azul's client; a worker
 # thread only).
-azul-storage = { path = "../azul-storage", features = ["azul"] }
+azul-storage = { path = "../azul-storage" }
+azul-storage-azul = { path = "../azul-storage-azul" }
 # The stand-in services of a `--sample` run and of the pictures: the Cloudflare API on a virtual network, written from the
 # public documentation. A run for users never calls them (`ws_fakes`); the crate has no libazul and no socket.
 azul-workspace-testbeds = { path = "../azul-workspace-testbeds" }
