@@ -77,6 +77,15 @@ def metric(name, value):
 
 # ---- reading the processes ----
 
+def parse_cputime(text):
+    """Seconds of a `ps` cputime: "0:12.34" (macOS: minutes:seconds.hundredths), "1:02:03" or "1-02:03:04" (days, hours)."""
+    days, _, rest = text.rpartition("-")
+    seconds = 0.0
+    for part in rest.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds + (86400 * int(days) if days else 0)
+
+
 def process_use(pid):
     """(cpu seconds, resident KiB) of a process, or None."""
     try:
@@ -89,11 +98,7 @@ def process_use(pid):
                 rss = int(re.search(r"VmRSS:\s+(\d+)", f.read()).group(1))
             return cpu, rss
         out = subprocess.run(["ps", "-o", "rss=,cputime=", "-p", str(pid)], capture_output=True, text=True).stdout.split()
-        parts = out[1].replace(".", ":").split(":")
-        seconds = 0.0
-        for p in parts[:3]:
-            seconds = seconds * 60 + float(p)
-        return seconds, int(out[0])
+        return parse_cputime(out[1]), int(out[0])
     except (OSError, ValueError, IndexError, AttributeError):
         return None
 

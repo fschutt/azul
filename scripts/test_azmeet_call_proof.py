@@ -7,7 +7,6 @@ decoding a camera, how the delay and the rates are read from two reports. The pr
 
 import os
 import sys
-import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -80,6 +79,14 @@ class Reading(unittest.TestCase):
         found, held = proof.sealed_on_service(service, ["Hello Ben", "nonsense"])
         self.assertEqual(found, {"Hello Ben": False, "nonsense": True})
         self.assertGreaterEqual(held, 1)
+
+
+class Clocks(unittest.TestCase):
+    def test_the_cpu_time_of_ps_is_minutes_and_seconds_not_seconds_and_hundredths(self):
+        self.assertAlmostEqual(proof.parse_cputime("0:12.34"), 12.34)
+        self.assertAlmostEqual(proof.parse_cputime("2:05.50"), 125.5)
+        self.assertAlmostEqual(proof.parse_cputime("1:02:03"), 3723.0)
+        self.assertAlmostEqual(proof.parse_cputime("1-00:00:30"), 86430.0)
 
 
 if __name__ == "__main__":
