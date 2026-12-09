@@ -281,8 +281,8 @@ fn the_step_reads_the_folder_and_the_cap_from_the_settings_of_its_window() {
     assert!(error(3).contains("is refused"), "{}", report(&rows));
     assert!(error(4).contains("unknown parameter 'min_byte'"), "a typo'd bound asserts nothing and says so: {}", report(&rows));
 
-    // A cap of ten bytes: the text at the end of the long file is out of reach, and the answer says why.
-    let capped = run(&settings_with(Some(dir.clone()), Some(10)), steps.clone());
+    // A cap of fifteen bytes (the first step's text is 15 long): the text at the end of the long file is out of reach, and the answer says why.
+    let capped = run(&settings_with(Some(dir.clone()), Some(15)), steps.clone());
     let red: Vec<usize> = capped.iter().filter(|row| row.1 != "pass").map(|row| row.0).collect();
     assert_eq!(red, vec![2, 3, 4, 5], "{}", report(&capped));
     assert!(capped[5].2.clone().unwrap_or_default().contains("in the part read"), "{}", report(&capped));
