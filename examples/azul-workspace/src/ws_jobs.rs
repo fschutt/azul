@@ -16,9 +16,9 @@ use azul::{
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
 use azworkspace_core::{
-    admin_model::{self, ConnectPath, Install, StepStatus, Workspace},
+    admin_model::{self, ConnectPath, Install, Mailbox, Page, StepStatus, Workspace},
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
-    checks::{Check, Level},
+    checks::{Check, Fix, Level},
     cloudflare::{Cloudflare, Endpoints, Written, Zone},
     dns_writer::{CloudflareWriter, DnsWriter, Wanted},
     dns_records::{Expected, MailSpec, State},
@@ -83,6 +83,12 @@ pub(crate) enum WsJob {
     /// Look at the running mail server: from inside (service, ports, disk, certificate) and from here
     /// (whether the mail ports answer). It changes nothing.
     Health { server: String, target: Target, domain: String, services: Services },
+    /// Do what a fix says on the server (start the service again, open the ports, ask for the
+    /// certificate). The look at the server follows.
+    ServerFix { server: String, fix: Fix, target: Target, domain: String, services: Services },
+    /// Make the mailbox `local@domain` on the server. The server makes the password; the answer
+    /// carries it once.
+    MakeMailbox { target: Target, domain: String, local: String, services: Services },
     /// Ask for the newest published version of the mail program (a conditional request to the
     /// project's public release list; nothing of the user is sent). `previous` is the last answer,
     /// `store` the file it is kept in (none in a sample run).
@@ -116,6 +122,8 @@ impl WsJob {
             WsJob::HostCheck { .. } => "host-check",
             WsJob::Install { .. } => "install",
             WsJob::Health { .. } => "health",
+            WsJob::ServerFix { .. } => "server-fix",
+            WsJob::MakeMailbox { .. } => "make-mailbox",
             WsJob::Releases { .. } => "releases",
             WsJob::Facts { .. } => "facts",
             WsJob::LookInstall { .. } => "look-install",
@@ -163,6 +171,10 @@ pub(crate) enum WsResult {
     HostChecked { server: String, result: Result<HostCheck, Words>, at: u64 },
     /// The look at the running server ended.
     Healthy { server: String, result: Result<Box<Health>, Words>, at: u64 },
+    /// A fix ran on the server.
+    Fixed { server: String, fix: Fix, result: Result<(), Words>, at: u64 },
+    /// A mailbox was made, or why not. The password is the one the server made: it is shown once.
+    MailboxMade { domain: String, local: String, result: Result<Option<Secret>, Words> },
     /// The answer about the newest published version, or the reason there is none.
     Released { refresh: Box<Refresh> },
     /// What a server said about its versions and its system.
@@ -280,6 +292,40 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
         install: Box::new(entry.install.clone()),
         services: ws.services.clone(),
     })
+}
+
+/// The job that runs `fix` on `server`: it needs the key and the confirmed code of the server.
+pub(crate) fn fix_job(ws: &Ws, server: &str, fix: Fix) -> Option<WsJob> {
+    ws.workspace.server(server)?.host_key.as_ref()?;
+    Some(WsJob::ServerFix { server: server.to_string(), fix, target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services.clone() })
+}
+
+/// The job that makes the mailbox of `local@domain` on `server`.
+pub(crate) fn mailbox_job(ws: &Ws, server: &str, domain: &str, local: &str) -> Option<WsJob> {
+    ws.workspace.server(server)?.host_key.as_ref()?;
+    Some(WsJob::MakeMailbox { target: target_of(ws, server)?, domain: domain.to_string(), local: local.to_string(), services: ws.services.clone() })
+}
+
+/// The server that holds the mail of `domain`: the one the domain names, else the one of the first
+/// setup, else the first one that is a mail server.
+pub(crate) fn mail_server_of(ws: &Ws, domain: &str) -> Option<String> {
+    let named = ws.workspace.domain(domain).and_then(|d| d.mail_server.clone());
+    let setup = ws.workspace.onboarding.server.clone();
+    let first = ws.workspace.servers.iter().find(|s| s.roles.contains(&admin_model::ServerRole::Mail)).map(|s| s.id.clone());
+    named.or(setup).or(first)
+}
+
+/// What a fix does on the server.
+fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limits: &Limits) -> Result<(), Words> {
+    let spec = Spec::new(domain, stalwart_plan::Release::default(), limits)?;
+    let ssh = services.ssh.as_ref();
+    match fix {
+        Fix::RestartService => stalwart_ssh::restart(ssh, target, limits),
+        Fix::OpenPorts => stalwart_ssh::open_ports(ssh, target, &spec, limits).map(|_| ()),
+        // the authority writes to this address about the certificate; postmaster is the one every domain has
+        Fix::GetCertificate => stalwart_ssh::enable_certificate(ssh, target, &spec, &format!("postmaster@{}", spec.domain), limits).map(|_| ()),
+        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain => Err(Words::new("azworkspace-fix-not-here")),
+    }
 }
 
 /// The job that asks for the newest published version of the mail program.
@@ -464,6 +510,14 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
                 .and_then(|spec| stalwart_ssh::health(services.ssh.as_ref(), &target, &spec, services.reach.as_ref(), limits))
                 .map(Box::new);
             WsResult::Healthy { server, result, at: now() }
+        }
+        WsJob::ServerFix { server, fix, target, domain, services } => {
+            let result = server_fix(&services, &target, &domain, fix, limits);
+            WsResult::Fixed { server, fix, result, at: now() }
+        }
+        WsJob::MakeMailbox { target, domain, local, services } => {
+            let result = stalwart_ssh::create_mailbox(services.ssh.as_ref(), &target, &domain, &local, None, limits);
+            WsResult::MailboxMade { domain, local, result }
         }
         WsJob::Releases { previous, store, services } => {
             let at = now();
@@ -650,6 +704,53 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
         }
         WsResult::Installed { server, domain, install, result } => installed(ws, &server, &domain, *install, result),
+        WsResult::Fixed { server, fix, result, at } => match result {
+            Ok(()) => {
+                let words = Words::new(match fix {
+                    Fix::RestartService => "azworkspace-fix-done-restart",
+                    Fix::OpenPorts => "azworkspace-fix-done-open-ports",
+                    _ => "azworkspace-fix-done-certificate",
+                });
+                if fix == Fix::GetCertificate && !ws.cert_asked.contains(&server) {
+                    ws.cert_asked.push(server.clone());
+                }
+                ws.log(at, words.clone());
+                ws.notice = Some(words);
+                // the look at the server shows what the fix changed
+                let mut next = Next::nothing();
+                next.jobs.extend(health_job(ws, &server));
+                next
+            }
+            Err(words) => {
+                ws.log(at, words.clone());
+                ws.notice = Some(words);
+                Next::nothing()
+            }
+        },
+        WsResult::MailboxMade { domain, local, result } => {
+            let address = format!("{local}@{domain}");
+            let made = match result {
+                Ok(Some(secret)) => {
+                    // the password is shown once, in the sheet, and kept nowhere
+                    ws.sheet = Sheet::Password { address: address.clone(), password: secret.expose().to_string() };
+                    Mailbox::Yes
+                }
+                Ok(None) => Mailbox::Failed(Words::new("azworkspace-mailbox-no-password").arg("address", &address)),
+                Err(words) => Mailbox::Failed(words),
+            };
+            match &made {
+                Mailbox::Failed(words) => ws.notice = Some(words.clone()),
+                _ => ws.log(now(), Words::new("azworkspace-mailbox-made-log").arg("address", &address)),
+            }
+            let made_now = made == Mailbox::Yes;
+            if let Some(person) = ws.workspace.people.iter_mut().find(|p| p.local_part == local && p.domain == domain) {
+                person.mailbox = made;
+            }
+            if made_now && ws.onboarding_open && ws.workspace.onboarding.page == Page::FirstAddress {
+                ws.workspace.onboarding.next();
+            }
+            Next::save()
+        }
         WsResult::Released { refresh } => {
             let Refresh { cache, state } = *refresh;
             ws.releases = Releases { cache: (cache != ReleaseCache::default()).then_some(cache), last: Some(state) };

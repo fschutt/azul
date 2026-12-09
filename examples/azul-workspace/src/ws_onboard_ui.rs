@@ -20,8 +20,8 @@ use crate::{
     storage,
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
-    ws_dns,
-    ws_look::{self, button, controls, dot, field, heading, idle_button, muted, plain, pressable, primary, primary_text},
+    ws_certificate, ws_dns,
+    ws_look::{self, button, code, controls, dot, field, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_onboard::{self, Quick},
     ws_servers, ws_sheet, Manager,
 };
@@ -208,19 +208,57 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             let domain = ws.workspace.onboarding.domain.clone();
             let records = ws.workspace.domain(&domain).map(|d| d.records.clone()).unwrap_or_default();
             let (found, all) = ws_dns::tally(&records);
-            vec![
+            let mut rows = vec![
                 plain(&t_args("azworkspace-ob-waiting-tally", &[("found", Arg::from(found)), ("all", Arg::from(all))])),
-                controls(vec![primary(app, "azworkspace-adv-check", "workspace-ob-check", Act::LookNow(domain))]),
-            ]
+                controls(vec![primary(app, "azworkspace-adv-check", "workspace-ob-check", Act::LookNow(domain.clone()))]),
+            ];
+            rows.extend(ws_certificate::card_of(ws, app, &domain));
+            rows
         }
-        Page::FirstAddress => vec![controls(vec![
-            field(app, Field::FirstAddress, &ws.drafts.first_address, "azworkspace-ob-first-label", "azworkspace-ob-first-placeholder", "workspace-ob-first", "gap: 3px; flex-grow: 1;"),
-        ])],
+        Page::FirstAddress => {
+            let domain = ws.workspace.onboarding.domain.as_str();
+            let local = ws.drafts.first_address.split('@').next().unwrap_or_default().trim().to_ascii_lowercase();
+            let mut rows = vec![controls(vec![
+                field(app, Field::FirstAddress, &ws.drafts.first_address, "azworkspace-ob-first-label", "azworkspace-ob-first-placeholder", "workspace-ob-first", "gap: 3px; flex-grow: 1;"),
+            ])];
+            if !local.is_empty() {
+                rows.push(plain(&t_args("azworkspace-ob-first-preview", &[("address", Arg::from(format!("{local}@{domain}")))])).with_id("workspace-ob-first-preview"));
+            }
+            rows.push(muted(&t("azworkspace-ob-first-password")));
+            rows
+        }
         Page::Done => {
             let domain = ws.workspace.onboarding.domain.as_str();
-            vec![plain(&t_args("azworkspace-ob-done-text", &[("domain", Arg::from(domain))]))]
+            let mut rows = vec![plain(&t_args("azworkspace-ob-done-text", &[("domain", Arg::from(domain))]))];
+            rows.extend(sign_in(ws, domain));
+            rows
         }
     }
+}
+
+/// How to sign in with a mail app: the server, the ports and the user name. The password is the one
+/// shown once when the mailbox was made.
+fn sign_in(ws: &Ws, domain: &str) -> Vec<Dom> {
+    let first = &ws.workspace.onboarding.first_address;
+    if first.is_empty() || !ws.workspace.people.iter().any(|p| p.local_part == *first && p.mailbox == azworkspace_core::admin_model::Mailbox::Yes) {
+        return Vec::new();
+    }
+    let host = azworkspace_core::dns_records::mail_host(domain);
+    let line = |label: &str, value: &str, id: &str| pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", vec![muted(&t(label)), code(value)]).with_id(id);
+    vec![
+        heading(&t("azworkspace-ob-signin-title")),
+        muted(&t("azworkspace-ob-signin-lead")),
+        pieces::column(
+            "gap: 4px;",
+            vec![
+                line("azworkspace-ob-signin-user", &format!("{first}@{domain}"), "workspace-ob-signin-user"),
+                line("azworkspace-ob-signin-server", &host, "workspace-ob-signin-server"),
+                line("azworkspace-ob-signin-imap", "993", "workspace-ob-signin-imap"),
+                line("azworkspace-ob-signin-smtp", "465", "workspace-ob-signin-smtp"),
+            ],
+        ),
+        muted(&t("azworkspace-ob-signin-password")),
+    ]
 }
 
 /// Back, Next and Stop for now under a page.
@@ -253,6 +291,13 @@ fn blocked(ws: &Ws, page: Page) -> Option<&'static str> {
     match page {
         Page::Goal if ws.workspace.onboarding.goal.is_none() => Some("azworkspace-ob-goal-needed"),
         Page::WebAddress => crate::ws_picker::blocked(ws),
+        Page::Waiting => {
+            let domain = ws.workspace.onboarding.domain.as_str();
+            let ready = ws.workspace.domain(domain).is_some_and(|d| !d.records.is_empty() && azworkspace_core::dns_records::required_ready(&d.records));
+            (!ready).then_some("azworkspace-ob-waiting-needed")
+        }
+        Page::FirstAddress if ws.running > 0 => Some("azworkspace-busy"),
+        Page::FirstAddress if ws.drafts.first_address.trim().is_empty() => Some("azworkspace-ob-first-empty"),
         Page::Key if ws.pending_key.is_none() && ws.workspace.onboarding.server.is_none() => Some("azworkspace-server-needs-key"),
         Page::Install => {
             let done = ws

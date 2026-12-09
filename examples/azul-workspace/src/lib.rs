@@ -33,6 +33,7 @@ mod storage_tests;
 mod wizard;
 mod ws;
 mod ws_actions;
+mod ws_certificate;
 mod ws_cloudflare;
 mod ws_dns;
 mod ws_domains;

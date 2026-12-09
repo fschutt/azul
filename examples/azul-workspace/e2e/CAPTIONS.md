@@ -47,7 +47,7 @@ The page for a domain you manage yourself, on a desktop window (1280 x 800, flor
 
 ## workspace_desktop_mail
 
-The Mail section on a desktop window (1280 x 800, flora): the people with their address and whether the mailbox is made, the steps to mail that works (the next one marked), and the health of the mail server.
+The Mail section on a desktop window (1280 x 800, flora): the people with their address and whether the mailbox is made (a mailbox that is not made has Make the mailbox, one that is made has New password), the steps to mail that works (the next one marked), and the health of the mail server.
 
 1. Mailboxes: the people, the one whose mailbox is not made yet marked, and Add a person
 2. Set up: the steps in order, the finished ones done, the next one marked with its button
@@ -91,6 +91,14 @@ A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, fl
 1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
 2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
 3. The lines are added, the old line was replaced, and the lines are read back from the name servers
+
+## workspace_desktop_certificate
+
+The certificate of the mail server on a desktop window (1280 x 800, flora): on the names page of a domain whose lines are all there, a card says that mail programs trust the server only with a certificate and offers Get the certificate. Then the wait while the server asks (a real certificate takes a minute or two, with Look again), and then the look that finds it: the certificate is valid.
+
+1. The lines are there: the card offers Get the certificate
+2. The server was told to ask: the card says it takes a minute or two and offers Look again
+3. The look found a real certificate: the card says it is valid
 
 ## workspace_desktop_first_setup
 
@@ -156,7 +164,7 @@ The page for a domain you manage yourself, on the phone's layout (Pixel 8, 412 x
 
 ## workspace_phone_mail
 
-The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people with their address and whether the mailbox is made, the steps to mail that works (the next one marked), and the health of the mail server.
+The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people with their address and whether the mailbox is made (a mailbox that is not made has Make the mailbox, one that is made has New password), the steps to mail that works (the next one marked), and the health of the mail server.
 
 1. Mailboxes: the people, the one whose mailbox is not made yet marked, and Add a person
 2. Set up: the steps in order, the finished ones done, the next one marked with its button
@@ -200,6 +208,14 @@ A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412
 1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
 2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
 3. The lines are added, the old line was replaced, and the lines are read back from the name servers
+
+## workspace_phone_certificate
+
+The certificate of the mail server on the phone's layout (Pixel 8, 412 x 915, flora): on the names page of a domain whose lines are all there, a card says that mail programs trust the server only with a certificate and offers Get the certificate. Then the wait while the server asks (a real certificate takes a minute or two, with Look again), and then the look that finds it: the certificate is valid.
+
+1. The lines are there: the card offers Get the certificate
+2. The server was told to ask: the card says it takes a minute or two and offers Look again
+3. The look found a real certificate: the card says it is valid
 
 ## workspace_phone_first_setup
 

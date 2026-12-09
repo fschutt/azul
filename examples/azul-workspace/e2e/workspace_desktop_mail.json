@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_mail",
-    "description": "The Mail section on a desktop window (1280 x 800, flora): the people with their address and whether the mailbox is made, the steps to mail that works (the next one marked), and the health of the mail server.",
+    "description": "The Mail section on a desktop window (1280 x 800, flora): the people with their address and whether the mailbox is made (a mailbox that is not made has Make the mailbox, one that is made has New password), the steps to mail that works (the next one marked), and the health of the mail server.",
     "only_on": [
       "linux",
       "windows",
@@ -58,6 +58,14 @@
       {
         "op": "assert_exists",
         "selector": "#workspace-person-add"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "New password"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       },
       {
         "op": "azworkspace_state"

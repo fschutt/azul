@@ -21,7 +21,7 @@ use azworkspace_core::{
 use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
-    ws_lines::Line,
+    ws_lines::{self, Line},
     ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, frame_page, plain, pressable, primary},
     ws_nav::View,
     ws_domains::ago,
@@ -144,7 +144,13 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
             .iter()
             .map(|check| {
                 let id = format!("workspace-check-{}-{}", server.id, check.id);
-                line_row(&id, check.level, "", &ws_look::say(&check.words), Vec::new())
+                // what the app can do about a line is one press away
+                let end = check
+                    .fix
+                    .and_then(ws_lines::fix_label)
+                    .map(|label| vec![button(app, label, &format!("{id}-fix"), Act::Fix(format!("server:{}:{}", server.id, check.id)))])
+                    .unwrap_or_default();
+                line_row(&id, check.level, "", &ws_look::say(&check.words), end)
             })
             .collect()
     };
@@ -190,7 +196,6 @@ pub(crate) fn step_row(step: StepId, status: &StepStatus) -> Dom {
         vec![
             if matches!(status, StepStatus::Pending) { ws_look::grey_dot() } else { dot(level) },
             pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", words),
-            muted(step.name()),
         ],
     )
 }

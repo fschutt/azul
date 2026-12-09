@@ -93,7 +93,7 @@ fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
                 if !full.programs.is_empty() {
                     parts.push(lines_card(id, "sync", "azworkspace-versions-sync", &full.programs, None));
                 }
-                let (cert, system): (Vec<CardLine>, Vec<CardLine>) = full.system.iter().cloned().partition(|line| is_cert(line));
+                let (cert, system): (Vec<CardLine>, Vec<CardLine>) = full.system.iter().cloned().partition(is_cert);
                 if !system.is_empty() {
                     let command = (facts.updates.unwrap_or(0) > 0 || facts.restart_needed).then(|| command_row(app, id));
                     parts.push(lines_card(id, "system", "azworkspace-versions-system", &system, command));

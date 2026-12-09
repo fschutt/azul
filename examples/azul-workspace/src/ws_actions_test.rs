@@ -471,3 +471,159 @@ fn apply_this_step_runs_one_job_and_check_again_runs_a_look() {
     assert_eq!(jobs(&reduce(&mut ws, Act::ApplyStep(id.clone(), StepId::Firewall))), vec!["apply-step"]);
     assert_eq!(jobs(&reduce(&mut ws, Act::LookInstall(id))), vec!["look-install"]);
 }
+
+// ---- the first address, the mailboxes and the fixes on a server ----
+
+/// The jobs of `effects` run at once, as a worker would; what the answers ask for is run too.
+fn work_through(ws: &mut Ws, effects: Vec<Effect>) -> Vec<&'static str> {
+    let mut queue: Vec<WsJob> = effects.into_iter().filter_map(|e| if let Effect::Job(job) = e { Some(*job) } else { None }).collect();
+    let mut ran = Vec::new();
+    while let Some(job) = queue.pop() {
+        ran.push(job.name());
+        let answer = ws_jobs::run(job, &ws.limits);
+        ws.running = ws.running.saturating_sub(1);
+        queue.extend(ws_jobs::apply(ws, answer).jobs);
+    }
+    ran
+}
+
+#[test]
+fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_the_page_after_opens() {
+    let mut ws = with_confirmed_server();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "Carla@example.org".to_string();
+    let effects = reduce(&mut ws, Act::Next);
+    assert_eq!(jobs(&effects), vec!["make-mailbox"]);
+    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress, "the page waits for the server");
+    work_through(&mut ws, effects);
+    let carla = ws.workspace.people.iter().find(|p| p.address() == "carla@example.org").expect("the person was added");
+    assert_eq!(carla.mailbox, Mailbox::Yes);
+    assert_eq!(carla.role, Role::Owner);
+    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+    assert_eq!(ws.workspace.onboarding.first_address, "carla");
+    match &ws.sheet {
+        Sheet::Password { address, password } => {
+            assert_eq!(address, "carla@example.org");
+            assert_eq!(password, crate::ws_fakes::SAMPLE_PASSWORD);
+        }
+        other => panic!("the password is shown once, not {other:?}"),
+    }
+}
+
+#[test]
+fn the_password_of_a_mailbox_is_in_no_saved_file_and_no_job_name() {
+    let mut ws = with_confirmed_server();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "carla".to_string();
+    let effects = reduce(&mut ws, Act::Next);
+    for effect in &effects {
+        assert!(!format!("{effect:?}").contains(crate::ws_fakes::SAMPLE_PASSWORD));
+    }
+    work_through(&mut ws, effects);
+    let saved = serde_json::to_string(&ws.workspace).expect("the workspace is JSON");
+    assert!(!saved.contains(crate::ws_fakes::SAMPLE_PASSWORD));
+}
+
+#[test]
+fn a_mailbox_that_is_made_lets_the_user_go_on_without_asking_the_server_again() {
+    let mut ws = with_confirmed_server();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "anna".to_string();
+    let effects = reduce(&mut ws, Act::Next);
+    assert!(jobs(&effects).is_empty());
+    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+}
+
+#[test]
+fn an_empty_first_address_asks_for_one_and_runs_nothing() {
+    let mut ws = with_confirmed_server();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "  ".to_string();
+    assert!(jobs(&reduce(&mut ws, Act::Next)).is_empty());
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ob-first-empty"));
+    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress);
+    assert_eq!(ws.running, 0);
+}
+
+#[test]
+fn without_a_server_that_is_ready_the_mailbox_waits_and_the_notice_says_why() {
+    let mut ws = finished();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "carla".to_string();
+    assert!(jobs(&reduce(&mut ws, Act::Next)).is_empty(), "the server has no key");
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-mailbox-needs-server"));
+    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress);
+}
+
+#[test]
+fn a_mailbox_the_server_cannot_make_stays_on_the_page_with_its_reason_and_can_be_tried_again() {
+    let mut ws = with_confirmed_server();
+    ws.services.ssh = std::sync::Arc::new(crate::ws_fakes::UnreachableSsh);
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "carla".to_string();
+    let effects = reduce(&mut ws, Act::Next);
+    work_through(&mut ws, effects);
+    let carla = ws.workspace.people.iter().find(|p| p.local_part == "carla").expect("the person was added");
+    assert!(matches!(carla.mailbox, Mailbox::Failed(_)));
+    assert_eq!(ws.workspace.onboarding.page, Page::FirstAddress);
+    assert!(ws.notice.is_some());
+    assert!(matches!(ws.sheet, Sheet::None), "no password was shown");
+    // the server comes back: the same press makes it
+    ws.services = Services::sample();
+    let effects = reduce(&mut ws, Act::Next);
+    assert_eq!(jobs(&effects), vec!["make-mailbox"]);
+    work_through(&mut ws, effects);
+    assert_eq!(ws.workspace.onboarding.page, Page::Done);
+}
+
+#[test]
+fn a_person_added_on_the_mail_page_gets_the_mailbox_at_once_and_a_new_password_is_one_press() {
+    let mut ws = with_confirmed_server();
+    ws.drafts.person_local = "ben2".to_string();
+    let effects = reduce(&mut ws, Act::AddPerson);
+    assert_eq!(jobs(&effects), vec!["make-mailbox"]);
+    work_through(&mut ws, effects);
+    assert!(ws.workspace.people.iter().any(|p| p.local_part == "ben2" && p.mailbox == Mailbox::Yes));
+    ws.sheet = Sheet::None;
+    let effects = reduce(&mut ws, Act::MakeMailbox("anna@example.org".to_string()));
+    assert_eq!(jobs(&effects), vec!["make-mailbox"]);
+    work_through(&mut ws, effects);
+    assert!(matches!(ws.sheet, Sheet::Password { .. }));
+}
+
+#[test]
+fn a_fix_on_a_server_runs_there_and_a_look_follows_that_shows_what_it_changed() {
+    let mut ws = with_confirmed_server();
+    let id = ws.workspace.servers[0].id.clone();
+    let effects = reduce(&mut ws, Act::ServerFix(id.clone(), Fix::GetCertificate));
+    assert_eq!(jobs(&effects), vec!["server-fix"]);
+    let ran = work_through(&mut ws, effects);
+    assert_eq!(ran, vec!["server-fix", "health"], "the look at the server follows");
+    assert!(ws.cert_asked.contains(&id));
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-fix-done-certificate"));
+    // the look found a real certificate
+    assert!(ws.workspace.servers[0].checks.iter().any(|c| c.id == "certificate" && c.level == azworkspace_core::checks::Level::Ok));
+}
+
+#[test]
+fn a_fix_needs_the_key_of_the_server_and_says_so() {
+    let mut ws = finished();
+    let id = ws.workspace.servers[0].id.clone();
+    assert!(reduce(&mut ws, Act::ServerFix(id, Fix::RestartService)).is_empty());
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-fix-needs-key"));
+}
+
+#[test]
+fn the_button_of_a_line_that_needs_a_fix_on_the_server_runs_it() {
+    let mut ws = with_confirmed_server();
+    ws.workspace.servers[0].checks = vec![azworkspace_core::checks::Check::new("service", azworkspace_core::checks::Level::Fail, Words::new("azworkspace-check-service-stopped").arg("state", "inactive")).fixed_by(Fix::RestartService)];
+    let id = ws.workspace.servers[0].id.clone();
+    let effects = reduce(&mut ws, Act::Fix(format!("server:{id}:service")));
+    assert_eq!(jobs(&effects), vec!["server-fix"]);
+}

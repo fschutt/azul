@@ -14,7 +14,10 @@
 
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -270,10 +273,32 @@ fn openssl_date(seconds: u64) -> String {
     format!("{name} {day:>2} {:02}:{:02}:{:02} {year} GMT", rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
-/// A server that shows one host key and answers the versions script (a sample run installs nothing
-/// and runs no other command).
+/// The password the sample server makes for a mailbox.
+pub(crate) const SAMPLE_PASSWORD: &str = "valve-ocean-31-quiet";
+
+/// A server that shows one host key and answers the few scripts a sample run needs: the versions,
+/// the look at the running server, the list of its domains, a mailbox with a password the server
+/// makes, and the plan that has it ask for its certificate. Any other script is not answered (a
+/// sample run installs nothing). The certificate of the sample server is a temporary one until the
+/// plan was run on it, and a real one after.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SampleSsh;
+pub(crate) struct SampleSsh {
+    certified: Arc<AtomicBool>,
+}
+
+impl SampleSsh {
+    /// What the look at the running server prints.
+    fn health(&self) -> String {
+        let mut text = String::from("SERVICE=active\nREADY=200\nVERSION=Stalwart Mail Server 1.2.4\n");
+        for port in [25, 80, 143, 443, 465, 587, 993, 4190, 8080] {
+            text.push_str(&format!("LISTEN=0.0.0.0:{port} users:((\"stalwart\",pid=1,fd=3))\n"));
+        }
+        text.push_str("DISK_PCT=41\n");
+        text.push_str(if self.certified.load(Ordering::Relaxed) { "CERT_SELF=0\nCERT_FRESH=1\n" } else { "CERT_SELF=1\nCERT_FRESH=1\n" });
+        text.push_str(&format!("DOMAIN={{\"name\":\"{CASE_CONNECT}\",\"id\":\"b\"}}\n"));
+        text
+    }
+}
 
 impl SshTransport for SampleSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
@@ -285,9 +310,39 @@ impl SshTransport for SampleSsh {
     }
 
     fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
+        let said = |stdout: String| Ok(azworkspace_core::ssh::Output { stdout, ..azworkspace_core::ssh::Output::default() });
         if script.contains("AZ-STALWART=") {
-            return Ok(azworkspace_core::ssh::Output { stdout: sample_facts(azul_appkit::update::unix_now()), ..azworkspace_core::ssh::Output::default() });
+            return said(sample_facts(azul_appkit::update::unix_now()));
         }
+        if script.contains("healthz/ready") {
+            return said(self.health());
+        }
+        if script.contains("query Domain") {
+            return said(format!("DOMAIN={{\"name\":\"{CASE_CONNECT}\",\"id\":\"b\"}}\n"));
+        }
+        if script.contains("\"@type\":\"Automatic\"") {
+            self.certified.store(true, Ordering::Relaxed);
+            return said("AZ-STATE=changed\n".to_string());
+        }
+        if script.contains("make_secret") {
+            return said(format!("AZ-SECRET={SAMPLE_PASSWORD}\nAZ-STATE=changed\n"));
+        }
+        Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
+    }
+}
+
+/// A server that cannot be reached: it shows no key and runs nothing.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct UnreachableSsh;
+
+#[cfg(test)]
+impl SshTransport for UnreachableSsh {
+    fn scan_host_key(&self, host: &str, _port: u16) -> Outcome<HostKey> {
+        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
+    }
+
+    fn run(&self, target: &Target, _script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
     }
 }

@@ -11,7 +11,7 @@ use super::*;
 use crate::{
     ws::{Services, Ws},
     ws_actions::{reduce, versions_due, Effect, HEALTH_EVERY_SECS},
-    ws_fakes::{Offline, SAMPLE_NEWEST},
+    ws_fakes::{Offline, UnreachableSsh, SAMPLE_NEWEST},
     ws_jobs::{self, WsJob},
     ws_nav::Section,
 };
@@ -95,24 +95,10 @@ fn a_server_that_cannot_be_reached_is_a_calm_line_with_its_reason() {
     let id = ws.workspace.servers[0].id.clone();
     let job = ws_jobs::facts_job(&ws, &id).expect("a job");
     let WsJob::Facts { target, domain, mut services, .. } = job else { panic!("a facts job") };
-    services.ssh = Arc::new(Unreachable);
+    services.ssh = Arc::new(UnreachableSsh);
     let answer = ws_jobs::run(WsJob::Facts { server: id.clone(), target, domain, services }, &ws.limits);
     ws_jobs::apply(&mut ws, answer);
     assert!(ws.versions[0].facts.is_err());
-}
-
-/// A server that answers nothing.
-#[derive(Debug)]
-struct Unreachable;
-
-impl azworkspace_core::ssh::SshTransport for Unreachable {
-    fn scan_host_key(&self, host: &str, _port: u16) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::HostKey> {
-        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
-    }
-
-    fn run(&self, target: &azworkspace_core::ssh::Target, _script: &str, _timeout: std::time::Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
-        Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
-    }
 }
 
 #[test]

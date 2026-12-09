@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 55] = [
+pub(crate) static SCENES: [&str; 58] = [
     "overview",
     "servers",
     "server-detail",
@@ -59,6 +59,9 @@ pub(crate) static SCENES: [&str; 55] = [
     "names-cloudflare",
     "names-cloudflare-conflict",
     "names-cloudflare-done",
+    "names-certificate",
+    "names-certificate-asked",
+    "names-certificate-done",
     "advanced-table",
     "advanced-zone",
     "mail-people",
@@ -129,6 +132,11 @@ fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.dir = scratch();
     ws.domains = workspace.domains.iter().map(|d| crate::ws::DomainView::new(&d.name)).collect();
     ws.workspace = workspace;
+    // the sample was looked at a few minutes ago, not in the future of the run
+    let now = azul_appkit::update::unix_now();
+    for server in ws.workspace.servers.iter_mut().filter(|server| server.checked_at > now) {
+        server.checked_at = now.saturating_sub(300);
+    }
     ws.section = Section::Overview;
     ws.tab = 0;
     ws.sheet = Sheet::None;
@@ -138,6 +146,7 @@ fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.server_open = None;
     ws.activity.clear();
     ws.drift.clear();
+    ws.cert_asked.clear();
     ws.versions.clear();
     ws.releases = crate::ws::Releases::default();
     ws.versions_at = 0;
@@ -169,6 +178,29 @@ fn press(ws: &mut Ws, act: Act) {
         queue.extend(next.jobs);
     }
     ws.busy = None;
+}
+
+/// The names page of the sample domain, whose lines are all found, with the card of the
+/// certificate: the server was looked at (it shows a temporary certificate), then it was told to ask
+/// (`asked`: the look has not found the real one yet) or the look found it (`done`).
+fn certificate_page(ws: &mut Ws, name: &str) {
+    reset(ws, admin_model::sample());
+    let id = ws.workspace.servers.first_mut().map(|server| {
+        server.key = Some(made_key());
+        server.id.clone()
+    });
+    discover_all(ws);
+    ws.open_section(Section::Domains);
+    ws.tab = 1;
+    ws.domain_open = Some(CASE_CONNECT.to_string());
+    if let Some(id) = id {
+        press(ws, Act::CheckServer(id.clone()));
+        match name {
+            "names-certificate-asked" => ws.cert_asked.push(id),
+            "names-certificate-done" => press(ws, Act::ServerFix(id, azworkspace_core::checks::Fix::GetCertificate)),
+            _ => {}
+        }
+    }
 }
 
 /// The Versions tab after a look at the sample server (the mail program one version behind, notes
@@ -470,6 +502,9 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
         }
         "names-cloudflare" => cloudflare_page(ws),
+        "names-certificate" | "names-certificate-asked" | "names-certificate-done" => {
+            certificate_page(ws, name);
+        }
         "names-cloudflare-conflict" | "names-cloudflare-done" => {
             cloudflare_page(ws);
             ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();

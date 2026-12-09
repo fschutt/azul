@@ -839,6 +839,22 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-ob-first"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-first-preview"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The server makes the password."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-ob-back"
       },
       {
@@ -904,6 +920,30 @@
         "op": "assert_response",
         "path": "result.page",
         "equals": 13
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-signin-user"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-signin-server"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-signin-imap"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-signin-smtp"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Sign in with a mail app"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
       },
       {
         "op": "assert_exists",

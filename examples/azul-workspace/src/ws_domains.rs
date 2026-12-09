@@ -108,7 +108,11 @@ pub(crate) fn ago(at: u64) -> String {
 /// The names page of the open domain.
 fn names(m: &Manager, app: &RefAny) -> Dom {
     match current_domain(&m.ws) {
-        Some(domain) => frame_page("workspace-page-names", names_of(m, app, &domain)),
+        Some(domain) => {
+            let mut parts = names_of(m, app, &domain);
+            parts.extend(crate::ws_certificate::card_of(&m.ws, app, &domain));
+            frame_page("workspace-page-names", parts)
+        }
         None => frame_page(
             "workspace-page-names",
             vec![muted(&t("azworkspace-domains-none")), button(app, "azworkspace-names-back", "workspace-names-back", Act::BackToDomains)],

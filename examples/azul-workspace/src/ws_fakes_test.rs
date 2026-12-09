@@ -80,8 +80,8 @@ fn the_check_reads_back_as_many_records_as_the_sample_dns_holds() {
 }
 
 #[test]
-fn the_sample_server_shows_one_host_key_and_runs_nothing() {
-    let ssh = SampleSsh;
+fn the_sample_server_shows_one_host_key_and_answers_only_the_few_scripts_of_a_sample_run() {
+    let ssh = SampleSsh::default();
     let key = ssh.scan_host_key("203.0.113.10", 22).expect("a host key");
     assert_eq!(key.fingerprint, SAMPLE_FINGERPRINT);
     assert!(SampleReach(true).can_connect("203.0.113.10", 25));

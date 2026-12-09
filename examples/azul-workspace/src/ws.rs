@@ -61,7 +61,7 @@ impl Services {
     /// The stand-ins: nothing leaves this computer.
     pub(crate) fn sample() -> Services {
         Services {
-            ssh: Arc::new(ws_fakes::SampleSsh),
+            ssh: Arc::new(ws_fakes::SampleSsh::default()),
             reach: Arc::new(ws_fakes::SampleReach(true)),
             http: Arc::new(ws_fakes::SampleHttp::default()),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
@@ -363,6 +363,9 @@ pub(crate) struct Ws {
     pub(crate) activity: Vec<Activity>,
     /// The looks at the install, one per server.
     pub(crate) drift: Vec<DriftLook>,
+    /// The servers that were told to ask for their certificate in this run (the card says it takes a
+    /// minute or two until the look finds the real one).
+    pub(crate) cert_asked: Vec<String>,
     /// The looks at the versions, one per server.
     pub(crate) versions: Vec<VersionsLook>,
     /// The newest published version of the mail program.
@@ -423,6 +426,7 @@ impl Ws {
             server_open: None,
             activity: Vec::new(),
             drift: Vec::new(),
+            cert_asked: Vec::new(),
             versions: Vec::new(),
             releases: Releases::default(),
             versions_at: 0,

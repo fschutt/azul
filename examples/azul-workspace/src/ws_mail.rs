@@ -77,7 +77,10 @@ fn mailboxes(m: &Manager, app: &RefAny) -> Dom {
             Mailbox::Failed(why) => (Level::Warn, ws_look::say(why)),
         };
         let id = format!("workspace-person-{}", person.address());
-        children.push(line_row(&id, level, &person.name, &format!("{} - {} - {}", person.address(), t(role_words(person.role)), words), Vec::new()));
+        // a mailbox that is not made is made with one press; one that is made can get a new password
+        let (label, kind) = if person.mailbox == Mailbox::Yes { ("azworkspace-mailbox-new-password", "password") } else { ("azworkspace-mailbox-make", "make") };
+        let end = vec![button(app, label, &format!("{id}-{kind}"), Act::MakeMailbox(person.address()))];
+        children.push(line_row(&id, level, &person.name, &format!("{} - {} - {}", person.address(), t(role_words(person.role)), words), end));
     }
     let has_domain = !ws.workspace.domains.is_empty();
     children.push(card(

@@ -96,3 +96,21 @@ fn the_versions_scenes_show_a_look_and_an_old_answer_when_the_web_is_gone() {
     assert_eq!(state["versions_looked"], 1);
     assert_eq!(state["newest_known"], crate::ws_fakes::SAMPLE_NEWEST);
 }
+
+#[test]
+fn the_certificate_scenes_show_the_button_then_the_wait_then_a_real_certificate() {
+    use crate::ws_certificate::{state, State};
+    let mut ws = window();
+    for (name, wanted) in [("names-certificate", State::Ready), ("names-certificate-asked", State::Asked), ("names-certificate-done", State::Valid)] {
+        scene(&mut ws, name).expect("a scene");
+        assert_eq!(state(&ws, CASE_CONNECT), wanted, "{name}");
+    }
+}
+
+#[test]
+fn the_pages_of_the_first_address_and_of_the_end_show_the_address_and_how_to_sign_in() {
+    let mut ws = window();
+    scene(&mut ws, "onboarding-13").expect("a scene");
+    assert_eq!(ws.workspace.onboarding.first_address, "anna");
+    assert!(ws.workspace.people.iter().any(|p| p.local_part == "anna" && p.mailbox == azworkspace_core::admin_model::Mailbox::Yes));
+}

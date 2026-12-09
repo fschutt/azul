@@ -5,7 +5,7 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{ConnectPath, Goal, Page},
+    admin_model::{ConnectPath, Goal, Mailbox, Page, Role},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
@@ -97,6 +97,10 @@ pub(crate) enum Act {
     // ---- mail ----
     /// Adds the person typed in the fields, with a mailbox to make.
     AddPerson,
+    /// Makes the mailbox of this address on the server (again: it gets a new password).
+    MakeMailbox(String),
+    /// Runs a fix on this server.
+    ServerFix(String, Fix),
     // ---- the first setup ----
     Next,
     Back,
@@ -253,6 +257,11 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
                 out.push(Effect::Save);
             }
         }
+        Page::FirstAddress => {
+            // the page after opens when the server has made the mailbox
+            first_address(ws, out);
+            return;
+        }
         Page::Done => {
             ws.workspace.onboarding.finished = true;
             ws.onboarding_open = false;
@@ -263,6 +272,59 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     ws.workspace.onboarding.next();
     out.push(Effect::Save);
+}
+
+/// Starts the job that makes the mailbox of `local@domain` on the server that holds the mail of the
+/// domain. Without a server that is ready, the notice says so and the person stays without a mailbox.
+fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, out: &mut Vec<Effect>) {
+    let job = ws_jobs::mail_server_of(ws, domain).and_then(|server| ws_jobs::mailbox_job(ws, &server, domain, local));
+    match job {
+        Some(job) => work(ws, "azworkspace-busy-mailbox", job, out),
+        None => ws.notice = Some(Words::new("azworkspace-mailbox-needs-server")),
+    }
+}
+
+/// Runs what a fix says on `server`: the service is started again, the ports are opened, the
+/// certificate is asked for, or the install runs again.
+fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
+    let (job, busy) = match fix {
+        Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
+        _ => (ws_jobs::fix_job(ws, server, fix), "azworkspace-busy-fix"),
+    };
+    match job {
+        Some(job) => work(ws, busy, job, out),
+        None => ws.notice = Some(Words::new("azworkspace-fix-needs-key")),
+    }
+}
+
+/// "Next" on the page of the first address: the person is added (the owner) and the server makes
+/// the mailbox. A mailbox that is made already lets the user go on.
+fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
+    let domain = ws.workspace.onboarding.domain.clone();
+    let local = ws.drafts.first_address.split('@').next().unwrap_or_default().trim().to_ascii_lowercase();
+    if local.is_empty() {
+        ws.notice = Some(Words::new("azworkspace-ob-first-empty"));
+        return;
+    }
+    let made = ws.workspace.people.iter().find(|p| p.local_part == local && p.domain == domain).map(|p| p.mailbox == Mailbox::Yes);
+    match made {
+        Some(true) => {
+            ws.workspace.onboarding.next();
+            out.push(Effect::Save);
+            return;
+        }
+        Some(false) => {}
+        None => match ws.workspace.add_person("", &local, &domain, Role::Owner, &ws.limits) {
+            Ok(added) => ws.notice = added.notes.into_iter().next(),
+            Err(words) => {
+                ws.notice = Some(words);
+                return;
+            }
+        },
+    }
+    ws.workspace.onboarding.first_address.clone_from(&local);
+    out.push(Effect::Save);
+    make_mailbox(ws, &domain, &local, out);
 }
 
 /// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
@@ -396,7 +458,13 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
                 look_at(ws, name, out);
             }
         }
-        crate::ws_lines::Place::Server(_) => ws.open_section(Section::Servers),
+        crate::ws_lines::Place::Server(server) => match line.fix {
+            Some(fix @ (Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain)) => {
+                let server = server.clone();
+                server_fix(ws, &server, fix, out);
+            }
+            _ => ws.open_section(Section::Servers),
+        },
         crate::ws_lines::Place::Mail => ws.open_section(Section::Mail),
         crate::ws_lines::Place::Updates => ws.open_section(Section::Updates),
     }
@@ -713,12 +781,21 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 Ok(added) => {
                     ws.drafts.person_name.clear();
                     ws.drafts.person_local.clear();
+                    let local = local.trim().to_ascii_lowercase();
                     ws.notice = added.notes.into_iter().next();
                     out.push(Effect::Save);
+                    make_mailbox(ws, &domain, &local, &mut out);
                 }
                 Err(words) => ws.notice = Some(words),
             }
         }
+        Act::MakeMailbox(address) => {
+            let person = ws.workspace.people.iter().find(|p| p.address() == address).map(|p| (p.domain.clone(), p.local_part.clone()));
+            if let Some((domain, local)) = person {
+                make_mailbox(ws, &domain, &local, &mut out);
+            }
+        }
+        Act::ServerFix(id, fix) => server_fix(ws, &id, fix, &mut out),
         Act::CheckServer(id) => {
             if let Some(job) = crate::ws_jobs::check_job(ws, &id) {
                 work(ws, "azworkspace-busy-server", job, &mut out);
