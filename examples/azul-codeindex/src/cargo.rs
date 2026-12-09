@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::index::{FastMap, FileRec};
 use crate::model::*;
-use crate::toml::{self, Table, Toml, Value};
+use crate::toml::{self, Toml, Value};
 use crate::walk::{FileEntry, FileKind};
 
 pub const NO_NODE: u32 = u32::MAX;
@@ -116,6 +116,25 @@ pub fn join_rel(dir: &str, p: &str) -> String {
     parts.join("/")
 }
 
+/// `a/b/../c` as `a/c` for absolute or relative paths, without touching the disk.
+pub fn normalize_path(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+pub fn parent_dir_of(rel: &str) -> &str {
+    parent_dir(rel)
+}
+
 fn parent_dir(rel: &str) -> &str {
     match rel.rfind('/') {
         Some(i) => &rel[..i],
@@ -221,6 +240,42 @@ impl<'a> FileSet<'a> {
 /// The target sources of `cargo metadata --no-deps --format-version=1` by manifest path below the
 /// root of the index: (target name, kind, source path below the root).
 pub type JsonTargets = HashMap<String, Vec<(String, TargetKind, String)>>;
+
+/// The targets in the output of `cargo metadata --no-deps --format-version=1`, by manifest path
+/// below `root`. Text that is not that output gives an empty map (the manifests are read instead).
+pub fn targets_from_metadata(text: &str, root: &Path) -> JsonTargets {
+    let mut out: JsonTargets = HashMap::new();
+    let Ok(j) = crate::json::parse(text) else { return out };
+    for p in j.get_arr("packages").unwrap_or(&[]) {
+        let Some(mp) = p.get_str("manifest_path") else { continue };
+        let Ok(rel) = Path::new(mp).strip_prefix(root) else { continue };
+        let Some(rel) = rel.to_str() else { continue };
+        let mut v = Vec::new();
+        for t in p.get_arr("targets").unwrap_or(&[]) {
+            let (Some(name), Some(src)) = (t.get_str("name"), t.get_str("src_path")) else { continue };
+            let Ok(srel) = Path::new(src).strip_prefix(root) else { continue };
+            let Some(srel) = srel.to_str() else { continue };
+            let kinds: Vec<&str> = t.get_arr("kind").unwrap_or(&[]).iter().filter_map(|k| k.as_str()).collect();
+            let has = |k: &str| kinds.iter().any(|x| *x == k);
+            let kind = if has("bin") {
+                TargetKind::Bin
+            } else if has("example") {
+                TargetKind::Example
+            } else if has("test") {
+                TargetKind::Test
+            } else if has("bench") {
+                TargetKind::Bench
+            } else if has("custom-build") {
+                TargetKind::Build
+            } else {
+                TargetKind::Lib
+            };
+            v.push((name.to_string(), kind, srel.replace('\\', "/")));
+        }
+        out.insert(rel.replace('\\', "/"), v);
+    }
+    out
+}
 
 /// Reads the manifests of a root: the crates, their dependencies and their declared targets. The
 /// module trees are built apart (`build_trees`) because they change with every file that comes or goes.

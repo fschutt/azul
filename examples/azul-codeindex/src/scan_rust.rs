@@ -495,7 +495,7 @@ impl<'a> P<'a> {
             return self.n;
         }
         self.depth += 1;
-        let mut result = self.n;
+        let result;
         self.unclosed = until_close;
         loop {
             if j >= self.n {
@@ -925,8 +925,6 @@ impl<'a> P<'a> {
                     b'{' => {
                         let after = self.body(j, parent);
                         if self.unclosed {
-                            result = after;
-                            closed = false;
                             // the inner block gave up at a recovery point: so does this one
                             j = after;
                             self.depth -= 1;
@@ -941,7 +939,6 @@ impl<'a> P<'a> {
                     b'(' | b'[' => {
                         j = self.skip_group(j);
                         if self.unclosed {
-                            result = j;
                             self.depth -= 1;
                             self.in_body = saved_in_body;
                             return j;
@@ -990,9 +987,6 @@ impl<'a> P<'a> {
         self.unclosed = !closed;
         if !closed {
             self.out.notes |= N_UNBALANCED;
-            if result == self.n && j >= self.n {
-                result = self.n;
-            }
         }
         result
     }

@@ -1,6 +1,6 @@
 //! Helpers of the tests: a temporary folder that removes itself and a way to write a tree of files.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct TempDir {
@@ -45,8 +45,4 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
-}
-
-pub fn exists(p: &Path) -> bool {
-    p.exists()
 }

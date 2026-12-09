@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::{self, CacheDrop, CachedFile};
 use crate::cargo::{self, FileSet, JsonTargets, RustMeta};
+use crate::gomod::{self, GoMeta};
 use crate::hash::hash64;
 use crate::limits::*;
 use crate::model::*;
@@ -201,6 +202,8 @@ pub struct Root {
     pub rust: RustMeta,
     /// The targets `cargo metadata` named, when the caller gave its output.
     pub cargo_targets: JsonTargets,
+    /// Go modules, packages and import paths.
+    pub go: GoMeta,
 }
 
 pub struct Index {
@@ -381,6 +384,7 @@ impl Root {
             impls: FastMap::default(),
             rust: RustMeta::default(),
             cargo_targets: JsonTargets::default(),
+            go: GoMeta::default(),
         }
     }
 
@@ -460,6 +464,10 @@ impl Root {
         self.rust = meta;
     }
 
+    pub(crate) fn rebuild_go(&mut self) {
+        self.go = gomod::build(&self.manifests, &self.files);
+    }
+
     fn build_map(&mut self) {
         let n: usize = self.files.iter().map(|f| f.scan.items.len()).sum();
         self.by_name.reserve(n / 4);
@@ -496,6 +504,7 @@ impl Index {
             let root = idx.open_root(ri, roots.len(), r, progress, &mut any_cache);
             idx.roots.push(root);
         }
+        idx.link_crates();
         idx.stats.cold = !any_cache;
         idx.stats.roots = idx.roots.len();
         idx.stats.open_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -503,6 +512,30 @@ impl Index {
         let last = roots.len().saturating_sub(1);
         progress(Progress { root: last, roots: roots.len(), phase: Phase::Ready, done: 0, total: 0 });
         idx
+    }
+
+    /// Connects the path dependencies of every crate to the crates of the index (any root), and the
+    /// dependencies that name a package of the index.
+    pub(crate) fn link_crates(&mut self) {
+        let mut by_dir: HashMap<PathBuf, (u32, u32)> = HashMap::new();
+        let mut by_name: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
+        for (ri, r) in self.roots.iter().enumerate() {
+            for (ci, c) in r.rust.crates.iter().enumerate() {
+                by_dir.insert(cargo::normalize_path(&r.path.join(&c.dir)), (ri as u32, ci as u32));
+                by_name.entry(c.name.clone()).or_default().push((ri as u32, ci as u32));
+            }
+        }
+        for (ri, r) in self.roots.iter_mut().enumerate() {
+            for c in r.rust.crates.iter_mut() {
+                for d in c.deps.iter_mut() {
+                    let by_path = d.path.as_ref().and_then(|p| by_dir.get(&cargo::normalize_path(p)).copied());
+                    d.target = by_path.or_else(|| {
+                        let v = by_name.get(&d.package)?;
+                        v.iter().find(|(r2, _)| *r2 as usize == ri).or_else(|| v.first()).copied()
+                    });
+                }
+            }
+        }
     }
 
     fn open_root(&mut self, ri: usize, nroots: usize, path: &Path, progress: &dyn Fn(Progress), any_cache: &mut bool) -> Root {
@@ -644,8 +677,14 @@ impl Index {
         }
         let tm = Instant::now();
         p(Phase::Meta, 0, 0);
+        if self.opts.use_cargo_metadata {
+            if let Some((_, text)) = self.opts.cargo_metadata.iter().find(|(p, _)| root_key(p) == rp) {
+                root.cargo_targets = cargo::targets_from_metadata(text, &rp);
+            }
+        }
         root.build_map();
         root.rebuild_rust(true);
+        root.rebuild_go();
         self.stats.meta_ms += tm.elapsed().as_secs_f64() * 1000.0;
 
         let changed = !jobs.is_empty() || dropped > 0 || (!cache_file.as_os_str().is_empty() && root.cache_bytes == 0);
@@ -728,7 +767,7 @@ impl Index {
     /// The root that holds `path`, and the path below it.
     pub(crate) fn locate(&self, path: &Path) -> Option<(usize, String)> {
         let mut best: Option<(usize, usize)> = None;
-        let mut check = |p: &Path, best: &mut Option<(usize, usize)>| {
+        let check = |p: &Path, best: &mut Option<(usize, usize)>| {
             for (i, r) in self.roots.iter().enumerate() {
                 if p.starts_with(&r.path) {
                     let l = r.path.as_os_str().len();
@@ -780,9 +819,16 @@ impl Index {
         }
         let hash = hash64(&data, 0);
         let existing = self.roots[ri].by_rel.get(&rel).copied();
+        let rel_for_sig = rel.clone();
         let old_sig = existing.and_then(|fid| {
             let f = &self.roots[ri].files[fid as usize];
-            if f.removed { None } else { Some(cargo::mod_signature(&f.scan)) }
+            if f.removed {
+                None
+            } else if lang == Lang::Rust {
+                Some(cargo::mod_signature(&f.scan))
+            } else {
+                Some(gomod::package_signature(&f.scan))
+            }
         });
         if let Some(fid) = existing {
             let f = &self.roots[ri].files[fid as usize];
@@ -818,10 +864,16 @@ impl Index {
                 root.map_add(fid);
             }
         }
+        let new_fid = root.by_rel.get(&rel_for_sig).copied();
         if lang == Lang::Rust {
-            let new_sig = existing.map(|fid| cargo::mod_signature(&root.files[fid as usize].scan));
+            let new_sig = new_fid.map(|fid| cargo::mod_signature(&root.files[fid as usize].scan));
             if old_sig.is_none() || old_sig != new_sig {
                 root.rebuild_rust(false);
+            }
+        } else {
+            let new_sig = new_fid.map(|fid| gomod::package_signature(&root.files[fid as usize].scan));
+            if old_sig.is_none() || old_sig != new_sig {
+                root.rebuild_go();
             }
         }
     }
@@ -842,7 +894,13 @@ impl Index {
             root.manifests.push(FileEntry { path: path.to_path_buf(), rel, size: m.len(), mtime_ns: walk::mtime_ns(&m), kind });
         }
         root.manifests.sort_by(|a, b| a.rel.cmp(&b.rel));
-        root.rebuild_rust(true);
+        match kind {
+            FileKind::CargoToml => {
+                root.rebuild_rust(true);
+                self.link_crates();
+            }
+            _ => root.rebuild_go(),
+        }
     }
 
     fn remove_file(&mut self, ri: usize, rel: &str) {
@@ -857,6 +915,8 @@ impl Index {
                 f.overlay = false;
                 if lang == Lang::Rust {
                     root.rebuild_rust(false);
+                } else {
+                    root.rebuild_go();
                 }
             }
         }
