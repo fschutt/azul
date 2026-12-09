@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# run.sh <mode>: the measurements of the on-device AI design, on a GitHub runner (scripts/remote.sh run <ref> ubuntu-22.04 'bash examples/azul-localai/bench/run.sh <mode>').
+# Modes: runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
+# Each STEP prints "STEP <name> exit <code>"; read those, not the workflow conclusion. Results are in examples/azul-localai/bench/out.
+set -u
+B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUT="$B/out"; M="$B/models"; mkdir -p "$OUT" "$M"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$B/target}"
+export PATH="$HOME/.local/bin:$PATH"
+step() { n="$1"; shift; echo "---- STEP $n"; "$@"; c=$?; echo "STEP $n exit $c"; return 0; }
+fetch() { python3 -I "$B/py/hf_fetch.py" "$@" | tee -a "$OUT/fetched.jsonl"; }
+pip_needs() { python3 -m pip install --quiet --disable-pip-version-check "$@"; }
+llama_bins() {
+  [ -x "$M/llama/llama-bench" ] && return 0
+  mkdir -p "$M/llama" "$M/llama-x"
+  TAG=b13099   # pinned: the build of 2026-12-09 (releases/latest points to a v1.x tag without binaries)
+  curl -sL -o "$M/llama.tgz" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/llama-$TAG-bin-ubuntu-x64.tar.gz" || return 1
+  echo "llama.cpp $TAG ubuntu-x64: $(sha256sum "$M/llama.tgz")" | tee -a "$OUT/fetched.jsonl"
+  tar -xzf "$M/llama.tgz" -C "$M/llama-x" || return 1
+  d=$(dirname "$(find "$M/llama-x" -name llama-bench -type f | head -1)"); cp -a "$d"/. "$M/llama/"; chmod +x "$M/llama/"*
+  LD_LIBRARY_PATH="$M/llama" "$M/llama/llama-bench" --version 2>&1 | head -3 || true
+}
+qwen_gguf() { # <repo> <file>
+  fetch "$1" main "$2" "$M/gguf"
+}
+cpuinfo() { { grep -m1 'model name' /proc/cpuinfo; nproc; free -m | head -2; } | tee "$OUT/machine.txt"; }
+
+case "${1:-}" in
+runtime-kev)
+  cpuinfo
+  step pip pip_needs onnxruntime onnx tokenizers numpy
+  K=onnx-community/kev-0.6b-ONNX
+  for f in onnx/model_q4.onnx onnx/model_q4.onnx_data onnx/model_q4f16.onnx onnx/model_q4f16.onnx_data tokenizer.json config.json; do step "fetch $f" fetch $K main "$f" "$M/kev/$(dirname "$f" | sed 's/^\.$//')"; done
+  # fetch puts files by basename: the onnx files go to kev/onnx, the rest to kev
+  step ops python3 "$B/py/ops_hist.py" "$M/kev/onnx/model_q4.onnx" "$M/kev/onnx/model_q4f16.onnx"
+  step prep_q4 python3 "$B/py/runtime_prep.py" kev "$M/kev" q4 "$OUT/kev_cases_q4.json"
+  step prep_q4f16 python3 "$B/py/runtime_prep.py" kev "$M/kev" q4f16 "$OUT/kev_cases_q4f16.json"
+  step build_tract bash -c "cd '$B' && cargo build --release --bin kev_tract 2>&1 | tail -40"
+  step tract_q4_t4 "$CARGO_TARGET_DIR/release/kev_tract" "$M/kev/onnx/model_q4.onnx" "$OUT/kev_cases_q4.json" 4
+  step tract_q4_t1 "$CARGO_TARGET_DIR/release/kev_tract" "$M/kev/onnx/model_q4.onnx" "$OUT/kev_cases_q4.json" 1
+  step tract_q4f16_t4 "$CARGO_TARGET_DIR/release/kev_tract" "$M/kev/onnx/model_q4f16.onnx" "$OUT/kev_cases_q4f16.json" 4
+  ls -l "$CARGO_TARGET_DIR/release/kev_tract" | tee "$OUT/kev_tract_size.txt"
+  ;;
+runtime-qwen-gguf)
+  cpuinfo
+  step pip pip_needs tokenizers numpy
+  step llama llama_bins
+  step tok fetch Qwen/Qwen3-0.6B main tokenizer.json "$M/qwen3"
+  step q06k fetch unsloth/Qwen3-0.6B-GGUF main Qwen3-0.6B-Q4_K_M.gguf "$M/gguf"
+  step q06q8 fetch Qwen/Qwen3-0.6B-GGUF main Qwen3-0.6B-Q8_0.gguf "$M/gguf"
+  step q17k fetch unsloth/Qwen3-1.7B-GGUF main Qwen3-1.7B-Q4_K_M.gguf "$M/gguf"
+  step q4bk fetch Qwen/Qwen3-4B-GGUF main Qwen3-4B-Q4_K_M.gguf "$M/gguf"
+  step prompt python3 "$B/py/runtime_prep.py" qwen "$M/qwen3/tokenizer.json" "$OUT/qwen_prompt.json"
+  for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M Qwen3-4B-Q4_K_M; do
+    step "llama-bench $g" bash -c "set -o pipefail; LD_LIBRARY_PATH='$M/llama' '$M/llama/llama-bench' -m '$M/gguf/$g.gguf' -p 300 -n 64 -t 4 -r 3 -o json | tee '$OUT/llama_bench_$g.json'"
+  done
+  step build_candle bash -c "cd '$B' && cargo build --release --bin qwen_candle 2>&1 | tail -40"
+  for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
+    step "candle $g" bash -c "RAYON_NUM_THREADS=4 '$CARGO_TARGET_DIR/release/qwen_candle' '$M/gguf/$g.gguf' '$OUT/qwen_prompt.json' 32 3 | tee '$OUT/candle_$g.jsonl'"
+  done
+  ls -l "$CARGO_TARGET_DIR/release/qwen_candle" | tee "$OUT/qwen_candle_size.txt"
+  ;;
+pins)
+  cpuinfo
+  step pins python3 -I "$B/py/pins.py" "$B/../src/catalog.rs" "$OUT/pins.json"
+  cat "$OUT/pins.json" 2>/dev/null
+  ;;
+kev-graph)
+  cpuinfo
+  step pip pip_needs onnx
+  step f1 fetch onnx-community/kev-0.6b-ONNX main onnx/model_q4.onnx "$M/kev/onnx"
+  step graph python3 "$B/py/kev_graph.py" "$M/kev/onnx/model_q4.onnx"
+  ;;
+runtime-llama)
+  cpuinfo
+  step llama llama_bins
+  step q06k fetch unsloth/Qwen3-0.6B-GGUF main Qwen3-0.6B-Q4_K_M.gguf "$M/gguf"
+  step q06q8 fetch Qwen/Qwen3-0.6B-GGUF main Qwen3-0.6B-Q8_0.gguf "$M/gguf"
+  step q17k fetch unsloth/Qwen3-1.7B-GGUF main Qwen3-1.7B-Q4_K_M.gguf "$M/gguf"
+  step q4bk fetch Qwen/Qwen3-4B-GGUF main Qwen3-4B-Q4_K_M.gguf "$M/gguf"
+  for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M Qwen3-4B-Q4_K_M; do
+    step "llama-bench $g" bash -c "set -o pipefail; LD_LIBRARY_PATH='$M/llama' '$M/llama/llama-bench' -m '$M/gguf/$g.gguf' -p 300 -n 64 -t 4 -r 3 -o json | tee '$OUT/llama_bench_$g.json'"
+  done
+  ;;
+runtime-qwen-onnx)
+  cpuinfo
+  step pip pip_needs onnxruntime onnx tokenizers numpy
+  step tok fetch Qwen/Qwen3-0.6B main tokenizer.json "$M/qwen3"
+  Q=onnx-community/Qwen3-0.6B-ONNX
+  step f_q4f16 fetch $Q main onnx/model_q4f16.onnx "$M/qonnx"
+  step f_q4 fetch $Q main onnx/model_q4.onnx "$M/qonnx"
+  step f_cpuint4 fetch $Q main onnxruntime/cpu_and_mobile/cpu-int4-kld-block-128/model.onnx "$M/qonnx-cpu"
+  step ops python3 "$B/py/ops_hist.py" "$M/qonnx/model_q4f16.onnx" "$M/qonnx/model_q4.onnx" "$M/qonnx-cpu/model.onnx"
+  step prompt python3 "$B/py/runtime_prep.py" qwen "$M/qwen3/tokenizer.json" "$OUT/qwen_prompt.json"
+  step ort_q4f16 python3 "$B/py/qwen_ort.py" "$M/qonnx/model_q4f16.onnx" "$OUT/qwen_prompt.json" 32 8 128 "$OUT/ort_q4f16.json"
+  step ort_q4 python3 "$B/py/qwen_ort.py" "$M/qonnx/model_q4.onnx" "$OUT/qwen_prompt.json" 32 8 128 "$OUT/ort_q4.json"
+  step build_tract bash -c "cd '$B' && cargo build --release --bin qwen_tract 2>&1 | tail -40"
+  step tract_q4f16 "$CARGO_TARGET_DIR/release/qwen_tract" "$M/qonnx/model_q4f16.onnx" "$OUT/qwen_prompt.json" 32 4 8 128 f16 "$OUT/tract_q4f16.json"
+  step tract_q4 "$CARGO_TARGET_DIR/release/qwen_tract" "$M/qonnx/model_q4.onnx" "$OUT/qwen_prompt.json" 32 4 8 128 f32 "$OUT/tract_q4.json"
+  ls -l "$CARGO_TARGET_DIR/release/qwen_tract" | tee "$OUT/qwen_tract_size.txt"
+  ;;
+mail-kev)
+  cpuinfo
+  step pip pip_needs onnxruntime tokenizers numpy
+  K=onnx-community/kev-0.6b-ONNX
+  step f1 fetch $K main onnx/model_q4.onnx "$M/kev/onnx"
+  step f2 fetch $K main onnx/model_q4.onnx_data "$M/kev/onnx"
+  step f3 fetch $K main tokenizer.json "$M/kev"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step eval_q4 python3 "$B/py/mail_eval.py" --mails "$OUT/mail_synth.jsonl" --rules "$B/data/mail_rules.json" --engine kev --model-dir "$M/kev" --variant q4 --out "$OUT/mail_kev_q4.json"
+  ;;
+mail-qwen-*)
+  size="${1#mail-qwen-}"
+  cpuinfo
+  step llama llama_bins
+  case "$size" in
+    0.6b) R=unsloth/Qwen3-0.6B-GGUF; F=Qwen3-0.6B-Q4_K_M.gguf; LIM=0;;
+    1.7b) R=unsloth/Qwen3-1.7B-GGUF; F=Qwen3-1.7B-Q4_K_M.gguf; LIM=0;;
+    4b) R=Qwen/Qwen3-4B-GGUF; F=Qwen3-4B-Q4_K_M.gguf; LIM=200;;
+  esac
+  step fetch fetch $R main $F "$M/gguf"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step eval timeout 100m python3 "$B/py/mail_eval.py" --mails "$OUT/mail_synth.jsonl" --rules "$B/data/mail_rules.json" --engine llama --server "$M/llama/llama-server" --gguf "$M/gguf/$F" --limit $LIM --out "$OUT/mail_qwen_$size.json"
+  ;;
+meet-*)
+  size="${1#meet-}"
+  cpuinfo
+  step llama llama_bins
+  case "$size" in
+    0.6b) R=unsloth/Qwen3-0.6B-GGUF; F=Qwen3-0.6B-Q4_K_M.gguf; N=12;;
+    1.7b) R=unsloth/Qwen3-1.7B-GGUF; F=Qwen3-1.7B-Q4_K_M.gguf; N=12;;
+    4b) R=Qwen/Qwen3-4B-GGUF; F=Qwen3-4B-Q4_K_M.gguf; N=6;;
+    none) R=""; F=none; N=12;;
+  esac
+  [ -n "$R" ] && step fetch fetch $R main $F "$M/gguf"
+  step ami bash -c "curl -sL -o '$M/ami.zip' https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip && echo 'b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d  $M/ami.zip' | sha256sum -c -"
+  step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
+  G="$M/gguf/$F"; [ "$F" = none ] && G=none
+  step eval timeout 105m python3 "$B/py/meet_eval.py" --meetings "$M/ami" --server "$M/llama/llama-server" --gguf "$G" --count $N --out "$OUT/meet_$size.json"
+  ;;
+*)
+  echo "unknown mode ${1:-}"; exit 2;;
+esac
+echo "ALL DONE"
