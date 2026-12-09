@@ -7,6 +7,7 @@
 
 use azul_codeindex::limits::Limits;
 use azul_codeindex::model::*;
+use azul_codeindex::scan_go::GoScanner;
 use azul_codeindex::scan_rust::RustScanner;
 use azul_codeindex::walk::*;
 use std::path::PathBuf;
@@ -19,10 +20,11 @@ struct Args {
     threads: Vec<usize>,
     reps: usize,
     cut: bool,
+    go_oracle: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { root: PathBuf::from("."), ext: "rs".into(), threads: vec![1, 2, 4, 8], reps: 3, cut: false };
+    let mut a = Args { root: PathBuf::from("."), ext: "rs".into(), threads: vec![1, 2, 4, 8], reps: 3, cut: false, go_oracle: None };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -44,6 +46,10 @@ fn parse_args() -> Args {
                 a.reps = v.get(i).and_then(|x| x.parse().ok()).unwrap_or(3);
             }
             "--cut" => a.cut = true,
+            "--go-oracle" => {
+                i += 1;
+                a.go_oracle = v.get(i).map(PathBuf::from);
+            }
             other => eprintln!("unknown argument {}", other),
         }
         i += 1;
@@ -51,7 +57,7 @@ fn parse_args() -> Args {
     a
 }
 
-fn scan_all(files: &[FileEntry], threads: usize, lim: &Limits) -> (usize, usize, u64) {
+fn scan_all(files: &[FileEntry], threads: usize, lim: &Limits, go: bool) -> (usize, usize, u64) {
     let next = AtomicUsize::new(0);
     let items = AtomicUsize::new(0);
     let bytes = AtomicUsize::new(0);
@@ -60,6 +66,7 @@ fn scan_all(files: &[FileEntry], threads: usize, lim: &Limits) -> (usize, usize,
         for _ in 0..threads {
             std::thread::Builder::new().stack_size(8 << 20).spawn_scoped(s, || {
                 let mut sc = RustScanner::new();
+                let mut gsc = GoScanner::new();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     if i >= files.len() {
@@ -67,7 +74,7 @@ fn scan_all(files: &[FileEntry], threads: usize, lim: &Limits) -> (usize, usize,
                     }
                     match std::fs::read(&files[i].path) {
                         Ok(data) => {
-                            let f = sc.scan(&data, lim);
+                            let f = if go { gsc.scan(&data, lim) } else { sc.scan(&data, lim) };
                             items.fetch_add(f.items.len(), Ordering::Relaxed);
                             bytes.fetch_add(data.len(), Ordering::Relaxed);
                         }
@@ -97,16 +104,16 @@ fn main() {
     let files: Vec<FileEntry> = w.files.into_iter().filter(|f| f.kind == want).collect();
     let total: u64 = files.iter().map(|f| f.size).sum();
     println!("what=walk root={} files={} bytes={} ms={:.1} notes={}", a.root.display(), files.len(), total, walk_ms, w.notes.len());
-    if want != FileKind::Rust {
-        println!("what=skip reason=only the Rust scanner exists yet");
-        return;
+    let go = want == FileKind::Go;
+    if let Some(o) = &a.go_oracle {
+        compare_go(o, &lim);
     }
     for &th in &a.threads {
         let mut ms = Vec::new();
         let mut items = 0;
         for _ in 0..a.reps {
             let t = Instant::now();
-            let (it, _by, _fail) = scan_all(&files, th, &lim);
+            let (it, _by, _fail) = scan_all(&files, th, &lim, go);
             ms.push(t.elapsed().as_secs_f64() * 1000.0);
             items = it;
         }
@@ -120,6 +127,7 @@ fn main() {
     let texts: Vec<Vec<u8>> = files.iter().filter_map(|f| std::fs::read(&f.path).ok()).collect();
     {
         let mut sc = RustScanner::new();
+        let mut gsc = GoScanner::new();
         let mut ms = Vec::new();
         let mut unbalanced = 0usize;
         let mut items = 0usize;
@@ -128,7 +136,7 @@ fn main() {
             unbalanced = 0;
             items = 0;
             for d in &texts {
-                let f = sc.scan(d, &lim);
+                let f = if go { gsc.scan(d, &lim) } else { sc.scan(d, &lim) };
                 items += f.items.len();
                 if f.notes & N_UNBALANCED != 0 {
                     unbalanced += 1;
@@ -140,7 +148,7 @@ fn main() {
         let by: usize = texts.iter().map(|d| d.len()).sum();
         println!("what=scan_cpu threads=1 files={} items={} ms_median={:.1} mb_per_s={:.1} unbalanced_files={}", texts.len(), items, m, by as f64 / 1e6 / (m / 1000.0), unbalanced);
     }
-    if a.cut {
+    if a.cut && !go {
         // each file cut at a pseudo-random byte: every item that ended before the cut must be found
         let mut sc = RustScanner::new();
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
@@ -172,5 +180,98 @@ fn main() {
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         println!("what=cut files={} items_expected={} items_found={} recall_pct={:.3} ms={:.1}", files_cut, expected, found, 100.0 * found as f64 / expected.max(1) as f64, ms);
+    }
+}
+
+/// Compares the declarations of the Go scanner with the lines of `goast -dump` (the oracle).
+fn compare_go(oracle: &std::path::Path, lim: &Limits) {
+    use std::collections::{BTreeMap, HashMap};
+    let text = std::fs::read_to_string(oracle).unwrap_or_default();
+    let mut want: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut bad: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for l in text.lines() {
+        let p: Vec<&str> = l.split('\t').collect();
+        if p.first() == Some(&"ERR") && p.len() > 1 {
+            bad.insert(p[1].to_string());
+        } else if p.first() == Some(&"D") && p.len() >= 6 {
+            want.entry(p[1].to_string()).or_default().push(format!("{}|{}|{}|{}", p[2], p[3], p[4], p[5]));
+        }
+    }
+    // files without declarations are not in `want`; list the files of the oracle from the lines only
+    let mut sc = GoScanner::new();
+    let (mut total, mut matched, mut missing, mut extra) = (0usize, 0usize, 0usize, 0usize);
+    let mut by_kind: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    let mut shown = 0;
+    for (path, lines) in &want {
+        if bad.contains(path) {
+            continue;
+        }
+        let Ok(data) = std::fs::read(path) else { continue };
+        let f = sc.scan(&data, lim);
+        let mut got: Vec<String> = Vec::new();
+        for it in &f.items {
+            let name = f.strings.text(it.name);
+            let line = it.line + 1;
+            let parent = if it.parent != NO_PARENT { f.strings.text(f.items[it.parent as usize].name) } else { String::new() };
+            let kind = match it.kind {
+                Kind::Fn => "func",
+                Kind::Method => "method",
+                Kind::Struct => "struct",
+                Kind::Interface => "interface",
+                Kind::TypeAlias => "alias",
+                Kind::TypeDef => "typedef",
+                Kind::Const => "const",
+                Kind::Var => "var",
+                Kind::IfaceMethod => "imethod",
+                Kind::Field if it.has(F_EMBEDDED) => "embedded",
+                Kind::Field => "field",
+                _ => continue,
+            };
+            let parent = if it.kind == Kind::Method { f.strings.text(it.extra) } else { parent };
+            got.push(format!("{}|{}|{}|{}", kind, name, line, parent));
+        }
+        for u in &f.uses {
+            got.push(format!("import|{}|{}|", f.strings.text(u.path), u.line + 1));
+        }
+        let mut w = lines.clone();
+        w.sort();
+        got.sort();
+        total += w.len();
+        let (mut i, mut j) = (0, 0);
+        while i < w.len() || j < got.len() {
+            let c = if i >= w.len() { std::cmp::Ordering::Greater } else if j >= got.len() { std::cmp::Ordering::Less } else { w[i].cmp(&got[j]) };
+            match c {
+                std::cmp::Ordering::Equal => {
+                    matched += 1;
+                    by_kind.entry(w[i].split('|').next().unwrap_or("").to_string()).or_default().0 += 1;
+                    i += 1;
+                    j += 1;
+                }
+                std::cmp::Ordering::Less => {
+                    missing += 1;
+                    by_kind.entry(w[i].split('|').next().unwrap_or("").to_string()).or_default().1 += 1;
+                    if shown < 25 {
+                        println!("what=go_diff file={} missing={}", path, w[i]);
+                        shown += 1;
+                    }
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    extra += 1;
+                    by_kind.entry(got[j].split('|').next().unwrap_or("").to_string()).or_default().2 += 1;
+                    if shown < 25 {
+                        println!("what=go_diff file={} extra={}", path, got[j]);
+                        shown += 1;
+                    }
+                    j += 1;
+                }
+            }
+        }
+    }
+    println!("what=go_oracle files={} declarations={} matched={} missing={} extra={} match_pct={:.4}", want.len(), total, matched, missing, extra, 100.0 * matched as f64 / total.max(1) as f64);
+    let mut kinds: Vec<_> = by_kind.into_iter().collect();
+    kinds.sort();
+    for (k, (m, mi, ex)) in kinds {
+        println!("what=go_oracle_kind kind={} matched={} missing={} extra={}", k, m, mi, ex);
     }
 }

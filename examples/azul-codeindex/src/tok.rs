@@ -20,6 +20,8 @@ pub enum T {
     DotDot,
     /// A doc comment that documents the item after it (`///`, `/** */`). Go: every comment.
     DocOuter,
+    /// Go: `:=`
+    Define,
     /// A doc comment that documents the item it sits in (`//!`, `/*! */`).
     DocInner,
     /// The rest of a line longer than the cap, or a byte that belongs to no token.

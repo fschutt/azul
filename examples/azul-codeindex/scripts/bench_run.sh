@@ -33,5 +33,23 @@ timed() {
 }
 echo "runner: $(uname -sm) cpus=$( (nproc 2>/dev/null || sysctl -n hw.ncpu) ) mem=$( (free -m 2>/dev/null | awk '/Mem:/ {print $2 "MB"}') || true )"
 step build_bench cargo build -r -p azul-codeindex --examples
-step scan_azul_rust timed "$BIN/bench" --root "$TREE" --threads 1,2,4,8 --reps 5 --cut
-step syn_azul_rust timed "$BIN/bench_syn" --root "$TREE" --threads 1,2,4,8 --reps 3 --cut
+if [ "${BENCH_RUST:-1}" = 1 ]; then
+  step scan_azul_rust timed "$BIN/bench" --root "$TREE" --threads 1,2,4,8 --reps 5 --cut
+  step syn_azul_rust timed "$BIN/bench_syn" --root "$TREE" --threads 1,2,4,8 --reps 3 --cut
+fi
+
+# Go: the scanner against go/parser on big trees. The trees are cloned next to the checkout.
+if [ "${BENCH_GO:-1}" = 1 ]; then
+  WORK="${RUNNER_TEMP:-/tmp}/codeindex-go"
+  mkdir -p "$WORK"
+  step go_version go version
+  step goast_build bash -c "cd examples/azul-codeindex/scripts/goast && go build -o '$WORK/goast' ."
+  for repo in kubernetes/kubernetes etcd-io/etcd; do
+    name="$(basename "$repo")"
+    step "clone_$name" bash -c "[ -d '$WORK/$name' ] || git clone -q --depth 1 https://github.com/$repo '$WORK/$name'"
+    for j in 1 2 4 8; do
+      step "goparser_${name}_j$j" "$WORK/goast" -root "$WORK/$name" -j "$j" $( [ "$j" = 4 ] && echo "-dump $WORK/$name.oracle" )
+    done
+    step "scan_go_$name" timed "$BIN/bench" --root "$WORK/$name" --ext go --threads 1,2,4,8 --reps 5 --go-oracle "$WORK/$name.oracle"
+  done
+fi
