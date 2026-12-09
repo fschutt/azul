@@ -115,6 +115,7 @@ dependencies = [
  "azul-storage",
  "azul-termkit",
  "chrono",
+ "ctor",
  "gix",
  "serde",
  "serde_json",
