@@ -138,11 +138,11 @@ The Groups tab of the People section on a desktop window (1280 x 800, flora): th
 
 The Permissions tab of the People section on a desktop window (1280 x 800, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the eight things in a group, and the four notes
 
 ## workspace_desktop_people_sheets
 
-What lies over the People section on a desktop window (1280 x 800, flora), as dialogs: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, the question before a group is deleted, and the list of what removing a person takes with it before anything is done.
+What lies over the People section on a desktop window (1280 x 800, flora), as dialogs: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived and never deleted.
 
 1. One group in a sheet: its buttons, its members and its rules
 2. One person in a sheet: the role, the groups, what the role allows, and Remove this person
@@ -151,8 +151,7 @@ What lies over the People section on a desktop window (1280 x 800, flora), as di
 5. Move Sales: the top level and every group, the ones that cannot take it say why, Engineering is picked
 6. The rules of the Docs team, read only: what holds and where it comes from, with the rule that is held back marked
 7. The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked
-8. Delete the empty Old pilot: one question and a red button
-9. Remove Dora: every step listed before anything is done, the warning, and a red button
+8. Remove Dora: every step listed before anything is done, the warning, and a red button
 
 ## workspace_desktop_runners
 
@@ -349,11 +348,11 @@ The Groups tab of the People section on the phone's layout (Pixel 8, 412 x 915, 
 
 The Permissions tab of the People section on the phone's layout (Pixel 8, 412 x 915, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the eight things in a group, and the four notes
 
 ## workspace_phone_people_sheets
 
-What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, the question before a group is deleted, and the list of what removing a person takes with it before anything is done.
+What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived and never deleted.
 
 1. One group in a sheet: its buttons, its members and its rules
 2. One person in a sheet: the role, the groups, what the role allows, and Remove this person
@@ -362,8 +361,7 @@ What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flo
 5. Move Sales: the top level and every group, the ones that cannot take it say why, Engineering is picked
 6. The rules of the Docs team, read only: what holds and where it comes from, with the rule that is held back marked
 7. The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked
-8. Delete the empty Old pilot: one question and a red button
-9. Remove Dora: every step listed before anything is done, the warning, and a red button
+8. Remove Dora: every step listed before anything is done, the warning, and a red button
 
 ## workspace_phone_runners
 

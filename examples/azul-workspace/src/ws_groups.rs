@@ -34,8 +34,6 @@ pub(crate) enum GroupSheet {
     New { parent: Option<String>, rename: Option<String> },
     /// Move a group under another.
     Move { group: String },
-    /// Delete an empty group: asked once.
-    Delete { group: String },
     /// The rules that hold for a group: read on a phone, set when `edit`.
     Rules { group: String, edit: bool },
     /// What it takes to remove a person, before it is done.
@@ -85,7 +83,6 @@ pub(crate) enum PeopleAct {
     PickTarget(Option<String>),
     MoveGroup(String),
     Archive { group: String, archive: bool },
-    DeleteGroup(String),
     /// The project ends in this many days from today (`None`: no end).
     SetEnd { group: String, days: Option<u32> },
     Rule(PolicyField, Option<RuleValue>),
@@ -157,10 +154,13 @@ impl Ws {
     }
 }
 
-/// The name of a group in the words of the window ("everyone" has none of its own).
+/// The name of a group in the words of the window ("everyone" has none of its own, and a group
+/// may have no name at all: the registry keeps the name sealed and optional).
 pub(crate) fn group_name(group: &Group) -> String {
     if group.kind == GroupKind::Everyone {
         t("azworkspace-groups-everyone-name")
+    } else if group.name.trim().is_empty() {
+        t("azworkspace-groups-unnamed")
     } else {
         group.name.clone()
     }
@@ -438,17 +438,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
             let result = ws.workspace.set_group_state(&c, &group, state).map(|()| Vec::new());
             worked(ws, result, out);
-        }
-        PeopleAct::DeleteGroup(id) => {
-            let above = ws.workspace.groups.get(&id).and_then(|g| g.parent.clone());
-            let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
-            let result = ws.workspace.delete_group(&c, &id).map(|()| Vec::new());
-            if worked(ws, result, out) {
-                ws.groups_ui.group = above;
-                ws.sheet = Sheet::None;
-            } else {
-                back_to(ws, Some(&id));
-            }
         }
         PeopleAct::SetEnd { group, days } => {
             let c = GroupCtx { actor: &actor, today, limits: &ws.limits };

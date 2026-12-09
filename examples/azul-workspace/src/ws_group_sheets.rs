@@ -1,6 +1,6 @@
 //! The sheets of the People section: one group or one person (a phone's page for it), the forms
-//! that put a person into a group, make or rename a group, move a group, set its rules, the
-//! question before a group is deleted, and the list of what removing a person takes with it.
+//! that put a person into a group, make or rename a group, move a group, set its rules, and the
+//! list of what removing a person takes with it. A group is archived, never deleted.
 //!
 //! One content for both forms: a phone draws it as a bottom sheet, a desktop as a dialog. Each
 //! form stops at the model's answer: a refusal is shown inside the sheet, in the words the model
@@ -37,7 +37,6 @@ pub(crate) fn name(sheet: &GroupSheet) -> &'static str {
         GroupSheet::New { rename: None, .. } => "group-new",
         GroupSheet::New { rename: Some(_), .. } => "group-rename",
         GroupSheet::Move { .. } => "group-move",
-        GroupSheet::Delete { .. } => "group-delete",
         GroupSheet::Rules { edit: false, .. } => "group-rules",
         GroupSheet::Rules { edit: true, .. } => "group-rules-edit",
         GroupSheet::Offboard { .. } => "offboard",
@@ -55,7 +54,6 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str,
             new_or_rename(ws, app, parent.as_deref(), rename.as_deref()),
         ),
         GroupSheet::Move { group } => ("azworkspace-groups-sheet-move", move_to(ws, app, group)),
-        GroupSheet::Delete { group } => ("azworkspace-groups-sheet-delete", delete(ws, app, group)),
         GroupSheet::Rules { group, edit } => ("azworkspace-groups-sheet-rules", rules(ws, app, group, *edit)),
         GroupSheet::Offboard { address } => ("azworkspace-groups-sheet-offboard", offboard(ws, app, address)),
     };
@@ -70,10 +68,9 @@ pub(crate) fn said(ws: &Ws) -> Option<Dom> {
 }
 
 /// "Cancel" and the button that does it. A phone's "Cancel" goes back to the group.
-fn foot(app: &RefAny, back: Option<&str>, label: &str, id: &str, go: Act, dangerous: bool) -> Dom {
+fn foot(app: &RefAny, back: Option<&str>, label: &str, id: &str, go: Act) -> Dom {
     let cancel = button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", act(PeopleAct::Back(back.map(str::to_string))));
-    let ok = if dangerous { danger(app, label, id, go) } else { primary(app, label, id, go) };
-    controls(vec![cancel, ok])
+    controls(vec![cancel, primary(app, label, id, go)])
 }
 
 /// The name of a group, or what stands for one that is gone.
@@ -169,7 +166,7 @@ fn add(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
     if let Some(days) = until {
         rows.push(muted(&t_args("azworkspace-groups-until-on", &[("date", Arg::from(ws_groups::date_words(today.saturating_add(days))))])));
     }
-    rows.push(foot(app, Some(group_id), "azworkspace-groups-add-go", "workspace-group-add-go", act(PeopleAct::AddMember(group_id.to_string())), false));
+    rows.push(foot(app, Some(group_id), "azworkspace-groups-add-go", "workspace-group-add-go", act(PeopleAct::AddMember(group_id.to_string()))));
     rows
 }
 
@@ -205,7 +202,7 @@ fn new_or_rename(ws: &Ws, app: &RefAny, parent: Option<&str>, rename: Option<&st
         rows.push(muted(&t("azworkspace-groups-kinds-note")));
     }
     let label = if rename.is_some() { "azworkspace-groups-rename-go" } else { "azworkspace-groups-new-go" };
-    rows.push(foot(app, back, label, "workspace-group-save", act(PeopleAct::SaveGroup), false));
+    rows.push(foot(app, back, label, "workspace-group-save", act(PeopleAct::SaveGroup)));
     rows
 }
 
@@ -295,7 +292,7 @@ fn move_to(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
     if let Some(target) = &chosen {
         rows.extend(loosened(ws, group_id, target.as_deref()));
     }
-    rows.push(foot(app, Some(group_id), "azworkspace-groups-move-go", "workspace-group-move-go", act(PeopleAct::MoveGroup(group_id.to_string())), false));
+    rows.push(foot(app, Some(group_id), "azworkspace-groups-move-go", "workspace-group-move-go", act(PeopleAct::MoveGroup(group_id.to_string()))));
     rows
 }
 
@@ -314,15 +311,6 @@ fn loosened(ws: &Ws, group_id: &str, target: Option<&str>) -> Vec<Dom> {
         lines.push(muted(&t_args("azworkspace-groups-move-preview-more", &[("count", Arg::from(pairs.len() - SHOWN))])));
     }
     vec![pieces::column("gap: 3px; padding: 8px 10px; border-radius: 6px; background: rgba(217, 164, 0, 0.18);", lines).with_id("workspace-group-move-preview")]
-}
-
-// ---- delete a group ----
-
-fn delete(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&t_args("azworkspace-groups-delete-title", &[("group", Arg::from(name_of(ws, group_id)))])), plain(&t("azworkspace-groups-delete-lead"))];
-    rows.extend(said(ws));
-    rows.push(foot(app, Some(group_id), "azworkspace-groups-delete-go", "workspace-group-delete-go", act(PeopleAct::DeleteGroup(group_id.to_string())), true));
-    rows
 }
 
 // ---- the rules ----

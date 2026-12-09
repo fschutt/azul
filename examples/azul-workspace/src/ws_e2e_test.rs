@@ -176,7 +176,6 @@ fn the_people_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
         ("sheet-group-move", "group-move"),
         ("sheet-group-rules", "group-rules"),
         ("sheet-group-rules-edit", "group-rules-edit"),
-        ("sheet-group-delete", "group-delete"),
         ("sheet-offboard", "offboard"),
     ] {
         scene(&mut ws, scene_name).expect("a scene");

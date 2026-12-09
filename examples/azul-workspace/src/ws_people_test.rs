@@ -82,15 +82,17 @@ fn the_table_of_the_workspace_has_a_cell_per_role_and_a_higher_role_may_what_a_l
 }
 
 #[test]
-fn the_table_of_the_groups_is_the_table_of_the_model() {
+fn the_table_of_the_groups_is_the_table_of_the_model_without_the_deleting() {
     let cells = group_cells();
-    assert_eq!(cells.len(), GROUP_PERMISSIONS.len());
+    assert_eq!(cells.len(), GROUP_PERMISSIONS.len() - 1, "every row of the model but the deleting");
     assert!(cells.iter().all(|(_, row)| row.len() == 4));
     let column = |at: usize| cells.iter().filter(|(_, row)| row[at]).count();
     assert_eq!(column(0), 0, "a plain member of a group changes nothing in it");
     assert_eq!(column(1), 6, "an admin of a group: add, remove, rename, move, make a group, set rules");
-    assert_eq!(column(2), 9, "an owner of a group: all of it");
-    assert_eq!(column(3), 9, "an admin of the workspace: all of it");
+    assert_eq!(column(2), 8, "an owner of a group: all of it");
+    assert_eq!(column(3), 8, "an admin of the workspace: all of it");
+    let _words = crate::l10n::in_english();
+    assert!(cells.iter().all(|(label, _)| !crate::ws_look::say(label).to_lowercase().contains("delete")), "no row promises that a group is deleted");
 }
 
 // ---- the people ----

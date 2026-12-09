@@ -303,7 +303,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-group-delete-grp-2"
+        "selector": "#workspace-group-archive-grp-2"
       },
       {
         "op": "azworkspace_state"

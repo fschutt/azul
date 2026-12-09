@@ -81,11 +81,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-permissions-group-row-8"
+        "selector": "#workspace-permissions-group-row-7"
       },
       {
         "op": "assert_not_exists",
-        "selector": "#workspace-permissions-group-row-9"
+        "selector": "#workspace-permissions-group-row-8"
       },
       {
         "op": "find_node_by_text",
@@ -121,7 +121,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes"
+        "text": "SHOT Permissions: the five things a role of the workspace may do, the eight things in a group, and the four notes"
       },
       {
         "op": "take_screenshot"

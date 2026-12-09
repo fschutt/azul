@@ -38,7 +38,6 @@ fn every_sheet(ws: &Ws) -> Vec<GroupSheet> {
         GroupSheet::New { parent: Some(docs.clone()), rename: None },
         GroupSheet::New { parent: None, rename: Some(docs.clone()) },
         GroupSheet::Move { group: docs.clone() },
-        GroupSheet::Delete { group: docs.clone() },
         GroupSheet::Rules { group: docs.clone(), edit: false },
         GroupSheet::Rules { group: docs, edit: true },
         GroupSheet::Offboard { address: address(ws, "dora") },
@@ -215,15 +214,6 @@ fn a_move_that_would_loosen_rules_says_so_before_it_is_made() {
     assert!(has_id(&one(&ws, &docs.id), "workspace-group-move-preview"), "out of Engineering the Docs team loses the rules Engineering holds");
     ws.groups_ui.target = Some(Some(eng.id));
     assert!(!has_id(&one(&ws, &sales.id), "workspace-group-move-preview"), "into a group that holds stricter rules nothing loosens");
-}
-
-#[test]
-fn the_delete_sheet_asks_once_with_a_button_that_is_red() {
-    let ws = window();
-    let (title, dom) = sheet(&ws, &app(), &GroupSheet::Delete { group: group(&ws, "Old pilot").id });
-    assert_eq!(title, "azworkspace-groups-sheet-delete");
-    assert!(has_id(&dom, "workspace-group-delete-go"));
-    assert!(has_id(&dom, "workspace-sheet-cancel"));
 }
 
 // ---- the rules ----

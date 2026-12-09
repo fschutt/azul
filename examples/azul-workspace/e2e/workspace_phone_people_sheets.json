@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_people_sheets",
-    "description": "What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, the question before a group is deleted, and the list of what removing a person takes with it before anything is done.",
+    "description": "What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived and never deleted.",
     "only_on": [
       "linux",
       "windows",
@@ -416,54 +416,6 @@
       {
         "op": "print",
         "text": "SHOT The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "sheet-group-delete"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-group-delete-go"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-sheet-cancel"
-      },
-      {
-        "op": "find_node_by_text",
-        "text": "Delete Old pilot?"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "azworkspace_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.sheet",
-        "equals": "group-delete"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Delete the empty Old pilot: one question and a red button"
       },
       {
         "op": "take_screenshot"

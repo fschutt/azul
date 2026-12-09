@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 17] = [
+const SCENES: [&str; 16] = [
     "people",
     "people-role-ask",
     "people-empty",
@@ -34,7 +34,6 @@ const SCENES: [&str; 17] = [
     "sheet-group-move",
     "sheet-group-rules",
     "sheet-group-rules-edit",
-    "sheet-group-delete",
     "sheet-offboard",
 ];
 
@@ -165,12 +164,6 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let docs = group(ws, "Docs team");
             ws.groups_ui.group = Some(docs.clone());
             open(ws, GroupSheet::Rules { group: docs, edit: true });
-        }
-        "sheet-group-delete" => {
-            start(ws, 1);
-            let pilot = group(ws, "Old pilot");
-            ws.groups_ui.group = Some(pilot.clone());
-            open(ws, GroupSheet::Delete { group: pilot });
         }
         "sheet-offboard" => {
             start(ws, 0);

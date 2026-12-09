@@ -225,7 +225,6 @@ fn buttons(ws: &Ws, app: &RefAny, group: &Group) -> Vec<Dom> {
     let allowed = ws.allowed(Some(id));
     let may = |action: GroupAction| allowed.contains(&action);
     let active = group.state == GroupState::Active;
-    let empty = ws.workspace.groups.children(id).is_empty() && !ws.workspace.groups.memberships.iter().any(|m| m.group == id);
     let holds_groups = group.kind != GroupKind::Project;
     let mut row = vec![
         gbutton(app, "azworkspace-groups-add-person", &format!("workspace-group-add-{id}"), act(PeopleAct::Sheet(GroupSheet::Add { group: id.to_string() })), may(GroupAction::AddMember) && active, why_not_now(group)),
@@ -246,30 +245,7 @@ fn buttons(ws: &Ws, app: &RefAny, group: &Group) -> Vec<Dom> {
         may(GroupAction::ArchiveGroup),
         "azworkspace-groups-not-allowed",
     ));
-    row.push(gbutton(
-        app,
-        "azworkspace-groups-delete",
-        &format!("workspace-group-delete-{id}"),
-        act(PeopleAct::Sheet(GroupSheet::Delete { group: id.to_string() })),
-        may(GroupAction::DeleteGroup) && empty,
-        if empty { "azworkspace-groups-not-allowed" } else { "azworkspace-groups-not-empty" },
-    ));
-    let mut out = vec![controls(row)];
-    if !empty && may(GroupAction::DeleteGroup) {
-        let people = ws.groups_count_people(id);
-        let groups = ws.workspace.groups.children(id).len();
-        out.push(
-            muted(&t_args("azworkspace-groups-delete-off", &[("people", Arg::from(people)), ("groups", Arg::from(groups))])).with_id(format!("workspace-group-delete-why-{id}").as_str()),
-        );
-    }
-    out
-}
-
-impl Ws {
-    /// How many people are put into a group itself.
-    pub(crate) fn groups_count_people(&self, id: &str) -> usize {
-        self.workspace.groups.direct_members(id, self.today()).len()
-    }
+    vec![controls(row)]
 }
 
 /// The end day of a project: when it ends, and the ways to move it.

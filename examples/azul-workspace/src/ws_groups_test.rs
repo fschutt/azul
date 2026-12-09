@@ -343,7 +343,7 @@ fn a_person_is_taken_out_of_a_group() {
     assert_eq!(notice_key(&ws), Some("azworkspace-groups-not-member"));
 }
 
-// ---- make, rename, move, archive, delete ----
+// ---- make, rename, move, archive ----
 
 #[test]
 fn a_group_is_made_in_the_group_that_is_open_and_the_tree_opens_to_it() {
@@ -439,45 +439,6 @@ fn a_group_is_archived_and_brought_back() {
     assert_eq!(ws.workspace.groups.get(&pilot).map(|g| g.state), Some(GroupState::Active));
     assert_eq!(go(&mut ws, PeopleAct::Archive { group: pilot.clone(), archive: true }), vec![Effect::Save]);
     assert_eq!(ws.workspace.groups.get(&pilot).map(|g| g.state), Some(GroupState::Archived));
-}
-
-#[test]
-fn an_empty_group_is_deleted_and_the_page_goes_to_the_group_above() {
-    let mut ws = window();
-    let release = group(&ws, "Release 2.0");
-    let docs = group(&ws, "Docs team");
-    for person in ["clara", "emil"] {
-        let who = address(&ws, person);
-        assert_eq!(go(&mut ws, PeopleAct::RemoveMember { group: release.clone(), person: who }), vec![Effect::Save]);
-    }
-    ws.groups_ui.group = Some(release.clone());
-    ws.sheet = Sheet::Groups(GroupSheet::Delete { group: release.clone() });
-    assert_eq!(go(&mut ws, PeopleAct::DeleteGroup(release.clone())), vec![Effect::Save]);
-    assert!(ws.workspace.groups.get(&release).is_none());
-    assert_eq!(ws.groups_ui.group.as_deref(), Some(docs.as_str()));
-    assert_eq!(ws.sheet, Sheet::None);
-}
-
-#[test]
-fn a_group_with_people_in_it_is_not_deleted_and_the_sheet_says_why() {
-    let mut ws = window();
-    let docs = group(&ws, "Docs team");
-    ws.groups_ui.group = Some(docs.clone());
-    ws.sheet = Sheet::Groups(GroupSheet::Delete { group: docs.clone() });
-    assert!(go(&mut ws, PeopleAct::DeleteGroup(docs.clone())).is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-groups-not-empty"));
-    assert!(ws.workspace.groups.get(&docs).is_some());
-    assert_eq!(ws.groups_ui.group.as_deref(), Some(docs.as_str()));
-}
-
-#[test]
-fn nobody_who_may_not_deletes_a_group() {
-    let mut ws = window();
-    let release = group(&ws, "Release 2.0");
-    ws.groups_ui.actor = Some(address(&ws, "clara"));
-    assert!(go(&mut ws, PeopleAct::DeleteGroup(release.clone())).is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-groups-not-allowed"), "an admin of the project is no owner of it");
-    assert!(ws.workspace.groups.get(&release).is_some());
 }
 
 #[test]
@@ -590,4 +551,16 @@ fn a_refresh_changes_nothing() {
     let before = ws.workspace.clone();
     assert!(go(&mut ws, PeopleAct::Refresh).is_empty());
     assert_eq!(ws.workspace, before);
+}
+
+#[test]
+fn a_group_with_no_name_is_shown_with_words_and_never_as_nothing() {
+    let _words = crate::l10n::in_english();
+    let ws = window();
+    let mut docs = ws.workspace.groups.get(&group(&ws, "Docs team")).cloned().expect("a group");
+    assert_eq!(group_name(&docs), "Docs team");
+    for empty in ["", "   "] {
+        docs.name = empty.to_string();
+        assert_eq!(group_name(&docs), "A group with no name", "{empty:?}");
+    }
 }
