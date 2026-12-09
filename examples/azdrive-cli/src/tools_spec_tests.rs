@@ -259,7 +259,8 @@ fn a_flag_beats_the_environment_and_the_environment_beats_the_config_file() {
         true,
     )
     .unwrap();
-    let base = [("AZDRIVE_CONFIG", file.to_str().unwrap()), ("HOME", dir.join("home").to_str().unwrap())];
+    let home = dir.join("home");
+    let base = [("AZDRIVE_CONFIG", file.to_str().unwrap()), ("HOME", home.to_str().unwrap())];
 
     let p = parse("put", "- x").unwrap();
     let s = config::resolve(&p, &vars(&base)).unwrap();
