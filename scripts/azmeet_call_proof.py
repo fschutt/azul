@@ -495,7 +495,7 @@ def chat_both_ways(ada, ben, service, label, procs, require_peer=False):
     check("%s: chat arrives both ways and reads in the other's panel" % label, ok, "first over the peer: %s" % paths)
     if service is not None:
         time.sleep(3)  # the sealed copies reach the service
-        found, held = sealed_on_service(service, MESSAGES[:2] + [SET_UP_LINE])
+        found, held = sealed_on_service(service, [*MESSAGES[:2], SET_UP_LINE])
         stored = sum(len(r.messages) for r in service.rooms.values())
         metric("%s.messages_on_service" % label, stored)
         if service.chat_over_peers:
