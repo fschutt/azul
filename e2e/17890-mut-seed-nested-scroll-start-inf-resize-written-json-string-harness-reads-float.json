@@ -1,0 +1,162 @@
+{
+  "_source_hash": "624f0f6a495ae20f",
+  "_source": "[mut/seed/nested-scroll] with a scroll container of 40 rows nested inside another scroll container of 40 rows mounted, start a wheel scroll (with delta_y = -inf) of its scroll container, resize the window mid-interaction; HOSTILE VALUE: the wheel delta_y, which the original line left at an ordinary value, is -inf (written as the JSON string \"-inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "wheel_neg_inf_resize_survives_nested_scroll_40_rows_624f0f6a",
+  "description": "Mount a 40-row scroll container nested in another 40-row scroll container, wheel-scroll the inner one with delta_y -inf, resize mid-interaction, and assert the window still renders, answers finite rects, settles, keeps manager invariants, and handles a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"inner\">",
+        "    <div class=\"row\">r1</div><div class=\"row\">r2</div><div class=\"row\">r3</div><div class=\"row\">r4</div><div class=\"row\">r5</div>",
+        "    <div class=\"row\">r6</div><div class=\"row\">r7</div><div class=\"row\">r8</div><div class=\"row\">r9</div><div class=\"row\">r10</div>",
+        "    <div class=\"row\">r11</div><div class=\"row\">r12</div><div class=\"row\">r13</div><div class=\"row\">r14</div><div class=\"row\">r15</div>",
+        "    <div class=\"row\">r16</div><div class=\"row\">r17</div><div class=\"row\">r18</div><div class=\"row\">r19</div><div class=\"row\">r20</div>",
+        "    <div class=\"row\">r21</div><div class=\"row\">r22</div><div class=\"row\">r23</div><div class=\"row\">r24</div><div class=\"row\">r25</div>",
+        "    <div class=\"row\">r26</div><div class=\"row\">r27</div><div class=\"row\">r28</div><div class=\"row\">r29</div><div class=\"row\">r30</div>",
+        "    <div class=\"row\">r31</div><div class=\"row\">r32</div><div class=\"row\">r33</div><div class=\"row\">r34</div><div class=\"row\">r35</div>",
+        "    <div class=\"row\">r36</div><div class=\"row\">r37</div><div class=\"row\">r38</div><div class=\"row\">r39</div><div class=\"row\">r40</div>",
+        "  </div>",
+        "  <div class=\"orow\">o1</div><div class=\"orow\">o2</div><div class=\"orow\">o3</div><div class=\"orow\">o4</div><div class=\"orow\">o5</div>",
+        "  <div class=\"orow\">o6</div><div class=\"orow\">o7</div><div class=\"orow\">o8</div><div class=\"orow\">o9</div><div class=\"orow\">o10</div>",
+        "  <div class=\"orow\">o11</div><div class=\"orow\">o12</div><div class=\"orow\">o13</div><div class=\"orow\">o14</div><div class=\"orow\">o15</div>",
+        "  <div class=\"orow\">o16</div><div class=\"orow\">o17</div><div class=\"orow\">o18</div><div class=\"orow\">o19</div><div class=\"orow\">o20</div>",
+        "  <div class=\"orow\">o21</div><div class=\"orow\">o22</div><div class=\"orow\">o23</div><div class=\"orow\">o24</div><div class=\"orow\">o25</div>",
+        "  <div class=\"orow\">o26</div><div class=\"orow\">o27</div><div class=\"orow\">o28</div><div class=\"orow\">o29</div><div class=\"orow\">o30</div>",
+        "  <div class=\"orow\">o31</div><div class=\"orow\">o32</div><div class=\"orow\">o33</div><div class=\"orow\">o34</div><div class=\"orow\">o35</div>",
+        "  <div class=\"orow\">o36</div><div class=\"orow\">o37</div><div class=\"orow\">o38</div><div class=\"orow\">o39</div><div class=\"orow\">o40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 380px; height: 280px; overflow: auto; background: white; font-family: \"Azul Mock Mono\"; }",
+        "#inner { width: 300px; height: 150px; overflow: auto; background: #cde; }",
+        ".row { height: 24px; font-size: 14px; background: #eef; }",
+        ".orow { height: 24px; font-size: 14px; background: #fed; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 50,
+      "delta_x": 0,
+      "delta_y": "-inf",
+      "may_refuse": true
+    },
+    {
+      "op": "resize",
+      "width": 320,
+      "height": 240,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

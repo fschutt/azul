@@ -1,0 +1,234 @@
+{
+  "_source_hash": "108fbe8291e01716",
+  "_source": "[mut/seed/nested-scroll] with a scroll container of 40 rows nested inside another scroll container of 10000 rows mounted, drag from the first child across three siblings while the container autoscrolls, then delete the middle sibling mid-drag; HOSTILE VALUE: the rows count `40` is replaced by 10000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "drag_autoscroll_delete_sibling_hostile_rows_nested_scroll_108fbe82",
+  "description": "Nested scroll containers with the inner container's rows count swapped from 40 to 10000: drag from the first child across three siblings with autoscroll, delete the middle sibling mid-drag, then check the window still renders, settles and takes input.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div class=\"sib\" id=\"s1\"></div>",
+        "  <div class=\"sib\" id=\"s2\"></div>",
+        "  <div class=\"sib\" id=\"s3\"></div>",
+        "  <div class=\"sib\" id=\"s4\"></div>",
+        "  <div id=\"inner\"></div>",
+        "  <div id=\"filler\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "body { margin: 0; }",
+        "#outer { width: 400px; height: 300px; overflow: auto; background: white; }",
+        ".sib { width: 380px; height: 40px; background: lightblue; flex-shrink: 0; }",
+        "#inner { width: 380px; height: 200px; overflow: auto; background: lightgreen; }",
+        "#filler { width: 380px; height: 1000px; background: wheat; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#inner",
+          "rows": 10000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 20,
+      "may_refuse": true
+    },
+    {
+      "op": "mouse_down",
+      "x": 20,
+      "y": 20,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#s2",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#s3",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "x": 20,
+      "y": 295,
+      "may_refuse": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#s2",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#s4",
+      "may_refuse": true
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "mouse_up",
+      "x": 20,
+      "y": 295,
+      "button": "left",
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

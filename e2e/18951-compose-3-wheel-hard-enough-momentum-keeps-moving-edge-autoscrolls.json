@@ -1,0 +1,177 @@
+{
+  "_source_hash": "76ddf7bcacddeca0",
+  "_source": "[compose/3] in one timeline, wheel-scroll the container hard enough that momentum keeps it moving, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "wheel_momentum_then_drag_select_autoscroll_pixel_identity_text_scroller_76ddf7bc",
+  "description": "Wheel-scroll a text container into momentum, then press and drag to select text, then drag past the container edge so it autoscrolls, asserting the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "<p>Line 01 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 02 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 03 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 04 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 05 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 06 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 07 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 08 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 09 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 10 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 11 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 12 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 13 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 14 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 15 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 16 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 17 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 18 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 19 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 20 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 21 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 22 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 23 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 24 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 25 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 26 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 27 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 28 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 29 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 30 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 31 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 32 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 33 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 34 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 35 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 36 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 37 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 38 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 39 the quick brown fox jumps over the lazy dog</p>",
+        "<p>Line 40 the quick brown fox jumps over the lazy dog</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }",
+        "p { margin: 0; height: 20px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c0"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_changed",
+      "vs": "c0",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c0",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c1"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 50,
+      "y": 100
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 100,
+      "button": "left"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c1",
+      "pixel_identity": true
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "c2"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 260
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "c2",
+      "pixel_identity": true
+    }
+  ]
+}

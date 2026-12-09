@@ -2628,6 +2628,78 @@ for prop in CSS_ALL_PROPS:
              op="set_node_css_override", fam="i", rank=65)
         EDGE_CSS_N += 2
 
+# ─────────────────────────────────────────────────────────────────────────
+# Under-paint hunt: one clipped box, four shapes of its child, hostile magnitudes.
+# ─────────────────────────────────────────────────────────────────────────
+# A change of padding, margin, border or size on an overflow:hidden box repaints
+# a region that depends on how the child overhangs it: a child taller only, wider
+# only, or both leaves different strips stale (a child 100 x 200 in a 200 x 100 box
+# left 1296 changed pixels outside the damage). The numbers are written into the
+# line so a generator cannot pick the one fixture that happens to be repainted.
+UNDERPAINT_SHAPES = [
+    ("a window-sized frame (400 x 300, white) holding a 200 x 100 red box with overflow:hidden "
+     "and one blue child of 100 x 200 (taller than the box only)"),
+    ("a window-sized frame (400 x 300, white) holding a 200 x 100 red box with overflow:hidden "
+     "and one blue child of 300 x 100 (wider than the box only)"),
+    ("a window-sized frame (400 x 300, white) holding a 200 x 100 red box with overflow:hidden "
+     "and one blue child of 300 x 200 (wider and taller than the box)"),
+    ("a window-sized frame (400 x 300, white) holding a 200 x 100 red box with overflow:hidden, "
+     "an existing padding of 8px, and one blue child of 100 x 200"),
+]
+UNDERPAINT_CHANGES = [
+    ("padding", "from 0px to 16px"), ("padding", "from 0px to 1px (the smallest visible step)"),
+    ("padding", "from 0px to 400px (larger than the window)"),
+    ("margin", "from 0px to 24px"), ("margin", "from 0px to 1px"),
+    ("margin", "from 0px to -20px (negative)"),
+    ("border-width", "from 0px to 1px with border-style solid"),
+    ("border-width", "from 2px to 10px with border-style solid"),
+    ("border-width", "from 2px to 200px with border-style solid (wider than the box)"),
+    ("width", "from 200px to 1px"), ("width", "from 200px to 900px (wider than the window)"),
+    ("height", "from 100px to 1px"), ("height", "from 100px to 900px (taller than the window)"),
+    ("overflow", "from hidden to visible"),
+]
+UNDERPAINT_CHECKS = [
+    ("assert every pixel that changed lies inside the paint damage (assert_damage_covers_changes) "
+     "and that the damage is sound against a repaint of the same frame (assert_damage_sound with "
+     "pixel_identity, never `which` present)"),
+    ("assert the damage is a patch and not a whole-window repaint where the change cannot reach the "
+     "whole window (assert_damage_sound with forbid_full), and that the damage still covers every "
+     "changed pixel"),
+]
+for shape in UNDERPAINT_SHAPES:
+    for prop, change in UNDERPAINT_CHANGES:
+        for check in UNDERPAINT_CHECKS:
+            emit("css/underpaint", "mount %s and change its %s %s via set_node_css_override on the box, "
+                 "snapshot the frame first with a settled window; %s" % (shape, prop, change, check),
+                 op="set_node_css_override", fam="c", rank=34)
+
+# ─────────────────────────────────────────────────────────────────────────
+# Load: many nodes, many edits, many ticks. Counters stand in for a stopwatch.
+# ─────────────────────────────────────────────────────────────────────────
+for n in (500, 2000, 5000):
+    emit("load/hitch", "mount a div#list holding %d child divs each with a 1px border and a background, "
+         "settle, snapshot_frame, then change the background-color of #list via set_node_css_override; "
+         "assert the change costs ZERO layout passes, ZERO DOM regenerations, the damage is sound against "
+         "a repaint of the same frame, and the window settles within 3 frames "
+         "(assert_idle_stable with max_frames)" % n, op="set_node_css_override", fam="d", rank=66)
+    emit("load/hitch", "mount a div#list holding %d child divs, settle, then set_node_css_override the width "
+         "of #list from 400px to 399px; assert at most ONE layout pass is spent however many children "
+         "there are and that the window settles within 3 frames" % n,
+         op="set_node_css_override", fam="d", rank=66)
+for edits in (50, 200):
+    emit("load/burst", "mount a div#box with a text node, settle, snapshot_frame, then call set_node_text %d "
+         "times in a row on it in ONE timeline with a different string each time (no wait_frame between "
+         "them) and wait_frame once; assert the damage covers the final text, the layout passes spent are "
+         "at most %d, and the window settles" % (edits, edits), op="set_node_text", fam="d", rank=66)
+for size in (10000, 1000000):
+    emit("load/memory", "mount a div#box with a text node, settle, snapshot_resources, then set_node_text "
+         "to a string of %d characters and back to \"x\" five times; assert resource counts return to the "
+         "baseline (assert_resource_counts eq on every counter that moves) and assert_memory_growth stays "
+         "under 33554432 bytes" % size, op="set_node_text", fam="e", rank=66)
+emit("load/memory", "mount and unmount a div holding 1000 child divs ten times in one timeline, settle, "
+     "then assert_resource_counts equals the baseline snapshot and assert_memory_growth stays under "
+     "33554432 bytes", op="mount", fam="e", rank=66)
+
 import e2e_mutate_values  # noqa: E402
 import e2e_mutate_sequences  # noqa: E402
 import e2e_fuzz_ime  # noqa: E402

@@ -1,0 +1,129 @@
+{
+  "_source_hash": "0687f9ab1f1cf842",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert no manager key points at a dead node at any checkpoint",
+  "name": "pinch_then_tab_swap_no_dead_manager_keys_tabbed_panels_0687f9ab",
+  "description": "Pinch-zoom the content, replace the whole tab subtree (delete the old panel and insert a new one), re-run the pinch on the replacement, and assert manager invariants (no manager key points at a dead node) at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"tabs\">",
+        "  <div id=\"tab1\" class=\"tab\"></div>",
+        "  <div id=\"tab2\" class=\"tab\"></div>",
+        "</div>",
+        "<div id=\"content\">",
+        "  <div id=\"panelA\" class=\"panel\">",
+        "    <div id=\"field\" class=\"field\" tabindex=\"0\"></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; }",
+        "#content { width: 400px; height: 250px; background: white; }",
+        ".panel { width: 300px; height: 150px; background: green; }",
+        ".field { width: 100px; height: 40px; background: yellow; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#panelA"
+    },
+    {
+      "op": "focus_node",
+      "selector": "#field"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 120,
+      "duration_ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "delete_node",
+      "selector": "#panelA"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#content",
+      "node_type": "div",
+      "classes": [
+        "panel"
+      ],
+      "id": "panelB"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#panelA"
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panelB"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#panelB"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 120,
+      "duration_ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#panelB"
+    },
+    {
+      "op": "assert_manager_invariants",
+      "min_checked": 1
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "_source_hash": "00dcbdb254db0c20",
+  "_source": "[op/interleave] drive the simulate_webview_title debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "webview_title_op_during_smooth_scroll_settles_00dcbdb2",
+  "description": "Run simulate_webview_title while a wheel-driven smooth scroll is still gliding, then assert the scroll finishes, the title lands, and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"list\">",
+        "    <div class=\"tall\" id=\"content\"></div>",
+        "  </div>",
+        "  <webview id=\"wv\" src=\"about:blank\"></webview>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#list { width: 300px; height: 200px; overflow: auto; background: #eeeeee; }",
+        ".tall { width: 280px; height: 1000px; background: blue; }",
+        "#wv { width: 100px; height: 50px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 30
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "simulate_webview_title",
+      "title": "Interleaved Title"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 120
+    },
+    {
+      "op": "list_webviews"
+    },
+    {
+      "op": "assert_response",
+      "contains": "Interleaved Title"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_idle_frames",
+      "frames": 10,
+      "step_ms": 16
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "_source_hash": "577df2bb9ce4c117",
+  "_source": "[css/paint-only] mount a sticky header above a scrolling body and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "sticky_header_bg_override_paint_only_scroll_body_577df2bb",
+  "description": "Mount a sticky header above a scrolling body, change the header's background-color from #ff0000 to #0000ff via set_node_css_override, and assert pixels change, damage is a bounded patch, and zero layout passes run.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"header\">Header</div>",
+        "  <div id=\"body\">",
+        "    <div class=\"row\">Row one</div>",
+        "    <div class=\"row\">Row two</div>",
+        "    <div class=\"row\">Row three</div>",
+        "    <div class=\"row\">Row four</div>",
+        "    <div class=\"row\">Row five</div>",
+        "    <div class=\"row\">Row six</div>",
+        "    <div class=\"row\">Row seven</div>",
+        "    <div class=\"row\">Row eight</div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#frame { width: 400px; height: 300px; background: white; display: flex; flex-direction: column; }",
+        "#header { position: sticky; top: 0px; height: 50px; width: 400px; flex-shrink: 0; background-color: #ff0000; font-family: \"Azul Mock Mono\"; font-size: 16px; color: white; }",
+        "#body { width: 400px; height: 250px; overflow: auto; background: #eeeeee; }",
+        ".row { height: 60px; width: 380px; background: #cccccc; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#header",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

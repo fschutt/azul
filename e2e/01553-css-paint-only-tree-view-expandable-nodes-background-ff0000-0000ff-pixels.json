@@ -1,0 +1,77 @@
+{
+  "_source_hash": "ac48f993dcd7dda8",
+  "_source": "[css/paint-only] mount a tree view with expandable nodes and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "css_override_background_paint_only_tree_view_ac48f993",
+  "description": "Mount a tree view with expandable nodes, change its background-color from #ff0000 to #0000ff via set_node_css_override, and assert the pixels change, the damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"page\">",
+        "  <div id=\"tree\">",
+        "    <div class=\"node\" id=\"n1\"><span class=\"toggle\">+</span><span class=\"label\">Root</span></div>",
+        "    <div class=\"children\" id=\"c1\">",
+        "      <div class=\"node\" id=\"n2\"><span class=\"toggle\">-</span><span class=\"label\">Child A</span></div>",
+        "      <div class=\"node\" id=\"n3\"><span class=\"toggle\">+</span><span class=\"label\">Child B</span></div>",
+        "    </div>",
+        "    <div class=\"node\" id=\"n4\"><span class=\"toggle\">+</span><span class=\"label\">Sibling</span></div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#page { width: 400px; height: 300px; background: white; }",
+        "#tree { width: 200px; height: 150px; background-color: #ff0000; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".node { display: flex; flex-direction: row; height: 20px; color: white; }",
+        ".children { padding-left: 16px; }",
+        ".toggle { width: 14px; }",
+        ".label { width: 100px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#tree",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

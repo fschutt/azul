@@ -1,0 +1,180 @@
+{
+  "_source_hash": "fa5b5e0a4a0b4e4c",
+  "_source": "[mut/css/structural] mount a scroll container of 10000 rows nested inside another scroll container of 40 rows and change its display from block to none via set_node_css_override; HOSTILE VALUE: the rows count `40` is replaced by 10000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "display_none_nested_scroll_hostile_rows_virtual_view_fa5b5e0a",
+  "description": "Mount a 10000-row scroll container nested in a 40-row scroll container, swap the 40 for 10000, set the inner container's display to none, and check the window still renders, settles and takes input.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "<div class=\"r\">0</div><div class=\"r\">1</div><div class=\"r\">2</div><div class=\"r\">3</div><div class=\"r\">4</div>",
+        "<div class=\"r\">5</div><div class=\"r\">6</div><div class=\"r\">7</div><div class=\"r\">8</div><div class=\"r\">9</div>",
+        "<div class=\"r\">10</div><div class=\"r\">11</div><div class=\"r\">12</div><div class=\"r\">13</div><div class=\"r\">14</div>",
+        "<div class=\"r\">15</div><div class=\"r\">16</div><div class=\"r\">17</div><div class=\"r\">18</div><div class=\"r\">19</div>",
+        "<div class=\"r\">20</div><div class=\"r\">21</div><div class=\"r\">22</div><div class=\"r\">23</div><div class=\"r\">24</div>",
+        "<div class=\"r\">25</div><div class=\"r\">26</div><div class=\"r\">27</div><div class=\"r\">28</div><div class=\"r\">29</div>",
+        "<div class=\"r\">30</div><div class=\"r\">31</div><div class=\"r\">32</div><div class=\"r\">33</div><div class=\"r\">34</div>",
+        "<div class=\"r\">35</div><div class=\"r\">36</div><div class=\"r\">37</div><div class=\"r\">38</div><div class=\"r\">39</div>",
+        "<div id=\"inner\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 380px; height: 280px; overflow: auto; background: white; display: block; }",
+        ".r { width: 300px; height: 20px; background: lightgray; flex-shrink: 0; }",
+        "#inner { width: 300px; height: 200px; overflow: auto; background: blue; display: block; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#inner",
+          "rows": 10000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "mount",
+      "may_refuse": true,
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\"></div>",
+        "<div id=\"inner\"></div>"
+      ],
+      "css": [
+        "#outer { width: 380px; height: 140px; overflow: auto; background: white; display: block; }",
+        "#inner { width: 300px; height: 140px; overflow: auto; background: blue; display: block; }"
+      ],
+      "virtual_views": [
+        {
+          "selector": "#outer",
+          "rows": 10000,
+          "row_height": 20,
+          "row_html": [
+            "<div class=\"label\">Outer {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        },
+        {
+          "selector": "#inner",
+          "rows": 10000,
+          "row_height": 24,
+          "row_html": [
+            "<div class=\"label\">Row {n}</div>"
+          ],
+          "row_css": [
+            ".label { font-size: 14px; font-family: \"Azul Mock Mono\"; }"
+          ]
+        }
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "set_node_css_override",
+      "may_refuse": true,
+      "selector": "#inner",
+      "property": "display",
+      "value": "none"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

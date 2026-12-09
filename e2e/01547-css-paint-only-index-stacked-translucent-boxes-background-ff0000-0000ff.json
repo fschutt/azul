@@ -1,0 +1,68 @@
+{
+  "_source_hash": "d51a89e1c51e5b71",
+  "_source": "[css/paint-only] mount two z-index stacked translucent boxes and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "background_color_override_paint_only_zindex_stack_d51a89e1",
+  "description": "Mount two z-index stacked translucent boxes, change one box's background-color from #ff0000 to #0000ff via set_node_css_override, assert pixels change, damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "html": [
+        "<div id=\"frame\">",
+        "  <div id=\"low\" class=\"box\"></div>",
+        "  <div id=\"high\" class=\"box\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#frame { position: relative; width: 400px; height: 300px; background: white; }",
+        ".box { position: absolute; width: 100px; height: 100px; }",
+        "#low { left: 20px; top: 20px; z-index: 1; background-color: #ff0000; opacity: 0.6; }",
+        "#high { left: 70px; top: 70px; z-index: 2; background-color: #00aa00; opacity: 0.6; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#low",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

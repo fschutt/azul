@@ -1,0 +1,161 @@
+{
+  "_source_hash": "7249b6ffa7615a12",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert every stage is entered in the listed order and the whole thing reaches a fixpoint",
+  "name": "compose_pinch_tab_switch_replace_subtree_fixpoint_7249b6ff",
+  "description": "Pinch-zoom the content, switch a tab so the whole content subtree is replaced, repeat the interaction on the replacement subtree, and assert the stages were entered in order and everything reaches a fixpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "<div id=\"tabs\">",
+        "<div id=\"tab-a\" class=\"tab\" tabindex=\"0\">A</div>",
+        "<div id=\"tab-b\" class=\"tab\" tabindex=\"0\">B</div>",
+        "</div>",
+        "<div id=\"panel\">",
+        "<div id=\"pane-a\" class=\"pane\"></div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 40px; }",
+        ".tab { width: 100px; height: 40px; background: gray; }",
+        "#panel { width: 400px; height: 260px; background: white; }",
+        ".pane { width: 400px; height: 260px; background: blue; }",
+        ".pane:hover { background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 200,
+      "center_y": 150,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "click",
+      "selector": "#tab-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "delete_node",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "insert_node",
+      "parent_selector": "#panel",
+      "node_type": "div",
+      "id": "pane-b",
+      "classes": [
+        "pane"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#pane-b"
+    },
+    {
+      "op": "assert_not_exists",
+      "selector": "#pane-a"
+    },
+    {
+      "op": "mouse_move",
+      "selector": "#pane-b"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 200,
+      "center_y": 150,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_composition",
+      "expect": [
+        "hover_active",
+        "focus_set"
+      ]
+    }
+  ]
+}

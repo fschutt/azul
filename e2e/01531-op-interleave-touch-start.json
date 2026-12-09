@@ -1,0 +1,93 @@
+{
+  "_source_hash": "211e698c12cc6a8f",
+  "_source": "[op/interleave] drive the touch_start debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "touch_start_during_wheel_glide_settles_scroller_211e698c",
+  "description": "Issue touch_start on a node outside the scroller while a wheel-started smooth scroll glide is still running, then assert the glide completes at its target and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"scroller\">",
+        "    <div class=\"row\">A</div>",
+        "    <div class=\"row\">B</div>",
+        "    <div class=\"row\">C</div>",
+        "    <div class=\"row\">D</div>",
+        "    <div class=\"row\">E</div>",
+        "    <div class=\"row\">F</div>",
+        "    <div class=\"row\">G</div>",
+        "    <div class=\"row\">H</div>",
+        "    <div class=\"row\">I</div>",
+        "    <div class=\"row\">J</div>",
+        "  </div>",
+        "  <div id=\"target\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; position: relative; }",
+        "#scroller { width: 200px; height: 200px; overflow: auto; background: #dddddd; }",
+        ".row { width: 180px; height: 50px; background: #3366cc; margin-bottom: 4px; flex-shrink: 0; }",
+        "#target { position: absolute; left: 220px; top: 0px; width: 160px; height: 100px; background: green; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": -120
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 300,
+      "y": 50
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#scroller",
+      "y": 120
+    },
+    {
+      "op": "assert_state_machines_idle"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

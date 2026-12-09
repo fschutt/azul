@@ -1,0 +1,88 @@
+{
+  "_source_hash": "c35aafc52e72ba4c",
+  "_source": "[css/paint-only] mount a contenteditable multi-line textarea holding 40 lines of text, twice its own height and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "bg_color_override_paint_only_contenteditable_textarea_c35aafc5",
+  "description": "Mount a contenteditable multi-line textarea of 40 lines, twice its own height, change its background-color from #ff0000 to #0000ff via set_node_css_override, assert pixels change, damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"frame\">",
+        "<div id=\"editor\" contenteditable=\"true\">",
+        "<div>Line 1</div><div>Line 2</div><div>Line 3</div><div>Line 4</div><div>Line 5</div>",
+        "<div>Line 6</div><div>Line 7</div><div>Line 8</div><div>Line 9</div><div>Line 10</div>",
+        "<div>Line 11</div><div>Line 12</div><div>Line 13</div><div>Line 14</div><div>Line 15</div>",
+        "<div>Line 16</div><div>Line 17</div><div>Line 18</div><div>Line 19</div><div>Line 20</div>",
+        "<div>Line 21</div><div>Line 22</div><div>Line 23</div><div>Line 24</div><div>Line 25</div>",
+        "<div>Line 26</div><div>Line 27</div><div>Line 28</div><div>Line 29</div><div>Line 30</div>",
+        "<div>Line 31</div><div>Line 32</div><div>Line 33</div><div>Line 34</div><div>Line 35</div>",
+        "<div>Line 36</div><div>Line 37</div><div>Line 38</div><div>Line 39</div><div>Line 40</div>",
+        "</div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; background: white; }",
+        "#frame { width: 400px; height: 300px; background: white; }",
+        "#editor { width: 300px; height: 100px; overflow: auto; background-color: #ff0000; font-family: \"Azul Mock Mono\"; font-size: 10px; line-height: 10px; color: black; }",
+        "#editor div { height: 10px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_exists",
+      "selector": "#editor"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#editor",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

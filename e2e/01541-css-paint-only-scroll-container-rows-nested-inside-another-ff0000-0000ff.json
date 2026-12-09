@@ -1,0 +1,148 @@
+{
+  "_source_hash": "931b66ced9835cd2",
+  "_source": "[css/paint-only] mount a scroll container of 40 rows nested inside another scroll container of 40 rows and change its background-color from #ff0000 to #0000ff via set_node_css_override, assert the pixels change and the damage is a bounded patch, and that ZERO layout passes are spent — a paint-only property must not re-run layout",
+  "name": "bgcolor_override_paint_only_nested_scroll_931b66ce",
+  "description": "Mount a scroll container of 40 rows nested inside another scroll container of 40 rows, change the inner container's background-color from #ff0000 to #0000ff via set_node_css_override, and assert the pixels change, the damage is a bounded patch, and zero layout passes are spent.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"outer\">",
+        "  <div id=\"orow0\" class=\"orow\"></div>",
+        "  <div id=\"inner\">",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "    <div class=\"irow\"></div>",
+        "  </div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "  <div class=\"orow\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "#outer { width: 300px; height: 260px; overflow: auto; background: #dddddd; }",
+        "#inner { width: 200px; height: 150px; overflow: auto; background: #ff0000; }",
+        ".orow { width: 250px; height: 20px; background: #88cc88; margin-bottom: 2px; flex-shrink: 0; }",
+        ".irow { width: 150px; height: 20px; background: #ffffff; margin-bottom: 2px; flex-shrink: 0; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "before"
+    },
+    {
+      "op": "set_node_css_override",
+      "selector": "#inner",
+      "property": "background-color",
+      "value": "#0000ff"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_changed",
+      "vs": "before",
+      "min_damage_rects": 1
+    },
+    {
+      "op": "assert_damage_incremental",
+      "max_area_ratio": 0.5
+    },
+    {
+      "op": "assert_work_bounded",
+      "exact_layout_passes": 0
+    }
+  ]
+}

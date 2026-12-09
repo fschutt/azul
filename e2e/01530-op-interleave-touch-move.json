@@ -1,0 +1,163 @@
+{
+  "_source_hash": "a671207147dd9106",
+  "_source": "[op/interleave] drive the touch_move debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "touch_move_during_smooth_scroll_settles_scroller_a6712071",
+  "description": "Drive touch_move while a smooth scroll animation started earlier is still running, then assert the animation finishes at its target, the touch ends cleanly and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"row\">",
+        "  <div id=\"list\">",
+        "    <div class=\"item\" id=\"i1\">one</div>",
+        "    <div class=\"item\" id=\"i2\">two</div>",
+        "    <div class=\"item\" id=\"i3\">three</div>",
+        "    <div class=\"item\" id=\"i4\">four</div>",
+        "    <div class=\"item\" id=\"i5\">five</div>",
+        "    <div class=\"item\" id=\"i6\">six</div>",
+        "    <div class=\"item\" id=\"i7\">seven</div>",
+        "    <div class=\"item\" id=\"i8\">eight</div>",
+        "    <div class=\"item\" id=\"i9\">nine</div>",
+        "    <div class=\"item\" id=\"i10\">ten</div>",
+        "    <div class=\"item\" id=\"i11\">eleven</div>",
+        "    <div class=\"item\" id=\"i12\">twelve</div>",
+        "    <div class=\"item\" id=\"i13\">thirteen</div>",
+        "    <div class=\"item\" id=\"i14\">fourteen</div>",
+        "    <div class=\"item\" id=\"i15\">fifteen</div>",
+        "    <div class=\"item\" id=\"i16\">sixteen</div>",
+        "    <div class=\"item\" id=\"i17\">seventeen</div>",
+        "    <div class=\"item\" id=\"i18\">eighteen</div>",
+        "    <div class=\"item\" id=\"i19\">nineteen</div>",
+        "    <div class=\"item\" id=\"target\">twenty</div>",
+        "  </div>",
+        "  <div id=\"pad\"></div>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; }",
+        "#row { display: flex; flex-direction: row; width: 400px; height: 300px; background: white; }",
+        "#list { width: 200px; height: 200px; overflow: auto; background: #eeeeee; font-family: \"Azul Mock Mono\"; }",
+        "#pad { width: 150px; height: 150px; background: green; }",
+        ".item { width: 180px; height: 50px; flex-shrink: 0; background: steelblue; border-bottom: 1px solid black; font-family: \"Azul Mock Mono\"; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#target",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_start",
+      "id": 1,
+      "x": 300,
+      "y": 50
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 310,
+      "y": 60
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_move",
+      "id": 1,
+      "x": 320,
+      "y": 70
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "touch_end",
+      "id": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 3000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 800,
+      "tolerance": 1
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

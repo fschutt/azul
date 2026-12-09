@@ -1549,6 +1549,10 @@ Concretely:
 - Add only the assertions the line names. An `assert_exists`, an extra `assert_idle_stable`
   or a bound the line did not state (`exact_dom_regens` next to `max_dom_regens`) is a step
   the line did not ask for.
+- WHEN THE LINE STATES A SIZE, COPY IT EXACTLY. "a 200 x 100 box with a child of 100 x 200" is
+  `width: 200px; height: 100px` and `width: 100px; height: 200px`, not a convenient 300 x 200.
+  The shape of an overhang decides which strip a repaint misses, and a fixture that differs from the
+  line's shape tests a different engine path: the bug the line hunts then goes unseen.
 - `insert_node` takes `classes` as a JSON ARRAY OF STRINGS (`"classes": ["tall"]`), never a
   string (`"classes": "tall"` is refused).
 

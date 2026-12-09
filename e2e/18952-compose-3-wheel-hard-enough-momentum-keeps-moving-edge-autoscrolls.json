@@ -1,0 +1,198 @@
+{
+  "_source_hash": "b68d89d41d5dc153",
+  "_source": "[compose/3] in one timeline, wheel-scroll the container hard enough that momentum keeps it moving, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert no manager key points at a dead node at any checkpoint",
+  "name": "compose_wheel_momentum_drag_select_autoscroll_no_dead_node_text_container_b68d89d4",
+  "description": "Wheel-scroll a text container with momentum, press and drag to select text, drag past the container edge so it autoscrolls, and check that no manager key points at a dead node at every checkpoint.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"scroller\">",
+        "  <p class=\"line\" id=\"l0\">Line 0 selectable text content</p>",
+        "  <p class=\"line\" id=\"l1\">Line 1 selectable text content</p>",
+        "  <p class=\"line\" id=\"l2\">Line 2 selectable text content</p>",
+        "  <p class=\"line\" id=\"l3\">Line 3 selectable text content</p>",
+        "  <p class=\"line\" id=\"l4\">Line 4 selectable text content</p>",
+        "  <p class=\"line\" id=\"l5\">Line 5 selectable text content</p>",
+        "  <p class=\"line\" id=\"l6\">Line 6 selectable text content</p>",
+        "  <p class=\"line\" id=\"l7\">Line 7 selectable text content</p>",
+        "  <p class=\"line\" id=\"l8\">Line 8 selectable text content</p>",
+        "  <p class=\"line\" id=\"l9\">Line 9 selectable text content</p>",
+        "  <p class=\"line\" id=\"l10\">Line 10 selectable text content</p>",
+        "  <p class=\"line\" id=\"l11\">Line 11 selectable text content</p>",
+        "  <p class=\"line\" id=\"l12\">Line 12 selectable text content</p>",
+        "  <p class=\"line\" id=\"l13\">Line 13 selectable text content</p>",
+        "  <p class=\"line\" id=\"l14\">Line 14 selectable text content</p>",
+        "  <p class=\"line\" id=\"l15\">Line 15 selectable text content</p>",
+        "  <p class=\"line\" id=\"l16\">Line 16 selectable text content</p>",
+        "  <p class=\"line\" id=\"l17\">Line 17 selectable text content</p>",
+        "  <p class=\"line\" id=\"l18\">Line 18 selectable text content</p>",
+        "  <p class=\"line\" id=\"l19\">Line 19 selectable text content</p>",
+        "  <p class=\"line\" id=\"l20\">Line 20 selectable text content</p>",
+        "  <p class=\"line\" id=\"l21\">Line 21 selectable text content</p>",
+        "  <p class=\"line\" id=\"l22\">Line 22 selectable text content</p>",
+        "  <p class=\"line\" id=\"l23\">Line 23 selectable text content</p>",
+        "  <p class=\"line\" id=\"l24\">Line 24 selectable text content</p>",
+        "  <p class=\"line\" id=\"l25\">Line 25 selectable text content</p>",
+        "  <p class=\"line\" id=\"l26\">Line 26 selectable text content</p>",
+        "  <p class=\"line\" id=\"l27\">Line 27 selectable text content</p>",
+        "  <p class=\"line\" id=\"l28\">Line 28 selectable text content</p>",
+        "  <p class=\"line\" id=\"l29\">Line 29 selectable text content</p>",
+        "</div>"
+      ],
+      "css": [
+        "html, body { margin: 0; padding: 0; background: white; }",
+        "#scroller { width: 300px; height: 150px; overflow: auto; background: #eeeeee; }",
+        ".line { margin: 0; height: 20px; font-family: \"Azul Mock Mono\"; font-size: 14px; color: black; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 75,
+      "delta_x": 0,
+      "delta_y": -600
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_down",
+      "x": 50,
+      "y": 60
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 120,
+      "y": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 220
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 50
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 150,
+      "y": 240
+    },
+    {
+      "op": "tick_ms",
+      "ms": 100
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_up",
+      "x": 150,
+      "y": 240
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_manager_invariants"
+    }
+  ]
+}

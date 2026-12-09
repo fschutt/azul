@@ -1,0 +1,202 @@
+{
+  "_source_hash": "82c56d9a295c6123",
+  "_source": "[mut/seed/list] with a vertically scrollable list of 40 rows mounted, run a wheel scroll (with delta_y = 1e30) of its scroll container while a timer mutates an unrelated subtree on every frame; HOSTILE VALUE: the wheel delta_y, which the original line left at an ordinary value, is 1e30; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
+  "name": "wheel_hostile_delta_survives_timer_list_40_rows_82c56d9a",
+  "description": "Wheel-scroll a 40-row list with delta_y 1e30 while a timer rewrites an unrelated text node every frame; the engine may refuse or clamp the value, but the window must still render, answer finite rects, settle, keep manager invariants and accept a mouse_move.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"side\"><p id=\"tick\">0</p></div>",
+        "<div id=\"list\">",
+        "<div class=\"row\" style=\"background:#ccc\">r1</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r2</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r3</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r4</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r5</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r6</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r7</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r8</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r9</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r10</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r11</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r12</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r13</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r14</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r15</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r16</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r17</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r18</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r19</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r20</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r21</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r22</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r23</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r24</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r25</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r26</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r27</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r28</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r29</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r30</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r31</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r32</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r33</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r34</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r35</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r36</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r37</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r38</div>",
+        "<div class=\"row\" style=\"background:#ccc\">r39</div>",
+        "<div class=\"row\" style=\"background:#aaa\">r40</div>",
+        "</div>"
+      ],
+      "css": [
+        "#side { width: 400px; height: 20px; background: #eef; }",
+        "#tick { margin: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }",
+        "#list { width: 300px; height: 200px; overflow-y: scroll; background: white; }",
+        ".row { height: 30px; flex-shrink: 0; font-family: \"Azul Mock Mono\"; font-size: 12px; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "add_timer",
+      "timer_id": 1,
+      "interval_ms": 16,
+      "node_id": 4,
+      "text": "tick"
+    },
+    {
+      "op": "wheel",
+      "x": 100,
+      "y": 100,
+      "delta_x": 0,
+      "delta_y": 1e+30,
+      "may_refuse": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.x",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.y",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.width",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "get_node_rect",
+      "node_id": "body"
+    },
+    {
+      "op": "assert_response",
+      "path": "result.height",
+      "type": "number",
+      "at_least": -10000000,
+      "at_most": 10000000
+    },
+    {
+      "op": "remove_timer",
+      "timer_id": 1
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 250
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "assert_idle_stable"
+    },
+    {
+      "op": "assert_manager_invariants"
+    },
+    {
+      "op": "mouse_move",
+      "x": 10,
+      "y": 10
+    },
+    {
+      "op": "wait_frame"
+    }
+  ]
+}

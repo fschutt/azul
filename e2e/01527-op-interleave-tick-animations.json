@@ -1,0 +1,103 @@
+{
+  "_source_hash": "52ed1d2ed847e0fc",
+  "_source": "[op/interleave] drive the tick_animations debug op against a mounted DOM, issue the op while a smooth scroll animation started earlier in the same timeline is still running, and assert both the animation and the op complete and the window settles",
+  "name": "tick_animations_during_smooth_scroll_settles_scroller_52ed1d2e",
+  "description": "Drive tick_animations while a smooth scroll animation started earlier in the timeline is still running, then assert the scroll completes, the op completes and the window settles.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"list\">",
+        "  <div class=\"item\" id=\"item0\">0</div>",
+        "  <div class=\"item\" id=\"item1\">1</div>",
+        "  <div class=\"item\" id=\"item2\">2</div>",
+        "  <div class=\"item\" id=\"item3\">3</div>",
+        "  <div class=\"item\" id=\"item4\">4</div>",
+        "  <div class=\"item\" id=\"item5\">5</div>",
+        "  <div class=\"item\" id=\"item6\">6</div>",
+        "  <div class=\"item\" id=\"item7\">7</div>",
+        "  <div class=\"item\" id=\"item8\">8</div>",
+        "  <div class=\"item\" id=\"item9\">9</div>",
+        "  <div class=\"item\" id=\"item10\">10</div>",
+        "  <div class=\"item\" id=\"item11\">11</div>",
+        "  <div class=\"item\" id=\"item12\">12</div>",
+        "  <div class=\"item\" id=\"item13\">13</div>",
+        "  <div class=\"item\" id=\"item14\">14</div>",
+        "  <div class=\"item\" id=\"item15\">15</div>",
+        "  <div class=\"item\" id=\"item16\">16</div>",
+        "  <div class=\"item\" id=\"item17\">17</div>",
+        "  <div class=\"item\" id=\"item18\">18</div>",
+        "  <div class=\"item\" id=\"item19\">19</div>",
+        "</div>"
+      ],
+      "css": [
+        "#list { width: 200px; height: 200px; overflow: auto; background: white; }",
+        ".item { width: 180px; height: 50px; flex-shrink: 0; background: steelblue; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        "#item1, #item3, #item5, #item7, #item9, #item11, #item13, #item15, #item17, #item19 { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 0
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "scroll_into_view",
+      "selector": "#item19",
+      "block": "start",
+      "behavior": "smooth"
+    },
+    {
+      "op": "tick_animations",
+      "dt_micros": 16000,
+      "steps": 3
+    },
+    {
+      "op": "get_animations"
+    },
+    {
+      "op": "wait_settled",
+      "timeout_ms": 5000
+    },
+    {
+      "op": "assert_scroll",
+      "selector": "#list",
+      "y": 800
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "settled"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_idle_stable",
+      "vs": "settled"
+    },
+    {
+      "op": "assert_state_machines_idle"
+    }
+  ]
+}

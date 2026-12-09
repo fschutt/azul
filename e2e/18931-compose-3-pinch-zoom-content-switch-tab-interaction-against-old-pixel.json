@@ -1,0 +1,171 @@
+{
+  "_source_hash": "eceb3da344716633",
+  "_source": "[compose/3] in one timeline, pinch-zoom the content, then switch a tab so a whole subtree is replaced, then re-run the interaction against the subtree that replaced the old one, and assert the damage-driven buffer is pixel-identical to the full-repaint oracle at each checkpoint",
+  "name": "pinch_tab_switch_repinch_damage_matches_full_repaint_tabbed_panels_eceb3da3",
+  "description": "Pinch-zoom the content, switch a tab so the whole panel subtree is replaced, pinch again over the replacement subtree, and at each checkpoint assert the damage-driven buffer is pixel-identical to the full-repaint oracle.",
+  "setup": {
+    "window_width": 400,
+    "window_height": 300,
+    "dpi": 96
+  },
+  "steps": [
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab active\" id=\"tab-a\">A</div>",
+        "    <div class=\"tab\" id=\"tab-b\">B</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel-a\">",
+        "      <div class=\"cell ca\" id=\"a1\"></div>",
+        "      <div class=\"cell cb\" id=\"a2\"></div>",
+        "      <div class=\"cell ca\" id=\"a3\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".active { background: navy; color: white; }",
+        "#content { width: 400px; height: 270px; background: #eeeeee; }",
+        "#panel-a { display: flex; flex-direction: row; }",
+        ".cell { width: 100px; height: 100px; }",
+        ".ca { background: red; }",
+        ".cb { background: blue; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s0"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 100,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s0",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s1"
+    },
+    {
+      "op": "mount",
+      "collapse_whitespace": true,
+      "html": [
+        "<div id=\"root\">",
+        "  <div id=\"tabs\">",
+        "    <div class=\"tab\" id=\"tab-a\">A</div>",
+        "    <div class=\"tab active\" id=\"tab-b\">B</div>",
+        "  </div>",
+        "  <div id=\"content\">",
+        "    <div id=\"panel-b\">",
+        "      <div class=\"cell cg\" id=\"b1\"></div>",
+        "      <div class=\"cell cy\" id=\"b2\"></div>",
+        "      <div class=\"cell cg\" id=\"b3\"></div>",
+        "    </div>",
+        "  </div>",
+        "</div>"
+      ],
+      "css": [
+        "#root { width: 400px; height: 300px; background: white; }",
+        "#tabs { display: flex; flex-direction: row; height: 30px; }",
+        ".tab { width: 80px; height: 30px; background: gray; font-family: \"Azul Mock Mono\"; font-size: 14px; }",
+        ".active { background: navy; color: white; }",
+        "#content { width: 400px; height: 270px; background: #eeeeee; }",
+        "#panel-b { display: flex; flex-direction: row; }",
+        ".cell { width: 100px; height: 100px; }",
+        ".cg { background: green; }",
+        ".cy { background: orange; }"
+      ]
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s1",
+      "pixel_identity": true
+    },
+    {
+      "op": "reset_frame_counters"
+    },
+    {
+      "op": "snapshot_frame",
+      "as": "s2"
+    },
+    {
+      "op": "pinch",
+      "scale": 1.5,
+      "center_x": 150,
+      "center_y": 100,
+      "initial_distance": 100,
+      "current_distance": 150,
+      "duration_ms": 100,
+      "began": true,
+      "ended": true
+    },
+    {
+      "op": "wait_frame"
+    },
+    {
+      "op": "tick_ms",
+      "ms": 16
+    },
+    {
+      "op": "wait",
+      "ms": 100
+    },
+    {
+      "op": "assert_damage_sound",
+      "vs": "s2",
+      "pixel_identity": true
+    }
+  ]
+}
