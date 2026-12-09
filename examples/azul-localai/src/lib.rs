@@ -11,6 +11,7 @@
 //!   unloaded after a while.
 //! * [`sorter`]: the mail sorter's rules, the deterministic stage, the cascade and the cache of verdicts.
 //! * [`summary`]: a meeting transcript in, notes and a summary out.
+//! * [`words`]: every key the crate speaks, so an app can check that its English and German files have them all.
 //!
 //! The crate holds no global state: a [`store::ModelStore`] is a folder, a [`sorter::VerdictCache`] is a value the caller owns.
 //! It speaks no words: what it says to a person is a key (`key()`), the app puts the words in English and German.
@@ -25,6 +26,7 @@ pub mod page;
 pub mod sorter;
 pub mod store;
 pub mod summary;
+pub mod words;
 
 #[cfg(test)]
 #[path = "testdir.rs"]

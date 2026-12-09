@@ -214,6 +214,18 @@ impl Why {
             _ => None,
         }
     }
+
+    /// The named arguments of the sentence in the app's files: `name` (a header), `word`, `p` and `needed` (whole percents).
+    #[must_use]
+    pub fn args(&self) -> Vec<(&'static str, String)> {
+        let percent = |x: f32| ((x * 100.0).round().clamp(0.0, 100.0) as u32).to_string();
+        match self {
+            Why::ListHeader(h) => vec![("name", (*h).to_string())],
+            Why::SubjectWord(w) | Why::BodyWord(w) => vec![("word", w.clone())],
+            Why::Model { p, needed } => vec![("p", percent(*p)), ("needed", percent(*needed))],
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// What the sorter says about one mail and one rule.

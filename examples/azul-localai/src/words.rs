@@ -1,0 +1,53 @@
+//! Every l10n key this crate speaks. It has no words of its own: an app puts them in English and German.
+//!
+//! The arguments of a sentence are named in the app's files: a cut ([`crate::limits::Note`]) gives `asked` and `used`, a reason
+//! ([`crate::sorter::Why::args`]) gives `name`, `word`, `p` and `needed`, a size ([`crate::page::size_text`]) gives a number and the key
+//! of a unit, and the download question has `name` and `size`.
+
+/// The keys that are not on the page itself: the cuts, the reasons of the sorter, the errors of the runtime and of a checksum, and the
+/// words of a written summary.
+static KEYS: &[&str] = &[
+    "ai-limit-mail",
+    "ai-limit-questions",
+    "ai-limit-question-long",
+    "ai-limit-text-tokens",
+    "ai-limit-rules",
+    "ai-limit-rule-text",
+    "ai-limit-cache",
+    "ai-limit-transcript",
+    "ai-limit-chunks",
+    "ai-error-no-model",
+    "ai-error-too-large",
+    "ai-error-backend",
+    "ai-digest-malformed",
+    "ai-digest-unknown-algorithm",
+    "ai-why-list-header",
+    "ai-why-calendar-part",
+    "ai-why-subject-word",
+    "ai-why-body-word",
+    "ai-why-no-cue",
+    "ai-why-automated",
+    "ai-why-model",
+    "ai-why-no-model",
+    "ai-summary-heading-summary",
+    "ai-summary-heading-decisions",
+    "ai-summary-heading-actions",
+    "ai-summary-heading-open",
+    "ai-summary-heading-links",
+    "ai-summary-heading-unverified",
+    "ai-summary-footer-model",
+    "ai-summary-footer-extractive",
+    "ai-summary-nothing",
+];
+
+/// All of them: the page's, the model names and the rest.
+#[must_use]
+pub fn keys() -> Vec<&'static str> {
+    let mut all = crate::page::keys();
+    all.extend(KEYS.iter().copied());
+    all
+}
+
+#[cfg(test)]
+#[path = "words_test.rs"]
+mod words_test;
