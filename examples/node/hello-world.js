@@ -1,7 +1,10 @@
 'use strict';
 
-// Use require('./azul.js') if downloaded manually
-const azul = require('azul');
+// The npm route installs the package `azul`. The Bun and Deno routes of the site download azul.js
+// next to this file. Bun would otherwise install a package of that name from npm by itself.
+const azul = require('fs').existsSync(require('path').join(__dirname, 'azul.js'))
+    ? require('./azul.js')
+    : require('azul');
 const model = { counter: 5 };
 
 function onClick(data, _info) {
