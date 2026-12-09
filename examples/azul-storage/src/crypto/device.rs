@@ -5,11 +5,11 @@
 //! [`crate::config::keyring_key`]):
 //! - [`drive_key_entry`] `azul-storage/drive-key/<drive>`: the drive key;
 //! - [`member_key_entry`] `azul-storage/member-key/<drive>`: this device's member key for the
-//!   drive (one per drive, so two drives cannot be linked by a device's key): a suite 3 key
-//!   ([`MemberKey`]; the bytes start with the suite's id), and while the device has not
-//!   rewrapped yet the X25519 key of before (an entry of 32 bytes is that key alone). It keeps
-//!   the member's id, and the id of the drive key this device holds (its pin) or, before it
-//!   held one, the id a claim code named;
+//!   drive. There is one per drive, so a device's key links no two drives. It is a suite 3 key
+//!   ([`MemberKey`]); the bytes start with the suite's id. Until the device has rewrapped, the
+//!   X25519 key of before follows. An entry of 32 bytes is that old key alone. The entry also
+//!   keeps the member's id and the id of the drive key this device holds (its pin). Before the
+//!   device held one, the pin is the id a claim code named;
 //! - [`planned_key_entry`] `azul-storage/drive-key-planned/<drive>`: a drive key made before
 //!   its drive existed, which [`setup_new_drive`] takes.
 //!
@@ -19,10 +19,10 @@
 //!   the recovery sheet; it is never stored), the recovery wrap and this device's member wrap
 //!   in the bucket, the keys in the keyring.
 //! - [`unlock`]: the drive key from the keyring, else from this device's member wrap in the
-//!   bucket (opened with its member secret); `None` when this device has no wrap. A device whose
-//!   wrap is still of file version 1 rewraps it once it holds the key ([`unlock_reporting`]): a
-//!   suite 3 key of its own, the wrap sealed to it under the same member id, read back and
-//!   opened, and only then the X25519 key is dropped from the keyring.
+//!   bucket (opened with its member secret); `None` when this device has no wrap. A wrap of
+//!   file version 1 is rewrapped once the device holds the key ([`unlock_reporting`]). The new
+//!   wrap is sealed to a suite 3 key of the device, under the same member id. It is read back
+//!   and opened. Only then is the X25519 key dropped from the keyring.
 //!
 //! Anyone in control of the storage can seal a drive key of their own to a member's public key
 //! and put it in that member's key file. So a device keeps the id of the drive key it first
@@ -35,9 +35,9 @@
 //! - [`enroll`]: this device's member wrap, made from a drive key it holds.
 //! - [`seal_invite`] / [`adopt_invite`]: a second device gets the drive key through its join
 //!   code. The inviting device seals the drive key to a one-time key
-//!   (`.azlin/keys/invite-<id>.key`). The key's secret is 32 bytes and rides in the join code;
-//!   the suite 3 key pair those bytes name is the key. The joining device
-//!   opens it, enrols itself and deletes the invite wrap, so the code opens the key once.
+//!   (`.azlin/keys/invite-<id>.key`). The secret of that key is 32 bytes and rides in the join
+//!   code. The suite 3 key pair those bytes name is the one-time key. The joining device
+//!   opens the wrap, enrols itself and deletes the invite wrap, so the code opens the key once.
 //! - [`recover`]: the recovery code opens the recovery wrap; this device is enrolled.
 //!
 //! The record of the members is the drive index's policy (`.azlin/policy.toml` and
@@ -859,9 +859,9 @@ fn member_secret_held(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberK
     Ok(secret)
 }
 
-/// This device's member key with a suite 3 part: the keyring's when it has one, else the key of before
-/// with a suite 3 key made now and kept in the keyring (pin and member id stay) before anything is sealed
-/// to it. The entry is held while it is made.
+/// This device's member key, with a suite 3 part. The keyring's key is used when it has one.
+/// Otherwise the key of before gets a suite 3 key now. It is kept in the keyring before anything is
+/// sealed to it, and the pin and the member id stay. The entry is held while it is made.
 fn strong_member_key(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberKey, DriveError> {
     changing(keyring, &member_key_entry(drive), || {
         let key = member_secret_held(keyring, drive)?;
@@ -880,9 +880,9 @@ fn strong_member_key(keyring: &dyn KeyringStore, drive: &str) -> Result<MemberKe
     })
 }
 
-/// Drops the X25519 key of before from this device's member key: its wrap in the bucket is of file
-/// version 2 and was opened with the suite 3 key, so nothing needs the old key. A member key that has
-/// none is left as it is.
+/// Drops the X25519 key of before from this device's member key. Its wrap in the bucket is of file
+/// version 2 and was opened with the suite 3 key, so nothing needs the old key any more. A key that
+/// has no old part is left as it is.
 fn retire_legacy_key(keyring: &dyn KeyringStore, drive: &str) -> Result<(), DriveError> {
     changing(keyring, &member_key_entry(drive), || {
         let Some(mut member) = load_member(keyring, drive)? else {
@@ -1347,15 +1347,16 @@ pub fn setup_pending(keyring: &dyn KeyringStore, drive: &str) -> Result<bool, Dr
 /// keyring. This device holds the key from now on: it is pinned first, so whatever stops the
 /// rest, no wrap of another key is taken afterwards. Returns this device's member id.
 ///
-/// The wrap is of file version 2 (suite 3). A device whose member key is the X25519 key of before gets a
-/// suite 3 key first, kept in the keyring, and keeps its member id, so the policy, the roles and the
-/// grants that name it stay. The wrap of file version 1 is replaced in place. It is read back from
-/// the bucket and opened with the new key before the X25519 key leaves the keyring, so a failure in
-/// between leaves the device able to open what the bucket holds.
+/// The wrap is of file version 2 (suite 3). A device with the X25519 key of before gets a suite 3
+/// key first, kept in the keyring. It keeps its member id, so the policy, the roles and the grants
+/// that name it stay. The wrap of file version 1 is replaced in place. The new file is read back
+/// from the bucket and opened with the new key before the X25519 key leaves the keyring. A failure
+/// in between leaves the device able to open what the bucket holds.
 ///
-/// `permit` is the permit of the flow that enrols the device: a setup's last step (`Setup`), a recovery or
-/// a join (`Recover`), a rotation's re-enrolment (`Rotate`) or `Enroll` itself - and no other: a function
-/// that writes the member wrap and the keyring's drive key is reached with the ask that said it may.
+/// `permit` is the permit of the flow that enrols the device: a setup's last step (`Setup`), a
+/// recovery or a join (`Recover`), a rotation's re-enrolment (`Rotate`) or `Enroll` itself. No
+/// other permit works. A function that writes the member wrap and the keyring's drive key is
+/// reached with the ask that said it may.
 ///
 /// # Errors
 ///
@@ -1404,12 +1405,12 @@ pub fn enroll(
 pub struct Unlocked {
     /// The drive key; `None` as [`unlock`] says it.
     pub key: Option<DriveKey>,
-    /// Whether this unlock rewrapped the device's member wrap: it was of file version 1 and is now
-    /// of version 2, under a suite 3 key of the device.
+    /// Whether this unlock rewrapped the device's member wrap. It was of file version 1 and is now
+    /// of version 2, sealed to a suite 3 key of the device.
     pub rewrapped: bool,
-    /// `Some`: the member wrap is still of file version 1, because the rewrap failed (the bucket
-    /// could not be reached or written, or a key change of this device is not over). The device
-    /// holds its key and works; the rewrap is tried again at the next unlock.
+    /// `Some`: the member wrap is still of file version 1, because the rewrap failed. The bucket
+    /// could not be reached or written, or a key change of this device is not over. The device
+    /// holds its key and works. The rewrap is tried again at the next unlock.
     pub rewrap_failed: Option<DriveError>,
 }
 
@@ -1420,8 +1421,8 @@ pub struct Unlocked {
 /// recovery code ([`recover`]). `KeyRefused` for a wrap of another key than the one this
 /// device holds.
 ///
-/// A device whose member wrap is of file version 1 rewraps it as soon as it holds the key, once
-/// ([`unlock_reporting`]); this form leaves the answer of that out.
+/// A member wrap of file version 1 is rewrapped once, as soon as the device holds the key
+/// ([`unlock_reporting`]). This form leaves out what became of it.
 pub fn unlock(
     bucket: &dyn Drive,
     keyring: &dyn KeyringStore,
@@ -1430,13 +1431,14 @@ pub fn unlock(
     unlock_reporting(bucket, keyring, drive).map(|unlocked| unlocked.key)
 }
 
-/// [`unlock`] that says what became of the member wrap ([`Unlocked`]): a device that holds the key and
-/// whose wrap in the bucket is still of file version 1 (written before suite 3) seals it to a suite 3
-/// key of its own, under the same member id, and drops its X25519 key ([`enroll`], with the permit of
-/// `Enroll`). A rewrap that fails is no failure of the unlock: the key is held and kept. It is said
-/// in [`Unlocked::rewrap_failed`] and tried again at the next unlock. The members that are not this
-/// device keep their files of version 1 until they unlock themselves
-/// ([`members_on_version_1`]).
+/// [`unlock`], and it says what became of the member wrap ([`Unlocked`]). Say a device holds the
+/// key and its wrap in the bucket is still of file version 1, written before suite 3. The device
+/// seals the wrap to a suite 3 key of its own, under the same member id, and drops its X25519 key
+/// ([`enroll`], with the permit of `Enroll`).
+///
+/// A rewrap that fails is no failure of the unlock. The key is held and kept. The failure is in
+/// [`Unlocked::rewrap_failed`], and the rewrap is tried again at the next unlock. The other members
+/// keep their files of version 1 until they unlock themselves ([`members_on_version_1`]).
 pub fn unlock_reporting(
     bucket: &dyn Drive,
     keyring: &dyn KeyringStore,
@@ -1476,10 +1478,11 @@ fn unlock_key(
     Ok(Some(drive_key))
 }
 
-/// The rewrap of this device's member wrap, when it has one to do: the device still has the X25519 key
-/// of before, the drive's record still names it, and its key file in the bucket holds the drive key
-/// it holds. `Ok(false)` when there is nothing to do or the file is not this device's to rewrap
-/// (another key's wrap is [`catch_up`]'s, and a removed device does not put itself back).
+/// The rewrap of this device's member wrap, when there is one to do. The device still has the
+/// X25519 key of before, the drive's record still names it, and its key file in the bucket holds
+/// the drive key it holds. `Ok(false)` when there is nothing to do, or the file is not this
+/// device's to rewrap. A wrap of another key is [`catch_up`]'s. A removed device does not put
+/// itself back.
 fn rewrap_member_wrap(
     bucket: &dyn Drive,
     keyring: &dyn KeyringStore,
@@ -2036,10 +2039,10 @@ pub fn other_devices(
     Ok(count)
 }
 
-/// The members whose key file in the bucket is still of file version 1 (X25519, written before suite 3),
-/// by id. A member rewraps its own file when it unlocks ([`unlock_reporting`]); this device can
-/// not do it for them, because it holds no member's secret but its own. The list is what is
-/// left to rewrap, for an app that shows it.
+/// The ids of the members whose key file in the bucket is still of file version 1. Those files
+/// are X25519 and were written before suite 3. A member rewraps its own file when it unlocks
+/// ([`unlock_reporting`]). This device cannot do it for them, because it holds no secret but its
+/// own. The list is what is left to rewrap, for an app that shows it.
 ///
 /// # Errors
 ///

@@ -2,26 +2,26 @@
 //! drive's recovery code (`.azlin/keys/recovery.key`). The bucket never holds the drive key in the
 //! clear; a share never holds it at all (a [`super::ShareKey`] wraps file keys only).
 //!
-//! A MEMBER is a device or a person with a key pair ([`MemberKey`]; the secret stays in that
-//! member's OS keyring). The member wrap is FILE VERSION 2 (`azul-crypto`, suite 3, strong-1024:
-//! P-384 and ML-KEM-1024): the drive key is sealed to the member's public key with `seal_to`, and
+//! A MEMBER is a device or a person with a key pair ([`MemberKey`]). The secret stays in that
+//! member's OS keyring. The member wrap is FILE VERSION 2 (`azul-crypto`, suite 3, strong-1024:
+//! P-384 and ML-KEM-1024). The drive key is sealed to the member's public key with `seal_to`, and
 //! the result is an AZX envelope. The context of the envelope binds the drive, the member and the
-//! drive key's id. The key file is JSON so that a reader dispatches on `version`; the envelope is in
+//! drive key's id. The key file is JSON, so a reader dispatches on `version`. The envelope is in
 //! hex.
 //!
-//! FILE VERSION 1 (until 2026-12) sealed the drive key to an X25519 key, from the crates'
-//! primitives. A bucket may hold such a file for as long as a member has not unlocked. It is READ
-//! through the legacy opener of `azul-crypto` ([`azul_crypto::compat::open_azlin_member_wrap_v1`]),
-//! and it is NEVER WRITTEN: a device rewraps its own file on the first unlock
-//! ([`super::device::unlock_reporting`]), and `tests/member_wrap_gate.rs` of the source gate fails the
-//! build when a function outside the tests makes a version 1 file.
+//! FILE VERSION 1 (until 2026-12) sealed the drive key to an X25519 key, from the primitives of
+//! the crates. A bucket may hold such a file until its member unlocks. The file is READ through
+//! the legacy opener of `azul-crypto` ([`azul_crypto::compat::open_azlin_member_wrap_v1`]). It is
+//! NEVER WRITTEN. A device rewraps its own file on the first unlock
+//! ([`super::device::unlock_reporting`]). The gate `tests/member_wrap_gate.rs` of the source gate
+//! fails the build when a function outside the tests makes a version 1 file.
 //!
 //! The RECOVERY CODE ([`RecoveryCode`]) is 128 random bits, written as 26 Crockford base32
-//! characters. Argon2id (256 MiB, 3 passes by default, its cost and salt stored with the
-//! wrap) turns it into a root key; BLAKE3 `derive_key` turns that into the wrapping key (other
-//! keys - the lockdown signing key - can come from the same root under other contexts later).
-//! It stays symmetric: a 128-bit code is as strong against a quantum computer as it is against a
-//! classical one at the strength the audit asks for (CRYPTO-14).
+//! characters. Argon2id turns it into a root key. It uses 256 MiB and 3 passes by default, and
+//! the cost and the salt are stored with the wrap. BLAKE3 `derive_key` turns the root key into the
+//! wrapping key. Other keys, like the lockdown signing key, can come from the same root under
+//! other contexts later. The wrap stays symmetric. At 128 bits it holds against a quantum
+//! computer to the strength the audit asks for (CRYPTO-14).
 //!
 //! The key files are small JSON documents (format `azlin-drive-key`), their binary
 //! fields in hex. They name the member by an opaque id ([`MemberKey::id`]), never by a
@@ -201,11 +201,11 @@ fn open_drive_key(
     Ok(drive_key)
 }
 
-/// A secret key of file version 1: X25519, 32 bytes. Since the member wrap moved to suite 3 it is no
-/// device's member key (that is a [`MemberKey`]). It is the one-time secret of a join code (the code
-/// carries these 32 bytes; [`MemberKey::of_invite`] makes the strong key from them), the old key of a
-/// device that has not rewrapped yet, and the key of a contact box or of a recovery request
-/// (`contacts`). Wiped when dropped, never printed.
+/// A secret key of file version 1: X25519, 32 bytes. Since the member wrap moved to suite 3, it is
+/// no device's member key. That is a [`MemberKey`]. This type is still the one-time secret of a
+/// join code. The code carries these 32 bytes, and [`MemberKey::of_invite`] makes the strong key
+/// from them. It is also the old key of a device that has not rewrapped yet, and the key of a
+/// contact box or of a recovery request (`contacts`). Wiped when dropped, never printed.
 pub struct MemberSecret(Zeroizing<[u8; KEY_LEN]>);
 
 impl MemberSecret {
@@ -241,8 +241,8 @@ impl fmt::Debug for MemberSecret {
     }
 }
 
-/// An X25519 public key of file version 1: the name of a join code's invite, of a contact, and the
-/// id a device made before suite 3 keeps as its member id.
+/// An X25519 public key of file version 1. It names a join code's invite and a contact. A device
+/// made before suite 3 keeps the id of this key as its member id.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MemberPublic(pub [u8; KEY_LEN]);
 
@@ -271,9 +271,9 @@ impl fmt::Debug for MemberPublic {
     }
 }
 
-/// An `azul-crypto` error as this module's: a wrong key stays a wrong key, a suite this build does
-/// not know or its policy refuses stays visible as `Unsupported` (with the code and the number),
-/// bytes that are not what their format says are `Damaged`.
+/// An `azul-crypto` error as this module's error. A wrong key stays a wrong key. A suite this
+/// build does not know, or its policy refuses, stays visible as `Unsupported`, with the code and
+/// the number. Bytes that are not what their format says are `Damaged`.
 fn suite_error(e: SuiteError) -> CryptoError {
     match e {
         SuiteError::AuthFailed | SuiteError::WrongKey => CryptoError::WrongKey,
@@ -289,22 +289,22 @@ fn suite_error(e: SuiteError) -> CryptoError {
     }
 }
 
-/// A member's secret key: in that member's OS keyring, never in the bucket. Wiped when dropped,
-/// never printed.
+/// A member's secret key. It lives in that member's OS keyring, never in the bucket. Wiped when
+/// dropped, never printed.
 ///
-/// It holds a suite 3 key (P-384 and ML-KEM-1024; 48 + 64 bytes of seeds) that the drive key is
-/// sealed to, and while the device has not rewrapped yet also the X25519 key of before, which
-/// opens the wrap of file version 1. The member's id is kept with it: a device that was made
-/// before suite 3 keeps the id it had (the policy, the roles and the grants name that id), a new
-/// one is named by its key's id.
+/// It holds a suite 3 key. The drive key is sealed to it. The key is P-384 and ML-KEM-1024, from
+/// 48 + 64 bytes of seeds. Until the device has rewrapped, the key also holds the X25519 key of
+/// before, which opens the wrap of file version 1. The member's id is kept with it. A device made
+/// before suite 3 keeps the id it had, because the policy, the roles and the grants name that id.
+/// A new key is named by its own key id.
 pub struct MemberKey {
     strong: Option<(KemSecret, KemPublic)>,
     legacy: Option<MemberSecret>,
     id: String,
 }
 
-/// What a member key is, as the keyring keeps it, in front of the secret: the suite's id (u16,
-/// big endian). An entry of exactly 32 bytes has none: it is the X25519 key of before.
+/// The bytes in front of the secret in the keyring: the suite's id, a u16 in big endian. An entry
+/// of exactly 32 bytes has none. It is the X25519 key of before.
 const MEMBER_KEY_TAG_BYTES: usize = 2;
 
 impl MemberKey {
@@ -318,8 +318,9 @@ impl MemberKey {
         })
     }
 
-    /// The key of a join code's one-time secret: the suite 3 pair the 32 bytes name, with the X25519
-    /// key they are as well (the code opens a wrap of file version 1 too). The id is the invite's.
+    /// The key of a join code's one-time secret. It is the suite 3 pair the 32 bytes name. The 32
+    /// bytes are the X25519 key as well, so the code opens a wrap of file version 1 too. The id is
+    /// the invite's.
     pub fn of_invite(invite: &MemberSecret) -> Result<MemberKey, CryptoError> {
         let (public, secret) = kem_keygen_from_seed(MEMBER_SUITE, &invite.0).map_err(suite_error)?;
         Ok(MemberKey {
@@ -329,8 +330,8 @@ impl MemberKey {
         })
     }
 
-    /// The key of an old keyring entry: the X25519 key of before, with its id. It has no suite 3 key
-    /// yet ([`MemberKey::with_strong_key`]).
+    /// The key of an old keyring entry: the X25519 key of before, with its id. It has no suite 3
+    /// key yet ([`MemberKey::with_strong_key`]).
     #[must_use]
     pub fn from_legacy(secret: MemberSecret) -> MemberKey {
         MemberKey {
@@ -341,12 +342,12 @@ impl MemberKey {
     }
 
     /// The key of the bytes the keyring holds ([`MemberKey::to_bytes`]). `id` is the member id kept
-    /// with it, when the keyring has one. An entry of 32 bytes is the X25519 key of before; any
-    /// other starts with the suite's id.
+    /// with them, when the keyring has one. An entry of 32 bytes is the X25519 key of before. Any
+    /// other entry starts with the suite's id.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a suite this build does not know, `Damaged` for bytes of another length
+    /// `Unsupported` for a suite this build does not know. `Damaged` for bytes of another length
     /// than the suite table gives, for a secret that is no key, and for an id that is no member id.
     pub fn from_bytes(bytes: &[u8], id: Option<&str>) -> Result<MemberKey, CryptoError> {
         if let Some(id) = id {
@@ -382,8 +383,9 @@ impl MemberKey {
         Ok(MemberKey { strong: Some((secret, public)), legacy, id })
     }
 
-    /// The bytes for the keyring: the suite's id and the seeds, then the X25519 key while the key has
-    /// both; the 32 bytes of before for a key that has no suite 3 part yet. Store them only in a keyring.
+    /// The bytes for the keyring: the suite's id and the seeds, then the X25519 key while the key
+    /// has both. A key with no suite 3 part yet gives the 32 bytes of before. Store them only in a
+    /// keyring.
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
         let mut out = Zeroizing::new(Vec::new());
@@ -404,7 +406,8 @@ impl MemberKey {
         out
     }
 
-    /// The same key with a suite 3 part (made now when it has none): the rewrap's first step.
+    /// The same key with a suite 3 part, made now when it has none. This is the first step of the
+    /// rewrap.
     pub fn with_strong_key(mut self) -> Result<MemberKey, CryptoError> {
         if self.strong.is_none() {
             let (public, secret) = kem_keygen(MEMBER_SUITE, &mut OsRng).map_err(suite_error)?;
@@ -420,8 +423,8 @@ impl MemberKey {
         self
     }
 
-    /// Whether the key still has the X25519 part of before (and the wrap of file version 1 is not
-    /// rewrapped yet, as far as this key knows).
+    /// Whether the key still has the X25519 part of before. As far as this key knows, the wrap of
+    /// file version 1 is then not rewrapped yet.
     #[must_use]
     pub fn has_legacy_key(&self) -> bool {
         self.legacy.is_some()
@@ -487,14 +490,14 @@ impl fmt::Debug for MemberKeyPublic {
 
 /// What the drive key is sealed to ([`MemberWrap::seal`]). A member's public key
 /// ([`MemberKeyPublic`]) seals under suite 3. The X25519 key of file version 1 seals in the tests
-/// only: no program writes version 1 any more.
+/// only. No program writes version 1 any more.
 pub trait WrapTarget {
     /// The wrap of `drive_key` for `member` in `drive`.
     fn seal_wrap(&self, drive_key: &DriveKey, drive: &str, member: &str) -> Result<MemberWrap, CryptoError>;
 }
 
-/// What opens a member wrap ([`MemberWrap::open`]): a [`MemberKey`] opens both versions (the
-/// X25519 part opens version 1), a join code's [`MemberSecret`] too.
+/// What opens a member wrap ([`MemberWrap::open`]). A [`MemberKey`] opens both versions, and its
+/// X25519 part opens version 1. A join code's [`MemberSecret`] opens both as well.
 pub trait WrapKey {
     /// The drive key in `wrap`, for the drive `drive`.
     fn open_wrap(&self, wrap: &MemberWrap, drive: &str) -> Result<DriveKey, CryptoError>;
@@ -549,17 +552,18 @@ impl WrapKey for MemberSecret {
     }
 }
 
-/// The suite a member wrap is sealed under: suite 3, strong-1024 (P-384 and ML-KEM-1024). The
-/// default of `azul-crypto`, and the policy that writes it is [`Policy::strongest`].
+/// The suite a member wrap is sealed under: suite 3, strong-1024 (P-384 and ML-KEM-1024). It is
+/// the default of `azul-crypto`. The policy that writes it is [`Policy::strongest`].
 const MEMBER_SUITE: SuiteId = SUITE_STRONG_1024;
 
-/// The most bytes the envelope of a member wrap may have: 30 KiB, so that its hex text and the
-/// rest of the JSON fit the key file's cap (64 KiB, [`crate::limits::named::KEY_FILE`]). Suite 3 needs
-/// 1765. A file with a bigger envelope is refused before anything is decoded or allocated for it.
+/// The most bytes the envelope of a member wrap may have: 30 KiB. Its hex text and the rest of the
+/// JSON then fit the cap of a key file (64 KiB, [`crate::limits::named::KEY_FILE`]). Suite 3 needs
+/// 1765. A file with a bigger envelope is refused before anything is decoded or allocated.
 pub const MEMBER_ENVELOPE_MAX: usize = 30 * 1024;
 
-/// The context of a member wrap's envelope (file version 2): the drive, the member and the drive
-/// key's id, each with its length in front, so the wrap opens only for that member and that drive.
+/// The context of a member wrap's envelope (file version 2). It holds the drive, the member and
+/// the drive key's id, each with its length in front. So the wrap opens only for that member and
+/// that drive.
 fn member_envelope_context(drive: &str, member: &str, drive_key_id: &KeyId) -> Vec<u8> {
     associated_data(
         MEMBER_ENVELOPE_LABEL,
@@ -567,10 +571,10 @@ fn member_envelope_context(drive: &str, member: &str, drive_key_id: &KeyId) -> V
     )
 }
 
-/// The drive key sealed to one member's key: `.azlin/keys/<member>.key`. File version 2 holds an AZX
-/// envelope of `azul-crypto` (suite 3); the fields `ephemeral`, `nonce` and `sealed` are those of file
-/// version 1, which is only read (they are zero in a wrap of version 2, and `envelope` is `None` in
-/// one of version 1).
+/// The drive key sealed to one member's key: `.azlin/keys/<member>.key`. File version 2 holds an
+/// AZX envelope of `azul-crypto` (suite 3). The fields `ephemeral`, `nonce` and `sealed` are those
+/// of file version 1, which is only read. They are zero in a wrap of version 2. `envelope` is
+/// `None` in a wrap of version 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberWrap {
     /// The member's id ([`MemberKey::id`], [`MemberPublic::id`] or another opaque id).
@@ -583,8 +587,8 @@ pub struct MemberWrap {
     pub nonce: [u8; NONCE_LEN],
     /// Version 1.
     pub sealed: [u8; KEY_LEN + TAG_LEN],
-    /// Version 2: the envelope, `seal_to` under suite 3 (AZX header, then the key encapsulations, the
-    /// nonce and the sealed drive key).
+    /// Version 2: the envelope, from `seal_to` under suite 3. It holds the AZX header, the key
+    /// encapsulations, the nonce and the sealed drive key.
     pub envelope: Option<Vec<u8>>,
 }
 
@@ -601,7 +605,7 @@ struct MemberFile {
     nonce: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sealed: Option<String>,
-    /// Version 2: the envelope's suite (its header says it too; the two must agree).
+    /// Version 2: the envelope's suite. Its header says it too, and the two must agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     suite: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -609,10 +613,10 @@ struct MemberFile {
 }
 
 impl MemberWrap {
-    /// `drive_key` sealed to `to`, the public key of `member`, for the drive `drive` (its id: the
-    /// Azlin drive id, or the bucket's name for a bucket of the user's own). The wrap opens
-    /// only for that member and that drive. A [`MemberKeyPublic`] gives a wrap of file version 2
-    /// (suite 3, [`Policy::strongest`]).
+    /// `drive_key` sealed to `to`, the public key of `member`, for the drive `drive`. The drive is
+    /// named by its Azlin drive id, or by the bucket's name for a bucket of the user's own. The wrap
+    /// opens only for that member and that drive. A [`MemberKeyPublic`] gives a wrap of file
+    /// version 2 (suite 3, [`Policy::strongest`]).
     pub fn seal<T: WrapTarget + ?Sized>(
         drive_key: &DriveKey,
         drive: &str,
@@ -677,7 +681,8 @@ impl MemberWrap {
         })
     }
 
-    /// The file version of this wrap: 2 holds an envelope of `azul-crypto`, 1 the X25519 fields.
+    /// The file version of this wrap. Version 2 holds an envelope of `azul-crypto`. Version 1 holds
+    /// the X25519 fields.
     #[must_use]
     pub fn version(&self) -> u32 {
         if self.envelope.is_some() {
@@ -687,8 +692,8 @@ impl MemberWrap {
         }
     }
 
-    /// The drive key, opened with the member's secret key: a [`MemberKey`], or a join code's
-    /// [`MemberSecret`]. `WrongKey` for another member's secret or another drive.
+    /// The drive key, opened with the member's secret key. That is a [`MemberKey`] or a join
+    /// code's [`MemberSecret`]. `WrongKey` for another member's secret or another drive.
     pub fn open<K: WrapKey + ?Sized>(&self, drive: &str, secret: &K) -> Result<DriveKey, CryptoError> {
         secret.open_wrap(self, drive)
     }
@@ -759,9 +764,9 @@ impl MemberWrap {
         bytes
     }
 
-    /// The wrap of a key file, of file version 1 or 2. Version 2's envelope is checked for its
-    /// header and its size only; the suite is judged when it is opened (`Unsupported` for one this
-    /// build does not know).
+    /// The wrap of a key file, of file version 1 or 2. The envelope of version 2 is checked for
+    /// its header and its size only. The suite is judged when the wrap is opened. `Unsupported`
+    /// says a suite this build does not know.
     #[deny(clippy::indexing_slicing)]
     pub fn parse(bytes: &[u8]) -> Result<MemberWrap, CryptoError> {
         let file: MemberFile =
