@@ -87,6 +87,138 @@ pub fn base64url_nopad(bytes: &[u8]) -> String {
     out
 }
 
+// ---- the Azlin member wrap of the drive key, file version 1 ---------------------------------------
+
+/// The BLAKE3 context of the wrapping key of a member wrap, version 1 (written 2026-10-08).
+const AZLIN_MEMBER_WRAP_V1_CONTEXT: &str = "Azlin 2026-10-08 member wrap: X25519 to drive key wrapping";
+
+/// The label that starts the associated data of a member wrap, version 1.
+const AZLIN_MEMBER_WRAP_V1_LABEL: &[u8] = b"Azlin member drive key v1";
+
+/// The bytes of the X25519 keys and of the drive key in a member wrap, version 1.
+pub const AZLIN_MEMBER_WRAP_V1_KEY_BYTES: usize = 32;
+
+/// The bytes of the nonce of a member wrap, version 1 (XChaCha20-Poly1305).
+pub const AZLIN_MEMBER_WRAP_V1_NONCE_BYTES: usize = 24;
+
+/// The bytes of the sealed drive key of a member wrap, version 1: the key and the 16-byte tag.
+pub const AZLIN_MEMBER_WRAP_V1_SEALED_BYTES: usize = 48;
+
+/// The parts of a member wrap, version 1, as its key file holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AzlinMemberWrapV1 {
+    /// The X25519 public key that was made for this wrap.
+    pub ephemeral: [u8; AZLIN_MEMBER_WRAP_V1_KEY_BYTES],
+    pub nonce: [u8; AZLIN_MEMBER_WRAP_V1_NONCE_BYTES],
+    /// The drive key under the cipher, then its tag.
+    pub sealed: [u8; AZLIN_MEMBER_WRAP_V1_SEALED_BYTES],
+}
+
+/// What a member wrap, version 1, is bound to: its drive, its member, the id of the drive key
+/// inside. The associated data holds each with its length in front (u32, little endian).
+#[derive(Debug, Clone, Copy)]
+pub struct AzlinMemberWrapV1Binding<'a> {
+    pub drive: &'a str,
+    pub member: &'a str,
+    pub drive_key_id: &'a [u8; 16],
+}
+
+fn azlin_member_wrap_v1_ad(binding: &AzlinMemberWrapV1Binding<'_>) -> Vec<u8> {
+    let mut out = AZLIN_MEMBER_WRAP_V1_LABEL.to_vec();
+    for part in [binding.drive.as_bytes(), binding.member.as_bytes(), binding.drive_key_id.as_slice()] {
+        out.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// The X25519 public key of a 32-byte secret. Version 1 of the member wrap, and the member id
+/// of a device that was made before suite 3, name the key by it.
+#[must_use]
+pub fn x25519_public_of(secret: &[u8; 32]) -> [u8; 32] {
+    x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*secret)).to_bytes()
+}
+
+/// The wrapping key of version 1: BLAKE3 `derive_key` over the shared secret, the ephemeral
+/// public key and the member's public key.
+fn azlin_member_wrap_v1_key(shared: &[u8; 32], ephemeral: &[u8; 32], member: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let mut ikm = Zeroizing::new(Vec::with_capacity(96));
+    ikm.extend_from_slice(shared);
+    ikm.extend_from_slice(ephemeral);
+    ikm.extend_from_slice(member);
+    crate::kdf::blake3_derive_key(AZLIN_MEMBER_WRAP_V1_CONTEXT, &ikm)
+}
+
+/// Opens a member wrap of file version 1 (X25519 and XChaCha20-Poly1305, written until the
+/// member wrap moved to suite 3): the drive key it holds. A reader only. The format is fixed by
+/// the files that exist, so it is not a suite and it is never written again (see
+/// [`legacy_seal_azlin_member_wrap_v1`]). The caller checks the key's id against the one the
+/// file names.
+///
+/// # Errors
+///
+/// `BadKey` when the ephemeral key is of low order, `AuthFailed` for another member's secret,
+/// another drive, another member id or another key id, and for altered bytes.
+pub fn open_azlin_member_wrap_v1(
+    secret: &[u8; 32],
+    binding: &AzlinMemberWrapV1Binding<'_>,
+    wrap: &AzlinMemberWrapV1,
+) -> Result<Zeroizing<[u8; 32]>, CryptoError> {
+    let mine = x25519_dalek::StaticSecret::from(*secret);
+    let shared = mine.diffie_hellman(&x25519_dalek::PublicKey::from(wrap.ephemeral));
+    if !shared.was_contributory() {
+        return Err(CryptoError::BadKey("x25519-non-contributory"));
+    }
+    let public = x25519_dalek::PublicKey::from(&mine).to_bytes();
+    let key = azlin_member_wrap_v1_key(shared.as_bytes(), &wrap.ephemeral, &public);
+    let plain = crate::aead::aead_open_with_nonce(
+        crate::aead::AeadAlg::XChaCha20Poly1305,
+        &*key,
+        &wrap.nonce,
+        &azlin_member_wrap_v1_ad(binding),
+        &wrap.sealed,
+    )?;
+    let array: [u8; 32] = plain.as_slice().try_into().map_err(|_| CryptoError::Malformed("azlin-member-wrap-v1-key-length"))?;
+    Ok(Zeroizing::new(array))
+}
+
+/// Seals a drive key the way version 1 did. NOT for production: nothing writes version 1 any
+/// more (a member wrap is sealed with [`crate::seal::seal_to`] under suite 3). It is here so the
+/// tests of a reader can make the files an old program made, and the source gate
+/// (`member_wrap_gate`) fails the build when a function outside the tests calls it.
+///
+/// # Errors
+///
+/// `BadKey` for a public key of low order, `Rng`.
+pub fn legacy_seal_azlin_member_wrap_v1(
+    to: &[u8; 32],
+    binding: &AzlinMemberWrapV1Binding<'_>,
+    drive_key: &[u8; 32],
+    rng: &mut dyn Rng,
+) -> Result<AzlinMemberWrapV1, CryptoError> {
+    let mut secret = Zeroizing::new([0u8; 32]);
+    rng.fill(&mut *secret)?;
+    let mine = x25519_dalek::StaticSecret::from(*secret);
+    let ephemeral = x25519_dalek::PublicKey::from(&mine).to_bytes();
+    let shared = mine.diffie_hellman(&x25519_dalek::PublicKey::from(*to));
+    if !shared.was_contributory() {
+        return Err(CryptoError::BadKey("x25519-non-contributory"));
+    }
+    let key = azlin_member_wrap_v1_key(shared.as_bytes(), &ephemeral, to);
+    let mut nonce = [0u8; AZLIN_MEMBER_WRAP_V1_NONCE_BYTES];
+    rng.fill(&mut nonce)?;
+    let sealed = crate::aead::aead_seal_with_nonce(
+        crate::aead::AeadAlg::XChaCha20Poly1305,
+        &*key,
+        &nonce,
+        &azlin_member_wrap_v1_ad(binding),
+        drive_key,
+    )?;
+    let sealed: [u8; AZLIN_MEMBER_WRAP_V1_SEALED_BYTES] =
+        sealed.as_slice().try_into().map_err(|_| CryptoError::Malformed("azlin-member-wrap-v1-sealed-length"))?;
+    Ok(AzlinMemberWrapV1 { ephemeral, nonce, sealed })
+}
+
 /// The OpenSSH key-exchange names with a post-quantum part, strongest first, and the
 /// compatibility suite that names each in a [`crate::policy::PeerRule`] and in the log. OpenSSH
 /// 8.5 to 9.8 gave the sntrup exchange the name with `@openssh.com`. There is no ML-KEM-1024
@@ -100,3 +232,7 @@ pub static SSH_KEX: [(&str, SuiteId); 3] = [
 #[cfg(test)]
 #[path = "compat_test.rs"]
 mod compat_test;
+
+#[cfg(test)]
+#[path = "compat_member_wrap_test.rs"]
+mod compat_member_wrap_test;

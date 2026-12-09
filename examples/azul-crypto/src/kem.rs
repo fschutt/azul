@@ -16,9 +16,10 @@ use core::fmt;
 use x25519_dalek::{PublicKey as XPublic, StaticSecret as XSecret};
 use zeroize::Zeroizing;
 
-use crate::error::CryptoError;
+use crate::error::{CryptoError, RngError};
 use crate::hash::sha384;
 use crate::ids::{AlgId, KeyId, SuiteId, ML_KEM_1024, ML_KEM_768, P384_ECDH, X25519};
+use crate::kdf::{kdf, Context};
 use crate::registry::{self, Suite};
 use crate::rng::Rng;
 
@@ -199,6 +200,65 @@ pub fn kem_keygen(suite: SuiteId, rng: &mut dyn Rng) -> Result<(KemPublic, KemSe
         seeds.extend_from_slice(&seed);
     }
     Ok((KemPublic { suite, bytes: bundle }, KemSecret { suite, seeds }))
+}
+
+/// The bytes of a secret under `suite` (the components' seeds). The sizes come from the component
+/// table, so a caller that stores a secret never writes the number down.
+///
+/// # Errors
+///
+/// `UnknownSuite`, `Unsupported`.
+pub fn kem_secret_len(suite: SuiteId) -> Result<usize, CryptoError> {
+    component_total(suite, |info| info.secret_len)
+}
+
+/// The bytes of a public bundle under `suite`.
+///
+/// # Errors
+///
+/// `UnknownSuite`, `Unsupported`.
+pub fn kem_public_len(suite: SuiteId) -> Result<usize, CryptoError> {
+    component_total(suite, |info| info.public_len)
+}
+
+fn component_total(suite: SuiteId, size: impl Fn(&CompInfo) -> usize) -> Result<usize, CryptoError> {
+    let s = sealing_suite(suite)?;
+    let mut total = 0usize;
+    for component in s.kem {
+        let info = comp_info(component.alg).ok_or(CryptoError::UnknownAlg(component.alg.0))?;
+        total += size(&info);
+    }
+    Ok(total)
+}
+
+/// The KDF context of the stream that [`kem_keygen_from_seed`] draws its randomness from.
+const SEED_STREAM_CONTEXT: Context = Context("azul-crypto 2026-12-09 kem key pair from a 32-byte seed");
+
+/// The bytes a seed gives, in the order the key generation asks for them: block `n` of the stream
+/// is the KDF of the seed and `n`, so two asks never share bytes.
+struct SeedStream<'a> {
+    seed: &'a [u8; 32],
+    block: u32,
+}
+
+impl Rng for SeedStream<'_> {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), RngError> {
+        let index = self.block.to_be_bytes();
+        self.block = self.block.checked_add(1).ok_or(RngError)?;
+        kdf(&SEED_STREAM_CONTEXT, &[self.seed, &index], out).map_err(|_| RngError)
+    }
+}
+
+/// Makes the key pair that a 32-byte seed names under `suite`: the same seed gives the same pair
+/// on every machine. For a key that has to be written down short, a join code. A seed is a
+/// secret of 256 bits; keep it as secret as the key. A key kept in a keyring is made with
+/// [`kem_keygen`] and the operating system's random source instead.
+///
+/// # Errors
+///
+/// As [`kem_keygen`].
+pub fn kem_keygen_from_seed(suite: SuiteId, seed: &[u8; 32]) -> Result<(KemPublic, KemSecret), CryptoError> {
+    kem_keygen(suite, &mut SeedStream { seed, block: 0 })
 }
 
 // ---- component operations -------------------------------------------------------------------
@@ -466,3 +526,7 @@ pub(crate) fn public_digest(public: &[u8]) -> [u8; 48] {
 #[cfg(test)]
 #[path = "kem_test.rs"]
 mod kem_test;
+
+#[cfg(test)]
+#[path = "kem_seed_test.rs"]
+mod kem_seed_test;
