@@ -1824,6 +1824,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-directory"
+version = "0.1.0"
+
+[[package]]
 name = "azul-dll"
 version = "0.0.8"
 dependencies = [

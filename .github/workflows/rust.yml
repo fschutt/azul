@@ -1432,6 +1432,12 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-mail-core-tests.txt
           cargo check -p azul-mail-core --tests --no-default-features
 
+      - name: Run azul-directory tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-directory --no-fail-fast 2>&1 | tee azul-directory-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-directory-tests.txt
+
       - name: Run azul-workspace-core tests
         run: |
           set -o pipefail
