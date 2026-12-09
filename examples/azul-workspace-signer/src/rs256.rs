@@ -1,6 +1,9 @@
-//! RS256: RSA PKCS#1 v1.5 over SHA-256. This is the one module of the signer that touches the RSA
-//! crate. Domain Connect names no other algorithm, so a provider verifies exactly this. Everything
-//! outside this module speaks of an [`Algorithm`] (its two names) and of keys, never of the crate.
+//! RS256: RSA PKCS#1 v1.5 over SHA-256. Domain Connect names no other algorithm, so a provider
+//! verifies exactly this. The algorithm itself is `azul_crypto::compat::Rs256Key` (suite
+//! `compat-domainconnect-rs256`): this module holds no RSA code and names no RSA crate. It adds what
+//! the signer needs around it: the text forms of a key (PEM or base64), the errors in the words of
+//! the operator, and the public half kept as the bytes of its `SubjectPublicKeyInfo`.
+//! Everything outside this module speaks of an [`Algorithm`] (its two names) and of keys.
 //!
 //! Sizes: 3072 bits by default, 2048 to 4096 allowed (a size outside is refused with a message,
 //! not cut). Whether Cloudflare and GoDaddy accept 3072 or 4096 is not documented by them; the
@@ -13,15 +16,12 @@
 
 use std::fmt;
 
-use rsa::{
-    pkcs1v15::{Signature, SigningKey, VerifyingKey},
-    pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey},
-    rand_core::{CryptoRng, Error as RngError, RngCore},
-    signature::{RandomizedSigner, SignatureEncoding, Verifier},
-    traits::PublicKeyParts,
-    RsaPrivateKey, RsaPublicKey,
+use azul_crypto::{
+    compat::{Rs256Key, RS256_DEFAULT_BITS, RS256_MAX_BITS, RS256_MIN_BITS},
+    rng::OsRng,
+    CryptoError,
 };
-use sha2::Sha256;
+use zeroize::Zeroizing;
 
 /// The algorithms of the signer. One today. A second one (another size is no new algorithm; a
 /// post-quantum scheme would be) is a new variant with its own two names, and an answer lists one
@@ -60,11 +60,11 @@ impl Algorithm {
 }
 
 /// The smallest key a provider is asked to verify (and the smallest key this module reads).
-pub const MIN_BITS: usize = 2048;
+pub const MIN_BITS: usize = RS256_MIN_BITS;
 /// The size of a new key unless the operator says another.
-pub const DEFAULT_BITS: usize = 3072;
+pub const DEFAULT_BITS: usize = RS256_DEFAULT_BITS;
 /// The largest key this module makes or reads.
-pub const MAX_BITS: usize = 4096;
+pub const MAX_BITS: usize = RS256_MAX_BITS;
 /// The most characters of a key file this module reads.
 const MAX_KEY_TEXT: usize = 16 * 1024;
 
@@ -103,58 +103,46 @@ impl fmt::Display for KeyError {
 
 impl std::error::Error for KeyError {}
 
-/// Random bytes from the system (`getrandom`), for the key and for the blinding.
-pub struct SystemRng;
+/// The lines around the base64 of a PEM private key.
+const PEM_BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
+const PEM_END: &str = "-----END PRIVATE KEY-----";
 
-impl RngCore for SystemRng {
-    fn next_u32(&mut self) -> u32 {
-        let mut bytes = [0_u8; 4];
-        self.fill_bytes(&mut bytes);
-        u32::from_le_bytes(bytes)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut bytes = [0_u8; 8];
-        self.fill_bytes(&mut bytes);
-        u64::from_le_bytes(bytes)
-    }
-
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        // The trait has no error here. A system without random bytes cannot sign safely: stop.
-        if self.try_fill_bytes(dest).is_err() {
-            panic!("the system gave no random bytes");
+/// The words of the operator for a refusal of `azul-crypto`.
+fn key_error(error: &CryptoError) -> KeyError {
+    match error {
+        CryptoError::CostOutOfRange { value, .. } => {
+            let bits = usize::try_from(*value).unwrap_or(usize::MAX);
+            if bits < MIN_BITS {
+                KeyError::TooSmall { bits }
+            } else {
+                KeyError::TooBig { bits }
+            }
         }
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RngError> {
-        getrandom::getrandom(dest).map_err(|e| RngError::from(e.code()))
+        CryptoError::TooLarge { .. } => KeyError::TooLong,
+        CryptoError::Rng => KeyError::NoRandom,
+        _ => KeyError::Unreadable,
     }
 }
 
-impl CryptoRng for SystemRng {}
-
-/// A private key. The bytes are zeroed when it drops (the RSA crate does that). It never prints.
+/// A private key. The bytes are zeroed when it drops (`azul-crypto` does that). It never prints.
 pub struct PrivateKey {
-    inner: RsaPrivateKey,
+    inner: Rs256Key,
+    public: PublicKey,
 }
 
 impl fmt::Debug for PrivateKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PrivateKey").field("bits", &(self.inner.size() * 8)).finish_non_exhaustive()
-    }
-}
-
-fn check_bits(bits: usize) -> Result<(), KeyError> {
-    if bits < MIN_BITS {
-        Err(KeyError::TooSmall { bits })
-    } else if bits > MAX_BITS {
-        Err(KeyError::TooBig { bits })
-    } else {
-        Ok(())
+        f.debug_struct("PrivateKey").field("bits", &self.inner.bits()).finish_non_exhaustive()
     }
 }
 
 impl PrivateKey {
+    fn from_inner(inner: Rs256Key) -> Result<PrivateKey, KeyError> {
+        let spki = inner.public_spki_der().map_err(|e| key_error(&e))?;
+        let public = PublicKey { bits: inner.bits(), spki };
+        Ok(PrivateKey { inner, public })
+    }
+
     /// A new key of `bits` bits (`MIN_BITS` to `MAX_BITS`).
     ///
     /// # Errors
@@ -164,13 +152,8 @@ impl PrivateKey {
         if !(MIN_BITS..=MAX_BITS).contains(&bits) {
             return Err(KeyError::Bits { asked: bits, min: MIN_BITS, max: MAX_BITS });
         }
-        Self::generate_any(bits)
-    }
-
-    /// A key of any size the RSA crate makes: for the tests, where a 1024-bit key is made in a
-    /// moment. Nothing outside this crate reaches it.
-    pub(crate) fn generate_any(bits: usize) -> Result<PrivateKey, KeyError> {
-        RsaPrivateKey::new(&mut SystemRng, bits).map(|inner| PrivateKey { inner }).map_err(|_| KeyError::NoRandom)
+        let inner = Rs256Key::generate(bits, &mut OsRng).map_err(|e| key_error(&e))?;
+        Self::from_inner(inner)
     }
 
     /// Reads a key: PEM (`-----BEGIN PRIVATE KEY-----`) or the base64 of the PKCS#8 DER bytes,
@@ -184,15 +167,14 @@ impl PrivateKey {
             return Err(KeyError::TooLong);
         }
         let trimmed = text.trim();
-        let inner = if trimmed.starts_with("-----BEGIN") {
-            RsaPrivateKey::from_pkcs8_pem(trimmed).map_err(|_| KeyError::Unreadable)?
-        } else {
-            let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-            let der = base64_decode(&compact).ok_or(KeyError::Unreadable)?;
-            RsaPrivateKey::from_pkcs8_der(&der).map_err(|_| KeyError::Unreadable)?
+        let body = match trimmed.strip_prefix(PEM_BEGIN) {
+            Some(rest) => rest.strip_suffix(PEM_END).ok_or(KeyError::Unreadable)?,
+            None => trimmed,
         };
-        check_bits(inner.size() * 8)?;
-        Ok(PrivateKey { inner })
+        let compact: Zeroizing<String> = Zeroizing::new(body.chars().filter(|c| !c.is_whitespace()).collect());
+        let der = Zeroizing::new(base64_decode(&compact).ok_or(KeyError::Unreadable)?);
+        let inner = Rs256Key::from_pkcs8_der(&der).map_err(|e| key_error(&e))?;
+        Self::from_inner(inner)
     }
 
     /// The key as the base64 of its PKCS#8 DER bytes: no PEM markers, so that a scanner for
@@ -202,38 +184,46 @@ impl PrivateKey {
     ///
     /// The key could not be written (does not happen for a key this module made or read).
     pub fn to_base64(&self) -> Result<String, KeyError> {
-        use base64::Engine as _;
-        let document = self.inner.to_pkcs8_der().map_err(|_| KeyError::Unreadable)?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(document.as_bytes()))
+        let der = self.inner.to_pkcs8_der().map_err(|_| KeyError::Unreadable)?;
+        Ok(base64_encode(&der))
     }
 
     /// The public half.
     #[must_use]
     pub fn public(&self) -> PublicKey {
-        PublicKey { inner: self.inner.to_public_key() }
+        self.public.clone()
     }
 
     /// The size in bits.
     #[must_use]
     pub fn bits(&self) -> usize {
-        self.inner.size() * 8
+        self.inner.bits()
     }
 
     /// Signs `message` (RSA PKCS#1 v1.5, SHA-256).
     ///
     /// # Errors
     ///
-    /// The RSA call failed.
+    /// No random bytes for the blinding; the RSA call failed.
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, KeyError> {
-        let signing = SigningKey::<Sha256>::new(self.inner.clone());
-        signing.try_sign_with_rng(&mut SystemRng, message).map(|s| s.to_vec()).map_err(|_| KeyError::Sign)
+        self.inner.sign(message, &mut OsRng).map_err(|e| match e {
+            CryptoError::Rng => KeyError::NoRandom,
+            _ => KeyError::Sign,
+        })
     }
 }
 
-/// A public key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A public key: the bytes of its `SubjectPublicKeyInfo`, read and size-checked.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PublicKey {
-    inner: RsaPublicKey,
+    spki: Vec<u8>,
+    bits: usize,
+}
+
+impl fmt::Debug for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PublicKey").field("bits", &self.bits).finish_non_exhaustive()
+    }
 }
 
 impl PublicKey {
@@ -243,31 +233,31 @@ impl PublicKey {
     ///
     /// Not a public key; a size outside `MIN_BITS` to `MAX_BITS`.
     pub fn from_spki_der(der: &[u8]) -> Result<PublicKey, KeyError> {
-        let inner = RsaPublicKey::from_public_key_der(der).map_err(|_| KeyError::Unreadable)?;
-        check_bits(inner.size() * 8)?;
-        Ok(PublicKey { inner })
+        let bits = Rs256Key::public_bits(der).map_err(|e| key_error(&e))?;
+        Ok(PublicKey { spki: der.to_vec(), bits })
     }
 
     /// The `SubjectPublicKeyInfo` bytes.
     ///
     /// # Errors
     ///
-    /// The key could not be written (does not happen for a key this module made or read).
+    /// Never today: the bytes were read when the key was made. The result stays so that a key
+    /// kept in another form can fail here.
+    #[allow(clippy::unnecessary_wraps)]
     pub fn to_spki_der(&self) -> Result<Vec<u8>, KeyError> {
-        self.inner.to_public_key_der().map(|d| d.as_bytes().to_vec()).map_err(|_| KeyError::Unreadable)
+        Ok(self.spki.clone())
     }
 
     /// Whether `signature` is the RS256 signature of `message` under this key.
     #[must_use]
     pub fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
-        let Ok(signature) = Signature::try_from(signature) else { return false };
-        VerifyingKey::<Sha256>::new(self.inner.clone()).verify(message, &signature).is_ok()
+        Rs256Key::verify(&self.spki, message, signature)
     }
 
     /// The size in bits.
     #[must_use]
     pub fn bits(&self) -> usize {
-        self.inner.size() * 8
+        self.bits
     }
 }
 

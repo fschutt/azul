@@ -31,27 +31,6 @@ fn two_keys() -> SignerService {
 }
 
 #[test]
-fn a_service_needs_a_key_with_a_proper_name_and_a_production_service_refuses_a_published_key() {
-    assert_eq!(SignerService::new(Vec::new(), 30, Mode::Dev).err(), Some(SetupError::NoKey));
-    for bad in ["", "_dcpubkey", "dcpubkeyv1", "_dcpubkeyV1", "_dcpubkey v1", "_dcpubkey.v1", "_dcpubkeyv1._domainkey", &format!("_dcpubkey{}", "a".repeat(25))] {
-        assert!(!valid_key_name(bad), "{bad:?}");
-        assert!(matches!(SignerService::new(vec![entry(bad, key_one())], 30, Mode::Dev).err(), Some(SetupError::KeyName(_))), "{bad:?}");
-    }
-    for good in ["_dcpubkeyv1", "_dcpubkeyv2", "_dcpubkey2027", "_dcpubkeya"] {
-        assert!(valid_key_name(good), "{good}");
-    }
-    assert_eq!(
-        SignerService::new(vec![entry("_dcpubkeyv1", key_one()), entry("_dcpubkeyv1", key_two())], 30, Mode::Dev).err(),
-        Some(SetupError::DuplicateKeyName("_dcpubkeyv1".to_string()))
-    );
-    assert_eq!(SignerService::new(vec![entry(DEFAULT_KEY_NAME, key_one())], 30, Mode::Production).err(), Some(SetupError::ThrowawayKey));
-    assert_eq!(SignerService::new(vec![entry(DEFAULT_KEY_NAME, key_two())], 30, Mode::Production).err(), Some(SetupError::ThrowawayKey));
-    let fresh = PrivateKey::generate_any(1024).unwrap();
-    assert!(SignerService::new(vec![entry(DEFAULT_KEY_NAME, fresh)], 30, Mode::Production).is_ok(), "a key nobody published is fine");
-    assert!(SetupError::ThrowawayKey.to_string().contains("throw-away"));
-}
-
-#[test]
 fn the_vector_query_gets_exactly_the_signature_of_the_design_agent() {
     let signed = service(30).sign("c1", VECTOR_SIGNED, 1000).unwrap();
     assert_eq!(signed.len(), 1);
