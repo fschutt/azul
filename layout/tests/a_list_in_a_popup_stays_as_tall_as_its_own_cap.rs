@@ -16,7 +16,10 @@ use azul_core::{
     transient::{extract_subtree_as_dom, fit_root_to, TransientAnchor, TransientWindowConfig},
 };
 use azul_layout::{
-    callbacks::ExternalSystemCallbacks, transient::transient_dom_id, window::LayoutWindow, window_state::FullWindowState,
+    callbacks::ExternalSystemCallbacks,
+    transient::transient_dom_id,
+    window::LayoutWindow,
+    window_state::FullWindowState,
 };
 use rust_fontconfig::FcFontCache;
 
@@ -143,4 +146,67 @@ fn in_its_own_window_the_list_is_as_tall_as_the_window_and_scrolls() {
     let (root, list) = in_its_window(30, size);
     assert!((root.height - size.height).abs() <= 1.0, "the root is the window's height: {root:?} in {size:?}");
     assert!((list.height - 260.0).abs() <= 1.0, "the list keeps its cap in the window: {list:?}");
+}
+
+/// What a shell's `regenerate_layout` does: the page is laid out, the popups are reconciled, and while that asks for another pass, again.
+#[cfg(feature = "widgets")]
+fn shown(rows: usize, size: LogicalSize, one_surface: bool) -> LayoutWindow {
+    use azul_layout::transient::WindowPresentation;
+
+    let mut lw = LayoutWindow::new(FcFontCache::build()).unwrap();
+    if one_surface {
+        lw.transient_windows.set_shell_presentation(WindowPresentation::OneSurface);
+    }
+    let mut ws = FullWindowState::default();
+    ws.size.dimensions = size;
+    lw.current_window_state = ws.clone();
+    let mut dom = page(rows);
+    let _ = lw.present_transient_windows(&mut dom, &ws);
+    for _ in 0..4 {
+        let styled = StyledDom::create(&mut dom.clone(), azul_css::css::Css::empty());
+        lw.layout_and_generate_display_list(
+            styled,
+            &ws,
+            &RendererResources::default(),
+            &ExternalSystemCallbacks::rust_internal(),
+            &mut Some(Vec::new()),
+        )
+        .unwrap();
+        lw.reconcile_transients(&ws, &mut || Vec::new());
+        if !lw.transient_overlays_changed() && !lw.transient_docks_changed() {
+            return lw;
+        }
+    }
+    panic!("the layout never settled");
+}
+
+/// A popup that is a window of its own has no box in the page, so a script that asks how tall it came up reads the size the engine measured.
+#[cfg(feature = "widgets")]
+#[test]
+fn a_popup_that_is_a_window_lists_the_size_it_was_measured_at() {
+    use azul_layout::transient_reconcile::PopupShown;
+
+    let lw = shown(30, WINDOW, false);
+    let popups = lw.open_popups();
+    assert_eq!(popups.len(), 1, "{popups:?}");
+    assert_eq!(popups[0].shown, PopupShown::Window);
+    assert_eq!(popups[0].rect, None, "the window manager places a window");
+    assert!((popups[0].content_size.height - 260.0).abs() <= 1.0, "{:?}", popups[0].content_size);
+    assert!(popups[0].content_size.width <= 520.5 && popups[0].content_size.width >= 300.0, "{:?}", popups[0].content_size);
+}
+
+/// An overlay's box is made from the measured size: both say the same height.
+#[cfg(feature = "widgets")]
+#[test]
+fn an_overlay_lists_the_same_height_as_its_box() {
+    use azul_layout::transient_reconcile::PopupShown;
+
+    let lw = shown(30, LogicalSize { width: 412.0, height: 915.0 }, true);
+    let popups = lw.open_popups();
+    assert_eq!(popups.len(), 1, "{popups:?}");
+    assert_eq!(popups[0].shown, PopupShown::Overlay);
+    let rect = popups[0].rect.expect("an overlay has a box");
+    assert!((rect.size.height - popups[0].content_size.height).abs() <= 1.0, "{rect:?} and {:?}", popups[0].content_size);
+    // the list's cap, and a few pixels at most for what a window with one surface frames it in
+    assert!((popups[0].content_size.height - 260.0).abs() <= 8.0, "{:?}", popups[0].content_size);
 }

@@ -21822,6 +21822,10 @@ fn serve_debug_event(
                             width: r.size.width,
                             height: r.size.height,
                         }),
+                        "content_size": {
+                            "width": p.content_size.width,
+                            "height": p.content_size.height,
+                        },
                         "covers_window": p.covers_window,
                         "top": p.top,
                         "is_menu": p.is_menu,
