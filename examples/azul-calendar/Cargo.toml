@@ -32,11 +32,8 @@ azul-calendar-core = { path = "../azul-calendar-core" }
 # durable write goes through (`ui::spawn_file_jobs`, feature `azul`).
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # A meeting link's invite key (azul-room-core's src/invite.rs, included by path: the room is registered
-# with it, so the meeting is end-to-end encrypted). The same versions and features as AzMeet's;
-# every crate is in Cargo.lock already.
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
-hkdf = "0.12"
-sha2 = "0.10"
+# with it, so the meeting is end-to-end encrypted). The roles of azul-crypto, no primitive crate.
+azul-crypto = { path = "../azul-crypto" }
 
 # The Android entry (src/lib.rs): the library's constructor starts the app, as in the other phone apps.
 [target.'cfg(target_os = "android")'.dependencies]

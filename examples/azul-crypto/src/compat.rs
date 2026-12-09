@@ -77,6 +77,16 @@ pub fn ed25519_verify_strict(public: &[u8; 32], message: &[u8], signature: &[u8;
     key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature)).is_ok()
 }
 
+/// SHA-256 of `data`, for the protocols that mandate it: a body hash the meeting service
+/// recomputes in JavaScript, the AzMeet key ids of version 1. A hash of our own ends takes a
+/// role of [`crate::hash`].
+#[must_use]
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&hash(HashAlg::Sha256, data).bytes);
+    out
+}
+
 /// HKDF-SHA-256 (RFC 5869) with a caller-fixed `salt` and `info`, for the formats that exist
 /// today and fix it (the AzMeet identity and invite keys of version 1). New formats use
 /// [`crate::kdf::kdf`].

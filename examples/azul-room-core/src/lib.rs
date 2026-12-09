@@ -6,6 +6,9 @@
 //! chat app on top, so the rules live here once and both apps use them:
 //!
 //! - [`crypto`]: the device identity, safety codes, the invite, room keys, seal and sign.
+//! - [`strong`]: the keys and records of version 2 (suite 3 of `azul-crypto`) and the 256-bit
+//!   safety code. `crypto` keeps version 1 for reading.
+//! - [`limits`]: the sizes the client and the meeting service agree on.
 //! - [`invite`]: the invite key from the invite secret (AzCalendar includes this file by path).
 //! - [`chatroom`]: the room as one device sees it, and what it sends: its record, a new room key
 //!   when the members changed, messages, an admission, its leave; the records and history lists
@@ -21,8 +24,8 @@
 //! this crate's `resources/en.ftl` and `de.ftl` ([`WORDS_EN`], [`WORDS_DE`]), which each app adds
 //! to its own.
 //!
-//! The classic primitives in `crypto.rs` and `invite.rs` are the old sites the crypto audit lists
-//! (CRYPTO-43 and CRYPTO-45); nothing new here names a primitive crate.
+//! No file here names a primitive crate: the roles of `azul-crypto` do the work (CRYPTO-43 and
+//! CRYPTO-45 of the crypto audit).
 
 pub mod chat;
 pub mod chatroom;
@@ -30,8 +33,10 @@ pub mod crypto;
 pub mod entry;
 pub mod identity;
 pub mod invite;
+pub mod limits;
 pub mod roomlist;
 pub mod routing;
+pub mod strong;
 
 /// AzMeet's room links, peers, relays and server choice: AzMeet's own `rooms.rs`, compiled in
 /// here too, so both apps read links the same way.

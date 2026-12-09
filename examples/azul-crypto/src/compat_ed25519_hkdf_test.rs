@@ -81,3 +81,9 @@ fn the_x25519_types_agree_on_the_shared_secret_of_rfc_7748_section_6_1() {
     assert_eq!(shared.as_bytes(), bob.diffie_hellman(&alice_public).as_bytes());
     assert_eq!(x25519_public_of(&alice.to_bytes()), alice_public.to_bytes());
 }
+
+#[test]
+fn sha256_matches_fips_180_for_abc_and_the_empty_message() {
+    assert_eq!(encode_hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert_eq!(encode_hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}

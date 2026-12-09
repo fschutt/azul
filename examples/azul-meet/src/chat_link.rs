@@ -173,7 +173,7 @@ pub(crate) fn announce_job(
     ts: u64,
     session: u32,
 ) -> HttpJob {
-    let sig = me.sign(&crypto::peer_input(room, node, ticket));
+    let sig = me.sign_peer(room, node, ticket);
     let body = serde_json::json!({
         "node_id": node,
         "ticket": ticket,

@@ -1,27 +1,34 @@
-//! AzMeet's cryptography, as `CRYPTO.md` designs it: the device identity (Ed25519 for signatures,
-//! X25519 for agreement, both from one seed in the OS keyring), safety codes, the invite secret of a
-//! link (its proof key and its name key), room keys sealed to one member's X25519 key, messages
-//! sealed with a room key, the canonical strings every signature covers, and the secrets sealed
-//! into this device's own files. Pure: no azul types, no I/O but the OS random source; the tests
-//! pin the vectors the meet Worker's suite pins too (`cf-workers/meet/test/chatrooms.test.mjs`), so
-//! a signature made here verifies there.
+//! AzMeet's cryptography, as `CRYPTO.md` designs it: the device identity (one seed in the OS
+//! keyring), safety codes, the invite secret of a link (its proof key and its name key), room keys
+//! sealed to one member, messages sealed with a room key, the canonical strings every signature
+//! covers, and the secrets sealed into this device's own files. Pure: no azul types, no I/O but
+//! the OS random source; the tests pin the vectors the meet Worker's suite pins too
+//! (`cf-workers/meet/test/chatrooms.test.mjs`), so a signature made here verifies there.
+//!
+//! There are two versions of the keys and records. Version 2 (`strong.rs`) is what every program
+//! writes: suite 3 of `azul-crypto` (P-384 with ML-KEM-1024, Ed25519 with ML-DSA-87) from the same
+//! seed. Version 1 (X25519, Ed25519, HKDF-SHA256, XChaCha20-Poly1305) is read, so old rooms stay
+//! readable, and it is written only by the tests: `Identity::from_seed` makes a version 1
+//! identity, and the source gate `azmeet_v1_gate` fails the build when a program outside the tests
+//! calls it. A caller that wants an identity uses `generate`, `from_secret_json` or
+//! `from_seed_v2`.
 //!
 //! Secrets wipe themselves when dropped (`zeroize`) and never print: `Identity`, `Invite` and
 //! `RoomKey` show only their public parts in `Debug`.
 
 use std::fmt;
 
-use azul_pim::data_uri::{decode_base64, encode_base64};
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
+use azul_crypto::aead::AeadAlg;
+use azul_crypto::compat::{
+    ed25519_from_seed, ed25519_verify_strict, hkdf_sha256, sha256 as sha256_of, Ed25519Pair, X25519Public as DhPublic,
+    X25519Secret as StaticSecret,
 };
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use hkdf::Hkdf;
+use azul_crypto::limits::Limits;
+use azul_crypto::rng::{OsRng, Rng};
+use azul_pim::data_uri::{decode_base64, encode_base64};
 use crate::entry::Entry;
+use crate::strong::{self, StrongKeys};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use x25519_dalek::{PublicKey as DhPublic, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The id alphabet (lower-case Crockford base32): room ids and invite secrets.
@@ -71,7 +78,7 @@ impl fmt::Display for CryptoError {
 
 /// Fills `buf` from the OS random source.
 pub fn random_bytes(buf: &mut [u8]) -> Result<(), CryptoError> {
-    getrandom::getrandom(buf).map_err(|_| CryptoError::Random)
+    OsRng.fill(buf).map_err(|_| CryptoError::Random)
 }
 
 /// 26 random characters of the id alphabet (130 bits): a room id, or an invite secret.
@@ -147,9 +154,7 @@ pub fn is_device(text: &str) -> bool {
 /// SHA-256 of `data`.
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hasher.finalize().into()
+    sha256_of(data)
 }
 
 /// SHA-256 of `data` in hex.
@@ -161,50 +166,26 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// HKDF-SHA256 of `ikm` with `salt` and `info`, 32 bytes.
 fn hkdf(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; KEY_LEN]> {
     let mut okm = Zeroizing::new([0u8; KEY_LEN]);
-    Hkdf::<Sha256>::new(Some(salt), ikm)
-        .expand(info, &mut okm[..])
-        .expect("HKDF-SHA256 gives 32 bytes");
+    hkdf_sha256(salt, ikm, info, &mut okm[..]).expect("HKDF-SHA256 gives 32 bytes");
     okm
 }
 
-/// Seals `plain` with `key` under a fresh random nonce, authenticating `aad`: the nonce and the
-/// ciphertext with its tag.
-fn aead_seal(
-    key: &[u8; KEY_LEN],
-    plain: &[u8],
-    aad: &[u8],
-) -> Result<([u8; NONCE_LEN], Vec<u8>), CryptoError> {
-    let mut nonce = [0u8; NONCE_LEN];
-    random_bytes(&mut nonce)?;
-    let sealed = XChaCha20Poly1305::new(Key::from_slice(key))
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plain, aad })
-        .map_err(|_| CryptoError::Malformed("something the cipher seals"))?;
-    Ok((nonce, sealed))
+/// Seals `plain` with `key` under a fresh random nonce, authenticating `aad`: `nonce || ciphertext
+/// || tag`, the blob every sealed thing of version 1 carries.
+fn aead_seal(key: &[u8; KEY_LEN], plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    azul_crypto::aead::aead_seal(AeadAlg::XChaCha20Poly1305, key, aad, plain, &Limits::default(), &mut OsRng)
+        .map_err(|_| CryptoError::Malformed("something the cipher seals"))
 }
 
 /// Opens what [`aead_seal`] sealed; `Err(Open)` for another key, nonce, ciphertext or `aad`.
-fn aead_open(
-    key: &[u8; KEY_LEN],
-    nonce: &[u8],
-    sealed: &[u8],
-    aad: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-    if nonce.len() != NONCE_LEN {
-        return Err(CryptoError::Malformed("a nonce"));
-    }
-    XChaCha20Poly1305::new(Key::from_slice(key))
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad })
-        .map(Zeroizing::new)
+fn aead_open(key: &[u8; KEY_LEN], blob: &[u8], aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    azul_crypto::aead::aead_open(AeadAlg::XChaCha20Poly1305, key, aad, blob, &Limits::default())
         .map_err(|_| CryptoError::Open)
 }
 
 /// `nonce || sealed` in base64: the form every sealed thing travels in.
 fn seal_b64(key: &[u8; KEY_LEN], plain: &[u8], aad: &[u8]) -> Result<String, CryptoError> {
-    let (nonce, sealed) = aead_seal(key, plain, aad)?;
-    let mut out = Vec::with_capacity(NONCE_LEN + sealed.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&sealed);
-    Ok(encode_base64(&out))
+    Ok(encode_base64(&aead_seal(key, plain, aad)?))
 }
 
 /// Opens what [`seal_b64`] made.
@@ -217,7 +198,7 @@ fn open_b64(
     if bytes.len() < NONCE_LEN + TAG_LEN {
         return Err(CryptoError::Malformed("something sealed"));
     }
-    aead_open(key, &bytes[..NONCE_LEN], &bytes[NONCE_LEN..], aad)
+    aead_open(key, &bytes, aad)
 }
 
 /// `bytes` with spaces after them up to the next multiple of `step` (at least one step).
@@ -306,15 +287,26 @@ pub fn verify(device: &str, sig: &str, text: &str) -> bool {
     let Some(sig) = unhex(sig).and_then(|bytes| <[u8; 64]>::try_from(bytes.as_slice()).ok()) else {
         return false;
     };
-    let Ok(key) = VerifyingKey::from_bytes(&public) else {
-        return false;
-    };
-    key.verify_strict(text.as_bytes(), &Signature::from_bytes(&sig))
-        .is_ok()
+    ed25519_verify_strict(&public, text.as_bytes(), &sig)
 }
 
-/// The safety code of the device with these public keys (CRYPTO.md section 3): 20 digits in four
-/// groups, "05881 39114 50072 66310". `None` when a key is no key.
+/// Whether `sig` is the signature of the member `device` over `text`. A member of version 2 has a
+/// signature key bundle (`sig_pk`, base64): its signature is the composite one and the set of suite
+/// 3 must verify, both components. A member of version 1 has none: its signature is the bare
+/// Ed25519 one, which a device only reads (the old records of a room).
+#[must_use]
+pub fn verify_member(device: &str, sig_pk: &str, sig: &str, text: &str) -> bool {
+    if sig_pk.is_empty() {
+        verify(device, sig, text)
+    } else {
+        strong::verify_set(device, sig_pk, sig, text)
+    }
+}
+
+/// The safety code of version 1 of the device with these public keys (CRYPTO.md section 3): 20
+/// digits in four groups, "05881 39114 50072 66310", about 66 bits. Only a device of version 1
+/// shows it; a member of version 2 has the 256-bit code of [`strong::safety_code`]. `None` when a
+/// key is no key.
 #[must_use]
 pub fn safety_code(device: &str, dh: &str) -> Option<String> {
     let sign = unhex32(device)?;
@@ -340,11 +332,13 @@ pub fn safety_code(device: &str, dh: &str) -> Option<String> {
 /// This device: the seed and everything derived from it.
 pub struct Identity {
     seed: Zeroizing<[u8; KEY_LEN]>,
-    sign: SigningKey,
+    sign: Ed25519Pair,
     dh: StaticSecret,
     local: Zeroizing<[u8; KEY_LEN]>,
     device: String,
     dh_public: String,
+    /// The keys of version 2; none for an identity of version 1.
+    strong: Option<Box<StrongKeys>>,
 }
 
 impl fmt::Debug for Identity {
@@ -362,15 +356,18 @@ struct StoredIdentity {
 }
 
 impl Identity {
-    /// The identity of `seed`.
+    /// The identity of version 1 of `seed`: X25519 and Ed25519 only, no keys of suite 3. For the
+    /// tests, which pin version 1, and for nothing else: a program makes its identity with
+    /// [`Identity::generate`], [`Identity::from_secret_json`] or [`Identity::from_seed_v2`]. The
+    /// source gate `azmeet_v1_gate` fails the build when a program outside the tests calls this.
     #[must_use]
     pub fn from_seed(seed: [u8; KEY_LEN]) -> Identity {
         let seed = Zeroizing::new(seed);
         let salt = b"azmeet/v1/identity";
-        let sign = SigningKey::from_bytes(&hkdf(&seed[..], salt, b"ed25519"));
+        let sign = ed25519_from_seed(&hkdf(&seed[..], salt, b"ed25519"));
         let dh = StaticSecret::from(*hkdf(&seed[..], salt, b"x25519"));
         let local = hkdf(&seed[..], salt, b"local");
-        let device = hex(sign.verifying_key().as_bytes());
+        let device = hex(&sign.public());
         let dh_public = hex(DhPublic::from(&dh).as_bytes());
         Identity {
             seed,
@@ -379,16 +376,37 @@ impl Identity {
             local,
             device,
             dh_public,
+            strong: None,
         }
     }
 
-    /// A new identity from the OS random source.
+    /// The identity of version 2 of `seed`: the keys of version 1 (so the device id and the old
+    /// records stay valid) and the keys of suite 3 (KEM, ML-DSA-87) that the seed derives through
+    /// the KDF of `azul-crypto`.
+    ///
+    /// # Errors
+    ///
+    /// `Malformed` when a key of suite 3 cannot be made (this build has no suite 3).
+    pub fn from_seed_v2(seed: [u8; KEY_LEN]) -> Result<Identity, CryptoError> {
+        let mut identity = Identity::from_seed(seed);
+        let ed25519_seed = identity.sign.seed();
+        identity.strong = Some(Box::new(StrongKeys::derive(&identity.seed, &ed25519_seed)?));
+        Ok(identity)
+    }
+
+    /// A new identity of version 2 from the OS random source.
     pub fn generate() -> Result<Identity, CryptoError> {
         let mut seed = [0u8; KEY_LEN];
         random_bytes(&mut seed)?;
-        let identity = Identity::from_seed(seed);
+        let identity = Identity::from_seed_v2(seed);
         seed.zeroize();
-        Ok(identity)
+        identity
+    }
+
+    /// Whether this identity has the keys of version 2 and so writes records of version 2.
+    #[must_use]
+    pub fn is_v2(&self) -> bool {
+        self.strong.is_some()
     }
 
     /// The device id: the Ed25519 public key in hex.
@@ -397,22 +415,62 @@ impl Identity {
         &self.device
     }
 
-    /// The X25519 public key in hex.
+    /// The X25519 public key in hex (version 1; it opens the copies of a room key that were
+    /// sealed before version 2).
     #[must_use]
     pub fn dh(&self) -> &str {
         &self.dh_public
     }
 
-    /// This device's safety code.
+    /// The KEM public bundle of suite 3 in base64 (1,665 bytes before the base64): the roster's
+    /// `kem`. Empty for an identity of version 1.
     #[must_use]
-    pub fn safety_code(&self) -> String {
-        safety_code(&self.device, &self.dh_public).unwrap_or_default()
+    pub fn kem(&self) -> &str {
+        self.strong.as_ref().map_or("", |s| s.kem())
     }
 
-    /// This device's Ed25519 signature over `text`, in hex.
+    /// The signature key bundle of suite 3 in base64 (Ed25519 32 + ML-DSA-87 2,592 bytes before
+    /// the base64): the roster's `sig_pk`. Empty for an identity of version 1.
+    #[must_use]
+    pub fn sig_pk(&self) -> &str {
+        self.strong.as_ref().map_or("", |s| s.sig_pk())
+    }
+
+    /// This device's safety code: 256 bits in 52 characters (version 2), or the 20 digits of
+    /// version 1.
+    #[must_use]
+    pub fn safety_code(&self) -> String {
+        match &self.strong {
+            Some(strong) => strong.safety_code(),
+            None => safety_code(&self.device, &self.dh_public).unwrap_or_default(),
+        }
+    }
+
+    /// This device's Ed25519 signature over `text`, in hex. What the service checks of a request.
     #[must_use]
     pub fn sign(&self, text: &str) -> String {
-        hex(&self.sign.sign(text.as_bytes()).to_bytes())
+        hex(&self.sign.sign(text.as_bytes()))
+    }
+
+    /// This device's signature of a record's `text`: the composite signature of version 2 (the bare
+    /// Ed25519 signature, a dot, the signature set, the set's domain the first line of the text),
+    /// or for an identity of version 1 the bare signature in hex. Empty when the signing failed
+    /// (the random source), which no verifier accepts.
+    #[must_use]
+    pub fn sign_text(&self, text: &str) -> String {
+        match &self.strong {
+            Some(strong) => strong.sign(&self.sign, text).unwrap_or_default(),
+            None => self.sign(text),
+        }
+    }
+
+    /// This device's signature of its iroh announcement of `node_id` with `ticket` in `room`.
+    #[must_use]
+    pub fn sign_peer(&self, room: &str, node_id: &str, ticket: &str) -> String {
+        match &self.strong {
+            Some(_) => self.sign_text(&strong::peer_input(room, node_id, ticket)),
+            None => self.sign(&peer_input(room, node_id, ticket)),
+        }
     }
 
     /// The headers of a signed request (CRYPTO.md section 11): device, time, signature.
@@ -434,7 +492,9 @@ impl Identity {
         ]
     }
 
-    /// The seed as the keyring (or an identity file) keeps it.
+    /// The seed as the keyring (or an identity file) keeps it: version 1 of the file, 94 bytes.
+    /// The keys of version 2 are derived from the seed on every start, so the secret is the same
+    /// size as before and an older program reads it too.
     #[must_use]
     pub fn to_secret_json(&self) -> Zeroizing<String> {
         let mut seed = encode_base64(&self.seed[..]);
@@ -444,7 +504,9 @@ impl Identity {
         Zeroizing::new(text)
     }
 
-    /// The identity a keyring secret or an identity file holds.
+    /// The identity a keyring secret or an identity file holds. A file of version 1 holds the seed
+    /// of an older program: it gives the same device id, and the keys of version 2 are derived
+    /// from the same seed, so nothing is lost.
     pub fn from_secret_json(text: &str) -> Result<Identity, CryptoError> {
         let mut stored: StoredIdentity = serde_json::from_str(text.trim())
             .map_err(|_| CryptoError::Malformed("an AzMeet identity"))?;
@@ -456,9 +518,9 @@ impl Identity {
         stored.seed.zeroize();
         let mut seed = <[u8; KEY_LEN]>::try_from(bytes.as_slice())
             .map_err(|_| CryptoError::Malformed("a 32-byte seed"))?;
-        let identity = Identity::from_seed(seed);
+        let identity = Identity::from_seed_v2(seed);
         seed.zeroize();
-        Ok(identity)
+        identity
     }
 
     /// Seals `secret` (a room's invite secret) for this device's own files.
@@ -485,7 +547,7 @@ fn local_aad(room: &str) -> String {
 pub struct Invite {
     room: String,
     secret: Zeroizing<String>,
-    sign: SigningKey,
+    sign: Ed25519Pair,
     names: Zeroizing<[u8; KEY_LEN]>,
 }
 
@@ -500,7 +562,7 @@ impl Clone for Invite {
         Invite {
             room: self.room.clone(),
             secret: self.secret.clone(),
-            sign: SigningKey::from_bytes(&self.sign.to_bytes()),
+            sign: ed25519_from_seed(&self.sign.seed()),
             names: self.names.clone(),
         }
     }
@@ -516,7 +578,7 @@ impl Invite {
         }
         // The signing key as `invite.rs` derives it (AzCalendar's links use that file).
         let seed = Zeroizing::new(crate::invite::sign_seed(room, secret));
-        let sign = SigningKey::from_bytes(&seed);
+        let sign = ed25519_from_seed(&seed);
         let names = hkdf(
             secret.as_bytes(),
             crate::invite::INVITE_SALT,
@@ -551,16 +613,22 @@ impl Invite {
     /// The public invite key in hex, as the room is registered with it.
     #[must_use]
     pub fn invite_key(&self) -> String {
-        hex(self.sign.verifying_key().as_bytes())
+        hex(&self.sign.public())
     }
 
-    /// The proof that the device with these keys holds the link.
+    /// The proof that the device with these keys holds the link (version 1: its X25519 key).
     #[must_use]
     pub fn proof(&self, device: &str, dh: &str) -> String {
-        hex(&self
-            .sign
-            .sign(proof_input(&self.room, device, dh).as_bytes())
-            .to_bytes())
+        hex(&self.sign.sign(proof_input(&self.room, device, dh).as_bytes()))
+    }
+
+    /// The proof that the device with these keys holds the link (version 2: its KEM and signature
+    /// key bundles). The invite key is an Ed25519 key that every holder of the link derives, so
+    /// this is a proof of the link's secret and nothing more. The service checks it, and so does
+    /// every device. The secret is 130 bits, and it is short lived (CRYPTO.md section 12).
+    #[must_use]
+    pub fn proof_v2(&self, device: &str, kem: &str, sig_pk: &str) -> String {
+        hex(&self.sign.sign(strong::proof_input(&self.room, device, kem, sig_pk).as_bytes()))
     }
 
     /// `name` sealed for every holder of the link, bound to `device` (base64).
@@ -650,7 +718,8 @@ fn seal_aad(room: &str, key_id: &str, epoch: u64, sender: &str, recipient: &str)
 }
 
 /// `key` and the room's invite secret sealed to `recipient` (its device id and X25519 key, both
-/// hex): `b64(e_pk || nonce || sealed)`.
+/// hex): `b64(e_pk || nonce || sealed)`. Version 1. Nothing but the tests writes it any more: a
+/// program seals with [`seal_key_v2`].
 pub fn seal_key(
     room: &str,
     key: &RoomKey,
@@ -682,16 +751,17 @@ pub fn seal_key(
     plain.extend_from_slice(&key.bytes[..]);
     plain.extend_from_slice(invite_secret.as_bytes());
     let aad = seal_aad(room, key.id(), epoch, sender, recipient);
-    let (nonce, sealed) = aead_seal(&wrap, &plain, aad.as_bytes())?;
-    let mut out = Vec::with_capacity(KEY_LEN + NONCE_LEN + sealed.len());
+    let sealed = aead_seal(&wrap, &plain, aad.as_bytes())?;
+    let mut out = Vec::with_capacity(KEY_LEN + sealed.len());
     out.extend_from_slice(e_pk.as_bytes());
-    out.extend_from_slice(&nonce);
     out.extend_from_slice(&sealed);
     Ok(encode_base64(&out))
 }
 
 /// This device's copy of room key `key_id` (of `epoch`, sent by `sender`), and the room's invite
-/// secret it carries. `Err(WrongKey)` when it opens to another key than `key_id`.
+/// secret it carries. It reads both versions: an identity of version 2 opens a copy of version 2
+/// with its KEM key and a copy of version 1 with its X25519 key; an identity of version 1 opens
+/// only a copy of version 1. `Err(WrongKey)` when it opens to another key than `key_id`.
 pub fn open_key(
     me: &Identity,
     room: &str,
@@ -701,6 +771,13 @@ pub fn open_key(
     sealed: &str,
 ) -> Result<(RoomKey, Zeroizing<String>), CryptoError> {
     let bytes = decode_base64(sealed).ok_or(CryptoError::Malformed("base64"))?;
+    if let (Some(strong_keys), true) = (me.strong.as_ref(), strong::is_envelope(&bytes)) {
+        // A copy of version 2 (the envelope of `azul-crypto`).
+        let context = strong::seal_context(room, key_id, epoch, sender, &me.device);
+        let plain = strong_keys.open(&context, sealed)?;
+        return key_and_secret(&plain, key_id);
+    }
+    // A copy of version 1: opened with the X25519 key, never made again by a program.
     if bytes.len() < KEY_LEN + NONCE_LEN + TAG_LEN + KEY_LEN {
         return Err(CryptoError::Malformed("a sealed key"));
     }
@@ -720,12 +797,16 @@ pub fn open_key(
         seal_info(room, key_id, &me.device).as_bytes(),
     );
     let aad = seal_aad(room, key_id, epoch, sender, &me.device);
-    let plain = aead_open(
-        &wrap,
-        &bytes[KEY_LEN..KEY_LEN + NONCE_LEN],
-        &bytes[KEY_LEN + NONCE_LEN..],
-        aad.as_bytes(),
-    )?;
+    let plain = aead_open(&wrap, &bytes[KEY_LEN..], aad.as_bytes())?;
+    key_and_secret(&plain, key_id)
+}
+
+/// The room key and the invite secret in the plaintext of a sealed copy, either version. The key
+/// must be the one `key_id` names.
+fn key_and_secret(plain: &[u8], key_id: &str) -> Result<(RoomKey, Zeroizing<String>), CryptoError> {
+    if plain.len() < KEY_LEN {
+        return Err(CryptoError::Malformed("a sealed key"));
+    }
     let mut key_bytes = [0u8; KEY_LEN];
     key_bytes.copy_from_slice(&plain[..KEY_LEN]);
     let key = RoomKey::from_bytes(key_bytes);
@@ -738,6 +819,26 @@ pub fn open_key(
         .filter(|s| is_id(s))
         .ok_or(CryptoError::Malformed("an invite secret"))?;
     Ok((key, Zeroizing::new(secret.to_string())))
+}
+
+/// `key` and the room's invite secret sealed to `recipient` (version 2): an envelope of suite 3 of
+/// `azul-crypto` (P-384 with ML-KEM-1024, then XChaCha20-Poly1305) for the KEM bundle
+/// `recipient_kem` (base64), in base64. The context binds the room, the key, its epoch, the
+/// sender and the recipient. One envelope per member.
+pub fn seal_key_v2(
+    room: &str,
+    key: &RoomKey,
+    epoch: u64,
+    sender: &str,
+    recipient: &str,
+    recipient_kem: &str,
+    invite_secret: &str,
+) -> Result<String, CryptoError> {
+    let mut plain = Zeroizing::new(Vec::<u8>::with_capacity(KEY_LEN + invite_secret.len()));
+    plain.extend_from_slice(&key.bytes[..]);
+    plain.extend_from_slice(invite_secret.as_bytes());
+    let context = strong::seal_context(room, key.id(), epoch, sender, recipient);
+    strong::seal_for(recipient_kem, &context, &plain)
 }
 
 // ==== Messages (CRYPTO.md section 8) ====
