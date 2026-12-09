@@ -60,6 +60,12 @@ runtime-qwen-gguf)
   done
   ls -l "$CARGO_TARGET_DIR/release/qwen_candle" | tee "$OUT/qwen_candle_size.txt"
   ;;
+kev-graph)
+  cpuinfo
+  step pip pip_needs onnx
+  step f1 fetch onnx-community/kev-0.6b-ONNX main onnx/model_q4.onnx "$M/kev/onnx"
+  step graph python3 "$B/py/kev_graph.py" "$M/kev/onnx/model_q4.onnx"
+  ;;
 runtime-llama)
   cpuinfo
   step llama llama_bins
