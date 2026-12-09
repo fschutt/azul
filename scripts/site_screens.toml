@@ -715,6 +715,9 @@ name = "On-device AI"
 key = "ai"
 alt = "The Options page On-device AI on a phone, with the models in rows and the warning under the writers that need more memory than the phone has."
 args = ["--screen", "options", "--category", "On-device AI"]
+steps = [
+  { op = "wait", ms = 2000, real = true },
+]
 
 # The On-device AI page of the Options window: the sample puts fake model files into the models folder (kev-0.6b installed,
 # qwen3-0.6b half way, two not downloaded). A scene never downloads: in a sample run the buttons start no job.
@@ -725,9 +728,13 @@ key = "ai"
 alt = "The Options page On-device AI with the models in rows, each with its size and state, and the five sorting rules."
 args = ["--screen", "options", "--category", "On-device AI"]
 # The Options window is a window of its own on a desktop: on a phone display it has no second surface and shows inside the window.
+# It opens after the main window is up, so the scene waits for it.
 preset = "pixel8"
 crop_top = 48
 crop_bottom = 24
+steps = [
+  { op = "wait", ms = 2000, real = true },
+]
 
 # ---------------------------------------------------------------------------------------------------
 # AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
@@ -880,6 +887,8 @@ args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "
 # The text in the key field is made up. A scene sends nothing: a sample run starts no request.
 steps = [
   { op = "scroll_into_view", selector = "#appkit-ai-remote-use-meet", block = "end", behavior = "instant" },
+  { op = "wheel", x = 700.0, y = 600.0, delta_x = 0.0, delta_y = -400.0 },
+  { op = "wait", ms = 1000, real = true },
   { op = "click", selector = "#appkit-ai-remote-key" },
   { op = "text_input", text = "not-a-real-key" },
   { op = "wait", ms = 300 },
