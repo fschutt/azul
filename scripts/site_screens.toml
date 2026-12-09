@@ -776,6 +776,48 @@ steps = [
   { op = "azmeet_open_room", room = "release-night" },
 ]
 
+# The scenes of the transcript and the notes follow examples/azul-meet/e2e/meet_transcribe.json: a made-up call in the room
+# Release night, no recognizer, no files and no network.
+[[app.scene]]
+platform = "desktop"
+name = "Transcript question"
+key = "transcribe-ask"
+alt = "A call in which the room asks once whether the others may transcribe your voice, with the buttons Allow and Not now."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+  { op = "azmeet_demo_call", room = "release-night" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Transcript banner"
+key = "transcribe"
+alt = "A call with the banner that names the voices being transcribed: you, Anna and Bernd."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+  { op = "azmeet_demo_call", room = "release-night" },
+  { op = "wait_settled" },
+  { op = "click", selector = "#__azmeet_transcribe_allow" },
+  { op = "azmeet_transcript", agreed = ["Anna", "Bernd"], me = true, writing = true, problem = false },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Notes"
+key = "notes"
+alt = "A room with the key sentences of the call written under the button Write notes."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex"]
+steps = [
+  { op = "azmeet_load_sample" },
+  { op = "azmeet_open_room", room = "release-night" },
+  { op = "azmeet_write_notes", room = "release-night" },
+  { op = "wait", ms = 1500, real = true },
+]
+
 [[app.scene]]
 platform = "desktop"
 name = "Waiting room"
