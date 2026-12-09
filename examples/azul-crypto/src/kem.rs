@@ -14,7 +14,7 @@
 use core::fmt;
 
 use x25519_dalek::{PublicKey as XPublic, StaticSecret as XSecret};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::error::CryptoError;
 use crate::hash::sha384;
@@ -441,11 +441,6 @@ fn p384_public_bytes(key: &p384::SecretKey) -> Result<Vec<u8>, CryptoError> {
 /// The SHA-384 of a component's public key (bound into the sealing key).
 pub(crate) fn public_digest(public: &[u8]) -> [u8; 48] {
     sha384(public)
-}
-
-/// Wipes a temporary buffer.
-pub(crate) fn wipe(buffer: &mut [u8]) {
-    buffer.zeroize();
 }
 
 #[cfg(test)]

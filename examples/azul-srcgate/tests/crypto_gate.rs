@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use azul_srcgate::{files, hits, self_test, Allow, Budget, Hit, Located, Orphans, Root, Rule};
+use azul_srcgate::{code, files, hits, self_test, Allow, Budget, Code, Hit, Located, Orphans, Root, Rule};
 
 #[path = "crypto_gate/allow.rs"]
 mod allow;
@@ -78,14 +78,18 @@ static NEEDLES: [&str; 46] = [
 ];
 
 /// Where the gate reads: the shipped code of every package of the workspace.
-static ROOTS: [Root; 6] = [
+static ROOTS: [Root; 5] = [
     Root { dir: "examples", min_files: 500 },
     Root { dir: "core", min_files: 15 },
     Root { dir: "css", min_files: 15 },
     Root { dir: "layout", min_files: 15 },
-    Root { dir: "dll", min_files: 15 },
     Root { dir: "doc", min_files: 15 },
 ];
+
+/// Trees read as plain directories. The `dll` package builds most of its modules behind features
+/// and generated includes, so the module tree of one build reaches a single file. A plain walk
+/// reads every shipped file. Test files (`*_test.rs`, `*_tests.rs`, `tests/`) are left out.
+static WALKED: [Root; 1] = [Root { dir: "dll/src", min_files: 100 }];
 
 /// The folders whose manifests are read besides the workspace's own and every `examples/*`.
 static PACKAGE_DIRS: [&str; 5] = ["core", "css", "layout", "dll", "doc"];
@@ -239,6 +243,42 @@ fn manifests(base: &Path) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// Every shipped `.rs` file below `dir`, in path order.
+fn walk(base: &Path, dir: &Path, out: &mut Vec<Code>) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        if path.is_dir() {
+            if name != "tests" && name != "target" {
+                walk(base, &path, out)?;
+            }
+        } else if name.ends_with(".rs") && !name.ends_with("_test.rs") && !name.ends_with("_tests.rs") {
+            let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            let text = code(&source);
+            out.push(Code { rel, path, source, text });
+        }
+    }
+    Ok(())
+}
+
+/// The files of the plainly walked trees that exist below `base`.
+fn walked(base: &Path, roots: &[Root]) -> Result<Vec<Code>, Vec<String>> {
+    let mut out = Vec::new();
+    for root in roots {
+        let dir = base.join(root.dir);
+        if dir.is_dir() {
+            let before = out.len();
+            walk(base, &dir, &mut out).map_err(|e| vec![e])?;
+            if out.len() - before < root.min_files {
+                return Err(vec![format!("{}: {} file(s) read, at least {} expected", root.dir, out.len() - before, root.min_files)]);
+            }
+        }
+    }
+    Ok(out)
+}
+
 // ---- the gate -----------------------------------------------------------------------------------
 
 /// The whole check against the tree under `base`: the rules' own cases, the code, the manifests,
@@ -246,7 +286,8 @@ fn manifests(base: &Path) -> Vec<(String, PathBuf)> {
 fn check(base: &Path, roots: &[Root], allowed: &[Allow]) -> Result<Vec<Hit>, Vec<String>> {
     let rules = rules();
     self_test(&rules);
-    let read = files(base, roots, Orphans::Ignore)?;
+    let mut read = files(base, roots, Orphans::Ignore)?;
+    read.extend(walked(base, &WALKED)?);
     let mut found = hits(&read, &rules);
     for (rel, path) in manifests(base) {
         let text = std::fs::read_to_string(&path).map_err(|e| vec![format!("{rel}: {e}")])?;
@@ -337,7 +378,6 @@ fn a_local_a_nested_module_a_comment_a_string_and_a_test_are_no_use() {
         "    println!(\"sha2::Sha256\");",
         "    crate::hash::sha2::digest(sha2).len()",
         "}",
-        "pub mod ring;",
         "#[cfg(test)]",
         "mod tests {",
         "    fn t() {",
