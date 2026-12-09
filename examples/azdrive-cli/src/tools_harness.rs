@@ -20,6 +20,7 @@ use crate::{
     tools::{
         self, perm,
         ping::Pinger,
+        platform::{Os, Platform},
         proc::{Captured, ExitInfo, ProcSpec, Runner, Running},
         Io, Parts,
     },
@@ -58,6 +59,8 @@ impl Opener for FailingOpener {
 
 /// Runs when a pretend program is started, with what it was started with.
 pub type Effect = Arc<dyn Fn(&ProcSpec) + Send + Sync>;
+/// The exit status of a start, from its arguments.
+pub type CodeWhen = Arc<dyn Fn(&ProcSpec) -> i32 + Send + Sync>;
 
 /// What a pretend program does when it is started.
 #[derive(Clone, Default)]
@@ -70,6 +73,8 @@ pub struct Program {
     pub version: String,
     /// Runs when the program is started, with what it was started with: a tool that writes a file.
     pub effect: Option<Effect>,
+    /// The exit status for a start, when it depends on the arguments (`crontab -l` and `crontab FILE`).
+    pub code_when: Option<CodeWhen>,
 }
 
 /// The programs a test has, by name, and every start that was made.
@@ -94,6 +99,12 @@ impl Running for FakeRunning {
     }
 }
 
+impl Program {
+    fn code_for(&self, spec: &ProcSpec) -> i32 {
+        self.code_when.as_ref().map_or(self.code, |f| f(spec))
+    }
+}
+
 impl FakeRunner {
     fn program(&self, spec: &ProcSpec) -> io::Result<Program> {
         self.calls.lock().unwrap().push(spec.clone());
@@ -112,10 +123,11 @@ impl Runner for FakeRunner {
         if let Some(effect) = &program.effect {
             effect(spec);
         }
+        let code = program.code_for(spec);
         Ok(Box::new(FakeRunning {
             out: Some(Cursor::new(program.stdout)),
             exit: ExitInfo {
-                code: Some(program.code),
+                code: Some(code),
                 stderr_tail: program.stderr,
             },
         }))
@@ -135,9 +147,10 @@ impl Runner for FakeRunner {
         if let Some(effect) = &program.effect {
             effect(spec);
         }
+        let code = program.code_for(spec);
         Ok(Captured {
             exit: ExitInfo {
-                code: Some(program.code),
+                code: Some(code),
                 stderr_tail: program.stderr,
             },
             stdout: program.stdout,
@@ -233,6 +246,11 @@ impl World {
             entropy: Box::new(Seeded::new(b"tools tests")),
             runner: Box::new(runner.clone()),
             pinger: Box::new(pinger.clone()),
+            platform: Platform {
+                os: Os::Linux,
+                root_dir: dir.join("root"),
+                exe: PathBuf::from("/usr/local/bin/azdrive"),
+            },
             vars: tools::config::Vars::new(),
             host: "db1".to_string(),
         };

@@ -15,6 +15,7 @@
 //! | [`backup`] | `backup db`, `backup command`, `backup list`, `backup prune`, `backup verify`, `backup run` |
 //! | [`engines`] | the database engines: the dump tool of each and how it is started |
 //! | [`proc`], [`ping`], [`status`] | starting programs, the monitoring ping, the status files of a run |
+//! | [`hook`], [`schedule`], [`units`], [`platform`] | `hook install`, `hook status`, `hook uninstall`, `hook print`: the schedule, the text of the units and cron lines, and this computer |
 //! | [`login`] | `login`, `logout`, `whoami` |
 //!
 //! The program hands in everything it reads from outside: the clock, the random source, the
@@ -44,16 +45,20 @@ pub mod engines;
 pub mod exit;
 pub mod files;
 pub mod help;
+pub mod hook;
 pub mod keys;
 pub mod login;
 pub mod man;
 pub mod perm;
 pub mod ping;
+pub mod platform;
 pub mod proc;
+pub mod schedule;
 pub mod session;
 pub mod spec;
 pub mod status;
 pub mod timefmt;
+pub mod units;
 
 use args::Parsed;
 use config::{Settings, Vars};
@@ -69,6 +74,8 @@ pub struct Parts {
     pub runner: Box<dyn proc::Runner>,
     /// Calls the monitoring URL.
     pub pinger: Box<dyn ping::Pinger>,
+    /// This computer: its system, this program, the root of its files.
+    pub platform: platform::Platform,
     /// The variables of the environment this program reads.
     pub vars: Vars,
     /// The name of this computer, for the record inside a sealed object.
@@ -103,6 +110,7 @@ impl Parts {
             entropy: Box::new(OsEntropy),
             runner: Box::new(runner),
             pinger: Box::new(ping::UreqPinger::new()),
+            platform: platform::Platform::system(),
             vars,
             host,
         }
@@ -172,6 +180,10 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("backup prune", backup::prune),
     ("backup verify", backup::verify),
     ("backup run", backup::run_job),
+    ("hook install", hook::install),
+    ("hook status", hook::status),
+    ("hook uninstall", hook::uninstall),
+    ("hook print", hook::print),
     ("login", login::login),
     ("logout", login::logout),
     ("whoami", login::whoami),
