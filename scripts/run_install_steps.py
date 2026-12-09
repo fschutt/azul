@@ -42,6 +42,11 @@ and the working directory on PATH.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
+# The output of a route has arrows and box characters; a Windows console encodes stdout as cp1252 and the first one ended
+# the script with UnicodeEncodeError before the route's result was printed.
+for stream in (sys.stdout, sys.stderr):
+    stream.reconfigure(encoding="utf-8", errors="replace")
+
 ap = argparse.ArgumentParser()
 ap.add_argument("--api", required=True)
 ap.add_argument("--lang", required=True)
