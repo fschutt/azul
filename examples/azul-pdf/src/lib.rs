@@ -77,6 +77,9 @@ pub mod signature;
 #[cfg(test)]
 #[path = "signature_tests.rs"]
 mod signature_tests;
+#[cfg(test)]
+#[path = "sample_text_tests.rs"]
+mod sample_text_tests;
 pub mod ui;
 
 #[cfg(test)]
