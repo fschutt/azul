@@ -4164,15 +4164,15 @@ version = "0.24.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-azul]]
-version = "0.7.2"
+version = "0.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-sdk-kit-azul]]
-version = "0.7.2"
+version = "0.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso-sync-sdk-kit-azul]]
-version = "0.7.2"
+version = "0.7.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.turso_core]]

@@ -40,6 +40,9 @@ gilrs-azul
 gilrs-core-azul
 libudev-sys-azul
 gpu-video-azul
+turso-azul
+turso-sdk-kit-azul
+turso-sync-sdk-kit-azul
 
 # The iroh stack behind azul.iroh, published by n0-computer. Third-party, exempt by maintainer
 # decision so the transport can follow iroh releases as they ship.

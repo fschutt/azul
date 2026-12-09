@@ -2370,8 +2370,8 @@ reviewed = ["0.1.31:9db0393d52624760ac8a29f35e261a949c3da0cb6e8c7431357696ca18e6
 allow = true
 risk = "low"
 review = "audited"
-reason = "The azul fork of turso_sdk_kit 0.7.2 (io_uring/win_iocp as opt-in features); its build.rs is byte-identical to upstream's, and the pinned digest is the same. Windows-only: writes a VERSIONINFO .rc into OUT_DIR and runs rc.exe/windres on it; returns immediately on every other target"
-reviewed = ["0.7.2:f0b6e90d4258499924ed17f50a21ce45ca60a1890a4ea485fb692f124e43db0c"]
+reason = "The azul fork of turso_sdk_kit 0.7.3 (io_uring/win_iocp and the C API as opt-in features); its build.rs is byte-identical to upstream's 0.7.2, and the pinned digest is the same. Windows-only: writes a VERSIONINFO .rc into OUT_DIR and runs rc.exe/windres on it; returns immediately on every other target"
+reviewed = ["0.7.3:f0b6e90d4258499924ed17f50a21ce45ca60a1890a4ea485fb692f124e43db0c"]
 
 [crate."turso_core"]  # build-script
 allow = true

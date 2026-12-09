@@ -233,11 +233,13 @@ rclip-core = { version = "0.1", optional = true }
 # they would add mimalloc (a C allocator via `cc`) and FTS. io_uring is OFF:
 # upstream turso_sdk_kit 0.7 forces it on and `turso` cannot opt out, so this
 # is `turso-azul` — the fork published from fschutt/turso (v0.7.2 + one commit
-# making both IO backends opt-in), consumed by `package =` rename like
+# making both IO backends opt-in; 0.7.3 also makes the C API of its two sdk kits opt-in (feature
+# `c-abi`, off): with it on, libazul.a defines `turso_*` and an app that depends on turso itself
+# cannot link), consumed by `package =` rename like
 # gilrs-azul / gpu-video-azul so it survives `cargo publish`. It brings
 # turso-sdk-kit-azul and turso-sync-sdk-kit-azul with it; turso_core is
 # upstream. See the workspace Cargo.toml note.
-turso = { package = "turso-azul", version = "0.7.2", optional = true, default-features = false }
+turso = { package = "turso-azul", version = "0.7.3", optional = true, default-features = false }
 # turso pulls aegis (AEAD), whose build.rs compiles C AES via `cc` and fails to
 # cross-compile to 32-bit (i686/armv7) — and a global cc-disable breaks zstd-sys.
 # aegis's `pure-rust` feature (softaes) skips the C build entirely; pull it in

@@ -36,12 +36,14 @@ getrandom = "0.2"
 sha2 = "0.10"
 
 # The SQLite the vault runs on: turso, pure Rust, in memory: the same published fork the dll's `Db`
-# and azul-storage's index cache use (`turso-azul` 0.7.2, default features off: no mimalloc, no FTS, no
+# and azul-storage's index cache use (`turso-azul` 0.7.3, default features off: no mimalloc, no FTS, no
 # io_uring), `turso_core` for its in-memory IO (the database image goes in and out as bytes; no
 # plaintext file is ever written). Like the dll's database, this crate does not build for 32-bit
 # Linux: turso's sync engine does not compile there (`pos as i64` into a 32-bit `off_t`). All three
-# are in Cargo.lock already.
-turso = { package = "turso-azul", version = "0.7.2", default-features = false }
+# are in Cargo.lock already. 0.7.3 is the first release without the C API of the sdk kits (feature
+# `c-abi`, off): the desktop apps link libazul.a, which holds turso for the dll's `Db`, and two copies
+# with `turso_connection_close` and the other 76 C functions do not link (rust-lld, LNK2005).
+turso = { package = "turso-azul", version = "0.7.3", default-features = false }
 turso_core = { version = "0.7.2", default-features = false }
 # turso pulls aegis, whose build.rs compiles C AES with `cc`; `pure-rust` skips the C build (the
 # dll and azul-storage name it the same way, so feature unification turns it on wherever turso is).

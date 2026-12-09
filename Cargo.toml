@@ -227,6 +227,11 @@ azul-layout = { path = "layout" }
 # by `package = "turso-azul"` — the gilrs-azul / gpu-video-azul pattern, so
 # `cargo publish` of anything here is unaffected. When upstream takes the
 # change, switch back to `turso` and drop the three crates.
+# 0.7.3 (2026-12-09), branch azul/0.7.3-c-abi-opt-in: the two sdk kits export 77 C functions (`turso_connection_close`
+# and others, `#[no_mangle] pub extern "C"` in their capi.rs) whatever the consumer asks for. libazul.a holds one copy
+# for the dll's `Db`, and an app that depends on turso itself (AzPasswordManager's vault) holds a second: rust-lld and
+# link.exe stop at the duplicates. The C API is now the feature `c-abi` (off); the Rust API (`rsapi`) is what turso-azul
+# uses, and its symbols are hashed per build, so two copies cannot collide.
 # tfd: use crates.io 0.1.2 (fork published) — the runtime-dlopen Win32 dialog
 # resolver that links on every Windows target incl. legacy i686-rust9x. layout/
 # declares tfd = "0.1", which resolves to 0.1.2.

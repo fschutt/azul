@@ -14926,9 +14926,9 @@ dependencies = [
 
 [[package]]
 name = "turso-azul"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a715be051a7d194099b58700150cdb2614bac015c9d7ae80d7388f18168d372"
+checksum = "5b1977eb3cce657fb50852cbe745ab20cd728bc44076d82e0996f863d4cd3f97"
 dependencies = [
  "thiserror 2.0.20",
  "tracing",
@@ -14940,9 +14940,9 @@ dependencies = [
 
 [[package]]
 name = "turso-sdk-kit-azul"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02b880e02ec70b50c57e3037b5426aecaff975d7d0045fcaa0ffe9d3dc5d696b"
+checksum = "6d36637e4390087f269da36f7a0a1cfa5e589569c3b4db0c00b550d46c90cbb9"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",
@@ -14957,9 +14957,9 @@ dependencies = [
 
 [[package]]
 name = "turso-sync-sdk-kit-azul"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf05166e7867f53e56b1f6e00aaf468e4991f5452273d530c07bb3e5e836d9e9"
+checksum = "7578daea56060a63345695da6fa125d25cb14b317c67496a0fac10fbd53b1b53"
 dependencies = [
  "bindgen 0.69.5",
  "env_logger",
