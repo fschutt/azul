@@ -1,39 +1,23 @@
 {
   "version": 1,
   "published": true,
-  "commit": "d9cb01bf9c4b5ee415510f0e2591051c60486a29",
+  "commit": "b474e15dffa962d026af4041ee0e092a313c06c0",
   "binaries": [
     {
-      "name": "azlin-deliver",
-      "version": "0.1.0",
+      "name": "azdrive",
+      "version": "0.2.0",
       "target": "x86_64-unknown-linux-musl",
-      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.1.0/azlin-deliver-x86_64-unknown-linux-musl",
-      "sha256": "db7338990d7eb61a6ce6efd0e82a0f54cbf80a2213aff7020e8f43cda7228ae5",
-      "size": 1164104
+      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.2.0/azdrive-x86_64-unknown-linux-musl",
+      "sha256": "c2b4d5ac99f675eb5217868d880ad7a2be2df9a8ab98b986d9e54a758c7f5e91",
+      "size": 4105232
     },
     {
       "name": "azdrive",
-      "version": "0.1.0",
-      "target": "x86_64-unknown-linux-musl",
-      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.1.0/azdrive-x86_64-unknown-linux-musl",
-      "sha256": "214f43e0c1a2185a2cb849765fe4a8e7ebcdb523eecdb376758a522e8aeafc79",
-      "size": 3429392
-    },
-    {
-      "name": "azlin-deliver",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "target": "aarch64-unknown-linux-musl",
-      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.1.0/azlin-deliver-aarch64-unknown-linux-musl",
-      "sha256": "d5bdf4ee780abce932f0714dde3aba129a59afd9b0fc44b2ab123d9a958b95a2",
-      "size": 987440
-    },
-    {
-      "name": "azdrive",
-      "version": "0.1.0",
-      "target": "aarch64-unknown-linux-musl",
-      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.1.0/azdrive-aarch64-unknown-linux-musl",
-      "sha256": "f183fa74bf147305110d273eb2d093754f995e08b5932db76bb6e5a511f59a0e",
-      "size": 2834960
+      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.2.0/azdrive-aarch64-unknown-linux-musl",
+      "sha256": "619621a650026984aa89e692b3e7260fb348449a91969936e08aebf68dd9fc60",
+      "size": 3396128
     }
   ]
 }
