@@ -10207,6 +10207,32 @@ fn damage_of_by_default(
     })
 }
 
+/// The rects of a damage as text: `rects[(x, y, w, h), ...]` in logical px, or its kind when it
+/// names none. What a failing damage check prints next to the number it judged.
+#[cfg(feature = "std")]
+fn damage_rects_summary(damage: &azul_layout::window::FrameDamage) -> String {
+    match damage.rects() {
+        Some(rects) => {
+            let mut text = String::from("rects[");
+            for (i, r) in rects.iter().take(12).enumerate() {
+                if i > 0 {
+                    text.push_str(", ");
+                }
+                text.push_str(&format!(
+                    "({:.1}, {:.1}, {:.1}, {:.1})",
+                    r.origin.x, r.origin.y, r.size.width, r.size.height
+                ));
+            }
+            if rects.len() > 12 {
+                text.push_str(&format!(", ... {} more", rects.len() - 12));
+            }
+            text.push(']');
+            text
+        }
+        None => damage_kind_str(damage).to_string(),
+    }
+}
+
 #[cfg(feature = "std")]
 const fn damage_kind_str(d: &azul_layout::window::FrameDamage) -> &'static str {
     if d.is_none() {
@@ -11484,7 +11510,7 @@ fn eval_assert_damage(
             return AssertionResult::fail_with(
                 format!("assert_damage: wrong {which} damage kind"),
                 expected.to_string(),
-                kind.to_string(),
+                format!("{kind}, {}", damage_rects_summary(&damage)),
             );
         }
     }
@@ -11514,7 +11540,7 @@ fn eval_assert_damage(
             return AssertionResult::fail_with(
                 format!("assert_damage: {which} damage area too large"),
                 format!("<= {max_ratio:.4} of the window"),
-                format!("{ratio:.4}"),
+                format!("{ratio:.4}, {}", damage_rects_summary(&damage)),
             );
         }
     }
@@ -11916,7 +11942,7 @@ fn eval_assert_damage_incremental(
         return AssertionResult::fail_with(
             format!("assert_damage_incremental: {which} repaint is not incremental enough"),
             format!("area <= {max_ratio:.4} of the window"),
-            format!("{ratio:.4}"),
+            format!("{ratio:.4}, {}", damage_rects_summary(&damage)),
         );
     }
     AssertionResult::pass(format!(
@@ -16123,7 +16149,8 @@ fn eval_assert_damage_sound(
                     format!("area <= {max_overpaint:.2} x the changed bbox"),
                     format!(
                         "{ratio:.2}x (damage {damage_area:.0} px^2, changed bbox {bbox_area:.0} \
-                         px^2 around ({bx0},{by0})-({bx1},{by1}))"
+                         px^2 around ({bx0},{by0})-({bx1},{by1}), {})",
+                        damage_rects_summary(&paint)
                     ),
                 );
             }
@@ -16155,9 +16182,16 @@ fn eval_assert_damage_sound(
             let ad2 = after.data();
             let mut diff = 0u64;
             let mut firstd: Option<usize> = None;
+            // The box around every pixel that differs, in frame pixels.
+            let mut diff_box: Option<(usize, usize, usize, usize)> = None;
             for (i, (a, b)) in data.iter().zip(ad2.iter()).enumerate() {
                 if a.abs_diff(*b) > threshold {
                     diff += 1;
+                    let (px, py) = ((i / 4) % w, (i / 4) / w);
+                    diff_box = Some(match diff_box {
+                        None => (px, py, px, py),
+                        Some((x0, y0, x1, y1)) => (x0.min(px), y0.min(py), x1.max(px), y1.max(py)),
+                    });
                     if firstd.is_none() {
                         firstd = Some(i / 4);
                     }
@@ -16192,11 +16226,21 @@ fn eval_assert_damage_sound(
                      independent full repaint — the incremental path produced different pixels"
                         .to_string(),
                     "pixel-identical".to_string(),
-                    format!(
-                        "{diff} channel(s) differ, first at pixel ({}, {})",
-                        p % w,
-                        p / w
-                    ),
+                    {
+                        let (x0, y0, x1, y1) = diff_box.unwrap_or((0, 0, 0, 0));
+                        let at = p * 4;
+                        format!(
+                            "{diff} channel(s) differ, first at pixel ({}, {}) (damage-driven {:?}, \
+                             full repaint {:?}), differing pixels within ({x0}, {y0})-({x1}, {y1}), \
+                             paint damage {}, present damage {}",
+                            p % w,
+                            p / w,
+                            &data[at..at + 4],
+                            &ad2[at..at + 4],
+                            damage_rects_summary(&paint),
+                            damage_rects_summary(&present),
+                        )
+                    },
                 );
             }
             String::from(", pixel-identical to a full repaint")
