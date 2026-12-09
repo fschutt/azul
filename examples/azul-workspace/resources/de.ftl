@@ -1071,3 +1071,10 @@ azworkspace-sync-code-jmap-denied = Das Mailprogramm hat das Passwort eines Post
 azworkspace-sync-code-waiting = Das Kopierprogramm wartet auf seine Regeln oder auf die Verbindung zum Speicher.
 azworkspace-sync-code-large = Eine Nachricht ist für den Speicher zu groß. Sie bleibt auf dem Server.
 azworkspace-sync-code-other = Das Kopierprogramm meldet { $code }.
+# Der Signaturdienst für Domain-Connect-Links
+azworkspace-dc-signer-url-refused = Die Adresse des Signaturdienstes ist nicht erlaubt. Erlaubt ist nur https.
+azworkspace-dc-signer-unreadable = Der Signaturdienst hat in einer Form geantwortet, die wir nicht lesen können.
+azworkspace-dc-signer-status = Der Signaturdienst hat mit dem Status { $status } geantwortet.
+azworkspace-dc-signer-refused = Der Signaturdienst hat diese Anfrage nicht signiert ({ $reason }).
+azworkspace-dc-signer-busy = Der Signaturdienst bittet uns, { $seconds } Sekunden zu warten.
+azworkspace-dc-signer-failed = Der Signaturdienst konnte jetzt nicht signieren.

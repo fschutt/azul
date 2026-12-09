@@ -1071,3 +1071,10 @@ azworkspace-sync-code-jmap-denied = The mail program did not accept the password
 azworkspace-sync-code-waiting = The copy program waits for its rules or its storage link.
 azworkspace-sync-code-large = A message is too large for the storage. It stays on the server.
 azworkspace-sync-code-other = The copy program reports { $code }.
+# The signing service for Domain Connect links
+azworkspace-dc-signer-url-refused = The address of the signing service is not allowed. Only https is.
+azworkspace-dc-signer-unreadable = The signing service answered in a form we cannot read.
+azworkspace-dc-signer-status = The signing service answered with the status { $status }.
+azworkspace-dc-signer-refused = The signing service did not sign this request ({ $reason }).
+azworkspace-dc-signer-busy = The signing service asks us to wait { $seconds } seconds.
+azworkspace-dc-signer-failed = The signing service could not sign now.

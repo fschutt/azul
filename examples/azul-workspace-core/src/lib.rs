@@ -13,6 +13,7 @@
 //! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`presets`] | the table of DNS providers: name servers, sellers, where to click, search pages |
+//! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
 //! | [`rdap`] | RDAP: who holds a name, read from the registry; the pacing of the calls |
 //! | [`upgrade`] | the upgrade card, read only: installed and newest version, system updates, the certificate |
 //! | [`zone_net`] | asking the zone's own name servers one by one whether the records are there |
@@ -50,6 +51,7 @@ pub mod presets;
 pub mod rdap;
 pub mod record;
 pub mod server_files;
+pub mod signer_client;
 pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
@@ -96,6 +98,8 @@ mod ssh_keys_tests;
 mod ssh_tests;
 #[cfg(test)]
 mod stalwart_check_tests;
+#[cfg(test)]
+mod signer_client_tests;
 #[cfg(test)]
 mod stalwart_plan_tests;
 #[cfg(test)]
