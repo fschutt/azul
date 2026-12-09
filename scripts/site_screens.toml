@@ -1203,6 +1203,13 @@ key = "code"
 alt = "Source files rendered as paper pages with ink tools and the file tree."
 data = "scripts/site_screens/samples"
 args = ["{data}/review-code"]
+# The folder opens on Cargo.toml, a page of four lines. The scene opens the source file instead.
+steps = [
+  { op = "click", text = "src" },
+  { op = "wait", ms = 300 },
+  { op = "click", text = "lib.rs" },
+  { op = "wait", ms = 800 },
+]
 
 # ---------------------------------------------------------------------------------------------------
 [[app]]
