@@ -1493,7 +1493,9 @@ fn agent_config_trusting(
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     let mut tls_builder = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider()));
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(
+            rustls_rustcrypto::provider_hybrid(),
+        ));
 
     if disable_tls_cert_verification {
         tls_builder = tls_builder.disable_verification(true);
@@ -1538,7 +1540,8 @@ fn no_root_certs() -> ureq::tls::RootCerts {
 
 /// A rustls client configuration trusting `roots`, with the pure-Rust crypto provider every
 /// TLS client of azul uses: for a client that takes a whole rustls configuration (the crash
-/// report's STARTTLS).
+/// report's STARTTLS). The provider offers the post-quantum hybrid key exchange groups first and
+/// falls back to a classical group with a server that has none.
 ///
 /// # Errors
 ///
@@ -1550,7 +1553,7 @@ pub fn rustls_client_config(
     let mut store = rustls::RootCertStore::empty();
     let _ = store.add_parsable_certificates(roots.certificates()?);
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-        rustls_rustcrypto::provider(),
+        rustls_rustcrypto::provider_hybrid(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(|e| e.to_string())?
@@ -4120,3 +4123,7 @@ mod proxy_tests;
 #[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
 #[path = "http_cookies_test.rs"]
 mod cookies_tests;
+
+#[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
+#[path = "http_tls_groups_test.rs"]
+mod tls_groups_tests;
