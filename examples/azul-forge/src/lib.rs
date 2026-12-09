@@ -12,6 +12,8 @@
 //!   pagination caps, and the classification of a failed answer (401, SSO, rate limit, scope).
 //! - [`accounts`]: the account index (no secrets), the pins and probes, and the grants in the
 //!   shared keyring, refreshed under the entry's lock.
+//! - [`credential`] and [`gitconfig`]: git's credential protocol answered from the accounts, and the
+//!   config lines that make git ask the helper (shown first, written only after a click).
 //! - [`remote_url`] and [`mapping`]: what a git remote names, and which account serves it (one
 //!   function for the app and the git credential helper; never a guess).
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
@@ -38,7 +40,9 @@ pub mod accounts;
 pub mod algs;
 pub mod caps;
 pub mod cli;
+pub mod credential;
 pub mod error;
+pub mod gitconfig;
 pub mod http;
 pub mod limits;
 pub mod link;

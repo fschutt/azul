@@ -450,6 +450,25 @@ impl Index {
     }
 }
 
+/// Where the account index is: in `forge/accounts.json` beside the shared config of the Azlin apps.
+/// `config_var` is `$AZLIN_CONFIG`: a file whose folder is used; `off` or empty means no shared
+/// config at all (`None`). Without it the folder is `<home>/.azlin`. The same rule as
+/// `azul_appkit::azlin_config::config_path`, which this crate does not depend on.
+#[must_use]
+pub fn index_path(config_var: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+    let folder = match config_var {
+        Some(value) => {
+            let value = value.trim();
+            if value.is_empty() || value.eq_ignore_ascii_case("off") {
+                return None;
+            }
+            Path::new(value).parent()?.to_path_buf()
+        }
+        None => home?.join(".azlin"),
+    };
+    Some(folder.join("forge").join("accounts.json"))
+}
+
 /// The index file at one path: the only writer ([`IndexFile::edit`]).
 #[derive(Debug, Clone)]
 pub struct IndexFile {

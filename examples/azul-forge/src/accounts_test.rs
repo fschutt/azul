@@ -374,3 +374,19 @@ fn the_refresh_margin_is_two_minutes() {
     assert!(!grant.is_expired(NOW));
     assert!(!oauth(None, false).needs_refresh(i64::MAX));
 }
+
+#[test]
+fn the_index_lives_beside_the_shared_config() {
+    use std::path::Path;
+    assert_eq!(
+        index_path(None, Some(Path::new("/home/ann"))),
+        Some(PathBuf::from("/home/ann/.azlin/forge/accounts.json"))
+    );
+    assert_eq!(
+        index_path(Some("/tmp/test/config.json"), Some(Path::new("/home/ann"))),
+        Some(PathBuf::from("/tmp/test/forge/accounts.json"))
+    );
+    assert_eq!(index_path(Some("off"), Some(Path::new("/home/ann"))), None);
+    assert_eq!(index_path(Some(""), Some(Path::new("/home/ann"))), None);
+    assert_eq!(index_path(None, None), None);
+}
