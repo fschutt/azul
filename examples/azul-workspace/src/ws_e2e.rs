@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 112] = [
+pub(crate) static SCENES: [&str; 125] = [
     "overview",
     "servers",
     "server-detail",
@@ -155,6 +155,19 @@ pub(crate) static SCENES: [&str; 112] = [
     "sheet-page-versions",
     "sheet-page-remove",
     "sheet-pages-vm-add",
+    "mail-sending",
+    "mail-sending-open",
+    "mail-sending-shut",
+    "mail-sending-unclear",
+    "mail-sending-failed",
+    "mail-sending-linode",
+    "mail-sending-hetzner",
+    "mail-sending-filed",
+    "sheet-ticket-key",
+    "sheet-ticket-key-ovh",
+    "sheet-ticket-preview",
+    "sheet-ticket-sent",
+    "sheet-ticket-failed",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -172,6 +185,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Groups(sheet) => crate::ws_group_sheets::name(sheet),
         Sheet::Runners(sheet) => crate::ws_runner_sheets::name(sheet),
         Sheet::Pages(sheet) => crate::ws_page_sheets::name(sheet),
+        Sheet::Mail(sheet) => crate::ws_mail_work::name(sheet),
     }
 }
 
@@ -209,6 +223,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.releases = crate::ws::Releases::default();
     ws.versions_at = 0;
     ws.sync = crate::ws_sync::SyncState::default();
+    ws.mail_ui = crate::ws_mail_work::MailUi::default();
     ws.busy = None;
     ws.running = 0;
     ws.notice = None;
@@ -385,7 +400,7 @@ fn add_case(ws: &mut Ws, domain: &str, found: usize) {
 }
 
 /// A key the app made, for the pages that show one.
-fn made_key() -> KeyRef {
+pub(crate) fn made_key() -> KeyRef {
     KeyRef {
         label: "mail-server".to_string(),
         path: "keys/mail-server.key".to_string(),
@@ -771,6 +786,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_groups::is_scene(other) => crate::ws_e2e_groups::scene(ws, other)?,
         other if crate::ws_e2e_runners::is_scene(other) => crate::ws_e2e_runners::scene(ws, other)?,
         other if crate::ws_e2e_pages::is_scene(other) => crate::ws_e2e_pages::scene(ws, other)?,
+        other if crate::ws_e2e_mail::is_scene(other) => crate::ws_e2e_mail::scene(ws, other)?,
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
             _ => return Err(format!("no scene named {other}; the scenes are {}", SCENES.join(", "))),
@@ -831,6 +847,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "versions_looked": ws.versions.len(),
         "sync_looked": ws.sync.looks.len(),
         "sync_settings": ws.sync.settings.len(),
+        "mail": crate::ws_mail_work::state_json(ws),
         "newest_known": ws.releases.cache.as_ref().and_then(|c| c.newest.as_ref()).map(|n| n.tag.clone()),
         "sample_dns": ws.services.sample_dns,
         "groups": ws.workspace.groups.groups.len(),

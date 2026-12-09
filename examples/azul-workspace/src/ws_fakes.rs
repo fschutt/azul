@@ -154,6 +154,9 @@ impl Default for SampleHttp {
 impl Transport for SampleHttp {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
         let url = call.url.as_str();
+        if let Some(reply) = crate::ws_mail_fakes::ticket_answer(call) {
+            return Ok(reply);
+        }
         if url.contains("api.cloudflare.com/client/v4/") && !url.contains("/domainconnect") {
             return self.cloudflare.send(call);
         }
@@ -369,12 +372,19 @@ pub(crate) struct SampleSsh {
     sync: SyncSample,
     /// The addresses whose deleting was stopped.
     held: Arc<Mutex<Vec<String>>>,
+    /// What the server says about outgoing port 25.
+    port25: crate::ws_mail_fakes::Port25Sample,
 }
 
 impl SampleSsh {
     /// A sample server that says `sync` about the copy of mail to the storage.
     pub(crate) fn with_sync(sync: SyncSample) -> SampleSsh {
         SampleSsh { sync, ..SampleSsh::default() }
+    }
+
+    /// A sample server that says `port25` about outgoing port 25.
+    pub(crate) fn with_port25(port25: crate::ws_mail_fakes::Port25Sample) -> SampleSsh {
+        SampleSsh { port25, ..SampleSsh::default() }
     }
 
     /// What the look at the running server prints.
@@ -421,6 +431,9 @@ impl SshTransport for SampleSsh {
         }
         if script.contains("make_secret") {
             return said(format!("AZ-SECRET={SAMPLE_PASSWORD}\nAZ-STATE=changed\n"));
+        }
+        if script.contains("AZ-P25=") {
+            return crate::ws_mail_fakes::port25_answer(self.port25, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
         }
         if script.contains("AZ-SYNC=") {
             let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();

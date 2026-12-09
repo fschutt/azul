@@ -44,6 +44,7 @@
 //! | [`zone_file`] | a pasted BIND zone file, read and never run, and written again for Cloudflare's import |
 //! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
 //! | [`port25_probe`] | "Can this server send mail?": a look from the server at port 25 of a few public mail hosts (a greeting is read, no mail is sent), the verdict, and the state of "I filed it" with the re-probe every four hours |
+//! | [`port25_ticket`] | The port 25 request as a ticket through the API of Linode, Vultr or OVHcloud: a preview of exactly what is sent, the key of the user from the key store, ONE call that is never repeated; no real call in the tests |
 //! | [`registrar`] | the Cloudflare Registrar: check a name, buy it with the user's own account, the intent journal, the receipt |
 //! | [`registrar_epik`] | Epik as a registrar: the same rules (one confirmation, one call, the journal, the caps, the receipt); Epik charges the balance the user put there, and the app asks it first |
 //! | [`groups`] | groups and subgroups, who is in them, roles per group, the permission table of groups |
@@ -103,6 +104,7 @@ pub mod mail_relay;
 pub mod mail_relay_probe;
 pub mod mail_settings;
 pub mod port25_probe;
+pub mod port25_ticket;
 pub mod presets;
 pub mod rdap;
 pub mod record;

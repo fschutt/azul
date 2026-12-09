@@ -117,6 +117,29 @@ The Sync tab of Mail on a desktop window (1280 x 800, flora): the copy of mail t
 3. The program runs: the setting of each mailbox, the choice for the old mail, the counts and the log
 4. The old mail was decided (copy and keep): the choice is gone and the page says what happens to it
 
+## workspace_desktop_mail_sending
+
+The Sending tab of Mail on a desktop window (1280 x 800, flora): can the server send mail? A look from the server at port 25 of a few big mail hosts. Open: one sentence. Shut: the calm sentence (the server can receive mail but cannot send yet), why providers close it, and the list of providers. With a provider picked: what it asks for, the ticket text in English with Copy the ticket, the support page, Send this ticket for me (only for the providers that have a ticket call) and I filed it, which makes the page look again every four hours. A look that cannot tell or cannot reach the server says so and keeps no verdict.
+
+1. Sending, before the first look: the question, Not checked yet, and Check now
+2. The look found port 25 open: the page says the server can send mail and offers nothing more
+3. Port 25 is shut: the calm sentence, why providers do it, and the list of providers to pick from
+4. The look could not tell: one sentence and Check now, no help is offered
+5. The server could not be reached: the page says so in words and no verdict is kept
+6. Linode picked: what the provider asks for, the ticket text in English with Copy, the support page, Send this ticket for me and I filed it
+7. Hetzner picked: a provider that has no ticket call, so no Send button, only the text, the support page and I filed it
+8. After I filed it: the page waits and looks again every four hours, with Not filed after all
+
+## workspace_desktop_mail_sending_sheets
+
+The sheet Send this ticket for me on the Sending tab of Mail on a desktop window (1280 x 800, flora): with no key saved, where to make the key and the permission it needs, then one field (three for OVHcloud) and Save the key, which goes to the key store of the computer and nowhere else. With a key: the preview of exactly what is sent, which key is used, and one Send now. After the press: the number of the ticket, or the plain words that the ticket may have arrived and is not sent again by the app.
+
+1. Send this ticket for me, no key saved yet: where to make the key, the permission it needs, one field and Save the key
+2. The same for OVHcloud: the application key, the application secret, the consumer key and the region
+3. The preview: the address, the subject and the text exactly as they are sent, which key is used, and one Send now
+4. The provider took the ticket: its number, and the note that Azlin marked it as filed and looks again in four hours
+5. The answer did not come back: the sheet says the ticket may have arrived and does not offer to send it again
+
 ## workspace_desktop_people
 
 The People section on a desktop window (1280 x 800, flora): the people of the workspace, each with a role, the groups they were put into and the state of the mailbox; the person who is chosen is shown on the right with what the role allows and the button that removes them. A role is changed with a second press that says what the person may then do and what not. Then the same page with nobody in the workspace.
@@ -362,6 +385,29 @@ The Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): the copy
 2. A storage is linked and the copy program is not on the server yet: the page says so and touches nothing
 3. The program runs: the setting of each mailbox, the choice for the old mail, the counts and the log
 4. The old mail was decided (copy and keep): the choice is gone and the page says what happens to it
+
+## workspace_phone_mail_sending
+
+The Sending tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): can the server send mail? A look from the server at port 25 of a few big mail hosts. Open: one sentence. Shut: the calm sentence (the server can receive mail but cannot send yet), why providers close it, and the list of providers. With a provider picked: what it asks for, the ticket text in English with Copy the ticket, the support page, Send this ticket for me (only for the providers that have a ticket call) and I filed it, which makes the page look again every four hours. A look that cannot tell or cannot reach the server says so and keeps no verdict.
+
+1. Sending, before the first look: the question, Not checked yet, and Check now
+2. The look found port 25 open: the page says the server can send mail and offers nothing more
+3. Port 25 is shut: the calm sentence, why providers do it, and the list of providers to pick from
+4. The look could not tell: one sentence and Check now, no help is offered
+5. The server could not be reached: the page says so in words and no verdict is kept
+6. Linode picked: what the provider asks for, the ticket text in English with Copy, the support page, Send this ticket for me and I filed it
+7. Hetzner picked: a provider that has no ticket call, so no Send button, only the text, the support page and I filed it
+8. After I filed it: the page waits and looks again every four hours, with Not filed after all
+
+## workspace_phone_mail_sending_sheets
+
+The sheet Send this ticket for me on the Sending tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): with no key saved, where to make the key and the permission it needs, then one field (three for OVHcloud) and Save the key, which goes to the key store of the computer and nowhere else. With a key: the preview of exactly what is sent, which key is used, and one Send now. After the press: the number of the ticket, or the plain words that the ticket may have arrived and is not sent again by the app.
+
+1. Send this ticket for me, no key saved yet: where to make the key, the permission it needs, one field and Save the key
+2. The same for OVHcloud: the application key, the application secret, the consumer key and the region
+3. The preview: the address, the subject and the text exactly as they are sent, which key is used, and one Send now
+4. The provider took the ticket: its number, and the note that Azlin marked it as filed and looks again in four hours
+5. The answer did not come back: the sheet says the ticket may have arrived and does not offer to send it again
 
 ## workspace_phone_people
 

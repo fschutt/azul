@@ -149,6 +149,8 @@ pub(crate) enum Field {
     PageAddress,
     /// A share link being pasted. It is read at once and never kept as text.
     PageLink,
+    /// A text of the Sending tab of Mail.
+    Mail(crate::ws_mail_work::MailField),
 }
 
 /// The drafts, one per field.
@@ -180,6 +182,8 @@ pub(crate) struct Drafts {
     pub(crate) page_address: String,
     /// A pasted share link: cleared as soon as the link is read, or refused.
     pub(crate) page_link: String,
+    /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
+    pub(crate) mail: crate::ws_mail_work::MailDrafts,
     /// What the server of the form is for (`None`: the mail server, as the first setup has it).
     pub(crate) server_role: Option<admin_model::ServerRole>,
 }
@@ -210,6 +214,7 @@ impl Drafts {
             Field::PageName => &self.page_name,
             Field::PageAddress => &self.page_address,
             Field::PageLink => &self.page_link,
+            Field::Mail(field) => self.mail.get(*field),
         }
     }
 
@@ -237,6 +242,10 @@ impl Drafts {
             Field::PageName => &mut self.page_name,
             Field::PageAddress => &mut self.page_address,
             Field::PageLink => &mut self.page_link,
+            Field::Mail(field) => {
+                self.mail.set(*field, text);
+                return;
+            }
         };
         *slot = text.to_string();
     }
@@ -339,6 +348,8 @@ pub(crate) enum Sheet {
     Runners(crate::ws_runners::RunnerSheet),
     /// A page, a Pages VM, or a form or a question about one (the Pages section).
     Pages(crate::ws_pages::PageSheet),
+    /// A sheet of the Sending tab of Mail.
+    Mail(crate::ws_mail_work::MailSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -457,6 +468,8 @@ pub(crate) struct Ws {
     pub(crate) versions_at: u64,
     /// The mail copy to the storage: the last looks at the server and the settings of the user.
     pub(crate) sync: crate::ws_sync::SyncState,
+    /// The Sending tab of Mail: port 25 and what comes with it.
+    pub(crate) mail_ui: crate::ws_mail_work::MailUi,
     pub(crate) busy: Option<Busy>,
     /// How many jobs the window waits for.
     pub(crate) running: usize,
@@ -489,6 +502,7 @@ impl Ws {
         let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
         ws.releases = releases;
         ws.sync = crate::ws_sync::SyncState::open(&ws.dir);
+        ws.mail_ui = crate::ws_mail_work::MailUi::open(&ws.dir);
         ws.notice = notice;
         ws
     }
@@ -524,6 +538,7 @@ impl Ws {
             releases: Releases::default(),
             versions_at: 0,
             sync: crate::ws_sync::SyncState::default(),
+            mail_ui: crate::ws_mail_work::MailUi::default(),
             busy: None,
             running: 0,
             notice: None,
@@ -573,6 +588,7 @@ impl Ws {
         let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
         lines.extend(crate::ws_sync::lines(self));
         lines.extend(crate::ws_pages::lines(self));
+        lines.extend(crate::ws_mail_work::lines(self));
         lines
     }
 

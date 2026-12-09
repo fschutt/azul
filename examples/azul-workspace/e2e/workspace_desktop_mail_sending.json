@@ -1,0 +1,583 @@
+[
+  {
+    "name": "azworkspace_desktop_mail_sending",
+    "description": "The Sending tab of Mail on a desktop window (1280 x 800, flora): can the server send mail? A look from the server at port 25 of a few big mail hosts. Open: one sentence. Shut: the calm sentence (the server can receive mail but cannot send yet), why providers close it, and the list of providers. With a provider picked: what it asks for, the ticket text in English with Copy the ticket, the support page, Send this ticket for me (only for the providers that have a ticket call) and I filed it, which makes the page look again every four hours. A look that cannot tell or cannot reach the server says so and keeps no verdict.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sending"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-status"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-look"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-pick-linode"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Not checked yet."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "mail"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "sending"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.shown",
+        "equals": "not-looked"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Sending, before the first look: the question, Not checked yet, and Check now"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending-open"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-status"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-look"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-pick-linode"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your server can send mail. Outgoing port 25 is open."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.shown",
+        "equals": "open"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The look found port 25 open: the page says the server can send mail and offers nothing more"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending-shut"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-status"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-pick-linode"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-pick-hetzner"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-pick-ovhcloud"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-ticket"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your server can receive mail, but cannot send yet."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Where does your server run?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.shown",
+        "equals": "shut"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Port 25 is shut: the calm sentence, why providers do it, and the list of providers to pick from"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending-unclear"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-status"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-look"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-pick-linode"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "could not tell whether your server can send mail"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.shown",
+        "equals": "unclear"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The look could not tell: one sentence and Check now, no help is offered"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending-failed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-status"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-look"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-pick-linode"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "did not answer."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.shown",
+        "equals": "failed"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The server could not be reached: the page says so in words and no verdict is kept"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending-linode"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-provider"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-change"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-support"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-purpose"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-contact"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-volume"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-subject"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-ticket"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-copy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-send"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-pick-linode"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-waiting"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The ticket text"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Send this ticket for me"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "I filed it"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.provider",
+        "equals": "linode"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.filed",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Linode picked: what the provider asks for, the ticket text in English with Copy, the support page, Send this ticket for me and I filed it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending-hetzner"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-provider"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-support"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-send"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "I filed it"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.provider",
+        "equals": "hetzner"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Hetzner picked: a provider that has no ticket call, so no Send button, only the text, the support page and I filed it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sending-filed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-waiting"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-not-filed"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-filed"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Azlin looks again every four hours."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.port25.filed",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT After I filed it: the page waits and looks again every four hours, with Not filed after all"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

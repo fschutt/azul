@@ -1,0 +1,115 @@
+use azworkspace_core::{admin_model::Workspace, limits::Limits};
+
+use super::*;
+use crate::{ws::Services, ws_mail_fakes::SAMPLE_TICKET};
+
+fn window() -> Ws {
+    Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None)
+}
+
+fn state(ws: &Ws) -> serde_json::Value {
+    serde_json::from_str(&crate::ws_e2e::state_json(ws)).expect("the state is JSON")
+}
+
+fn shown_of(name: &str) -> (Ws, serde_json::Value) {
+    let mut ws = window();
+    crate::ws_e2e::scene(&mut ws, name).expect("a scene");
+    let state = state(&ws);
+    (ws, state)
+}
+
+#[test]
+fn every_scene_of_the_sending_tab_is_in_the_list_of_all_scenes_and_shows_that_tab() {
+    for name in SCENES {
+        assert!(crate::ws_e2e::SCENES.contains(&name), "{name} is in the list of the scenes");
+        let (ws, state) = shown_of(name);
+        assert_eq!(ws.section, Section::Mail, "{name}");
+        assert_eq!(state["section"], "mail", "{name}");
+        assert_eq!(state["view"], "sending", "{name}");
+        assert!(ws.notice.is_none(), "{name}: a scene starts without a notice");
+        assert_eq!(ws.running, 0, "{name}");
+    }
+    assert!(!is_scene("groups"));
+    assert!(scene(&mut window(), "groups").is_err());
+}
+
+#[test]
+fn the_scenes_of_the_page_show_the_verdict_their_names_say() {
+    for (name, shown) in [
+        ("mail-sending", "not-looked"),
+        ("mail-sending-open", "open"),
+        ("mail-sending-shut", "shut"),
+        ("mail-sending-unclear", "unclear"),
+        ("mail-sending-failed", "failed"),
+        ("mail-sending-linode", "shut"),
+        ("mail-sending-hetzner", "shut"),
+        ("mail-sending-filed", "shut"),
+    ] {
+        let (_, state) = shown_of(name);
+        assert_eq!(state["mail"]["port25"]["shown"], shown, "{name}");
+    }
+}
+
+#[test]
+fn the_provider_scenes_pick_their_provider_and_the_filed_scene_has_the_ticket_filed() {
+    let (_, linode) = shown_of("mail-sending-linode");
+    assert_eq!(linode["mail"]["port25"]["provider"], "linode");
+    assert_eq!(linode["mail"]["port25"]["filed"], false);
+    let (_, hetzner) = shown_of("mail-sending-hetzner");
+    assert_eq!(hetzner["mail"]["port25"]["provider"], "hetzner");
+    let (_, filed) = shown_of("mail-sending-filed");
+    assert_eq!(filed["mail"]["port25"]["provider"], "linode");
+    assert_eq!(filed["mail"]["port25"]["filed"], true);
+    let (_, plain) = shown_of("mail-sending-shut");
+    assert!(plain["mail"]["port25"]["provider"].is_null());
+}
+
+#[test]
+fn the_scenes_with_a_sheet_open_the_sheet_the_state_op_names_at_the_step_the_picture_needs() {
+    for (name, key, step, provider) in [
+        ("sheet-ticket-key", "missing", "ready", "linode"),
+        ("sheet-ticket-key-ovh", "missing", "ready", "ovhcloud"),
+        ("sheet-ticket-preview", "ticket", "ready", "linode"),
+        ("sheet-ticket-sent", "ticket", "sent", "linode"),
+        ("sheet-ticket-failed", "ticket", "failed", "linode"),
+    ] {
+        let (ws, state) = shown_of(name);
+        assert_eq!(state["sheet"], "port25-ticket", "{name}");
+        assert!(matches!(ws.sheet, crate::ws::Sheet::Mail(crate::ws_mail_work::MailSheet::Ticket)), "{name}");
+        assert_eq!(state["mail"]["port25"]["key"], key, "{name}");
+        assert_eq!(state["mail"]["port25"]["step"], step, "{name}");
+        assert_eq!(state["mail"]["port25"]["provider"], provider, "{name}");
+    }
+}
+
+#[test]
+fn the_sent_scene_has_the_number_of_the_ticket_and_the_failed_scene_has_none_and_files_nothing() {
+    let (_, sent) = shown_of("sheet-ticket-sent");
+    assert_eq!(sent["mail"]["port25"]["sent"], SAMPLE_TICKET);
+    assert_eq!(sent["mail"]["port25"]["filed"], true);
+    let (_, failed) = shown_of("sheet-ticket-failed");
+    assert!(failed["mail"]["port25"]["sent"].is_null());
+    assert_eq!(failed["mail"]["port25"]["filed"], false);
+}
+
+#[test]
+fn a_scene_never_writes_to_the_folder_of_the_user_and_keeps_its_made_up_key_in_memory() {
+    for name in SCENES {
+        let (ws, _) = shown_of(name);
+        assert!(ws.dir.to_string_lossy().contains("azworkspace-scene-"), "{name}");
+        assert!(ws.services.sample_dns.is_some(), "{name}: a sample run");
+    }
+    let (ws, _) = shown_of("sheet-ticket-preview");
+    assert!(ws.services.keyring.get("azworkspace/ticket-key/linode").expect("reads").is_some(), "the made-up key is in the key store of the sample run");
+}
+
+#[test]
+fn a_scene_starts_over_so_one_after_another_shows_the_same_as_one_alone() {
+    let mut ws = window();
+    for name in ["sheet-ticket-sent", "mail-sending-filed", "mail-sending"] {
+        crate::ws_e2e::scene(&mut ws, name).expect("a scene");
+    }
+    let (_, alone) = shown_of("mail-sending");
+    assert_eq!(state(&ws)["mail"], alone["mail"]);
+    assert!(matches!(ws.sheet, crate::ws::Sheet::None));
+}
