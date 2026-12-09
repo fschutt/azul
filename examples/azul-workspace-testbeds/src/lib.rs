@@ -35,6 +35,8 @@ mod dc_sim_tests;
 #[cfg(test)]
 mod dns_adapter_tests;
 #[cfg(test)]
+mod dns_hostile_tests;
+#[cfg(test)]
 mod dns_server_tests;
 #[cfg(test)]
 mod loopback_tests;
