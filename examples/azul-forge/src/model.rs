@@ -259,6 +259,9 @@ pub struct ChangeInfo {
     pub deletions: Option<u32>,
     #[serde(default)]
     pub changed_files: Option<u32>,
+    /// How many commits the change holds, when the host says.
+    #[serde(default)]
+    pub commits: Option<u32>,
     #[serde(default)]
     pub requested_reviewers: Vec<User>,
     #[serde(default)]

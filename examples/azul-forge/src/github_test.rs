@@ -537,3 +537,15 @@ fn the_page_number_of_a_url() {
     assert_eq!(page_number("https://api.github.com/x"), None);
     assert_eq!(page_number("https://api.github.com/x?page=abc"), None);
 }
+
+#[test]
+fn a_pull_request_says_how_many_commits_it_holds() {
+    let mut notes = Notes::default();
+    let mut v = pull(431, false, false);
+    v["commits"] = json!(3);
+    let item = item_from(&v, ItemKind::Change, &mut notes).expect("item");
+    assert_eq!(item.change.as_ref().and_then(|c| c.commits), Some(3));
+    v.as_object_mut().map(|o| o.remove("commits"));
+    let item = item_from(&v, ItemKind::Change, &mut notes).expect("item");
+    assert_eq!(item.change.as_ref().and_then(|c| c.commits), None);
+}

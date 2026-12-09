@@ -378,6 +378,7 @@ fn change_from(v: &Value) -> ChangeInfo {
         additions: v.get("additions").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         deletions: v.get("deletions").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         changed_files: v.get("changed_files").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+        commits: v.get("commits").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         requested_reviewers: users_from(v, "requested_reviewers"),
         reviews: Vec::new(),
         approvals: Approvals::default(),

@@ -161,8 +161,11 @@ static ITEMS: [ItemRow; 17] = [
     ItemRow { number: 360, title: "Typo in the README", open: false, by: "lena-w", labels: &["docs", "good first issue"], assignees: &[], milestone: None, comments: 0, ago: 40 * DAY, body: "make rn should be make run.", pull: None },
 ];
 
-/// Conversation comments: item number, id, by, ago, text, reply to.
-static COMMENTS: [(u64, u64, &str, i64, &str, Option<u64>); 6] = [
+/// A conversation comment: item number, id, by, ago, text, reply to.
+type CommentRow = (u64, u64, &'static str, i64, &'static str, Option<u64>);
+
+/// Conversation comments.
+static COMMENTS: [CommentRow; 6] = [
     (431, 6001, "ana-p", 20 * HOUR, "Does this respect the Retry-After of the ledger?", None),
     (431, 6002, "tom-r", 19 * HOUR, "Yes. The cap is 30 s and Retry-After wins when it is longer.", None),
     (412, 6003, "tom-r", 2 * DAY - HOUR, "I can reproduce it with the load test.", None),
@@ -171,8 +174,11 @@ static COMMENTS: [(u64, u64, &str, i64, &str, Option<u64>); 6] = [
     (409, 6006, "tom-r", 3 * DAY, "The sender goroutine never reads ctx.Done().", None),
 ];
 
-/// Review comments of pull request 431: id, by, ago, text, reply to, line (None: outdated).
-static REVIEW_COMMENTS: [(u64, &str, i64, &str, Option<u64>, Option<u32>); 3] = [
+/// A review comment: id, by, ago, text, reply to, line (None: outdated).
+type ReviewCommentRow = (u64, &'static str, i64, &'static str, Option<u64>, Option<u32>);
+
+/// Review comments of pull request 431.
+static REVIEW_COMMENTS: [ReviewCommentRow; 3] = [
     (8001, "lena-w", 3 * HOUR, "Should the cap be configurable?", None, Some(47)),
     (8002, "tom-r", 2 * HOUR, "A constant for now. It is one line to change.", Some(8001), Some(47)),
     (8003, "ana-p", 20 * HOUR, "This loop reads better with the early return.", None, None),
@@ -206,8 +212,11 @@ static CHECKS: [(&str, i64); 6] = [
     ("image scan", 122),
 ];
 
-/// Workflow runs: id, number, workflow, commit short, title, branch, by, ago, conclusion.
-static RUNS: [(u64, u64, &str, &str, &str, &str, &str, i64, &str); 5] = [
+/// A workflow run: id, number, workflow, commit short, title, branch, by, ago, conclusion.
+type RunRow = (u64, u64, &'static str, &'static str, &'static str, &'static str, &'static str, i64, &'static str);
+
+/// Workflow runs.
+static RUNS: [RunRow; 5] = [
     (9893, 1893, "CI", "a3f9c1d", "fix: retry on 503 from ledger", "main", "tom-r", 12 * 60, "failure"),
     (9892, 1892, "CI", "1c88d0a", "Backoff with jitter on ledger retries", "main", "tom-r", HOUR, "success"),
     (9891, 1891, "Release", "c91f3b2", "chore(helm): bump the chart to 0.9.4", "main", "ana-p", 2 * DAY, "success"),
@@ -242,8 +251,8 @@ fn full(short: &str) -> String {
 /// Whether `rev` names something in the repository: a branch, a tag, or a (short or full) commit.
 fn known_rev(rev: &str) -> bool {
     BRANCHES.iter().any(|(n, _, _)| *n == rev)
-        || TAGS.iter().any(|t| *t == rev)
-        || OLD_RELEASES.iter().any(|t| *t == rev)
+        || TAGS.iter().copied().any(|t| t == rev)
+        || OLD_RELEASES.iter().copied().any(|t| t == rev)
         || ITEMS.iter().any(|r| r.pull.as_ref().is_some_and(|p| !rev.is_empty() && full(p.head_short).starts_with(rev)))
         || COMMITS.iter().any(|c| !rev.is_empty() && full(c.short).starts_with(rev))
         || BRANCHES.iter().any(|(_, tip, _)| !rev.is_empty() && full(tip).starts_with(rev))
@@ -541,7 +550,7 @@ impl StandIn {
                 _ => r.open,
             })
             .filter(|r| labels.iter().all(|l| r.labels.iter().any(|x| x == l)))
-            .filter(|r| assignee.is_none_or(|a| r.assignees.iter().any(|x| *x == a)))
+            .filter(|r| assignee.is_none_or(|a| r.assignees.iter().copied().any(|x| x == a)))
             .filter(|r| creator.is_none_or(|c| r.by == c))
             .collect();
         let sort = query.get("sort").unwrap_or("created");
@@ -583,7 +592,7 @@ impl StandIn {
         json!({"total_count": runs.len(), "check_runs": runs})
     }
 
-    fn run_json(&self, row: &(u64, u64, &str, &str, &str, &str, &str, i64, &str)) -> Value {
+    fn run_json(&self, row: &RunRow) -> Value {
         let (id, number, workflow, short, title, branch, by, ago, conclusion) = *row;
         json!({
             "id": id, "name": workflow, "display_title": title, "run_number": number,
