@@ -4127,3 +4127,7 @@ mod cookies_tests;
 #[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
 #[path = "http_tls_groups_test.rs"]
 mod tls_groups_tests;
+
+#[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
+#[path = "http_tls_hrr_test.rs"]
+mod tls_hrr_tests;
