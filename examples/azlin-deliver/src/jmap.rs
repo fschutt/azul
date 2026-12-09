@@ -175,21 +175,21 @@ pub trait Jmap {
 
 /// Makes a [`Jmap`] for one mailbox of the rule file.
 pub trait JmapConnect {
+    /// `base` is the `jmap` address of the rule file.
+    ///
     /// # Errors
     ///
     /// [`JmapError::Down`] when Stalwart is not there, [`JmapError::Denied`] for a wrong password.
-    fn connect(&self, login: &str, password: &str) -> Result<Box<dyn Jmap>, JmapError>;
+    fn connect(&self, base: &str, login: &str, password: &str) -> Result<Box<dyn Jmap>, JmapError>;
 }
 
-/// The real thing: JMAP over HTTP to `base`, a loopback address.
-#[derive(Clone, Debug)]
-pub struct HttpConnect {
-    pub base: String,
-}
+/// The real thing: JMAP over HTTP to a loopback address.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HttpConnect;
 
 impl JmapConnect for HttpConnect {
-    fn connect(&self, login: &str, password: &str) -> Result<Box<dyn Jmap>, JmapError> {
-        let mut jmap = HttpJmap::new(&self.base, login, password)?;
+    fn connect(&self, base: &str, login: &str, password: &str) -> Result<Box<dyn Jmap>, JmapError> {
+        let mut jmap = HttpJmap::new(base, login, password)?;
         jmap.open_session()?;
         Ok(Box::new(jmap))
     }

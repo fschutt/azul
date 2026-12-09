@@ -261,6 +261,8 @@ pub struct Journal {
     file: Option<File>,
     index: Index,
     bytes: u64,
+    /// The size right after the last rotation: the file is not rotated again before it has doubled.
+    floor: u64,
     /// Lines of the file that could not be read.
     pub damaged: u64,
 }
@@ -278,7 +280,7 @@ impl Journal {
     pub fn open(state_dir: &Path) -> Result<Journal, String> {
         fs::create_dir_all(state_dir).map_err(|e| text(&e))?;
         let path = state_dir.join(FILE_NAME);
-        let mut journal = Journal { path, file: None, index: Index::default(), bytes: 0, damaged: 0 };
+        let mut journal = Journal { path, file: None, index: Index::default(), bytes: 0, floor: 0, damaged: 0 };
         journal.read_all()?;
         Ok(journal)
     }
@@ -375,11 +377,18 @@ impl Journal {
     /// Up to `limit` messages of the mailbox that are at one of `steps`, oldest id first.
     #[must_use]
     pub fn items_at(&self, mailbox: &str, steps: &[Step], limit: usize) -> Vec<(String, Item)> {
+        self.items_where(mailbox, steps, limit, |_| true)
+    }
+
+    /// Up to `limit` messages of the mailbox that are at one of `steps` and that `keep` accepts,
+    /// oldest id first.
+    #[must_use]
+    pub fn items_where(&self, mailbox: &str, steps: &[Step], limit: usize, keep: impl Fn(&Item) -> bool) -> Vec<(String, Item)> {
         self.index
             .items
             .range((mailbox.to_string(), String::new())..)
             .take_while(|((m, _), _)| m == mailbox)
-            .filter(|(_, item)| steps.contains(&item.step))
+            .filter(|(_, item)| steps.contains(&item.step) && keep(item))
             .take(limit)
             .map(|((_, e), item)| (e.clone(), item.clone()))
             .collect()
@@ -474,7 +483,7 @@ impl Journal {
     ///
     /// The reason the new file cannot be made; the old one is then still the journal.
     pub fn rotate_if_over(&mut self, max_bytes: u64, now: u64) -> Result<bool, String> {
-        if self.bytes <= max_bytes {
+        if self.bytes <= max_bytes.max(self.floor.saturating_mul(2)) {
             return Ok(false);
         }
         let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -549,6 +558,7 @@ impl Journal {
         fs::rename(&self.path, &old).map_err(|e| text(&e))?;
         fs::rename(&fresh, &self.path).map_err(|e| text(&e))?;
         self.read_all()?;
+        self.floor = self.bytes;
         Ok(true)
     }
 }

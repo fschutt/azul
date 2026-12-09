@@ -22,7 +22,10 @@
 //! No libazul, no threads of its own, no global state: the clock, the random source, the
 //! free-space reading and the JMAP connection are handed in.
 
+pub mod check;
+pub mod cli;
 pub mod disk;
+pub mod engine;
 pub mod http;
 pub mod jmap;
 pub mod journal;
@@ -31,9 +34,19 @@ pub mod rules;
 pub mod spool;
 pub mod status;
 pub mod time;
+pub mod units;
 
 #[cfg(test)]
+mod fake_jmap;
+
+#[cfg(test)]
+mod cli_tests;
+#[cfg(test)]
+mod engine_tests;
+#[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod jmap_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
