@@ -162,47 +162,52 @@ pub fn typed(st: &mut AppState, info: &mut CallbackInfo, query: String) {
 /// A row picked (a click, or Enter on the first or a chosen row): the file
 /// opens, or the command runs (`AZCODE_COMMAND <name>`).
 extern "C" fn on_run(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
-    ui::with_state(&mut data, &mut info, |st, info, app| {
-        let Some(kind) = st.palette.as_ref().map(|p| p.kind) else {
-            return;
-        };
-        match kind {
-            PaletteKind::Files => {
-                let key = st
-                    .quick_files()
-                    .get(index)
-                    .and_then(|&i| st.index.get(i))
-                    .cloned();
-                st.palette = None;
-                if let Some(key) = key {
-                    commands::open_file(st, info, app, &key);
-                }
-            }
-            PaletteKind::Buffers => {
-                let target = st.buffers().get(index).copied();
-                st.palette = None;
-                if let Some(i) = target {
-                    st.tabs.active = i;
-                    st.refresh_find();
-                    st.note_front_file();
-                    commands::focus_soon(info, ids::EDITOR.as_str());
-                    commands::reveal_active_tab(st, info);
-                }
-            }
-            PaletteKind::Places | PaletteKind::Symbols => {
-                st.palette = None;
-                navigate::jump_to_row(st, info, app, index);
-            }
-            PaletteKind::Commands => {
-                let action: Option<Action> = actions::available(st).get(index).copied();
-                st.palette = None;
-                if let Some(action) = action {
-                    println!("AZCODE_COMMAND {}", action.name());
-                    actions::run(st, info, app, action);
-                }
+    ui::with_state(&mut data, &mut info, |st, info, app| run_row(st, info, app, index))
+}
+
+/// Row `index` of the palette in front picked: the file opens, the buffer comes to the front, the place is jumped to,
+/// or the command runs. Nothing happens when no palette shows. The window's callback and the debug server's `azcode_pick`
+/// both come here.
+pub fn run_row(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) {
+    let Some(kind) = st.palette.as_ref().map(|p| p.kind) else {
+        return;
+    };
+    match kind {
+        PaletteKind::Files => {
+            let key = st
+                .quick_files()
+                .get(index)
+                .and_then(|&i| st.index.get(i))
+                .cloned();
+            st.palette = None;
+            if let Some(key) = key {
+                commands::open_file(st, info, app, &key);
             }
         }
-    })
+        PaletteKind::Buffers => {
+            let target = st.buffers().get(index).copied();
+            st.palette = None;
+            if let Some(i) = target {
+                st.tabs.active = i;
+                st.refresh_find();
+                st.note_front_file();
+                commands::focus_soon(info, ids::EDITOR.as_str());
+                commands::reveal_active_tab(st, info);
+            }
+        }
+        PaletteKind::Places | PaletteKind::Symbols => {
+            st.palette = None;
+            navigate::jump_to_row(st, info, app, index);
+        }
+        PaletteKind::Commands => {
+            let action: Option<Action> = actions::available(st).get(index).copied();
+            st.palette = None;
+            if let Some(action) = action {
+                println!("AZCODE_COMMAND {}", action.name());
+                actions::run(st, info, app, action);
+            }
+        }
+    }
 }
 
 /// The palette closed (Escape, a click beside it).

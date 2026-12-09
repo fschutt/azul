@@ -23,7 +23,7 @@ use crate::{
     buffer::Pos,
     commands,
     diagnostics::Severity,
-    navigate, palette,
+    palette,
 };
 
 /// The op that reports what the window holds.
@@ -299,6 +299,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             };
         }
         WAIT_RUN_OP => {
+            // A tool that waits for the files to be written has not started yet: the run before it is not the answer.
+            if st.compile.pending.is_some() {
+                return pending();
+            }
             return match st.compile.run.as_ref() {
                 None => fail("no tool was started"),
                 Some(r) if r.running => pending(),
@@ -365,12 +369,11 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         }
         _ => {
             // PICK_OP
-            if matches!(st.palette.as_ref().map(|p| p.kind), Some(PaletteKind::Places | PaletteKind::Symbols)) {
-                st.palette = None;
-                navigate::jump_to_row(st, &mut info, &app, number_of(&args, "index"));
+            if st.palette.is_some() {
+                palette::run_row(st, &mut info, &app, number_of(&args, "index"));
                 Ok(())
             } else {
-                Err("no list of places is showing".to_string())
+                Err("no palette is showing".to_string())
             }
         }
     };

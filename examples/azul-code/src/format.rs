@@ -31,12 +31,10 @@ pub fn plan_for(file: &Path) -> Option<Plan> {
     match ext.as_str() {
         "rs" => Some(Plan {
             program: "rustfmt".to_string(),
-            args: vec![
-                "--edition".to_string(),
-                rust_edition(file),
-                "--config-path".to_string(),
-                folder.display().to_string(),
-            ],
+            // No `--config-path`: given a folder without a rustfmt.toml it stops with "unable to find a config file". Text
+            // on the standard input is formatted with the config found from the current folder upward, and the process
+            // runs in the file's folder.
+            args: vec!["--edition".to_string(), rust_edition(file)],
             folder,
         }),
         "go" => Some(Plan { program: "gofmt".to_string(), args: Vec::new(), folder }),

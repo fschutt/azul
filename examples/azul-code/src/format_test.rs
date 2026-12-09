@@ -137,7 +137,8 @@ fn with_no_manifest_the_default_edition_is_used() {
 fn a_file_gets_the_formatter_of_its_language() {
     let rust = plan_for(Path::new("/p/src/main.rs")).expect("rustfmt");
     assert_eq!(rust.program, "rustfmt");
-    assert!(rust.args.contains(&"--edition".to_string()) && rust.args.contains(&"--config-path".to_string()));
+    assert!(rust.args.contains(&"--edition".to_string()));
+    assert!(!rust.args.iter().any(|a| a == "--config-path"), "rustfmt fails on a folder without a rustfmt.toml when it is given one");
     assert_eq!(rust.folder, PathBuf::from("/p/src"));
     let go = plan_for(Path::new("/p/cmd/main.GO")).expect("gofmt");
     assert_eq!((go.program.as_str(), go.args.len()), ("gofmt", 0));
