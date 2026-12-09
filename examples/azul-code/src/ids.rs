@@ -258,6 +258,13 @@ pub fn result_row(i: usize) -> AzString {
     AzString::from(format!("__azcode_result-{i}"))
 }
 
+/// The settings page's choice of keys (VSCode's or Emacs').
+pub const SETTING_KEYMAP: AzString = AzString::from_const_str("__azcode_setting-keymap");
+/// The settings page's choice of what `Meta` is on a Mac.
+pub const SETTING_META: AzString = AzString::from_const_str("__azcode_setting-meta");
+/// The settings page's choice of clearing tabs on save.
+pub const SETTING_UNTABIFY: AzString = AzString::from_const_str("__azcode_setting-untabify");
+
 #[cfg(test)]
 #[path = "ids_test.rs"]
 mod tests;

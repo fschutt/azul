@@ -15,11 +15,13 @@ use std::{
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
     dialog::{FileDialog, FileOpenResult},
-    dom::{DomId, DomNodeId, FocusTarget, KeyModifiers, ScrollIntoViewOptions, VirtualKeyCode},
+    dom::{ClipboardContent, DomId, DomNodeId, FocusTarget, KeyModifiers, ScrollIntoViewOptions, VirtualKeyCode},
     option::{OptionFileTypeList, OptionString},
     prelude::*,
+    str::String as AzString,
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
+    vec::StyledTextRunVec,
 };
 use azul_appkit::ui as kit;
 
@@ -30,10 +32,13 @@ use crate::{
     app::{AppState, Doc, FolderSearch, GitState, IndexState, Palette, PaletteKind, PendingSave, Side, TaskState},
     git,
     highlight::HighlightJob,
-    ids, sample,
+    ids, keyfile,
+    keymap::{self, Lookup, Preset},
+    keyrow, sample,
     search::Found,
     storage::{self, DriveJob, DriveOutcome, SearchJob, INDEX_MAX_FILES},
     tasks,
+    textops::TextCommand,
     workspace::{doc_ident, key_of_path, recent_to_json, remember, Root, Tabs, Workspace},
 };
 
@@ -380,6 +385,12 @@ pub fn close_tab_at(st: &mut AppState, index: usize) {
 /// Every file with changes written (through its root's drive, on a
 /// Thread; one thread per root).
 pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    // The files with changes lose their tabs first (the setting; not Go, not a Makefile).
+    if st.untabify_on_save() {
+        for doc in st.tabs.docs.iter_mut().filter(|d| d.dirty) {
+            doc.untabify(keyrow::TAB_WIDTH);
+        }
+    }
     let mut batches: Vec<(Root, Vec<DriveJob>)> = Vec::new();
     for doc in st.tabs.docs.iter().filter(|d| d.dirty) {
         if st.saving.iter().any(|p| p.ident == doc.ident) {
@@ -599,24 +610,31 @@ pub fn handle_key(
     if modifier_alone(key) {
         return false;
     }
-    if st.chord {
-        st.chord = false;
-        st.notice.clear();
-        match chord_command(key, m) {
-            Some(action) => actions::run(st, info, app, action),
-            None => st.notice = t_args("azcode-chord-unknown", &[("keys", Arg::from(keys("Mod+K")))]),
-        }
-        return true;
-    }
-    if key == VirtualKeyCode::K && m.primary_down() && !m.shift {
-        st.chord = true;
-        st.notice = t_args("azcode-chord-waiting", &[("keys", Arg::from(keys("Mod+K")))]);
-        return true;
-    }
+    st.sync_keymap();
     let has_file = st.tabs.active().is_some();
-    if let Some(action) = command_of(key, m, has_file) {
-        actions::run(st, info, app, action);
+    // The keymap's own keys first: the Emacs preset's, and the user's `keymap.json` over the standard ones.
+    if st.keymap.has_bindings() && keymap_key(st, info, app, key, m) {
         return true;
+    }
+    if st.keymap.preset() == Preset::Standard {
+        if st.chord {
+            st.chord = false;
+            st.notice.clear();
+            match chord_command(key, m) {
+                Some(action) => actions::run(st, info, app, action),
+                None => st.notice = t_args("azcode-chord-unknown", &[("keys", Arg::from(keys("Mod+K")))]),
+            }
+            return true;
+        }
+        if key == VirtualKeyCode::K && m.primary_down() && !m.shift {
+            st.chord = true;
+            st.notice = t_args("azcode-chord-waiting", &[("keys", Arg::from(keys("Mod+K")))]);
+            return true;
+        }
+        if let Some(action) = command_of(key, m, has_file) {
+            actions::run(st, info, app, action);
+            return true;
+        }
     }
     match key {
         VirtualKeyCode::F3 if !m.primary_down() => st.step_match(!m.shift),
@@ -636,11 +654,281 @@ pub fn handle_key(
                 st.goto = None;
                 focus_soon(info, ids::EDITOR.as_str());
             }
-            None => return false,
+            // Nothing to close: a mark set is let go of (the selection it made stays as the caret).
+            None => match st.tabs.active_mut() {
+                Some(doc) if doc.mark.is_some() => {
+                    doc.collapse_selection();
+                    st.notice.clear();
+                }
+                _ => return false,
+            },
         },
         _ => return false,
     }
     true
+}
+
+// ==== The keymap and the commands of the Emacs-style keys ====
+
+/// The file of the user's bindings, in the app's data folder.
+pub const KEYMAP_FILE: &str = "keymap.json";
+
+/// The most bytes of a kill or a copy the clipboard is given (a longer one is cut, and the notice says so).
+pub const CLIPBOARD_MAX: usize = 4 * 1024 * 1024;
+
+/// Whether the keys are the editor's now: nothing has the keyboard focus, or the editor has it (a text field,
+/// the terminal and the palette have their own keys).
+fn keys_are_the_editors(info: &mut CallbackInfo) -> bool {
+    if info.get_focused_node().into_option().is_none() {
+        return true;
+    }
+    let dom = DomId { inner: 0 };
+    let node = info.get_node_id_by_id_attribute(dom, ids::EDITOR.as_str());
+    node.into_raw() != 0 && info.has_focus(DomNodeId { dom, node })
+}
+
+/// A key of the keymap in force: its stroke, after the strokes pressed before it, is a command, the start of
+/// a longer chord, or nothing. `true` when the key was taken.
+fn keymap_key(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, key: VirtualKeyCode, m: KeyModifiers) -> bool {
+    // A kill that follows a kill adds to it; any other key ends the run of kills.
+    st.kill.was_chained = std::mem::take(&mut st.kill.chain);
+    if st.pending.is_empty() && !keys_are_the_editors(info) {
+        return false;
+    }
+    let mods = keymap::Mods {
+        ctrl: m.ctrl,
+        alt: m.alt,
+        shift: m.shift,
+        cmd: m.meta,
+    };
+    let stroke = keymap::stroke(&keymap::key_token(&format!("{key:?}")), mods);
+    match st.keymap.lookup(&st.pending, &stroke) {
+        Lookup::Command(id) => {
+            st.pending.clear();
+            st.notice.clear();
+            run_command(st, info, app, &id)
+        }
+        Lookup::Prefix => {
+            st.pending.push(stroke);
+            st.notice = t_args("azcode-keys-waiting", &[("keys", Arg::from(keys(&st.pending.join(" "))))]);
+            true
+        }
+        Lookup::Unbound => {
+            if st.pending.is_empty() {
+                return false;
+            }
+            st.pending.push(stroke);
+            st.notice = t_args("azcode-keys-unknown", &[("keys", Arg::from(keys(&st.pending.join(" "))))]);
+            st.pending.clear();
+            true
+        }
+    }
+}
+
+/// The command a keymap names by `id` run. `false` for a key the editor widget keeps (`view`); a name that
+/// is no command says so in the notice.
+fn run_command(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &str) -> bool {
+    if id == keymap::VIEW {
+        return false;
+    }
+    match Action::from_name(id) {
+        Some(action) => {
+            println!("AZCODE_COMMAND {}", action.name());
+            actions::run(st, info, app, action);
+        }
+        None => st.notice = t_args("azcode-keys-no-command", &[("command", Arg::from(id))]),
+    }
+    true
+}
+
+/// `text` given to the clipboard (cut at [`CLIPBOARD_MAX`] bytes, which the notice says).
+fn to_clipboard(st: &mut AppState, info: &mut CallbackInfo, text: &str) {
+    let mut end = text.len().min(CLIPBOARD_MAX);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end < text.len() {
+        st.notice = t_args("azcode-clipboard-cut", &[("limit", Arg::from(CLIPBOARD_MAX / 1024 / 1024))]);
+    }
+    info.set_clipboard_content(ClipboardContent {
+        plain_text: AzString::from(&text[..end]),
+        styled_runs: StyledTextRunVec::create(),
+        html: OptionString::None,
+        files: azul::vec::StringVec::create(),
+        image: azul::option::OptionU8Vec::None,
+        link: azul::option::OptionString::None,
+        concealed: false,
+    });
+}
+
+/// A kill given to the clipboard: after a kill it adds to the last one (after it for a kill forward, before it
+/// for a kill back), as Emacs' kill ring does.
+fn kill_to_clipboard(st: &mut AppState, info: &mut CallbackInfo, killed: &str, backward: bool) {
+    let text = if st.kill.was_chained && !st.kill.text.is_empty() {
+        if backward {
+            format!("{killed}{}", st.kill.text)
+        } else {
+            format!("{}{killed}", st.kill.text)
+        }
+    } else {
+        killed.to_string()
+    };
+    st.kill.chain = true;
+    st.kill.text.clone_from(&text);
+    to_clipboard(st, info, &text);
+}
+
+/// A text command ([`TextCommand`]) run in the file in front.
+pub fn run_text(st: &mut AppState, info: &mut CallbackInfo, command: TextCommand) {
+    let fill = st.fill_column();
+    let Some(doc) = st.tabs.active_mut() else {
+        return;
+    };
+    let Some(done) = doc.run_text(command, keyrow::TAB_WIDTH, fill) else {
+        return;
+    };
+    if let Some(killed) = done.killed {
+        kill_to_clipboard(st, info, &killed, command == TextCommand::KillWordBack);
+    }
+    if !done.edits.is_empty() && st.find.open {
+        st.refresh_find();
+    }
+}
+
+/// The mark set at the caret.
+pub fn set_mark(st: &mut AppState) {
+    if let Some(doc) = st.tabs.active_mut() {
+        doc.set_mark();
+        st.notice = t_args("azcode-mark-set", &[]);
+    }
+}
+
+/// The caret and the mark swapped.
+pub fn exchange_mark(st: &mut AppState) {
+    if let Some(doc) = st.tabs.active_mut() {
+        if !doc.exchange_mark() {
+            st.notice = t_args("azcode-mark-none", &[]);
+        }
+    }
+}
+
+/// The selection copied to the clipboard (and let go of).
+pub fn copy_region(st: &mut AppState, info: &mut CallbackInfo) {
+    let Some(doc) = st.tabs.active_mut() else {
+        return;
+    };
+    let Some(text) = doc.selected_text() else {
+        return;
+    };
+    doc.collapse_selection();
+    to_clipboard(st, info, &text);
+}
+
+/// The selection cut to the clipboard.
+pub fn kill_region(st: &mut AppState, info: &mut CallbackInfo) {
+    let Some(doc) = st.tabs.active_mut() else {
+        return;
+    };
+    if let Some(text) = doc.kill_region() {
+        kill_to_clipboard(st, info, &text, false);
+        if st.find.open {
+            st.refresh_find();
+        }
+    }
+}
+
+/// The file in front read again from the disk: its tab is closed (its changes are dropped) and the file is
+/// opened, the caret on the line it was.
+pub fn revert_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let index = st.tabs.active;
+    let Some(doc) = st.tabs.docs.get(index) else {
+        return;
+    };
+    let (root, key, ident, (_, head)) = (doc.root.clone(), doc.key.clone(), doc.ident.clone(), doc.selection());
+    st.tabs.close(index);
+    st.reveal = Some((
+        ident,
+        Found {
+            line: head.line,
+            start: head.column,
+            end: head.column,
+        },
+    ));
+    open_file_in(st, info, app, root, &key);
+}
+
+/// The path of the user's `keymap.json`.
+fn keymap_path(st: &AppState) -> Option<PathBuf> {
+    let mut kit_ref = st.kit.clone();
+    let k = kit_ref.downcast_ref::<kit::Kit>()?;
+    Some(azul_appkit::data::local_path(&k.data_root, &k.key(KEYMAP_FILE)))
+}
+
+/// The user's `keymap.json` read (no file: no bindings of his) and the keymap made again. A file that is too
+/// large or is not an object of chords and commands is said in the Problems; the bindings stay what they were.
+pub fn load_user_keys(st: &mut AppState) {
+    let Some(path) = keymap_path(st) else {
+        return;
+    };
+    if let Ok(meta) = std::fs::metadata(&path) {
+        let shown = Arg::from(path.display().to_string());
+        if meta.len() > keyfile::MAX_BYTES as u64 {
+            let limit = Arg::from(keyfile::MAX_BYTES / 1024);
+            st.fail(t_args("azcode-keymap-file-large", &[("path", shown), ("limit", limit)]), None);
+            return;
+        }
+        let read = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|text| keyfile::parse(&text));
+        match read {
+            Ok(bindings) => st.user_keys = bindings,
+            Err(why) => {
+                st.fail(t_args("azcode-keymap-file-bad", &[("path", shown), ("why", Arg::from(why))]), None);
+                return;
+            }
+        }
+    } else {
+        st.user_keys.clear();
+    }
+    let preset = st.keymap.preset();
+    st.remake_keymap(preset);
+}
+
+/// The user's `keymap.json` read again (the palette's Reload Keymap).
+pub fn reload_keymap(st: &mut AppState) {
+    load_user_keys(st);
+    st.notice = t_args("azcode-keymap-reloaded", &[("count", Arg::from(st.user_keys.len()))]);
+}
+
+/// The keys of `preset` in force, kept in the settings.
+pub fn use_keymap(st: &mut AppState, info: &mut CallbackInfo, preset: Preset) {
+    let kit_ref = st.kit.clone();
+    kit::set_value(&kit_ref, info, crate::app::KEYMAP_KEY, preset.id());
+    st.sync_keymap();
+    st.notice = t_args("azcode-keymap-now", &[("name", Arg::from(label(preset.label()).as_str().to_string()))]);
+}
+
+/// The user's `keymap.json` opened in the editor (an empty one is written first when there is none).
+pub fn open_keymap_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let Some(path) = keymap_path(st) else {
+        return;
+    };
+    if !path.exists() {
+        if let Some(folder) = path.parent() {
+            let _made = std::fs::create_dir_all(folder);
+        }
+        if let Err(e) = std::fs::write(&path, keyfile::TEMPLATE) {
+            let shown = Arg::from(path.display().to_string());
+            st.fail(t_args("azcode-keymap-file-bad", &[("path", shown), ("why", Arg::from(e.to_string()))]), None);
+            return;
+        }
+    }
+    open_path(st, info, app, &path);
+}
+
+/// Whether the file with `ident` is the user's `keymap.json` (a save of it makes the keymap again).
+fn is_keymap_file(st: &AppState, ident: &str) -> bool {
+    keymap_path(st)
+        .and_then(|path| file_root(&path))
+        .is_some_and(|(root, key)| doc_ident(&root, &key) == ident)
 }
 
 /// What Escape (and the phone's BACK) closes next.
@@ -865,6 +1153,9 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             doc.refresh();
                         }
                         wrote = true;
+                        if is_keymap_file(st, &ident) {
+                            reload_keymap(st);
+                        }
                         st.diag.say(&t_args("azcode-saved-file", &[("file", Arg::from(key.as_str()))]));
                         println!("AZCODE_SAVED {key}");
                     }

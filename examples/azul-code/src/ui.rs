@@ -555,6 +555,7 @@ pub(crate) fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
         .with_accessibility_name(AzString::from(doc.name.as_str()))
         .with_view(doc.view.clone())
         .with_tab_width(TAB_WIDTH)
+        .with_app_keys(AzString::from(st.keymap.app_keys()))
         .with_viewport(width, height)
         .with_data_source(doc.text.clone(), doc_line as CodeViewDataSourceCallbackType)
         .with_on_event(app.clone(), on_code_event as CodeViewOnEventCallbackType)
@@ -562,20 +563,30 @@ pub(crate) fn code_view(app: &RefAny, st: &AppState, doc: &Doc) -> Dom {
 }
 
 /// What the welcome page lists under "Keyboard shortcuts" (keys of the resources).
-static WELCOME_KEYS: [(&str, &str); 12] = [
-    ("azcode-welcome-open-folder", "Mod+K Mod+O"),
-    ("azcode-welcome-quick-open", "Mod+P"),
-    ("azcode-welcome-palette", "Mod+Shift+P"),
-    ("azcode-action-find-in-files", "Mod+Shift+F"),
-    ("azcode-welcome-toggle-terminal", "Ctrl+`"),
-    ("azcode-welcome-save", "Mod+S"),
-    ("azcode-welcome-close-tab", "Mod+W"),
-    ("azcode-welcome-side-bar", "Mod+B"),
-    ("azcode-welcome-find", "Mod+F"),
-    ("azcode-welcome-go-to-line", "Mod+G"),
-    ("azcode-action-settings", "Mod+,"),
-    ("azcode-welcome-every-shortcut", "F1"),
+static WELCOME_KEYS: [(&str, &str, &str); 12] = [
+    ("azcode-welcome-open-folder", "Mod+K Mod+O", "open-folder"),
+    ("azcode-welcome-quick-open", "Mod+P", "quick-open"),
+    ("azcode-welcome-palette", "Mod+Shift+P", "command-palette"),
+    ("azcode-action-find-in-files", "Mod+Shift+F", "find-in-files"),
+    ("azcode-welcome-toggle-terminal", "Ctrl+`", "toggle-terminal"),
+    ("azcode-welcome-save", "Mod+S", "save"),
+    ("azcode-welcome-close-tab", "Mod+W", "close-editor"),
+    ("azcode-welcome-side-bar", "Mod+B", "toggle-side-bar"),
+    ("azcode-welcome-find", "Mod+F", "find"),
+    ("azcode-welcome-go-to-line", "Mod+G", "go-to-line"),
+    ("azcode-action-settings", "Mod+,", "settings"),
+    ("azcode-welcome-every-shortcut", "F1", "keyboard-shortcuts"),
 ];
+
+/// The keys the welcome page shows for command `name`, whose keys in the standard keymap are `standard`: the
+/// standard ones, or what the keymap in force binds it to.
+fn welcome_keys(st: &AppState, name: &str, standard: &str) -> String {
+    if st.keymap.preset() == crate::keymap::Preset::Standard {
+        commands::keys(standard)
+    } else {
+        commands::keys(&st.keymap.keys_of(name))
+    }
+}
 
 /// The editor while no file is open: VSCode's welcome page - the app's
 /// name, Start (Open Folder..., Open File..., the sample), Recent, the
@@ -596,7 +607,7 @@ pub(crate) fn welcome(app: &RefAny, st: &AppState) -> Dom {
             ids::WELCOME_OPEN_FOLDER,
             "create_new_folder",
             "azcode-action-open-folder",
-            &commands::keys("Mod+K Mod+O"),
+            &welcome_keys(st, "open-folder", "Mod+K Mod+O"),
             on_open_folder,
             compact,
         ))
@@ -619,8 +630,11 @@ pub(crate) fn welcome(app: &RefAny, st: &AppState) -> Dom {
     // A phone has no keyboard of shortcuts to learn: the list is the desktop's.
     if !compact {
         page.add_child(heading("azcode-welcome-shortcuts"));
-        for &(action, keys) in &WELCOME_KEYS {
-            page.add_child(shortcut_row(action, &commands::keys(keys)));
+        for &(action, standard, name) in &WELCOME_KEYS {
+            let keys = welcome_keys(st, name, standard);
+            if !keys.is_empty() {
+                page.add_child(shortcut_row(action, &keys));
+            }
         }
     }
     Dom::create_div()
