@@ -26,3 +26,19 @@ fn the_ssh_names_map_to_compat_suites() {
         assert!(crate::registry::suite(*suite).unwrap().compat);
     }
 }
+
+#[test]
+fn an_ed25519_pair_from_a_seed_matches_rfc_8032_and_generation_draws_the_seed() {
+    use crate::rng::testing::SeqRng;
+    let kat = crate::vectors::all().into_iter().find(|k| k.name == "ed25519-rfc8032-7.1-1").unwrap();
+    let seed: [u8; 32] = kat.bytes("secret").unwrap().try_into().unwrap();
+    let pair = ed25519_from_seed(&seed);
+    assert_eq!(pair.public().to_vec(), kat.bytes("public").unwrap());
+    assert_eq!(*pair.seed(), seed);
+    let drawn = ed25519_generate(&mut SeqRng::counting(5, 32)).unwrap();
+    let expected: Vec<u8> = (5u8..37).collect();
+    assert_eq!(drawn.seed().to_vec(), expected);
+    assert_eq!(drawn.public(), ed25519_from_seed(&drawn.seed()).public());
+    assert!(ed25519_generate(&mut SeqRng::counting(5, 31)).is_err());
+    assert_eq!(format!("{pair:?}"), "Ed25519Pair(..)");
+}
