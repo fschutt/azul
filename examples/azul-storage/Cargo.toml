@@ -191,6 +191,9 @@ memory-keyring = []
 opendal = ["dep:opendal", "dep:http", "dep:futures", "dep:tokio"]
 # Databases browsed as files (DatabaseDrive; the catalog's database entries).
 sql = ["dep:sqlx", "dep:tokio"]
+# Sealed streams (verbs::stream, verbs::verify): a pipe or a dump sealed to a PUBLIC key, a chunk at a time
+# (azlin-drop's AZBK format). The command line `azdrive` turns it on; the library without it stays as small as before.
+sealed-stream = ["dep:azlin-drop"]
 # Client-side encryption: the AZL1 object format, the drive's keys, EncryptedDrive.
 encryption = [
     "dep:chacha20poly1305",

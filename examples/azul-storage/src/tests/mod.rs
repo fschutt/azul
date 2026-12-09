@@ -82,6 +82,11 @@ mod transfer;
 mod win;
 /// The verbs of a drive (put, get, list, remove, head) on a folder on disk: their errors and their caps.
 mod verbs;
+/// Backup names and retention: the keep rules and a prune that removes only what this tool made.
+mod verbs_retention;
+/// A stream sealed to a public key and put in parts, and the way back (feature `sealed-stream`).
+#[cfg(feature = "sealed-stream")]
+mod verbs_stream;
 /// Names a Windows disk cannot hold, refused before a key becomes a path there.
 mod windows_names;
 /// Extended attributes carried with a copy on this computer.
