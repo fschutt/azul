@@ -60,6 +60,10 @@ pub static TABLE: [(i32, &str, &str); 14] = [
     (CONFIG, "config", "no login, a bad link or key file, or a file that is too open"),
 ];
 
+/// The code of a failure whose sentence was printed already (a saved job ran a command that
+/// said what went wrong). The exit status still counts.
+pub static REPORTED: &str = "reported";
+
 /// How a command ends when it does not work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
