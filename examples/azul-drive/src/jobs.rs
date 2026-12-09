@@ -434,6 +434,15 @@ pub(crate) enum Job {
         drive_id: String,
         checkout_id: String,
     },
+    /// Asks whether the drive `drive_id`'s monthly plan `checkout_id` waits for its payer (the bank
+    /// wants a renewal confirmed), with the issue key its vaults keep. A read: it changes nothing.
+    PlanAction {
+        token_url: String,
+        store: PeriodTokenStore,
+        azlin: Option<Arc<azcloud_kit::AzlinAccount>>,
+        drive_id: String,
+        checkout_id: String,
+    },
     /// A notice saved as a document in the drive (a price change: the durable medium). It goes
     /// through the encryption's gate - the one drive a [`NoticeDrive`] can be - and never to the
     /// bucket below it: the key and the text are the token server's words, and an object of them
@@ -644,6 +653,7 @@ impl Job {
             | Job::Options { .. }
             | Job::Surface { .. }
             | Job::AwaitPayment { .. }
+            | Job::PlanAction { .. }
             | Job::Claims { .. }
             | Job::Thumbnails { .. }
             | Job::Find { .. }
@@ -887,6 +897,12 @@ pub(crate) enum Outcome {
         record: Recorded,
     },
     PlanCancelled { drive_id: String, result: Result<(), String> },
+    /// What the token server said of the drive's plan: whether it waits for its payer. An `Err`
+    /// is a sentence that never holds the page link.
+    PlanAction {
+        drive_id: String,
+        result: Result<azcloud_kit::azlin_contract::ActionAnswer, String>,
+    },
     /// A proof of a locked drive answered (its Azlin id), with the checkout it named.
     ArchiveProven {
         drive_id: String,
@@ -3822,11 +3838,17 @@ fn renewal_seen(
         .as_ref()
         .is_some_and(|r| store.remind_once(tokens.drive_id(), r).unwrap_or(false));
     let tier = status.and_then(|s| s.tier.clone());
-    let plan = kept
-        .grants
-        .iter()
-        .find(|g| g.recurring && g.is_open())
-        .map(|g| g.checkout_id.clone());
+    let open_plan = kept.grants.iter().find(|g| g.recurring && g.is_open());
+    let plan = open_plan.map(|g| g.checkout_id.clone());
+    // Whether the plan waits for its payer (the bank wants a renewal confirmed). A look that gets
+    // no answer says nothing: what the window knew stays ([`crate::renewals::keep_known_action`]).
+    let action = open_plan.and_then(|g| match server.plan_action(&g.checkout_id, &g.issue_key) {
+        Ok(answer) => Some(answer),
+        Err(e) => {
+            eprintln!("[azdrive] the plan of {} was not asked: {e}", tokens.drive_id());
+            None
+        }
+    });
     let locked = tier.as_deref().and_then(|t| kept.renewal_lock(t));
     let lock = locked.map(|l| (l.tier.clone(), l.ladder_version));
     let lock_paid = locked.and_then(|l| lock_paid(keyring, &l.checkout_id));
@@ -3837,6 +3859,9 @@ fn renewal_seen(
         notify,
         change,
         plan,
+        action,
+        period_until: status.and_then(|s| s.period_until),
+        asked_at: Some(now),
         lock,
         lock_paid,
         lock_unread,
@@ -3870,13 +3895,40 @@ fn cancel_plan(
 ) -> Result<(), String> {
     let transport = AzulTransport::azlin(USER_AGENT);
     let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id)?;
+    server
+        .cancel_plan(checkout_id, &issue_key)
+        .map_err(|e| e.to_string())
+}
+
+/// The issue key of the plan `checkout_id` of `drive_id`, from the vaults that keep it.
+fn plan_issue_key(
+    store: &PeriodTokenStore,
+    azlin: Option<&Arc<azcloud_kit::AzlinAccount>>,
+    drive_id: &str,
+    checkout_id: &str,
+) -> Result<String, String> {
     let tokens = drive_tokens(store, drive_id, azlin)?;
     let state = tokens.state().map_err(|e| e.to_string())?;
-    let grant = state
+    state
         .grant(checkout_id)
-        .ok_or_else(|| format!("the drive keeps no plan {checkout_id}"))?;
+        .map(|grant| grant.issue_key.clone())
+        .ok_or_else(|| format!("the drive keeps no plan {checkout_id}"))
+}
+
+/// Asks whether the plan `checkout_id` waits for its payer.
+fn plan_action(
+    token_url: &str,
+    store: &PeriodTokenStore,
+    azlin: Option<&Arc<azcloud_kit::AzlinAccount>>,
+    drive_id: &str,
+    checkout_id: &str,
+) -> Result<azcloud_kit::azlin_contract::ActionAnswer, String> {
+    let transport = AzulTransport::azlin(USER_AGENT);
+    let server = TokenServer::new(token_url, &transport).map_err(|e| e.to_string())?;
+    let issue_key = plan_issue_key(store, azlin, drive_id, checkout_id)?;
     server
-        .cancel_plan(checkout_id, &grant.issue_key)
+        .plan_action(checkout_id, &issue_key)
         .map_err(|e| e.to_string())
 }
 
@@ -4267,6 +4319,16 @@ fn run_job(job: Job, sender: &mut ThreadSender) -> Outcome {
             checkout_id,
         } => Outcome::PlanCancelled {
             result: cancel_plan(&token_url, &store, azlin.as_ref(), &drive_id, &checkout_id),
+            drive_id,
+        },
+        Job::PlanAction {
+            token_url,
+            store,
+            azlin,
+            drive_id,
+            checkout_id,
+        } => Outcome::PlanAction {
+            result: plan_action(&token_url, &store, azlin.as_ref(), &drive_id, &checkout_id),
             drive_id,
         },
         Job::SaveNotice { drive, key, text } => Outcome::NoticeSaved {

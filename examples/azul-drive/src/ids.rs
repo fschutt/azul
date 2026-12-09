@@ -252,6 +252,8 @@ pub const LOCKDOWN_BAR: AzString = AzString::from_const_str("__azdrive_lockdown_
 pub const RENEWAL_BAR: AzString = AzString::from_const_str("__azdrive_renewal_bar");
 pub const RENEWAL_RENEW: AzString = AzString::from_const_str("__azdrive_renewal_renew");
 pub const RENEWAL_CANCEL_PLAN: AzString = AzString::from_const_str("__azdrive_renewal_cancel_plan");
+/// The bank wants a renewal confirmed: opens the provider's page.
+pub const RENEWAL_CONFIRM_PAYMENT: AzString = AzString::from_const_str("__azdrive_renewal_confirm_payment");
 pub const LOCKDOWN_CANCEL: AzString = AzString::from_const_str("__azdrive_lockdown_cancel");
 /// The cancel dialog's recovery code and its "Cancel the lockdown" (F12: the code signs).
 pub const LOCKDOWN_CANCEL_CODE: AzString =
