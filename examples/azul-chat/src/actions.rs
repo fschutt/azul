@@ -16,7 +16,7 @@ use azul_chat_core::{
     limits,
     log::Log,
     people,
-    space::{chat_link, read_chat_link, Person, Space, SpaceKind, SpaceState},
+    space::{chat_link, read_chat_link, Person, Space, SpaceKind},
 };
 use azul_room_core::{
     crypto::{random_id, Invite},
@@ -24,7 +24,7 @@ use azul_room_core::{
 };
 
 use crate::{
-    ids,
+    attach, ids,
     nav::{self, Group},
     ui::{self, ChatApp, NewForm, Reading, ReportForm},
 };
@@ -68,7 +68,6 @@ pub(crate) enum Action {
     PickPerson(usize),
     BackToConversation,
     Settings,
-    ClearSearch,
     /// The list shows more of the older messages.
     LoadEarlier,
     /// The first conversation after the open one that has unread messages.
@@ -226,8 +225,12 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
             }
         }
         Action::Call => {
-            // A meeting is made through the room's service by the connection (azul-room-core); until it is up the button says so.
-            s.notice = t("azchat-call-needs-connection");
+            // A meeting is made through the room's service: a card with its link goes into the conversation, and AzMeet opens it.
+            if let Some(link) = crate::engine::start_call(s) {
+                if let Ok(url) = azul::url::Url::parse(link.as_str()).into_result() {
+                    let _ = url.open();
+                }
+            }
         }
         Action::ToggleMute => {
             if let Some(id) = s.current.clone() {
@@ -298,7 +301,6 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
         }
         Action::ReportSend => send_report(s),
         Action::ReportCancel => s.reading = Reading::Conversation,
-        Action::ClearSearch => s.query.clear(),
         Action::LoadEarlier => s.visible = (s.visible + ui::PAGE_ROWS).min(limits::MAX_LISTED),
         Action::NextUnread => next_unread(s),
         Action::Attach => open_attach_dialog(s, _app),
@@ -413,6 +415,8 @@ fn create_conversation(s: &mut ChatApp, _info: &mut CallbackInfo) {
     }
     s.logs.insert(room.clone(), Log::new());
     save_index(s);
+    // kept up to date (and registered with the service) before it is opened: opening would join it without the registration
+    crate::engine::track(s, &room, true);
     s.open(&room);
     s.close_drawer();
 }
@@ -449,6 +453,7 @@ fn leave(s: &mut ChatApp) {
 
 fn delete_current(s: &mut ChatApp) {
     let Some(id) = s.current.take() else { return };
+    s.net.leave(&id);
     s.index.remove(&id);
     s.logs.remove(&id);
     if let Some(store) = s.store.as_mut() {
@@ -629,16 +634,6 @@ fn send_report(s: &mut ChatApp) {
     s.reading = Reading::Conversation;
 }
 
-/// The group a conversation is listed in.
-#[must_use]
-pub(crate) fn group_of(sp: &Space) -> Group {
-    match (sp.state, sp.kind) {
-        (SpaceState::Request, _) => Group::Requests,
-        (_, SpaceKind::Channel) => Group::Channels,
-        _ => Group::Direct,
-    }
-}
-
 /// What a sidebar row opens: the conversation at the tag's place.
 pub(crate) fn conversation_of_tag(s: &ChatApp, tag: usize) -> Option<String> {
     let (group, i) = nav::target_of(tag)?;
@@ -700,8 +695,8 @@ extern "C" fn on_attach_picked(mut data: RefAny, mut info: CallbackInfo, result:
     ui::with_app(&mut data, &mut info, |s, _info, _| attach_file(s, &path))
 }
 
-/// The file is sent inside a message when it is small enough (`limits::fits_inline`); a bigger one says so, and is shared through
-/// the team drive by its link.
+/// A file inside the team drive's folder is shared by its link; any other file is sent inside the message when it is small enough
+/// (`limits::fits_inline`), and a bigger one is refused with the limit named.
 fn attach_file(s: &mut ChatApp, path: &std::path::Path) {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let size = match std::fs::metadata(path) {
@@ -711,20 +706,25 @@ fn attach_file(s: &mut ChatApp, path: &std::path::Path) {
             return;
         }
     };
-    if !limits::fits_inline(size) {
-        s.notice = t_args(limits::Limit::File.key(), &[("limit", Arg::from(crate::nav::size_text(limits::MAX_INLINE_BYTES as u64)))]);
-        return;
-    }
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => {
-            s.notice = t_args("azchat-attach-failed", &[("why", Arg::from(e.to_string()))]);
-            return;
-        }
-    };
     let (name, _) = limits::cap_name(&name);
     let mut entry = Entry::message("", None, 0);
-    entry.files = vec![Attachment { name, size, link: String::new(), data: azul_pim::data_uri::encode_base64(&bytes) }];
+    match attach::plan(path, size, s.drive_dir.as_deref()) {
+        attach::Plan::Link(key) => entry.files = vec![attach::link_attachment(&key, size)],
+        attach::Plan::TooBig => {
+            s.notice = t_args(limits::Limit::File.key(), &[("limit", Arg::from(crate::nav::size_text(limits::MAX_INLINE_BYTES as u64)))]);
+            return;
+        }
+        attach::Plan::Inline => {
+            let bytes = match std::fs::read(path) {
+                Ok(b) => b,
+                Err(e) => {
+                    s.notice = t_args("azchat-attach-failed", &[("why", Arg::from(e.to_string()))]);
+                    return;
+                }
+            };
+            entry.files = vec![Attachment { name, size, link: String::new(), data: azul_pim::data_uri::encode_base64(&bytes) }];
+        }
+    }
     if let Some(id) = s.write(entry) {
         println!("AZCHAT_SENT {id}");
         s.mark_read();

@@ -19,6 +19,8 @@ pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_SEARCH_HITS: usize = 200;
 /// The most conversations a device lists.
 pub const MAX_SPACES: usize = 500;
+/// The most conversations the device keeps in sync with the meeting service at one time (each is read every few seconds).
+pub const MAX_LIVE_ROOMS: usize = 24;
 /// The most records one segment of the store holds.
 pub const MAX_SEGMENT_RECORDS: usize = 200;
 /// The most edits, deletes and reactions kept while the message they are about has not arrived.
@@ -36,6 +38,7 @@ pub enum Limit {
     History,
     Name,
     Spaces,
+    LiveRooms,
 }
 
 impl Limit {
@@ -49,6 +52,7 @@ impl Limit {
             Limit::History => "azchat-limit-history",
             Limit::Name => "azchat-limit-name",
             Limit::Spaces => "azchat-limit-spaces",
+            Limit::LiveRooms => "azchat-limit-live-rooms",
         }
     }
 }

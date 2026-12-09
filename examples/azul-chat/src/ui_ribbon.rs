@@ -34,6 +34,7 @@ pub(crate) fn ribbon(s: &ChatApp, app: &RefAny, strip: &Strip, facts: &Facts) ->
     let in_conversation = space.is_some() && matches!(s.reading, Reading::Conversation);
     let live = in_conversation && space.is_some_and(|sp| sp.state == SpaceState::Active);
     let muted = space.is_some_and(|sp| sp.muted);
+    let pinned = space.is_some_and(|sp| sp.pinned);
     let button = |icon: &str, words: &str, action: Action| {
         RibbonButton::create(icon, label(words))
             .with_on_click(actions::action_ref(app, action), actions::on_action as ButtonOnClickCallbackType)
@@ -62,7 +63,8 @@ pub(crate) fn ribbon(s: &ChatApp, app: &RefAny, strip: &Strip, facts: &Facts) ->
                     .with_item(needing(
                         in_conversation,
                         button(if muted { "notifications_off" } else { "notifications" }, "azchat-mute", Action::ToggleMute).with_toggled(muted),
-                    )),
+                    ))
+                    .with_item(needing(in_conversation, button("push_pin", "azchat-pin", Action::TogglePin).with_toggled(pinned))),
             )
             .with_group(
                 RibbonGroup::create(label("azchat-group-messages"))

@@ -72,6 +72,7 @@ fn ready(s: &mut ChatApp, me: Identity, source: Source) {
             Ok(store) => {
                 s.store = Some(store);
                 read_store(s);
+                crate::engine::start(s);
             }
             Err(e) => s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]),
         },

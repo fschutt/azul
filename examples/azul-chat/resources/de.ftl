@@ -41,6 +41,7 @@ azchat-new-conversation = Neue Unterhaltung
 azchat-join-by-link = Per Link beitreten
 azchat-call = Anrufen
 azchat-mute = Stummschalten
+azchat-pin = Anheften
 azchat-mark-read = Als gelesen markieren
 azchat-needs-conversation = Öffne zuerst eine Unterhaltung.
 azchat-back = Zurück
@@ -133,9 +134,13 @@ azchat-join-link = Link
 azchat-join-note = Füge den Link ein, den dir jemand geschickt hat.
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = Das ist kein Link zu einer Unterhaltung.
+azchat-service-down = Der Meeting-Dienst antwortet nicht. Nachrichten bleiben auf diesem Gerät und werden gesendet, sobald er antwortet.
+azchat-service-refused = Der Meeting-Dienst hat diese Unterhaltung abgelehnt. Nachrichten bleiben auf diesem Gerät.
+azchat-link-no-secret = Dieser Link enthält keinen Schlüssel. Bitte um den vollständigen Link, um teilzunehmen.
+azchat-no-server = Kein Meeting-Dienst eingestellt. Die Unterhaltung bleibt auf diesem Gerät. Stelle einen in den Azlin-Einstellungen ein.
 azchat-joined-link = Du bist der Unterhaltung beigetreten.
 azchat-no-random = Es gibt keine Zufallszahlen, um einen Schlüssel zu erzeugen.
-azchat-call-needs-connection = Der Anruf startet, sobald der Chat verbunden ist.
+azchat-call-needs-connection = Ein Anruf braucht einen Meeting-Dienst. Stelle einen in den Azlin-Einstellungen ein.
 
 ## People of a conversation
 
@@ -212,6 +217,7 @@ azchat-limit-group-people = Eine Gruppe fasst höchstens { $limit } Personen.
 azchat-limit-channel-people = Ein Kanal fasst höchstens { $limit } Personen.
 azchat-limit-history = Dieses Gerät behält höchstens { $limit } Nachrichten einer Unterhaltung.
 azchat-limit-spaces = Dieses Gerät listet höchstens { $limit } Unterhaltungen.
+azchat-limit-live-rooms = Dieses Gerät hält höchstens { $limit } Unterhaltungen gleichzeitig aktuell. Öffne eine, um sie zu aktualisieren.
 azchat-store-failed = Die Chats konnten nicht gespeichert werden: { $why }
 azchat-segments-skipped = { $count ->
     [one] 1 gespeichertes Stück des Verlaufs konnte nicht gelesen werden

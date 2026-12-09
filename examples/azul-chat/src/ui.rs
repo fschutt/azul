@@ -55,6 +55,7 @@ use crate::{
     actions::{self, Action},
     ids,
     nav::SpaceRow,
+    net::Net,
     ui_frame,
 };
 
@@ -170,6 +171,8 @@ pub struct ChatApp {
     pub identity: Option<Identity>,
     pub identity_source: Option<Source>,
     pub store: Option<Store>,
+    /// The conversations kept up to date with the meeting service.
+    pub(crate) net: Net,
     pub index: Index,
     /// The conversations that are read into memory.
     pub logs: HashMap<String, Log>,
@@ -185,14 +188,17 @@ pub struct ChatApp {
     pub draft: String,
     pub thread_draft: String,
     pub query: String,
-    pub reading: Reading,
+    pub(crate) reading: Reading,
     pub reaction_picker: bool,
     pub confirm_delete: Option<String>,
     /// The sidebar's three sections: requests, channels, direct messages.
     pub nav_open: [bool; 3],
     pub notice: String,
     pub link_copied: bool,
-    pub backup: BackupState,
+    /// The folder of the team drive on this computer, where AzDrive keeps it in sync (`AZCHAT_DRIVE_DIR`): a file inside it is
+    /// shared by its link, not copied into the message.
+    pub drive_dir: Option<PathBuf>,
+    pub(crate) backup: BackupState,
     pub notifications: bool,
     /// The screen `--screen` asked for, applied once the conversations are loaded.
     pub start_screen: String,
@@ -283,6 +289,7 @@ impl ChatApp {
             identity: None,
             identity_source: None,
             store: None,
+            net: Net::new(""),
             index: Index::default(),
             logs: HashMap::new(),
             directory: Box::new(EmptyDirectory),
@@ -299,6 +306,7 @@ impl ChatApp {
             nav_open: [true, true, true],
             notice: String::new(),
             link_copied: false,
+            drive_dir: std::env::var_os("AZCHAT_DRIVE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from),
             backup: BackupState::default(),
             notifications,
             start_screen: args.screen.clone().unwrap_or_default(),
@@ -370,6 +378,7 @@ impl ChatApp {
         self.thread_draft.clear();
         self.visible = PAGE_ROWS;
         self.scroll = Some(ScrollTo::End);
+        crate::engine::track(self, id, false);
         println!("AZCHAT_OPEN {id}");
     }
 
@@ -393,10 +402,17 @@ impl ChatApp {
     pub(crate) fn write(&mut self, entry: Entry) -> Option<String> {
         let room = self.current.clone()?;
         let mut entry = entry.limited()?;
-        entry.ts = self.now_ms();
+        let now = self.now_ms();
+        entry.ts = now;
         entry.name = self.name_for_records();
-        let id = azul_room_core::crypto::new_message_id().ok()?;
-        let record = Record { id: id.clone(), sender: self.me.clone(), entry };
+        // A conversation kept up to date with the service dates and numbers what it sends (the room's clock): that record is the one
+        // that is listed and kept, and it goes out as soon as the room holds a key. Without one the record stays on this device.
+        let sent = self.identity.as_ref().and_then(|me| self.net.send(&room, me, entry.clone(), now));
+        let record = match sent {
+            Some(sent) => Record::of(&sent),
+            None => Record { id: azul_room_core::crypto::new_message_id().ok()?, sender: self.me.clone(), entry },
+        };
+        let id = record.id.clone();
         self.logs.entry(room.clone()).or_insert_with(Log::new).apply(&record);
         if let Some(sp) = self.index.find_mut(&room) {
             sp.active = sp.active.max(record.entry.ts);
@@ -408,7 +424,7 @@ impl ChatApp {
         Some(id)
     }
 
-    fn name_for_records(&self) -> String {
+    pub(crate) fn name_for_records(&self) -> String {
         if self.name.is_empty() {
             t("azchat-default-name")
         } else {
@@ -533,6 +549,7 @@ pub fn start() {
 }
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    crate::net_http::start_tick(&mut info, &data);
     let Some(mut s) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
@@ -722,6 +739,8 @@ fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSet
     if let Some(mut s) = app.downcast_mut::<ChatApp>() {
         s.name = settings.get("name").unwrap_or("").to_string();
         s.notifications = settings.get("notifications") != Some("off");
+        let shown = s.name_for_records();
+        s.net.rename(&shown);
     };
 }
 
@@ -737,6 +756,8 @@ extern "C" fn on_name_blur(mut data: RefAny, mut info: CallbackInfo, state: Text
     with_app_if(&mut data, &mut info, |s, info, _| {
         s.name = limits::cap_name(state.get_text().as_str()).0;
         kit::set_value(&s.kit, info, "name", &s.name);
+        let shown = s.name_for_records();
+        s.net.rename(&shown);
         false
     })
 }
@@ -760,10 +781,4 @@ pub(crate) extern "C" fn on_backup(mut data: RefAny, mut info: CallbackInfo, sta
 /// What a field answers while it is typed in.
 pub(crate) fn typed() -> OnTextInputReturn {
     OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes }
-}
-
-/// The attachment a link into the team drive makes: its name is the last part of the path.
-pub(crate) fn drive_attachment(path: &str) -> Attachment {
-    let name = path.rsplit('/').next().unwrap_or(path).to_string();
-    Attachment { name, size: 0, link: path.to_string(), data: String::new() }
 }

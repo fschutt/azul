@@ -41,6 +41,7 @@ azchat-new-conversation = New conversation
 azchat-join-by-link = Join by link
 azchat-call = Call
 azchat-mute = Mute
+azchat-pin = Pin
 azchat-mark-read = Mark as read
 azchat-needs-conversation = Open a conversation first.
 azchat-back = Back
@@ -133,9 +134,13 @@ azchat-join-link = Link
 azchat-join-note = Paste the link someone sent you.
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = This is not a link to a conversation.
+azchat-service-down = The meeting service does not answer. Messages are kept on this device and sent when it does.
+azchat-service-refused = The meeting service refused this conversation. Messages stay on this device.
+azchat-link-no-secret = This link has no key. Ask for the full link to take part.
+azchat-no-server = No meeting service is set. The conversation stays on this device. Set one in the Azlin settings.
 azchat-joined-link = You joined the conversation.
 azchat-no-random = No random numbers are available to make a key.
-azchat-call-needs-connection = The call starts once the chat is connected.
+azchat-call-needs-connection = A call needs a meeting service. Set one in the Azlin settings.
 
 ## People of a conversation
 
@@ -212,6 +217,7 @@ azchat-limit-group-people = A group holds at most { $limit } people.
 azchat-limit-channel-people = A channel holds at most { $limit } people.
 azchat-limit-history = This device keeps at most { $limit } messages of one conversation.
 azchat-limit-spaces = This device lists at most { $limit } conversations.
+azchat-limit-live-rooms = This device keeps at most { $limit } conversations up to date at once. Open one to bring it up to date.
 azchat-store-failed = The chats could not be saved: { $why }
 azchat-segments-skipped = { $count ->
     [one] 1 stored piece of the history could not be read
