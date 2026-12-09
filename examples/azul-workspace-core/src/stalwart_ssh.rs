@@ -99,12 +99,12 @@ pub struct Health {
     pub checks: Vec<Check>,
 }
 
-fn timeout(limits: &Limits, seconds: u64) -> Duration {
+pub(crate) fn timeout(limits: &Limits, seconds: u64) -> Duration {
     Duration::from_secs(seconds.min(limits.command_seconds.max(1)))
 }
 
 /// The last line of what a command said, cut to 160 characters and blanked of `secrets`.
-fn last_line(text: &str, secrets: &[&str]) -> String {
+pub(crate) fn last_line(text: &str, secrets: &[&str]) -> String {
     let line = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let cut: String = line.chars().take(160).collect();
     redact_hex_runs(&redact(&cut, secrets))
@@ -129,7 +129,7 @@ fn failure(step: StepId, output: &Output, secrets: &[&str], limits: &Limits) -> 
 }
 
 /// Runs one script and returns what it printed; a nonzero exit is a failure in words.
-fn run_step(
+pub(crate) fn run_step(
     ssh: &dyn SshTransport,
     target: &Target,
     step: StepId,

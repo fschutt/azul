@@ -30,6 +30,8 @@
 //! | [`mail_settings`] | the settings file of the mail server in the team drive, for AzMail: `server.json` |
 //! | [`server_files`] | the programs and files of the mail to the drive: the units, `drive.json`, `rules.json` |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
+//! | [`stalwart_flow`] | the whole set-up as eleven steps: the Stalwart install, then Deliver, Names, Drive, SyncRule |
+//! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
 //! | [`providers`] | other providers' DNS with a pasted key (Porkbun, Gandi, Hetzner, GoDaddy, ...): the one frame, the key in the key store, the writer |
@@ -87,9 +89,11 @@ pub mod signer_client;
 pub mod ssh;
 pub mod ssh_agent;
 pub mod ssh_keys;
+pub mod stalwart_flow;
 pub mod stalwart_plan;
 pub mod stalwart_ssh;
 pub mod timing;
+pub mod test_mail;
 pub mod upgrade;
 pub mod upgrade_run;
 pub mod words;
@@ -147,9 +151,13 @@ mod stalwart_check_tests;
 #[cfg(test)]
 mod signer_client_tests;
 #[cfg(test)]
+mod stalwart_flow_tests;
+#[cfg(test)]
 mod stalwart_plan_tests;
 #[cfg(test)]
 mod stalwart_ssh_tests;
+#[cfg(test)]
+mod test_mail_tests;
 #[cfg(test)]
 mod upgrade_tests;
 #[cfg(test)]

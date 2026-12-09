@@ -1322,6 +1322,10 @@ azworkspace-key-store-failed = The key store of this computer did not accept the
 azworkspace-key-store-missing = The key { $name } is not in the key store of this computer. Add the key again.
 azworkspace-ssh-agent-unavailable = This computer cannot keep the key in memory for ssh: there is no ssh-agent. The app uses its own connection instead.
 azworkspace-ssh-key-paste-needs-store = A pasted key is kept in the key store of this computer. Use the paste field of the key page.
+azworkspace-test-mail-ok = A test mail to { $address } arrived and was read back ({ $seconds } seconds).
+azworkspace-test-mail-late = The server took the test mail to { $address }, but it did not arrive within { $seconds } seconds. Try again in a minute.
+azworkspace-test-mail-not-sent = The server did not take the test mail to { $address }.
+azworkspace-test-mail-address-bad = { $address } cannot be used for a test mail.
 
 # Follow-up lane: other providers' DNS with a pasted key (WS-27)
 azworkspace-prov-field-api-key = API key
