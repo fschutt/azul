@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     catalog::{ModelSpec, Role},
-    limits::{ram_fits, Note},
+    limits::{ram_short, Note},
     store::{ModelStore, Status},
 };
 
@@ -156,9 +156,12 @@ pub struct Row {
     /// What the download costs in disk space.
     pub download_bytes: u64,
     pub ram_mb: u32,
+    /// The memory the model needs free, as the page says it: "needs about 3.4 GB free memory".
+    pub ram_size: SizeText,
     pub state: RowState,
     pub buttons: Vec<Button>,
-    /// Set when the device has too little free memory for the model: the app says so next to the Download button.
+    /// Set when the device has less free memory than the model needs: the page adds a calm warning ("may be slow or stop on this device").
+    /// The row stays, with all its buttons.
     pub too_big: Option<Note>,
     /// How long the notes of a meeting take with this model, as a sentence of the page (a writer only).
     pub time_key: Option<&'static str>,
@@ -221,6 +224,13 @@ pub fn size_text(bytes: u64) -> SizeText {
     }
 }
 
+/// The memory a model needs, in gigabytes with one decimal, rounded up (`ram_mb` is a multiple of 100, so it is exact): `1.8 GB`.
+#[must_use]
+pub fn ram_text(ram_mb: u32) -> SizeText {
+    let tenths = ram_mb.div_ceil(100);
+    SizeText { number: format!("{}.{}", tenths / 10, tenths % 10), unit_key: "ai-unit-gb" }
+}
+
 fn row_of(spec: &'static ModelSpec, status: &Status, active: &[Active], available_ram_mb: Option<u64>) -> Row {
     let total = spec.total_bytes();
     let running = active.iter().find(|a| a.model_id == spec.id);
@@ -245,9 +255,10 @@ fn row_of(spec: &'static ModelSpec, status: &Status, active: &[Active], availabl
         licence: spec.licence,
         download_bytes: total,
         ram_mb: spec.ram_mb,
+        ram_size: ram_text(spec.ram_mb),
         state,
         buttons,
-        too_big: available_ram_mb.and_then(|free| ram_fits(spec.ram_mb, free)),
+        too_big: available_ram_mb.and_then(|free| ram_short(spec.ram_mb, free)),
         time_key: time_key_of(spec),
         quality_key: quality_key_of(spec),
     }
@@ -305,6 +316,7 @@ static PAGE_KEYS: &[&str] = &[
     "ai-error-disk",
     "ai-limit-idle",
     "ai-limit-ram",
+    "ai-ram-needs",
 ];
 
 /// Every key the page uses: its own, the errors of the store and the name of each model of the catalog. An app checks that its English
@@ -327,3 +339,7 @@ mod page_settings_test;
 #[cfg(test)]
 #[path = "page_time_test.rs"]
 mod page_time_test;
+
+#[cfg(test)]
+#[path = "page_ram_test.rs"]
+mod page_ram_test;

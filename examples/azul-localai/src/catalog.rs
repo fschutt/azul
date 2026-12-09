@@ -62,7 +62,8 @@ pub struct ModelSpec {
     pub commit: &'static str,
     /// BCP 47 language codes the model was trained on, as far as its card says.
     pub languages: &'static [&'static str],
-    /// The RAM the model needs while it is loaded, megabytes, rounded up from a measurement.
+    /// The memory the model needs free while it is loaded, megabytes: the measured peak of the process at the longest prompt the app
+    /// sends, plus 10 percent, rounded up to 100. A device with less free memory gets a warning on the page and nothing is hidden.
     pub ram_mb: u32,
     pub files: &'static [FileSpec],
 }
@@ -94,7 +95,9 @@ pub static KEV_0_6B: ModelSpec = ModelSpec {
     repo: "onnx-community/kev-0.6b-ONNX",
     commit: "5a827091b3d58fe4fdfc02a5a5b2ce364047d678",
     languages: &["en"],
-    ram_mb: 900,
+    // Measured on onnxruntime: 559 MB at the longest test sequence, 499 tokens (the text of a mail is cut at 384 tokens, and a
+    // question is added). 559 + 10 percent = 615, rounded up to 100.
+    ram_mb: 700,
     files: &[
         FileSpec {
             name: "onnx/model_q4.onnx",
@@ -135,8 +138,11 @@ pub static KEV_0_6B: ModelSpec = ModelSpec {
 /// [`CATALOG`] and replaces [`KEV_0_6B`]; its name key is the same, so the settings page needs no new word. The `commit` is the start of
 /// the pin of the file, because there is no repository yet: the folder name changes when the bytes change.
 ///
-/// `ram_mb` is the measured peak of the candle runtime, 849 MB, on mails of about 205 tokens with five questions. Not verified on a request
-/// of the largest size the limits allow (1,024 tokens, 32 questions).
+/// `ram_mb`: the candle runtime peaked at 849 MB on mails of about 205 tokens with five questions. The longest sequence the app sends is
+/// about 500 tokens (the text of a mail is cut at 384 tokens, and a question is added). That is 295 tokens more, and the peak of the
+/// Qwen3 0.6B writer on the same runtime grows by 0.25 MB a token (909 MB at 365 tokens, 1,580 MB at 3,000), so about 75 MB more: 924 MB.
+/// Plus 10 percent is 1,016, rounded up to 100. The 75 MB are carried over from the writer, not measured on Kev. Not verified on a
+/// request of the largest size the limits allow (1,024 tokens, 32 questions).
 pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
     id: "kev-0.6b-gguf",
     name_key: "ai-model-kev-0-6b",
@@ -148,7 +154,7 @@ pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
     repo: "placeholder: LAI-14, the Kev GGUF is not published yet",
     commit: "b5b1f6eae8e4bebffe8c5bcaa064716a09b57370",
     languages: &["en"],
-    ram_mb: 900,
+    ram_mb: 1100,
     files: &[
         FileSpec {
             name: "kev-0.6b-q4k.gguf",
@@ -179,7 +185,9 @@ pub static QWEN3_0_6B: ModelSpec = ModelSpec {
     repo: "unsloth/Qwen3-0.6B-GGUF",
     commit: "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 800,
+    // Measured on the candle runtime: 1,580 MB at a prompt of 3,000 tokens, the size of a chunk of 1,800 words. 1,580 + 10 percent
+    // = 1,738, rounded up to 100.
+    ram_mb: 1800,
     files: &[
         FileSpec {
             name: "Qwen3-0.6B-Q4_K_M.gguf",
@@ -210,7 +218,8 @@ pub static QWEN3_1_7B: ModelSpec = ModelSpec {
     repo: "unsloth/Qwen3-1.7B-GGUF",
     commit: "d7f544eead698dbd1f15126ef60b45a1e1933222",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 1700,
+    // Measured on the candle runtime: 3,059 MB at a prompt of 3,000 tokens. 3,059 + 10 percent = 3,365, rounded up to 100.
+    ram_mb: 3400,
     files: &[
         FileSpec {
             name: "Qwen3-1.7B-Q4_K_M.gguf",
@@ -231,9 +240,9 @@ pub static QWEN3_1_7B: ModelSpec = ModelSpec {
 
 /// Qwen3-4B, 4-bit k-quant GGUF: the optional large writer, "better, slower" (a desktop with 8 GB or more).
 ///
-/// `ram_mb` is computed, not measured: the weights (2.5 GB), the K and V cache of 4,096 tokens (36 layers x 8 heads x 128 x 2 x 2
-/// bytes = 147 KB a token, 0.6 GB) and the buffers of a pass (about 0.4 GB). The page keeps a quarter of the free memory for the app
-/// ([`crate::limits::ram_fits`]), so the model is offered from about 4.7 GB free.
+/// `ram_mb` is measured on the candle runtime: 6,484 MB at a prompt of 3,000 tokens. 6,484 + 10 percent = 7,133, rounded up to 100. The
+/// runtime keeps a repacked copy of every weight matrix and f32 caches, so the peak is more than twice the file. The page shows the
+/// model on every computer, with a warning where less memory is free.
 pub static QWEN3_4B: ModelSpec = ModelSpec {
     id: "qwen3-4b",
     name_key: "ai-model-qwen3-4b",
@@ -245,7 +254,7 @@ pub static QWEN3_4B: ModelSpec = ModelSpec {
     repo: "Qwen/Qwen3-4B-GGUF",
     commit: "bc640142c66e1fdd12af0bd68f40445458f3869b",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 3500,
+    ram_mb: 7200,
     files: &[
         FileSpec {
             name: "Qwen3-4B-Q4_K_M.gguf",

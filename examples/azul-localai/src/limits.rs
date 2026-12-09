@@ -100,11 +100,20 @@ pub fn cap_chars<'a>(key: &'static str, text: &'a str, max: usize) -> (&'a str, 
     }
 }
 
-/// What a phone is taken to have free for a model, megabytes: it fits the 1.7B writer (1,700) and not the 4B one (3,500). The page cannot
-/// read a phone's free memory, and says that it promises nothing for phones.
+/// What a phone is taken to have free for a model, megabytes: it is enough for the Kev classifier (700) and the 0.6B writer (1,800), and
+/// not for the 1.7B writer (3,400) or the 4B one (7,200), which then show the warning. The page cannot read a phone's free memory, and
+/// says that it promises nothing for phones.
 pub const PHONE_MODEL_BUDGET_MB: u64 = 3072;
 
-/// Whether a model of `ram_mb` fits next to what the device has free: a note when it does not (the app then offers a smaller model).
+/// Whether a device has less free memory than a model needs: a note when it has. The page then warns and keeps the model on the list
+/// with its buttons. `ram_mb` already holds the margin (10 percent over the measured peak), so nothing is kept back here.
+#[must_use]
+pub fn ram_short(ram_mb: u32, available_mb: u64) -> Option<Note> {
+    (u64::from(ram_mb) > available_mb).then_some(Note { key: "ai-limit-ram", asked: u64::from(ram_mb), used: available_mb })
+}
+
+/// Whether a model of `ram_mb` fits next to what the device has free, keeping a quarter of it for the app: a note when it does not.
+/// The page uses [`ram_short`], which keeps nothing back.
 #[must_use]
 pub fn ram_fits(ram_mb: u32, available_mb: u64) -> Option<Note> {
     // The model and the app together: keep a quarter of what is free for the app.

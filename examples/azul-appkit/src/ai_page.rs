@@ -208,6 +208,9 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
     if let Some(key) = r.time_key {
         lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px;").with_child(span(key, &[])));
     }
+    // How much free memory the model needs, on every row.
+    let ram = format!("{} {}", r.ram_size.number, crate::l10n::t(r.ram_size.unit_key));
+    lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px;").with_child(span("ai-ram-needs", &[("size", Arg::from(ram))])));
     let state_line = match r.state {
         RowState::Downloading { done, total, paused } => {
             let percent = if total == 0 { 0.0 } else { (done as f32 / total as f32) * 100.0 };
@@ -235,11 +238,8 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
         buttons.push(button(panel, model, "ai-button-download", Do::Page(page::Button::Download)));
         buttons.push(button(panel, model, "ai-button-cancel", Do::Dismiss));
     } else {
+        // A model that needs more memory than is free keeps all its buttons: the warning above says what may happen, the person decides.
         for b in &r.buttons {
-            // A model that does not fit in the memory has no Download: the line above says why.
-            if r.too_big.is_some() && matches!(b, page::Button::Download | page::Button::Resume) {
-                continue;
-            }
             buttons.push(button(panel, model, b.key(), Do::Page(*b)));
         }
     }
