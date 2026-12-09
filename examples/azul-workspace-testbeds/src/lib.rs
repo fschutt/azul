@@ -21,6 +21,7 @@
 //! | [`provider_sims`] | the DNS APIs of Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, IONOS and OVHcloud, each in its own dialect, and the Epik registrar, with a store of records, a refused key, a rate limit, a failure after some writes and slow actions |
 //! | [`vm_sim`] | the server-ordering APIs of Hetzner Cloud, Vultr, DigitalOcean and Linode, each in its own dialect, with a catalog, stock, keys, servers that take several polls to come up, a ledger of what it billed, a rate limit, a quota, a duplicate name and a failure after the work was done |
 //! | [`buyvm_sim`] | the public order pages of BuyVM (`my.frantech.ca`), with the stock of each plan, a challenge page, a refusal and the real page of New York of 2026-12-09 |
+//! | [`smtp_relay_sim`] | an SMTP relay on the loopback: the greeting, the list of EHLO, the login, the mail dialogue, a login that is refused or delayed, a recipient that is deferred or refused, a port where nothing listens |
 //! | [`faults`] | a network that loses calls on purpose: never arrived, or handled and the answer lost |
 
 pub mod browser;
@@ -38,6 +39,7 @@ pub mod move_dns_sim;
 pub mod net;
 pub mod provider_sims;
 pub mod registrar_sim;
+pub mod smtp_relay_sim;
 pub mod socket_site;
 pub mod stack;
 pub mod vm_sim;
@@ -64,6 +66,10 @@ mod dns_srv_tests;
 mod loopback_tests;
 #[cfg(test)]
 mod mail_files_tests;
+#[cfg(test)]
+mod port25_tests;
+#[cfg(test)]
+mod reputation_tests;
 #[cfg(test)]
 mod russh_loopback_tests;
 #[cfg(test)]
