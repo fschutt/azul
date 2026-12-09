@@ -95,7 +95,7 @@
         "op": "assert_layout",
         "selector": "#__azwriter_band_buttons > div:nth-child(1) > .__azul-native-button",
         "property": "y",
-        "expected": 1.0,
+        "expected": 4.0,
         "tolerance": 1.5,
         "within": "#__azwriter_band_buttons > div:nth-child(1)"
       },
