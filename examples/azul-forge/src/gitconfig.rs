@@ -1,12 +1,16 @@
 //! The git configuration lines that make git ask `git-credential-azlin`: what is set now, what we
 //! would add, and a block that can be added and removed again without touching anything else.
 //!
-//! Pure text in, text out. The caller reads `~/.gitconfig`, shows [`detect`] and [`proposal`] to
+//! The functions are pure text in, text out ([`ConfigFile`] reads and writes the file). The caller reads `~/.gitconfig`, shows [`detect`] and [`proposal`] to
 //! the user, and writes the result of [`apply`] only after a click. We do not fight other helpers
 //! (`gh auth setup-git` writes an empty `helper =` and `!gh auth git-credential`; Git Credential
 //! Manager sets its own): our lines are per URL (`[credential "https://github.com"]`), they come
 //! after the existing ones, and they carry no empty reset. Files that this file includes are not
 //! followed; the dialog says so.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::ForgeError;
 
 /// The text that opens and closes the block we manage.
 pub const BEGIN: &str = "# azlin credential helper: begin (managed by Azlin; remove this block to undo)";
@@ -196,6 +200,79 @@ fn split_block(text: &str) -> (&str, &str) {
     )
 }
 
+/// The longest git configuration file we read. A bigger one is no hand-written file; it is left
+/// alone and the dialog says so.
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Where the text of a git configuration file is read from and written to. The app's own
+/// ([`ConfigFile`] for a file) so the tests need no home folder.
+pub trait ConfigStore: Send + Sync {
+    /// The text; an empty one when there is no file yet.
+    ///
+    /// # Errors
+    ///
+    /// [`ForgeError::Store`] for a file that cannot be read, [`ForgeError::Limit`] for one that is
+    /// bigger than [`MAX_CONFIG_BYTES`].
+    fn read(&self) -> Result<String, ForgeError>;
+
+    /// Replaces the text.
+    ///
+    /// # Errors
+    ///
+    /// [`ForgeError::Store`].
+    fn write(&self, text: &str) -> Result<(), ForgeError>;
+}
+
+/// A git configuration file (`~/.gitconfig`).
+#[derive(Debug, Clone)]
+pub struct ConfigFile {
+    path: PathBuf,
+}
+
+impl ConfigFile {
+    #[must_use]
+    pub fn at(path: impl Into<PathBuf>) -> Self {
+        ConfigFile { path: path.into() }
+    }
+
+    /// `<home>/.gitconfig`.
+    #[must_use]
+    pub fn in_home(home: &Path) -> Self {
+        ConfigFile::at(home.join(".gitconfig"))
+    }
+}
+
+impl ConfigStore for ConfigFile {
+    fn read(&self) -> Result<String, ForgeError> {
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+            Err(e) => return Err(ForgeError::Store(format!("cannot read the git configuration: {e}"))),
+        };
+        if meta.len() > MAX_CONFIG_BYTES {
+            return Err(ForgeError::Limit(format!(
+                "the git configuration is bigger than {MAX_CONFIG_BYTES} bytes; it is left alone"
+            )));
+        }
+        std::fs::read_to_string(&self.path)
+            .map_err(|e| ForgeError::Store(format!("cannot read the git configuration: {e}")))
+    }
+
+    fn write(&self, text: &str) -> Result<(), ForgeError> {
+        // A file beside the real one, then a rename: a crash leaves the old text or the new one.
+        let mut temporary = self.path.clone().into_os_string();
+        temporary.push(".azlin-new");
+        let temporary = PathBuf::from(temporary);
+        std::fs::write(&temporary, text)
+            .and_then(|()| std::fs::rename(&temporary, &self.path))
+            .map_err(|e| ForgeError::Store(format!("cannot write the git configuration: {e}")))
+    }
+}
+
 #[cfg(test)]
 #[path = "gitconfig_test.rs"]
 mod gitconfig_test;
+
+#[cfg(test)]
+#[path = "gitconfig_file_test.rs"]
+mod gitconfig_file_test;
