@@ -10,11 +10,11 @@ object Example {
         val folder = use(space.addSyncFolder("/home/user/Notes", "notes", SyncMode.TwoWay))
         val status = folder.status()
         println(s"waiting: ${status.getPending}, conflicts: ${status.getConflicts}")
-        val report = folder.sync()
-        println(s"sent ${report.getSent} files")
+        val report = folder.syncNow()
+        println(s"sent ${report.getFilesUp} files")
         val phone = use(space.addSyncFolder("/home/user/Phone", "notes", SyncMode.TwoWay))
-        val phone_report = phone.sync()
-        println(s"received ${phone_report.getReceived} files, conflicts: ${phone_report.getConflicts}")
+        val phone_report = phone.syncNow()
+        println(s"received ${phone_report.getFilesDown} files, ${phone_report.getBytesDown} bytes")
       }.get
     } catch {
       case err: RuntimeException =>

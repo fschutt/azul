@@ -22,20 +22,20 @@ func run() error {
 	}
 	status := folder.Status()
 	fmt.Printf("waiting: %d, conflicts: %d\n", status.GetPending(), status.GetConflicts())
-	report, err := folder.Sync()
+	report, err := folder.SyncNow()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("sent %d files\n", report.GetSent())
+	fmt.Printf("sent %d files\n", report.GetFilesUp())
 	phone, err := space.AddSyncFolder(azlinfs.Str("/home/user/Phone"), azlinfs.Str("notes"), azlinfs.SyncMode_TwoWay)
 	if err != nil {
 		return err
 	}
-	phone_report, err := phone.Sync()
+	phone_report, err := phone.SyncNow()
 	if err != nil {
 		return err
 	}
-	fmt.Printf("received %d files, conflicts: %d\n", phone_report.GetReceived(), phone_report.GetConflicts())
+	fmt.Printf("received %d files, %d bytes\n", phone_report.GetFilesDown(), phone_report.GetBytesDown())
 	return nil
 }
 

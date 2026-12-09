@@ -10,12 +10,12 @@ fn run() !void {
     defer folder.deinit();
     const status = folder.status();
     std.debug.print("waiting: {d}, conflicts: {d}\n", .{ status.getPending(), status.getConflicts() });
-    const report = try folder.sync();
-    std.debug.print("sent {d} files\n", .{ report.getSent() });
+    const report = try folder.syncNow();
+    std.debug.print("sent {d} files\n", .{ report.getFilesUp() });
     var phone = try space.addSyncFolder("/home/user/Phone", "notes", azlinfs.SyncMode.TwoWay);
     defer phone.deinit();
-    const phone_report = try phone.sync();
-    std.debug.print("received {d} files, conflicts: {d}\n", .{ phone_report.getReceived(), phone_report.getConflicts() });
+    const phone_report = try phone.syncNow();
+    std.debug.print("received {d} files, {d} bytes\n", .{ phone_report.getFilesDown(), phone_report.getBytesDown() });
 }
 
 pub fn main() void {

@@ -369,9 +369,9 @@ fn the_rust_example_is_the_program_that_runs_against_the_kit() {
         "client.open_space(\"notes\")",
         "space.add_sync_folder(",
         "folder.status()",
-        "folder.sync()",
+        "folder.sync_now()",
         "space.add_sync_folder(",
-        "phone.sync()",
+        "phone.sync_now()",
     ] {
         let found = rust[from..].find(call).unwrap_or_else(|| panic!("`{call}` is missing or out of order"));
         from += found + call.len();

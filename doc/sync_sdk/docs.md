@@ -88,7 +88,11 @@ A link opens one file, a selection or a folder. Its key sits after the # sign, s
 
 ## API
 
-The calls below are what the examples use. A call that can fail returns a `SyncError`, which holds a message.
+The tables list the calls of the SDK. A call that can fail returns a `SyncError`. Its `kind` says what went wrong, and its `message` says it in a sentence.
+
+A call that a drive does not offer returns a `SyncError` of the kind `Unsupported`.
+
+A type that ends in `?` may be missing. `strings` is a list of strings. `bytes` is a block of bytes. A time is a whole number of seconds since 1 January 1970.
 
 <!-- insert:api -->
 

@@ -43,23 +43,23 @@ fn main() -> Result<(), SyncError> {
     let folder = space.add_sync_folder(&laptop_dir.to_string_lossy(), "notes", SyncMode::TwoWay)?;
     let status = folder.status()?;
     println!("waiting: {}, conflicts: {}", status.pending, status.conflicts);
-    let report = folder.sync()?;
-    println!("sent {} files", report.sent);
+    let report = folder.sync_now()?;
+    println!("sent {} files", report.files_up);
 
     // The phone pairs the same path of the same space and receives the files.
     let phone = space.add_sync_folder(&phone_dir.to_string_lossy(), "notes", SyncMode::TwoWay)?;
-    let phone_report = phone.sync()?;
-    println!("received {} files, conflicts: {}", phone_report.received, phone_report.conflicts);
+    let phone_report = phone.sync_now()?;
+    println!("received {} files, {} bytes", phone_report.files_down, phone_report.bytes_down);
     let todo = fs::read_to_string(phone_dir.join("todo.txt"))?;
     println!("on the phone: {}", todo.trim());
-    if todo.trim() != "buy milk" || phone_report.received != 2 || phone_report.conflicts != 0 {
+    if todo.trim() != "buy milk" || phone_report.files_down != 2 || !phone_report.conflicts.is_empty() {
         return Err(SyncError::new("the phone did not get the files of the laptop"));
     }
 
     // A change on the phone travels back.
     write_file(&phone_dir.join("todo.txt"), "buy milk and bread\n")?;
-    phone.sync()?;
-    folder.sync()?;
+    phone.sync_now()?;
+    folder.sync_now()?;
     let back = fs::read_to_string(laptop_dir.join("todo.txt"))?;
     println!("on the laptop: {}", back.trim());
     if back.trim() != "buy milk and bread" {
@@ -133,11 +133,14 @@ pub struct SyncStatus {
     pub conflicts: u64,
 }
 
-/// What a run moved.
-pub struct SyncRun {
-    pub sent: u64,
-    pub received: u64,
-    pub conflicts: u64,
+/// What a run moved. The field names are those of the SDK's `StorageSyncReport`; a run of the SDK
+/// reports more than this program reads.
+pub struct StorageSyncReport {
+    pub files_up: u64,
+    pub bytes_up: u64,
+    pub files_down: u64,
+    pub bytes_down: u64,
+    pub conflicts: Vec<String>,
 }
 
 /// The connection to the storage service.
@@ -217,12 +220,14 @@ impl SyncFolder {
     }
 
     /// Moves the changes now, both ways.
-    pub fn sync(&self) -> Result<SyncRun, SyncError> {
+    pub fn sync_now(&self) -> Result<StorageSyncReport, SyncError> {
         let report = self.run(false)?;
-        Ok(SyncRun {
-            sent: report.files_up as u64,
-            received: report.files_down as u64,
-            conflicts: report.conflicts.len() as u64,
+        Ok(StorageSyncReport {
+            files_up: report.files_up as u64,
+            bytes_up: report.bytes_up,
+            files_down: report.files_down as u64,
+            bytes_down: report.bytes_down,
+            conflicts: report.conflicts,
         })
     }
 

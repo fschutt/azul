@@ -14,13 +14,13 @@ int main() {
     if (!folder) { std::cerr << "sync error\n"; return 1; }
     auto status = folder->status();
     std::cout << "waiting: " << status.get_pending() << ", conflicts: " << status.get_conflicts() << "\n";
-    auto report = folder->sync().toStdExpected();
+    auto report = folder->sync_now().toStdExpected();
     if (!report) { std::cerr << "sync error\n"; return 1; }
-    std::cout << "sent " << report->get_sent() << " files" << "\n";
+    std::cout << "sent " << report->get_files_up() << " files" << "\n";
     auto phone = space->add_sync_folder("/home/user/Phone"sv, "notes"sv, SyncMode::TwoWay).toStdExpected();
     if (!phone) { std::cerr << "sync error\n"; return 1; }
-    auto phone_report = phone->sync().toStdExpected();
+    auto phone_report = phone->sync_now().toStdExpected();
     if (!phone_report) { std::cerr << "sync error\n"; return 1; }
-    std::cout << "received " << phone_report->get_received() << " files, conflicts: " << phone_report->get_conflicts() << "\n";
+    std::cout << "received " << phone_report->get_files_down() << " files, " << phone_report->get_bytes_down() << " bytes" << "\n";
     return 0;
 }

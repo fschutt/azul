@@ -7,11 +7,11 @@ public class Example {
              SyncFolder folder = space.addSyncFolder("/home/user/Notes", "notes", SyncMode.TwoWay)) {
             SyncStatus status = folder.status();
             System.out.println("waiting: " + status.getPending() + ", conflicts: " + status.getConflicts());
-            SyncRun report = folder.sync();
-            System.out.println("sent " + report.getSent() + " files");
+            StorageSyncReport report = folder.syncNow();
+            System.out.println("sent " + report.getFilesUp() + " files");
             SyncFolder phone = space.addSyncFolder("/home/user/Phone", "notes", SyncMode.TwoWay);
-            SyncRun phone_report = phone.sync();
-            System.out.println("received " + phone_report.getReceived() + " files, conflicts: " + phone_report.getConflicts());
+            StorageSyncReport phone_report = phone.syncNow();
+            System.out.println("received " + phone_report.getFilesDown() + " files, " + phone_report.getBytesDown() + " bytes");
         } catch (RuntimeException err) {
             System.err.println("sync error: " + err.getMessage());
         }

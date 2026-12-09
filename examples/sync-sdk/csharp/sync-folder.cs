@@ -8,11 +8,11 @@ try
     using var folder = space.AddSyncFolder("/home/user/Notes", "notes", SyncMode.TwoWay);
     var status = folder.Status();
     Console.WriteLine($"waiting: {status.Pending}, conflicts: {status.Conflicts}");
-    var report = folder.Sync();
-    Console.WriteLine($"sent {report.Sent} files");
+    var report = folder.SyncNow();
+    Console.WriteLine($"sent {report.FilesUp} files");
     using var phone = space.AddSyncFolder("/home/user/Phone", "notes", SyncMode.TwoWay);
-    var phone_report = phone.Sync();
-    Console.WriteLine($"received {phone_report.Received} files, conflicts: {phone_report.Conflicts}");
+    var phone_report = phone.SyncNow();
+    Console.WriteLine($"received {phone_report.FilesDown} files, {phone_report.BytesDown} bytes");
 }
 catch (Exception err)
 {

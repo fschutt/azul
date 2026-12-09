@@ -6,11 +6,11 @@ do {
     let folder = try space.addSyncFolder("/home/user/Notes", path: "notes", mode: .twoWay)
     let status = folder.status()
     print("waiting: \(status.pending), conflicts: \(status.conflicts)")
-    let report = try folder.sync()
-    print("sent \(report.sent) files")
+    let report = try folder.syncNow()
+    print("sent \(report.filesUp) files")
     let phone = try space.addSyncFolder("/home/user/Phone", path: "notes", mode: .twoWay)
-    let phone_report = try phone.sync()
-    print("received \(phone_report.received) files, conflicts: \(phone_report.conflicts)")
+    let phone_report = try phone.syncNow()
+    print("received \(phone_report.filesDown) files, \(phone_report.bytesDown) bytes")
 } catch {
     print("sync error: \(error)")
 }

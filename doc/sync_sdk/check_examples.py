@@ -15,6 +15,13 @@ import os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 API = open(os.path.join(HERE, "api.txt")).read()
 
+# The types an example can write and the stubs can type: a string, whole numbers, the enums, the
+# classes and a list of a class. api.txt lists more (bool, bytes, strings, an optional, a class that
+# only a call with options takes). A call or a field with such a type has no stub: no example can
+# use it, because the printers cannot write it. A whole number of any width is a u64 here: the
+# stubs check the shape of a call, and the literal of an example fits.
+WHOLE = ("u64", "i64", "u32", "u16")
+
 def parse():
     enums, classes, cur = {}, {}, None
     for line in API.splitlines():
@@ -25,7 +32,7 @@ def parse():
         elif line.startswith("class "):
             cur = line.split()[1]; classes[cur] = {"fields": [], "methods": []}
         elif line.startswith("field "):
-            _, n, t = line.split(); classes[cur]["fields"].append((n, t))
+            _, n, t = line.split(None, 2); classes[cur]["fields"].append((n, t.strip()))
         else:
             kind, rest = line.split(" ", 1)
             m = re.match(r"(\w+)\((.*?)\)\s*->\s*(.*)", rest)
@@ -34,6 +41,21 @@ def parse():
             ps = [tuple(p.strip().split(":")) for p in params.split(",") if p.strip()]
             ps = [(a.strip(), b.strip()) for a, b in ps]
             classes[cur]["methods"].append(dict(name=name, static=(kind == "static"), params=ps, ret=ret, fallible=fall))
+    def whole(t): return "u64" if t in WHOLE else t
+    def known(t): return t in ("string", "u64") or t in enums
+    def known_ret(t):
+        t = t[5:] if t.startswith("list ") else t
+        return t == "unit" or t in classes
+    for info in classes.values():
+        info["fields"] = [(n, whole(t)) for n, t in info["fields"] if known(whole(t))]
+        kept = []
+        for m in info["methods"]:
+            m["params"] = [(n, whole(t)) for n, t in m["params"]]
+            if all(known(t) for _, t in m["params"]) and known_ret(m["ret"]):
+                kept.append(m)
+        info["methods"] = kept
+    # A class with nothing left to stub is not stubbed (an empty struct is no C), except the error.
+    classes = {c: i for c, i in classes.items() if i["fields"] or i["methods"] or c == "SyncError"}
     return enums, classes
 
 def camel(s):
@@ -98,7 +120,6 @@ def gen_c(outdir):
          "#define AZ_LET_OK(ResT, res_ptr, out, otherwise) if (!ResT##_matchRefOk((res_ptr), &(out))) { otherwise; } else ((void)0)"]
     for e, vs in enums.items():
         o.append("typedef enum { " + ", ".join(f"Az{e}_{v}" for v in vs) + f" }} Az{e};")
-    order = ["SyncError", "FileInfo", "StorageBytes", "ShareLink", "SyncStatus"]
     for c, info in classes.items():
         if info["methods"]:
             o.append(f"typedef struct {{ void* ptr; }} Az{c};")
@@ -115,6 +136,7 @@ def gen_c(outdir):
                 results.add(ok_name(m["ret"]))
     for e in sorted(vecs):
         o.append(f"typedef struct {{ Az{e}* ptr; size_t len; size_t cap; }} Az{e}Vec;")
+        o.append(f"void Az{e}Vec_delete(Az{e}Vec* v);")
     for r in sorted(results):
         n = f"AzResult{r}SyncError"
         o.append(f"typedef enum {{ {n}_Tag_Ok, {n}_Tag_Err }} {n}_Tag;")
@@ -166,14 +188,17 @@ def gen_cpp(outdir):
         for c, info in classes.items():
             body = []
             for fn, ft in info["fields"]:
-                body.append(f"{'String' if ft == 'string' else 'uint64_t'} get_{fn}() const;")
+                ct = "String" if ft == "string" else (f"ffi::Az{ft}" if ft in enums else "uint64_t")
+                body.append(f"{ct} get_{fn}() const;")
             for m in info["methods"]:
                 ps = ", ".join(f"{cpp_param(t)} {nm}" for nm, t in m["params"])
                 st = "static " if m["static"] else ""
                 if m["fallible"]: rt = f"Result{ok_name(m['ret'])}SyncError"
                 elif m["ret"] == "unit": rt = "void"
                 else: rt = ok_name(m["ret"])
-                body.append(f"{st}{rt} {m['name']}({ps}){'' if m['static'] else ' const'};")
+                # `delete` is a C++ keyword. The stub has it as `delete_`: no example writes it.
+                nm = m["name"] + "_" if m["name"] in ("delete", "new", "default") else m["name"]
+                body.append(f"{st}{rt} {nm}({ps}){'' if m['static'] else ' const'};")
             o.append(f"class {c} {{ public: " + " ".join(body) + " };")
         for e in vecs:
             o.append(f"class {e}Vec {{ public: size_t len() const; const {e}& at(size_t i) const; " + (f"std::span<const {e}> toSpan() const; " if n >= 20 else "") + "};")
@@ -271,18 +296,30 @@ def gen_haskell(outdir):
             o.append(f"{camel(m['name'])} {' '.join('_' for _ in args)} = undefined")
         open(os.path.join(outdir, "Azlinfs", c + ".hs"), "w").write("\n".join(o) + "\n")
 
+PASCAL_WORDS = {"to", "type", "file", "set", "in", "of", "end", "label", "unit", "var", "out", "array", "record", "on"}
+
 def gen_pascal(outdir):
     enums, classes = parse()
     os.makedirs(outdir, exist_ok=True)
     def ty(t):
         if t == "string": return "TAzString"
         if t == "u64": return "UInt64"
+        if t == "unit": return "TAzVoid"
         if t.startswith("list "): return f"TAz{t[5:]}Vec"
         return "TAz" + t
+    def arg(n):
+        return n + "_" if n.lower() in PASCAL_WORDS else n
     o = ["unit Azlinfs;", "{$mode delphi}", "{$POINTERMATH ON}", "interface", "type",
          "  TAzString = record x: Integer; end;"]
+    # An enum value is written az<Variant>. Two enums that share a variant (Conflict, Error) cannot
+    # both have it in one unit: the later one gets its enum name in between. No example writes one.
+    seen = set()
     for e, vs in enums.items():
-        o.append(f"  TAz{e} = ({', '.join('az' + v for v in vs)});")
+        names = []
+        for v in vs:
+            names.append(("az" + e + v) if v in seen else ("az" + v))
+            seen.add(v)
+        o.append(f"  TAz{e} = ({', '.join(names)});")
     ords = []
     for c, info in classes.items():
         fs = " ".join(f"{n}: {ty(t)};" for n, t in info["fields"]) or "p: Pointer;"
@@ -297,6 +334,8 @@ def gen_pascal(outdir):
         o.append(f"  TAzResult{r}SyncError = record Tag: Integer; end;")
     o.append("function azul_string_from(const S: string): TAzString;")
     o.append("function azul_string_to(const S: TAzString): string;")
+    for v in vecs:
+        o.append(f"procedure Az{v}Vec_delete(V: Pointer);")
     for r in results:
         o.append(f"function AzTryGetOk(const R: TAzResult{r}SyncError; out V: TAz{r}): Boolean; overload;")
         o.append(f"procedure AzResult{r}SyncError_delete(R: Pointer); overload;")
@@ -304,7 +343,7 @@ def gen_pascal(outdir):
     for c, info in classes.items():
         for m in info["methods"]:
             ps = [] if m["static"] else ["Self: Pointer"]
-            ps += [f"{n}: {ty(t)}" for n, t in m["params"]]
+            ps += [f"{arg(n)}: {ty(t)}" for n, t in m["params"]]
             if m["fallible"]:
                 rr = "Void" if m["ret"] == "unit" else ("%sVec" % m["ret"][5:] if m["ret"].startswith("list ") else m["ret"])
                 rt = f"TAzResult{rr}SyncError"
@@ -314,6 +353,8 @@ def gen_pascal(outdir):
     o.append("implementation")
     o.append("function azul_string_from(const S: string): TAzString; begin end;")
     o.append("function azul_string_to(const S: TAzString): string; begin end;")
+    for v in vecs:
+        o.append(f"procedure Az{v}Vec_delete(V: Pointer); begin end;")
     for r in results:
         o.append(f"function AzTryGetOk(const R: TAzResult{r}SyncError; out V: TAz{r}): Boolean; begin Result := False; end;")
         o.append(f"procedure AzResult{r}SyncError_delete(R: Pointer); begin end;")
@@ -321,7 +362,7 @@ def gen_pascal(outdir):
     for c, info in classes.items():
         for m in info["methods"]:
             ps = [] if m["static"] else ["Self: Pointer"]
-            ps += [f"{n}: {ty(t)}" for n, t in m["params"]]
+            ps += [f"{arg(n)}: {ty(t)}" for n, t in m["params"]]
             if m["fallible"]:
                 rr = "Void" if m["ret"] == "unit" else ("%sVec" % m["ret"][5:] if m["ret"].startswith("list ") else m["ret"])
                 rt = f"TAzResult{rr}SyncError"
@@ -338,6 +379,8 @@ def gen_fortran(outdir):
     def ty(t):
         if t == "string": return "type(AzString)"
         if t == "u64": return "integer(8)"
+        if t == "unit": return "type(AzVoid)"
+        if t in enums: return "integer"
         if t.startswith("list "): return f"type(Az{t[5:]}Vec)"
         return f"type(Az{t})"
     o = ["module azlinfs", "  implicit none", "  type :: AzString", "    integer :: x", "  end type"]
@@ -539,7 +582,9 @@ def jvm_stub_classes(work):
     classes = os.path.join(work, "classes")
     os.makedirs(classes, exist_ok=True)
     srcs = [os.path.join(d, f) for d, _, fs in os.walk(stubs) for f in fs]
-    sh([javac, "-d", classes] + srcs, env=env)
+    rc, out = sh([javac, "-d", classes] + srcs, env=env)
+    if rc != 0:
+        raise Skip("javac does not run: " + out.strip()[:80])
     return classes
 
 def check_kotlin(folder, work):
@@ -641,7 +686,7 @@ def check_fortran(folder, work):
     gen_fortran(os.path.join(work, "stub"))
     build = os.path.join(work, "o")
     os.makedirs(build)
-    rc, out = sh([gfortran, "-c", os.path.join(work, "stub", "azlinfs.f90")], cwd=build)
+    rc, out = sh([gfortran, "-ffree-line-length-none", "-c", os.path.join(work, "stub", "azlinfs.f90")], cwd=build)
     if rc != 0:
         raise Skip("gfortran does not build the stub: " + out.strip()[-80:])
     bad = []

@@ -13,7 +13,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn the_files_of_the_repository_print_every_example() {
     let s = embedded().unwrap();
-    assert!(s.cases.len() >= 6, "the page shows about six to eight use cases");
+    assert!(s.cases.len() >= 8, "the page shows at least the first eight use cases");
     assert_eq!(s.rows.len(), lang::LANGS.len());
     for (lang, _ext, programs) in &s.rows {
         assert_eq!(programs.len(), s.cases.len(), "{lang}");
@@ -73,7 +73,7 @@ fn a_wrong_argument_is_refused() {
     assert!(parse::parse_cases(wrong_type, &api).unwrap_err().contains("wrong type"));
     let wrong_enum = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n\
                       let space = client.open_space(\"b\")\n\
-                      let link = space.create_link(\"f\", LinkAccess.Nobody)\nend\n";
+                      let link = space.create_link(\"f\", StorageLinkAccess.Nobody)\nend\n";
     assert!(parse::parse_cases(wrong_enum, &api).unwrap_err().contains("not a variant"));
 }
 
@@ -218,6 +218,145 @@ fn the_examples_can_be_written_to_a_folder() {
         std::fs::create_dir_all(&dir).unwrap();
         for (case, text) in snippets.cases.iter().zip(programs) {
             std::fs::write(dir.join(format!("{}.{ext}", case.id.replace('-', "_"))), text).unwrap();
+        }
+    }
+}
+
+// ---- the second version of the API and of the use cases --------------------------------------
+
+#[test]
+fn the_page_has_between_eight_and_twenty_use_cases_and_the_real_one_is_first() {
+    let cases = embedded().unwrap().cases;
+    assert!((8..=20).contains(&cases.len()), "{} use cases", cases.len());
+    assert_eq!(cases[0].id, "sync-folder", "the use case with the real program opens the page");
+}
+
+#[test]
+fn a_call_with_an_argument_that_an_example_cannot_write_is_refused() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let text = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n\
+                let space = client.open_space(\"c\")\n\
+                let page = space.list_page(\"p\", \"next\", 10)\nend\n";
+    let err = parse::parse_cases(text, &api).unwrap_err();
+    assert!(err.contains("`string?`") && err.contains("cannot write one yet"), "{err}");
+}
+
+#[test]
+fn a_value_that_an_example_cannot_keep_is_refused() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let text = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n\
+                let code = client.invite()\nend\n";
+    let err = parse::parse_cases(text, &api).unwrap_err();
+    assert!(err.contains("`string`") && err.contains("cannot keep that yet"), "{err}");
+}
+
+#[test]
+fn a_whole_number_of_any_width_is_written_as_digits_and_nothing_else_is() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let program = |arg: &str| {
+        format!(
+            "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n\
+             let space = client.open_space(\"c\")\nlet info = space.restore_as_of(\"f\", {arg})\nend\n"
+        )
+    };
+    let cases = parse::parse_cases(&program("1796371200"), &api).unwrap();
+    let model::Stmt::Let { call, .. } = &cases[0].steps[2] else { panic!("not a let") };
+    assert_eq!(call.args, [model::Arg::Str("f".into()), model::Arg::Int(1796371200)]);
+    assert!(parse::parse_cases(&program("\"2026-12-04\""), &api).unwrap_err().contains("wrong type"));
+    assert!(parse::parse_cases(&program("-5"), &api).unwrap_err().contains("wrong type"));
+}
+
+#[test]
+fn a_listed_type_that_names_nothing_is_refused() {
+    let field = "class SyncError\n  field x Missing\n";
+    assert!(parse::parse_api(field).unwrap_err().contains("unknown type `Missing`"));
+    let list = "class SyncError\n  field x list Missing\n";
+    assert!(parse::parse_api(list).unwrap_err().contains("unknown type `Missing`"));
+    let arg = "class SyncError\n  method f(a: Missing) -> unit!\n";
+    assert!(parse::parse_api(arg).unwrap_err().contains("unknown type `Missing`"));
+    let odd = "class SyncError\n  field x flavour?\n";
+    assert!(parse::parse_api(odd).unwrap_err().contains("unknown type"));
+}
+
+#[test]
+fn a_field_may_be_an_enum_or_a_list_but_an_example_cannot_print_it() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    assert!(api.field("SyncStatus", "state").is_some_and(|f| matches!(f.ty, model::Ty::Enum(_))));
+    assert!(api.field("StorageListPage", "objects").is_some());
+    let text = "usecase x\ntitle T\ntext S\nlet client = SyncClient.connect(\"a\", \"b\")\n\
+                let space = client.open_space(\"c\")\n\
+                let folder = space.add_sync_folder(\"/a\", \"b\", SyncMode.TwoWay)\n\
+                let status = folder.status()\nsay status.state\nend\n";
+    assert!(parse::parse_cases(text, &api).unwrap_err().contains("cannot be printed"));
+}
+
+/// The folder of the facade crate, the one list of names that api.txt follows.
+fn facade_src() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/azul-storage-sdk/src")
+}
+
+/// The body of `pub <kind> <name> {` in `src`.
+fn block<'a>(src: &'a str, kind: &str, name: &str) -> Option<&'a str> {
+    let head = format!("pub {kind} {name} {{");
+    let at = src.find(&head)? + head.len();
+    Some(&src[at..at + src[at..].find("\n}\n")?])
+}
+
+#[test]
+fn the_enums_and_the_fields_of_the_api_are_those_of_the_facade_crate() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let types = std::fs::read_to_string(facade_src().join("types.rs")).unwrap();
+    for e in &api.enums {
+        let body = block(&types, "enum", &e.name).unwrap_or_else(|| panic!("the facade has no enum {}", e.name));
+        let have: Vec<&str> = body
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with('#'))
+            .map(|l| l.trim_end_matches(','))
+            .collect();
+        let want: Vec<&str> = e.variants.iter().map(String::as_str).collect();
+        assert_eq!(have, want, "the variants of {}", e.name);
+    }
+    for class in api.classes.iter().filter(|c| !c.fields.is_empty()) {
+        let body =
+            block(&types, "struct", &class.name).unwrap_or_else(|| panic!("the facade has no struct {}", class.name));
+        for f in &class.fields {
+            assert!(
+                body.contains(&format!("pub {}:", f.name)),
+                "{} has no field `{}` in the facade",
+                class.name,
+                f.name
+            );
+        }
+    }
+}
+
+#[test]
+fn the_calls_of_the_api_are_calls_of_the_facade_crate() {
+    let api = parse::parse_api(API_TEXT).unwrap();
+    let src = facade_src();
+    let read = |name: &str| std::fs::read_to_string(src.join(name)).unwrap();
+    // The file or files that hold the impl of each class, and the glue that holds the constructors
+    // a host that only knows strings cannot make.
+    let files: &[(&str, &[&str])] = &[
+        ("SyncClient", &["client.rs"]),
+        ("StorageDrive", &["drive.rs"]),
+        ("StorageSpace", &["space.rs"]),
+        ("SyncFolder", &["folder.rs"]),
+        ("StorageCancel", &["cancel.rs"]),
+        ("StorageLog", &["space.rs"]),
+    ];
+    let glue = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dll/src/unified/storage.rs")).unwrap();
+    for class in api.classes.iter().filter(|c| !c.methods.is_empty()) {
+        let (_, names) = files
+            .iter()
+            .find(|(c, _)| *c == class.name)
+            .unwrap_or_else(|| panic!("{}: no file of the facade is known for it", class.name));
+        let text: String = names.iter().map(|n| read(n)).collect();
+        for m in &class.methods {
+            let sig = format!("pub fn {}(", m.name);
+            let found = text.contains(&sig) || (m.is_static && glue.contains(&sig));
+            assert!(found, "{}.{} is not a function of the facade", class.name, m.name);
         }
     }
 }

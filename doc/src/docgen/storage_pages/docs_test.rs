@@ -187,7 +187,33 @@ fn the_sdk_docs_list_every_use_case_and_the_whole_api() {
         assert!(html.contains(&format!("<strong>{}</strong> is one of", e.name)), "{}", e.name);
     }
     assert!(html.contains("<code>SyncClient.connect(service: string, login: string)</code>"));
-    assert!(html.contains("a list of <code>FileInfo</code>, or a <code>SyncError</code>"));
+    assert!(html.contains("a list of <code>StorageObjectInfo</code>, or a <code>SyncError</code>"));
+}
+
+#[test]
+fn the_sdk_api_tables_show_the_whole_surface_with_its_types_and_say_what_a_type_means() {
+    let html = sdk_page();
+    // a time is a whole number, an optional value ends in `?`, a list of strings is `strings`
+    assert!(html.contains("<code>.restore_as_of(path: string, time: i64)</code>"));
+    assert!(html.contains("<code>.list_page(prefix: string, continuation: string?, max_keys: u32)</code>"));
+    assert!(html.contains("<code>.pin(paths: strings, on: bool)</code>"));
+    assert!(html.contains("<code>modified: i64?</code>"));
+    assert!(html.contains("<code>objects: list StorageObjectInfo</code>"));
+    // a call that returns a value that is no class
+    assert!(html.contains("<td><code>strings</code>, or a <code>SyncError</code></td>"));
+    assert!(html.contains("<td><code>bool</code></td>"));
+    // the error says what went wrong in two ways, and a call can be unsupported
+    assert!(html.contains("<code>kind: SyncErrorKind</code>"));
+    assert!(html.contains("<strong>SyncErrorKind</strong> is one of"));
+    assert!(html.contains("of the kind <code>Unsupported</code>"), "a call that a drive does not offer says so");
+    for sentence in [
+        "A type that ends in",
+        "is a list of strings",
+        "is a block of bytes",
+        "seconds since 1 January 1970",
+    ] {
+        assert!(html.contains(sentence), "`{sentence}` is not in the API section");
+    }
 }
 
 #[test]

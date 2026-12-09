@@ -10,11 +10,11 @@ void main()
         auto folder = space.addSyncFolder("/home/user/Notes", "notes", SyncMode.twoWay);
         auto status = folder.status();
         writeln("waiting: ", status.pending, ", conflicts: ", status.conflicts);
-        auto report = folder.sync();
-        writeln("sent ", report.sent, " files");
+        auto report = folder.syncNow();
+        writeln("sent ", report.filesUp, " files");
         auto phone = space.addSyncFolder("/home/user/Phone", "notes", SyncMode.twoWay);
-        auto phone_report = phone.sync();
-        writeln("received ", phone_report.received, " files, conflicts: ", phone_report.conflicts);
+        auto phone_report = phone.syncNow();
+        writeln("received ", phone_report.filesDown, " files, ", phone_report.bytesDown, " bytes");
     }
     catch (Exception err)
     {

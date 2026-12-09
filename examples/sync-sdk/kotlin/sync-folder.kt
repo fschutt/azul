@@ -7,11 +7,11 @@ fun main() {
                 space.addSyncFolder("/home/user/Notes", "notes", SyncMode.TwoWay).use { folder ->
                     val status = folder.status()
                     println("waiting: ${status.pending}, conflicts: ${status.conflicts}")
-                    val report = folder.sync()
-                    println("sent ${report.sent} files")
+                    val report = folder.syncNow()
+                    println("sent ${report.filesUp} files")
                     val phone = space.addSyncFolder("/home/user/Phone", "notes", SyncMode.TwoWay)
-                    val phone_report = phone.sync()
-                    println("received ${phone_report.received} files, conflicts: ${phone_report.conflicts}")
+                    val phone_report = phone.syncNow()
+                    println("received ${phone_report.filesDown} files, ${phone_report.bytesDown} bytes")
                 }
             }
         }

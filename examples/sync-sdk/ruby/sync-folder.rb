@@ -6,11 +6,11 @@ begin
   folder = space.add_sync_folder('/home/user/Notes', 'notes', Azlinfs::SyncMode::TwoWay)
   status = folder.status()
   puts "waiting: #{status.pending}, conflicts: #{status.conflicts}"
-  report = folder.sync()
-  puts "sent #{report.sent} files"
+  report = folder.sync_now()
+  puts "sent #{report.files_up} files"
   phone = space.add_sync_folder('/home/user/Phone', 'notes', Azlinfs::SyncMode::TwoWay)
-  phone_report = phone.sync()
-  puts "received #{phone_report.received} files, conflicts: #{phone_report.conflicts}"
+  phone_report = phone.sync_now()
+  puts "received #{phone_report.files_down} files, #{phone_report.bytes_down} bytes"
 rescue StandardError => err
   warn "sync error: #{err.message}"
 end
