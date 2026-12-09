@@ -411,6 +411,11 @@ What the app must know besides the format:
   adds a month to the checkout. Paid up, an issue answers 409 `not_due` with the schedule of the
   next payment: keep the issue key until the plan ends (then `already_issued`). `POST
   /v1/checkout/{id}/cancel {"issue_key"}` is the cancel button (section 312k BGB).
+  A renewal the card's issuer wants the payer to confirm (3-D Secure, `authentication_required`)
+  is not paid until the payer does: `POST /v1/checkout/{id}/action {"issue_key"}` answers
+  `{"status": "needs_confirmation", "kind", "since", "url"}` with the provider's own page, or
+  `none` / `plan_ended`. Ask when the app comes back to the front; the address is read fresh each
+  time and never stored. The unpaid clock does not stop while the confirmation waits.
 - **Another tier** (decision 5): buy `"grant": "period_tokens"` of the new tier (`"upgrade": true`
   for a bigger one: only then is its capacity asked) and redeem its token with `"change_tier":
   true` (and `"usage_proof"`, the node-signed `x-azlin-usage-proof` of a fresh HeadBucket; the app's own byte count is not read). A bigger tier is taken at once:

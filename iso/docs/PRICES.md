@@ -1906,6 +1906,7 @@ POST /v1/checkout/{id}/surface {"kind": "page" | "browser"}   -> the same checko
 POST /v1/checkout/{id}/abandon                               -> expire the provider session (closing the popover)
 GET  /v1/checkout/{id}                                       -> v1 + "months_paid", "settles": "instant" | "days"
 POST /v1/checkout/{id}/cancel {"issue_secret"}               -> end a recurring checkout (§ 312k, §11.5)
+POST /v1/checkout/{id}/action {"issue_key"}                -> does the plan wait for its payer? {"status": "none" | "plan_ended" | "needs_confirmation", "kind", "since", "url"} (3-D Secure of a renewal; the provider's own page in "url", read fresh, never stored)
 POST /v1/tokens/issue {"checkout_id", "issue_secret", "blinded": [...]}   (issue_secret new, §12.9)
 ```
 
@@ -2224,7 +2225,8 @@ They are on the operator's list in notes/USER-TODO.md.
 
 - **Keys.** In Workbench, test mode, a **restricted key** (`rk_test_...`) with write access to Checkout Sessions,
   Refunds, Subscriptions (cancel), Customers and Test Clocks (renewal tests only), and read access to PaymentIntents,
-  Disputes, Events and Webhook Endpoints (`azctl golive payments` reads the endpoint's events with it, below). A
+  Invoices (the refund target of a renewal, and the question whether a plan waits for its payer, 13.4.1), Disputes,
+  Events and Webhook Endpoints (`azctl golive payments` reads the endpoint's events with it, below). A
   leaked restricted key can neither pay out nor read the account. The publishable key
   (`pk_test_...`) is public: `payments.stripe.public_key`. Live: `rk_live_...` and `pk_live_...`.
 - **The webhook endpoint**: `https://pay-trial.azlin.io/v1/webhook/stripe` (trial), `https://pay.azlin.io/v1/webhook/stripe`
@@ -2232,7 +2234,9 @@ They are on the operator's list in notes/USER-TODO.md.
   `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
   `payment_intent.processing`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.succeeded`,
   `charge.dispute.created`, `charge.dispute.closed`, `refund.created`, `refund.updated`, `refund.failed`,
-  `invoice.paid`, `invoice.payment_failed`, `customer.subscription.deleted`. Three of them undo a booking
+  `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `payment_intent.requires_action`,
+  `customer.subscription.deleted`. The two that say the issuer wants the payer (3-D Secure, 13.4.1) write nothing and
+  are not required: an endpoint without them changes no booking, the app asks the provider itself. Three of them undo a booking
   (MONEY2-9): a refund that came to `failed` or `canceled` (`refund.updated`, `refund.failed`) and a dispute
   closed `won` (`charge.dispute.closed`) restore the reversal they were booked
   under - the books' correction, and the checkout approved again when it was approved before and nothing that
@@ -2268,6 +2272,30 @@ They are on the operator's list in notes/USER-TODO.md.
   `payments.stripe.methods` (`card,sepa_debit,paypal,ideal,bancontact,blik,...`). Switch on Adaptive Pricing in the
   dashboard too: the euro checkouts of BLIK, TWINT, Przelewy24 and the other methods paid in another currency ask
   Stripe to convert.
+
+
+#### 13.4.1 Strong customer authentication (3-D Secure)
+
+- **The first payment** of a card (a one-off payment, and the first payment of a monthly plan) asks the issuer
+  for a second factor: every card Checkout Session carries `payment_method_options[card][request_three_d_secure]`
+  with the value of `azlin_contract::CARD_3DS_REQUEST` (`challenge`). One value in one place. The trade-off: more
+  challenges and some lost checkouts, in exchange for fewer fraud losses and the liability shift of an authenticated
+  payment. The issuer still has the last word: a card that does not support 3-D Secure pays without a step.
+- **A renewal** is made without the payer, on the card the first payment saved. The issuer may still ask for a
+  confirmation (`authentication_required`). The invoice then stays open, the plan is `past_due` and Stripe sends
+  `invoice.payment_action_required` and `payment_intent.requires_action`. The token server applies both and writes
+  nothing: the provider's own state is the one record.
+- **The app asks** `POST /v1/checkout/{id}/action {"issue_key"}` when it comes to the front. The server checks the
+  issue key first, then reads the plan, its latest invoice and that invoice's PaymentIntent. A plan that is
+  `past_due` or `unpaid` with an open invoice whose PaymentIntent is `requires_action` (or `requires_payment_method`
+  after the payer left or failed the bank's step: `authentication_required`,
+  `payment_intent_authentication_failure`) answers `needs_confirmation` with the invoice's own hosted page in `url`.
+  A declined card answers `none`: that is the provider's retry and the payer's own renewal. The address is read fresh
+  at each question and never stored: whoever holds it can open the invoice.
+- **No e-mail** (D37). The payer side keeps none, so the banner in the app is the only reminder. The unpaid clock does
+  not stop while a confirmation waits: the period ends, 14 days later the drive is read-only, at day 104 it is
+  locked and archived. A confirmation at any time pays the month like any payment (`invoice.paid`, once per
+  invoice), and the app hides its own Renew button while a confirmation waits, so the month is not paid twice.
 
 ### 13.5 GoCardless
 
