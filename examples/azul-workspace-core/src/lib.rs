@@ -50,6 +50,7 @@
 //! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
 //! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
+//! | [`vm`] | "Get a server": order a server at the user's own provider account, billed-action safety, the guided path for BuyVM |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -109,6 +110,7 @@ pub mod timing;
 pub mod test_mail;
 pub mod upgrade;
 pub mod upgrade_run;
+pub mod vm;
 pub mod words;
 pub mod zone_file;
 pub mod zone_net;
