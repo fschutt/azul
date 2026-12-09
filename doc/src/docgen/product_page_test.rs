@@ -598,15 +598,18 @@ fn the_stylesheets_have_the_rules_the_two_columns_use() {
 }
 
 #[test]
-fn the_pages_of_the_site_with_two_column_blocks_all_link_the_stylesheet() {
+fn the_storage_page_has_a_section_for_each_block_an_image_column_for_each_picture_and_the_stylesheet() {
     use crate::docgen::storage_pages::{server, SERVER_PRODUCT};
     let m = map();
     let content = server::Content::parse(server::CONTENT).unwrap();
     let html = crate::docgen::storage_pages::server_page(m.product(SERVER_PRODUCT).unwrap(), &content, "/storage/docs");
     let blocks = content.showcase.blocks.len();
-    assert!(blocks > 0, "the Storage Server page shows the pictures of AzCtl");
+    let with_picture = content.showcase.blocks.iter().filter(|b| !b.picture.is_empty()).count();
+    assert!(with_picture > 0, "the Storage Server page shows the pictures of AzCtl");
+    assert!(with_picture < blocks, "some blocks are only words and a printed session");
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), blocks);
-    assert_eq!(html.matches("<div class=\"feature-image\">").count(), blocks);
+    assert_eq!(html.matches("<div class=\"feature-image\">").count(), with_picture);
+    assert_eq!(html.matches("<div class=\"feature-code\">").count(), blocks, "every block has its commands");
     assert!(html.contains("href=\"/ui-landing.css\""), "{html}");
 }
 
