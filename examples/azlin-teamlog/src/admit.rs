@@ -1025,7 +1025,7 @@ fn device_add(
             }
             require(c, row(OpName::DeviceAdd), QuorumFacts::default(), false)
         }
-        Gate::Delegate => Err(c.no_role()),
+        Gate::Delegate | Gate::ByGroupRole => Err(c.no_role()),
     }
 }
 
@@ -1051,7 +1051,7 @@ fn device_remove(c: &Ctx<'_>, device: &DeviceId) -> Result<Vec<MemberId>, Refusa
             };
             require(c, row(OpName::DeviceRemove), facts, false)
         }
-        Gate::Delegate => Err(c.no_role()),
+        Gate::Delegate | Gate::ByGroupRole => Err(c.no_role()),
     }
 }
 
