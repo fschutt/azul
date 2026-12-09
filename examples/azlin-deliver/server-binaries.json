@@ -1,23 +1,23 @@
 {
   "version": 1,
   "published": true,
-  "commit": "b474e15dffa962d026af4041ee0e092a313c06c0",
+  "commit": "6db8a79c338afda03564d166bcdae9f74100b7e2",
   "binaries": [
     {
       "name": "azdrive",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "target": "x86_64-unknown-linux-musl",
-      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.2.0/azdrive-x86_64-unknown-linux-musl",
-      "sha256": "c2b4d5ac99f675eb5217868d880ad7a2be2df9a8ab98b986d9e54a758c7f5e91",
-      "size": 4105232
+      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.3.0/azdrive-x86_64-unknown-linux-musl",
+      "sha256": "488391fc00739f811e314b0d6694825c97a6fdff8488a18ed59f9e5eb71310e5",
+      "size": 5268560
     },
     {
       "name": "azdrive",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "target": "aarch64-unknown-linux-musl",
-      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.2.0/azdrive-aarch64-unknown-linux-musl",
-      "sha256": "619621a650026984aa89e692b3e7260fb348449a91969936e08aebf68dd9fc60",
-      "size": 3396128
+      "url": "https://github.com/fschutt/azul/releases/download/server-tools-0.3.0/azdrive-aarch64-unknown-linux-musl",
+      "sha256": "f0b8d2e9e46057ea0287684716113c95d5fdc1f47a7ff84aaf7978d07054c672",
+      "size": 4354648
     }
   ]
 }
