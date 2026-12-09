@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""A meetings service for tests that keeps the rules of the real one, in memory.
+
+AzMeet's meetings service is a small Worker (`meet`, outside this repository). A proof run on a
+runner has no copy of it, so this is the same HTTP API written from the API of the Worker as
+`examples/azul-meet/CRYPTO.md` and the client (`examples/azul-meet/src/service.rs`,
+`chatroom.rs`) state it: rooms and their short codes, the peers of a call with their signed iroh
+tickets and their expiry, the members of an encrypted room with their signed records, knocks and
+admissions, the sealed room keys, the sealed messages, and the one-read `sync`. Like the Worker it
+stores records it cannot read and checks the signatures it can check (every request that changes
+something is signed by a device, every record carries its own signature): `cryptography` verifies
+Ed25519 where it is installed (`pip install cryptography`), and without it nothing is verified and
+`/__standin/stats` says so. It is no replacement for the Worker: it has no rate limits, no landing
+page, no sweep and no database, and a proof against it says only what the client does against the
+API as written down.
+
+    python3 scripts/meet_standin.py [--host 0.0.0.0] [--port 8790] [--peer-ttl 120] [--log requests.jsonl]
+
+`GET /__standin/stats` answers the requests counted per route and whether signatures are checked.
+"""
+
+import argparse
+import hashlib
+import http.server
+import json
+import random
+import re
+import sys
+import threading
+import time
+import urllib.parse
+
+try:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+except ImportError:  # the run says it verifies nothing
+    Ed25519PublicKey = None
+
+ROOM_ID_RE = re.compile(r"^[0-9a-hjkmnp-tv-z]{26}$")
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+NODE_ID_RE = re.compile(r"^[0-9a-z]{32,128}$")
+TICKET_RE = re.compile(r"^[\x21-\x7e]+$")
+HEX128_RE = re.compile(r"^[0-9a-f]{128}$")
+CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
+REQUEST_SKEW_MS = 300_000
+MAX_PEERS = 50
+MAX_BODY = 65_536
+
+
+def verify(public_hex, sig_hex, text):
+    """Whether `sig_hex` is `public_hex`'s Ed25519 signature of the UTF-8 bytes of `text`. True
+    for everything where `cryptography` is not installed (the stats say so)."""
+    if Ed25519PublicKey is None:
+        return True
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_hex)).verify(bytes.fromhex(sig_hex), text.encode("utf-8"))
+        return True
+    except Exception:  # a bad key, a bad signature, bad hex: all the same answer
+        return False
+
+
+def request_input(method, path, ts, body):
+    return "azmeet/v1/request\n%s\n%s\n%d\n%s" % (method, path, ts, hashlib.sha256(body).hexdigest())
+
+
+def member_input(room, device, dh, sealed_name, name, ts):
+    return "azmeet/v1/member\n%s\n%s\n%s\n%s\n%s\n%d" % (room, device, dh, sealed_name or "", name or "", ts)
+
+
+def proof_input(room, device, dh):
+    return "azmeet/v1/proof\n%s\n%s\n%s" % (room, device, dh)
+
+
+def admit_input(room, device, dh):
+    return "azmeet/v1/admit\n%s\n%s\n%s" % (room, device, dh)
+
+
+def key_input(room, key_id, epoch, members):
+    return "azmeet/v1/key\n%s\n%s\n%d\n%s" % (room, key_id, epoch, ",".join(sorted(members)))
+
+
+def message_input(room, mid, key_id, body):
+    return "azmeet/v1/msg\n%s\n%s\n%s\n%s" % (room, mid, key_id, hashlib.sha256(body.encode("utf-8")).hexdigest())
+
+
+def peer_input(room, node_id, ticket):
+    return "azmeet/v1/peer\n%s\n%s\n%s" % (room, node_id, ticket)
+
+
+def iso(ms):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ms / 1000)) + ".%03dZ" % (ms % 1000)
+
+
+class Refuse(Exception):
+    """An answer that is no success: the status and the error word the Worker uses."""
+
+    def __init__(self, status, error, **extra):
+        super().__init__(error)
+        self.status = status
+        self.body = dict(extra, error=error, message=error.replace("_", " "))
+
+
+class Room:
+    def __init__(self, room_id, code, invite_key, kind, starts_at, ends_at, now):
+        self.id = room_id
+        self.code = code
+        self.invite_key = invite_key
+        self.kind = kind
+        self.starts_at = starts_at
+        self.ends_at = ends_at
+        self.created = now
+        self.members_rev = 0
+        self.members = {}
+        self.keys = []
+        self.envelopes = []
+        self.messages = []
+        self.peers = {}
+
+    def json(self, origin):
+        return {
+            "room": self.id, "code": self.code, "link": "azlin://meet/" + self.id,
+            "url": "%s/rooms/%s" % (origin, self.id), "expires": iso(self.created + 24 * 3600 * 1000),
+            "starts_at": self.starts_at, "ends_at": self.ends_at, "invite_key": self.invite_key, "kind": self.kind,
+        }
+
+
+class Service:
+    def __init__(self, peer_ttl_seconds=120, log=None):
+        self.lock = threading.Lock()
+        self.rooms = {}
+        self.codes = {}
+        self.seq = 0
+        self.peer_ttl_ms = peer_ttl_seconds * 1000
+        self.counts = {}
+        self.log = log
+        self.rng = random.Random()
+
+    # ---- helpers ----
+
+    def now(self):
+        return int(time.time() * 1000)
+
+    def code(self):
+        while True:
+            parts = ["".join(self.rng.choice(CODE_ALPHABET) for _ in range(3)) for _ in range(3)]
+            code = "-".join(parts)
+            if code not in self.codes:
+                return code
+
+    def room(self, key):
+        key = key.lower()
+        room = self.rooms.get(key) if ROOM_ID_RE.match(key) else self.codes.get(key)
+        if room is None:
+            raise Refuse(404, "not_found")
+        return room
+
+    def signer(self, method, path, headers, body, now):
+        """The device that signed this request, else the Worker's 401."""
+        device = (headers.get("x-azmeet-device") or "").lower()
+        ts = headers.get("x-azmeet-ts")
+        sig = (headers.get("x-azmeet-sig") or "").lower()
+        if not device or not ts or not sig:
+            raise Refuse(401, "unsigned")
+        try:
+            ts = int(ts)
+        except ValueError:
+            raise Refuse(401, "bad_signature")
+        if abs(now - ts) > REQUEST_SKEW_MS:
+            raise Refuse(401, "stale_request", now=now)
+        if not HEX64_RE.match(device) or not HEX128_RE.match(sig) or not verify(device, sig, request_input(method, path, ts, body)):
+            raise Refuse(401, "bad_signature")
+        return device
+
+    def member_of(self, room, device):
+        member = room.members.get(device)
+        if member is None or member["state"] != "member":
+            raise Refuse(403, "not_a_member")
+        return member
+
+    def live_peers(self, room, now):
+        room.peers = {n: p for n, p in room.peers.items() if p["expires"] > now}
+        return room.peers
+
+    # ---- routes ----
+
+    def create_room(self, body, origin, now):
+        body = body if isinstance(body, dict) else {}
+        proposed = body.get("room")
+        if proposed is not None:
+            proposed = str(proposed).strip().lower()
+            if not ROOM_ID_RE.match(proposed):
+                raise Refuse(400, "invalid_room")
+            if proposed in self.rooms:
+                return 200, self.rooms[proposed].json(origin)
+        invite = body.get("invite_key")
+        if invite is not None:
+            invite = str(invite).strip().lower()
+            if not HEX64_RE.match(invite):
+                raise Refuse(400, "invalid_invite_key")
+        kind = body.get("kind", "meeting")
+        if kind not in ("meeting", "chat"):
+            raise Refuse(400, "invalid_kind")
+        room_id = proposed or "".join(self.rng.choice("0123456789abcdefghjkmnpqrstvwxyz") for _ in range(26))
+        room = Room(room_id, self.code(), invite, kind, body.get("starts_at"), body.get("ends_at"), now)
+        self.rooms[room.id] = room
+        self.codes[room.code] = room
+        return 201, room.json(origin)
+
+    def announce(self, key, body, headers, raw, path, now):
+        room = self.room(key)
+        if not isinstance(body, dict):
+            raise Refuse(400, "invalid_body")
+        node = str(body.get("node_id", "")).strip().lower()
+        ticket = str(body.get("ticket", "")).strip()
+        if not NODE_ID_RE.match(node):
+            raise Refuse(400, "invalid_node_id")
+        if len(ticket) > 2048 or not TICKET_RE.match(ticket):
+            raise Refuse(400, "invalid_ticket")
+        device, sig, name = None, None, str(body.get("name", ""))[:64]
+        if room.invite_key:
+            caller = self.signer("POST", path, headers, raw, now)
+            device = str(body.get("device", "")).lower()
+            if device != caller:
+                raise Refuse(403, "not_your_record")
+            self.member_of(room, device)
+            sig = str(body.get("sig", "")).lower()
+            if not HEX128_RE.match(sig):
+                raise Refuse(400, "invalid_sig")
+            if not verify(device, sig, peer_input(room.id, node, ticket)):
+                raise Refuse(401, "bad_peer_signature")
+            existing = room.peers.get(node)
+            if existing and existing.get("device") and existing["device"] != device:
+                raise Refuse(403, "not_your_record")
+            name = "Guest"
+        chat_only = room.invite_key is not None and body.get("chat_only") is True
+        peers = self.live_peers(room, now)
+        if not chat_only and node not in peers and sum(1 for p in peers.values() if not p["chat_only"]) >= MAX_PEERS:
+            raise Refuse(409, "room_full")
+        expires = now + self.peer_ttl_ms
+        room.peers[node] = {"node_id": node, "ticket": ticket, "name": name, "updated": now, "expires": expires,
+                            "device": device, "sig": sig, "chat_only": chat_only}
+        return 200, {"ok": True, "room": room.id, "expires": iso(expires), "peer_ttl_seconds": self.peer_ttl_ms // 1000,
+                     "starts_at": room.starts_at, "ends_at": room.ends_at}
+
+    def list_peers(self, key, query, now):
+        room = self.room(key)
+        except_node = (query.get("except", [""])[0] or "").strip().lower() or None
+        peers = [p for n, p in sorted(self.live_peers(room, now).items()) if n != except_node]
+        return 200, {"room": room.id, "peer_ttl_seconds": self.peer_ttl_ms // 1000, "peers": [
+            {"node_id": p["node_id"], "ticket": p["ticket"], "name": p["name"], "updated": iso(p["updated"]),
+             "device": p["device"], "sig": p["sig"], "chat_only": p["chat_only"]} for p in peers]}
+
+    def leave_peer(self, key, node, headers, raw, path, now):
+        room = self.room(key)
+        node = node.strip().lower()
+        if not NODE_ID_RE.match(node):
+            raise Refuse(400, "invalid_node_id")
+        if room.invite_key:
+            caller = self.signer("DELETE", path, headers, raw, now)
+            existing = room.peers.get(node)
+            if existing and existing.get("device") and existing["device"] != caller:
+                raise Refuse(403, "not_your_record")
+        removed = room.peers.pop(node, None) is not None
+        return 200, {"ok": True, "room": room.id, "removed": removed}
+
+    def member_json(self, device, row):
+        out = {"device": device, "dh": row["dh"], "sealed_name": row["sealed_name"], "name": row["name"], "ts": row["ts"],
+               "sig": row["sig"], "proof": row["proof"], "admitted_by": row["admitted_by"], "admission": row["admission"],
+               "state": row["state"], "joined": iso(row["joined"])}
+        if row["state"] == "left" and row.get("left"):
+            out["left"] = iso(row["left"])
+        return out
+
+    def members_of(self, room):
+        live = [self.member_json(d, r) for d, r in sorted(room.members.items()) if r["state"] != "left"]
+        left = [self.member_json(d, r) for d, r in sorted(room.members.items()) if r["state"] == "left"]
+        return live, left
+
+    def list_members(self, key):
+        room = self.room(key)
+        live, left = self.members_of(room)
+        return 200, {"room": room.id, "invite_key": room.invite_key, "members_rev": room.members_rev, "members": live, "left": left}
+
+    def put_member(self, key, device, body, headers, raw, path, now):
+        room = self.room(key)
+        caller = self.signer("PUT", path, headers, raw, now)
+        device = device.lower()
+        if caller != device:
+            raise Refuse(403, "not_your_record")
+        if not isinstance(body, dict):
+            raise Refuse(400, "invalid_body")
+        dh = str(body.get("dh", "")).lower()
+        ts = body.get("ts")
+        sig = str(body.get("sig", ""))
+        proof = body.get("proof")
+        sealed_name = body.get("sealed_name")
+        name = body.get("name")
+        if not HEX64_RE.match(dh):
+            raise Refuse(400, "invalid_dh")
+        if not isinstance(ts, int) or ts < 0:
+            raise Refuse(400, "invalid_ts")
+        if abs(now - ts) > REQUEST_SKEW_MS:
+            raise Refuse(409, "stale_record", now=now)
+        if not HEX128_RE.match(sig):
+            raise Refuse(400, "invalid_sig")
+        if proof is not None and not HEX128_RE.match(str(proof)):
+            raise Refuse(400, "invalid_proof")
+        if not verify(device, sig, member_input(room.id, device, dh, sealed_name, name, ts)):
+            raise Refuse(401, "bad_record_signature")
+        existing = room.members.get(device)
+        if existing and ts <= existing["ts"]:
+            raise Refuse(409, "stale_record")
+        if proof is not None:
+            if not room.invite_key or not verify(room.invite_key, proof, proof_input(room.id, device, dh)):
+                raise Refuse(403, "bad_proof")
+            state = "member"
+        else:
+            state = "member" if existing and existing["state"] == "member" else "knocking"
+        row = {"dh": dh, "sealed_name": sealed_name, "name": name, "ts": ts, "sig": sig, "proof": proof,
+               "admitted_by": None, "admission": None, "state": state,
+               "joined": existing["joined"] if existing else now, "wire": body.get("wire")}
+        if existing and existing["state"] == "member" and state == "member":
+            row["admitted_by"], row["admission"] = existing["admitted_by"], existing["admission"]
+        room.members[device] = row
+        room.members_rev += 1
+        return 200, {"ok": True, "room": room.id, "device": device, "state": state, "members_rev": room.members_rev}
+
+    def delete_member(self, key, device, headers, raw, path, now):
+        room = self.room(key)
+        caller = self.signer("DELETE", path, headers, raw, now)
+        device = device.lower()
+        if caller != device:
+            raise Refuse(403, "not_your_record")
+        row = room.members.get(device)
+        if not row or row["state"] == "left":
+            return 200, {"ok": True, "room": room.id, "removed": False}
+        row["state"] = "left"
+        row["left"] = now
+        room.members_rev += 1
+        for node in [n for n, p in room.peers.items() if p.get("device") == device]:
+            del room.peers[node]
+        return 200, {"ok": True, "room": room.id, "removed": True, "members_rev": room.members_rev}
+
+    def admit(self, key, device, body, headers, raw, path, now):
+        room = self.room(key)
+        caller = self.signer("POST", path, headers, raw, now)
+        admitter = room.members.get(caller)
+        if not admitter or admitter["state"] != "member" or admitter["proof"] is None:
+            raise Refuse(403, "not_a_member")
+        knock = room.members.get(device.lower())
+        if not knock or knock["state"] != "knocking":
+            raise Refuse(409, "not_knocking")
+        admission = str((body or {}).get("admission", ""))
+        if not verify(caller, admission, admit_input(room.id, device.lower(), knock["dh"])):
+            raise Refuse(401, "bad_admission")
+        knock["state"], knock["admitted_by"], knock["admission"] = "member", caller, admission
+        room.members_rev += 1
+        return 200, {"ok": True, "room": room.id, "device": device.lower(), "state": "member", "members_rev": room.members_rev}
+
+    def post_key(self, key, body, headers, raw, path, now):
+        room = self.room(key)
+        caller = self.signer("POST", path, headers, raw, now)
+        self.member_of(room, caller)
+        key_id, epoch, members = str(body.get("key_id", "")), body.get("epoch"), body.get("members")
+        sig = str(body.get("sig", "")).lower()
+        if not key_id or not isinstance(epoch, int) or not isinstance(members, list):
+            raise Refuse(400, "invalid_body")
+        if not verify(caller, sig, key_input(room.id, key_id, epoch, members)):
+            raise Refuse(401, "bad_key_signature")
+        if any(m not in room.members for m in members):
+            raise Refuse(400, "unknown_recipient")
+        if any(k["key_id"] == key_id for k in room.keys):
+            return 200, {"ok": True, "room": room.id, "key_id": key_id, "epoch": epoch}
+        for envelope in body.get("envelopes", []):
+            self.seq += 1
+            room.envelopes.append((self.seq, key_id, envelope["recipient"], envelope["sealed"]))
+        room.keys.append({"key_id": key_id, "epoch": epoch, "sender": caller, "members": sorted(members), "sig": sig, "created": now})
+        return 201, {"ok": True, "room": room.id, "key_id": key_id, "epoch": epoch}
+
+    def keys_for(self, room, device, after):
+        keys = []
+        for seq, key_id, recipient, sealed in room.envelopes:
+            if recipient != device or seq <= after:
+                continue
+            record = next((k for k in room.keys if k["key_id"] == key_id), None)
+            if record:
+                keys.append({"seq": seq, "key_id": key_id, "epoch": record["epoch"], "sender": record["sender"],
+                             "members": record["members"], "sig": record["sig"], "sealed": sealed, "created": iso(record["created"])})
+        return keys
+
+    def list_keys(self, key, query):
+        room = self.room(key)
+        device = (query.get("for", [""])[0]).lower()
+        after = int(query.get("after", ["0"])[0] or 0)
+        keys = self.keys_for(room, device, after)
+        return 200, {"room": room.id, "epoch": max([k["epoch"] for k in room.keys] or [0]), "keys": keys,
+                     "next": keys[-1]["seq"] if keys else after}
+
+    def post_message(self, key, body, headers, raw, path, now):
+        room = self.room(key)
+        caller = self.signer("POST", path, headers, raw, now)
+        self.member_of(room, caller)
+        mid, key_id, text, sig = (str(body.get(k, "")) for k in ("id", "key_id", "body", "sig"))
+        if not mid or not key_id or not text:
+            raise Refuse(400, "invalid_body")
+        if len(text) > 8192:
+            raise Refuse(413, "too_large")
+        if not verify(caller, sig, message_input(room.id, mid, key_id, text)):
+            raise Refuse(401, "bad_message_signature")
+        if not any(k["key_id"] == key_id for k in room.keys):
+            raise Refuse(409, "unknown_key")
+        existing = next((m for m in room.messages if m["id"] == mid), None)
+        if existing:
+            return 200, {"ok": True, "room": room.id, "id": mid, "seq": existing["seq"], "duplicate": True}
+        self.seq += 1
+        room.messages.append({"seq": self.seq, "id": mid, "sender": caller, "key_id": key_id, "body": text, "sig": sig, "created": now})
+        return 201, {"ok": True, "room": room.id, "id": mid, "seq": self.seq}
+
+    def messages_after(self, room, after, limit):
+        found = [m for m in room.messages if m["seq"] > after][: limit + 1]
+        more = len(found) > limit
+        found = found[:limit]
+        shown = [{"seq": m["seq"], "id": m["id"], "sender": m["sender"], "key_id": m["key_id"], "body": m["body"],
+                  "sig": m["sig"], "created": iso(m["created"])} for m in found]
+        return shown, (shown[-1]["seq"] if shown else after), more
+
+    def list_messages(self, key, query):
+        room = self.room(key)
+        after = int(query.get("after", ["0"])[0] or 0)
+        limit = min(int(query.get("limit", ["200"])[0] or 200), 200)
+        shown, nxt, more = self.messages_after(room, after, limit)
+        return 200, {"room": room.id, "messages": shown, "next": nxt, "more": more}
+
+    def sync(self, key, query, origin, now):
+        room = self.room(key)
+        device = (query.get("for", [""])[0]).lower()
+        after = int(query.get("after", ["0"])[0] or 0)
+        keys_after = int(query.get("keys_after", ["0"])[0] or 0)
+        known = query.get("members_rev", [None])[0]
+        out = {"room": room.json(origin), "now": now, "members_rev": room.members_rev}
+        if known is None or int(known) != room.members_rev:
+            out["members"], out["left"] = self.members_of(room)
+        keys = self.keys_for(room, device, keys_after)
+        out["keys"] = keys
+        out["keys_next"] = keys[-1]["seq"] if keys else keys_after
+        out["epoch"] = max([k["epoch"] for k in room.keys] or [0])
+        shown, nxt, more = self.messages_after(room, after, 200)
+        out["messages"], out["next"], out["more"] = shown, nxt, more
+        return 200, out
+
+    # ---- dispatch ----
+
+    def handle(self, method, raw_path, headers, raw, origin):
+        parsed = urllib.parse.urlsplit(raw_path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        parts = [p for p in path.split("/") if p]
+        now = self.now()
+        body = None
+        if raw:
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                raise Refuse(400, "invalid_body")
+        route = "other"
+        with self.lock:
+            if parts == ["health"]:
+                route = "GET /health"
+                result = (200, {"ok": True, "service": "meet"})
+            elif parts == ["__standin", "stats"]:
+                route = "GET /__standin/stats"
+                result = (200, {"verifies_signatures": Ed25519PublicKey is not None, "requests": dict(self.counts),
+                                "rooms": len(self.rooms)})
+            elif parts == ["rooms"] and method == "POST":
+                route = "POST /rooms"
+                result = self.create_room(body, origin, now)
+            elif len(parts) == 2 and parts[0] == "rooms" and method in ("GET", "HEAD"):
+                route = "GET /rooms/<room>"
+                result = (200, self.room(parts[1]).json(origin))
+            elif len(parts) >= 3 and parts[0] == "rooms":
+                sub = parts[2]
+                key = parts[1]
+                if sub == "peers" and len(parts) == 3 and method == "POST":
+                    route = "POST /rooms/<room>/peers"
+                    result = self.announce(key, body, headers, raw, path, now)
+                elif sub == "peers" and len(parts) == 3 and method == "GET":
+                    route = "GET /rooms/<room>/peers"
+                    result = self.list_peers(key, query, now)
+                elif sub == "peers" and len(parts) == 4 and method == "DELETE":
+                    route = "DELETE /rooms/<room>/peers/<node>"
+                    result = self.leave_peer(key, parts[3], headers, raw, path, now)
+                elif sub == "members" and len(parts) == 3 and method == "GET":
+                    route = "GET /rooms/<room>/members"
+                    result = self.list_members(key)
+                elif sub == "members" and len(parts) == 4 and method == "PUT":
+                    route = "PUT /rooms/<room>/members/<device>"
+                    result = self.put_member(key, parts[3], body, headers, raw, path, now)
+                elif sub == "members" and len(parts) == 4 and method == "DELETE":
+                    route = "DELETE /rooms/<room>/members/<device>"
+                    result = self.delete_member(key, parts[3], headers, raw, path, now)
+                elif sub == "members" and len(parts) == 5 and parts[4] == "admit" and method == "POST":
+                    route = "POST /rooms/<room>/members/<device>/admit"
+                    result = self.admit(key, parts[3], body, headers, raw, path, now)
+                elif sub == "keys" and len(parts) == 3 and method == "POST":
+                    route = "POST /rooms/<room>/keys"
+                    result = self.post_key(key, body or {}, headers, raw, path, now)
+                elif sub == "keys" and len(parts) == 3 and method == "GET":
+                    route = "GET /rooms/<room>/keys"
+                    result = self.list_keys(key, query)
+                elif sub == "messages" and len(parts) == 3 and method == "POST":
+                    route = "POST /rooms/<room>/messages"
+                    result = self.post_message(key, body or {}, headers, raw, path, now)
+                elif sub == "messages" and len(parts) == 3 and method == "GET":
+                    route = "GET /rooms/<room>/messages"
+                    result = self.list_messages(key, query)
+                elif sub == "sync" and len(parts) == 3 and method == "GET":
+                    route = "GET /rooms/<room>/sync"
+                    result = self.sync(key, query, origin, now)
+                else:
+                    raise Refuse(404, "not_found")
+            else:
+                raise Refuse(404, "not_found")
+            self.counts[route] = self.counts.get(route, 0) + 1
+        return route, result
+
+    def write_log(self, entry):
+        if self.log:
+            with self.lock:
+                self.log.write(json.dumps(entry) + "\n")
+                self.log.flush()
+
+
+def make_handler(service):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def reply(self, status, body):
+            data = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def serve(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                self.reply(413, {"error": "too_large"})
+                return
+            raw = self.rfile.read(length) if length else b""
+            headers = {k.lower(): v for k, v in self.headers.items()}
+            origin = "http://%s" % (self.headers.get("Host") or "127.0.0.1")
+            started = time.time()
+            try:
+                _route, (status, body) = service.handle(self.command, self.path, headers, raw, origin)
+            except Refuse as refusal:
+                status, body = refusal.status, refusal.body
+            self.reply(status, body)
+            service.write_log({"t": round(started, 3), "method": self.command, "path": self.path.split("?")[0],
+                               "status": status, "ms": round((time.time() - started) * 1000, 1)})
+
+        do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = serve
+
+        def log_message(self, *args):
+            pass
+
+    return Handler
+
+
+def start(port=0, peer_ttl_seconds=120, log_path=None, host="127.0.0.1"):
+    """Starts the service on `port` (0: the system picks); returns (server, url). `server.shutdown()` stops it."""
+    log = open(log_path, "a", encoding="utf-8") if log_path else None
+    service = Service(peer_ttl_seconds, log)
+    server = http.server.ThreadingHTTPServer((host, port), make_handler(service))
+    server.daemon_threads = True
+    server.service = service
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, "http://%s:%d" % ("127.0.0.1" if host in ("0.0.0.0", "") else host, server.server_address[1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--host", default="127.0.0.1", help="the address to listen on (0.0.0.0: every network of this computer)")
+    parser.add_argument("--port", type=int, default=8790)
+    parser.add_argument("--peer-ttl", type=int, default=120, help="seconds a peer stays listed after its last announcement")
+    parser.add_argument("--log", help="one JSON line per request")
+    args = parser.parse_args()
+    server, url = start(args.port, args.peer_ttl, args.log, args.host)
+    print("meetings service stand-in at %s (signatures %s)" % (url, "verified" if Ed25519PublicKey else "NOT verified: pip install cryptography"), flush=True)
+    try:
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        server.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
