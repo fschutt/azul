@@ -403,6 +403,7 @@ class E2eVariantTest(unittest.TestCase):
                           "AzShow",
                           "AzTasks",
                           "AzWidgets",
+                          "AzWorkspace",
                           "AzWriter"])
         self.assertTrue(self.m["lib"]["mobile-e2e-iroh"]["artifact_only"])
         self.assertEqual([e for e in demo_apps.check(self.m) if "e2e" in e], [])
@@ -2104,6 +2105,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzCode",
                                       "AzCompanion",
                                       "AzContacts",
+                                      "AzDrive",
                                       "AzERP",
                                       "AzMail",
                                       "AzMaps",
@@ -2121,6 +2123,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                                 "AzClock",
                                                 "AzCode",
                                                 "AzContacts",
+                                                "AzDrive",
                                                 "AzERP",
                                                 "AzMail",
                                                 "AzMaps",
