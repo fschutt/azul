@@ -317,3 +317,34 @@ pub fn unwrap(
     aead_open_with_nonce(AeadAlg::XChaCha20Poly1305, key, nonce, aad, sealed)
         .map_err(|_| DropError::Auth)
 }
+
+/// One chunk of a stream ([`crate::stream`]) sealed under the stream's key with the nonce the
+/// stream counts (XChaCha20-Poly1305, the role `aead`). The caller never repeats a nonce under a key.
+///
+/// # Errors
+///
+/// [`DropError::Auth`] (the cipher refused).
+pub fn chunk_seal(
+    key: &[u8; WRAP_KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>, DropError> {
+    aead_seal_with_nonce(AeadAlg::XChaCha20Poly1305, key, nonce, aad, plaintext)
+        .map_err(|_| DropError::Auth)
+}
+
+/// What [`chunk_seal`] sealed.
+///
+/// # Errors
+///
+/// [`DropError::Auth`] for another key, another nonce, other associated data or a changed byte.
+pub fn chunk_open(
+    key: &[u8; WRAP_KEY_LEN],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, DropError> {
+    aead_open_with_nonce(AeadAlg::XChaCha20Poly1305, key, nonce, aad, sealed)
+        .map_err(|_| DropError::Auth)
+}
