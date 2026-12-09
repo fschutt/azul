@@ -14,12 +14,19 @@ Ed25519 where it is installed (`pip install cryptography`), and without it nothi
 page, no sweep and no database, and a proof against it says only what the client does against the
 API as written down.
 
+Version 2 of the records (`examples/azul-meet/CRYPTO.md`, section 12): a member record carries `kem` and
+`sig_pk` (suite 3 bundles) in place of `dh`, and every signature a device makes is `<Ed25519 hex>.<signature
+set base64>`. Like the Worker, the stand-in checks the Ed25519 part only, as access control, and says so.
+Records of version 1 are taken too unless the stand-in is started with `--require-kem` (the Worker's
+`REQUIRE_KEM`), which answers them with 426 `upgrade_required`.
+
     python3 scripts/meet_standin.py [--host 0.0.0.0] [--port 8790] [--peer-ttl 120] [--log requests.jsonl]
 
 `GET /__standin/stats` answers the requests counted per route and whether signatures are checked.
 """
 
 import argparse
+import base64
 import hashlib
 import http.server
 import json
@@ -43,7 +50,18 @@ HEX128_RE = re.compile(r"^[0-9a-f]{128}$")
 CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
 REQUEST_SKEW_MS = 300_000
 MAX_PEERS = 50
-MAX_BODY = 65_536
+# The Worker's defaults (cf-workers/meet/src/handler.js, DEFAULTS), the numbers of examples/azul-room-core/src/limits.rs.
+MAX_MEMBERS = 100
+MAX_BODY_BYTES = 32 * 1024
+MAX_KEY_BODY_BYTES = 1024 * 1024
+MAX_MESSAGE_BODY_BYTES = 32 * 1024
+MAX_SEALED_CHARS = 4096
+# The largest body of any route: the key upload.
+MAX_BODY = MAX_KEY_BODY_BYTES
+# The bundles of suite 3 in base64: the KEM bundle is 1,665 bytes, the signature key bundle 2,624.
+KEM_CHARS = 2220
+SIG_PK_CHARS = 3500
+BASE64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
 
 
 def verify(public_hex, sig_hex, text):
@@ -56,6 +74,62 @@ def verify(public_hex, sig_hex, text):
         return True
     except Exception:  # a bad key, a bad signature, bad hex: all the same answer
         return False
+
+
+def split_sig(sig):
+    """The two parts of a composite signature of version 2, `<Ed25519 in hex>.<signature set in base64>`:
+    (bare, set), or None for anything else. The stand-in reads only the bare part, as the Worker does."""
+    bare, dot, rest = sig.partition(".")
+    bare = bare.lower()
+    if dot and HEX128_RE.match(bare) and len(rest) >= 4 and BASE64_RE.match(rest):
+        return bare, rest
+    return None
+
+
+def verify_composite(public_hex, sig, text):
+    """Whether the Ed25519 part of the composite `sig` is `public_hex`'s signature of `text`. The set after the dot
+    is for the other devices: Cloudflare's WebCrypto has no ML-DSA, so the Worker, and this stand-in, cannot check it."""
+    parts = split_sig(sig)
+    return parts is not None and verify(public_hex, parts[0], text)
+
+
+def keys_of(device, kem, sig_pk):
+    """Raises the Worker's 400 unless `kem` and `sig_pk` are the bundles of suite 3 in base64 and the Ed25519 part of
+    `sig_pk` is `device`."""
+    if len(kem) != KEM_CHARS or not BASE64_RE.match(kem):
+        raise Refuse(400, "invalid_kem", limit=KEM_CHARS)
+    if len(sig_pk) != SIG_PK_CHARS or not BASE64_RE.match(sig_pk):
+        raise Refuse(400, "invalid_sig_pk", limit=SIG_PK_CHARS)
+    try:
+        ed25519 = base64.b64decode(sig_pk, validate=True)[:32].hex()
+    except ValueError:
+        raise Refuse(400, "invalid_sig_pk")
+    if ed25519 != device:
+        raise Refuse(400, "invalid_sig_pk")
+
+
+def member_input_v2(room, device, kem, sig_pk, sealed_name, name, ts):
+    return "azmeet/v2/member\n%s\n%s\n%s\n%s\n%s\n%s\n%d" % (room, device, kem, sig_pk, sealed_name or "", name or "", ts)
+
+
+def proof_input_v2(room, device, kem, sig_pk):
+    return "azmeet/v2/proof\n%s\n%s\n%s\n%s" % (room, device, kem, sig_pk)
+
+
+def admit_input_v2(room, device, kem, sig_pk):
+    return "azmeet/v2/admit\n%s\n%s\n%s\n%s" % (room, device, kem, sig_pk)
+
+
+def key_input_v2(room, key_id, epoch, members):
+    return "azmeet/v2/key\n%s\n%s\n%d\n%s" % (room, key_id, epoch, ",".join(sorted(members)))
+
+
+def message_input_v2(room, mid, key_id, body):
+    return "azmeet/v2/msg\n%s\n%s\n%s\n%s" % (room, mid, key_id, hashlib.sha256(body.encode("utf-8")).hexdigest())
+
+
+def peer_input_v2(room, node_id, ticket):
+    return "azmeet/v2/peer\n%s\n%s\n%s" % (room, node_id, ticket)
 
 
 def request_input(method, path, ts, body):
@@ -127,8 +201,13 @@ class Room:
 
 
 class Service:
-    def __init__(self, peer_ttl_seconds=120, log=None):
+    def __init__(self, peer_ttl_seconds=120, log=None, require_kem=False):
         self.lock = threading.Lock()
+        # The Worker's REQUIRE_KEM: refuse a member record of version 1 (no `kem`) with 426.
+        self.require_kem = require_kem
+        # The numbers the sync answer lists as `limits`, and the stand-in holds requests to.
+        self.limits = {"members": MAX_MEMBERS, "key_body_bytes": MAX_KEY_BODY_BYTES, "body_bytes": MAX_BODY_BYTES,
+                       "message_body_bytes": MAX_MESSAGE_BODY_BYTES, "sealed_chars": MAX_SEALED_CHARS}
         self.rooms = {}
         self.codes = {}
         self.seq = 0
@@ -226,12 +305,20 @@ class Service:
             device = str(body.get("device", "")).lower()
             if device != caller:
                 raise Refuse(403, "not_your_record")
-            self.member_of(room, device)
-            sig = str(body.get("sig", "")).lower()
-            if not HEX128_RE.match(sig):
-                raise Refuse(400, "invalid_sig")
-            if not verify(device, sig, peer_input(room.id, node, ticket)):
-                raise Refuse(401, "bad_peer_signature")
+            member = self.member_of(room, device)
+            sig = str(body.get("sig", ""))
+            if member.get("kem"):
+                # a device of version 2 signs with its set: the Ed25519 part is checked here
+                if split_sig(sig) is None:
+                    raise Refuse(400, "invalid_sig")
+                if not verify_composite(device, sig, peer_input_v2(room.id, node, ticket)):
+                    raise Refuse(401, "bad_peer_signature")
+            else:
+                sig = sig.lower()
+                if not HEX128_RE.match(sig):
+                    raise Refuse(400, "invalid_sig")
+                if not verify(device, sig, peer_input(room.id, node, ticket)):
+                    raise Refuse(401, "bad_peer_signature")
             existing = room.peers.get(node)
             if existing and existing.get("device") and existing["device"] != device:
                 raise Refuse(403, "not_your_record")
@@ -268,9 +355,12 @@ class Service:
         return 200, {"ok": True, "room": room.id, "removed": removed}
 
     def member_json(self, device, row):
-        out = {"device": device, "dh": row["dh"], "sealed_name": row["sealed_name"], "name": row["name"], "ts": row["ts"],
+        out = {"device": device, "sealed_name": row["sealed_name"], "name": row["name"], "ts": row["ts"],
                "sig": row["sig"], "proof": row["proof"], "admitted_by": row["admitted_by"], "admission": row["admission"],
                "state": row["state"], "joined": iso(row["joined"])}
+        out["dh"] = row["dh"]
+        if row.get("kem"):
+            out["kem"], out["sig_pk"] = row["kem"], row["sig_pk"]
         if row["state"] == "left" and row.get("left"):
             out["left"] = iso(row["left"])
         return out
@@ -294,35 +384,55 @@ class Service:
             raise Refuse(403, "not_your_record")
         if not isinstance(body, dict):
             raise Refuse(400, "invalid_body")
+        kem = str(body.get("kem", ""))
+        sig_pk = str(body.get("sig_pk", ""))
         dh = str(body.get("dh", "")).lower()
         ts = body.get("ts")
         sig = str(body.get("sig", ""))
         proof = body.get("proof")
         sealed_name = body.get("sealed_name")
         name = body.get("name")
-        if not HEX64_RE.match(dh):
+        if not kem and self.require_kem:
+            raise Refuse(426, "upgrade_required", wire=6)
+        if kem:
+            keys_of(device, kem, sig_pk)
+        elif not HEX64_RE.match(dh):
             raise Refuse(400, "invalid_dh")
         if not isinstance(ts, int) or ts < 0:
             raise Refuse(400, "invalid_ts")
         if abs(now - ts) > REQUEST_SKEW_MS:
             raise Refuse(409, "stale_record", now=now)
-        if not HEX128_RE.match(sig):
-            raise Refuse(400, "invalid_sig")
+        if isinstance(sealed_name, str) and len(sealed_name) > MAX_SEALED_CHARS:
+            raise Refuse(400, "invalid_sealed_name", limit=MAX_SEALED_CHARS)
+        if kem:
+            if split_sig(sig) is None:
+                raise Refuse(400, "invalid_sig")
+            signed = verify_composite(device, sig, member_input_v2(room.id, device, kem, sig_pk, sealed_name, name, ts))
+        else:
+            if not HEX128_RE.match(sig):
+                raise Refuse(400, "invalid_sig")
+            signed = verify(device, sig, member_input(room.id, device, dh, sealed_name, name, ts))
         if proof is not None and not HEX128_RE.match(str(proof)):
             raise Refuse(400, "invalid_proof")
-        if not verify(device, sig, member_input(room.id, device, dh, sealed_name, name, ts)):
+        if not signed:
             raise Refuse(401, "bad_record_signature")
         existing = room.members.get(device)
         if existing and ts <= existing["ts"]:
             raise Refuse(409, "stale_record")
+        # a device keeps the keys it first showed
+        if existing and existing.get("kem") and (existing["kem"] != kem or existing["sig_pk"] != sig_pk):
+            raise Refuse(409, "keys_changed")
         if proof is not None:
-            if not room.invite_key or not verify(room.invite_key, proof, proof_input(room.id, device, dh)):
+            proof_text = proof_input_v2(room.id, device, kem, sig_pk) if kem else proof_input(room.id, device, dh)
+            if not room.invite_key or not verify(room.invite_key, proof, proof_text):
                 raise Refuse(403, "bad_proof")
             state = "member"
         else:
             state = "member" if existing and existing["state"] == "member" else "knocking"
-        row = {"dh": dh, "sealed_name": sealed_name, "name": name, "ts": ts, "sig": sig, "proof": proof,
-               "admitted_by": None, "admission": None, "state": state,
+        if (not existing or existing["state"] == "left") and sum(1 for r in room.members.values() if r["state"] != "left") >= self.limits["members"]:
+            raise Refuse(409, "room_full", limit=self.limits["members"])
+        row = {"dh": dh, "kem": kem, "sig_pk": sig_pk, "sealed_name": sealed_name, "name": name, "ts": ts, "sig": sig,
+               "proof": proof, "admitted_by": None, "admission": None, "state": state,
                "joined": existing["joined"] if existing else now, "wire": body.get("wire")}
         if existing and existing["state"] == "member" and state == "member":
             row["admitted_by"], row["admission"] = existing["admitted_by"], existing["admission"]
@@ -356,7 +466,11 @@ class Service:
         if not knock or knock["state"] != "knocking":
             raise Refuse(409, "not_knocking")
         admission = str((body or {}).get("admission", ""))
-        if not verify(caller, admission, admit_input(room.id, device.lower(), knock["dh"])):
+        if knock.get("kem"):
+            admitted = verify_composite(caller, admission, admit_input_v2(room.id, device.lower(), knock["kem"], knock["sig_pk"]))
+        else:
+            admitted = verify(caller, admission, admit_input(room.id, device.lower(), knock["dh"]))
+        if not admitted:
             raise Refuse(401, "bad_admission")
         knock["state"], knock["admitted_by"], knock["admission"] = "member", caller, admission
         room.members_rev += 1
@@ -365,13 +479,23 @@ class Service:
     def post_key(self, key, body, headers, raw, path, now):
         room = self.room(key)
         caller = self.signer("POST", path, headers, raw, now)
-        self.member_of(room, caller)
+        sender = self.member_of(room, caller)
         key_id, epoch, members = str(body.get("key_id", "")), body.get("epoch"), body.get("members")
-        sig = str(body.get("sig", "")).lower()
+        sig = str(body.get("sig", ""))
         if not key_id or not isinstance(epoch, int) or not isinstance(members, list):
             raise Refuse(400, "invalid_body")
-        if not verify(caller, sig, key_input(room.id, key_id, epoch, members)):
+        if sender.get("kem"):
+            signed = verify_composite(caller, sig, key_input_v2(room.id, key_id, epoch, members))
+        else:
+            sig = sig.lower()
+            signed = verify(caller, sig, key_input(room.id, key_id, epoch, members))
+        if not signed:
             raise Refuse(401, "bad_key_signature")
+        if len(members) > self.limits["members"]:
+            raise Refuse(409, "room_full", limit=self.limits["members"])
+        for envelope in body.get("envelopes", []):
+            if len(str(envelope.get("sealed", ""))) > MAX_SEALED_CHARS:
+                raise Refuse(400, "invalid_sealed", limit=MAX_SEALED_CHARS)
         if any(m not in room.members for m in members):
             raise Refuse(400, "unknown_recipient")
         if any(k["key_id"] == key_id for k in room.keys):
@@ -409,13 +533,17 @@ class Service:
         self.moved_to_peers()
         room = self.room(key)
         caller = self.signer("POST", path, headers, raw, now)
-        self.member_of(room, caller)
+        sender = self.member_of(room, caller)
         mid, key_id, text, sig = (str(body.get(k, "")) for k in ("id", "key_id", "body", "sig"))
         if not mid or not key_id or not text:
             raise Refuse(400, "invalid_body")
         if len(text) > 8192:
-            raise Refuse(413, "too_large")
-        if not verify(caller, sig, message_input(room.id, mid, key_id, text)):
+            raise Refuse(413, "message_too_large", limit=8192)
+        if sender.get("kem"):
+            signed = verify_composite(caller, sig, message_input_v2(room.id, mid, key_id, text))
+        else:
+            signed = verify(caller, sig, message_input(room.id, mid, key_id, text))
+        if not signed:
             raise Refuse(401, "bad_message_signature")
         if not any(k["key_id"] == key_id for k in room.keys):
             raise Refuse(409, "unknown_key")
@@ -448,7 +576,8 @@ class Service:
         after = int(query.get("after", ["0"])[0] or 0)
         keys_after = int(query.get("keys_after", ["0"])[0] or 0)
         known = query.get("members_rev", [None])[0]
-        out = {"room": room.json(origin, self.chat_over_peers), "now": now, "members_rev": room.members_rev}
+        out = {"room": room.json(origin, self.chat_over_peers), "now": now, "members_rev": room.members_rev,
+               "limits": dict(self.limits)}
         if known is None or int(known) != room.members_rev:
             out["members"], out["left"] = self.members_of(room)
         keys = self.keys_for(room, device, keys_after)
@@ -538,6 +667,16 @@ class Service:
             self.counts[route] = self.counts.get(route, 0) + 1
         return route, result
 
+    def body_limit(self, method, raw_path):
+        """The bytes the body of this request may have: the key upload, a message, or any other."""
+        parts = [p for p in urllib.parse.urlsplit(raw_path).path.split("/") if p]
+        if len(parts) == 3 and parts[0] == "rooms" and method == "POST":
+            if parts[2] == "keys":
+                return self.limits["key_body_bytes"]
+            if parts[2] == "messages":
+                return self.limits["message_body_bytes"]
+        return self.limits["body_bytes"]
+
     def write_log(self, entry):
         if self.log:
             with self.lock:
@@ -560,8 +699,11 @@ def make_handler(service):
 
         def serve(self):
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                self.reply(413, {"error": "too_large"})
+            limit = service.body_limit(self.command, self.path)
+            if length > limit:
+                # the body is not read: the connection is closed after the answer
+                self.close_connection = True
+                self.reply(413, {"error": "body_too_large", "message": "bodies are limited to %d bytes" % limit, "limit": limit})
                 return
             raw = self.rfile.read(length) if length else b""
             headers = {k.lower(): v for k, v in self.headers.items()}
@@ -583,10 +725,10 @@ def make_handler(service):
     return Handler
 
 
-def start(port=0, peer_ttl_seconds=120, log_path=None, host="127.0.0.1"):
+def start(port=0, peer_ttl_seconds=120, log_path=None, host="127.0.0.1", require_kem=False):
     """Starts the service on `port` (0: the system picks); returns (server, url). `server.shutdown()` stops it."""
     log = open(log_path, "a", encoding="utf-8") if log_path else None
-    service = Service(peer_ttl_seconds, log)
+    service = Service(peer_ttl_seconds, log, require_kem)
     server = http.server.ThreadingHTTPServer((host, port), make_handler(service))
     server.daemon_threads = True
     server.service = service
@@ -600,8 +742,9 @@ def main():
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--peer-ttl", type=int, default=120, help="seconds a peer stays listed after its last announcement")
     parser.add_argument("--log", help="one JSON line per request")
+    parser.add_argument("--require-kem", action="store_true", help="refuse a member record of version 1 (the Worker's REQUIRE_KEM)")
     args = parser.parse_args()
-    server, url = start(args.port, args.peer_ttl, args.log, args.host)
+    server, url = start(args.port, args.peer_ttl, args.log, args.host, args.require_kem)
     print("meetings service stand-in at %s (signatures %s)" % (url, "verified" if Ed25519PublicKey else "NOT verified: pip install cryptography"), flush=True)
     try:
         threading.Event().wait()
