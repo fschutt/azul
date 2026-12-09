@@ -293,9 +293,15 @@ impl ParsedFontTrait for FontRef {
 
     fn has_italic_design(&self) -> Option<bool> {
         let metrics = &crate::font_ref_to_parsed_font(self).pdf_font_metrics;
-        // OS/2 `fsSelection`: bit 0 is italic, bit 9 oblique; a face with no OS/2 table (0) says
-        // by the slope of its caret (hhea): upright is 0.
-        Some(metrics.fs_selection & 0b10_0000_0001 != 0 || metrics.caret_slope_run != 0)
+        // OS/2 `fsSelection`: bit 0 is italic, bit 9 oblique. A face that sets any bit of it
+        // (regular, bold, italic ...) has said what it is. Only a face with no OS/2 table (0)
+        // says by the slope of its caret (hhea): upright is 0. The built-in mock faces set a
+        // slanted caret and the regular bit: they are upright.
+        Some(if metrics.fs_selection == 0 {
+            metrics.caret_slope_run != 0
+        } else {
+            metrics.fs_selection & 0b10_0000_0001 != 0
+        })
     }
 }
 
