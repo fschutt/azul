@@ -1,0 +1,239 @@
+//! The model of the "On-device AI" settings page: one page, the same words in every app.
+//!
+//! This module holds no words and draws nothing. It says which rows the page has, in which state each is, which buttons a row
+//! shows, and what the two settings are. The app draws it with the kit's rows and speaks the keys in English and German.
+//! The size a person is shown before a download is [`size_text`]; the page has to show it, and `Consent` is made only by the
+//! handler of the Download button after that.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    catalog::{ModelSpec, Role},
+    limits::{ram_fits, Note},
+    store::{ModelStore, Status},
+};
+
+/// The most minutes a model may stay loaded while nobody asks it anything.
+pub const MAX_IDLE_MINUTES: u32 = 240;
+
+/// What the person can set. Written to the app's `settings.json` by the kit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Unload a model after this many minutes without a question: 1 to [`MAX_IDLE_MINUTES`].
+    pub idle_minutes: u32,
+    /// Batch jobs (a backlog of mail, a long summary) run only while the device is charging.
+    pub only_charging: bool,
+}
+
+impl Settings {
+    /// A computer: ten minutes, any power.
+    pub const DESKTOP: Settings = Settings { idle_minutes: 10, only_charging: false };
+    /// A phone: two minutes, only while charging.
+    pub const PHONE: Settings = Settings { idle_minutes: 2, only_charging: true };
+
+    /// The settings with the idle time held between 1 and [`MAX_IDLE_MINUTES`], and the note when it was changed. A file that says 0 or
+    /// 100000 is read, not refused.
+    #[must_use]
+    pub fn capped(self) -> (Settings, Option<Note>) {
+        let used = self.idle_minutes.clamp(1, MAX_IDLE_MINUTES);
+        let note = (used != self.idle_minutes).then_some(Note { key: "ai-limit-idle", asked: u64::from(self.idle_minutes), used: u64::from(used) });
+        (Settings { idle_minutes: used, ..self }, note)
+    }
+}
+
+/// A download the app is running now (the app owns the thread; the page shows it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Active {
+    pub model_id: &'static str,
+    pub done: u64,
+    pub total: u64,
+    pub paused: bool,
+}
+
+/// What a row says about its model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowState {
+    NotInstalled,
+    /// Running now, or paused.
+    Downloading { done: u64, total: u64, paused: bool },
+    /// Stopped earlier: this many bytes are kept.
+    Partial { done: u64, total: u64 },
+    Installed,
+    /// A file is not what the catalog says.
+    Damaged,
+}
+
+impl RowState {
+    /// The key of the status line.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            RowState::NotInstalled => "ai-state-not-installed",
+            RowState::Downloading { paused: false, .. } => "ai-state-downloading",
+            RowState::Downloading { paused: true, .. } => "ai-state-paused",
+            RowState::Partial { .. } => "ai-state-partial",
+            RowState::Installed => "ai-state-installed",
+            RowState::Damaged => "ai-state-damaged",
+        }
+    }
+}
+
+/// A button of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    /// Starts a download. The app shows the size and the sentence that nothing leaves the device, and asks.
+    Download,
+    Pause,
+    Resume,
+    /// Stops a download and keeps the partial file.
+    Cancel,
+    /// Hashes the files again.
+    Check,
+    Delete,
+}
+
+impl Button {
+    /// The key of the label.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Button::Download => "ai-button-download",
+            Button::Pause => "ai-button-pause",
+            Button::Resume => "ai-button-resume",
+            Button::Cancel => "ai-button-cancel",
+            Button::Check => "ai-button-check",
+            Button::Delete => "ai-button-delete",
+        }
+    }
+}
+
+/// One model on the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub model_id: &'static str,
+    pub name_key: &'static str,
+    /// `ai-role-classifier` or `ai-role-generator`: "Sorts mail" and "Writes notes".
+    pub role_key: &'static str,
+    pub licence: &'static str,
+    /// What the download costs in disk space.
+    pub download_bytes: u64,
+    pub ram_mb: u32,
+    pub state: RowState,
+    pub buttons: Vec<Button>,
+    /// Set when the device has too little free memory for the model: the app says so next to the Download button.
+    pub too_big: Option<Note>,
+}
+
+/// The size a person reads: a number and the key of its unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SizeText {
+    pub number: String,
+    pub unit_key: &'static str,
+}
+
+/// `375 MB`, `1.1 GB`. Powers of ten, as disks and download pages say them.
+#[must_use]
+pub fn size_text(bytes: u64) -> SizeText {
+    const KB: u64 = 1_000;
+    const MB: u64 = 1_000_000;
+    const GB: u64 = 1_000_000_000;
+    if bytes >= GB {
+        let tenths = (bytes + GB / 20) / (GB / 10);
+        SizeText { number: format!("{}.{}", tenths / 10, tenths % 10), unit_key: "ai-unit-gb" }
+    } else if bytes >= MB {
+        SizeText { number: ((bytes + MB / 2) / MB).to_string(), unit_key: "ai-unit-mb" }
+    } else if bytes >= KB {
+        SizeText { number: ((bytes + KB / 2) / KB).to_string(), unit_key: "ai-unit-kb" }
+    } else {
+        SizeText { number: bytes.to_string(), unit_key: "ai-unit-b" }
+    }
+}
+
+fn row_of(spec: &'static ModelSpec, status: &Status, active: &[Active], available_ram_mb: Option<u64>) -> Row {
+    let total = spec.total_bytes();
+    let running = active.iter().find(|a| a.model_id == spec.id);
+    let (state, buttons) = match (running, status) {
+        (Some(a), _) => {
+            let flip = if a.paused { Button::Resume } else { Button::Pause };
+            (RowState::Downloading { done: a.done, total: a.total.max(total), paused: a.paused }, vec![flip, Button::Cancel])
+        }
+        (None, Status::Absent) => (RowState::NotInstalled, vec![Button::Download]),
+        (None, Status::Partial { bytes }) => (RowState::Partial { done: *bytes, total }, vec![Button::Resume, Button::Delete]),
+        (None, Status::Installed { .. }) => (RowState::Installed, vec![Button::Check, Button::Delete]),
+        (None, Status::Damaged { .. }) => (RowState::Damaged, vec![Button::Delete]),
+    };
+    // A Resume of a partial download is a Download again: the consent is asked once more, and the store resumes.
+    Row {
+        model_id: spec.id,
+        name_key: spec.name_key,
+        role_key: match spec.role {
+            Role::Classifier => "ai-role-classifier",
+            Role::Generator => "ai-role-generator",
+        },
+        licence: spec.licence,
+        download_bytes: total,
+        ram_mb: spec.ram_mb,
+        state,
+        buttons,
+        too_big: available_ram_mb.and_then(|free| ram_fits(spec.ram_mb, free)),
+    }
+}
+
+/// The rows of the page: every model of the catalog, in the catalog's order. `available_ram_mb` is what the device has free, when the app
+/// knows it.
+#[must_use]
+pub fn rows(store: &ModelStore, active: &[Active], available_ram_mb: Option<u64>) -> Vec<Row> {
+    store.list().into_iter().map(|(spec, status)| row_of(spec, &status, active, available_ram_mb)).collect()
+}
+
+/// The keys of the page itself and of the errors of the store.
+static PAGE_KEYS: &[&str] = &[
+    "ai-page-title",
+    "ai-page-intro",
+    "ai-page-nothing-leaves",
+    "ai-page-uses-disk",
+    "ai-setting-idle",
+    "ai-setting-charging",
+    "ai-role-classifier",
+    "ai-role-generator",
+    "ai-state-not-installed",
+    "ai-state-downloading",
+    "ai-state-paused",
+    "ai-state-partial",
+    "ai-state-installed",
+    "ai-state-damaged",
+    "ai-button-download",
+    "ai-button-pause",
+    "ai-button-resume",
+    "ai-button-cancel",
+    "ai-button-check",
+    "ai-button-delete",
+    "ai-download-ask",
+    "ai-unit-b",
+    "ai-unit-kb",
+    "ai-unit-mb",
+    "ai-unit-gb",
+    "ai-error-no-consent",
+    "ai-error-not-installed",
+    "ai-error-no-space",
+    "ai-error-cancelled",
+    "ai-error-fetch",
+    "ai-error-mismatch",
+    "ai-error-catalog",
+    "ai-error-disk",
+    "ai-limit-idle",
+    "ai-limit-ram",
+];
+
+/// Every key the page uses: its own, the errors of the store and the name of each model of the catalog. An app checks that its English
+/// and German files have them all.
+#[must_use]
+pub fn keys() -> Vec<&'static str> {
+    let mut all: Vec<&'static str> = PAGE_KEYS.to_vec();
+    all.extend(crate::catalog::CATALOG.iter().map(|m| m.name_key));
+    all
+}
+
+#[cfg(test)]
+#[path = "page_test.rs"]
+mod page_test;
