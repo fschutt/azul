@@ -21,7 +21,7 @@ use crate::{
     fetch::{Fetch, FetchError},
 };
 
-const MANIFEST: &str = "MANIFEST.json";
+pub(crate) const MANIFEST: &str = "MANIFEST.json";
 
 /// The person asked for this download after the app showed what it costs. Make one only in the handler of that button.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -87,12 +87,26 @@ pub struct AiPanel {
     notice: Option<Text>,
     /// What the device has free in memory, in megabytes, when the app knows it. Unknown: no model is called too big.
     pub free_ram_mb: Option<u64>,
+    /// A `--sample` run (pictures and scenario files): the models folder holds fake files, and a press on the second Download or on
+    /// Check files asks no question and starts no job. Nothing is fetched and nothing is read.
+    sample: bool,
 }
 
 impl AiPanel {
     /// A panel for the kit `kit` and the models at `store_root`. The app keeps the `RefAny`.
+    ///
+    /// In a `--sample` run the folder gets the fake model files of [`azul_localai::sample`] first, and the panel starts no download.
     #[must_use]
     pub fn new(kit: &RefAny, store_root: PathBuf) -> RefAny {
+        let sample = {
+            let mut handle = kit.clone();
+            handle.downcast_ref::<Kit>().is_some_and(|k| k.args.sample)
+        };
+        if sample {
+            if let Err(e) = azul_localai::sample::install(&store_root) {
+                eprintln!("[appkit] the sample models could not be made in {}: {e}", store_root.display());
+            }
+        }
         RefAny::new(AiPanel {
             kit: kit.clone(),
             store_root,
@@ -103,6 +117,7 @@ impl AiPanel {
             asked: None,
             notice: None,
             free_ram_mb: None,
+            sample,
         })
     }
 
@@ -145,7 +160,8 @@ fn button(panel: &RefAny, model: &'static str, key: &str, action: Do) -> Dom {
     Button::create(label(key))
         .with_on_click(RefAny::new(Click { panel: panel.clone(), model, action }), on_click as ButtonOnClickCallbackType)
         .dom()
-        .with_id(AzString::from(format!("appkit-ai-{model}-{key}").as_str()))
+        // A dot in a model's id (`qwen3-1.7b`) would read as a class in a selector.
+        .with_id(AzString::from(format!("appkit-ai-{}-{key}", model.replace('.', "-")).as_str()))
 }
 
 fn size_dom(bytes: u64) -> Dom {
@@ -241,7 +257,20 @@ fn failure_of(error: &StoreError) -> Failure {
     }
 }
 
+/// A `--sample` run starts no job: the question is answered with nothing (and closed).
+fn sample_run(panel_ref: &RefAny) -> bool {
+    let mut handle = panel_ref.clone();
+    let Some(mut p) = handle.downcast_mut::<AiPanel>() else { return false };
+    if p.sample {
+        p.asked = None;
+    }
+    p.sample
+}
+
 fn start_download(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static ModelSpec) {
+    if sample_run(panel_ref) {
+        return;
+    }
     // The person asked, saw the size and the sentence that nothing leaves the device, and pressed Download: this is that handler.
     let consent = Consent::given_for(spec);
     let (board, root) = {
@@ -284,6 +313,9 @@ fn start_download(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static Mo
 }
 
 fn start_check(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static ModelSpec) {
+    if sample_run(panel_ref) {
+        return;
+    }
     let (board, root) = {
         let mut handle = panel_ref.clone();
         let Some(p) = handle.downcast_ref::<AiPanel>() else { return };

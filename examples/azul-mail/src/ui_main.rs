@@ -340,7 +340,8 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
                 }
             }
             crate::args::Screen::Options => {
-                ui_options::open(s, &mut info, crate::args::APP_CATEGORIES[0]);
+                let category = ui_options::launch_category(s);
+                ui_options::open(s, &mut info, &category);
             }
             _ => azul_appkit::ui::on_window_created(&s.kit, &mut info),
         }

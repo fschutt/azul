@@ -323,6 +323,8 @@ pub struct AppArgs {
     pub mode: Option<ModePref>,
     /// `--language`: the run's language over the settings file's.
     pub language: Option<LanguagePref>,
+    /// `--category`: the settings category that opens first (its name, as the page lists it).
+    pub category: Option<String>,
     /// `--shot`: the PNG to write before exiting.
     pub shot: Option<PathBuf>,
     /// `--shot-delay-ms`: settle time before the screenshot.
@@ -360,6 +362,7 @@ pub fn help(spec: &AppSpec) -> String {
     out.push_str("    --theme <NAME>           flat | flora | flora:green|red|purple|gold|rose (this run only)\n");
     out.push_str("    --mode <NAME>            system | light | dark (this run only)\n");
     out.push_str("    --language <NAME>        system | en | de (this run only)\n");
+    out.push_str("    --category <NAME>        The settings category that opens first, e.g. --category \"On-device AI\"\n");
     out.push_str("    --shot <PNG>             Render, write this screenshot, exit\n");
     out.push_str(&format!(
         "    --shot-delay-ms <MS>     Settle time before --shot (default {DEFAULT_SHOT_DELAY_MS})\n"
@@ -445,6 +448,13 @@ impl AppArgs {
                     a.language = Some(LanguagePref::parse(&v).ok_or_else(|| {
                         format!("--language: expected system|en|de, got {v:?}")
                     })?);
+                }
+                "--category" => {
+                    let v = value("name")?;
+                    if v.trim().is_empty() {
+                        return Err("--category needs a name".to_string());
+                    }
+                    a.category = Some(v.trim().to_string());
                 }
                 "--shot" => a.shot = Some(PathBuf::from(value("path")?)),
                 "--shot-delay-ms" => {
@@ -665,3 +675,7 @@ mod tests {
         assert!(!help(&NO_FILES).contains("[FILE...]"));
     }
 }
+
+#[cfg(test)]
+#[path = "args_category_test.rs"]
+mod args_category_test;
