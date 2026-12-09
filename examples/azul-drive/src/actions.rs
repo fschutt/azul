@@ -3345,7 +3345,11 @@ pub(crate) fn request_view_work(info: &mut CallbackInfo, app: &RefAny, s: &mut D
             let shown = ui_view::shown_order(s);
             // A search's rows keep their own record of what was asked (a folder's row and a
             // result can share a key, each its own row).
-            let asked_for = s.find.as_ref().map_or(&s.stats_asked, |f| &f.stats_asked);
+            let asked_for = s
+                .find
+                .as_ref()
+                .filter(|_| !s.search_popover)
+                .map_or(&s.stats_asked, |f| &f.stats_asked);
             let stats =
                 listing::stats_wanted(&shown, range.clone(), asked_for, listing::STAT_MAX);
             let folders: Vec<String> = listing::in_view(&shown, range.clone())
@@ -3356,7 +3360,8 @@ pub(crate) fn request_view_work(info: &mut CallbackInfo, app: &RefAny, s: &mut D
             (stats, folders)
         };
         if !stat_keys.is_empty() {
-            match s.find.as_mut() {
+            let popover = s.search_popover;
+            match s.find.as_mut().filter(|_| !popover) {
                 Some(find) => find.stats_asked.extend(stat_keys.iter().cloned()),
                 None => s.stats_asked.extend(stat_keys.iter().cloned()),
             }

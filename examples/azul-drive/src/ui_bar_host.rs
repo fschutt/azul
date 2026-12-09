@@ -196,7 +196,10 @@ fn apply_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, query
         s.search_popover = true;
     }
     s.search = query;
+    // The bar stands in the File tab's band: the Search tab must not come forward while a word is typed, or the field would leave the page.
+    let tab = s.ribbon_tab;
     crate::start_find(info, app, s);
+    s.ribbon_tab = tab;
     let keys = s.visible_keys();
     let order: Vec<&str> = keys.iter().map(String::as_str).collect();
     s.selection.retain(&order);

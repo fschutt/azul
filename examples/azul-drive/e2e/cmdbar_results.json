@@ -107,28 +107,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "text": "Home"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "key_down",
         "key": "f",
         "modifiers": {
@@ -393,28 +371,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "click",
-        "text": "Home"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "key_down",
         "key": "f",
         "modifiers": {
@@ -526,6 +482,28 @@
       {
         "op": "key_up",
         "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 400
       },
       {
         "op": "wait_frame"
@@ -668,28 +646,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "text": "Home"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled"
       },
       {
         "op": "wait_frame"
@@ -1021,28 +977,6 @@
       },
       {
         "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "text": "Home"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled"
       },
       {
         "op": "wait_frame"

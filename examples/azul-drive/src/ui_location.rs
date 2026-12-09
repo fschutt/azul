@@ -53,7 +53,7 @@ pub(crate) fn location(s: &DriveState, app: &RefAny) -> Dom {
         Some((open, parents)) => (open.0.clone(), parents),
         None => (s.place_name(), &[][..]),
     };
-    let name = if s.find.is_some() {
+    let name = if s.search_in_leaf() && s.find.is_some() {
         t_args(
             "azdrive-loctab-search",
             &[("text", Arg::from(s.search.trim().to_string()))],
