@@ -142,6 +142,11 @@ pub fn tiny_model(seed: u64) -> Qwen3 {
 
 /// A byte-level tokenizer with no merges and the five special tokens of the template at 300 to 304.
 pub fn tiny_tokenizer() -> Tokenizer {
+    Tokenizer::from_json(&tiny_tokenizer_json()).expect("the tiny tokenizer loads")
+}
+
+/// The `tokenizer.json` text of [`tiny_tokenizer`].
+pub fn tiny_tokenizer_json() -> String {
     // GPT-2's byte alphabet: printable bytes are themselves, the others go to U+0100 and up in order
     let mut vocab = serde_json::Map::new();
     let mut next = 256u32;
@@ -166,5 +171,5 @@ pub fn tiny_tokenizer() -> Tokenizer {
         ]},
         "model": {"type": "BPE", "vocab": vocab, "merges": []},
     });
-    Tokenizer::from_json(&file.to_string()).expect("the tiny tokenizer loads")
+    file.to_string()
 }

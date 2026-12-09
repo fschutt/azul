@@ -126,7 +126,7 @@ impl CandleGenerator {
     pub fn load(gguf: &Path, tokenizer_json: &Path, version: &str, cfg: GeneratorConfig) -> Result<Self, AiError> {
         let text = std::fs::read_to_string(tokenizer_json).map_err(|e| AiError::Backend(format!("tokenizer.json: {e}")))?;
         let tok = Tokenizer::from_json(&text)?;
-        let model = Qwen3::load(gguf).map_err(|e| backend(&e))?;
+        let model = Qwen3::load(gguf).map_err(|e| AiError::Backend(format!("{}: {e}", gguf.display())))?;
         Self::new(model, tok, version, cfg)
     }
 
