@@ -576,7 +576,7 @@ impl MailApp {
             let models = handle
                 .downcast_ref::<kit::Kit>()
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
-            azul_appkit::ai_page::AiPanel::new(&kit, models)
+            azul_appkit::ai_page::AiPanel::create(&kit, models)
         };
         let mut app = MailApp {
             root,

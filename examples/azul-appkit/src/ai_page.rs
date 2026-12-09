@@ -3,7 +3,7 @@
 //! and puts [`content`] in it:
 //!
 //! ```text
-//! let panel = ai_page::AiPanel::new(&kit_ref, ai_page::models_root(&kit));   // once; the app keeps the RefAny
+//! let panel = ai_page::AiPanel::create(&kit_ref, ai_page::models_root(&kit));   // once; the app keeps the RefAny
 //! AppSection { category, title: "ai-page-title".into(), content: ai_page::content(&panel) }
 //! ```
 //!
@@ -112,7 +112,7 @@ impl AiPanel {
     ///
     /// In a `--sample` run the folder gets the fake model files of [`azul_localai::sample`] first, and the panel starts no download.
     #[must_use]
-    pub fn new(kit: &RefAny, store_root: PathBuf) -> RefAny {
+    pub fn create(kit: &RefAny, store_root: PathBuf) -> RefAny {
         let sample = {
             let mut handle = kit.clone();
             handle.downcast_ref::<Kit>().is_some_and(|k| k.args.sample)
