@@ -686,6 +686,19 @@ impl Workspace {
         Ok(())
     }
 
+    /// The share link of the page is gone, because the part that opens it could not be kept: the
+    /// page waits for a new link.
+    ///
+    /// # Errors
+    ///
+    /// The page is not there (`azworkspace-pages-unknown`).
+    pub fn drop_page_link(&mut self, id: &str) -> Outcome<()> {
+        if self.the_page(id)?.link.take().is_some() {
+            self.pages.rev += 1;
+        }
+        Ok(())
+    }
+
     /// What a look at the page found, at the time `at` (seconds since 1970).
     ///
     /// # Errors

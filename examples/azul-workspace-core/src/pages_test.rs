@@ -779,3 +779,18 @@ fn healing_clears_the_address_of_a_link_page_and_cuts_a_list_to_its_caps() {
     assert_eq!(ws.heal_pages(&few).len(), 1);
     assert!(ws.pages.list.is_empty());
 }
+
+#[test]
+fn a_link_that_could_not_be_kept_is_dropped_by_the_report_and_its_store_name_is_the_pages() {
+    let (mut ws, _, id) = with_page(PageMode::Link);
+    let limits = Limits::default();
+    ws.set_page_link(&ctx(ANNA, &limits), &id, &format!("https://view.example.org/s/1#k={KEY}")).expect("a link");
+    let rev = ws.pages.rev;
+    ws.drop_page_link(&id).expect("dropped");
+    assert!(ws.page(&id).is_some_and(|p| p.link.is_none()));
+    assert_eq!(ws.pages.rev, rev + 1);
+    ws.drop_page_link(&id).expect("twice is nothing");
+    assert_eq!(ws.pages.rev, rev + 1);
+    assert_eq!(key(ws.drop_page_link("pag-99")), "azworkspace-pages-unknown");
+    assert_eq!(crate::page_link::share_store_name(&id), "azlin-workspace-page-pag-1");
+}

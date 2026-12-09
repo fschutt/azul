@@ -75,6 +75,15 @@ impl fmt::Debug for SharePart {
     }
 }
 
+/// What the name of every share part in the key store starts with.
+pub const SHARE_STORE_PREFIX: &str = "azlin-workspace-page-";
+
+/// The name the part that opens the page of `page` has in the key store.
+#[must_use]
+pub fn share_store_name(page: &str) -> String {
+    format!("{SHARE_STORE_PREFIX}{page}")
+}
+
 fn refuse(key: &str) -> Words {
     Words::new(key)
 }
