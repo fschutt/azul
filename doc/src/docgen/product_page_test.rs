@@ -10,13 +10,14 @@ fn page(product: &str) -> String {
         .into_iter()
         .find(|d| d.product == product)
         .unwrap();
-    page_html_with_hero(
+    page_html_with_hero_media(
         m.product(product).unwrap(),
         data.intro.as_deref(),
         &data.features,
         &data.buttons,
         data.hero_title.as_deref(),
         &data.hero_terminal,
+        data.hero_diagram.as_deref(),
     )
 }
 
@@ -59,7 +60,19 @@ fn the_unshipped_products_get_a_page_at_the_address_of_the_site_map() {
 fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
     let html = page("ci");
     let data = data_of("ci");
-    assert!(data.features.len() >= 4, "the page has its blocks");
+    assert!(data.features.len() >= 5, "the page has its blocks");
+    assert!(
+        data.features[0].name.contains("Auto-parallel") && data.features[0].text.contains("fs.Read()"),
+        "auto-parallel fs.Read() interrupt-and-continue is the lead feature on /ci"
+    );
+    assert!(
+        data.features.iter().any(|f| f.name.contains("AzWorkspace") && f.text.contains("secret")),
+        "per-runner secret scoping via AzWorkspace is covered"
+    );
+    assert!(
+        data.features.iter().any(|f| f.text.contains("Coding agents") && f.text.contains("confidential WASM compute")),
+        "agent cluster offload and opt-in confidential WASM compute are covered"
+    );
     for f in &data.features {
         assert!(is_pair(f) && !f.terminal.is_empty(), "{}: every /ci block is a 2-column terminal section", f.name);
         assert!(f.status.is_none(), "{}: no planned label on /ci", f.name);
@@ -298,13 +311,16 @@ fn the_sign_up_takes_sharedot_pages() {
     assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
 }
 
-/// Every block of ShareDot Pages is a two-column diagram section with no planned label.
+/// ShareDot Pages mixes important two-column architecture diagrams with words-only editorial
+/// feature sections, with no planned labels and no boxed `.pf` card grids.
 #[test]
-fn every_sharedot_pages_feature_is_a_two_column_diagram_section_with_no_planned_label() {
+fn sharedot_pages_uses_selective_diagrams_and_editorial_sections_with_no_planned_label() {
     let page = data_of("pages");
     assert!(page.features.len() >= 4);
+    let with_diagram = page.features.iter().filter(|f| f.diagram.is_some()).count();
+    let without_diagram = page.features.iter().filter(|f| f.diagram.is_none()).count();
+    assert!(with_diagram >= 2 && without_diagram >= 2, "diagrams appear selectively on important sections only");
     for f in &page.features {
-        assert!(f.diagram.is_some() && is_pair(f), "{}: every /pages block has a diagram", f.name);
         assert!(f.status.is_none(), "{}: no planned label on /pages", f.name);
     }
 }
@@ -511,18 +527,23 @@ fn a_block_with_code_puts_the_code_in_the_second_column_and_the_picture_under_th
 }
 
 #[test]
-fn plain_blocks_stay_cards_in_a_list_and_the_sections_of_the_others_break_the_list() {
+fn mixed_pages_render_plain_blocks_as_editorial_feature_sections_without_boxed_cards() {
     let mut with_code = feature("Code", "Words.");
     with_code.code = Some("<pre></pre>".into());
     let html = feature_sections_html(
         &[feature("One", "A."), feature("Two", "B."), with_code, feature("Three", "C.")],
         "Features",
     );
-    assert_eq!(html.matches("<section class=\"pf-section\" aria-label=\"Features\">").count(), 2, "{html}");
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), 1, "{html}");
-    let (one, two, code, three) = (at(&html, "<h2>One</h2>"), at(&html, "<h2>Two</h2>"), at(&html, "feature-section"), at(&html, "<h2>Three</h2>"));
+    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "mixed pages never mix boxed cards with editorial rows: {html}");
+    assert_eq!(html.matches("<section class=\"feature-section\"").count(), 4, "{html}");
+    assert_eq!(html.matches("<div class=\"ui-example-grid\">").count(), 1, "{html}");
+    let (one, two, code, three) = (
+        at(&html, "<h2 class=\"feature-title\">One</h2>"),
+        at(&html, "<h2 class=\"feature-title\">Two</h2>"),
+        at(&html, "<h2 class=\"feature-title\">Code</h2>"),
+        at(&html, "<h2 class=\"feature-title\">Three</h2>"),
+    );
     assert!(one < two && two < code && code < three, "the order of the data is kept: {html}");
-    assert_eq!(html.matches("<ul class=\"pf-list\">").count(), 2);
 }
 
 #[test]
@@ -595,7 +616,7 @@ fn the_pages_of_the_site_with_two_column_blocks_all_link_the_stylesheet() {
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
 /// the top, unchanged.
 const WASM_CI_IS: &str = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free.";
-const SHAREDOT_PAGES_IS: &str = "A ShareDot page is a small app. It is a zip of WebAssembly code and files.";
+const SHAREDOT_PAGES_IS: &str = "Publish websites, documentation, branch previews and interactive team apps straight from a folder in AzDrive. Share any page instantly via an encrypted link, or serve it over HTTPS on your own custom domain.";
 
 /// The band at the top of a page: from the title to the end of the hero section.
 fn hero_of(html: &str) -> &str {
@@ -669,7 +690,7 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
         hero_commands + feature_commands,
         "one row for each command"
     );
-    assert!(html.contains("data-copy=\"azci plan --os linux -- "), "a command has its Copy button: {html}");
+    assert!(html.contains("data-copy=\"azci run --os linux -- "), "a command has its Copy button: {html}");
     assert!(html.contains("<script>") && html.contains("data-copy"), "the page loads the script that copies a command");
     // no private host name, address, key or amount in the page body
     // (`logo.svg` in the nav contains `110.58`, which would match `"10."`).
@@ -680,11 +701,11 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
 }
 
 #[test]
-fn wasm_ci_hero_shows_runner_api_terminal_beside_the_headline() {
+fn wasm_ci_hero_shows_terminal_beside_the_headline_without_runner_api_heading() {
     let html = written("ci");
     let hero = hero_of(&html);
     assert!(hero.contains("class=\"hero-terminal\""), "{hero}");
-    assert!(hero.contains(">Runner API</p>"), "{hero}");
+    assert!(!hero.contains("Runner API") && !hero.contains("hero-terminal-title"), "Runner API label removed from hero: {hero}");
     assert!(hero.contains("class=\"code-panel\""), "{hero}");
     assert!(hero.contains("azci run --os linux"), "{hero}");
     assert!(hero.contains("azci wait "), "{hero}");
@@ -755,20 +776,29 @@ fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_
 // ---- diagrams on the page of ShareDot Pages ----------------------------------------------------
 
 #[test]
-fn the_page_of_sharedot_pages_shows_diagrams_and_no_code_block() {
+fn the_page_of_sharedot_pages_shows_hero_mesh_and_selective_diagrams_without_code_blocks() {
     let html = written("pages");
+    let hero = hero_of(&html);
+    assert!(hero.contains("class=\"hero-diagram\"") && hero.contains("class=\"pages-hero-svg\""), "{hero}");
+    for orb_id in ["#pages-orb-green", "#pages-orb-pink", "#pages-orb-red", "#pages-orb-black"] {
+        assert!(hero.contains(orb_id), "hero SVG renders logo.svg orb `{orb_id}`: {hero}");
+    }
+    for label in ["AzDrive", "Sync SDK", "Storage Server", "AzPageProxy", "AzWorkspace", ".sdt"] {
+        assert!(hero.contains(label), "hero SVG explains `{label}`: {hero}");
+    }
     let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
     for code in ["<pre", "<code", "code-panel", "install-commands", "copy-btn", "example-code", "data-copy"] {
         assert!(!body.contains(code), "the page has no code block: {code}");
     }
     let data = data_of("pages");
     let diagrams = data.features.iter().filter(|f| f.diagram.is_some()).count();
-    assert_eq!(diagrams, data.features.len(), "every section of /pages has a diagram");
-    assert!(diagrams >= 4);
+    assert!(diagrams >= 2 && diagrams < data.features.len(), "selective diagrams only");
     assert_eq!(html.matches("<svg class=\"dg-svg\"").count(), diagrams);
+    assert_eq!(html.matches("<section class=\"feature-section\"").count(), data.features.len());
+    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed .pf cards on /pages");
     assert!(html.contains("<div class=\"feature-code\">\n<svg"), "a diagram takes the right column");
     assert!(!body.contains("navigator.clipboard"), "no script that copies a command");
-    assert!(!html.contains("AzPageProxy"), "the proxy is not named");
+    assert!(!html.contains("zip of WebAssembly"), "old internal copywriting removed");
 }
 
 #[test]
@@ -789,7 +819,7 @@ fn every_diagram_of_every_page_has_an_alt_text_and_its_words_on_the_page() {
             }
         }
     }
-    assert!(seen >= 3);
+    assert!(seen >= 2);
 }
 
 // ---- the top of a page: one order for every product of the suite --------------------------------
@@ -820,7 +850,11 @@ fn a_service_without_downloads_has_its_intro_and_its_own_action_under_the_title_
         checked += 1;
         let hero = hero_of(html);
         assert!(hero.starts_with("<section class=\"hero\""), "{}: {hero}", data.product);
-        assert!(!hero.contains("<ul") && !hero.contains("<li"), "{}: no list at the top: {hero}", data.product);
+        assert!(
+            !hero.contains("<ul") && !hero.contains("<li ") && !hero.contains("<li>"),
+            "{}: no list at the top: {hero}",
+            data.product
+        );
         assert!(!html.contains("class=\"app-web\""), "{}: a service has no web version to link", data.product);
         assert!(!hero.contains("Download for"), "{}: the button of a service is not a download", data.product);
         let mut last = hero.find("</h1>").expect("the title");

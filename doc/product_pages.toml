@@ -1,5 +1,5 @@
 # The pages of the products that are not shipped. A page has one block for each feature: a name and
-# one or two short sentences. The beta bar at the top of each page carries the release status. The
+# one to three short sentences. The beta bar at the top of each page carries the release status. The
 # nav and the other shell elements hold no text of their own.
 #
 # A feature may also carry a compact list (`items`, at most 8 lines of at most 14 words), a flag of one
@@ -7,14 +7,12 @@
 # `width`, `height`), code (`code`: HTML that is already rendered), a diagram (`diagram`: see doc/src/docgen/diagram.rs) or a
 # printed terminal session (`terminal`: a line that starts with "$ " is a command, the others are output). A block
 # with one of them stands in two columns, as the blocks of /sdk do. A page may have an `intro`: what the
-# product is, in one or two sentences, and an optional `hero_terminal` (with optional `hero_title`) beside the
-# headline in the hero band. Keep the sentences short.
+# product is, and an optional `hero_terminal` or `hero_diagram` beside the headline in the hero band.
 # Information from the planning may be public. Keep out code, keys, secrets, host names and internal names.
 
 [[page]]
 product = "ci"
 intro = "WASM CI runs your CI jobs in the background on your own machines, even your phone, and uses cloud runners only when none of yours is free."
-hero_title = "Runner API"
 hero_terminal = [
   "$ azci run --os linux -- 'cargo test'",
   "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
@@ -30,8 +28,30 @@ label = "Download AzDrive"
 href = "/apps/drive"
 
 [[page.feature]]
+name = "Auto-parallel pipelines via WebAssembly fs.Read()"
+text = "WASM CI starts sequential steps concurrently across your machines and intercepts every fs.Read() call. When a step reads an unwritten file, it suspends to disk to free RAM, then streams the verified output and resumes at that exact fs.Read()."
+items = [
+  "Sequential shell chains start concurrently with zero YAML DAG wiring",
+  "Interrupted fs.Read() calls suspend cleanly to disk using zero RAM",
+  "Verified files stream over and execution continues from fs.Read()",
+]
+terminal = [
+  "$ azci run --os linux -- 'cargo build && cargo test && ./package.sh'",
+  "0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
+  "$ azci watch 0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
+  " 00.0s  build    started on desktop",
+  " 00.0s  test     started on server (concurrent)",
+  " 00.0s  package  started on server (concurrent)",
+  " 01.4s  test     fs.Read(\"target/debug/deps\") -> suspended to disk (0 MB RAM)",
+  " 01.6s  package  fs.Read(\"target/release/app\") -> suspended to disk (0 MB RAM)",
+  " 38.2s  build    done, streaming verified target/ to server",
+  " 38.9s  test     resumed at fs.Read(), 214 passed (exit 0)",
+  " 41.2s  package  resumed at fs.Read(), bundle ready in 41.2s (vs 84s serial)",
+]
+
+[[page.feature]]
 name = "Your pipeline files, unchanged"
-text = "Run existing GitHub Actions and GitLab CI workflows with no rewrite. Jobs that need an unsupported container image or OS are flagged clearly before anything starts."
+text = "Run existing GitHub Actions and GitLab CI workflows with no YAML rewrite. Jobs that need an unsupported container image or operating system are flagged upfront before anything starts."
 terminal = [
   "$ cat .github/workflows/rust.yml",
   "on: [push]",
@@ -42,67 +62,59 @@ terminal = [
   "      - uses: actions/checkout@v4",
   "      - run: cargo test",
   "$ azci pipeline submit .github/workflows/rust.yml --event push",
-  "rust.yml: 1 job, 1 can run",
-  "  test  runs on desktop",
+  "rust.yml: 1 job, 1 compatible (0 incompatible steps)",
+  "  test  scheduled across desktop, server",
 ]
 
 [[page.feature]]
-name = "Your own devices first"
-text = "Build, test and package on the servers, desktops and phones your team already owns. Phones join only while charging on Wi-Fi, while heavy builds go to desktops and servers."
+name = "Your own devices first, cloud as overflow"
+text = "Build, test and package on the servers, desktops and phones your team already owns, with phones joining only while charging on Wi-Fi. Queued jobs spill over to cloud burst runners automatically when every machine of yours is busy."
 terminal = [
   "$ azci nodes",
-  " NODE     TIER  STATE   FREE SLOTS  LAST REPORT",
-  " desktop  own   open    2 of 4      1.2 s ago",
-  " server   own   open    5 of 8      0.8 s ago",
-  " phone    own   closed  0 of 1      3.1 s ago   not charging",
-]
-
-[[page.feature]]
-name = "Cloud runners as overflow"
-text = "When every machine on your team is busy, queued jobs spill over to cloud runners automatically. You pay only for burst minutes instead of idle build servers."
-terminal = [
+  " NODE     TIER   STATE    FREE SLOTS  NOTE",
+  " desktop  own    open     2 of 4      cache warm",
+  " server   own    open     5 of 8      cache warm",
+  " phone    own    closed   0 of 1      not charging on Wi-Fi",
+  " cloud    burst  standby  -           used only when own slots are 0",
   "$ azci queue 0193a512-0d3a-7f61-b5e9-7a2c4018d9f3",
-  "waiting: 1st of 1, every machine of yours is full",
-  " NODE     FREE SLOTS  NEXT FREE",
-  " desktop  0 of 4      in 4m10",
-  " server   0 of 8      in 3m20",
-  " cloud    held back   would start in 45 s",
-  "cloud takes it if the wait is long and over twice its time",
+  "own machines full (0 of 12 slots free) -> bursting 1 job to cloud",
 ]
 
 [[page.feature]]
-name = "Fast, parallel builds across machines"
-text = "The scheduler picks the fastest node with a warm cache and runs independent steps in parallel across your machines. Outputs transfer with hash checks so every run stays reproducible."
-terminal = [
-  "$ azci plan --os linux -- 'cargo test'",
-  " #  NODE     TIER   ETA    WHY",
-  " 1  desktop  own    2m10   cache warm, 8 of 10 cores free",
-  " 2  server   own    4m30   cache cold, 12 of 16 cores free",
-  " -  cloud    cloud  6m20   held back: a last resort",
-  "$ azci watch 0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
-  " 41  build  started on desktop",
-  " 42  test   started on server, waits for target/",
-  " 44  build  done, target/ sent to server",
-  " 46  test   done (exit 0)",
-]
-
-[[page.feature]]
-name = "Sandboxed tools and private builds"
-text = "Compilers and shells run as signed WebAssembly tools pinned in a lockfile, so your machines and cloud runners produce the same output. Jobs run isolated with short-lived keys and encrypted caches."
+name = "Per-runner secret scoping via AzWorkspace"
+text = "Classical CI runners in larger workspaces often access far too many secrets. AzWorkspace controls exact secret visibility per runner (none, scoped, or own and attested nodes only), blocking untrusted runners from deploy keys."
 items = [
-  "Signed WebAssembly tools pinned by hash, plus private team tools",
-  "Short-lived storage keys, never your login",
-  "Outbound network limited to declared hosts on cloud runners",
-  "Encrypted caches and outputs wiped after each run",
+  "Set runner secret policy to none, scoped, or own and attested only",
+  "Short-lived per-job leases replace static workspace credentials on runners",
+  "Public-repo and external runners are blocked from deploy keys by policy",
 ]
 terminal = [
-  "$ azci tools list",
-  " TOOL    VERSION  SOURCE  HASH",
-  " rustc   1.84.0   store   sha256:9f4a...c1e2",
-  " cargo   1.84.0   store   sha256:3b8d...7a04",
-  " sh      0.12.1   store   sha256:6c1e...4f90",
-  "$ azci inspect 0193a4b2-6c1d-7e40-9a15-3d8f2b7c6e01",
-  "sandbox: wasm  network: crates.io  cache: encrypted",
+  "$ azci sources",
+  " SOURCE       TIER   SECRETS  ALLOWED PIPELINES",
+  " own-cluster  own    scoped   build, test, release",
+  " pr-runners   own    none     pull-request",
+  " cloud-burst  cloud  none     build, test (attested: scoped)",
+  "$ azci policy test --source pr-runners --secret PROD_DEPLOY_KEY",
+  "denied by AzWorkspace policy: source pr-runners has secrets=none",
+]
+
+[[page.feature]]
+name = "Agent cluster offload and confidential WASM compute"
+text = "Coding agents offload builds and tests to your workspace cluster via detached azci run leases without holding workspace keys or tokens. Opt-in confidential WASM compute runs cloud overflow inside hardware-attested VMs with encrypted memory."
+items = [
+  "Detached lease handles let coding agents run suites with zero stored tokens",
+  "Signed WebAssembly tools pinned by hash keep builds reproducible everywhere",
+  "Hardware-attested confidential cloud VMs encrypt memory while jobs run",
+]
+terminal = [
+  "$ azci run --confidential --lease 30m -- 'cargo test --workspace'",
+  "0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
+  "$ azci inspect 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
+  "runner:      cloud-cvm-02 (hardware memory encryption attested)",
+  "agent-auth:  detached lease (no workspace token on client)",
+  "sandbox:     wasm-pinned  memory: encrypted  secrets: scoped",
+  "$ azci wait 0193a580-4b2c-7d91-8e14-6f3a9c2d5b04",
+  "success (exit 0) in 34.8s, encrypted cache wiped",
 ]
 
 # The content of this page is written elsewhere. Until it lands, it shows the title.
@@ -119,148 +131,90 @@ intro = "The Sync SDK adds encrypted backup and sync to your own app or service,
 
 [[page]]
 product = "pages"
-intro = "A ShareDot page is a small app. It is a zip of WebAssembly code and files."
+intro = "Publish websites, documentation, branch previews and interactive team apps straight from a folder in AzDrive. Share any page instantly via an encrypted link, or serve it over HTTPS on your own custom domain."
+hero_diagram = "sharedot_mesh"
 
 [[page.feature]]
-name = "Team tools with no server"
-text = "Start a form, wiki, table or blog from a signed template and share it by link. The app runs on each visitor's device, with your encrypted space as the only storage."
+name = "Publish from a folder, roll back in one click"
+text = "Drop a static site, docs bundle or packaged .sdt app into your pages folder in AzDrive, or publish straight from WASM CI. Every deployment is an immutable, signed snapshot, so switching versions or rolling back is instant."
 items = [
-  "Form: collect answers directly into a shared table",
-  "Wiki: collaborative pages with full file history",
-  "Table: a lightweight database app with custom views",
-  "Blog: publish posts from your own space",
+  "Publish static sites, documentation, blogs or client-run apps from AzDrive",
+  "Atomic version switches update live sites with zero partial uploads",
+  "Roll back to any earlier snapshot in one click or CLI call",
 ]
 
-[page.feature.diagram]
-alt = "Three boxes in a column. Pick a signed template such as a form, wiki, table or blog. Save the page inside your encrypted space. Team members open the link and run it in AzDrive or a browser."
-
-[[page.feature.diagram.column]]
-[[page.feature.diagram.column.box]]
-label = "Signed template"
-note = "form, wiki, table or blog"
-
-[[page.feature.diagram.column.box]]
-label = "Your encrypted space"
-note = "holds the app and its data"
-via = "create in AzDrive"
-
-[[page.feature.diagram.column.box]]
-label = "Team devices"
-note = "runs locally in AzDrive or browser"
-via = "open the link"
-
 [[page.feature]]
-name = "Publish a page"
-text = "Drop a .sdt file into your pages folder to publish it. The sync engine encrypts and syncs it to your storage, and a share link opens the page."
+name = "Instant share links or your own custom domain"
+text = "Share an encrypted link where the decryption key stays in the URL fragment and storage servers see only ciphertext. For public HTTPS and custom domains, AzWorkspace configures AzPageProxy VMs to sync the public link and serve the internet."
 
 [page.feature.diagram]
-alt = "Four boxes in a column. The .sdt file is copied into the .azlin/pages folder. The sync engine syncs the folder, encrypted, to your storage. A public link points at the page."
+alt = "Two chains side by side. Encrypted link: a visitor opens the share link, and the browser decrypts the page with the key in the URL fragment. Custom domain: a visitor opens your domain over HTTPS, and AzPageProxy on your VM syncs, caches and serves the site."
 
 [[page.feature.diagram.column]]
-[[page.feature.diagram.column.box]]
-label = ".sdt file"
-note = "your page, in one file"
-
-[[page.feature.diagram.column.box]]
-label = ".azlin/pages"
-note = "a local folder"
-via = "copy it in"
-
-[[page.feature.diagram.column.box]]
-label = "Your storage"
-note = "keeps it encrypted"
-via = "sync, encrypted"
-
-[[page.feature.diagram.column.box]]
-label = "Public link"
-note = "the share link opens the page"
-via = "give it a link"
-
-[[page.feature]]
-name = "Shared data in your space"
-text = "Every edit appends to an ordered log in your space, so every device replays the same table and keeps full history. Space permissions control who can read or write, with no separate passwords."
-
-[page.feature.diagram]
-alt = "Three boxes in a column. Editors write changes to the page's ordered log. Your space syncs the log under existing space permissions. Every device replays the log to build the same local table."
-
-[[page.feature.diagram.column]]
-[[page.feature.diagram.column.box]]
-label = "Editors"
-note = "write records to the log"
-
-[[page.feature.diagram.column.box]]
-label = "Ordered log in space"
-note = "synced with space permissions"
-via = "append each write"
-
-[[page.feature.diagram.column.box]]
-label = "Every device"
-note = "replays the same local table"
-via = "sync and replay"
-
-[[page.feature]]
-name = "Sandboxed with isolated secrets"
-text = "Every page runs in a sandbox that sees only its own folder and log, with network access off by default. API keys stay on one designated host device that processes requests from the log."
-items = [
-  "Desktop and browser sandboxes isolate pages from AzDrive keys",
-  "Admins approve any outbound hosts or workspace mail",
-  "Secrets stay encrypted on one host device, never synced to users",
-]
-
-[page.feature.diagram]
-alt = "Two chains side by side. User device: the visitor runs the page in a sandbox and writes a request to the log. Host device: the designated device holds the secret key, runs the request and writes the result back."
-
-[[page.feature.diagram.column]]
-title = "User device"
-[[page.feature.diagram.column.box]]
-label = "Sandboxed page"
-note = "no secrets or network"
-
-[[page.feature.diagram.column.box]]
-label = "Request in log"
-note = "synced through space"
-
-[[page.feature.diagram.column]]
-title = "Host device"
-[[page.feature.diagram.column.box]]
-label = "Holds API key"
-note = "never synced to users"
-
-[[page.feature.diagram.column.box]]
-label = "Runs request"
-note = "writes result to log"
-
-[[page.feature]]
-name = "Share by link or your own domain"
-text = "Open a page straight from its share link, or put a small proxy on your own VM for caching, compression and HTTPS on your own domain."
-
-[page.feature.diagram]
-alt = "Two chains side by side. Link mode: a visitor opens the share link and loads the page from your storage. Custom domain: a visitor opens your domain over HTTPS, and a small proxy on your VM caches and serves the page from your storage."
-
-[[page.feature.diagram.column]]
-title = "Link mode"
-[[page.feature.diagram.column.box]]
-label = "Visitor"
-note = "opens the share link"
-
+title = "Encrypted link"
 [[page.feature.diagram.column.box]]
 label = "Share link"
-note = "the link is the page"
+note = "key stays in URL fragment"
 
 [[page.feature.diagram.column.box]]
-label = "Your storage"
-note = "holds the page"
+label = "Browser loader"
+note = "decrypts locally on device"
+
+[[page.feature.diagram.column.box]]
+label = "Storage ring"
+note = "sees ciphertext only"
 
 [[page.feature.diagram.column]]
 title = "Custom domain"
 [[page.feature.diagram.column.box]]
 label = "Your domain"
-note = "DNS points at your VM"
+note = "DNS managed in AzWorkspace"
 
 [[page.feature.diagram.column.box]]
-label = "Small proxy on your VM"
-note = "gets HTTPS, caches, serves"
+label = "AzPageProxy VM"
+note = "syncs link, caches, HTTPS"
 
 [[page.feature.diagram.column.box]]
-label = "Your storage"
-note = "holds the page"
+label = "Storage ring"
+note = "sees ciphertext only"
+
+[[page.feature]]
+name = "Previews, passwords and team access"
+text = "Turn any build into a time-limited branch preview that expires automatically, or gate a page behind a password. Restrict internal tools and runbooks to signed-in workspace members without running an auth server."
+items = [
+  "Ephemeral PR and branch previews clean themselves up automatically",
+  "Password protection and workspace-member access built into every link",
+  "Pause or revoke any published link immediately across all mirrors",
+]
+
+[[page.feature]]
+name = "Interactive team apps with isolated secrets"
+text = "Run forms, wikis, tables and dashboards inside a local sandbox that syncs edits through an ordered log in your encrypted space. External API keys stay locked on one designated host device and never sync to visitors."
+items = [
+  "Forms, wikis and tables sync through your space with full history",
+  "Pages run sandboxed with network access off by default",
+  "API keys stay on one host device that processes queued requests",
+]
+
+[page.feature.diagram]
+alt = "Two chains side by side. Visitor device: the visitor runs the page inside a local sandbox and appends a request to the space log. Host device: one designated device holds the secret API key, runs the request and writes the result back."
+
+[[page.feature.diagram.column]]
+title = "Visitor device"
+[[page.feature.diagram.column.box]]
+label = "Sandboxed page"
+note = "no secrets or raw network"
+
+[[page.feature.diagram.column.box]]
+label = "Ordered space log"
+note = "appends synced request"
+
+[[page.feature.diagram.column]]
+title = "Host device"
+[[page.feature.diagram.column.box]]
+label = "Holds API key"
+note = "never synced to visitors"
+
+[[page.feature.diagram.column.box]]
+label = "Processes request"
+note = "writes result back to log"

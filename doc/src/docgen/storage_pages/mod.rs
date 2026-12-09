@@ -27,6 +27,27 @@ pub const SERVER_PRODUCT: &str = "storage";
 
 static CSS: &str = include_str!("../../../storage_pages/storage-pages.css");
 
+/// Stylesheet link loaded in `<head>` on `/sdk` and `/storage`.
+const STORAGE_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/storage-pages.css\">";
+
+/// Online SSD/HDD disk tiers on `storage.azlin.io`: `(capacity, monthly, yearly)`.
+const SDK_DISK_TIERS: &[(&str, &str, &str)] = &[
+    ("100 GB", "EUR 1.49 / mo", "EUR 14.99 / yr"),
+    ("200 GB", "EUR 2.49 / mo", "EUR 24.99 / yr"),
+    ("500 GB", "EUR 5.49 / mo", "EUR 59.99 / yr"),
+    ("1 TB", "EUR 5.99 / mo", "EUR 59.99 / yr"),
+    ("2 TB", "EUR 11.99 / mo", "EUR 119.99 / yr"),
+    ("5 TB", "EUR 28.99 / mo", "EUR 289 / yr"),
+    ("10 TB", "EUR 56.99 / mo", "EUR 569 / yr"),
+    ("20 TB", "EUR 109.99 / mo", "EUR 1,099 / yr"),
+];
+
+/// Disk + dual-copy tape storage mix tiers on `storage.azlin.io`: `(capacity, split, monthly)`.
+const SDK_TAPE_MIX_TIERS: &[(&str, &str, &str)] = &[
+    ("100 TB", "20 TB disk + 80 TB tape", "EUR 299 / mo"),
+    ("200 TB", "40 TB disk + 160 TB tape", "EUR 549 / mo"),
+];
+
 /// The ids of the language tabs of the UI Framework page, the dialects of a group included.
 ///
 /// Both pages use the same picker. A language that the picker shows and that has no printer would
@@ -109,6 +130,65 @@ pub fn sdk_page_with(
     sdk_page_full(product, snippets, installation, None, features, examples)
 }
 
+/// The right-column hero box on `/sdk`: fixed-tier `storage.azlin.io` prices, the 100 TB / 200 TB
+/// disk + tape storage mix, and the link to the open Azlin Storage Server it runs on.
+pub fn sdk_pricing_box_html() -> String {
+    let mut disk_cells = String::new();
+    for &(cap, monthly, yearly) in SDK_DISK_TIERS {
+        disk_cells.push_str(&format!(
+            "<div class=\"sdk-price-tier\">\
+             <span class=\"sdk-price-cap\">{}</span>\
+             <span class=\"sdk-price-rates\">\
+             <span class=\"sdk-price-mo\">{}</span>\
+             <span class=\"sdk-price-yr\">{}</span>\
+             </span>\
+             </div>\n",
+            esc(cap),
+            esc(monthly),
+            esc(yearly),
+        ));
+    }
+    let mut mix_rows = String::new();
+    for &(cap, split, monthly) in SDK_TAPE_MIX_TIERS {
+        mix_rows.push_str(&format!(
+            "<div class=\"sdk-price-mix-row\">\
+             <span class=\"sdk-price-mix-spec\">\
+             <span class=\"sdk-price-cap\">{}</span>\
+             <span class=\"sdk-price-split\">{}</span>\
+             </span>\
+             <span class=\"sdk-price-mo\">{}</span>\
+             </div>\n",
+            esc(cap),
+            esc(split),
+            esc(monthly),
+        ));
+    }
+    format!(
+        "<aside class=\"sdk-price-box\" aria-label=\"storage.azlin.io pricing\">\n\
+         <div class=\"sdk-price-head\">\
+         <span class=\"sdk-price-host\">storage.azlin.io</span>\
+         <span class=\"sdk-price-meta\">Zero egress &amp; request fees</span>\
+         </div>\n\
+         <div class=\"sdk-price-section\">\
+         <div class=\"sdk-price-group-head\">\
+         <span class=\"sdk-price-label\">SSD / HDD Disk Tiers</span>\
+         <span class=\"sdk-price-note\">100% online disk &middot; instant reads</span>\
+         </div>\n\
+         <div class=\"sdk-price-grid\">\n{disk_cells}</div>\n\
+         </div>\n\
+         <div class=\"sdk-price-mix\">\
+         <div class=\"sdk-price-group-head\">\
+         <span class=\"sdk-price-label\">Disk + Tape Storage Mix</span>\
+         <span class=\"sdk-price-note\">20% hot disk + 80% dual-copy tape storage</span>\
+         </div>\n\
+         <div class=\"sdk-price-mix-rows\">\n{mix_rows}</div>\
+         <p class=\"sdk-price-mix-desc\">Active and pinned files stay ready on disk; cold archives stream to tape storage and restore automatically on read.</p>\
+         </div>\n\
+         <p class=\"sdk-price-foot\">Just uses the <a href=\"/storage\">Azlin Storage Server</a> &mdash; connect to <code>storage.azlin.io</code> out of the box or point the SDK at your own self-hosted server. Client-side encrypted.</p>\n\
+         </aside>\n"
+    )
+}
+
 /// [`sdk_page_with`] with the intro of the page: what the Sync SDK is, directly under the title.
 pub fn sdk_page_full(
     product: &Product,
@@ -132,7 +212,13 @@ pub fn sdk_page_full(
         .unwrap_or_default();
     let main = format!(
         "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n",
-        hero = product_page::top_html(&product.name, intro, &docs_button, ""),
+        hero = product_page::top_html_with_media(
+            &product.name,
+            intro,
+            &docs_button,
+            "",
+            &sdk_pricing_box_html(),
+        ),
         blocks = product_page::feature_sections_html(&sdk_features(snippets, examples, &tabs), "Use cases"),
         picker = super::get_language_picker_script(),
         script = example_block::script_html(
@@ -141,11 +227,12 @@ pub fn sdk_page_full(
         ),
         prism = super::get_prism_script(),
     );
-    Ok(product_page::shell(
+    Ok(product_page::shell_with_head(
         &format!("{} - Azlin", product.name),
         &product.accent,
         &product.id,
         &main,
+        STORAGE_CSS_LINK,
     ))
 }
 
@@ -193,11 +280,12 @@ pub fn server_page(product: &Product, content: &server::Content, releases_path: 
         blocks = product_page::feature_sections_html(&features, "AzCtl"),
         script = example_block::commands_script_html(),
     );
-    product_page::shell(
+    product_page::shell_with_head(
         &format!("{} - Azlin", product.name),
         &product.accent,
         &product.id,
         &main,
+        STORAGE_CSS_LINK,
     )
 }
 

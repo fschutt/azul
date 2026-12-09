@@ -143,54 +143,219 @@ height = 246
 alt = "The local test cluster: the parts that start, with the buttons Check it works and Open AzDrive."
 
 # THE SHOWCASE: AzCtl, one block for each thing it does, with no heading above them. The words stand on the left
-# with the picture under them, and the commands stand on the right. A command is real: it is in the command
-# reference of azctl. AzCtl is one program, the window and the command line, so a command is written without
-# `--cli`. The first block has a sample output with made-up data. Short words: one or two sentences for a block.
+# with the picture under them, and a printed terminal session stands on the right. Every `$ azctl ...` command is
+# real and comes from the command reference of azctl, followed by sample output with made-up data. AzCtl is one
+# program, the window and the command line, so a command is written without `--cli`. Short words: one or two
+# sentences for a block.
 [[showcase.block]]
 name = "Spot failing disks before data is lost"
-text = "Monitor drive health, temperatures, and errors across every server from one screen. AzCtl gives you both a desktop app and a command-line tool in one program, shown here with sample data."
+text = "Monitor drive health, temperatures, and sector errors across every server from one screen. AzCtl gives you both a desktop app and a command-line tool in one program, shown here with sample data."
 picture = "disks"
-commands = ["azctl disks"]
-output = """
-3 disks, worst first
-NODE  DISK  WAITING  REPLACED  TEMP   HOURS  ERRORS
-n2    sdd   12       31        47 C   30412  4
-n2    sdb   0        2         41 C   30410  0
-n1    sda   0        0         38 C   8760   0
-"""
+terminal = [
+  "$ azctl disks",
+  "72 disks across 6 servers, worst first (top 6 shown)",
+  "NODE  DC    DISK  STATE     WAITING  REPLACED  TEMP  HOURS  ERRORS",
+  "n2    ams1  sdd   warning   12       31        47 C  30412  4",
+  "n5    fra1  sdf   burn-in   0        0         39 C  18     0",
+  "n2    ams1  sdb   in        0        2         41 C  30410  0",
+  "n6    hel1  sdc   in        0        1         39 C  21890  0",
+  "n4    fra1  sda   in        0        0         38 C  14220  0",
+  "n1    ams1  sda   in        0        0         37 C  8760   0",
+  "summary: 70 healthy, 1 warning (n2/sdd), 1 burn-in (n5/sdf)",
+  "$ azctl alerts list",
+  "1 open alert, 0 muted (checked 12 s ago)",
+  "ID  SEV      ALERT            SUMMARY",
+  "14  warning  disk-health:n2   n2/sdd has 12 waiting sectors and 4 read errors",
+  "  next: drain shards safely before pulling bay 4 on n2",
+  "  run:  azctl disk evacuate n2 sdd   (4+2 parity stays intact while draining)",
+]
 
 [[showcase.block]]
-name = "Verify backups and cluster health in one step"
-text = "Run a single check that reads stored data back from every server, verifies redundancy and off-site copies, and checks disk health. Every issue comes with an actionable fix."
+name = "Verify backups, redundancy, and end-to-end reads"
+text = "Run a single check that verifies shard integrity across every server, off-site replication lag, and background scrub results. When a disk degrades, encrypted shards rebuild automatically without any decryption key."
 picture = "health"
-commands = ["azctl check"]
+terminal = [
+  "$ azctl check",
+  "verdict: ATTENTION (1 warning, 0 critical across 6 servers)",
+  "CHECK               STATE      DETAIL",
+  "quorum & metadata   ok         6/6 nodes up, raft term 19, index 482910",
+  "shard redundancy    degraded   16381/16384 groups 6/6, 3 groups 5/6 (rebuilding)",
+  "deep scrub          ok         100% verified in last 7 d, 0 bit-rot findings",
+  "off-site archive    ok         lag 4m10s (312 encrypted bundles synced)",
+  "certificates & ntp  ok         tls renews in 64 d, max clock skew 1.4 ms",
+  "finding: n2/sdd has 3 degraded placement groups -> repair already running",
+  "$ azctl repair status",
+  "cluster eu1, epoch 14: active rebuild (encrypted shards, zero keys needed)",
+  "GROUP    MISSING ON  TARGET   LEFT      RATE       ETA",
+  "pg-0412  n2/sdd      n2/sdh   612 MiB   148 MiB/s  4 s",
+  "pg-1908  n2/sdd      n2/sdj   1.4 GiB   152 MiB/s  9 s",
+  "pg-7731  n2/sdd      n2/sdk   1.8 GiB   145 MiB/s  13 s",
+  "total: 3.8 GiB left across 3 groups, settled in ~26 s (0 lost chunks)",
+]
+
+[[showcase.block]]
+name = "See where every piece lies and what your cluster survives"
+text = "Every file is encrypted on the client and split into four data parts and two parity parts across separate disks and datacenters. Inspect cluster survival rules and trace any object down to its exact disks."
+picture = "protection"
+terminal = [
+  "$ azctl status",
+  "BLOCK  LAYOUT  NODES  DISKS  USED / TOTAL      HEALTH  SURVIVES",
+  "b1     4+2     6/6    72/72  68.4 / 192.0 TiB  ok      1 datacenter or 2 servers",
+  "nodes: n1,n2 (ams1)  n3,n4 (hel1)  n5,n6 (fra1)  release v1.3.2",
+  "$ azctl locate object d_8f2a pack-00419.azp",
+  "object d_8f2a/pack-00419.azp (16.0 MiB, 4+2 rule: three-dc, readable: yes)",
+  "SHARD   KIND    DC    SERVER  DISK         STATE  SIZE",
+  "pos 0   data    ams1  n1      azlin-data2  ok     4.0 MiB",
+  "pos 1   data    ams1  n2      azlin-data7  ok     4.0 MiB",
+  "pos 2   data    hel1  n3      azlin-data1  ok     4.0 MiB",
+  "pos 3   data    hel1  n4      azlin-data9  ok     4.0 MiB",
+  "pos 4   parity  fra1  n5      azlin-data4  ok     4.0 MiB",
+  "pos 5   parity  fra1  n6      azlin-data8  ok     4.0 MiB",
+  "spread: 6 disks, 6 servers, 3 datacenters (max 2 shards/dc, rule kept)",
+]
 
 [[showcase.block]]
 name = "Plan storage growth before disks fill up"
-text = "See how much usable space remains and how many drive or server failures your cluster survives. AzCtl alerts you early and prepares an expansion plan for you to approve."
+text = "Track usable capacity, sold customer quota, and daily growth against your 70% expansion threshold. Run a timed end-to-end encrypted self-test at any moment to verify live writes, reads, and deletes."
 picture = "capacity"
-commands = ["azctl capacity"]
+terminal = [
+  "$ azctl capacity",
+  "BLOCK  USABLE     USED       FILL   SOLD QUOTA  GROWTH/DAY  ORDER NEXT BY",
+  "b1     128.0 TiB  68.4 TiB   53.4%  94.0 TiB    +185 GiB    2027-04-18 (at 70%)",
+  "thresholds: warn 60%  order 70%  stop-selling 80%  stop-placing 85%",
+  "headroom: 21.2 TiB remaining before 70% order gate (no order needed today)",
+  "$ azctl selftest",
+  "target b1: 1.0 MiB test object (blake3 5d1f6c0e...0a9b8c7d)",
+  "STEP     STATUS  TIME     DETAIL",
+  "put      ok      11.8 ms  200 stored across 6 shards (4+2)",
+  "head     ok       1.1 ms  200 1048576 bytes",
+  "get      ok       7.9 ms  200 1048576 bytes reconstructed",
+  "compare  ok       0.4 ms  blake3 digest matches",
+  "delete   ok       1.5 ms  204 removed, 404 confirmed in 0.8 ms",
+  "verdict: PASS (23.5 ms total)",
+]
 
 [[showcase.block]]
 name = "Expand your cluster without guesswork"
-text = "Add new servers in four guided steps with no downtime. Before applying any layout change, AzCtl previews how much data moves, how long it takes, and your fault tolerance throughout."
+text = "Add servers in guided steps with automatic hardware and disk burn-in checks and zero downtime. Before applying any signed map change, preview exact data movement, transfer duration, and fault tolerance throughout."
 picture = "preview"
-commands = ["azctl server list", "azctl map plan"]
+terminal = [
+  "$ azctl server list",
+  "SERVER  DC    STATE   DISKS   ROLE      UPLINK     RELEASE",
+  "n1      ams1  up      12/12   voter     10 Gbit/s  v1.3.2",
+  "n2      ams1  up      12/12   voter     10 Gbit/s  v1.3.2",
+  "n3      hel1  up      12/12   voter     10 Gbit/s  v1.3.2",
+  "n4      hel1  up      12/12   storage   10 Gbit/s  v1.3.2",
+  "n5      fra1  up      12/12   voter     10 Gbit/s  v1.3.2",
+  "n6      fra1  up      12/12   storage   10 Gbit/s  v1.3.2",
+  "n7..n9  all   staged  36/36   pending   10 Gbit/s  v1.3.2  (burn-in passed)",
+  "$ azctl map plan",
+  "epoch 14 -> 15: +3 servers (n7 ams1, n8 hel1, n9 fra1), +36 CMR disks",
+  "rebalance: 22.8 TiB across 5460 groups (~6h 20m at 10 Gbit/s transfer cap)",
+  "PHASE   MAX/DISK  MAX/SERVER  MAX/DC  SURVIVES",
+  "before  1         1           2       1 datacenter or any 2 servers",
+  "during  1         1           2       1 datacenter or any 2 servers (no dip)",
+  "after   1         1           2       1 datacenter or any 2 servers (+64 TiB)",
+]
+
+[[showcase.block]]
+name = "Sign and approve every server OS image"
+text = "Storage nodes boot a minimal, stateless Linux image into RAM and refuse unsigned code. Reproduce builds, inspect kernel and driver diffs, and require cryptographic approvals before activating any image."
+picture = "images"
+terminal = [
+  "$ azctl image list",
+  "IMAGE           VERSION  STATE     KERNEL    SIGNED BY     APPROVALS  PROFILES",
+  "generic-x86-v3  v1.4.0   verified  15.1 MiB  op-key-2026a  2 of 2     3 hw profiles",
+  "generic-x86-v3  v1.3.2   active    15.0 MiB  op-key-2026a  2 of 2     3 hw profiles",
+  "generic-x86-v3  v1.3.1   canary    15.0 MiB  op-key-2026a  2 of 2     3 hw profiles",
+  "generic-x86-v3  v1.2.0   retired   14.6 MiB  op-key-2025b  2 of 2     2 hw profiles",
+  "",
+  "staged candidate: generic-x86-v3 v1.4.0 (reproducible build: MATCH)",
+  "  sha256: 8c4e19a2...7f03b5d1  signatures: 2 valid (quorum 2/2 met)",
+  "  diff vs v1.3.2:",
+  "    + linux kernel 6.12.8 -> 6.12.11 (stateless initramfs, no sshd)",
+  "    + profile baremetal-xfs12disk: nvme multipath timeout 30s -> 15s",
+  "    + rollback floor kept at v1.3.0",
+  "  ready: run `azctl rollout start v1.4.0 --dry-run` to preview rollout",
+]
 
 [[showcase.block]]
 name = "Roll out verified server updates safely"
-text = "Servers boot only OS images that you cryptographically sign. Updates deploy to one canary server first, then roll out one server at a time with instant rollback."
+text = "Deploy OS updates to one canary server first, then step through the fleet one server at a time. Health gates verify quorum and shard redundancy between reboots, with instant halt or rollback."
 picture = "releases"
-commands = ["azctl rollout start v1.0.0 --dry-run", "azctl rollout status"]
+terminal = [
+  "$ azctl rollout start v1.4.0 --dry-run",
+  "dry-run: generic-x86-v3 v1.3.2 -> v1.4.0 across block b1 (6 servers)",
+  "STEP  SERVER  DC    ROLE     HEALTH GATE BEFORE NEXT SERVER",
+  "1     n6      fra1  canary   reboot, 15m soak, 0 degraded groups, selftest ok",
+  "2     n4      hel1  storage  reboot, raft caught up, all 16384 groups 6/6",
+  "3     n5      fra1  voter    reboot, 5/6 voter quorum kept, scrub clean",
+  "4     n3      hel1  voter    reboot, 5/6 voter quorum kept, scrub clean",
+  "5     n2      ams1  voter    reboot, 5/6 voter quorum kept, scrub clean",
+  "6     n1      ams1  leader   stepdown, reboot, full cluster check pass",
+  "no changes made (omit --dry-run to begin rollout)",
+  "$ azctl rollout status",
+  "rollout v1.4.0: IN PROGRESS (step 2 of 6, halted: no, rollback: v1.3.2 ready)",
+  "SERVER  DC    RUNNING  DESIRED  STATE",
+  "n6      fra1  v1.4.0   v1.4.0   done (canary soak passed in 15m04s)",
+  "n4      hel1  v1.4.0   v1.4.0   verifying shards (16382/16384 groups 6/6)",
+  "n5..n1  --    v1.3.2   v1.4.0   queued (4 servers waiting on health gate)",
+]
+
+[[showcase.block]]
+name = "Set fixed-tier prices capped to real disk space"
+text = "Publish a cryptographically signed price ladder with monthly and yearly tiers for your customers. Sales pause automatically before sold quota can exceed your real usable disk capacity."
+picture = "prices"
+terminal = [
+  "$ azctl prices show",
+  "active ladder: v3 (currency EUR, signed by op-key-2026a, capacity gate: OPEN)",
+  "TIER    QUOTA     MONTHLY     YEARLY        SOLD DRIVES  POOL READY",
+  "100GB   100 GB    1.49 EUR    14.99 EUR     184          24 slots",
+  "200GB   200 GB    2.49 EUR    24.99 EUR     112          16 slots",
+  "500GB   500 GB    4.99 EUR    49.99 EUR      68          12 slots",
+  "1TB       1 TB    8.99 EUR    89.99 EUR      39           8 slots",
+  "2TB       2 TB   15.99 EUR   159.99 EUR      11           4 slots",
+  "sold quota: 94.0 TiB of 102.4 TiB sellable cap (91.8%, auto-stops at 100%)",
+  "draft v4: none staged (sign a new ladder before it applies to new signups)",
+]
 
 [[showcase.block]]
 name = "Run your own cloud storage business"
-text = "Offer fixed-size encrypted drives to your customers using your own hardware, capped to real disk capacity. Track active customer drives, signups, cancellations, and live connections from AzCtl."
+text = "Offer zero-knowledge encrypted drives to teams or paying customers from your own hardware. Track active customer drives, daily signups and cancellations, pre-warmed pool slots, and live QUIC sessions."
 picture = "drives"
-commands = ["azctl connections"]
+terminal = [
+  "$ azctl connections",
+  "DRIVES   ACTIVE  READ-ONLY  CANCELLED  SIGNUPS (24H)  CANCELS (24H)",
+  "414      409     3          2          +9             1",
+  "",
+  "MEMBERS  DEVICES  ACTIVE (1H)  ACTIVE (24H)  REVOKED  PRE-WARMED POOL",
+  "462      1184     312          847           6        64 drives ready",
+  "",
+  "NODE  DC    REACHABLE  QUIC/S3 SESSIONS  REQ/MIN  ERRORS  GATEWAY",
+  "n1    ams1  yes        84                1420     0       healthy",
+  "n2    ams1  yes        79                1385     0       healthy",
+  "n3    hel1  yes        68                1110     0       healthy",
+  "n4    hel1  yes        71                1190     0       healthy",
+  "n5    fra1  yes        92                1540     0       healthy",
+  "n6    fra1  yes        88                1495     0       healthy",
+  "load balancer: 6/6 backends healthy, 482 open QUIC/S3 sessions, 0 errors",
+]
 
 [[showcase.block]]
-name = "Test a full cluster on your laptop"
-text = "Launch a complete local storage cluster on one machine, complete with test drives and a billing sandbox. Verify end-to-end encrypted uploads and downloads with a single click before buying hardware."
+name = "Test a full cluster on your laptop before buying hardware"
+text = "Launch a complete multi-node storage cluster locally with one command, including metadata consensus, load balancing, and a billing sandbox. Connect AzDrive or the Sync SDK locally to test encrypted uploads."
 picture = "local"
-commands = ["azctl dev up --processes", "azctl dev status"]
+terminal = [
+  "$ azctl dev up --processes",
+  "started local 2+1 cluster `b1` (3 storage nodes, metadata raft, lb, sandbox)",
+  "created test drive `d_local01` (100 GB) -> ready for AzDrive & Sync SDK",
+  "$ azctl dev status",
+  "mode: processes  layout: 2+1  state: healthy (3/3 nodes up)",
+  "SERVICE  PID    STATE  ROLE      APPLIED  OBJECTS  MISSING",
+  "n1       18420  up     leader    142      18       0",
+  "n2       18421  up     follower  142      18       0",
+  "n3       18422  up     follower  142      18       0",
+  "sqld     18418  up     control metadata store",
+  "lb       18425  up     local quic & s3 gateway",
+  "token    18426  up     billing & credential sandbox",
+]
