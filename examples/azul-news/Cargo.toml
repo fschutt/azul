@@ -25,7 +25,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # The one HTTP seam (Transport / HttpCall / HttpReply; AzulTransport sends through azul's
 # HttpRequestConfig from an azul Thread) and the ids that name feed folders.
-azul-storage = { path = "../azul-storage", features = ["azul"] }
+azul-storage = { path = "../azul-storage" }
+azul-storage-azul = { path = "../azul-storage-azul" }
 # The shared PIM logic: the list's date groups, search with diacritics folded.
 azul-pim = { path = "../azul-pim" }
 # The same features azul-layout, AzMail and AzTasks build chrono with (dates, the local day).

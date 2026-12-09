@@ -33,7 +33,8 @@ use azul_localai::{
     store::{Consent, ModelStore, Progress, StoreError},
     transport_fetch::TransportFetch,
 };
-use azul_storage::{azul_transport::AzulTransport, beneath::free_space, cap::Cap};
+use azul_storage::{beneath::free_space, cap::Cap};
+use azul_storage_azul::{azul_transport::AzulTransport};
 
 use crate::{
     ai_remote::{self, RemoteForm},

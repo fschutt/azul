@@ -175,9 +175,8 @@ use azul_appkit::{
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
     ui as kit,
 };
-use azul_storage::{
-    azul_keyring::azlin_keyring, azul_transport::AzulTransport, keyring::Asking, Drive,
-};
+use azul_storage::{keyring::Asking, Drive};
+use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
 use listing::{FolderInfo, ListRow, LocalFlags};
 use message::MessageView;
 use store::{DriveFolder, FolderState, IndexEntry, MailStore};
@@ -1376,7 +1375,7 @@ fn keyring_next(s: &mut MailApp, info: &mut CallbackInfo) {
     };
     // The namespace the Azlin apps share: the drive token the sync thread's keyring rotates
     // is the one read here.
-    let shared = azul_storage::azul_keyring::azul_namespace(
+    let shared = azul_storage_azul::azul_keyring::azul_namespace(
         &azul_storage::keyring::KeyringNamespace::azlin_shared(),
     );
     match &call.secret {

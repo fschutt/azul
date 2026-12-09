@@ -90,6 +90,10 @@ const ROOTS: &[Root] = &[
         min_files: 80,
     },
     Root {
+        dir: "examples/azul-storage-azul/src",
+        min_files: 5,
+    },
+    Root {
         dir: "examples/azcloud-kit/src",
         min_files: 72,
     },
@@ -99,7 +103,11 @@ const ROOTS: &[Root] = &[
     },
     Root {
         dir: "examples/azul-appkit/src",
-        min_files: 26,
+        min_files: 20,
+    },
+    Root {
+        dir: "examples/azul-appkit-config/src",
+        min_files: 7,
     },
 ];
 
@@ -737,7 +745,7 @@ const ALLOWED: &[Allow] = &[
          synced folder's bookkeeping",
     ),
     Allow::exactly(
-        "examples/azul-appkit/src/azlin_config.rs",
+        "examples/azul-appkit-config/src/azlin_config.rs",
         BOOKKEEPING_NAME,
         1,
         "CONFIG_DIR: the user's `~/.azlin` config folder, a different thing from a synced \
@@ -1252,8 +1260,9 @@ fn a_planted_use_of_the_deleted_walks_is_caught_and_the_makers_are_counted() {
 // admits or makes a name (the text rules about the engine's own spelling stay with the four crates that own the
 // bookkeeping). A crate that needs one of these is a new line in the list above, with its reason.
 
-/// The four crates the allowances above are written for.
-const OWNERS: &[&str] = &["azul-storage", "azcloud-kit", "azul-drive", "azul-appkit"];
+/// The crates the allowances above are written for. azul-appkit-config is the part of azul-appkit that holds the
+/// config file and the data layout.
+const OWNERS: &[&str] = &["azul-storage", "azcloud-kit", "azul-drive", "azul-appkit", "azul-appkit-config"];
 
 /// Whether the manifest `text` names azul-storage as a dependency of any table (`azul-storage = ..`,
 /// `azul-storage.workspace = true`, `[dependencies.azul-storage]`).

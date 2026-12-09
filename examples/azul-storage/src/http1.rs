@@ -6,7 +6,7 @@
 //! reads a stream this side finished early as a broken request, so this side stays open).
 //!
 //! Plain Rust without azul: the apps' transport over azul's iroh endpoint
-//! (`crate::azul_iroh`, feature `azul`) sends these bytes.
+//! (`azul_storage_azul::azul_iroh`) sends these bytes.
 //!
 //! The answer is a node's word, so it is read as untrusted bytes: nothing here indexes a slice by
 //! a number it computed or read (`clippy::indexing_slicing` is denied for the file), a chunk is

@@ -1,4 +1,4 @@
-//! Gate: the cargo feature `memory-keyring` of azul-storage is named in `[dev-dependencies]` tables
+//! Gate: the cargo feature `memory-keyring` of azul-storage-azul is named in `[dev-dependencies]` tables
 //! only (X-TESTFIX-AZUL2-4).
 //!
 //! The feature makes `azul_keyring::azlin_keyring()` - the ONE place the Azlin apps' keyring is built -
@@ -10,7 +10,7 @@
 //! next start for good. A `[dependencies]` entry turns a feature on in the build that ships, and so does
 //! a feature list (`e2e = ["azul-storage/memory-keyring"]`, `default = [..]`) that a release build
 //! enables: so the name stands in `[dev-dependencies]` tables (a test build's), and in its own
-//! definition - the key `memory-keyring = []` of azul-storage's `[features]` - and nowhere else.
+//! definition - the key `memory-keyring = []` of azul-storage-azul's `[features]` - and nowhere else.
 //!
 //! What it reads: every `Cargo.toml` of the workspace's own crates (not `target`, not `third_party`),
 //! as text. A line belongs to the table whose `[header]` was the last above it; a comment is not
@@ -35,7 +35,7 @@ use azul_srcgate::workspace;
 const FEATURE: &str = "memory-keyring";
 
 /// The manifest that defines the feature, and the one line it does it in (spaces ignored).
-const DEFINED_IN: &str = "examples/azul-storage/Cargo.toml";
+const DEFINED_IN: &str = "examples/azul-storage-azul/Cargo.toml";
 const DEFINITION: &str = "memory-keyring=[]";
 
 /// The crates whose tests reach `azlin_keyring()` - AzDrive, AzMail and, with its `os-keyring`
@@ -331,7 +331,7 @@ fn a_planted_name_outside_a_dev_dependencies_table_is_caught_and_the_dev_ones_ar
                 ),
             ),
             (
-                "examples/azul-storage/Cargo.toml",
+                "examples/azul-storage-azul/Cargo.toml",
                 concat!(
                     "[features]\n",
                     "default = [\"memory-keyring\"]\n",
@@ -386,7 +386,7 @@ fn a_planted_name_outside_a_dev_dependencies_table_is_caught_and_the_dev_ones_ar
         "[dependencies.x]: {wrong:#?}"
     );
     assert!(
-        at("examples/azul-storage/Cargo.toml", 2),
+        at("examples/azul-storage-azul/Cargo.toml", 2),
         "a default list: {wrong:#?}"
     );
     assert!(at("Cargo.toml", 2), "[workspace.dependencies]: {wrong:#?}");
@@ -419,7 +419,7 @@ fn a_definition_that_lists_something_or_stands_in_another_manifest_is_a_finding(
     let listing = base_with(
         "listing",
         &[(
-            "examples/azul-storage/Cargo.toml",
+            "examples/azul-storage-azul/Cargo.toml",
             "[features]\nmemory-keyring = [\"azul\"]\n",
         )],
     );
@@ -441,7 +441,7 @@ fn a_definition_that_lists_something_or_stands_in_another_manifest_is_a_finding(
     let right = base_with(
         "right",
         &[(
-            "examples/azul-storage/Cargo.toml",
+            "examples/azul-storage-azul/Cargo.toml",
             "[features]\nmemory-keyring = [] # tests only\n",
         )],
     );

@@ -272,6 +272,10 @@ const CRATES: &[Root] = &[
         min_files: 60,
     },
     Root {
+        dir: "examples/azul-storage-azul/src",
+        min_files: 5,
+    },
+    Root {
         dir: "examples/azlin-compress/src",
         min_files: 12,
     },
