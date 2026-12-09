@@ -12,6 +12,7 @@ use serde_json::json;
 
 use crate::{
     cloudflare_sim::{CloudflareSim, Token},
+    move_dns_sim::ZoneDesk,
     net::{json_reply, Site, VirtualNet},
     registrar_sim::RegistrarSim,
 };
@@ -41,6 +42,8 @@ pub struct CloudflareAccount {
     pub dns: CloudflareSim,
     /// The Registrar.
     pub registrar: RegistrarSim,
+    /// The zone calls of the move: make a zone, activation check, import.
+    pub desk: ZoneDesk,
     tokens: Arc<Mutex<Vec<(String, Rights)>>>,
 }
 
@@ -54,7 +57,10 @@ impl CloudflareAccount {
     /// An account with nothing in it.
     #[must_use]
     pub fn new() -> CloudflareAccount {
-        CloudflareAccount { dns: CloudflareSim::new(), registrar: RegistrarSim::new(), tokens: Arc::new(Mutex::new(Vec::new())) }
+        let dns = CloudflareSim::new();
+        let registrar = RegistrarSim::new();
+        let desk = ZoneDesk::new(dns.clone(), &registrar.account_id());
+        CloudflareAccount { dns, registrar, desk, tokens: Arc::new(Mutex::new(Vec::new())) }
     }
 
     /// A token with these rights.
@@ -74,6 +80,27 @@ impl CloudflareAccount {
     }
 }
 
+impl CloudflareAccount {
+    /// The calls of the move (make a zone, read one, the activation check, the import). `None` for
+    /// every other call.
+    fn zone_call(&self, call: &HttpCall, segments: &[&str]) -> Option<HttpReply> {
+        let needs = |edit: bool| -> Option<HttpReply> {
+            match self.rights_of(call) {
+                None => Some(failure(401, 1000, "Invalid API Token.")),
+                Some(rights) if (edit && !rights.dns_edit) || (!edit && !rights.dns_read) => Some(failure(403, 10_000, "Authentication error.")),
+                Some(_) => None,
+            }
+        };
+        match (call.method, segments) {
+            (Method::Post, ["zones"]) => Some(needs(true).unwrap_or_else(|| self.desk.create(&call.body))),
+            (Method::Get, ["zones", id]) => Some(needs(false).unwrap_or_else(|| self.desk.get(id))),
+            (Method::Put, ["zones", id, "activation_check"]) => Some(needs(true).unwrap_or_else(|| self.desk.activation_check(id))),
+            (Method::Post, ["zones", id, "dns_records", "import"]) => Some(needs(true).unwrap_or_else(|| self.desk.import(id, &call.content_type, &call.body))),
+            _ => None,
+        }
+    }
+}
+
 fn failure(status: u16, code: u64, message: &str) -> HttpReply {
     json_reply(status, &json!({ "success": false, "errors": [{ "code": code, "message": message }], "messages": [], "result": null }))
 }
@@ -82,6 +109,9 @@ impl Site for CloudflareAccount {
     fn handle(&self, call: &HttpCall, path: &str, query: &str) -> HttpReply {
         let Some(rest) = path.strip_prefix("/client/v4") else { return self.dns.handle(call, path, query) };
         let segments: Vec<&str> = rest.trim_matches('/').split('/').collect();
+        if let Some(reply) = self.zone_call(call, &segments) {
+            return reply;
+        }
         if segments.first() != Some(&"accounts") {
             return self.dns.handle(call, path, query);
         }

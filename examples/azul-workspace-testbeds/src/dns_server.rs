@@ -37,6 +37,11 @@ pub enum Rdata {
     Ptr(String),
     /// Priority, weight, port and target of a service record (RFC 2782).
     Srv(u16, u16, u16, String),
+    /// Flags, tag and value of a certificate authority line (RFC 8659).
+    Caa(u8, String, String),
+    /// Key tag, algorithm, digest type and digest of a delegation signer line (RFC 4034): the
+    /// parent's mark that the zone is signed. The server holds it, it does not sign anything.
+    Ds(u16, u8, u8, Vec<u8>),
 }
 
 impl Rdata {
@@ -52,6 +57,8 @@ impl Rdata {
             Rdata::Txt(_) => 16,
             Rdata::Aaaa(_) => 28,
             Rdata::Srv(..) => 33,
+            Rdata::Ds(..) => 43,
+            Rdata::Caa(..) => 257,
         }
     }
 
@@ -214,6 +221,8 @@ pub fn text_of(data: &Rdata) -> String {
         Rdata::Cname(n) | Rdata::Ns(n) | Rdata::Ptr(n) => n.clone(),
         Rdata::Mx(preference, host) => format!("{preference} {host}"),
         Rdata::Srv(priority, weight, port, target) => format!("{priority} {weight} {port} {target}"),
+        Rdata::Caa(flags, tag, value) => format!("{flags} {tag} \"{value}\""),
+        Rdata::Ds(tag, algorithm, digest_type, digest) => format!("{tag} {algorithm} {digest_type} {}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>()),
     }
 }
 
@@ -316,6 +325,19 @@ fn rdata_bytes(data: &Rdata) -> Vec<u8> {
             out.extend_from_slice(&weight.to_be_bytes());
             out.extend_from_slice(&port.to_be_bytes());
             out.extend(wire_name(target));
+            out
+        }
+        Rdata::Caa(flags, tag, value) => {
+            let mut out = vec![*flags, u8::try_from(tag.len().min(255)).unwrap_or(255)];
+            out.extend_from_slice(&tag.as_bytes()[..tag.len().min(255)]);
+            out.extend_from_slice(value.as_bytes());
+            out
+        }
+        Rdata::Ds(tag, algorithm, digest_type, digest) => {
+            let mut out = tag.to_be_bytes().to_vec();
+            out.push(*algorithm);
+            out.push(*digest_type);
+            out.extend_from_slice(digest);
             out
         }
     }

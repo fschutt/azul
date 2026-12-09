@@ -16,6 +16,7 @@
 //! | [`stack`] | the lab with real sockets, and the dev-only file that says where it is |
 //! | [`registrar_sim`] | the Cloudflare Registrar: check, register (201, 202, polling), a ledger of what it charged |
 //! | [`cloudflare_account`] | one account on the virtual network: the DNS API and the Registrar behind one host and one set of tokens |
+//! | [`move_dns_sim`] | the zone calls of the move (make a zone, activation check, import), the parent zone that names the name servers, and the network of the app |
 //! | [`faults`] | a network that loses calls on purpose: never arrived, or handled and the answer lost |
 
 pub mod browser;
@@ -27,6 +28,7 @@ pub mod faults;
 pub mod handler_site;
 pub mod lab;
 pub mod loopback;
+pub mod move_dns_sim;
 pub mod net;
 pub mod registrar_sim;
 pub mod socket_site;

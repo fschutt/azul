@@ -89,6 +89,27 @@ struct State {
     propagation_questions: u32,
 }
 
+/// A zone as the API shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZoneInfo {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub name_servers: Vec<String>,
+    pub account_id: String,
+    pub account_name: String,
+}
+
+/// One record of an import: the content as the API holds it (for MX and SRV the priority is apart).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRow {
+    pub kind: String,
+    pub name: String,
+    pub content: String,
+    pub priority: Option<u64>,
+    pub ttl: u64,
+}
+
 /// A record of the simulated zone: `(kind, name, content, priority, comment)`.
 pub type SimRecord = (String, String, String, Option<u64>, Option<String>);
 
@@ -176,6 +197,73 @@ impl CloudflareSim {
     /// The next `n` calls answer 500.
     pub fn fail_next(&self, n: u32) {
         self.with(|s| s.failing = n);
+    }
+
+    /// A zone with these name servers in this account (`pending` until the name servers are switched).
+    pub fn add_zone_with(&self, name: &str, status: &str, name_servers: &[&str], account_id: &str) -> String {
+        self.with(|s| {
+            let id = format!("{:032x}", s.next_id);
+            s.next_id += 1;
+            s.zones.push(ZoneEntry {
+                id: id.clone(),
+                name: name.to_ascii_lowercase(),
+                status: status.to_string(),
+                name_servers: name_servers.iter().map(|n| (*n).to_string()).collect(),
+                account_id: account_id.to_string(),
+                account_name: "Acme".to_string(),
+            });
+            id
+        })
+    }
+
+    /// The zone with this id or this name.
+    #[must_use]
+    pub fn zone_info(&self, id_or_name: &str) -> Option<ZoneInfo> {
+        let wanted = id_or_name.to_ascii_lowercase();
+        self.with(|s| {
+            s.zones.iter().find(|z| z.id == wanted || z.name == wanted).map(|z| ZoneInfo {
+                id: z.id.clone(),
+                name: z.name.clone(),
+                status: z.status.clone(),
+                name_servers: z.name_servers.clone(),
+                account_id: z.account_id.clone(),
+                account_name: z.account_name.clone(),
+            })
+        })
+    }
+
+    /// Sets the status of a zone (`active`, `pending`).
+    pub fn set_zone_status(&self, zone_id: &str, status: &str) {
+        self.with(|s| {
+            if let Some(zone) = s.zones.iter_mut().find(|z| z.id == zone_id) {
+                zone.status = status.to_string();
+            }
+        });
+    }
+
+    /// Adds the records of an import. A record that is not valid in the zone (a CNAME next to
+    /// another record, an identical record, a name outside the zone) is skipped, the others go in.
+    /// Returns how many were added and how many were read.
+    pub fn import_records(&self, zone_id: &str, rows: &[ImportRow]) -> (usize, usize) {
+        self.with(|s| {
+            let Some(zone) = s.zones.iter().find(|z| z.id == zone_id).cloned() else { return (0, rows.len()) };
+            let mut added = 0;
+            for row in rows {
+                let mut body = json!({ "type": row.kind, "name": row.name, "content": row.content, "ttl": row.ttl });
+                if let Some(priority) = row.priority {
+                    body["priority"] = json!(priority);
+                }
+                let mut next = s.next_id;
+                if let Ok(rec) = validate_new(&zone, &body, &s.records, &mut next) {
+                    s.next_id = next;
+                    let (name, kind) = (rec.name.clone(), rec.kind.clone());
+                    s.records.push(rec);
+                    sync_mirror(s, &name, &kind);
+                    added += 1;
+                }
+            }
+            (added, rows.len())
+        })
     }
 
     /// A record put there by hand (a record of the user): `(kind, name, content, comment)`.
@@ -364,6 +452,7 @@ fn sync_mirror(s: &State, name: &str, kind: &str) {
         "TXT" => 16,
         "AAAA" => 28,
         "SRV" => 33,
+        "CAA" => 257,
         _ => return,
     };
     zone.remove(&name, code);
@@ -376,6 +465,13 @@ fn sync_mirror(s: &State, name: &str, kind: &str) {
             "CNAME" => Some(Rdata::Cname(rec.content.clone())),
             "NS" => Some(Rdata::Ns(rec.content.clone())),
             "PTR" => Some(Rdata::Ptr(rec.content.clone())),
+            "CAA" => {
+                let mut parts = rec.content.splitn(3, ' ');
+                match (parts.next().and_then(|f| f.parse().ok()), parts.next(), parts.next()) {
+                    (Some(flags), Some(tag), Some(value)) => Some(Rdata::Caa(flags, tag.to_string(), value.trim().trim_matches('"').to_string())),
+                    _ => None,
+                }
+            }
             "SRV" => {
                 let parts: Vec<&str> = rec.content.split_whitespace().collect();
                 match (parts.as_slice(), rec.priority.and_then(|p| u16::try_from(p).ok())) {
