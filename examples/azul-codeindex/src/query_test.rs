@@ -562,3 +562,30 @@ fn a_query_that_runs_out_of_budget_says_exact_false() {
     assert!(!hits.is_empty(), "the name is still found");
     assert!(hits.iter().all(|h| !h.exact), "{:?}", hits);
 }
+
+#[test]
+fn usages_of_a_method_the_index_does_not_define_are_the_same_name_after_a_dot() {
+    let f = fixture("q_usages_unknown_method");
+    let text = "fn a(x: Option<u32>) -> u32 { x.unwrap_or_else(|| 1) }\nfn b(y: Option<u32>) -> u32 { y.unwrap_or_else(|| 2) + unwrap_or_else }\n";
+    let (l, c) = pos(text, "unwrap_or_else(", 0, 2);
+    let u = f.ix.usages(&f.p("q/base/src/free.rs"), l, c, text, 50);
+    assert_eq!(u.len(), 2, "the two calls, not the bare word: {:?}", u);
+}
+
+#[test]
+fn completion_of_a_go_receiver_type_that_many_packages_define_uses_the_package_of_the_buffer() {
+    let t = TempDir::new("q_go_same_type_name");
+    t.write("g/go.mod", "module example.com/g\n\ngo 1.22\n");
+    for i in 0..30 {
+        t.write(&format!("g/p{}/s.go", i), &format!("package p{}\n\ntype Struct struct {{ Field{} int }}\n\nfunc (s *Struct) Method{}() {{}}\n", i, i, i));
+    }
+    t.write("g/p7/use.go", "package p7\n\nfunc use(s *Struct) {\n\ts.\n}\n");
+    let o = Options { threads: 2, ..Options::default() };
+    let ix = Index::open(&[t.join("g")], &o, &|_p: Progress| {});
+    let text = "package p7\n\nfunc use(s *Struct) {\n\ts.\n}\n";
+    let (l, c) = pos(text, "s.\n", 0, 2);
+    let v = ix.complete(&t.join("g/p7/use.go"), l, c, text, 50);
+    let n = labels(&v);
+    assert!(n.contains(&"Field7".to_string()) && n.contains(&"Method7".to_string()), "{:?}", n);
+    assert!(!n.contains(&"Field8".to_string()), "only the type of the package of the buffer: {:?}", n);
+}

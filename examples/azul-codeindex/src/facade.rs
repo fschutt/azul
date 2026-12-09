@@ -287,7 +287,11 @@ impl Index {
             _ => None,
         };
         let files = self.candidate_files(&v, def, exact, &name);
-        let member = def.map(|g| !v.is_module_level(g) && v.lang == Lang::Rust || (v.lang == Lang::Go && matches!(v.item(g).kind, Kind::Method | Kind::Field | Kind::IfaceMethod))).unwrap_or(false);
+        // a name after a dot that the index does not define (a method of the standard library):
+        // its uses are the same name after a dot, called or not as the cursor's is
+        let unknown_member = def.is_none() && ti > 0 && cx.is_punct(ti - 1, b'.');
+        let cursor_calls = cx.toks.get(ti + 1).map(|n| n.kind == T::Punct && n.ch == b'(').unwrap_or(false);
+        let member = unknown_member || def.map(|g| !v.is_module_level(g) && v.lang == Lang::Rust || (v.lang == Lang::Go && matches!(v.item(g).kind, Kind::Method | Kind::Field | Kind::IfaceMethod))).unwrap_or(false);
         let dkind = def.map(|g| v.item(g).kind);
         let lang = v.lang;
         let limits = self.limits;
@@ -309,7 +313,10 @@ impl Index {
                     true
                 } else if member {
                     let next_is_call = toks.get(k + 1).map(|n| n.kind == T::Punct && n.ch == b'(' || n.kind == T::PathSep).unwrap_or(false);
-                    let callable = matches!(dkind, Some(Kind::Fn) | Some(Kind::Method) | Some(Kind::IfaceMethod));
+                    let callable = match dkind {
+                        Some(k) => matches!(k, Kind::Fn | Kind::Method | Kind::IfaceMethod),
+                        None => cursor_calls,
+                    };
                     if after_path {
                         true
                     } else if after_dot {

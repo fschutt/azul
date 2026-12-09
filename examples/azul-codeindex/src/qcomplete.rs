@@ -136,24 +136,34 @@ impl<'a> View<'a> {
         match self.lang {
             Lang::Rust => self.all_members_of(ty, &mut gs),
             Lang::Go => {
-                for t in self.by_name_all(ty).into_iter().filter(|g| self.item(*g).kind.is_type()) {
+                let types: Vec<GRef> = self.by_name_all(ty).into_iter().filter(|g| self.item(*g).kind.is_type()).collect();
+                // a bare type name is the one of the package of the buffer, when that package has it
+                let here = crate::cargo::parent_dir_of(&self.rel).to_string();
+                let same: Vec<GRef> = types.iter().copied().filter(|t| Some(t.root as usize) == self.cur_root && crate::cargo::parent_dir_of(&self.rel_of(t.root, t.file)) == here).collect();
+                let types = if same.is_empty() { types } else { same };
+                let mut seen_pkgs: Vec<(u32, u32)> = Vec::new();
+                for t in types {
                     for c in self.children(t) {
                         gs.push(GRef { root: t.root, file: t.file, item: c });
                     }
-                    let tdir = crate::cargo::parent_dir_of(&self.rel_of(t.root, t.file)).to_string();
-                    for r in 0..self.ix.roots.len() as u32 {
-                        let root = &self.ix.roots[r as usize];
-                        if r != t.root {
+                    // the methods are in the files of the package of the type: each package once
+                    let go = &self.ix.roots[t.root as usize].go;
+                    let pkg = go.file_pkg.get(t.file as usize).copied().unwrap_or(crate::cargo::NO_NODE);
+                    let files: Vec<u32> = if pkg == crate::cargo::NO_NODE { vec![t.file] } else { go.packages[pkg as usize].files.clone() };
+                    if pkg != crate::cargo::NO_NODE {
+                        if seen_pkgs.contains(&(t.root, pkg)) {
                             continue;
                         }
-                        for (fi, f) in root.files.iter().enumerate() {
-                            if f.removed || f.scan.lang != Lang::Go || crate::cargo::parent_dir_of(&f.rel) != tdir {
-                                continue;
-                            }
-                            for (ii, it) in f.scan.items.iter().enumerate() {
-                                if it.kind == Kind::Method && f.scan.strings.get(it.extra) == ty.as_bytes() {
-                                    gs.push(GRef { root: r, file: fi as u32, item: ii as u32 });
-                                }
+                        seen_pkgs.push((t.root, pkg));
+                    }
+                    for fi in files {
+                        let Some(f) = self.ix.roots[t.root as usize].files.get(fi as usize) else { continue };
+                        if f.removed || f.scan.lang != Lang::Go {
+                            continue;
+                        }
+                        for (ii, it) in f.scan.items.iter().enumerate() {
+                            if it.kind == Kind::Method && f.scan.strings.get(it.extra) == ty.as_bytes() {
+                                gs.push(GRef { root: t.root, file: fi, item: ii as u32 });
                             }
                         }
                     }
