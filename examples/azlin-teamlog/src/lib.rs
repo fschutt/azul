@@ -133,6 +133,7 @@ mod tests {
     mod delegate_tests;
     mod determinism_tests;
     mod escalation_tests;
+    mod group_ops_tests;
     mod invite_tests;
     mod matrix_tests;
     mod replay_tests;
