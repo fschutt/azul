@@ -1,0 +1,177 @@
+[
+  {
+    "name": "azchat_desktop_the_people_screen_lists_the_members_and_the_invite_link",
+    "description": "People opens a screen in place of the pane: the people of the conversation with their avatars, the invite link with a Copy button, and Leave conversation in red.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "text": "People"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_members-screen"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_members-list"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_members-link"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_members-copy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_members-leave"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "members"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "5 people"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The people of #general: five, the invite link with Copy, Leave conversation"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_members-copy"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Link copied"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Copy puts the link on the clipboard and says so on its button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_new-cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "conversation"
+      }
+    ]
+  }
+]

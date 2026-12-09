@@ -1,0 +1,44 @@
+[package]
+name = "AzChat"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    AzChat - the team chat of the Azlin apps on the public azul API. Channels, direct messages and groups in a
+    Slack / Discord style layout that works the same on a phone (the sidebar is a drawer, the thread a bottom pane).
+    Every conversation is a sealed room of AzMeet's kind (azul-room-core): the messages are end-to-end encrypted and travel
+    peer to peer over azul.iroh, the meeting server only introduces the devices. A conversation is kept on this device as
+    sealed segments and, when a team drive is signed in, backed up there; without a drive the chat works the same.
+"""
+publish = false
+
+[dependencies]
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+# The Azlin skeleton with its UI: the switches, the data root, the settings page, the frame pieces.
+azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+# Plain Rust: the initials of the avatars.
+azul-pim = { path = "../azul-pim" }
+azul-storage = { path = "../azul-storage" }
+# The sealed rooms AzMeet shares (identity, room keys, the room state machine, the peer records).
+azul-room-core = { path = "../azul-room-core" }
+# AzChat's model without azul types: the fold of a conversation, the sealed store, the drive backup, the people.
+azul-chat-core = { path = "../azul-chat-core" }
+azul-directory = { path = "../azul-directory" }
+# The local time zone and the date of a day heading: the features azul-room-core builds it with.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+name = "azchat"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "AzChat"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The entry point of a phone app (the activity loads the library, the constructor starts the app).
+ctor = "0.2"

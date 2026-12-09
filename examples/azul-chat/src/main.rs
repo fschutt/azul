@@ -1,0 +1,3 @@
+fn main() {
+    azchat::start();
+}

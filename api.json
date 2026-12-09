@@ -10909,6 +10909,64 @@
                         ]
                     }
                 ]
+            },
+            "AzChat": {
+                "card": [
+                    "Team chat with channels, direct messages and groups. It is end-to-end encrypted, and your devices send messages to each other directly."
+                ],
+                "web": "https://chat.azlin.io",
+                "description": [
+                    "AzChat is the team chat of the Azlin apps. It has channels, direct messages and groups, with threads, reactions and mentions.",
+                    "Every conversation is end-to-end encrypted. A meeting server introduces the devices, and after that they send messages to each other directly.",
+                    "The same functions work on a computer and on a phone.",
+                    "",
+                    "- Edit and delete your own messages, and attach small files.",
+                    "- Search the messages that are loaded, and see where the unread ones start.",
+                    "- A message from someone you do not know waits as a request until you accept it.",
+                    "- Block a person, or report a message. A report stays on your device.",
+                    "- Start a call from a conversation. The call card opens a meeting in AzMeet.",
+                    "- Your chats are kept sealed on your device. A team drive folder can hold a sealed backup that only your key opens.",
+                    "- It speaks English and German.",
+                    "- Status: planned. Notifications on a phone while the app is closed.",
+                    "- Status: planned. Channel names that show to people who join by a link.",
+                    "- Status: planned. The people of your team, from the directory."
+                ],
+                "docs": [
+                    "## Starting a conversation",
+                    "",
+                    "Choose New conversation, then Channel, Direct message or Group. A channel is a room for one topic, and everyone who has its link can join. A direct message goes to one person, and a group to a few.",
+                    "",
+                    "## Joining by a link",
+                    "",
+                    "Choose Join by link and paste the link someone sent you. The link holds the key of the conversation, so share it only with the people you want in. People shows the link of the open conversation.",
+                    "",
+                    "## Messages",
+                    "",
+                    "Choose a message to react, answer in a thread, copy it or report it. Your own messages can also be edited and deleted. A line above the first unread message shows where you stopped reading.",
+                    "",
+                    "## Where your chats are kept",
+                    "",
+                    "Your chats are kept sealed on your device. In Storage and backup you pick a team drive folder and write down a backup key. AzChat then keeps a sealed copy of your chats there. A new device needs the key to read the backup.",
+                    "",
+                    "## Calls",
+                    "",
+                    "Choose Call to put a call card into the conversation. Join on the card opens the meeting in AzMeet."
+                ],
+                "changelog": [
+                    {
+                        "version": "0.2.0",
+                        "notes": [
+                            "0.2.0 is the first release. These are the changes that led to it.",
+                            "",
+                            "### December 2026",
+                            "",
+                            "- The first release of AzChat.",
+                            "- Channels, direct messages and groups, with threads, reactions and mentions.",
+                            "- Messages are end-to-end encrypted and go directly between the devices of a conversation.",
+                            "- A sealed backup into a team drive folder."
+                        ]
+                    }
+                ]
             }
         },
         "api": {

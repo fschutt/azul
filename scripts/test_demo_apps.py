@@ -216,7 +216,7 @@ class PlanTest(unittest.TestCase):
             for e in self.plan[k]:
                 self.assertEqual("iroh" in e["features"].split(","), e["variant"] == "mobile-iroh", e["id"])
         wanting = [a["package"] for a in self.m["app"] if a.get("mobile_lib") == "mobile-iroh"]
-        self.assertEqual(wanting, ["AzMeet", "AzCompanion"])
+        self.assertEqual(wanting, ["AzMeet", "AzChat", "AzCompanion"])
 
     def test_one_library_per_desktop_leg_and_the_windows_one_is_azul_lib(self):
         # (AzBuilder's own archive with the debug server is a second library of each leg: DesktopDebugLibTest)
@@ -303,7 +303,7 @@ class E2eVariantTest(unittest.TestCase):
             self.assertTrue(e["artifact"].startswith("demoe2e-"), e["artifact"])   # a name the shipped-files patterns never match
             self.assertTrue(e["results_artifact"].startswith("demoresults-"))
         # the apps that use iroh build against the iroh twin, the others against the plain QA library
-        self.assertEqual(sorted(entries[("android-x86_64", "mobile-e2e-iroh")]["apps"].split()), ["AzCompanion", "AzMeet", "AzSelfTest"])
+        self.assertEqual(sorted(entries[("android-x86_64", "mobile-e2e-iroh")]["apps"].split()), ["AzChat", "AzCompanion", "AzMeet", "AzSelfTest"])
         self.assertNotIn("AzMeet", entries[("android-x86_64", "mobile-e2e")]["apps"].split())
         # two uploads of one artifact name fail a run: every artifact of every entry has a name of its own
         names = [e["artifact"] for e in entries.values()] + [e["results_artifact"] for e in entries.values()]
@@ -387,6 +387,7 @@ class E2eVariantTest(unittest.TestCase):
         self.assertEqual(sorted(a["package"] for a in self.m["app"] if a.get("e2e")),
                          ["AzCalculator",
                           "AzCalendar",
+                          "AzChat",
                           "AzClock",
                           "AzCode",
                           "AzCompanion",
@@ -2140,6 +2141,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         builds = {e["variant"]: sorted(e["apps"].split()) for e in plan["apps_android"] if e["leg"] == "android-x86_64"}
         self.assertEqual(builds[""], ["AzCalculator",
                                       "AzCalendar",
+                                      "AzChat",
                                       "AzClock",
                                       "AzCode",
                                       "AzCompanion",
@@ -2176,7 +2178,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                                 "AzWidgets",
                                                 "AzWorkspace",
                                                 "AzWriter"])
-        self.assertEqual(builds["mobile-e2e-iroh"], ["AzCompanion", "AzMeet", "AzSelfTest"])   # AzSelfTest: QA only, and its LAN row uses iroh
+        self.assertEqual(builds["mobile-e2e-iroh"], ["AzChat", "AzCompanion", "AzMeet", "AzSelfTest"])   # AzSelfTest: QA only, and its LAN row uses iroh
         self.assertIn("plan --e2e", self.text)
         for name in ("mobile-e2e", "mobile-iroh"):
             self.assertNotIn(name, "\n".join(l for l in self.text.splitlines() if not l.lstrip().startswith("#")))
