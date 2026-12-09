@@ -6,6 +6,7 @@
 //! | [`header`] | the 24 bytes every sealed file starts with: magic and kind, format version, suite id, key id |
 //! | [`suite`] | the suite table and the ONE file that names a primitive crate |
 //! | [`keys`] | the drop key pair, and the public half a server is given |
+//! | [`keyfile`] | the secret half sealed under a key the caller names, as the drive keeps it |
 //! | [`seal`] | [`seal::seal`] and [`seal::open`]: the two calls of the role `drop.seal` |
 //! | [`plain`] | what is inside a drop: one JSON line (when, which folder, flags), then the message |
 //! | [`handover`] | the files two programs pass to each other: spool names, the ack, the drive's key record |
@@ -23,6 +24,7 @@ pub mod entropy;
 pub mod error;
 pub mod handover;
 pub mod header;
+pub mod keyfile;
 pub mod keys;
 pub mod plain;
 pub mod seal;
@@ -32,6 +34,7 @@ pub use entropy::{Entropy, EntropyError, OsEntropy, Seeded};
 pub use error::DropError;
 pub use handover::{Ack, DropPublicRecord, ErrNote};
 pub use header::Header;
+pub use keyfile::KeyFile;
 pub use keys::{DropPublic, DropSecret};
 pub use plain::{DropMeta, Folder};
 pub use seal::{open, peek_header, seal};
@@ -41,6 +44,8 @@ pub use suite::SUITE_HYBRID_1024;
 mod handover_tests;
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod keyfile_tests;
 #[cfg(test)]
 mod keys_tests;
 #[cfg(test)]

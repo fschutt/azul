@@ -34,6 +34,9 @@ base64 = "0.22"
 unicode-normalization = "0.1"
 # The Azlin nodes' error codes (`x-azlin-error`), one enum the apps and the services share.
 azlin-contract = { path = "../azlin-contract" }
+# The hybrid drop of the drive's own mail server (src/crypto/hybrid_drop.rs): the sealed envelope, the drop key
+# pair and its key file. The one crate that names the primitives for it; plain Rust, no libazul.
+azlin-drop = { path = "../azlin-drop", optional = true }
 # Only for `AzulTransport` (feature `azul`), which sends the requests through
 # azul's `HttpRequestConfig`. The apps turn it on; the unit tests need no
 # libazul.
@@ -199,6 +202,7 @@ encryption = [
     "dep:aes-gcm",
     "dep:hkdf",
     "dep:toml",
+    "dep:azlin-drop",
 ]
 # The drive index's query cache (search, largest, recent, totals) in a local SQLite.
 index-cache = ["encryption", "dep:turso", "dep:aegis"]

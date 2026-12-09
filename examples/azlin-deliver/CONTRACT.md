@@ -41,8 +41,12 @@ azdrive print-unit | version
 - Output is `KEY=value` lines on stdout. Diagnostics for an operator go to stderr as `azdrive: <sentence>`. The app never shows stderr: it maps `AZ-ERROR` codes to its own words.
 - `version` prints `azlin-deliver 0.1.0` (first line) and `SUITES=5` `RULES=1`. `azdrive version` prints `azdrive 0.1.0` and `LINK=1`.
 - Exit: `0` done. `1` failed while running. `2` a file is refused (nothing changed). `64` usage. `75` try later (the storage or Stalwart did not answer; `once` only).
+- `run` never exits because a file is missing or refused. The units start before `rules.json` exists, so waiting is the normal first minute: the status says `waiting` and the code, and the program looks again after the poll time (20 seconds).
+- `once` prints `NOTICED SEALED VERIFIED DELETED SKIPPED` (`azdrive`: `UPLOADED ACKED FAILED`) and then `AZ-WAITING=<code>` or one `AZ-ERROR=<code>` per problem.
+- `status` prints `STATE=none` before the first pass. The keys of a mailbox are `MBX.<mbx8>.<KEY>`.
 - `check` ends with one of `AZ-STATE=unchanged` (files valid, and with `--online` everything answers), `AZ-STATE=needed` (the file is not there) or `AZ-STATE=drift` followed by one `AZ-DRIFT=<code>` line per problem. Exit `0` for `unchanged`, `2` otherwise.
-- Codes (stable, the app owns the words): `rules-missing`, `rules-bad:<field>`, `rules-too-big`, `link-missing`, `link-bad:<field>`, `drop-suite-unknown:<n>`, `drop-key-bad`, `delete-without-rule`, `credentials-expired`, `jmap-down:<mbx>`, `jmap-denied:<mbx>`, `storage-down`, `storage-denied`, `spool-full`, `disk-low`, `message-too-large`. `<mbx>` is the first 8 hex digits of SHA-256 of the address (the journal and the codes never hold an address).
+- `check` prints `AZ-MISSING=<code>` for every file that is not there yet, then the verdict. A file that is there and wrong is `drift`, even when another file is missing.
+- Codes (stable, the app owns the words). Files: `rules-missing`, `rules-too-big`, `rules-bad:<field>`, `link-missing`, `link-bad:<field>`, `drop-suite-unknown:<n>`, `drop-key-bad`, `delete-without-rule`, `credentials-missing`, `credentials-expired`. Stalwart: `jmap-down:<mbx>`, `jmap-denied:<mbx>`, `jmap-refused:<mbx>:<type>`, `jmap-protocol:<why>:<mbx>`, `password-missing:<mbx>`, `password-bad:<mbx>`. Storage: `storage-down`, `storage-denied`, `storage-full`, `storage-readonly`, `clock-skew`. Files of the spool: `readback-mismatch`, `readback-size`, `file-too-large`, `file-empty`, `spool-read`, `spool-write`, `ack-bad:<name>`, `ack-mismatch:<name>`, `ack-without-file:<name>`. Limits: `spool-full`, `disk-low`, `message-too-large`, `download-failed:<mbx>`, `download-size:<mbx>`. `<mbx>` is the first 8 hex digits of SHA-256 of the address (the journal and the codes never hold an address).
 
 ## 3. `/etc/azlin/drive.json` (the `Drive` step writes it)
 
@@ -56,8 +60,10 @@ azdrive print-unit | version
   "drop": { "suite": 5, "key_id": "<32 hex>", "public": "<base64 of the 1600-byte public bundle>" } }
 ```
 
-- `drop` is the drive's PUBLIC drop key (the audit's header, suite 5 today). The server never holds the secret half and never holds the team key. `key_id` must equal the first 16 bytes of SHA-384 over the bundle, or the file is refused (`link-bad:drop.key_id`).
-- The credential is the drive's own. `credentials_file` (same shape as `credentials`) is read again before every pass, so whoever refreshes the 12 hour credentials rewrites one file. `credentials_expire` (unix seconds, optional) makes `status` and `check` say `credentials-expired` before the storage does.
+- `drop` is the drive's PUBLIC drop key (the audit's header, suite 5 today). The server never holds the secret half and never holds the team key. `key_id` is the first 16 bytes of SHA-384 over the suite id (2 bytes, big endian) and the bundle. A file with another `key_id` is refused (`link-bad:drop.key_id`).
+- The credential is the drive's own. `credentials` may be `null` when `credentials_file` is set. The file has the shape of `credentials` and may carry its own `expire`. It is read again before every pass, so whoever refreshes the 12 hour credentials rewrites one file. `expire` of the file, else `credentials_expire`, makes `status` and `check` say `credentials-expired` before the storage does. `azdrive` then waits and goes on when the file is new.
+- `endpoint` is `https://...`, or `http://` on this computer (tests). Anything else is `link-bad:endpoint`: a signed request never goes over plain text.
+- A `version` above what the build reads is refused (`link-bad:version`, `rules-bad:version`). The program does not guess.
 - Unknown keys are kept by the app and ignored by the programs. A suite the program does not know is `drop-suite-unknown:<n>`: `azlin-deliver` seals nothing and deletes nothing (fail closed).
 
 ## 4. `/etc/azlin/rules.json` (the `SyncRule` step writes it)
@@ -82,7 +88,8 @@ azdrive print-unit | version
 - `delete_after_sync`: default `true` when the drive is linked (the app writes it). `delay_seconds`: 0 to 30 days; more is cut to 30 days and `status` says so. The delay counts from the read-back.
 - `backlog`: `undecided` (old mail is neither copied nor deleted), `copy` (old mail is copied, kept on the server), `copy_delete` (copied, then deleted like new mail; needs `delete_after_sync: true`, else `delete-without-rule`). The app asks once and writes the answer. New mail follows `delete_after_sync` at once.
 - Which mail: the Inbox and the Junk folder (JMAP roles `inbox`, `junk`). Moves and flag changes made later are not synced in the first release.
-- Caps (a value over its cap is cut with `status` saying so, never a crash): file 1 MiB, mailboxes 1000, `poll_seconds` 5 to 3600, `max_message_bytes` up to 64 MiB. A message over `max_message_bytes` stays on the server and is counted as `skipped`.
+- `password_file` holds one line. A trailing line break is not part of the password. The file is read before every connection.
+- Caps (a value over its cap is cut with `status` saying so, never a crash): file 1 MiB, mailboxes 1000, `poll_seconds` 5 to 3600, `spool_max_bytes` 16 MiB to 1 TiB, `max_message_bytes` up to 64 MiB less 4096 bytes (the sealed file is capped at 64 MiB). A message over `max_message_bytes` stays on the server and is counted as `skipped`.
 
 ## 5. The hand-over: the spool
 
@@ -95,14 +102,17 @@ azdrive print-unit | version
 | `<name>.err` | azdrive | JSON `{"code","at","tries"}`: why it is not done (informational) |
 
 - `azdrive` never deletes a `.azx`. `azlin-deliver` reads an `.ack`, hashes its own `.azx` again, compares size and sha256, writes `verified` to the journal and only then removes both files.
+- An ack whose hash or size differs from the program's own hash of its file is not believed: the ack is removed, `azdrive` uploads and checks again, and `ack-mismatch` is reported.
 - A message is deleted from Stalwart only if: the journal shows `verified`, the delay since then has passed, the rule says so (the backlog rule for old mail), no `hold` flag is set, and `drive.json` still names a suite this version knows. A message that is not verified is never deleted.
+- Without `delete_after_sync` a verified message stays on the server and counts as `kept`. When the user turns the rule on later, the messages that are already verified are deleted after their delay.
+- A sealed file that the journal knows and the spool lost (someone removed it) is sealed again under a new name when the program starts. An ack that no journal line knows is counted (`foreign_acks`) and removed after 7 days.
 - The same message sealed twice (a lost journal) gets two names; the device files both under the same name (`<received>-<hash>.eml`), so there is no duplicate in the mail folder.
 - Limits: the spool is capped by `spool_max_bytes` and by `min_free_bytes` of free disk. At the cap `azlin-deliver` stops reading and the mail stays in Stalwart (`spool-full` / `disk-low` in `status`). `azdrive` skips a file over 64 MiB (`.err`) and sweeps temp files older than one day.
 
 ## 6. State files (read by the app over SSH)
 
-- `/var/lib/azlin/state/journal.jsonl`: one line per step of a message: `{"t":unix,"m":"<mbx8>","e":"<jmap id>","h":"<hash8>","s":"seen|sealed|uploaded|verified|deleted|kept|skipped|failed","o":"<name>"}`. No subject, no address. Rotates at 32 MiB (the old file is kept as `journal-<unix>.jsonl`, the new one starts with the open items).
-- `deliver-status.json` and `azdrive-status.json`, rewritten every pass: counts per mailbox (`seen sealed uploaded verified waiting deleted kept skipped failed`), `spool_files`, `spool_bytes`, `oldest_unverified_age`, `next_delete_at`, `held`, `jmap` (`ok|denied|down`), `drop_suite`, `drop_key_id`, `unreachable_since` (storage), `last_error` (a code), `credentials_expire`. `status --json` prints both as one object. The Health line "storage not reachable for N hours" is `now - unreachable_since`.
+- `/var/lib/azlin/state/journal.jsonl`: one line per step of a message (and, for a mailbox, `baseline`, `cursor`, `bpos`, `bdone`): `{"t":unix,"m":"<mbx8>","e":"<jmap id>","h":"<hash8>","s":"seen|sealing|sealed|verified|deleted|skipped|failed","o":"<name>"}`. No subject, no address. Rotates at 32 MiB (the old file is kept as `journal-<unix>.jsonl`, the new one starts with the open items).
+- `deliver-status.json` and `azdrive-status.json`, rewritten every pass: counts per mailbox (`seen sealed verified deleted kept skipped failed`: `verified` waits for its delay, `kept` is verified and stays), `spool_files`, `spool_bytes`, `oldest_unverified_age`, `next_delete_at`, `held`, `jmap` (`ok|denied|down`), `drop_suite`, `drop_key_id`, `unreachable_since` (storage), `last_error` (a code), `credentials_expire`. `status --json` prints both as one object. The Health line "storage not reachable for N hours" is `now - unreachable_since`.
 - `hold` (all mailboxes) or `hold.<mbx8>`: while the file exists nothing is deleted. `azlin-deliver hold` and `release` make and remove it.
 
 ## 7. What the loopback tests and the end-to-end prove

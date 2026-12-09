@@ -344,3 +344,49 @@ pub fn open_payload(
         .map(Zeroizing::new)
         .map_err(|_| DropError::Auth)
 }
+
+/// Bytes of the key a key file is sealed under.
+pub const WRAP_KEY_LEN: usize = 32;
+
+/// `plaintext` sealed under `key` (XChaCha20-Poly1305): the nonce, drawn from `ent`, and the sealed
+/// bytes with their tag. The key file of [`crate::keyfile`] is the one caller.
+///
+/// # Errors
+///
+/// [`DropError::Entropy`], [`DropError::Auth`] (the cipher refused).
+pub fn wrap(
+    key: &[u8; WRAP_KEY_LEN],
+    aad: &[u8],
+    plaintext: &[u8],
+    ent: &mut dyn Entropy,
+) -> Result<([u8; NONCE_LEN], Vec<u8>), DropError> {
+    let mut nonce = [0u8; NONCE_LEN];
+    ent.fill(&mut nonce).map_err(|_| DropError::Entropy)?;
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.as_slice()));
+    let sealed = cipher
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+        .map_err(|_| DropError::Auth)?;
+    Ok((nonce, sealed))
+}
+
+/// What [`wrap`] sealed.
+///
+/// # Errors
+///
+/// [`DropError::Truncated`] for a nonce of the wrong length, [`DropError::Auth`] for another key,
+/// other associated data or a changed byte.
+pub fn unwrap(
+    key: &[u8; WRAP_KEY_LEN],
+    nonce: &[u8],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, DropError> {
+    if nonce.len() != NONCE_LEN {
+        return Err(DropError::Truncated);
+    }
+    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.as_slice()));
+    cipher
+        .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad })
+        .map(Zeroizing::new)
+        .map_err(|_| DropError::Auth)
+}
