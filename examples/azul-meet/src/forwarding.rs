@@ -567,6 +567,7 @@ pub(crate) fn receive_item(
         // A connection waiting for its signed announcement: what it says about itself is kept
         // for when it is confirmed (`settle_pending`); its media is not taken.
         let about_itself = routes::decode_sync(bytes).is_some()
+            || transcript::decode_consent(bytes).is_some()
             || matches!(video_wire::decode_message(bytes), Some(Message::Control(_)))
             || matches!(
                 audio::decode_control(bytes),
@@ -592,6 +593,12 @@ pub(crate) fn receive_item(
     }
     if let Some(sync) = routes::decode_sync(bytes) {
         return apply_sync(s, conn, sync);
+    }
+    // A device's consent to be transcribed: only a peer that is connected to this one says it (it is not passed on).
+    if event.kind == IrohEventKind::Message {
+        if let Some(kind) = transcript::decode_consent(bytes) {
+            return transcribe::on_consent(s, sender, kind);
+        }
     }
     match video_wire::decode_message(bytes) {
         Some(Message::Packet(header, payload)) => {

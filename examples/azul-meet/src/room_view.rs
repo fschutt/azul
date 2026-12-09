@@ -307,6 +307,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
     s.remotes.clear();
     s.pending.clear();
     drop_audio(s, None);
+    s.transcription.leave();
     s.packetizer.reset();
     s.opus_framer.reset();
     for out in s.video_out.values_mut() {

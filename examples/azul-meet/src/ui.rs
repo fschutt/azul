@@ -177,6 +177,8 @@ pub(crate) struct RoomPage {
     pub before_join: u32,
     /// "Room key 3, held by the 2 members now."
     pub key_line: String,
+    /// The notes of the room: whether they are being written, how it went, and their first lines.
+    pub notes: crate::write_notes::View,
 }
 
 /// One section of the statistics panel: a title and its lines.
@@ -287,6 +289,8 @@ pub(crate) struct SettingsView {
     pub identity: String,
     /// The On-device AI page's state (azul-appkit `ai_page`): the models, their downloads, the two settings.
     pub ai: RefAny,
+    /// "Let others transcribe my voice".
+    pub transcribe_me: bool,
 }
 
 /// Everything the window shows.
@@ -361,6 +365,8 @@ pub(crate) struct CallView {
     pub link_strength: nav::Strength,
     /// The battery (`None` where the device has none): the level, whether it charges, low power mode.
     pub battery: Option<BatteryView>,
+    /// The transcript of the call: the button, the banner, the question of the room.
+    pub transcribe: crate::transcribe::View,
 }
 
 /// The battery as the status slot shows it.
@@ -539,6 +545,13 @@ pub(crate) struct Actions {
     pub direct_cancel: ButtonOnClickCallbackType,
     pub direct_accept: ButtonOnClickCallbackType,
     pub direct_decline: ButtonOnClickCallbackType,
+    /// The transcript: the call bar's and the Preview's button, the answers to the room's question, the setting "Let others
+    /// transcribe my voice", and the room view's "Write notes".
+    pub transcribe: ButtonOnClickCallbackType,
+    pub transcribe_allow: ButtonOnClickCallbackType,
+    pub transcribe_decline: ButtonOnClickCallbackType,
+    pub transcribe_me: CheckBoxOnToggleCallbackType,
+    pub write_notes: ButtonOnClickCallbackType,
 }
 
 // ==== Styles: structure and the few colours of their own (video tiles are dark in both modes) ====
@@ -654,7 +667,7 @@ pub(crate) fn notice_bar(view: &CallView, data: &RefAny, actions: &Actions) -> O
         && view.notice == l10n::t_text(&crate::data_tree::no_server_notice());
     let notice = if said_below { "" } else { view.notice.as_str() };
     if notice.is_empty() && open.is_none() {
-        return None;
+        return crate::ui_transcribe::with_rows(None, view, data, actions);
     }
     let mut bar = Dom::create_div()
         .with_id(ids::NOTICE_BAR)
@@ -669,7 +682,7 @@ pub(crate) fn notice_bar(view: &CallView, data: &RefAny, actions: &Actions) -> O
                 .with_css("flex-shrink: 0; margin-right: 4px;"),
         );
     }
-    Some(bar)
+    crate::ui_transcribe::with_rows(Some(bar), view, data, actions)
 }
 
 /// A `<span>` of `s` in `css`.
@@ -1153,14 +1166,33 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, shar
         );
     }
     buttons = buttons.with_child(
+        Button::create(label("azmeet-write-notes"))
+            .with_on_click(data.clone(), actions.write_notes)
+            .dom()
+            .with_id(ids::WRITE_NOTES),
+    );
+    buttons = buttons.with_child(
         Button::with_type(label("azmeet-leave-room"), ButtonType::Danger)
             .with_on_click(data.clone(), actions.room_leave)
             .dom()
             .with_id(ids::ROOM_LEAVE),
     );
-    facts
+    let mut facts = facts
         .with_child(link_row_with(&page.link, page.copied, data, actions.room_copy, ids::ROOM_COPY, share))
-        .with_child(buttons)
+        .with_child(buttons);
+    if !page.notes.status.is_empty() {
+        facts = facts.with_child(text(&page.notes.status, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_STATUS));
+    }
+    if !page.notes.excerpt.is_empty() {
+        let mut excerpt = Dom::create_div()
+            .with_id(ids::NOTES_EXCERPT)
+            .with_css("display: flex; flex-direction: column; gap: 2px; padding-top: 4px;");
+        for line in &page.notes.excerpt {
+            excerpt = excerpt.with_child(text(line, "font-size: 0.8125rem; overflow-wrap: anywhere;"));
+        }
+        facts = facts.with_child(excerpt);
+    }
+    facts
 }
 
 /// Behind the participants' (?): the room's members with their safety codes ("Mark verified") and,
@@ -1335,6 +1367,8 @@ pub(crate) enum BarControl {
     Deafen,
     View,
     Drop,
+    /// Starts and stops the transcript of the call (`controls` puts it before Leave; not in [`bar_controls`]).
+    Transcribe,
     Leave,
 }
 
@@ -1361,12 +1395,21 @@ pub(crate) fn can_share_screen() -> bool {
     PlatformCapability::screen_capture().available
 }
 
+/// `items` with the transcript's button before Leave (at the end without one), when the call has one.
+pub(crate) fn with_transcribe(mut items: Vec<BarControl>, shown: bool) -> Vec<BarControl> {
+    if shown {
+        let at = items.iter().position(|item| *item == BarControl::Leave).unwrap_or(items.len());
+        items.insert(at, BarControl::Transcribe);
+    }
+    items
+}
+
 /// The call's controls bar: the microphone and the camera, sharing, deafening, the view, and
 /// Leave (the settings are the gear at the top right). On a phone it is one row of icons, each a
 /// finger's size, that never wraps.
 pub(crate) fn controls(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let phone = view.frame.phone;
-    let items = bar_controls(can_share_screen(), view.in_room, view.video_debug);
+    let items = with_transcribe(bar_controls(can_share_screen(), view.in_room, view.video_debug), view.transcribe.shown);
     let css = if phone {
         "display: flex; flex-direction: row; flex-wrap: nowrap; align-items: center; \
          justify-content: space-evenly; padding: 8px 4px;"
@@ -1412,6 +1455,13 @@ fn desktop_button(view: &CallView, item: BarControl, data: &RefAny, actions: &Ac
             actions.view,
         ),
         BarControl::Drop => control(&t("azmeet-drop-packet"), ids::DROP, false, data, actions.drop_packet),
+        BarControl::Transcribe => control(
+            &crate::ui_transcribe::button_words(view.transcribe.on),
+            ids::TRANSCRIBE,
+            view.transcribe.on,
+            data,
+            actions.transcribe,
+        ),
         BarControl::Leave => Button::with_type(label("azmeet-leave"), ButtonType::Danger)
             .with_on_click(data.clone(), actions.leave)
             .dom()
@@ -1460,6 +1510,13 @@ fn phone_button(view: &CallView, item: BarControl, data: &RefAny, actions: &Acti
             actions.view,
         ),
         BarControl::Drop => ("delete", t("azmeet-drop-packet"), ids::DROP, ButtonType::Default, actions.drop_packet),
+        BarControl::Transcribe => (
+            "subtitles",
+            crate::ui_transcribe::button_words(view.transcribe.on),
+            ids::TRANSCRIBE,
+            if view.transcribe.on { ButtonType::Primary } else { ButtonType::Default },
+            actions.transcribe,
+        ),
         BarControl::Leave => ("call_end", t("azmeet-leave"), ids::LEAVE, ButtonType::Danger, actions.leave),
     };
     Button::with_type("", kind)
@@ -2198,7 +2255,15 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
             text(&s.recordings, "font-size: 0.8125rem;"),
         ))
         .with_child(kit::note("azmeet-recording-note"));
-    let ai = azul_appkit::ai_page::content(&s.ai);
+    // Above the models: whether the others may write down this side's voice (nothing leaves their devices).
+    let ai = Dom::create_div()
+        .with_css("display: flex; flex-direction: column;")
+        .with_child(kit::row(
+            "azmeet-transcribe-me",
+            check(s.transcribe_me, ids::TRANSCRIBE_ME, data, actions.transcribe_me),
+        ))
+        .with_child(kit::note("azmeet-transcribe-me-note"))
+        .with_child(azul_appkit::ai_page::content(&s.ai));
     [audio_video, meetings, recording, ai]
         .into_iter()
         .enumerate()

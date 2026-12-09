@@ -200,9 +200,9 @@ pub(crate) fn read_history(s: &mut MeetState, info: &mut CallbackInfo, app: RefA
 /// <n>`, the messages the file held; one the meeting server still has is listed once), the
 /// people it met join the record; then the files are written whole.
 pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let Some((meeting, chat, record)) = msg
+    let Some((meeting, chat, record, transcript)) = msg
         .downcast_ref::<store::Earlier>()
-        .map(|e| (e.meeting.clone(), e.chat.clone(), e.record.clone()))
+        .map(|e| (e.meeting.clone(), e.chat.clone(), e.record.clone(), e.transcript.clone()))
     else {
         return Update::DoNothing;
     };
@@ -238,6 +238,8 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
             }
         }
     }
+    // The transcript of the earlier visit: the lines of this one follow it.
+    transcribe::earlier_read(s, &meeting, transcript.as_deref());
     flush_files(s, &mut info);
     Update::RefreshDom
 }

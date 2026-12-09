@@ -17,6 +17,25 @@ use serde::Serialize;
 pub const KIND_TRANSCRIPTION_ON: u8 = 10;
 /// The control message "this device does not".
 pub const KIND_TRANSCRIPTION_OFF: u8 = 11;
+
+/// The control message of a device that lets the others transcribe its voice (`on`), or no longer
+/// does: one byte, the kind. An old AzMeet reads it as a message of no known kind and drops it
+/// (the connection stays), and a device that never sends it is never transcribed.
+#[must_use]
+pub fn encode_consent(on: bool) -> Vec<u8> {
+    vec![if on { KIND_TRANSCRIPTION_ON } else { KIND_TRANSCRIPTION_OFF }]
+}
+
+/// The kind of a consent message ([`KIND_TRANSCRIPTION_ON`] or [`KIND_TRANSCRIPTION_OFF`]), `None` for any other bytes.
+/// Bytes after the kind are left alone: a later version may add some.
+#[must_use]
+pub fn decode_consent(bytes: &[u8]) -> Option<u8> {
+    match bytes.first() {
+        Some(&kind) if kind == KIND_TRANSCRIPTION_ON || kind == KIND_TRANSCRIPTION_OFF => Some(kind),
+        _ => None,
+    }
+}
+
 /// Characters of one utterance; a longer one is cut.
 pub const MAX_UTTERANCE_CHARS: usize = 2_000;
 /// Characters of a speaker's name in the file.
@@ -79,6 +98,17 @@ impl Consent {
             None => self.me,
             Some(o) => self.agreed.contains(o),
         }
+    }
+
+    /// Whether this device's own voice may be transcribed.
+    #[must_use]
+    pub fn me(&self) -> bool {
+        self.me
+    }
+
+    /// The origins that said yes, in order.
+    pub fn agreed(&self) -> impl Iterator<Item = &str> {
+        self.agreed.iter().map(String::as_str)
     }
 
     /// Whether anyone's voice, mine included, may be transcribed now: the call shows its banner while this is true.

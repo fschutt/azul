@@ -26,6 +26,14 @@
 //!   connected and over which path, the pictures and the audio of each origin (count, size, pitch,
 //!   level), mute and camera state, the bytes of each connection, and when each first happened. A
 //!   proof run of two to four processes asks every one of them; it changes nothing.
+//! - `azmeet_transcript` `{"agreed": ["Anna"], "me": false, "writing": true, "problem": false}`: the
+//!   transcript of the demo call as the window shows it: who let the others transcribe their voice
+//!   (the call's own people by name; `me` is this device's setting), whether this device writes, and
+//!   whether no recognizer takes the call's sound. No stream is started and no sound is given to
+//!   anything.
+//! - `azmeet_write_notes` `{"room": "release-night"}`: the room view's "Write notes" on a made-up
+//!   transcript and the room's chat (a run keeps no files): the notes are written on a thread and the
+//!   view says so and shows their first lines.
 
 use super::*;
 
@@ -39,12 +47,14 @@ pub const OP_TAB: &str = "azmeet_tab";
 pub const OP_PANEL: &str = "azmeet_panel";
 pub const OP_RESET: &str = "azmeet_reset";
 pub const OP_CALL_REPORT: &str = "azmeet_call_report";
+pub const OP_TRANSCRIPT: &str = "azmeet_transcript";
+pub const OP_WRITE_NOTES: &str = "azmeet_write_notes";
 
 /// How many tabs the ribbon has: File, Home, Call, View.
 pub(crate) const TAB_COUNT: u64 = 4;
 
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 8] = [
+static OPS: [(&str, &str); 10] = [
     (OP_LOAD_SAMPLE, "put five sample rooms (two meetings and three chat rooms, with made-up people and messages) into the rooms of this device"),
     (OP_OPEN_ROOM, "open a room's view: {\"room\": \"release-night|design|support|none\", \"live\": false}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
@@ -53,7 +63,25 @@ static OPS: [(&str, &str); 8] = [
     (OP_PANEL, "what the Preview shows in a call: {\"panel\": \"chat|people|statistics|closed\"}"),
     (OP_RESET, "leave the call, the room, the settings and the sheet: the state of a start (the sample rooms stay)"),
     (OP_CALL_REPORT, "what this participant saw of the call: the peers, their pictures and audio, mute and camera state, bytes and times (read only)"),
+    (OP_TRANSCRIPT, "the transcript of the demo call as the window shows it: {\"agreed\": [\"Anna\"], \"me\": false, \"writing\": true, \"problem\": false}"),
+    (OP_WRITE_NOTES, "write the notes of a sample room from a made-up transcript and its chat: {\"room\": \"release-night\"}"),
 ];
+
+/// What was said in the sample meeting, as `transcript.jsonl` has it: made up, with the cues the key sentences pick by.
+const SAMPLE_TRANSCRIPT: &str = concat!(
+    r#"{"t0_us":2000000,"t1_us":7000000,"speaker":"Anna","text":"We decided to publish the release on Thursday after the sizes check."}"#,
+    "\n",
+    r#"{"t0_us":8000000,"t1_us":12000000,"speaker":"Bernd","text":"I will check the sizes and send the report before the tag."}"#,
+    "\n",
+    r#"{"t0_us":13000000,"t1_us":17000000,"speaker":"Dario","text":"I'll look into the website deploy that is queued behind it."}"#,
+    "\n",
+    r#"{"t0_us":18000000,"t1_us":21000000,"speaker":"Carla","text":"Are the release notes already in the shared folder?"}"#,
+    "\n",
+    r#"{"t0_us":22000000,"t1_us":26000000,"speaker":"Anna","text":"Not sure yet whether the font change blocks the deploy."}"#,
+    "\n",
+    r#"{"t0_us":27000000,"t1_us":31000000,"speaker":"Bernd","text":"Let's go with the plain Thursday date and tell everyone today."}"#,
+    "\n",
+);
 
 /// A sample room: its id (the op's name for it), code, kind, the people besides this device (device
 /// id, name), the lines (the member who wrote it: 0 is this device, 1.. the people), the unread count.
@@ -206,7 +234,33 @@ fn reset(s: &mut MeetState) {
     s.room_copied = false;
     s.notice = Text::default();
     s.asked_link = None;
+    s.transcription = transcribe::Transcription::new();
+    s.transcribe_me = false;
+    s.transcribe_answers = transcribe::Answers::default();
+    s.notes.clear();
     s.sidebar = ui_frame::initial_sidebar(s.form, ui_frame::touch_platform());
+}
+
+/// The transcript of the demo call as the window shows it: the people called `agreed` let the others transcribe their voice, this
+/// device's own voice too when `me`, this device writes when `writing`, and `problem` says that no recognizer takes the sound. No
+/// stream runs. The names of the people that are in the call and agreed are returned.
+fn show_transcript(s: &mut MeetState, agreed: &[String], me: bool, writing: bool, problem: bool) -> Vec<String> {
+    let keys: Vec<(u64, String)> = s.remotes.iter().map(|r| (r.key, name_of(s, r.key))).collect();
+    let mut found = Vec::new();
+    for (key, name) in keys {
+        let yes = agreed.iter().any(|a| a.eq_ignore_ascii_case(&name));
+        s.transcription.peer_consent(
+            key,
+            if yes { transcript::KIND_TRANSCRIPTION_ON } else { transcript::KIND_TRANSCRIPTION_OFF },
+        );
+        if yes {
+            found.push(name);
+        }
+    }
+    s.transcribe_me = me;
+    transcribe::sync_consent(s);
+    s.transcription.show(writing, problem);
+    found
 }
 
 /// The panel an op names.
@@ -377,6 +431,28 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         // A read: nothing changed, so no rebuild of the window follows.
         OP_CALL_REPORT => {
             return answer(&serde_json::json!({ "success": true, "report": call_proof::report(&s) }));
+        }
+        OP_TRANSCRIPT => {
+            let flag = |key: &str| args.get(key).and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let agreed: Vec<String> = args
+                .get("agreed")
+                .and_then(serde_json::Value::as_array)
+                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let found = show_transcript(&mut s, &agreed, flag("me"), flag("writing"), flag("problem"));
+            let banner = transcribe::view(&s).banner;
+            answer(&serde_json::json!({ "success": true, "agreed": found, "banner": banner }))
+        }
+        OP_WRITE_NOTES => {
+            let which = if text("room").is_empty() { String::from("release-night") } else { text("room") };
+            match s.chats.get(&which).map(|chat| store::chat_lines(chat.messages())) {
+                Some(chat) => {
+                    let inputs = write_notes::Inputs::Texts { transcript: SAMPLE_TRANSCRIPT.to_string(), chat: Some(chat) };
+                    write_notes::begin(&mut s, &mut info, data.clone(), &which, Some(inputs));
+                    answer(&serde_json::json!({ "success": true, "room": which }))
+                }
+                None => failed("there is no such room: load the sample first"),
+            }
         }
         OP_PANEL => match panel_of(&text("panel")) {
             Some(panel) => {
