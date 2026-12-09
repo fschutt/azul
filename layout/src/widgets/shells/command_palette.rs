@@ -78,6 +78,13 @@ pub const ROW_LABEL_CLASS: &str = "__azul-native-command-palette-row-label";
 pub const ROW_SHORTCUT_CLASS: &str = "__azul-native-command-palette-row-shortcut";
 /// The "no matching commands" line.
 pub const EMPTY_CLASS: &str = "__azul-native-command-palette-empty";
+/// The line under a list that holds more matches than it shows.
+pub const MORE_CLASS: &str = "__azul-native-command-palette-more";
+
+/// The most rows the list builds. The rows of a list are laid out on every rebuild (every key typed in the field): the
+/// outline of a big source file has thousands, and half a second a key is too long. The rest is reached by typing: the
+/// query narrows the list, and a line under it says how many matches it does not show.
+pub const MAX_ROWS: usize = 100;
 
 /// Callback invoked when a command is run: its index in the table.
 ///
@@ -717,7 +724,9 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
     if !palette.is_open {
         return Dom::create_div().with_class(AzString::from_const_str(CLOSED_CLASS));
     }
-    let matching = palette.matching();
+    let mut matching = palette.matching();
+    let hidden = matching.len().saturating_sub(MAX_ROWS);
+    matching.truncate(MAX_ROWS);
     let ShellCommandPalette {
         commands,
         query,
@@ -760,6 +769,14 @@ pub(crate) fn build(palette: ShellCommandPalette, look: &ShellLook) -> Dom {
             row(&commands[*command_index], *command_index, row_index, &shared, look)
         })
         .collect();
+    let mut rows = rows;
+    if hidden > 0 {
+        rows.push(
+            text(AzString::from(alloc::format!("{hidden} more matches: type to narrow the list")))
+                .with_class(AzString::from_const_str(MORE_CLASS))
+                .with_css_props(part(LABEL_BASE, &look.palette_empty)),
+        );
+    }
     let list = if rows.is_empty() {
         Dom::create_div()
             .with_class(AzString::from_const_str(LIST_CLASS))
@@ -892,6 +909,38 @@ mod command_palette_tests {
             .dom();
         assert!(tc::find_all(&none, ROW_CLASS).is_empty());
         assert!(tc::find(&none, EMPTY_CLASS).is_some());
+    }
+
+    #[test]
+    fn a_list_builds_at_most_max_rows_and_says_how_many_matches_it_leaves_out() {
+        let many: Vec<ShellPaletteCommand> =
+            (0..MAX_ROWS + 37).map(|i| ShellPaletteCommand::create(AzString::from(alloc::format!("Item {i}")))).collect();
+        let dom = ShellCommandPalette::create()
+            .with_commands(ShellPaletteCommandVec::from_vec(many.clone()))
+            .with_open(true)
+            .with_theme(UiTheme::Flat)
+            .dom();
+        assert_eq!(tc::find_all(&dom, ROW_CLASS).len(), MAX_ROWS, "no more rows than the cap");
+        let more = tc::find(&dom, MORE_CLASS).expect("the line about the rest");
+        assert!(matches!(
+            more.children.as_ref()[0].root.get_node_type(),
+            NodeType::Text(s) if s.as_ref().as_str() == "37 more matches: type to narrow the list"
+        ));
+        // A query that leaves few matches shows all of them and no line.
+        let narrow = ShellCommandPalette::create()
+            .with_commands(ShellPaletteCommandVec::from_vec(many))
+            .with_query(AzString::from("item 12"))
+            .with_open(true)
+            .with_theme(UiTheme::Flat)
+            .dom();
+        assert!(tc::find_all(&narrow, ROW_CLASS).len() < MAX_ROWS);
+        assert!(tc::find(&narrow, MORE_CLASS).is_none());
+        // Exactly the cap: all shown, no line.
+        let exact: Vec<ShellPaletteCommand> =
+            (0..MAX_ROWS).map(|i| ShellPaletteCommand::create(AzString::from(alloc::format!("Item {i}")))).collect();
+        let dom = ShellCommandPalette::create().with_commands(ShellPaletteCommandVec::from_vec(exact)).with_open(true).with_theme(UiTheme::Flat).dom();
+        assert_eq!(tc::find_all(&dom, ROW_CLASS).len(), MAX_ROWS);
+        assert!(tc::find(&dom, MORE_CLASS).is_none());
     }
 
     #[test]
