@@ -315,3 +315,43 @@ azforge-files-diff-cut = Der Diff dieser Datei ist länger als das, was hier ste
 azforge-files-cut = Nur die ersten { $count } Dateien werden gezeigt.
 azforge-thread-outdated = Veraltet: der Code, um den es geht, hat sich geändert
 azforge-thread-resolved = Erledigt
+
+## Commits und ein Commit (Bilder 05 und 06)
+azforge-date =
+    { $month ->
+        [1] { $day }. Jan. { $year }
+        [2] { $day }. Feb. { $year }
+        [3] { $day }. Mär. { $year }
+        [4] { $day }. Apr. { $year }
+        [5] { $day }. Mai { $year }
+        [6] { $day }. Jun. { $year }
+        [7] { $day }. Jul. { $year }
+        [8] { $day }. Aug. { $year }
+        [9] { $day }. Sep. { $year }
+        [10] { $day }. Okt. { $year }
+        [11] { $day }. Nov. { $year }
+       *[12] { $day }. Dez. { $year }
+    }
+azforge-commits-title = Commits
+azforge-commits-on = Commits am { $day }
+azforge-commits-all-users = Alle Personen
+azforge-commits-any-time = Gesamter Zeitraum
+azforge-commits-last-day = Letzte 24 Stunden
+azforge-commits-last-week = Letzte 7 Tage
+azforge-commits-last-month = Letzte 30 Tage
+azforge-commits-search = Nachrichten, Autoren, Hashes suchen
+azforge-commits-search-go = Suchen
+azforge-commits-copy = Commit-ID kopieren
+azforge-commits-browse = Dateien ansehen
+azforge-commits-empty = Dieser Branch hat keine Commits.
+azforge-commits-no-match = Kein Commit passt zu den Filtern.
+azforge-commit-title = Commit
+azforge-commit-back = Zurück zu den Commits
+azforge-commit-missing = Dieser Commit wurde nicht gefunden.
+azforge-commit-authored = { $author } hat { $when } geschrieben
+azforge-commit-parent = Eltern
+azforge-commit-id = Commit
+azforge-commit-checks-passed = { $count -> [one] 1 Prüfung bestanden *[other] { $count } Prüfungen bestanden }
+azforge-commit-checks-failed = { $count -> [one] 1 Prüfung fehlgeschlagen *[other] { $count } Prüfungen fehlgeschlagen }
+azforge-commit-checks-running = { $count -> [one] 1 Prüfung läuft *[other] { $count } Prüfungen laufen }
+azforge-commit-summary = Gezeigt { $files -> [one] wird 1 geänderte Datei *[other] werden { $files } geänderte Dateien } mit { $add -> [one] 1 Ergänzung *[other] { $add } Ergänzungen } und { $del -> [one] 1 Löschung *[other] { $del } Löschungen }

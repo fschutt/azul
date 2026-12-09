@@ -7,6 +7,8 @@
 //! - [`ago`]: "2 hours ago", "yesterday", "3 weeks ago", from two times.
 //! - [`change`]: the inner tabs of a pull request: commits, checks, files with diffs.
 //! - [`code`]: the Code tab (branch, latest commit, files, README, About).
+//! - [`commits`], [`commit`] and [`day`]: the commits of a branch with their filters, one commit
+//!   with its diffs, and the calendar days of the list's headers.
 //! - [`errors`]: the sentence for each way a call can fail.
 //! - `preview` (feature `preview`): a window that shows the views on the stand-in GitHub.
 //! - [`items`]: the Issues and Pull requests lists.
@@ -25,6 +27,9 @@ pub mod add;
 pub mod ago;
 pub mod change;
 pub mod code;
+pub mod commit;
+pub mod commits;
+pub mod day;
 pub mod errors;
 mod l10n;
 pub mod items;

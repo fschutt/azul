@@ -39,6 +39,8 @@ use crate::{
     add::{add_dom, AddView, Choice, Found, Step},
     change::{ChangeParts, PrTab},
     code::{code_dom, parent_of, CodeView},
+    commit::{commit_dom, load_commit, CommitRequest, CommitView},
+    commits::{commits_dom, load_commits, CommitsRequest, CommitsView, Since},
     items::{items_dom, load_items, ItemsRequest, ItemsView},
     loader::{load_code, CodeRequest},
     page::{load_page, page_dom, PageRequest, PageView},
@@ -47,8 +49,10 @@ use crate::{
 };
 
 /// The screens `--screen` takes; the first is the default.
-pub static SCREENS: [&str; 13] = [
+pub static SCREENS: [&str; 15] = [
     "code",
+    "commits",
+    "commit",
     "issues",
     "pulls",
     "issue",
@@ -96,6 +100,10 @@ static SAMPLE_ORGS: [&str; 3] = ["acme", "platform-team", "acme-labs"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Screen {
     Code,
+    /// The commits of the branch shown.
+    Commits,
+    /// One commit (`Preview::commit_sha`).
+    Commit,
     Issues,
     Pulls,
     /// One issue (its number).
@@ -116,6 +124,11 @@ struct Preview {
     rev: Option<String>,
     path: String,
     code: CodeView,
+    commits: CommitsView,
+    commit: CommitView,
+    /// The commit the Commit screen shows, and what was typed in the commits search field.
+    commit_sha: String,
+    commit_search: String,
     items: ItemsView,
     page: PageView,
     actions: ActionsView,
@@ -175,6 +188,8 @@ fn sample_found() -> Vec<Found> {
 
 fn screen_of(name: &str) -> Screen {
     match name {
+        "commits" => Screen::Commits,
+        "commit" => Screen::Commit,
         "issues" => Screen::Issues,
         "pulls" => Screen::Pulls,
         "issue" => Screen::Issue(412),
@@ -198,6 +213,30 @@ impl Preview {
             rev: None,
             path: String::new(),
             code: empty_view(),
+            commits: CommitsView {
+                source: live_source(loaded_ms),
+                rev: String::new(),
+                branches: Vec::new(),
+                tags: Vec::new(),
+                commits: Vec::new(),
+                checks: std::collections::BTreeMap::new(),
+                next_page: None,
+                user: None,
+                since: Since::Any,
+                search: String::new(),
+                loading: true,
+                error: None,
+            },
+            commit: CommitView {
+                source: live_source(loaded_ms),
+                sha: String::new(),
+                detail: None,
+                checks: Vec::new(),
+                loading: true,
+                error: None,
+            },
+            commit_sha: String::from("a3f9c1d"),
+            commit_search: String::new(),
             items: ItemsView {
                 source: live_source(loaded_ms),
                 kind: ItemKind::Issue,
@@ -276,6 +315,30 @@ impl Preview {
                     now_ms: self.loaded_ms,
                 };
                 self.code = load_code(&mut provider, &request);
+            }
+            Screen::Commits => {
+                // The filters the person set stay while the list is read again.
+                let (user, since, search) = (self.commits.user.take(), self.commits.since, std::mem::take(&mut self.commits.search));
+                let request = CommitsRequest {
+                    repo,
+                    rev: self.rev.clone(),
+                    page: 1,
+                    source: live_source(self.loaded_ms),
+                    now_ms: self.loaded_ms,
+                };
+                self.commits = load_commits(&mut provider, &request);
+                self.commits.user = user;
+                self.commits.since = since;
+                self.commits.search = search;
+            }
+            Screen::Commit => {
+                let request = CommitRequest {
+                    repo,
+                    sha: self.commit_sha.clone(),
+                    source: live_source(self.loaded_ms),
+                    now_ms: self.loaded_ms,
+                };
+                self.commit = load_commit(&mut provider, &request);
             }
             Screen::Issues | Screen::Pulls => {
                 let kind = if self.screen == Screen::Issues { ItemKind::Issue } else { ItemKind::Change };
@@ -359,7 +422,7 @@ fn empty_view() -> CodeView {
 }
 
 /// What a click does in the preview.
-fn handle(app: &mut RefAny, action: Action, _info: &mut CallbackInfo) -> Update {
+fn handle(app: &mut RefAny, action: Action, info: &mut CallbackInfo) -> Update {
     let Some(mut preview) = app.downcast_mut::<Preview>() else {
         return Update::DoNothing;
     };
@@ -368,11 +431,54 @@ fn handle(app: &mut RefAny, action: Action, _info: &mut CallbackInfo) -> Update 
         match field {
             Field::Host => preview.host = text.expose().to_string(),
             Field::Token => preview.token = text,
+            Field::CommitSearch => preview.commit_search = text.expose().to_string(),
         }
         return Update::DoNothing;
     }
     match action {
         Action::Tab(RepoTab::Code) => preview.screen = Screen::Code,
+        Action::OpenCommits => preview.screen = Screen::Commits,
+        Action::OpenCommit(sha) => {
+            preview.commit_sha = sha;
+            preview.screen = Screen::Commit;
+        }
+        Action::SetCommitUser(user) => {
+            preview.commits.user = user;
+            return Update::RefreshDom;
+        }
+        Action::SetCommitSince(since) => {
+            preview.commits.since = since;
+            return Update::RefreshDom;
+        }
+        Action::ApplyCommitSearch => {
+            preview.commits.search = preview.commit_search.clone();
+            return Update::RefreshDom;
+        }
+        Action::MoreCommits => {
+            let Some(page) = preview.commits.next_page else {
+                return Update::DoNothing;
+            };
+            let mut provider = preview.provider();
+            let request = CommitsRequest {
+                repo: RepoPath::new("acme", "payments-api"),
+                rev: Some(preview.commits.rev.clone()),
+                page,
+                source: preview.commits.source.clone(),
+                now_ms: preview.loaded_ms,
+            };
+            let more = load_commits(&mut provider, &request);
+            preview.commits.append(more);
+            return Update::RefreshDom;
+        }
+        Action::CopySha(sha) => {
+            info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(&sha, false));
+            return Update::DoNothing;
+        }
+        Action::BrowseAt(sha) => {
+            preview.rev = Some(sha);
+            preview.path = String::new();
+            preview.screen = Screen::Code;
+        }
         Action::Tab(RepoTab::Issues) => preview.screen = Screen::Issues,
         Action::Tab(RepoTab::Pulls) => preview.screen = Screen::Pulls,
         Action::Tab(RepoTab::Actions) => preview.screen = Screen::Actions,
@@ -484,7 +590,7 @@ fn tab_row(selected: RepoTab, bound: &Bound) -> Dom {
 /// The tab a screen belongs to; `None` for the screens of the options.
 fn tab_of(screen: Screen) -> Option<RepoTab> {
     match screen {
-        Screen::Code => Some(RepoTab::Code),
+        Screen::Code | Screen::Commits | Screen::Commit => Some(RepoTab::Code),
         Screen::Issues | Screen::Issue(_) => Some(RepoTab::Issues),
         Screen::Pulls | Screen::Pull(_) => Some(RepoTab::Pulls),
         Screen::Actions => Some(RepoTab::Actions),
@@ -507,6 +613,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             format!("{} / {}", guard.code.repo.owner, guard.code.repo.name),
             code_dom(&guard.code, now, wide, &bound),
         ),
+        Screen::Commits => (String::from("acme / payments-api"), commits_dom(&guard.commits, now, wide, &bound)),
+        Screen::Commit => (String::from("acme / payments-api"), commit_dom(&guard.commit, now, wide, &bound)),
         Screen::Issues | Screen::Pulls => (String::from("acme / payments-api"), items_dom(&guard.items, now, wide, &bound)),
         Screen::Issue(_) | Screen::Pull(_) => (String::from("acme / payments-api"), page_dom(&guard.page, now, wide, &bound)),
         Screen::Actions => (String::from("acme / payments-api"), actions_dom(&guard.actions, now, wide, &bound)),
