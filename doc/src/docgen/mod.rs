@@ -5,6 +5,7 @@ pub mod apps;
 pub mod blog;
 pub mod blog_header;
 pub mod diagram;
+pub mod display_p3;
 pub mod embed;
 pub mod example_block;
 pub mod notify;
@@ -1004,10 +1005,8 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
       <meta name='keywords' content='gui, rust, user interface'>
 
       {theme_boot}
-      <link rel='preload' as='font' href='{base_url}/fonts/EBGaramond-Variable.woff2' \
-         type='font/woff2' crossorigin='anonymous'>
-      <link rel='preload' as='font' href='{base_url}/fonts/GrenzeGotisch-Variable.woff2' \
-         type='font/woff2' crossorigin='anonymous'>
+      <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
+         type='font/ttf' crossorigin='anonymous'>
       <link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
@@ -1184,8 +1183,7 @@ pub fn azlin_theme_toggle() -> &'static str {
         </button>"##
 }
 
-/// Head tags for docs pages: fonts (Grenze Gotisch / EB Garamond / Fira Sans
-/// + Red Hat Mono), favicon, prism theme, search css, flora.css +
+/// Head tags for docs pages: fonts (Calmet, Red Hat Mono), favicon, prism theme, search css, flora.css +
 ///   azul-docs.css (linked in debug, inlined in prod - same rule as the /ui
 ///   landing).
 pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
@@ -1219,10 +1217,8 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
       <meta name='keywords' content='gui, rust, user interface'>
 
       {theme_boot}
-      <link rel='preload' as='font' href='{base_url}/fonts/EBGaramond-Variable.woff2' \
-         type='font/woff2' crossorigin='anonymous'>
-      <link rel='preload' as='font' href='{base_url}/fonts/GrenzeGotisch-Variable.woff2' \
-         type='font/woff2' crossorigin='anonymous'>
+      <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
+         type='font/ttf' crossorigin='anonymous'>
       <link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
@@ -1231,6 +1227,7 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
       {anchor_link}
       <!-- TEMPORARY doc-review tool (remove this line + azul-review.js in a later release) -->
       <script defer src='{base_url}/azul-review.js'></script>
+      <script defer src='{base_url}/docs-justify.js'></script>
     ",
         base_url = base_url,
         css_tag = css_tag,
@@ -1494,7 +1491,6 @@ mod stylesheet_contract {
         ".docs-copy-btn {",
         "STONE RIG",
         "FLORA DESIGN - MOTION",
-        "@keyframes fl-sheen",
         "prefers-reduced-motion",
         // The language picker (moved here from ui-landing.css by the shared-picker commit a4e1553545).
         ".lang-grid button.active,",
@@ -1692,3 +1688,7 @@ mod shipped_tier_tests {
 #[cfg(test)]
 #[path = "nav_once_test.rs"]
 mod nav_once_test;
+
+#[cfg(test)]
+#[path = "site_style_test.rs"]
+mod site_style_test;

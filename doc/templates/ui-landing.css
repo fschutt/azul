@@ -43,7 +43,7 @@ body.ui-landing {
 }
 .ui-hero h1 {
     font-family: var(--font-display);
-    font-size: 62px;
+    font-size: 40.3px;
     font-weight: 500;
     line-height: 1.06;
     letter-spacing: 0.01em;
@@ -131,7 +131,7 @@ body.ui-landing {
     font-family: var(--font-display);
     /* Sized for the half-width intro column (the title no longer spans
        the full container). */
-    font-size: 42px;
+    font-size: 27.3px;
     font-weight: 500;
     line-height: 1.12;
     letter-spacing: 0.015em;
@@ -353,7 +353,7 @@ body.ui-landing {
 }
 .ui-builder h2 {
     font-family: var(--font-display);
-    font-size: 42px;
+    font-size: 27.3px;
     font-weight: 500;
     line-height: 1.12;
     letter-spacing: 0.015em;
@@ -406,16 +406,16 @@ body.ui-landing {
 }
 @media (max-width: 768px) {
     .ui-hero { padding: 104px 0 70px; }
-    .ui-hero h1 { font-size: 42px; }
+    .ui-hero h1 { font-size: 27.3px; }
     .feature-section { padding: 56px 0; }
-    .feature-section h2.feature-title { font-size: 34px; }
+    .feature-section h2.feature-title { font-size: 22.1px; }
     .feature-section .description { font-size: 16px; margin-bottom: 32px; }
     .ui-builder { padding: 56px 0; }
-    .ui-builder h2 { font-size: 34px; }
+    .ui-builder h2 { font-size: 22.1px; }
     .ui-builder .description { font-size: 16px; }
 }
 @media (max-width: 480px) {
-    .ui-hero h1 { font-size: 34px; }
-    .feature-section h2.feature-title { font-size: 28px; }
-    .ui-builder h2 { font-size: 28px; }
+    .ui-hero h1 { font-size: 22.1px; }
+    .feature-section h2.feature-title { font-size: 18.2px; }
+    .ui-builder h2 { font-size: 18.2px; }
 }

@@ -2391,6 +2391,11 @@ fn main() -> anyhow::Result<()> {
                 Err(e) => eprintln!("  [WARN] Redirect-stub generation failed: {}", e),
             }
 
+            // The colours of the finished site in Display P3, with the chroma raised (docgen/display_p3.rs).
+            // The sources keep their sRGB hex values, which the site map tests and the orb read.
+            let p3_files = docgen::display_p3::convert_tree(&root_dir)?;
+            println!("  [OK] colours: {} file(s) written in Display P3", p3_files);
+
             // The size of every picture goes into the markup, so that nothing shifts
             // when a picture loads: the pass works on the finished pages, so the
             // markdown of the guide and the templates need no change. A picture with no

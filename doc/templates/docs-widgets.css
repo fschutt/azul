@@ -68,7 +68,7 @@
     scroll-margin-top: 140px;
 }
 .wg-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
-.wg-head h3 { margin: 0; font-size: 22px; line-height: 1.2; }
+.wg-head h3 { margin: 0; font-size: 14.3px; line-height: 1.2; }
 .wg-head h3 a { color: inherit; text-decoration: none; }
 .wg-head h3 a:hover { text-decoration: underline; }
 .wg-api { margin-left: auto; font-size: 14px; }

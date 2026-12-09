@@ -727,6 +727,33 @@ fn hero_with_media(title: &str, after: &str, media: &str) -> String {
     )
 }
 
+/// The tiles that the apps of the suite have of their own (`doc/templates/patterns/app-<slug>.svg`, one rule
+/// each in `flora.css`). An app that is not in the list takes the tile of the suite.
+pub const APP_TILES: &[&str] = &[
+    "builder", "calculator", "calendar", "clock", "code", "companion", "contacts", "dashboard", "docs",
+    "drive", "erp", "mail", "maps", "meet", "monitor", "music", "news", "notes", "paint", "passwordmanager",
+    "pdf", "photo", "player", "present", "reader", "review", "setup", "sheets", "shells", "tasks", "term",
+    "videocut", "widgets", "workspace",
+];
+
+/// The pattern of the band at the top of a page (`data-tile` of the page, one rule per name in
+/// `flora.css`). Every product has its own ornament, and every app of the suite has a medallion of its
+/// own. The pages of the suite that no app owns (the overview, the questions) have the horns.
+pub fn tile_for(page_id: &str) -> Option<String> {
+    if let Some(slug) = page_id.strip_prefix("app-") {
+        return Some(if APP_TILES.contains(&slug) { format!("app-{slug}") } else { "horns".to_string() });
+    }
+    let tile = match page_id {
+        "workspace" | "workspace-apps" | "workspace-faq" => "horns",
+        "storage" | "storage-releases" | "storage-docs" => "flame",
+        "sdk" | "sdk-docs" => "wreath",
+        "ci" => "vine",
+        "pages" => "rauten",
+        _ => return None,
+    };
+    Some(tile.to_string())
+}
+
 /// Puts `main` into the page shell. `page_id` is the page of the site map that lights the
 /// navigation, and `accent` the color set of the page.
 pub fn shell(title: &str, accent: &str, page_id: &str, main: &str) -> String {
@@ -750,6 +777,7 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
     template
         .replace("@TITLE@", &esc(title))
         .replace("@ACCENT@", accent)
+        .replace("@TILE@", &tile_for(page_id).map(|t| format!(" data-tile=\"{t}\"")).unwrap_or_default())
         .replace("<!-- HEAD -->", &head)
         .replace("<!-- NAV -->", &super::azlin_nav(page_id))
         .replace("<!-- MAIN -->", main)

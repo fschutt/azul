@@ -126,7 +126,7 @@
     border: 1px solid var(--fl-bd, #c6c3bb);
     border-radius: var(--fl-r, 8px);
 }
-.docs-content .fl-notify-inline h2 { margin: 0 0 12px; font-size: 24px; }
+.docs-content .fl-notify-inline h2 { margin: 0 0 12px; font-size: 15.6px; }
 
 .fl-notify-result {
     display: none;

@@ -151,9 +151,10 @@ fn a_page_wears_the_color_of_its_product() {
     let m = map();
     for id in ["ci", "storage", "sdk"] {
         let accent = &m.product(id).unwrap().accent;
+        // the page names its accent, then its band tile (the tile has its own test)
         assert!(
             page(id).starts_with(&format!(
-                "<!DOCTYPE html>\n<html lang=\"en\" data-accent=\"{accent}\">"
+                "<!DOCTYPE html>\n<html lang=\"en\" data-accent=\"{accent}\" data-tile=\""
             )),
             "{id}"
         );
@@ -1024,4 +1025,48 @@ fn only_the_important_sections_of_pages_have_a_diagram_and_the_hero_has_one_pict
     assert!(with >= 1 && with * 2 <= data.features.len(), "diagrams on the important sections only: {with} of {}", data.features.len());
     // the section that shows the user's own steps has no diagram
     assert!(data.features.iter().filter(|f| f.name.contains("Publish from a folder")).all(|f| f.diagram.is_none()));
+}
+
+#[test]
+fn every_product_has_a_tile_of_its_own_and_every_app_a_medallion() {
+    assert_eq!(tile_for("storage").as_deref(), Some("flame"));
+    assert_eq!(tile_for("storage-docs").as_deref(), Some("flame"));
+    assert_eq!(tile_for("sdk").as_deref(), Some("wreath"));
+    assert_eq!(tile_for("ci").as_deref(), Some("vine"));
+    assert_eq!(tile_for("pages").as_deref(), Some("rauten"));
+    assert_eq!(tile_for("workspace-apps").as_deref(), Some("horns"));
+    assert_eq!(tile_for("app-mail").as_deref(), Some("app-mail"));
+    assert_eq!(tile_for("app-passwordmanager").as_deref(), Some("app-passwordmanager"));
+    // an app without a medallion takes the tile of the suite; a page without a band takes none
+    assert_eq!(tile_for("app-nothing-here").as_deref(), Some("horns"));
+    assert_eq!(tile_for("overview"), None);
+    // the tiles of the products are all different
+    let tiles: Vec<_> = ["workspace", "storage", "sdk", "ci", "pages"].iter().map(|p| tile_for(p).unwrap()).collect();
+    for (i, a) in tiles.iter().enumerate() {
+        assert!(!tiles[i + 1..].contains(a), "{tiles:?}");
+    }
+}
+
+#[test]
+fn a_page_names_its_tile_in_the_html_element() {
+    let html = shell("T", "green", "app-mail", "<p>x</p>");
+    assert!(html.contains("<html lang=\"en\" data-accent=\"green\" data-tile=\"app-mail\">"), "{html}");
+    let none = shell("T", "green", "overview", "<p>x</p>");
+    assert!(none.contains("<html lang=\"en\" data-accent=\"green\">"), "{none}");
+    assert!(!none.contains("data-tile"), "{none}");
+}
+
+#[test]
+fn every_tile_has_its_file_and_its_rule_in_the_stylesheet() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let css = std::fs::read_to_string(dir.join("flora.css")).unwrap();
+    let mut names: Vec<String> = ["horns", "flame", "wreath", "vine", "rauten"].iter().map(|s| s.to_string()).collect();
+    names.extend(APP_TILES.iter().map(|a| format!("app-{a}")));
+    for name in &names {
+        assert!(dir.join("patterns").join(format!("{name}.svg")).exists(), "missing tile {name}");
+        assert!(css.contains(&format!("html[data-tile=\"{name}\"]")), "no rule for {name} in flora.css");
+        assert!(css.contains(&format!("/ui/patterns/{name}.svg")), "flora.css never loads {name} from /ui/patterns");
+    }
+    assert!(dir.join("patterns/grain.svg").exists());
+    assert!(dir.join("patterns/fleur.svg").exists());
 }

@@ -2772,6 +2772,45 @@ pub fn copy_static_assets(output_dir: &Path) -> Result<()> {
         fs::copy(fonts_source_dir.join(f), fonts_dir.join(f))?;
     }
 
+    // The type of the site, in the same `@font-face` block: Calmet UI (Source Serif 4 under the SIL OFL, with kerning
+    // added for capital pairs by `scripts/site_style/autokern.py`) and the Kanzlei initials, one font file per letter. A page loads
+    // only the file of the letter it shows (the faces carry a `unicode-range`).
+    for f in ["CalmetUI-Regular.ttf", "CalmetUI-Italic.ttf"] {
+        fs::copy(fonts_source_dir.join(f), fonts_dir.join(f))?;
+    }
+    let kanzlei_dir = fonts_dir.join("kanzlei");
+    fs::create_dir_all(&kanzlei_dir)?;
+    for entry in fs::read_dir(fonts_source_dir.join("kanzlei"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "ttf") {
+            if let Some(name) = path.file_name() {
+                fs::copy(&path, kanzlei_dir.join(name))?;
+            }
+        }
+    }
+
+    // The tiles of the hero bands (stamped brocade, one per product and one per app, and the fleur-de-lis of the UI
+    // framework) and the Knuth-Plass line breaker of the long texts. `scripts/site_style/make_brocade.py` draws the tiles.
+    let patterns_dir = output_dir.join("patterns");
+    fs::create_dir_all(&patterns_dir)?;
+    for entry in fs::read_dir(templates_dir.join("patterns"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "svg") {
+            if let Some(name) = path.file_name() {
+                fs::copy(&path, patterns_dir.join(name))?;
+            }
+        }
+    }
+    let vendor_dir = output_dir.join("vendor");
+    fs::create_dir_all(&vendor_dir)?;
+    for f in ["tex-linebreak.js", "hyphens_en-us.js"] {
+        fs::copy(templates_dir.join("third-party").join(f), vendor_dir.join(f))?;
+    }
+    fs::write(
+        output_dir.join("docs-justify.js"),
+        crate::live_templates::get("docs-justify.js", include_str!("../../templates/docs-justify.js")).as_bytes(),
+    )?;
+
     println!("Static assets copied successfully");
     Ok(())
 }

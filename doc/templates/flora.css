@@ -90,6 +90,51 @@
     src: url('/ui/fonts/RedHatMono-VariableFont_wght.ttf') format('truetype-variations');
 }
 
+/* The type of the site: Calmet UI (Source Serif 4 under the SIL OFL, kerned for capital pairs by
+   scripts/site_style/autokern.py) in two styles. Calmet has no bold: every weight is 400. */
+@font-face {
+    font-family: 'Calmet';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('/ui/fonts/CalmetUI-Regular.ttf') format('truetype');
+}
+@font-face {
+    font-family: 'Calmet';
+    font-style: italic;
+    font-weight: 400;
+    font-display: swap;
+    src: url('/ui/fonts/CalmetUI-Italic.ttf') format('truetype');
+}
+
+/* The red initial of a long text: one font file per letter, a page loads the one it shows. */
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-A.ttf') format('truetype'); unicode-range: U+0020, U+0041; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-B.ttf') format('truetype'); unicode-range: U+0020, U+0042; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-C.ttf') format('truetype'); unicode-range: U+0020, U+0043; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-D.ttf') format('truetype'); unicode-range: U+0020, U+0044; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-E.ttf') format('truetype'); unicode-range: U+0020, U+0045; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-F.ttf') format('truetype'); unicode-range: U+0020, U+0046; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-G.ttf') format('truetype'); unicode-range: U+0020, U+0047; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-H.ttf') format('truetype'); unicode-range: U+0020, U+0048; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-I.ttf') format('truetype'); unicode-range: U+0020, U+0049; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-J.ttf') format('truetype'); unicode-range: U+0020, U+004A; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-K.ttf') format('truetype'); unicode-range: U+0020, U+004B; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-L.ttf') format('truetype'); unicode-range: U+0020, U+004C; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-M.ttf') format('truetype'); unicode-range: U+0020, U+004D; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-N.ttf') format('truetype'); unicode-range: U+0020, U+004E; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-O.ttf') format('truetype'); unicode-range: U+0020, U+004F; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-P.ttf') format('truetype'); unicode-range: U+0020, U+0050; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Q.ttf') format('truetype'); unicode-range: U+0020, U+0051; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-R.ttf') format('truetype'); unicode-range: U+0020, U+0052; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-S.ttf') format('truetype'); unicode-range: U+0020, U+0053; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-T.ttf') format('truetype'); unicode-range: U+0020, U+0054; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-U.ttf') format('truetype'); unicode-range: U+0020, U+0055; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-V.ttf') format('truetype'); unicode-range: U+0020, U+0056; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-W.ttf') format('truetype'); unicode-range: U+0020, U+0057; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-X.ttf') format('truetype'); unicode-range: U+0020, U+0058; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Y.ttf') format('truetype'); unicode-range: U+0020, U+0059; }
+@font-face { font-family: 'Kanzlei Initialen'; font-display: block; src: url('/ui/fonts/kanzlei/Kanzlei-Initialen-Z.ttf') format('truetype'); unicode-range: U+0020, U+005A; }
+
 :root {
     color-scheme: light;
 
@@ -266,7 +311,7 @@
        ====================================================================== */
     --fl-ease:      cubic-bezier(0.25, 0.46, 0.45, 0.94);
     --fl-ease-out:  cubic-bezier(0.22, 0.61, 0.36, 1);
-    --fl-dur-slow:  1.2s;
+    --fl-dur-slow:  0.35s;
     --fl-dur:       0.42s;
     --fl-dur-fast:  0.14s;
 
@@ -288,18 +333,17 @@
     --color-gold-dark: #776B49;
     --color-navy:      var(--fl-ink);
 
-    /* Three hands, three jobs. Garamond is for RUNNING TEXT and nothing
-       else; chrome and headings belong to the Grenze family so the whole
-       site reads as one piece. */
-    --font-serif:   'EB Garamond', Georgia, 'Times New Roman', serif;
-    --font-display: 'Grenze Gotisch', 'Grenze', Georgia, serif;
-    --font-ui:      'Grenze', 'EB Garamond', Georgia, serif;
-    /* Every label set in capitals uses Garamond. Grenze is a fine text face
-       but its capitals do not hold at UI sizes - they read as decoration
-       rather than as a label. If a rule says all-small-caps, it says
-       --font-caps. */
-    --font-caps:    'EB Garamond', Georgia, 'Times New Roman', serif;
-    --font-sans:    'Grenze', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    /* Three hands, three jobs: running text, display, chrome. Since the move to
+       Calmet all of them are one family; the tokens stay, so a page can still
+       say which job a text has. */
+    --font-serif:   'Calmet', Georgia, 'Times New Roman', serif;
+    --font-display: 'Calmet', Georgia, 'Times New Roman', serif;
+    --font-ui:      'Calmet', Georgia, 'Times New Roman', serif;
+    /* Every label set in capitals says --font-caps. */
+    --font-caps:    'Calmet', Georgia, 'Times New Roman', serif;
+    --font-sans:    'Calmet', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    /* the red of the initial of a long text, in Display P3 where the screen has it */
+    --fl-dropcap:   #A8121F;
     --font-mono:    'Red Hat Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -559,7 +603,7 @@ h3, h4, h5, h6 {
 
 /* Global h2 sizing - smaller than before */
 h2 {
-    font-size: 42px;
+    font-size: 27.3px;
 }
 
 /* Underline for tel and mailto links */
@@ -1211,7 +1255,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .hero h1 {
     font-family: var(--font-display);
-    font-size: 62px;
+    font-size: 40.3px;
     font-weight: 500;
     line-height: 1.06;
     letter-spacing: 0.01em;
@@ -1279,8 +1323,8 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
      .btn-hero-primary  metal-edged  - a metal border on paper, rare
      .btn-quiet         brass ink    - reads as a note, not a control
 
-   Transitions run on --fl-dur-slow on purpose: light moves across a stone,
-   it does not snap. The depth rig (shafts, bloom, cast shadow) is applied
+   Transitions run on --fl-dur-slow (a third of a second): light moves across a stone,
+   it does not snap, and it does not draw the eye either. The depth rig (shafts, bloom, cast shadow) is applied
    to .btn-primary further down, in one place with every other stone.
    ========================================================================== */
 .btn {
@@ -1315,7 +1359,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 /* `a:hover` is more specific than the ink of a button, and it turned the label
    of a hovered link-button into dark brass on the stone. */
-.btn-primary:hover { color: var(--fl-on-acc); filter: brightness(1.06) drop-shadow(0 0 10px var(--fl-gla)); }
+.btn-primary:hover { color: var(--fl-on-acc); filter: brightness(1.05); }
 .btn-primary:active { filter: brightness(0.94); }
 
 /* -- raised paper: the standard command -- */
@@ -1349,7 +1393,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 }
 
 .btn-hero-primary:hover {
-    filter: brightness(1.06) drop-shadow(0 0 10px rgba(255, 216, 96, 0.55));
+    filter: brightness(1.05);
     color: var(--fl-ink);
 }
 
@@ -1370,7 +1414,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .btn-primary.btn-hero-primary:hover {
     color: var(--fl-on-acc);
-    filter: brightness(1.06) drop-shadow(0 0 12px var(--fl-gla));
+    filter: brightness(1.05);
 }
 
 .btn-hero-secondary {
@@ -1503,7 +1547,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .text-section h2 {
     font-family: var(--font-display);
-    font-size: 38px;
+    font-size: 24.7px;
     font-weight: 600;
     letter-spacing: 0.015em;
     margin-bottom: 32px;
@@ -1603,7 +1647,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .features-section h2 {
     font-family: var(--font-display);
-    font-size: 48px;
+    font-size: 31.2px;
     font-weight: bold;
     letter-spacing: 0.015em;
     margin-bottom: 64px;
@@ -1748,7 +1792,7 @@ a.feature-media {
 }
 
 a.feature-media:hover {
-    filter: brightness(1.06) drop-shadow(0 0 10px var(--fl-gla));
+    filter: brightness(1.04) drop-shadow(0 0 6px var(--fl-gla));
 }
 
 .feature-media img {
@@ -1791,7 +1835,7 @@ a.feature-media:hover {
 
 .feature-card h3 {
     font-family: var(--font-ui);
-    font-size: 28px;
+    font-size: 18.2px;
     font-weight: 600;
     margin-bottom: 16px;
     letter-spacing: -0.01em;
@@ -1863,7 +1907,7 @@ a.feature-media:hover {
 
 .feature-categories-section h2 {
     font-family: var(--font-display);
-    font-size: 38px;
+    font-size: 24.7px;
     font-weight: 600;
     letter-spacing: 0.015em;
     margin-bottom: 56px;
@@ -1907,7 +1951,7 @@ a.feature-media:hover {
 
 .feature-category h3 {
     font-family: var(--font-ui);
-    font-size: 24px;
+    font-size: 15.6px;
     font-weight: 600;
     margin-bottom: 20px;
     letter-spacing: -0.01em;
@@ -1986,7 +2030,7 @@ a.feature-media:hover {
         max-width: 450px;
         position: absolute;
         transform-style: preserve-3d;
-        transition: transform 0.4s ease, box-shadow 0.4s ease;
+        transition: translate 0.25s ease, box-shadow 0.25s ease;
     }
     
     .testimonial-card:nth-child(1) {
@@ -2014,7 +2058,7 @@ a.feature-media:hover {
     }
     
     .testimonial-card:hover {
-        transform: rotateY(0deg) rotateX(0deg) rotateZ(0deg) translateZ(40px);
+        translate: 0 -3px;
         box-shadow: var(--fl-shadow-3);
         z-index: 100;
     }
@@ -2155,7 +2199,7 @@ a.feature-media:hover {
 
 .faq-section h2 {
     font-family: var(--font-display);
-    font-size: 48px;
+    font-size: 31.2px;
     font-weight: bold;
     letter-spacing: 0.015em;
     margin-bottom: 48px;
@@ -2272,7 +2316,7 @@ a.feature-media:hover {
 
 .cta-section h2 {
     font-family: var(--font-display);
-    font-size: 48px;
+    font-size: 31.2px;
     font-weight: bold;
     letter-spacing: 0.015em;
     margin-bottom: 20px;
@@ -2332,7 +2376,7 @@ a.feature-media:hover {
 
 .contact-section h2 {
     font-family: var(--font-display);
-    font-size: 38px;
+    font-size: 24.7px;
     font-weight: 600;
     letter-spacing: 0.015em;
     margin-bottom: 24px;
@@ -2452,7 +2496,7 @@ footer {
     }
     
     .hero h1 {
-        font-size: 42px;
+        font-size: 27.3px;
     }
     
     .hero-subtitle {
@@ -2471,7 +2515,7 @@ footer {
     }
     
     .feature-card h3 {
-        font-size: 22px;
+        font-size: 14.3px;
     }
     
     .categories-grid {
@@ -2513,7 +2557,7 @@ footer {
     .feature-categories-section h2,
     .testimonials-section h2,
     .contact-section h2 {
-        font-size: 30px;
+        font-size: 19.5px;
     }
     
     .google-reviews-stars {
@@ -2529,7 +2573,7 @@ footer {
 
 .blog-index-section h1 {
     font-family: var(--font-display);
-    font-size: 56px;
+    font-size: 36.4px;
     font-weight: 700;
     margin-bottom: 16px;
 }
@@ -2560,7 +2604,7 @@ footer {
 
 .blog-post-preview h3 {
     font-family: var(--font-ui);
-    font-size: 32px;
+    font-size: 20.8px;
     font-weight: 600;
     margin-bottom: 12px;
 }
@@ -2618,7 +2662,7 @@ footer {
 
 .blog-post-header h1 {
     font-family: var(--font-display);
-    font-size: 56px;
+    font-size: 36.4px;
     font-weight: 700;
     margin-bottom: 16px;
 }
@@ -2631,7 +2675,7 @@ footer {
 
 .blog-post-content h1 {
     font-family: var(--font-display);
-    font-size: 36px;
+    font-size: 23.4px;
     font-weight: 600;
     margin-top: 48px;
     margin-bottom: 24px;
@@ -2639,7 +2683,7 @@ footer {
 
 .blog-post-content h2 {
     font-family: var(--font-display);
-    font-size: 28px;
+    font-size: 18.2px;
     font-weight: 600;
     margin-top: 40px;
     margin-bottom: 20px;
@@ -2647,7 +2691,7 @@ footer {
 
 .blog-post-content h3 {
     font-family: var(--font-ui);
-    font-size: 22px;
+    font-size: 14.3px;
     font-weight: 600;
     margin-top: 32px;
     margin-bottom: 16px;
@@ -2692,7 +2736,7 @@ footer {
     }
     
     .hero h1 {
-        font-size: 56px;
+        font-size: 36.4px;
     }
     
     .features-grid.grid-2-1 {
@@ -2872,11 +2916,11 @@ a:hover {
    overflows + has a cramped line-height on phones). ===== */
 h2 { line-height: 1.12; }
 @media (max-width: 768px) {
-    h2 { font-size: 30px; line-height: 1.15; }
+    h2 { font-size: 19.5px; line-height: 1.15; }
     .section-intro { font-size: 1rem; }
 }
 @media (max-width: 600px) {
-    h2 { font-size: 25px; }
+    h2 { font-size: 16.25px; }
 }
 
 
@@ -3446,18 +3490,12 @@ pre[class*="language-"] code {
 }
 
 /* ==========================================================================
-   THE SHEEN
-   Raised faces have no shafts - they are paper, not stone - but they do
-   catch a band of light as the pointer crosses them. One keyframe, run
-   once per hover, so the highlight reads as a reflection rather than a
-   colour change. Same for the lamp and any icon-only control.
+   PAPER FACES
+   Raised paper has no shafts and no sheen: the face keeps still, the edge
+   and the shadow take the hover (see the rules for .btn-secondary above).
+   These carry the box that the lamp, the picker buttons and the cards
+   need to clip and layer their own parts.
    ========================================================================== */
-
-@keyframes fl-sheen {
-    from { transform: translateX(-140%) skewX(-16deg); opacity: 0; }
-    18%  { opacity: 1; }
-    to   { transform: translateX(240%)  skewX(-16deg); opacity: 0; }
-}
 
 .btn-secondary,
 .btn-hero-secondary,
@@ -3469,43 +3507,13 @@ pre[class*="language-"] code {
     isolation: isolate;
 }
 
-.btn-secondary::after,
-.btn-hero-secondary::after,
-.fl-lamp::after,
-.lang-grid button:not(.active)::after,
-.docs-card::after {
-    content: "";
-    position: absolute;
-    top: -20%;
-    bottom: -20%;
-    left: 0;
-    width: 34%;
-    z-index: -1;
-    pointer-events: none;
-    opacity: 0;
-    background: linear-gradient(90deg,
-        rgba(255, 255, 250, 0) 0%,
-        rgba(255, 255, 250, 0.75) 50%,
-        rgba(255, 255, 250, 0) 100%);
-    filter: blur(2px);
-    transform: translateX(-140%) skewX(-16deg);
-}
-
-.btn-secondary:hover::after,
-.btn-hero-secondary:hover::after,
-.fl-lamp:hover::after,
-.lang-grid button:not(.active):hover::after,
-.docs-card:hover::after {
-    animation: fl-sheen 0.85s var(--fl-ease) 1;
-}
-
 /* The lamp's icon turns with the light rather than swapping instantly. */
 .fl-lamp svg {
     transition: transform var(--fl-dur) var(--fl-ease-out),
                 opacity var(--fl-dur) ease;
 }
 .fl-lamp:hover svg {
-    transform: rotate(-14deg) scale(1.06);
+    transform: rotate(-10deg);
 }
 
 /* ==========================================================================
@@ -3683,9 +3691,9 @@ pre[class*="language-"] code {
    ========================================================================== */
 
 :root {
-    --fl-dur-ray:   1.8s;
-    --fl-dur-drift: 2.4s;
-    --fl-dur-bloom: 1.6s;
+    --fl-dur-ray:   0.6s;
+    --fl-dur-drift: 0.6s;
+    --fl-dur-bloom: 0.6s;
 }
 
 /* ---- SUNKEN: the shafts, at the specimen's pace ---- */
@@ -3712,29 +3720,24 @@ pre[class*="language-"] code {
 .feature-category.has-gradient::before {
     /* the specular streak raked across the face, per the specimen */
     background: linear-gradient(115deg,
-        rgba(255, 248, 215, 0) 6%,
-        rgba(255, 248, 215, 0.20) 15%,
-        rgba(255, 248, 215, 0.06) 22%,
-        rgba(255, 248, 215, 0) 32%);
+        rgba(255, 248, 215, 0) 4%,
+        rgba(255, 248, 215, 0.34) 14%,
+        rgba(255, 248, 215, 0.10) 23%,
+        rgba(255, 248, 215, 0) 34%);
     clip-path: none;
     -webkit-mask-image: none;
             mask-image: none;
     filter: blur(1px);
-    opacity: 1;
+    opacity: 0.6;
     inset: 0;
     transform: none;
-    transition: opacity var(--fl-dur-slow) ease-in-out,
-                background var(--fl-dur-slow) var(--fl-ease);
+    transition: opacity var(--fl-dur-slow) ease-out;
 }
 
 .btn-primary:hover::before,
 .feature-card.has-gradient:hover::before,
 .feature-category.has-gradient:hover::before {
-    background: linear-gradient(115deg,
-        rgba(255, 248, 215, 0) 4%,
-        rgba(255, 248, 215, 0.34) 14%,
-        rgba(255, 248, 215, 0.10) 23%,
-        rgba(255, 248, 215, 0) 34%);
+    opacity: 1;
     transform: none;
 }
 
@@ -3956,7 +3959,7 @@ body.nav-open .fl-beta { visibility: hidden; }
     border-radius: var(--fl-r2);
     box-shadow: var(--fl-shadow-1);
 }
-.pf h2 { margin: 0 0 4px; font-size: 24px; }
+.pf h2 { margin: 0 0 4px; font-size: 15.6px; }
 .pf p { margin: 0 0 10px; }
 .pf-status {
     display: inline-block;
@@ -4188,7 +4191,7 @@ a.docs-card:hover {
 }
 .docs-card h4 {
     font-family: var(--font-caps);
-    font-size: 18px;
+    font-size: 11.7px;
     font-weight: 700;
     font-variant: all-small-caps;
     letter-spacing: 0.08em;
@@ -4215,4 +4218,131 @@ a.docs-card:hover {
     color: var(--color-text-light);
     overflow-wrap: anywhere;
     margin: 0;
+}
+
+
+/* ==========================================================================
+   THE TYPE OF THE SITE, THE BANDS, THE RED INITIAL
+   Calmet for everything (the tokens above). Capitals for the headings, in a
+   smaller size (the sizes of the heading rules were scaled by 0.65 when this
+   section came in: capitals are taller than the lower case the old sizes were
+   chosen for). Italic for the line under a title and for every description.
+   Calmet has no bold, so every weight is 400 and emphasis is set in small
+   capitals. These rules come last on purpose and win over the older ones.
+   ========================================================================== */
+* {
+    font-weight: 400 !important;
+    font-synthesis-weight: none;
+}
+strong, b {
+    font-variant-caps: small-caps;
+    letter-spacing: 0.03em;
+}
+h1, h2, h3, h4, h5, h6 {
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    line-height: 1.15;
+    text-wrap: balance;
+}
+/* the names of the API reference are identifiers: they keep their case */
+#api h3, #api h4 {
+    text-transform: none;
+    letter-spacing: 0.01em;
+}
+
+/* the line under a title, and the descriptions: tighter and italic */
+.hero-subtitle, .tagline, .section-subtitle, .docs-lede {
+    line-height: 1.3 !important;
+    font-style: italic;
+    word-spacing: 0.12em;
+}
+:is(.description, .app-feature-text, .app-card-text) :is(p, li) {
+    line-height: 1.36 !important;
+    font-style: italic;
+    word-spacing: 0.12em;
+}
+.faq-answer p { line-height: 1.4 !important; }
+
+/* The red of the initial of a long text. A deep red on the paper, a bright one on the night, and in Display P3
+   where the screen has it. */
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --fl-dropcap: #FF4545; }
+}
+:root[data-theme="dark"] { --fl-dropcap: #FF4545; }
+@supports (color: color(display-p3 1 0 0)) {
+    :root { --fl-dropcap: color(display-p3 0.66 0.02 0.08); }
+    @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) { --fl-dropcap: color(display-p3 1 0.22 0.22); }
+    }
+    :root[data-theme="dark"] { --fl-dropcap: color(display-p3 1 0.22 0.22); }
+}
+
+/* --------------------------------------------------------------------------
+   THE BANDS: stamped brocade.
+   Every product has an ornament of its own and every app of the suite a
+   medallion of its own (`tile_for` in docgen/product_page.rs names the tile
+   in the data-tile attribute of the page). The tile is drawn by
+   scripts/site_style/make_brocade.py: gold ink with a faint light on the
+   lower right rim and a faint shade on the upper left, pressed in very
+   slightly, so that the text on the band keeps its contrast. The grain is a
+   paper noise over the tile. The UI framework keeps the fleur-de-lis, stamped
+   the same way.
+   -------------------------------------------------------------------------- */
+html[data-tile="horns"] { --fl-tile: url("/ui/patterns/horns.svg"); }
+html[data-tile="flame"] { --fl-tile: url("/ui/patterns/flame.svg"); }
+html[data-tile="wreath"] { --fl-tile: url("/ui/patterns/wreath.svg"); }
+html[data-tile="vine"] { --fl-tile: url("/ui/patterns/vine.svg"); }
+html[data-tile="rauten"] { --fl-tile: url("/ui/patterns/rauten.svg"); --fl-tile-size: 16px 26px; }
+html[data-tile="app-builder"] { --fl-tile: url("/ui/patterns/app-builder.svg"); }
+html[data-tile="app-calculator"] { --fl-tile: url("/ui/patterns/app-calculator.svg"); }
+html[data-tile="app-calendar"] { --fl-tile: url("/ui/patterns/app-calendar.svg"); }
+html[data-tile="app-clock"] { --fl-tile: url("/ui/patterns/app-clock.svg"); }
+html[data-tile="app-code"] { --fl-tile: url("/ui/patterns/app-code.svg"); }
+html[data-tile="app-companion"] { --fl-tile: url("/ui/patterns/app-companion.svg"); }
+html[data-tile="app-contacts"] { --fl-tile: url("/ui/patterns/app-contacts.svg"); }
+html[data-tile="app-dashboard"] { --fl-tile: url("/ui/patterns/app-dashboard.svg"); }
+html[data-tile="app-docs"] { --fl-tile: url("/ui/patterns/app-docs.svg"); }
+html[data-tile="app-drive"] { --fl-tile: url("/ui/patterns/app-drive.svg"); }
+html[data-tile="app-erp"] { --fl-tile: url("/ui/patterns/app-erp.svg"); }
+html[data-tile="app-mail"] { --fl-tile: url("/ui/patterns/app-mail.svg"); }
+html[data-tile="app-maps"] { --fl-tile: url("/ui/patterns/app-maps.svg"); }
+html[data-tile="app-meet"] { --fl-tile: url("/ui/patterns/app-meet.svg"); }
+html[data-tile="app-monitor"] { --fl-tile: url("/ui/patterns/app-monitor.svg"); }
+html[data-tile="app-music"] { --fl-tile: url("/ui/patterns/app-music.svg"); }
+html[data-tile="app-news"] { --fl-tile: url("/ui/patterns/app-news.svg"); }
+html[data-tile="app-notes"] { --fl-tile: url("/ui/patterns/app-notes.svg"); }
+html[data-tile="app-paint"] { --fl-tile: url("/ui/patterns/app-paint.svg"); }
+html[data-tile="app-passwordmanager"] { --fl-tile: url("/ui/patterns/app-passwordmanager.svg"); }
+html[data-tile="app-pdf"] { --fl-tile: url("/ui/patterns/app-pdf.svg"); }
+html[data-tile="app-photo"] { --fl-tile: url("/ui/patterns/app-photo.svg"); }
+html[data-tile="app-player"] { --fl-tile: url("/ui/patterns/app-player.svg"); }
+html[data-tile="app-present"] { --fl-tile: url("/ui/patterns/app-present.svg"); }
+html[data-tile="app-reader"] { --fl-tile: url("/ui/patterns/app-reader.svg"); }
+html[data-tile="app-review"] { --fl-tile: url("/ui/patterns/app-review.svg"); }
+html[data-tile="app-setup"] { --fl-tile: url("/ui/patterns/app-setup.svg"); }
+html[data-tile="app-sheets"] { --fl-tile: url("/ui/patterns/app-sheets.svg"); }
+html[data-tile="app-shells"] { --fl-tile: url("/ui/patterns/app-shells.svg"); }
+html[data-tile="app-tasks"] { --fl-tile: url("/ui/patterns/app-tasks.svg"); }
+html[data-tile="app-term"] { --fl-tile: url("/ui/patterns/app-term.svg"); }
+html[data-tile="app-videocut"] { --fl-tile: url("/ui/patterns/app-videocut.svg"); }
+html[data-tile="app-widgets"] { --fl-tile: url("/ui/patterns/app-widgets.svg"); }
+html[data-tile="app-workspace"] { --fl-tile: url("/ui/patterns/app-workspace.svg"); }
+
+html[data-tile] .hero::before {
+    background-color: transparent;
+    -webkit-mask-image: none;
+            mask-image: none;
+    background-image: var(--fl-tile), url("/ui/patterns/grain.svg");
+    background-size: var(--fl-tile-size, 72px 72px), 140px 140px;
+    background-repeat: repeat, repeat;
+    opacity: 0.7;
+}
+.ui-hero::before {
+    background-color: transparent;
+    -webkit-mask-image: none;
+            mask-image: none;
+    background-image: url("/ui/patterns/fleur.svg"), url("/ui/patterns/grain.svg");
+    background-size: 62px 62px, 140px 140px;
+    background-repeat: repeat, repeat;
+    opacity: 0.7;
 }
