@@ -7016,9 +7016,15 @@
                     {
                         "title": "A4 pages when you need them",
                         "text": [
-                            "Switch to the page layout in the View tab. Page breaks and a count of pages are there too."
+                            "Switch to the page layout in the View tab. Page breaks and a count of pages are there too.",
+                            "On a phone the pages scale to the width of the screen."
                         ],
                         "shots": [
+                            {
+                                "scene": "pages",
+                                "device": "mobile",
+                                "alt": "The same plan as a preview of pages, two sheets scaled to the width of the phone."
+                            },
                             {
                                 "scene": "pages",
                                 "device": "desktop",
@@ -7066,6 +7072,10 @@
                     "<!-- shot:desktop:document -->",
                     "",
                     "Start a blank document anytime with Ctrl+N (or Cmd+N on a Mac) and begin typing right away. The status bar at the bottom keeps a live count of your words and pages, and AzWriter protects your work by saving automatically when you switch away and asking before closing a document with unsaved changes.",
+                    "",
+                    "On a phone the ribbon is a band that starts folded, so the page has the whole window. Unfold it to see its tabs.",
+                    "",
+                    "<!-- shot:mobile:band -->",
                     "",
                     "## Formatting, styles and lists",
                     "",
@@ -7201,6 +7211,11 @@
                             "Select a range and the chart pane previews it. Choose line, area, column, stacked column, scatter, pie or donut. Export the chart as PDF."
                         ],
                         "shots": [
+                            {
+                                "scene": "chart",
+                                "device": "mobile",
+                                "alt": "The chart pane on a phone, with the chart of the selected range above its options."
+                            },
                             {
                                 "scene": "chart",
                                 "device": "desktop",
@@ -7380,6 +7395,11 @@
                         "shots": [
                             {
                                 "scene": "sorter",
+                                "device": "mobile",
+                                "alt": "The slides of a deck as a grid of thumbnails on a phone."
+                            },
+                            {
+                                "scene": "sorter",
                                 "device": "desktop",
                                 "alt": "The slides of the deck as a grid of thumbnails."
                             }
@@ -7407,6 +7427,12 @@
                     "<!-- shot:desktop:title -->",
                     "",
                     "Choose from seven ready-made slide layouts whenever you add a new slide, and keep up to eight decks open at once in the sidebar so it is easy to borrow ideas or copy slides between talks. Smooth transitions like fade, push, wipe and morph, along with subtle object animations, bring your slides to life when you present.",
+                    "",
+                    "A slide can hold a list of bullets next to a chart, with the slide list at the left. On a phone the thumbnails of the other slides sit under the slide.",
+                    "",
+                    "<!-- shot:desktop:slide -->",
+                    "",
+                    "<!-- shot:mobile:slide -->",
                     "",
                     "## Adding shapes, pictures and tables",
                     "",
@@ -7850,7 +7876,8 @@
                     "- Your rooms, with unread counts.",
                     "- A direct call to one computer by its address.",
                     "- Rooms and chats are end-to-end encrypted.",
-                    "- Optional recording, local transcripts and meeting summaries sent by mail."
+                    "- Transcripts written on your device, for the voices that allow it, and notes after the call.",
+                    "- Status: planned. Recording a meeting and a summary sent by mail."
                 ],
                 "sections": [
                     {
@@ -7914,6 +7941,39 @@
                                 "alt": "The settings page Audio and Video with the camera, the mirror switch and the video quality."
                             }
                         ]
+                    },
+                    {
+                        "title": "A transcript you allow",
+                        "text": [
+                            "A transcript is written on the device of the person who asks for it. Nothing is sent anywhere.",
+                            "The room asks you once whether the others may transcribe your voice. A banner names the voices that are being transcribed."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "transcribe",
+                                "device": "desktop",
+                                "alt": "A call with the banner that names the voices being transcribed: you, Anna and Bernd."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Models that run on the device",
+                        "text": [
+                            "The On-device AI page lists the models with their size and state. They sort mail and write meeting notes.",
+                            "A model is downloaded only when you ask, and nothing leaves the device. On a phone a large model may be slow or stop, and the page warns you."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "ai",
+                                "device": "mobile",
+                                "alt": "The On-device AI page on a phone: the models in rows, and under the large ones the warning that they may be slow or stop."
+                            },
+                            {
+                                "scene": "ai",
+                                "device": "desktop",
+                                "alt": "The On-device AI page with the models in rows, each with its size and state, and the line that nothing leaves the device."
+                            }
+                        ]
                     }
                 ],
                 "docs": [
@@ -7937,7 +7997,27 @@
                     "",
                     "Inside a meeting, clear controls along the bottom let you mute your microphone, toggle your camera, share your screen, deafen incoming audio or leave the call. Switch between Speaker view, which places whoever is talking front and center, and Gallery view, which gives everyone an equal tile. A side panel beside the video stage lets you view the participant list, send messages in the call chat or check connection statistics without leaving the conversation.",
                     "",
-                    "You can also record sessions, generate local transcripts on your device and receive meeting summaries by email when you want a written record of what was discussed. For quick one-on-one conversations without creating a room or keeping history, Settings also offers a direct call option by address.",
+                    "You can ask for a transcript of the call. It is written on your device, for the voices whose people allowed it. After the call, Write notes turns the key sentences of the call into notes. Recording a meeting and a summary sent by mail are planned. For quick one-on-one conversations without creating a room or keeping history, Settings also offers a direct call option by address.",
+                    "",
+                    "## Transcripts and notes",
+                    "",
+                    "The first time someone asks for a transcript, the room asks you once whether the others may transcribe your voice. Choose Allow or Not now. What is written stays on their devices.",
+                    "",
+                    "<!-- shot:desktop:transcribe-ask -->",
+                    "",
+                    "Notes are written after the call, not during it. The button Write notes lists the key sentences of the call.",
+                    "",
+                    "<!-- shot:desktop:notes -->",
+                    "",
+                    "## On-device AI",
+                    "",
+                    "The models of the On-device AI page run on your device. Before a model is downloaded, a question tells its size and that nothing leaves the device. Choose Download or Cancel. A download can be paused and resumed.",
+                    "",
+                    "<!-- shot:desktop:ai-download -->",
+                    "",
+                    "At the end of the page you can set up another provider with a model and a key. Save key and Test connection check it. Two boxes allow the use of the provider for mail and for meetings.",
+                    "",
+                    "<!-- shot:desktop:ai-providers -->",
                     "",
                     "## Persistent chat rooms",
                     "",
