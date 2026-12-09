@@ -190,6 +190,24 @@ struct SceneData {
     key: String,
     #[serde(default = "yes")]
     strip: bool,
+    /// The bands of the preset that this scene leaves out of its picture, in points, when they are not the platform's.
+    #[serde(default)]
+    crop_top: Option<u32>,
+    #[serde(default)]
+    crop_bottom: Option<u32>,
+}
+
+impl SceneData {
+    /// The height of the picture of this scene: the window of the platform without the bands the scene crops (its own, else the
+    /// platform's). A scene that puts a window on a phone display, or that keeps a band, differs from its platform.
+    fn picture_height(&self, platform: &PlatformData) -> u32 {
+        if self.crop_top.is_none() && self.crop_bottom.is_none() {
+            return platform.picture_height();
+        }
+        let top = self.crop_top.unwrap_or(platform.crop_top);
+        let bottom = self.crop_bottom.unwrap_or(platform.crop_bottom);
+        platform.height.saturating_sub(top + bottom)
+    }
 }
 
 fn data(text: &str) -> Result<Data, String> {
@@ -305,13 +323,14 @@ fn check_against(text: &str, dir: &Path) -> Result<AppScreens, Vec<String>> {
         if screen.file != format!("{}.webp", screen.id) {
             problems.push(format!("{who}: the file is {}, not {}.webp", screen.file, screen.id));
         }
-        if (screen.width, screen.height, screen.scale) != (platform.width, platform.picture_height(), platform.scale)
+        let picture_height = scene.picture_height(platform);
+        if (screen.width, screen.height, screen.scale) != (platform.width, picture_height, platform.scale)
             || screen.pixel_width != screen.width * screen.scale
             || screen.pixel_height != screen.height * screen.scale
         {
             problems.push(format!(
-                "{who}: the size {}x{} at {}x is not the picture of the platform ({}x{} at {}x)",
-                screen.width, screen.height, screen.scale, platform.width, platform.picture_height(), platform.scale
+                "{who}: the size {}x{} at {}x is not the picture of the scene ({}x{} at {}x)",
+                screen.width, screen.height, screen.scale, platform.width, picture_height, platform.scale
             ));
         }
         match fs::read(dir.join(&screen.file)) {

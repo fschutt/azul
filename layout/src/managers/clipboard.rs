@@ -48,7 +48,7 @@ impl ClipboardCut {
     /// The diagnostic a cut is reported with; `variable` names the setting that holds the `limit`
     /// (`AZ_MAX_CLIPBOARD_TEXT` for a read of the clipboard, `AZ_MAX_TEXT_INPUT` for a paste into a field).
     #[must_use]
-    pub fn describe(&self, limit: usize, variable: &str) -> alloc::string::String {
+    pub fn describe(&self, limit: usize, variable: &str) -> String {
         alloc::format!(
             "[azul][clipboard] the clipboard offered {} bytes of text; the first {} are taken (the limit is {} bytes: {}, 0 takes all); the styled and HTML flavours of a cut text are dropped",
             self.offered, self.kept, limit, variable
@@ -99,7 +99,7 @@ pub fn cap_clipboard_text(content: &mut ClipboardContent, max_bytes: usize) -> O
         content.plain_text = kept;
     }
     if plain_cut || runs > max_bytes {
-        content.styled_runs = alloc::vec::Vec::<crate::managers::selection::StyledTextRun>::new().into();
+        content.styled_runs = Vec::<crate::managers::selection::StyledTextRun>::new().into();
     }
     if plain_cut || html > max_bytes {
         content.html = OptionString::None;

@@ -337,7 +337,7 @@ impl<'a> Cloudflare<'a> {
     /// What has to be done for `wanted` in a zone that holds `existing`.
     #[must_use]
     pub fn plan(&self, wanted: &[Expected], existing: &[CfRecord]) -> Vec<Change> {
-        wanted.iter().map(|record| plan_one(record, existing, wanted)).collect()
+        plan_records(wanted, existing)
     }
 
     /// Writes what is not there yet, in one batch. Records that are right are kept; a record of
@@ -464,7 +464,7 @@ pub(crate) fn record_of(value: &Value) -> Option<CfRecord> {
 }
 
 /// `TYPE name` of a record, for lists a person reads.
-fn label_of(record: &Expected) -> String {
+pub(crate) fn label_of(record: &Expected) -> String {
     format!("{} {}", record.kind.label(), record.fqdn)
 }
 
@@ -519,6 +519,14 @@ fn same_value(wanted: &Expected, existing: &CfRecord) -> bool {
         }
         _ => existing.content.trim_end_matches('.').eq_ignore_ascii_case(wanted.value.trim_end_matches('.')),
     }
+}
+
+/// What has to be done for `wanted` in a zone that holds `existing`: the same rules for every
+/// provider. A record that carries no comment of ours is never "ours", so a provider that has no
+/// comments (every one but Cloudflare) only ever says Keep, Create or Conflict.
+#[must_use]
+pub(crate) fn plan_records(wanted: &[Expected], existing: &[CfRecord]) -> Vec<Change> {
+    wanted.iter().map(|record| plan_one(record, existing, wanted)).collect()
 }
 
 /// Records of a name that stand in the way of a wanted one. Roles that may exist only once

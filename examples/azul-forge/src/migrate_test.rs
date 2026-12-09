@@ -316,7 +316,7 @@ fn a_source_with_no_plain_name_is_refused_before_the_forge_is_read() {
     let odd = DrainContext::new(
         ForgeKind::Gitlab,
         "gitlab.com",
-        RepoPath::new("group/sub", "p"),
+        RepoPath::new("group/su b", "p"),
     );
     let mut st = store();
     let err = copy(

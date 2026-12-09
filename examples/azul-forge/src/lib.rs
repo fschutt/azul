@@ -18,6 +18,8 @@
 //!   config lines that make git ask the helper (shown first, written only after a click).
 //! - [`remote_url`] and [`mapping`]: what a git remote names, and which account serves it (one
 //!   function for the app and the git credential helper; never a guess).
+//! - [`connect`]: from a repository to a provider: the account the mapping chose, its first door
+//!   that works (token over HTTPS, then the user's own CLI), or the anonymous public door.
 //! - [`provider`] and [`github`]: what the views ask a forge for, one page at a time, and the
 //!   GitHub REST API mapped to the model.
 //! - [`standin`] (tests and the `testing` feature): a GitHub that answers from made-up data of one
@@ -44,6 +46,11 @@
 //!   a forge stopped.
 //! - [`migrate`]: the dry run (what a copy reads and costs) and the copy itself: read the forge,
 //!   write the packs, the people and the state of the source. It can run again until the cut-over.
+//! - [`gitlab`]: the GitLab REST API (v4) as a provider, with merge requests, discussions on code,
+//!   approvals and pipelines mapped to the same neutral model. `standin::GitlabStandIn` serves the
+//!   same synthetic repository in GitLab's shapes.
+//! - [`offline`]: the copy read back through the same [`provider::Provider`] the host's answers go
+//!   through, so the Issues and Pull requests tabs work after the person left the forge.
 //! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
 //!   through the same spawner as `gh` (a compare-and-swap on every ref, no shell, no prompt).
 //!
@@ -65,6 +72,7 @@ pub mod accounts;
 pub mod algs;
 pub mod caps;
 pub mod cli;
+pub mod connect;
 pub mod credential;
 pub mod diff;
 pub mod drain;
@@ -72,6 +80,7 @@ pub mod error;
 pub mod fold;
 pub mod gitconfig;
 pub mod github;
+pub mod gitlab;
 pub mod gitrepo;
 pub mod hasher;
 pub mod http;
@@ -82,6 +91,7 @@ pub mod mapping;
 pub mod migrate;
 pub mod model;
 pub mod numbers;
+pub mod offline;
 pub mod ops;
 pub mod provider;
 pub mod records;

@@ -739,7 +739,7 @@ pub struct PopupInfo {
     /// The size the engine measured the content to: what the shell sizes a popup window to, and
     /// what an overlay's box is built from. Known for every popup, also one that is a window and
     /// has no `rect` here.
-    pub content_size: azul_core::geom::LogicalSize,
+    pub content_size: LogicalSize,
     /// The overlay is the window's whole top layer (a modal dialog's scrim).
     pub covers_window: bool,
     /// The overlay Escape and the back button close first: the one opened last. Only overlays

@@ -16,6 +16,7 @@
 //! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
 //! | [`rdap`] | RDAP: who holds a name, read from the registry; the pacing of the calls |
 //! | [`upgrade`] | the upgrade card, read only: installed and newest version, system updates, the certificate |
+//! | [`upgrade_run`] | the upgrade itself: look, pause port 25, copy, replace, start, compare with the baseline, and go back by itself when it fails |
 //! | [`zone_net`] | asking the zone's own name servers one by one whether the records are there |
 //! | [`advanced`] | the Advanced page: rows, Copy all, the zone-file text, Check now, the reverse name |
 //! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
@@ -29,6 +30,7 @@
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
+//! | [`providers`] | other providers' DNS with a pasted key (Porkbun, Gandi, Hetzner, GoDaddy, ...): the one frame, the key in the key store, the writer |
 //! | [`move_dns`] | "Let Cloudflare look after your DNS": make the zone, find and copy the old lines, the DNSSEC block, the wait for the name servers, the check |
 //! | [`zone_file`] | a pasted BIND zone file, read and never run, and written again for Cloudflare's import |
 //! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
@@ -60,6 +62,11 @@ pub mod groups_directory;
 pub mod groups_ops;
 pub mod limits;
 pub mod move_dns;
+pub mod provider_godaddy;
+pub mod provider_gandi;
+pub mod provider_hetzner;
+pub mod provider_porkbun;
+pub mod providers;
 pub mod policy;
 pub mod mail_settings;
 pub mod presets;
@@ -74,6 +81,7 @@ pub mod stalwart_plan;
 pub mod stalwart_ssh;
 pub mod timing;
 pub mod upgrade;
+pub mod upgrade_run;
 pub mod words;
 pub mod zone_file;
 pub mod zone_net;

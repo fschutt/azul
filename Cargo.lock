@@ -114,7 +114,6 @@ dependencies = [
  "azul-search",
  "azul-search-index",
  "azul-storage",
- "azul-storage-azul",
  "azul-termkit",
  "chrono",
  "ctor",
@@ -149,7 +148,6 @@ dependencies = [
  "azul-mail-core",
  "azul-pim",
  "azul-storage",
- "azul-storage-azul",
  "base64 0.22.1",
  "chrono",
  "ctor",
@@ -219,7 +217,6 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-storage",
- "azul-storage-azul",
  "serde",
  "serde_json",
 ]
@@ -232,7 +229,6 @@ dependencies = [
  "azul-dll",
  "azul-pim",
  "azul-storage",
- "azul-storage-azul",
  "chrono",
  "encoding_rs",
  "quick-xml 0.41.0",
@@ -308,7 +304,6 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-storage",
- "azul-storage-azul",
  "chrono",
  "serde",
  "serde_json",
@@ -385,7 +380,6 @@ dependencies = [
  "azul-dll",
  "azul-office-core",
  "azul-storage",
- "azul-storage-azul",
  "base64 0.22.1",
  "ctor",
  "pulldown-cmark",
@@ -429,7 +423,6 @@ dependencies = [
  "azul-dll",
  "azul-pim",
  "azul-storage",
- "azul-storage-azul",
  "serde",
  "serde_json",
 ]
@@ -450,7 +443,6 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-storage",
- "azul-storage-azul",
  "azul-workspace-core",
  "azul-workspace-testbeds",
  "serde",
@@ -1283,7 +1275,7 @@ name = "azcloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
- "azul-appkit-config",
+ "azul-appkit",
  "azul-srcgate",
  "azul-storage",
  "base64 0.22.1",
@@ -1317,6 +1309,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]
@@ -1481,6 +1474,13 @@ dependencies = [
  "subtle",
  "thiserror 2.0.20",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-groupkeys"
+version = "0.1.0"
+dependencies = [
+ "azul-crypto",
 ]
 
 [[package]]
@@ -1708,33 +1708,22 @@ name = "azul-appkit"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
- "azul-appkit-config",
+ "azul-core",
+ "azul-css",
  "azul-dll",
  "azul-icons-haiku",
  "azul-localai",
  "azul-office-core",
  "azul-pim",
  "azul-storage",
- "azul-storage-azul",
  "chrono",
  "csv",
  "fluent-syntax",
  "material-icons",
- "serde",
- "serde_json",
- "sysinfo",
-]
-
-[[package]]
-name = "azul-appkit-config"
-version = "0.1.0"
-dependencies = [
- "azul-core",
- "azul-css",
- "azul-storage",
  "minisign-verify",
  "serde",
  "serde_json",
+ "sysinfo",
 ]
 
 [[package]]
@@ -1750,7 +1739,6 @@ dependencies = [
  "azul-mail-core",
  "azul-pim",
  "azul-storage",
- "azul-storage-azul",
  "base64 0.22.1",
  "chrono",
  "dirs",
@@ -2017,7 +2005,6 @@ dependencies = [
  "azlin-cbor",
  "azul-crypto",
  "azul-storage",
- "azul-storage-azul",
  "serde",
  "serde_json",
  "tempfile",
@@ -2277,6 +2264,8 @@ dependencies = [
  "azlin-compress",
  "azlin-contract",
  "azlin-drop",
+ "azul-crypto",
+ "azul-dll",
  "azul-srcgate",
  "base64 0.22.1",
  "blake3",
@@ -2303,14 +2292,6 @@ dependencies = [
  "windows-sys 0.61.2",
  "x25519-dalek 2.0.1",
  "zeroize",
-]
-
-[[package]]
-name = "azul-storage-azul"
-version = "0.1.0"
-dependencies = [
- "azul-dll",
- "azul-storage",
 ]
 
 [[package]]

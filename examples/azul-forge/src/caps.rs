@@ -131,6 +131,18 @@ impl Capabilities {
         caps
     }
 
+    /// The copy in the repository's own refs ([`crate::offline`]): it can be read and nothing
+    /// else, so every flag is `No` and the UI hides the controls. The write flags turn to `Yes`
+    /// when items can be written to the refs (FORGE-13).
+    #[must_use]
+    pub fn offline() -> Self {
+        let mut caps = Capabilities::unknown();
+        for c in ALL {
+            caps.set(c, Cap::No);
+        }
+        caps
+    }
+
     /// The flag of `capability`.
     #[must_use]
     pub fn get(&self, capability: Capability) -> Cap {

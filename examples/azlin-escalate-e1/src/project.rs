@@ -431,9 +431,10 @@ fn enrolled_of(e: tl::EnrolledBy) -> Enrolled {
     }
 }
 
-/// The model's kind of op of a production op name.
-pub fn opkind_of(n: tl::OpName) -> OpKind {
-    match n {
+/// The model's kind of op of a production op name; `None` for the four group ops that sit next to the
+/// table v0 (`group_kind`, `group_rename`, `group_state`, `group_role`): the model has no row for them.
+pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
+    let kind = match n {
         tl::OpName::Genesis => OpKind::Genesis,
         tl::OpName::DeviceAdd => OpKind::DeviceAdd,
         tl::OpName::DeviceRemove => OpKind::DeviceRemove,
@@ -454,7 +455,12 @@ pub fn opkind_of(n: tl::OpName) -> OpKind {
         tl::OpName::Delegate => OpKind::Delegate,
         tl::OpName::Entitlement => OpKind::Entitlement,
         tl::OpName::App => OpKind::App,
-    }
+        tl::OpName::GroupKind
+        | tl::OpName::GroupRename
+        | tl::OpName::GroupState
+        | tl::OpName::GroupRole => return None,
+    };
+    Some(kind)
 }
 
 fn approval_of(a: DeviceApproval) -> DevApproval {
@@ -634,7 +640,19 @@ pub fn project_prod(v: &tl::StateView) -> StateView {
         .iter()
         .map(|d| DelegationRow {
             key: key_of(&d.key, &mut alien),
-            ops: d.ops.iter().map(|n| opkind_of(*n)).collect(),
+            ops: d
+                .ops
+                .iter()
+                .filter_map(|n| {
+                    let kind = opkind_of(*n);
+                    if kind.is_none() {
+                        alien.push(format!(
+                            "a delegation names the op {n}, which the model has no row for"
+                        ));
+                    }
+                    kind
+                })
+                .collect(),
             expires: d.expires,
             granted_by: mem_of(&d.granted_by, &mut alien),
         })

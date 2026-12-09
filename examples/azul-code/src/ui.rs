@@ -54,7 +54,7 @@ use crate::{
     app::{doc_line, AppState, Doc, PanelTab, Side},
     commands, explorer, find_in_files, git_panel, ids, palette, panel,
     panes::Panes,
-    phone, run_panel, terminal,
+    navigate, phone, popup_ops, popup_view, run_panel, terminal,
 };
 
 /// The columns between two tab stops.
@@ -178,6 +178,9 @@ pub fn window(app: &RefAny, st: &AppState) -> Dom {
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; position: relative;",
         )
         .with_child(shell.dom());
+    if let Some(overlay) = popup_view::overlay(app, st) {
+        root.add_child(overlay);
+    }
     if let Some(overlay) = palette::palette(app, st) {
         root.add_child(overlay);
     }
@@ -606,7 +609,7 @@ fn code_view_in(
         .with_accessibility_name(AzString::from(doc.name.as_str()))
         .with_view(view.clone())
         .with_tab_width(TAB_WIDTH)
-        .with_app_keys(AzString::from(st.keymap.app_keys()))
+        .with_app_keys(AzString::from(format!("{} {}", st.keymap.app_keys(), st.popup.keys()).trim()))
         .with_auto_pairs(aids)
         .with_smart_indent(aids)
         .with_match_brackets(aids)
@@ -938,16 +941,20 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
     // cascade and the layout of the whole workbench) was why scrolling the
     // code lagged.
     if event.kind == CodeViewEventKind::Scroll {
+        let mut popup_over = false;
         if let Some(mut st) = data.downcast_mut::<AppState>() {
             if let Some(doc) = st.tabs.active_mut() {
                 doc.view = event.view.clone();
                 // the first line and the first column shown: a pan over a long line moves the second
                 println!("AZCODE_SCROLLED {} {}", event.view.top_line, event.view.left_column);
             }
+            // The popup was set against the lines as they stood: it goes, and the window is built without it.
+            popup_over = st.popup.is_open();
+            popup_ops::after_move(&mut st);
         }
-        return Update::DoNothing;
+        return if popup_over { Update::RefreshDom } else { Update::DoNothing };
     }
-    with_state(&mut data, &mut info, |st, _info, _app| {
+    with_state(&mut data, &mut info, |st, info, app| {
         let compact = st.compact;
         let Some(doc) = st.tabs.active_mut() else {
             return;
@@ -955,6 +962,7 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
         doc.view = event.view.clone();
         if event.kind == CodeViewEventKind::Move {
             println!("AZCODE_CARET {}", doc.caret_label(TAB_WIDTH as usize));
+            popup_ops::after_move(st);
         }
         // A touch of the editor (a caret placed) or a key typed in it: on a phone the editor is being typed into.
         if compact && matches!(event.kind, CodeViewEventKind::Move | CodeViewEventKind::Edit) {
@@ -978,6 +986,9 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
             CodeViewEventKind::Redo => doc.undo_redo(true),
             _ => return,
         }
+        // The text changed: a list is narrowed to what is typed, a card is over.
+        popup_ops::after_edit(st);
+        navigate::text_edited(st, info, app);
         if st.find.open {
             st.refresh_find();
         }

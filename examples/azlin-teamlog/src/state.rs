@@ -30,7 +30,7 @@ use azlin_seams::{
 };
 
 use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
-use crate::groups::{Group, Groups};
+use crate::groups::{Group, GroupFacts, Groups, MemberFacts};
 use crate::members::{Member, MemberState};
 use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, OpName};
 use crate::roles::Role;
@@ -658,6 +658,12 @@ pub struct StateView {
     pub entitlement: Option<EntitlementFacts>,
     /// The escrow openings that wait, in the order of their positions.
     pub pending_escrow_opens: Vec<PendingOpen>,
+    /// The kind, state and end of every group that a `group_kind` or `group_state` entry changed, in
+    /// the order of the ids. A group that is not here is an active department with no end.
+    pub group_facts: Vec<(GroupId, GroupFacts)>,
+    /// The role and the end of every membership that a `group_role` entry changed, in the order of the
+    /// pairs. A membership that is not here is a plain member with no end.
+    pub member_facts: Vec<((GroupId, MemberId), MemberFacts)>,
 }
 
 impl TeamState {
@@ -692,6 +698,16 @@ impl TeamState {
             seal_epoch: self.seal_epoch,
             entitlement: self.entitlement.clone(),
             pending_escrow_opens: self.pending_opens.values().cloned().collect(),
+            group_facts: self
+                .groups
+                .facts_iter()
+                .map(|(group, facts)| (*group, *facts))
+                .collect(),
+            member_facts: self
+                .groups
+                .member_facts_iter()
+                .map(|(pair, facts)| (*pair, *facts))
+                .collect(),
         }
     }
 }

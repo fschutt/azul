@@ -83,6 +83,10 @@ impl Doc {
         } else {
             title
         };
+        // What the parser skipped or guessed, one line each: the status bar only counts them.
+        for warning in pdf.get_warnings().as_slice() {
+            println!("AZPDF_WARNING {}", warning.as_str());
+        }
         let warnings = pdf.get_warnings().as_slice().len();
         let fields = form_fields(&pdf);
         Doc {

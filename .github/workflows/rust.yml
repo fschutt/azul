@@ -1438,6 +1438,12 @@ jobs:
           cargo test -p azul-directory --no-fail-fast 2>&1 | tee azul-directory-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-directory-tests.txt
 
+      - name: Run azlin-groupkeys tests
+        run: |
+          set -o pipefail
+          cargo test -p azlin-groupkeys --no-fail-fast 2>&1 | tee azlin-groupkeys-tests.txt
+          ./scripts/zero_test_guard.sh --strict azlin-groupkeys-tests.txt
+
       - name: Run azul-workspace-core tests
         run: |
           set -o pipefail
@@ -1658,7 +1664,9 @@ jobs:
     # Cloudflare API, Domain Connect providers), the local stack over real sockets. On Linux the install of the mail server
     # runs twice against a real computer, the runner itself over SSH (azworkspace-vmtest), and the second run must change
     # nothing. The same program then installs the program of the mail drive (azdrive, with its two users and two units) from the
-    # published list, from a local file and with a changed file (the local path mode). The binaries of the signing service and of the simulators are kept as artifacts for Linux and macOS arm64.
+    # published list, from a local file and with a changed file (the local path mode). A second program (azworkspace-vmupgrade) installs an old release,
+    # then upgrades it three ways: a new server that breaks after it started, a release that does not exist, and the real one; the app must go back
+    # by itself when it fails, and the mail count must stay. The binaries of the signing service and of the simulators are kept as artifacts for Linux and macOS arm64.
     name: AzWorkspace testbeds (${{ matrix.name }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
@@ -1716,14 +1724,39 @@ jobs:
       - name: The install on a real computer, twice, and the program of the mail drive (Linux)
         if: runner.os == 'Linux'
         run: |
-          set -eu
+          set -euo pipefail
           sudo apt-get update -qq || true
           sudo apt-get install -y openssh-server curl
           sudo systemctl start ssh
           ssh-keygen -q -t ed25519 -N "" -f "$RUNNER_TEMP/vmtest.key"
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           cat "$RUNNER_TEMP/vmtest.key.pub" >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
-          target/release/azworkspace-vmtest "$USER@127.0.0.1" --work "$RUNNER_TEMP/vmtest-work" --key "$RUNNER_TEMP/vmtest.key" --accept-host-key 2>&1 | tee workspace-vmtest.txt
+          # The exit code of the program is the code of the step (a pipe to tee would hide it). The log must end with the
+          # program's own PASS line and no line of it may say FAIL: a step that cannot fail is worse than none.
+          code=0
+          target/release/azworkspace-vmtest "$USER@127.0.0.1" --work "$RUNNER_TEMP/vmtest-work" --key "$RUNNER_TEMP/vmtest.key" --accept-host-key > workspace-vmtest.txt 2>&1 || code=$?
+          cat workspace-vmtest.txt
+          if [ "$code" -ne 0 ]; then echo "::error::azworkspace-vmtest exited with $code"; exit 1; fi
+          if ! grep -qx 'VMTEST-RESULT PASS' workspace-vmtest.txt; then echo "::error::azworkspace-vmtest printed no VMTEST-RESULT PASS line"; exit 1; fi
+          if grep -q '^FAIL ' workspace-vmtest.txt; then echo "::error::azworkspace-vmtest has a FAIL line"; exit 1; fi
+          # a full run checks many things: its log must hold PASS lines, not only the result line
+          test "$(grep -c '^PASS ' workspace-vmtest.txt)" -ge 10
+
+      - name: The upgrade of the mail server on a real computer, with the way back (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          # the firewall is switched on when it can be: the upgrade pauses port 25 in it and opens it again
+          FIREWALL=none
+          sudo apt-get install -y ufw || true
+          if sudo ufw allow 22/tcp >/dev/null 2>&1 && sudo ufw --force enable >/dev/null 2>&1; then FIREWALL=ufw; fi
+          # as for the install above: the exit code, the program's own PASS line, and no FAIL line
+          code=0
+          target/release/azworkspace-vmupgrade "$USER@127.0.0.1" --work "$RUNNER_TEMP/vmupgrade-work" --key "$RUNNER_TEMP/vmtest.key" --accept-host-key --fresh --firewall "$FIREWALL" > workspace-vmupgrade.txt 2>&1 || code=$?
+          cat workspace-vmupgrade.txt
+          if [ "$code" -ne 0 ]; then echo "::error::azworkspace-vmupgrade exited with $code"; exit 1; fi
+          if ! grep -qx 'VMUPGRADE-RESULT PASS' workspace-vmupgrade.txt; then echo "::error::azworkspace-vmupgrade printed no VMUPGRADE-RESULT PASS line"; exit 1; fi
+          if grep -q '^FAIL ' workspace-vmupgrade.txt; then echo "::error::azworkspace-vmupgrade has a FAIL line"; exit 1; fi
 
       - name: Keep the binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1733,8 +1766,10 @@ jobs:
             target/release/azworkspace-signer
             target/release/azworkspace-sim
             target/release/azworkspace-vmtest
+            target/release/azworkspace-vmupgrade
             workspace-testbeds-tests.txt
             workspace-vmtest.txt
+            workspace-vmupgrade.txt
           if-no-files-found: warn
           retention-days: 30
 

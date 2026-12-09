@@ -206,7 +206,7 @@ pub fn serve_tls(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
 /// Panics if the test certificate fails to load or no loopback port can be bound.
 #[must_use]
 pub fn serve_tls_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Receiver<Seen>) {
-    serve(cert, protocol, rustls_rustcrypto::provider(), None)
+    serve(cert, protocol, rustls_rustcrypto::provider(), Reports::default())
 }
 
 /// A server like [`serve_tls`], on the provider with the hybrid groups first.
@@ -223,22 +223,52 @@ pub fn serve_tls_hybrid(
     cert: ServerCert,
 ) -> (u16, mpsc::Receiver<Seen>, mpsc::Receiver<u16>) {
     let (groups, negotiated) = mpsc::channel();
-    let (port, saw) = serve(
-        cert,
-        Protocol::Http,
-        rustls_rustcrypto::provider_hybrid(),
-        Some(groups),
-    );
+    let reports = Reports { groups: Some(groups), retries: None };
+    let (port, saw) = serve(cert, Protocol::Http, rustls_rustcrypto::provider_hybrid(), reports);
     (port, saw, negotiated)
 }
 
-/// The server behind [`serve_tls_with`] and [`serve_tls_hybrid`]: `provider` for the handshake,
-/// and `groups`, when given, told the negotiated key exchange group of every connection.
+/// A server that knows one key exchange group only, `code` (a code point: 0x11EC
+/// `X25519MLKEM768`, 0x11ED `SecP384r1MLKEM1024`, 0x001D `X25519`).
+///
+/// A client whose first key share is for another group is sent a `HelloRetryRequest`. The server
+/// returns the port and what each connection did. It reports, for each connection, the code point
+/// of the group it ended with and whether it needed a `HelloRetryRequest`.
+///
+/// # Panics
+///
+/// As [`serve_tls_with`], and if the provider has no group with this code point.
+#[must_use]
+pub fn serve_tls_group_only(
+    cert: ServerCert,
+    code: u16,
+) -> (u16, mpsc::Receiver<Seen>, mpsc::Receiver<u16>, mpsc::Receiver<bool>) {
+    let mut provider = rustls_rustcrypto::provider_hybrid();
+    provider.kx_groups.retain(|group| u16::from(group.name()) == code);
+    assert!(!provider.kx_groups.is_empty(), "the provider has no group {code:#06x}");
+    let (code_sender, code_receiver) = mpsc::channel();
+    let (flag_sender, flag_receiver) = mpsc::channel();
+    let reports = Reports { groups: Some(code_sender), retries: Some(flag_sender) };
+    let (port, saw) = serve(cert, Protocol::Http, provider, reports);
+    (port, saw, code_receiver, flag_receiver)
+}
+
+/// What a server tells about the handshakes it completed.
+#[derive(Clone, Default)]
+struct Reports {
+    /// The code point of the key exchange group each ended with.
+    groups: Option<mpsc::Sender<u16>>,
+    /// Whether each needed a `HelloRetryRequest`.
+    retries: Option<mpsc::Sender<bool>>,
+}
+
+/// The server behind [`serve_tls_with`], [`serve_tls_hybrid`] and [`serve_tls_group_only`]:
+/// `provider` for the handshake, and `reports` for what it tells.
 fn serve(
     cert: ServerCert,
     protocol: Protocol,
     provider: rustls::crypto::CryptoProvider,
-    groups: Option<mpsc::Sender<u16>>,
+    reports: Reports,
 ) -> (u16, mpsc::Receiver<Seen>) {
     let provider = Arc::new(provider);
     let chain = cert
@@ -262,8 +292,8 @@ fn serve(
             let Ok(stream) = stream else { return };
             let config = config.clone();
             let seen = seen.clone();
-            let groups = groups.clone();
-            std::thread::spawn(move || answer(stream, &config, protocol, &seen, groups.as_ref()));
+            let reports = reports.clone();
+            std::thread::spawn(move || answer(stream, &config, protocol, &seen, &reports));
         }
     });
     (port, saw)
@@ -275,7 +305,7 @@ fn answer(
     config: &Arc<rustls::ServerConfig>,
     protocol: Protocol,
     seen: &mpsc::Sender<Seen>,
-    groups: Option<&mpsc::Sender<u16>>,
+    reports: &Reports,
 ) {
     if matches!(protocol, Protocol::SmtpStartTls) && smtp_until_starttls(&mut stream).is_none() {
         drop(seen.send(Err("the client never asked for STARTTLS".to_string())));
@@ -291,12 +321,16 @@ fn answer(
             return;
         }
     }
-    if let Some(groups) = groups {
+    if let Some(groups) = &reports.groups {
         let code = tls
             .conn
             .negotiated_key_exchange_group()
             .map_or(0, |group| u16::from(group.name()));
         let _ = groups.send(code);
+    }
+    if let Some(retries) = &reports.retries {
+        let retried = tls.conn.handshake_kind() == Some(rustls::HandshakeKind::FullWithHelloRetryRequest);
+        let _ = retries.send(retried);
     }
     match protocol {
         Protocol::Http => answer_http(&mut tls, seen),

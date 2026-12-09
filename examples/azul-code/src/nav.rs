@@ -123,16 +123,20 @@ pub enum NavCommand {
     ShowHover,
     /// The word before the caret completed.
     CompleteWord,
+    /// The names that fit the caret, in a list to pick from.
+    Complete,
     /// The caret at the start of the item it is in.
     ItemStart,
     /// The caret at the end of the item it is in.
     ItemEnd,
     /// The test function the caret is in run.
     TestAtCaret,
+    /// The tests of the package of the file in front run (the crate for Rust, the folder for Go).
+    TestPackage,
 }
 
 /// Every navigation command, in the order the palette lists them.
-pub static ALL: [NavCommand; 10] = [
+pub static ALL: [NavCommand; 12] = [
     NavCommand::GoToDefinition,
     NavCommand::NavigateBack,
     NavCommand::GoToSymbolInFile,
@@ -140,9 +144,11 @@ pub static ALL: [NavCommand; 10] = [
     NavCommand::FindUsages,
     NavCommand::ShowHover,
     NavCommand::CompleteWord,
+    NavCommand::Complete,
     NavCommand::ItemStart,
     NavCommand::ItemEnd,
     NavCommand::TestAtCaret,
+    NavCommand::TestPackage,
 ];
 
 impl NavCommand {
@@ -157,9 +163,11 @@ impl NavCommand {
             NavCommand::FindUsages => "find-usages",
             NavCommand::ShowHover => "show-hover",
             NavCommand::CompleteWord => "complete-word",
+            NavCommand::Complete => "complete",
             NavCommand::ItemStart => "item-start",
             NavCommand::ItemEnd => "item-end",
             NavCommand::TestAtCaret => "test-at-caret",
+            NavCommand::TestPackage => "test-package",
         }
     }
 
@@ -174,9 +182,11 @@ impl NavCommand {
             NavCommand::FindUsages => "azcode-nav-find-usages",
             NavCommand::ShowHover => "azcode-nav-show-hover",
             NavCommand::CompleteWord => "azcode-nav-complete-word",
+            NavCommand::Complete => "azcode-nav-complete",
             NavCommand::ItemStart => "azcode-nav-item-start",
             NavCommand::ItemEnd => "azcode-nav-item-end",
             NavCommand::TestAtCaret => "azcode-nav-test-at-caret",
+            NavCommand::TestPackage => "azcode-nav-test-package",
         }
     }
 
@@ -190,9 +200,11 @@ impl NavCommand {
             NavCommand::FindUsages => "search",
             NavCommand::ShowHover => "info",
             NavCommand::CompleteWord => "text_fields",
+            NavCommand::Complete => "lightbulb",
             NavCommand::ItemStart => "vertical_align_top",
             NavCommand::ItemEnd => "vertical_align_bottom",
             NavCommand::TestAtCaret => "science",
+            NavCommand::TestPackage => "checklist",
         }
     }
 

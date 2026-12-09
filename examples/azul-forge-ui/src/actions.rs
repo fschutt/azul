@@ -97,6 +97,22 @@ pub fn default_job(jobs: &[Job]) -> Option<&Job> {
         .or_else(|| jobs.first())
 }
 
+/// The jobs in the stages they ran in: a stage after the one before it, in the order the stages first
+/// show. A job with no stage (GitHub has none) stands under no heading; when no job has one the answer
+/// is one group without a name.
+#[must_use]
+pub fn job_groups(jobs: &[Job]) -> Vec<(Option<&str>, Vec<&Job>)> {
+    let mut groups: Vec<(Option<&str>, Vec<&Job>)> = Vec::new();
+    for job in jobs {
+        let stage = job.stage.as_deref().filter(|s| !s.is_empty());
+        match groups.iter_mut().find(|(name, _)| *name == stage) {
+            Some((_, members)) => members.push(job),
+            None => groups.push((stage, vec![job])),
+        }
+    }
+    groups
+}
+
 /// The runs, the jobs of the selected run and the log of the selected job. Blocking: a worker
 /// thread calls it. The runs failing is the whole answer; jobs and log are parts.
 #[must_use]
@@ -388,7 +404,15 @@ pub fn actions_dom(view: &ActionsView, now_ms: i64, wide: bool, bound: &Bound) -
     if view.jobs.is_empty() && view.run.is_some() {
         jobs.push(none("azforge-actions-no-jobs"));
     }
-    jobs.extend(view.jobs.iter().map(|j| job_row(j, view.job.as_deref() == Some(j.id.as_str()), bound)));
+    for (stage, members) in job_groups(&view.jobs) {
+        if let Some(stage) = stage {
+            jobs.push(
+                muted(stage.to_string())
+                    .with_css("font-size: 11px; font-weight: bold; display: block; padding: 8px 10px 2px 10px;"),
+            );
+        }
+        jobs.extend(members.into_iter().map(|j| job_row(j, view.job.as_deref() == Some(j.id.as_str()), bound)));
+    }
     let panel = |children: Vec<Dom>, css: &str| {
         Dom::create_div()
             .with_css(format!("{} overflow: hidden; {css}", card_css()))
@@ -420,3 +444,7 @@ pub fn actions_dom(view: &ActionsView, now_ms: i64, wide: bool, bound: &Bound) -
 #[cfg(test)]
 #[path = "actions_test.rs"]
 mod actions_test;
+
+#[cfg(test)]
+#[path = "actions_stage_test.rs"]
+mod actions_stage_test;

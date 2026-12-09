@@ -3567,7 +3567,7 @@ pub(crate) fn build_lines(resolved: CodeViewResolved, look: &CodeViewLook) -> Do
     let lh = geo.line_height;
     let mut children: Vec<Dom> = Vec::with_capacity(lines.len() + 1);
     let brackets = if cv.match_brackets && view.primary().is_empty() {
-        matching_brackets(&lines_of(&cv), primary).map(|(a, b)| [a, b])
+        matching_brackets(&lines_of(&cv), primary).map(<[_; 2]>::from)
     } else {
         None
     };
@@ -4033,6 +4033,8 @@ fn to_clipboard(info: &mut CallbackInfo, text: &str) {
 }
 
 /// The modifiers held while a key goes down, to match against the chords of [`CodeView::app_keys`].
+// Four independent keys, each down or up in any combination: no enum of two states says that better.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Held {
     pub shift: bool,

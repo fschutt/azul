@@ -45,32 +45,32 @@ pub const MAX_PATCH: usize = 256 * 1024;
 
 // ---------------------------------------------------------------- small readers of JSON
 
-fn text(v: &Value, key: &str) -> Option<String> {
+pub(crate) fn text(v: &Value, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-fn nonempty(v: &Value, key: &str) -> Option<String> {
+pub(crate) fn nonempty(v: &Value, key: &str) -> Option<String> {
     text(v, key).filter(|s| !s.is_empty())
 }
 
-fn number(v: &Value, key: &str) -> Option<u64> {
+pub(crate) fn number(v: &Value, key: &str) -> Option<u64> {
     v.get(key).and_then(Value::as_u64)
 }
 
-fn count(v: &Value, key: &str) -> u32 {
+pub(crate) fn count(v: &Value, key: &str) -> u32 {
     number(v, key).map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-fn flag(v: &Value, key: &str) -> bool {
+pub(crate) fn flag(v: &Value, key: &str) -> bool {
     v.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn when(v: &Value, key: &str) -> Option<i64> {
+pub(crate) fn when(v: &Value, key: &str) -> Option<i64> {
     v.get(key).and_then(Value::as_str).and_then(parse_iso8601_ms)
 }
 
 /// An id that is a number or a string, as text.
-fn id_text(v: &Value, key: &str) -> Option<String> {
+pub(crate) fn id_text(v: &Value, key: &str) -> Option<String> {
     match v.get(key)? {
         Value::Number(n) => Some(n.to_string()),
         Value::String(s) if !s.is_empty() => Some(s.clone()),
@@ -78,7 +78,7 @@ fn id_text(v: &Value, key: &str) -> Option<String> {
     }
 }
 
-fn capped(notes: &mut Notes, what: &'static str, raw: &str, max: usize) -> String {
+pub(crate) fn capped(notes: &mut Notes, what: &'static str, raw: &str, max: usize) -> String {
     let (out, cut) = cap_text(raw, max);
     if cut {
         notes.add(what, max as u64, raw.len() as u64);
@@ -86,7 +86,7 @@ fn capped(notes: &mut Notes, what: &'static str, raw: &str, max: usize) -> Strin
     out
 }
 
-fn parse_err(what: &str) -> ForgeError {
+pub(crate) fn parse_err(what: &str) -> ForgeError {
     ForgeError::Parse(format!("the host sent no {what}"))
 }
 
@@ -576,6 +576,7 @@ pub fn job_from(v: &Value) -> Option<Job> {
                     .collect()
             })
             .unwrap_or_default(),
+        stage: None,
     })
 }
 

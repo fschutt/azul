@@ -419,6 +419,7 @@ fn failure_of(out: &CliOutput) -> ForgeError {
     {
         DoorProblem::NotSignedIn
     } else if lower.contains("http 401")
+        || lower.contains("401 unauthorized")
         || lower.contains("bad credentials")
         || (lower.contains("token") && lower.contains("invalid"))
     {
@@ -508,6 +509,63 @@ pub fn parse_gh_status(text: &str) -> Vec<CliAccount> {
     accounts
 }
 
+/// The accounts in the text of `glab auth status` (stdout and stderr together). glab keeps one
+/// login per host, so the one it shows is the active one.
+///
+/// ```text
+/// gitlab.com
+///   ✓ Logged in to gitlab.com as NAME (/home/u/.config/glab-cli/config.yml)
+///   ✓ Token found: ****
+/// ```
+///
+/// A token the host refuses shows as `x gitlab.com: API call failed: GET .../user: 401 ...` with no
+/// name. FROM GLAB'S DOCUMENTATION AND SOURCE AS REMEMBERED, NOT VERIFIED: glab is not installed on the
+/// development machine. The stand-in tests keep this shape; a real glab may differ, and then only
+/// the tests and this function change.
+#[must_use]
+pub fn parse_glab_status(text: &str) -> Vec<CliAccount> {
+    let mut accounts: Vec<CliAccount> = Vec::new();
+    let mut host = String::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        // The host heads its block: one word, no spaces, no mark.
+        if !raw.starts_with(char::is_whitespace)
+            && !line.is_empty()
+            && !line.contains(char::is_whitespace)
+        {
+            host = line.to_string();
+            continue;
+        }
+        let line = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).trim_start();
+        if let Some(rest) = line.strip_prefix("Logged in to ") {
+            if let Some((at, after)) = rest.split_once(" as ") {
+                if let Some(login) = after.split_whitespace().next() {
+                    accounts.push(CliAccount {
+                        host: at.trim().to_string(),
+                        login: login.to_string(),
+                        active: true,
+                        ok: true,
+                    });
+                }
+            }
+        } else if line.contains("API call failed") || line.starts_with("Invalid token") {
+            let failed_host = line
+                .split_once(": API call failed")
+                .and_then(|(h, _)| h.split_whitespace().last())
+                .map_or_else(|| host.clone(), str::to_string);
+            if !failed_host.is_empty() && !accounts.iter().any(|a| a.host == failed_host) {
+                accounts.push(CliAccount {
+                    host: failed_host,
+                    login: String::new(),
+                    active: true,
+                    ok: false,
+                });
+            }
+        }
+    }
+    accounts
+}
+
 /// What a probe of a CLI found for one host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliLogin {
@@ -573,7 +631,11 @@ pub fn probe(
     let mut text = String::from_utf8_lossy(&status_out.stdout).to_string();
     text.push('\n');
     text.push_str(&String::from_utf8_lossy(&status_out.stderr));
-    let accounts: Vec<CliAccount> = parse_gh_status(&text)
+    let found = match tool {
+        CliTool::Gh => parse_gh_status(&text),
+        CliTool::Glab => parse_glab_status(&text),
+    };
+    let accounts: Vec<CliAccount> = found
         .into_iter()
         .filter(|a| a.host.eq_ignore_ascii_case(host))
         .collect();
@@ -600,3 +662,7 @@ pub fn probe(
 #[cfg(test)]
 #[path = "cli_test.rs"]
 mod cli_test;
+
+#[cfg(test)]
+#[path = "cli_glab_test.rs"]
+mod cli_glab_test;

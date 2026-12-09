@@ -32,6 +32,54 @@ pub struct Opening {
     pub total: u32,
 }
 
+/// The quiet after the last edit (ms) before the index reads the buffer in place of the file on disk.
+pub const OVERLAY_QUIET_MS: u64 = 400;
+
+/// What the timer of the buffer's text for the index finds to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Due {
+    /// Edits came lately: look again later.
+    Wait,
+    /// The file `path` was edited and has been quiet: its buffer goes to the index.
+    Now(PathBuf),
+    /// Nothing was edited since: the timer ends.
+    Done,
+}
+
+/// The file being edited and when the index should read its buffer: a burst of keys is one read, after the last.
+#[derive(Debug, Default)]
+pub struct Overlay {
+    due: Option<Instant>,
+    path: Option<PathBuf>,
+    /// Whether a timer is looking at it.
+    pub timer: bool,
+}
+
+impl Overlay {
+    /// The file `path` was edited at `now`. `true` when a timer has to be started for it.
+    pub fn touched(&mut self, path: PathBuf, now: Instant) -> bool {
+        self.due = Some(now + Duration::from_millis(OVERLAY_QUIET_MS));
+        self.path = Some(path);
+        !std::mem::replace(&mut self.timer, true)
+    }
+
+    /// What the timer does at `now`.
+    pub fn due(&mut self, now: Instant) -> Due {
+        match (self.due, self.path.as_ref()) {
+            (Some(at), Some(_)) if now < at => Due::Wait,
+            (Some(_), Some(_)) => {
+                self.due = None;
+                self.timer = false;
+                self.path.take().map_or(Due::Done, Due::Now)
+            }
+            _ => {
+                self.timer = false;
+                Due::Done
+            }
+        }
+    }
+}
+
 /// The index and the open of it that is under way.
 #[derive(Default)]
 pub struct CodeIndex {
@@ -40,6 +88,8 @@ pub struct CodeIndex {
     pub opening: Option<Opening>,
     /// The number of the last open started.
     pub generation: u64,
+    /// The buffer being edited, on its way to the index.
+    pub overlay: Overlay,
 }
 
 impl std::fmt::Debug for CodeIndex {

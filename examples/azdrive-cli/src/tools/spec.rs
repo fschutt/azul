@@ -30,6 +30,140 @@ pub struct CommandSpec {
     pub examples: &'static [&'static str],
 }
 
+
+/// The flags the backup commands that make a backup share: where it goes, how long it is kept, what
+/// runs around it, and where its status is written.
+macro_rules! backup_flags {
+    ($($extra:expr),* $(,)?) => {
+        &[
+            $($extra,)*
+            FlagSpec {
+                long: "set",
+                short: None,
+                value: Some("NAME"),
+                help: "the name of the backup set (letters, digits, . _ -); default: the engine and the database",
+            },
+            FlagSpec {
+                long: "folder",
+                short: None,
+                value: Some("DIR"),
+                help: "the remote folder of all backups; default backups",
+            },
+            FlagSpec {
+                long: "recipient",
+                short: Some('r'),
+                value: Some("FILE"),
+                help: "the public key to seal to; default: the one of the login",
+            },
+            FlagSpec {
+                long: "keep-last",
+                short: None,
+                value: Some("N"),
+                help: "after the backup, keep the newest N backups of the set",
+            },
+            FlagSpec {
+                long: "keep-daily",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N days",
+            },
+            FlagSpec {
+                long: "keep-weekly",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N weeks",
+            },
+            FlagSpec {
+                long: "keep-monthly",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N months",
+            },
+            FlagSpec {
+                long: "keep-yearly",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N years",
+            },
+            FlagSpec {
+                long: "pre",
+                short: None,
+                value: Some("COMMAND"),
+                help: "run this shell command first; a failure stops the backup",
+            },
+            FlagSpec {
+                long: "post",
+                short: None,
+                value: Some("COMMAND"),
+                help: "run this shell command at the end, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set",
+            },
+            FlagSpec {
+                long: "prom-dir",
+                short: None,
+                value: Some("DIR"),
+                help: "write a Prometheus textfile azdrive-<set>.prom here, for the node exporter",
+            },
+        ]
+    };
+}
+
+/// The flags of the hook commands that say when and how a job runs.
+macro_rules! hook_flags {
+    ($($extra:expr),* $(,)?) => {
+        &[
+            $($extra,)*
+            FlagSpec {
+                long: "every",
+                short: None,
+                value: Some("hour|day|week|month"),
+                help: "how often the job runs; default day",
+            },
+            FlagSpec {
+                long: "at",
+                short: None,
+                value: Some("HH:MM"),
+                help: "the time, in the local time of the computer; default 03:15. For --every hour the minute, like :15",
+            },
+            FlagSpec {
+                long: "on",
+                short: None,
+                value: Some("DAY"),
+                help: "the weekday (mon to sun) for --every week, the day of the month (1 to 28) for --every month",
+            },
+            FlagSpec {
+                long: "scheduler",
+                short: None,
+                value: Some("systemd|cron|launchd"),
+                help: "use this scheduler; default: launchd on macOS, else systemd if it is there, else cron",
+            },
+            FlagSpec {
+                long: "system",
+                short: None,
+                value: None,
+                help: "for the whole computer (needs root); the default for root",
+            },
+            FlagSpec {
+                long: "user",
+                short: None,
+                value: None,
+                help: "for the current user only; the default for everyone else",
+            },
+            FlagSpec {
+                long: "run-as",
+                short: None,
+                value: Some("USER"),
+                help: "system scope: the user the job runs as, for example postgres; default root",
+            },
+            FlagSpec {
+                long: "exe",
+                short: None,
+                value: Some("PATH"),
+                help: "the absolute path of azdrive that the scheduler calls; default: this program",
+            },
+        ]
+    };
+}
+
 /// The flags every command takes.
 pub static GLOBAL_FLAGS: &[FlagSpec] = &[
     FlagSpec {
@@ -205,6 +339,315 @@ is given. Names that start with .azlin/ are refused.",
         examples: &["azdrive rm backups/mydb/20260101T031500Z.pgdump.azb", "azdrive rm backups/old/ --yes"],
     },
     CommandSpec {
+        name: "backup db",
+        summary: "back up a database: postgres, mysql, mariadb, sqlite, mongodb, redis",
+        usage: "backup db <engine> [<database>] [flags] [-- <flags of the dump tool>]",
+        details: "Dumps a database with the tool of its engine and uploads the dump, sealed to the \
+public key. The tools are started, never built in: pg_dump, mysqldump or mariadb-dump, sqlite3, \
+mongodump and redis-cli. The dump streams straight into the upload. It is compressed and sealed on \
+this computer. No plain dump is written to disk, except for sqlite and redis, whose tools write a \
+file first.\n\n\
+The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with an error leaves \
+nothing behind and the command ends with code 10.\n\n\
+This computer holds the PUBLIC key only. It can make backups and cannot read them. Restoring needs \
+the secret key that azdrive keygen made.\n\n\
+A password is never put on a command line. Give a file with --password-file (mode 0600), or use \
+what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path \
+of the file.",
+        flags: backup_flags![
+            FlagSpec {
+                long: "host",
+                short: None,
+                value: Some("HOST"),
+                help: "the host of the database server; default: what the tool uses",
+            },
+            FlagSpec {
+                long: "port",
+                short: None,
+                value: Some("PORT"),
+                help: "the port of the database server",
+            },
+            FlagSpec {
+                long: "user",
+                short: None,
+                value: Some("USER"),
+                help: "the user name for the database",
+            },
+            FlagSpec {
+                long: "password-file",
+                short: None,
+                value: Some("FILE"),
+                help: "a file with the password and nothing else (mode 0600)",
+            },
+            FlagSpec {
+                long: "all",
+                short: None,
+                value: None,
+                help: "every database of the server, not one",
+            },
+            FlagSpec {
+                long: "method",
+                short: None,
+                value: Some("backup|dump"),
+                help: "sqlite only: backup (a copy of the file, default) or dump (SQL text)",
+            },
+        ],
+        examples: &[
+            "azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4",
+            "azdrive backup db sqlite /var/lib/app/app.db --set app",
+            "azdrive backup db mysql --all --password-file /etc/azdrive/mysql.pw",
+        ],
+    },
+    CommandSpec {
+        name: "backup command",
+        summary: "back up what any command prints on standard output",
+        usage: "backup command --set NAME [--kind WORD] [flags] -- <command> [args]",
+        details: "Runs the command after -- and uploads what it prints on standard output, sealed \
+to the public key. Use it for a tool this program does not know: etcdctl snapshot save -, \
+clickhouse-backup, a tar of a folder. A command that exits with an error leaves nothing behind and \
+the command ends with code 10.\n\n\
+The command is started as it is, without a shell. Do not put a password in its arguments.",
+        flags: backup_flags![FlagSpec {
+            long: "kind",
+            short: None,
+            value: Some("WORD"),
+            help: "what the bytes are: tar, sql, dump, ...; default raw",
+        }],
+        examples: &["azdrive backup command --set www --kind tar -- tar -C /srv/www -c ."],
+    },
+    CommandSpec {
+        name: "backup list",
+        summary: "list the backups of a set",
+        usage: "backup list <set> [--folder DIR]",
+        details: "Lists the backups of a set, newest first, with their size and time. A name that \
+is not a backup name is not shown.",
+        flags: &[FlagSpec {
+            long: "folder",
+            short: None,
+            value: Some("DIR"),
+            help: "the remote folder of all backups; default backups",
+        }],
+        examples: &["azdrive backup list postgres-shop", "azdrive backup list app --json"],
+    },
+    CommandSpec {
+        name: "backup prune",
+        summary: "remove old backups of a set by the keep rules",
+        usage: "backup prune <set> [--keep-daily N ...] [--dry-run] [--folder DIR]",
+        details: "Keeps the newest backups by the rules and removes the rest. At least one --keep \
+rule is needed. The newest backup always stays. Only objects that are named like a backup and start \
+with the backup magic are removed. A file that somebody else put in the folder stays.\n\n\
+With --dry-run nothing is removed and the command says what it would remove.",
+        flags: &[
+            FlagSpec {
+                long: "keep-last",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest N backups",
+            },
+            FlagSpec {
+                long: "keep-daily",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N days",
+            },
+            FlagSpec {
+                long: "keep-weekly",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N weeks",
+            },
+            FlagSpec {
+                long: "keep-monthly",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N months",
+            },
+            FlagSpec {
+                long: "keep-yearly",
+                short: None,
+                value: Some("N"),
+                help: "keep the newest backup of each of the last N years",
+            },
+            FlagSpec {
+                long: "dry-run",
+                short: None,
+                value: None,
+                help: "remove nothing, say what would go",
+            },
+            FlagSpec {
+                long: "folder",
+                short: None,
+                value: Some("DIR"),
+                help: "the remote folder of all backups; default backups",
+            },
+        ],
+        examples: &["azdrive backup prune postgres-shop --keep-daily 7 --keep-monthly 12 --dry-run"],
+    },
+    CommandSpec {
+        name: "backup verify",
+        summary: "read a backup to its end and check it",
+        usage: "backup verify <set|object> [--secret-file FILE] [--folder DIR]",
+        details: "Reads the backup, opens every chunk, and compares the size and the SHA-256 with \
+the sealed trailer. It also checks that the time in the name is the time in the sealed record, \
+which catches an old backup that was put under a new name. With a set name it takes the newest \
+backup of the set.\n\n\
+Opening needs the secret key, so run it on the computer that holds it. Nothing is written to disk.",
+        flags: &[
+            FlagSpec {
+                long: "secret-file",
+                short: None,
+                value: Some("FILE"),
+                help: "the secret key that opens the backup (a file written by azdrive keygen)",
+            },
+            FlagSpec {
+                long: "folder",
+                short: None,
+                value: Some("DIR"),
+                help: "the remote folder of all backups; default backups",
+            },
+        ],
+        examples: &["azdrive backup verify postgres-shop --secret-file backups.key"],
+    },
+    CommandSpec {
+        name: "backup run",
+        summary: "run a saved backup job",
+        usage: "backup run <job>",
+        details: "Runs the job file <config folder>/jobs/<job>.job. The file holds one argument \
+per line, starting with backup db or backup command, for example the lines backup, db, postgres, \
+shop. A line that starts with # is a comment. The file must not be writable by others, because it \
+says what runs. This is what the scheduler entries of azdrive hook run.",
+        flags: &[],
+        examples: &["azdrive backup run postgres-shop"],
+    },
+    CommandSpec {
+        name: "hook install",
+        summary: "run a backup job on a schedule: a systemd timer, launchd or cron",
+        usage: "hook install <job> [--every hour|day|week|month] [--at HH:MM] [--yes] [-- backup db ...]",
+        details: "Puts azdrive backup run <job> on the scheduler of this computer. It uses launchd on a \
+Mac (a property list of /Library/LaunchDaemons for the system, of ~/Library/LaunchAgents for a \
+user), else systemd (a service and a timer) when it is there, else cron: a file of /etc/cron.d for \
+the system, a marked block in the crontab of a user. Everything after -- is the backup and is saved as the job file; \
+without it the job file must be there already.\n\n\
+Nothing is changed without --yes. A dry run prints the files and the commands, and ends with the \
+status the real run would end with, a refusal included.\n\n\
+Everything it writes carries the marker azdrive-hook v1 job=NAME. A file or a crontab block \
+without the marker belongs to somebody else and is never touched. Running it again changes \
+nothing. azdrive hook uninstall takes it all away. Times are the local time of the computer. \
+The job gets the PATH of the install, so the dump tools are found.\n\n\
+The job runs from another folder than yours: files in the backup after -- take absolute paths. \
+A user hook of systemd runs only while the user is logged in, unless root runs \
+loginctl enable-linger USER.",
+        flags: hook_flags![FlagSpec {
+            long: "yes",
+            short: None,
+            value: None,
+            help: "do it: write the files and run the commands. Without it only print them",
+        }],
+        examples: &[
+            "azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7 --keep-weekly 4",
+            "sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop",
+            "azdrive hook install www --every week --on sun --user --yes -- backup command --set www -- tar -C /srv/www -c .",
+        ],
+    },
+    CommandSpec {
+        name: "hook status",
+        summary: "show the installed hooks, their next run and the last backups",
+        usage: "hook status [<job>]",
+        details: "Lists the hooks that azdrive installed, for the whole computer and for the current \
+user: the scheduler, the schedule, whether it is enabled, and for systemd the next and the last run. \
+Below them the last run of each backup set from its status file. Nothing is changed and no root is \
+needed.",
+        flags: &[],
+        examples: &["azdrive hook status", "azdrive hook status nightly --json"],
+    },
+    CommandSpec {
+        name: "hook uninstall",
+        summary: "take a hook off the scheduler and remove its files",
+        usage: "hook uninstall <job> [--system|--user] [--keep-job] [--yes]",
+        details: "Stops and removes what azdrive hook install made for the job: the timer and the \
+service, the property list of launchd, the file of /etc/cron.d or the block of the crontab, and the \
+job file. A file or block \
+without the azdrive marker is left alone and said. Nothing is changed without --yes. A job that is \
+not installed is not an error: the command says so and ends well.",
+        flags: &[
+            FlagSpec {
+                long: "system",
+                short: None,
+                value: None,
+                help: "the hook of the whole computer (needs root); the default for root",
+            },
+            FlagSpec {
+                long: "user",
+                short: None,
+                value: None,
+                help: "the hook of the current user; the default for everyone else",
+            },
+            FlagSpec {
+                long: "keep-job",
+                short: None,
+                value: None,
+                help: "leave the job file in place",
+            },
+            FlagSpec {
+                long: "yes",
+                short: None,
+                value: None,
+                help: "do it. Without it only print what would go",
+            },
+        ],
+        examples: &["azdrive hook uninstall nightly", "sudo azdrive hook uninstall nightly --yes"],
+    },
+    CommandSpec {
+        name: "hook print",
+        summary: "print the files of a hook without looking at this computer",
+        usage: "hook print <job> [--scheduler systemd|cron|launchd] [--user] [-- backup db ...]",
+        details: "Prints the text azdrive hook install would write, for a computer you are not on or \
+to keep in a configuration tool. It reads nothing of this computer, starts nothing and writes \
+nothing. The scheduler is systemd unless --scheduler names another.\n\n\
+With --kubernetes-cronjob, --compose-sidecar or --docker-run it prints a snippet for a container \
+instead: the backup after -- runs inside the container, which holds azdrive and the dump tool of \
+the database. The snippet mounts the login (link.json, the public key and the credentials file) \
+read-only and never holds a secret itself. A compose sidecar runs every period, not at a time of \
+day; for a time of day use --kubernetes-cronjob, or cron on the host with --docker-run.",
+        flags: hook_flags![
+            FlagSpec {
+                long: "kubernetes-cronjob",
+                short: None,
+                value: None,
+                help: "print a Kubernetes CronJob and the command that makes its Secret",
+            },
+            FlagSpec {
+                long: "compose-sidecar",
+                short: None,
+                value: None,
+                help: "print a Docker Compose service that runs the backup every period",
+            },
+            FlagSpec {
+                long: "docker-run",
+                short: None,
+                value: None,
+                help: "print a docker run line, for the cron of a host",
+            },
+            FlagSpec {
+                long: "image",
+                short: None,
+                value: Some("IMAGE"),
+                help: "the image of the container; default azdrive:latest",
+            },
+            FlagSpec {
+                long: "secret-name",
+                short: None,
+                value: Some("NAME"),
+                help: "the Kubernetes Secret that holds the login; default azdrive-login",
+            },
+        ],
+        examples: &[
+            "azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db",
+            "azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db",
+            "azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db",
+        ],
+    },
+    CommandSpec {
         name: "login",
         summary: "store the login of this computer (no browser needed)",
         usage: "login --from-link FILE [--credentials FILE] [--recipient FILE] [--prefix P] [--system]",
@@ -363,11 +806,18 @@ pub static ENVIRONMENT: &[(&str, &str)] = &[
     ("AZDRIVE_PREFIX", "put this in front of every remote name"),
     ("AZDRIVE_JSON", "1: print JSON, as --json"),
     ("AZDRIVE_QUIET", "1: print no summary and no progress, as --quiet"),
+    ("AZDRIVE_PING_URL", "a healthchecks.io style URL: /start, the URL itself and /fail are called around a backup. It is a secret: keep it in the config file (mode 0600)"),
+    ("AZDRIVE_PROM_DIR", "write a Prometheus textfile for each backup set here, as --prom-dir"),
 ];
 
 /// How the commands are grouped in the list of `azdrive --help`.
 pub static GROUPS: &[(&str, &[&str])] = &[
     ("Files and streams", &["put", "get", "ls", "rm"]),
+    (
+        "Backups",
+        &["backup db", "backup command", "backup list", "backup prune", "backup verify", "backup run"],
+    ),
+    ("Schedules", &["hook install", "hook status", "hook uninstall", "hook print"]),
     ("Login and keys", &["login", "logout", "whoami", "keygen"]),
     ("Help", &["completions", "man", "help"]),
 ];

@@ -7,7 +7,7 @@
 //! deadline. ureq 3.4's TCP transport hands it up as `Error::Io` (`std` retries `Interrupted` in
 //! `write_all` but not in `read`), so a request that was only slow came back as "Interrupted system
 //! call (os error 4)", and one a signal hit in the last moment was no timeout. [`Uninterrupted`] wraps
-//! each transport the default connector makes (the TLS one over the TCP one included: a read that
+//! each transport the connector chain makes (the TLS one over the TCP one included: a read that
 //! failed leaves the state of both as it was) and starts the wait again until the deadline it was
 //! given; at the deadline the answer is the timeout the wait would have given.
 
@@ -15,11 +15,14 @@ use std::{io::ErrorKind, time::Instant};
 
 use ureq::{
     unversioned::transport::{
-        time::Duration, Buffers, ConnectionDetails, Connector, DefaultConnector, NextTimeout,
-        Transport,
+        time::Duration, Buffers, ConnectProxyConnector, ConnectionDetails, Connector, NextTimeout,
+        SocksConnector, TcpConnector, Transport,
     },
     Error,
 };
+
+use crate::http::DEFAULT_TLS_MEMORY_HOSTS;
+use crate::http_tls::{capped_hosts, MemoryTlsConnector};
 
 /// The most times one wait is started again (a storm of signals is a fault to report, not to wait
 /// out): the last try's answer is the answer.
@@ -81,9 +84,22 @@ impl Transport for Uninterrupted {
     }
 }
 
-/// ureq's default connector (TCP, TLS, proxies), its transports made [`Uninterrupted`].
-#[derive(Debug, Default)]
-pub(crate) struct UninterruptedConnector(DefaultConnector);
+/// The connector chain of ureq's default connector (SOCKS and CONNECT proxies, TCP) with the TLS
+/// connector of the engine ([`MemoryTlsConnector`]) at its end, its transports made [`Uninterrupted`].
+#[derive(Debug)]
+pub(crate) struct UninterruptedConnector(Box<dyn Connector<(), Out = Box<dyn Transport>>>);
+
+impl UninterruptedConnector {
+    /// A connector whose TLS layer remembers the key exchange group of `hosts` hosts.
+    fn remembering(hosts: usize) -> Self {
+        Self(Box::new(
+            ().chain(SocksConnector::default())
+                .chain(ConnectProxyConnector::default())
+                .chain(TcpConnector::default())
+                .chain(MemoryTlsConnector::new(hosts)),
+        ))
+    }
+}
 
 impl Connector<()> for UninterruptedConnector {
     type Out = Box<dyn Transport>;
@@ -100,9 +116,16 @@ impl Connector<()> for UninterruptedConnector {
     }
 }
 
-/// The connector every agent of the engine is made with.
+/// The connector every agent of the engine is made with, remembering the default number of hosts
+/// ([`DEFAULT_TLS_MEMORY_HOSTS`]).
 pub(crate) fn connector() -> UninterruptedConnector {
-    UninterruptedConnector::default()
+    connector_remembering(DEFAULT_TLS_MEMORY_HOSTS)
+}
+
+/// The connector of the agent of an `HttpClient`: `hosts` is its `tls_memory_hosts` setting (capped,
+/// see [`capped_hosts`]).
+pub(crate) fn connector_remembering(hosts: u32) -> UninterruptedConnector {
+    UninterruptedConnector::remembering(capped_hosts(hosts))
 }
 
 #[cfg(test)]

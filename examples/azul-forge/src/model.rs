@@ -386,6 +386,9 @@ pub struct Job {
     pub runner: Option<String>,
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// The stage a GitLab job belongs to (`build`, `test`); `None` on GitHub, which has none.
+    #[serde(default)]
+    pub stage: Option<String>,
 }
 
 /// A GitLab stage; a GitHub run has one implicit stage. The UI shows stages only when there are

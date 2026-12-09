@@ -438,6 +438,10 @@ pub mod http;
 /// again until its deadline.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 mod http_retry;
+/// The TLS layer of the engine's HTTP agents: one client configuration per agent, and the memory of
+/// the key exchange group each host took.
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+mod http_tls;
 /// Throwaway certificate authorities and a loopback TLS server, for tests only.
 #[cfg(all(
     any(test, feature = "tls-testing"),

@@ -1,6 +1,6 @@
 //! What the code index lets the user do: go to a definition, back, to a symbol of the file or of the folder,
 //! find the usages of a name, see its signature, complete a word, jump to the start or end of the item the
-//! caret is in, and test the function at the caret. The index answers; this puts the answers in the window
+//! caret is in, and test the function at the caret or the package of the file. The index answers; this puts the answers in the window
 //! (a place opened, a list in the palette, a word in the text) and says in words what it could not do.
 
 use std::{
@@ -8,7 +8,12 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use azul::prelude::*;
+use azul::{
+    callbacks::{TimerCallbackInfo, TimerCallbackReturn},
+    prelude::*,
+    task::{Timer, TimerId},
+    time::{Duration, SystemTimeDiff},
+};
 use azul_appkit::{
     l10n::{t_args, Arg},
     ui as kit,
@@ -16,6 +21,8 @@ use azul_appkit::{
 use azul_codeindex::{
     command::{command_for, CommandKind, ProjectKind, Scope},
     index::{Index, Options},
+    project::ProjectInfo,
+    query::{Completion, Hover},
 };
 
 use crate::{
@@ -27,6 +34,8 @@ use crate::{
     complete::{self, Cycle, Source},
     ids,
     nav::{self, BackPlace, NavCommand, PlaceRow},
+    popup::{self, Popup},
+    popup_ops,
 };
 
 /// The most rows a list of definitions, usages or symbols has.
@@ -50,6 +59,10 @@ struct Caret {
 
 fn number(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn index_of(n: u32) -> usize {
+    usize::try_from(n).unwrap_or(usize::MAX)
 }
 
 fn caret_of(st: &AppState) -> Option<Caret> {
@@ -146,6 +159,60 @@ pub fn file_saved(st: &AppState, path: &Path) {
     }
 }
 
+/// How often the timer of the buffer's text looks whether the edits have been quiet (ms).
+const OVERLAY_LOOK_MS: u64 = 150;
+
+/// The text of the file in front changed: when the edits have been quiet a moment, the index reads the buffer, so a
+/// name just typed is found by the next go to definition, usage or symbol.
+pub fn text_edited(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    if st.code.ready().is_none() {
+        return;
+    }
+    let Some(doc) = st.tabs.active() else {
+        return;
+    };
+    let path = doc.root.folder().join(&doc.key);
+    if st.code.overlay.touched(path, std::time::Instant::now()) {
+        let timer = Timer::create(app.clone(), on_overlay_tick, info.get_system_time_fn())
+            .with_interval(Duration::System(SystemTimeDiff::from_millis(OVERLAY_LOOK_MS)));
+        info.add_timer(TimerId::unique(), timer);
+    }
+}
+
+extern "C" fn on_overlay_tick(mut data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let Some(mut st) = data.downcast_mut::<AppState>() else {
+        return TimerCallbackReturn::terminate_unchanged();
+    };
+    match st.code.overlay.due(std::time::Instant::now()) {
+        codeidx::Due::Wait => TimerCallbackReturn::continue_unchanged(),
+        codeidx::Due::Now(path) => {
+            give_buffer(&st, &path);
+            TimerCallbackReturn::terminate_unchanged()
+        }
+        codeidx::Due::Done => TimerCallbackReturn::terminate_unchanged(),
+    }
+}
+
+/// The buffer of the open file `path` read by the index (a file with no changes is the disk's: nothing to give).
+fn give_buffer(st: &AppState, path: &Path) {
+    let Some(index) = st.code.ready() else {
+        return;
+    };
+    let text = st
+        .tabs
+        .docs
+        .iter()
+        .find(|d| d.dirty && d.root.folder().join(&d.key) == path)
+        .and_then(|d| d.with_text(|t| t.buffer.text()));
+    let Some(text) = text else {
+        return;
+    };
+    let Ok(mut guard) = index.write() else {
+        return;
+    };
+    guard.update_file(path, Some(&text));
+}
+
 /// Runs navigation command `command` (from the menu, the palette or a key).
 pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, command: NavCommand) {
     match command {
@@ -154,11 +221,13 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, command: Na
         NavCommand::GoToSymbolInFile => go_to_symbol_in_file(st, info),
         NavCommand::GoToSymbol => go_to_symbol(st, info),
         NavCommand::FindUsages => find_usages(st, info),
-        NavCommand::ShowHover => show_hover(st),
+        NavCommand::ShowHover => show_hover_card(st, info),
         NavCommand::CompleteWord => complete_word(st),
+        NavCommand::Complete => complete_list(st, info),
         NavCommand::ItemStart => item_edge(st, true),
         NavCommand::ItemEnd => item_edge(st, false),
         NavCommand::TestAtCaret => test_at_caret(st, info, app),
+        NavCommand::TestPackage => test_package(st, info, app),
     }
 }
 
@@ -299,19 +368,20 @@ pub fn find_usages(st: &mut AppState, info: &mut CallbackInfo) {
 
 /// The signature and the first line of the documentation of the name at the caret, in the status bar.
 pub fn show_hover(st: &mut AppState) {
-    let Some(caret) = caret_of(st) else {
-        return;
-    };
-    let Some(index) = index_for(st) else {
-        return;
-    };
+    let _ = hover_notice(st);
+}
+
+/// What the status bar says of the name at the caret (said, and given back with the caret).
+fn hover_notice(st: &mut AppState) -> Option<(Caret, Hover)> {
+    let caret = caret_of(st)?;
+    let index = index_for(st)?;
     let hover = match index.read() {
         Ok(ix) => ix.hover(&caret.path, caret.line, caret.column, &caret.text),
         Err(_) => None,
     };
     let Some(hover) = hover else {
         st.notice = t_args("azcode-nav-no-definition", &[]);
-        return;
+        return None;
     };
     let mut text = hover.signature.clone();
     if let Some(first) = hover.doc.lines().map(str::trim).find(|l| !l.is_empty()) {
@@ -322,6 +392,21 @@ pub fn show_hover(st: &mut AppState) {
         Some((cut, _)) => format!("{}...", &text[..cut]),
         None => text,
     };
+    Some((caret, hover))
+}
+
+/// Show hover: the signature and the documentation of the name at the caret on a card at the caret (and the
+/// status bar's line, as [`show_hover`] says it).
+pub fn show_hover_card(st: &mut AppState, info: &mut CallbackInfo) {
+    let Some((caret, hover)) = hover_notice(st) else {
+        return;
+    };
+    let Some(ident) = st.tabs.active().map(|d| d.ident.clone()) else {
+        return;
+    };
+    let anchor = popup_ops::anchor_for(st, info, index_of(caret.line), index_of(caret.column)).unwrap_or_else(|| popup_ops::fallback_anchor(st));
+    let place = shown(st, &hover.path);
+    st.popup.shown = Some(Popup::Card(popup::card_of(&hover, &ident, &place, anchor)));
 }
 
 // ---- items ----
@@ -400,18 +485,12 @@ pub fn complete_word(st: &mut AppState) {
     doc.put_selection(at, at);
 }
 
-/// The words that complete `word` at the caret: the open files' (the file in front from the caret outward, the
-/// others in the order of their last use), then the index's.
 /// A way to read line `i` of a buffer as text.
 type LineReader<'a> = Box<dyn Fn(usize) -> String + 'a>;
 
-fn options_for(st: &AppState, word: &str, line: usize, column: usize) -> Vec<String> {
-    let mut from_index: Vec<String> = Vec::new();
-    if let (Some(index), Some(caret)) = (st.code.ready(), caret_of(st)) {
-        if let Ok(ix) = index.read() {
-            from_index = ix.complete(&caret.path, number(line), number(column), &caret.text, COMPLETE_FROM_INDEX).into_iter().map(|c| c.label).collect();
-        }
-    }
+/// The words of the open files (the file in front from the caret's line outward, the others in the order of their
+/// last use) that complete `word`, then the names `from_index`.
+fn buffer_words(st: &AppState, word: &str, line: usize, from_index: &[String]) -> Vec<String> {
     let mut order = st.buffers();
     order.retain(|i| *i != st.tabs.active);
     order.insert(0, st.tabs.active);
@@ -428,7 +507,58 @@ fn options_for(st: &AppState, word: &str, line: usize, column: usize) -> Vec<Str
         .enumerate()
         .map(|(n, (count, read))| Source { line: &**read, count: *count, focus: if n == 0 { line } else { 0 } })
         .collect();
-    complete::candidates(word, &from_index, &sources)
+    complete::candidates(word, from_index, &sources)
+}
+
+/// The words that complete `word` at the caret: the open files', then the index's.
+fn options_for(st: &AppState, word: &str, line: usize, column: usize) -> Vec<String> {
+    let mut from_index: Vec<String> = Vec::new();
+    if let (Some(index), Some(caret)) = (st.code.ready(), caret_of(st)) {
+        if let Ok(ix) = index.read() {
+            from_index = ix.complete(&caret.path, number(line), number(column), &caret.text, COMPLETE_FROM_INDEX).into_iter().map(|c| c.label).collect();
+        }
+    }
+    buffer_words(st, word, line, &from_index)
+}
+
+/// The rows of the list of completions of `word` (what is typed since it started) at the caret: the names of the
+/// index with their kinds and signatures, then the words of the open files; the word itself is left out.
+pub fn completion_rows(st: &AppState, word: &str) -> Vec<popup::Item> {
+    let Some(caret) = caret_of(st) else {
+        return Vec::new();
+    };
+    let mut from_index: Vec<Completion> = Vec::new();
+    if let Some(index) = st.code.ready() {
+        if let Ok(ix) = index.read() {
+            from_index = ix.complete(&caret.path, caret.line, caret.column, &caret.text, popup::MAX_ITEMS);
+        }
+    }
+    let words = if word.is_empty() { Vec::new() } else { buffer_words(st, word, index_of(caret.line), &[]) };
+    let mut items = popup::items_of(&from_index, &words);
+    items.retain(|i| i.label != word);
+    items
+}
+
+/// Complete (`Ctrl+Space`): the names that fit the caret in a list at the word, to pick with the arrows and Tab or
+/// Return, or a click. What is typed after narrows it.
+pub fn complete_list(st: &mut AppState, info: &mut CallbackInfo) {
+    let Some(caret) = caret_of(st) else {
+        return;
+    };
+    let Some(ident) = st.tabs.active().map(|d| d.ident.clone()) else {
+        return;
+    };
+    let line = index_of(caret.line);
+    let line_text = st.tabs.active().and_then(|d| d.with_text(|t| t.buffer.line(line))).unwrap_or_default();
+    let (start, word) = complete::word_before(&line_text, index_of(caret.column));
+    let word = word.to_string();
+    let items = completion_rows(st, &word);
+    if items.is_empty() {
+        st.notice = if word.is_empty() { t_args("azcode-nav-no-word", &[]) } else { t_args("azcode-nav-no-completion", &[("word", Arg::from(word))]) };
+        return;
+    }
+    let anchor = popup_ops::anchor_for(st, info, line, start).unwrap_or_else(|| popup_ops::fallback_anchor(st));
+    st.popup.shown = Some(Popup::List(popup::List { ident, line, start, items, selected: 0, anchor }));
 }
 
 // ---- test at the caret ----
@@ -455,6 +585,45 @@ pub fn test_at_caret(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     };
     let Ok(command) = command_for(CommandKind::Test, project.kind, Scope::Test(target)) else {
+        st.notice = t_args("azcode-nav-no-test", &[]);
+        return;
+    };
+    let tool = match project.kind {
+        ProjectKind::Rust => Tool::CargoTest,
+        ProjectKind::Go => Tool::GoTest,
+    };
+    run_tool_args(st, info, app, tool, project.dir, command.args);
+}
+
+/// What `path` (a file of `project`) asks of a package test: the crate for Rust, the folder of the file for Go (a
+/// relative path, which is what `go test` takes as a package), the whole workspace when the project has no name or
+/// the file lies outside it.
+fn package_scope(project: &ProjectInfo, path: &Path) -> Scope {
+    match project.kind {
+        ProjectKind::Rust if project.name.is_empty() => Scope::Workspace,
+        ProjectKind::Rust => Scope::Package(project.name.clone()),
+        ProjectKind::Go => match path.strip_prefix(&project.dir) {
+            Ok(inside) => Scope::File(inside.to_string_lossy().replace('\\', "/")),
+            Err(_) => Scope::Workspace,
+        },
+    }
+}
+
+/// Test package: the tests of the package of the file in front run with cargo or go, the output in the Compile tab.
+pub fn test_package(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let Some(doc) = st.tabs.active() else {
+        return;
+    };
+    let path = doc.root.folder().join(&doc.key);
+    let Some(index) = index_for(st) else {
+        return;
+    };
+    let project = index.read().ok().and_then(|ix| ix.project_of(&path));
+    let Some(project) = project else {
+        st.notice = t_args("azcode-nav-no-project", &[]);
+        return;
+    };
+    let Ok(command) = command_for(CommandKind::Test, project.kind, package_scope(&project, &path)) else {
         st.notice = t_args("azcode-nav-no-test", &[]);
         return;
     };

@@ -19179,6 +19179,15 @@
                                         "Disable TLS certificate verification for every request of this client",
                                         "(default: false). Same warning as on `HttpRequestConfig`."
                                     ]
+                                },
+                                "tls_memory_hosts": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "How many hosts the client remembers the TLS key exchange group of (default: 1024, at most 65536; `0` remembers none).",
+                                        "",
+                                        "- The client offers the post-quantum hybrid groups first. A host that knows only another group costs one extra round trip on the first connection; the client remembers the group the handshake ended with and starts the next connection with it.",
+                                        "- The memory is kept only after a handshake succeeded, and each entry for 24 hours, after which the strongest group is offered again. When it is full, the host set longest ago is forgotten and a diagnostic says so once."
+                                    ]
                                 }
                             }
                         ],
@@ -19272,6 +19281,31 @@
                                     ]
                                 },
                                 "fn_body": "object.with_dns_cache_secs(secs)"
+                            },
+                            "with_tls_memory_hosts": {
+                                "doc": [
+                                    "Remember the TLS key exchange group of up to `hosts` hosts (0 = none, at most 65536)"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "hosts": "u32"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "hosts": [
+                                        "Hosts value as `u32` (for example `0` or `1024`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "HttpClientConfig",
+                                    "doc": [
+                                        "Updated `HttpClientConfig` with `tls memory hosts` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_tls_memory_hosts(hosts)"
                             },
                             "with_trust_roots": {
                                 "doc": [

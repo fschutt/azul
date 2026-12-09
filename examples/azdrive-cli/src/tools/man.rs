@@ -34,7 +34,7 @@ fn paragraphs(text: &str) -> String {
 }
 
 fn flag_entry(flag: &FlagSpec) -> String {
-    format!(".TP\n.B {}\n{}\n", escape(&flag_head(flag).trim_start().to_string()), escape(flag.help))
+    format!(".TP\n.B {}\n{}\n", escape(flag_head(flag).trim_start()), escape(flag.help))
 }
 
 fn command_section(command: &CommandSpec) -> String {
@@ -96,7 +96,17 @@ Messages are in English. The words after code are stable and are meant for progr
     for (code, name, meaning) in &TABLE {
         out.push_str(&format!(".TP\n.B {code}\n{} \\- {}\n", escape(name), escape(meaning)));
     }
-    out.push_str(".SH FILES\n.TP\n.B ~/.config/azdrive/link.json\nThe login: where the drive is, and the public key to seal to. Mode 0600.\n.TP\n.B ~/.config/azdrive/credentials.json\nThe credential. Mode 0600. It is read again at every run.\n.TP\n.B /etc/azdrive/\nThe same, for every user of the computer (azdrive login --system).\n");
+    out.push_str(".SH FILES\n");
+    for (name, text) in [
+        ("~/.config/azdrive/link.json", "The login: where the drive is and how to sign in. Mode 0600. The credential may be in a file of its own that the link names; that file is read again at every run."),
+        ("~/.config/azdrive/recipient.pub", "The public key that backups and uploads are sealed to. It is no secret."),
+        ("~/.config/azdrive/config", "Settings as AZDRIVE_KEY=value lines, for example AZDRIVE_PING_URL. Mode 0600 when it holds a secret."),
+        ("~/.config/azdrive/jobs/NAME.job", "A saved backup, one argument per line. azdrive backup run NAME runs it. Not writable by others."),
+        ("~/.local/state/azdrive/", "The status file of each backup set (status/SET.json) and the work folders of a run (tmp/), which are removed when the run ends."),
+        ("/etc/azdrive/", "The same login, config and jobs for every user of the computer (azdrive login --system). The state goes to /var/lib/azdrive/."),
+    ] {
+        out.push_str(&format!(".TP\n.B {}\n{}\n", escape(name).trim_end(), escape(text).trim_end()));
+    }
     out.push_str(".SH SECURITY\n");
     out.push_str(&paragraphs(
         "A token, a password or a key is never read from a flag and never written to a log. They are \

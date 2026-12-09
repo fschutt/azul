@@ -307,3 +307,7 @@ pub fn items_dom(view: &ItemsView, now_ms: i64, wide: bool, bound: &Bound) -> Do
 #[cfg(test)]
 #[path = "items_test.rs"]
 mod items_test;
+
+#[cfg(test)]
+#[path = "items_offline_test.rs"]
+mod items_offline_test;

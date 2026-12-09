@@ -251,7 +251,18 @@ pub struct HttpClientConfig {
     /// Disable TLS certificate verification for every request of this client
     /// (default: false). Same warning as on `HttpRequestConfig`.
     pub disable_tls_cert_verification: bool,
+    /// How many hosts the client remembers the TLS key exchange group of (default: 1024, at most 65536; `0` remembers none).
+    ///
+    /// - The client offers the post-quantum hybrid groups first. A host that knows only another group costs one extra round trip on the first connection; the client remembers the group the handshake ended with and starts the next connection with it.
+    /// - The memory is kept only after a handshake succeeded, and each entry for 24 hours, after which the strongest group is offered again. When it is full, the host set longest ago is forgotten and a diagnostic says so once.
+    pub tls_memory_hosts: u32,
 }
+
+/// The default of [`HttpClientConfig::tls_memory_hosts`].
+pub const DEFAULT_TLS_MEMORY_HOSTS: u32 = 1024;
+
+/// The largest [`HttpClientConfig::tls_memory_hosts`] taken; a larger setting is capped to it.
+pub const MAX_TLS_MEMORY_HOSTS: u32 = 65_536;
 
 impl Default for HttpClientConfig {
     fn default() -> Self {
@@ -261,6 +272,7 @@ impl Default for HttpClientConfig {
             max_idle_connections_per_host: 8,
             dns_cache_secs: 0,
             disable_tls_cert_verification: false,
+            tls_memory_hosts: DEFAULT_TLS_MEMORY_HOSTS,
         }
     }
 }
@@ -318,6 +330,21 @@ impl HttpClientConfig {
     #[must_use]
     pub const fn with_dns_cache_secs(mut self, secs: u32) -> Self {
         self.dns_cache_secs = secs;
+        self
+    }
+
+    /// Remember the TLS key exchange group of up to `hosts` hosts (0 = none, at most 65536)
+    ///
+    /// # Arguments
+    ///
+    /// * `hosts` - Hosts value as `u32` (for example `0` or `1024`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `HttpClientConfig` with `tls memory hosts` configured, allowing chained builder calls.
+    #[must_use]
+    pub const fn with_tls_memory_hosts(mut self, hosts: u32) -> Self {
+        self.tls_memory_hosts = hosts;
         self
     }
 
@@ -1578,7 +1605,7 @@ fn client_agent(
         .max_idle_connections(config.max_idle_connections as usize)
         .max_idle_connections_per_host(config.max_idle_connections_per_host as usize)
         .build();
-    let connector = crate::http_retry::connector();
+    let connector = crate::http_retry::connector_remembering(config.tls_memory_hosts);
     if config.dns_cache_secs == 0 {
         ureq::Agent::with_parts(
             agent_config,
@@ -4127,3 +4154,7 @@ mod cookies_tests;
 #[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
 #[path = "http_tls_groups_test.rs"]
 mod tls_groups_tests;
+
+#[cfg(all(test, feature = "http", not(target_arch = "wasm32")))]
+#[path = "http_tls_hrr_test.rs"]
+mod tls_hrr_tests;

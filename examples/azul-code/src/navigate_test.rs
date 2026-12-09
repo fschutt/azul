@@ -131,3 +131,30 @@ fn a_file_written_is_read_again_by_the_index() {
     assert!(symbol_rows(&st, "thrice").iter().any(|r| r.label.starts_with("thrice")));
     let _gone = std::fs::remove_dir_all(dir);
 }
+
+fn project(kind: ProjectKind, dir: &str, name: &str) -> ProjectInfo {
+    ProjectInfo { kind, dir: PathBuf::from(dir), name: name.to_string() }
+}
+
+#[test]
+fn the_package_test_of_a_rust_file_is_the_crate_that_holds_it() {
+    let rust = project(ProjectKind::Rust, "/w/crates/demo", "demo");
+    let scope = package_scope(&rust, Path::new("/w/crates/demo/src/lib.rs"));
+    assert_eq!(scope, Scope::Package("demo".to_string()));
+    let command = command_for(CommandKind::Test, ProjectKind::Rust, scope).expect("cargo tests a package");
+    assert_eq!(command.args, ["test", "-p", "demo"]);
+    let unnamed = project(ProjectKind::Rust, "/w", "");
+    assert_eq!(package_scope(&unnamed, Path::new("/w/src/lib.rs")), Scope::Workspace);
+}
+
+#[test]
+fn the_package_test_of_a_go_file_is_the_folder_of_it() {
+    let go = project(ProjectKind::Go, "/w/mod", "example.com/mod");
+    let nested = package_scope(&go, Path::new("/w/mod/pkg/util/a_test.go"));
+    let command = command_for(CommandKind::Test, ProjectKind::Go, nested).expect("go tests a package");
+    assert_eq!(command.args, ["test", "./pkg/util"]);
+    let top = package_scope(&go, Path::new("/w/mod/main.go"));
+    let command = command_for(CommandKind::Test, ProjectKind::Go, top).expect("go tests a package");
+    assert_eq!(command.args, ["test", "."]);
+    assert_eq!(package_scope(&go, Path::new("/elsewhere/a.go")), Scope::Workspace, "a file outside the module");
+}

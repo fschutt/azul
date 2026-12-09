@@ -48,9 +48,17 @@ mod s3_stub;
 #[cfg(test)]
 mod testdir;
 #[cfg(test)]
+mod tools_backup_tests;
+#[cfg(test)]
+mod tools_engine_tests;
+#[cfg(test)]
 mod tools_files_tests;
 #[cfg(test)]
 mod tools_harness;
+#[cfg(test)]
+mod tools_hook_tests;
+#[cfg(test)]
+mod tools_snippet_tests;
 #[cfg(test)]
 mod tools_login_tests;
 #[cfg(test)]

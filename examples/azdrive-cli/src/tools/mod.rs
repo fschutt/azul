@@ -12,6 +12,10 @@
 //! | [`session`] | the login of a run: the link file, the credentials, the drive |
 //! | [`keys`] | the key files and `keygen` |
 //! | [`files`] | `put`, `get`, `ls`, `rm` |
+//! | [`backup`] | `backup db`, `backup command`, `backup list`, `backup prune`, `backup verify`, `backup run` |
+//! | [`engines`] | the database engines: the dump tool of each and how it is started |
+//! | [`proc`], [`ping`], [`status`] | starting programs, the monitoring ping, the status files of a run |
+//! | [`hook`], [`schedule`], [`units`], [`platform`] | `hook install`, `hook status`, `hook uninstall`, `hook print`: the schedule, the text of the units and cron lines, and this computer |
 //! | [`login`] | `login`, `logout`, `whoami` |
 //!
 //! The program hands in everything it reads from outside: the clock, the random source, the
@@ -34,18 +38,28 @@ use crate::{
 };
 
 pub mod args;
+pub mod backup;
 pub mod completions;
 pub mod config;
+pub mod engines;
 pub mod exit;
 pub mod files;
 pub mod help;
+pub mod hook;
 pub mod keys;
 pub mod login;
 pub mod man;
 pub mod perm;
+pub mod ping;
+pub mod platform;
+pub mod proc;
+pub mod schedule;
 pub mod session;
+pub mod snippets;
 pub mod spec;
+pub mod status;
 pub mod timefmt;
+pub mod units;
 
 use args::Parsed;
 use config::{Settings, Vars};
@@ -57,6 +71,12 @@ pub struct Parts {
     pub clock: Box<dyn Clock>,
     pub opener: Box<dyn Opener>,
     pub entropy: Box<dyn Entropy>,
+    /// Starts the dump tools and the hooks.
+    pub runner: Box<dyn proc::Runner>,
+    /// Calls the monitoring URL.
+    pub pinger: Box<dyn ping::Pinger>,
+    /// This computer: its system, this program, the root of its files.
+    pub platform: platform::Platform,
     /// The variables of the environment this program reads.
     pub vars: Vars,
     /// The name of this computer, for the record inside a sealed object.
@@ -82,10 +102,16 @@ impl Parts {
                     .filter(|h| !h.is_empty())
             })
             .unwrap_or_else(|| "unknown".to_string());
+        let runner = proc::SystemRunner {
+            path: vars.get("PATH").cloned(),
+        };
         Parts {
             clock: Box::new(SystemClock),
             opener: Box::new(S3Opener::default()),
             entropy: Box::new(OsEntropy),
+            runner: Box::new(runner),
+            pinger: Box::new(ping::UreqPinger::new()),
+            platform: platform::Platform::system(),
             vars,
             host,
         }
@@ -149,6 +175,16 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("get", files::get),
     ("ls", files::ls),
     ("rm", files::rm),
+    ("backup db", backup::db),
+    ("backup command", backup::command),
+    ("backup list", backup::list),
+    ("backup prune", backup::prune),
+    ("backup verify", backup::verify),
+    ("backup run", backup::run_job),
+    ("hook install", hook::install),
+    ("hook status", hook::status),
+    ("hook uninstall", hook::uninstall),
+    ("hook print", hook::print),
     ("login", login::login),
     ("logout", login::logout),
     ("whoami", login::whoami),
@@ -223,6 +259,9 @@ fn stdout_is_data(spec: &CommandSpec, parsed: &Parsed) -> bool {
 }
 
 fn fail(io: &mut Io<'_>, failure: &Failure, json: bool, data_on_stdout: bool) -> i32 {
+    if failure.code == exit::REPORTED {
+        return failure.exit;
+    }
     if json {
         let line = format!("{}\n", failure.to_json());
         let _ = if data_on_stdout {

@@ -156,10 +156,22 @@ azforge-page-back-issues = Issues
 azforge-page-back-changes = Pull-Requests
 azforge-page-no-description = Keine Beschreibung angegeben.
 azforge-page-cut = Nur die ersten { $count } Kommentare werden gezeigt.
-azforge-page-opened-issue = { $author } hat dieses Issue { $when } geöffnet - { $count -> [one] 1 Kommentar *[other] { $count } Kommentare }
-azforge-page-wants = { $author } möchte { $count -> [one] 1 Commit *[other] { $count } Commits } von { $head } in { $base } zusammenführen
+azforge-page-opened-issue =
+    { $author } hat dieses Issue { $when } geöffnet - { $count ->
+        [one] 1 Kommentar
+       *[other] { $count } Kommentare
+    }
+azforge-page-wants =
+    { $author } möchte { $count ->
+        [one] 1 Commit
+       *[other] { $count } Commits
+    } von { $head } in { $base } zusammenführen
 azforge-page-wants-plain = { $author } möchte Änderungen von { $head } in { $base } zusammenführen
-azforge-page-merged = { $author } hat { $count -> [one] 1 Commit *[other] { $count } Commits } von { $head } in { $base } zusammengeführt
+azforge-page-merged =
+    { $author } hat { $count ->
+        [one] 1 Commit
+       *[other] { $count } Commits
+    } von { $head } in { $base } zusammengeführt
 azforge-page-merged-plain = { $author } hat Änderungen von { $head } in { $base } zusammengeführt
 azforge-event-opened = hat dies { $when } geöffnet
 azforge-event-commented = hat { $when } kommentiert
@@ -179,13 +191,21 @@ azforge-review-changes = verlangt Änderungen
 azforge-review-dismissed = verworfen
 azforge-review-commented = kommentiert
 azforge-review-requested = zur Prüfung gebeten
-azforge-merge-approved = { $count -> [one] 1 Genehmigung *[other] { $count } Genehmigungen }
+azforge-merge-approved =
+    { $count ->
+        [one] 1 Genehmigung
+       *[other] { $count } Genehmigungen
+    }
 azforge-merge-required-met = Verlangt: { $required }. Erfüllt.
 azforge-merge-required-short = Verlangt: { $required }. Noch nicht erfüllt.
 azforge-merge-none-yet = Noch keine Genehmigung.
 azforge-merge-review-needed = Eine Prüfung fehlt
 azforge-merge-changes = Änderungen wurden verlangt
-azforge-merge-changes-sub = { $count -> [one] 1 Prüfer verlangt Änderungen. *[other] { $count } Prüfer verlangen Änderungen. }
+azforge-merge-changes-sub =
+    { $count ->
+        [one] 1 Prüfer verlangt Änderungen.
+       *[other] { $count } Prüfer verlangen Änderungen.
+    }
 azforge-merge-checks-none = Keine Prüfläufe
 azforge-merge-checks-none-sub = Für diesen Commit lief keine Prüfung.
 azforge-merge-checks-failed = Prüfläufe sind fehlgeschlagen
@@ -193,7 +213,11 @@ azforge-merge-checks-failed-sub = { $failed } von { $total } Prüfläufen sind f
 azforge-merge-checks-running = Prüfläufe laufen
 azforge-merge-checks-running-sub = { $done } von { $total } sind fertig.
 azforge-merge-checks-ok = Alle Prüfläufe waren erfolgreich
-azforge-merge-checks-ok-sub = { $count -> [one] 1 erfolgreicher Prüflauf *[other] { $count } erfolgreiche Prüfläufe }
+azforge-merge-checks-ok-sub =
+    { $count ->
+        [one] 1 erfolgreicher Prüflauf
+       *[other] { $count } erfolgreiche Prüfläufe
+    }
 azforge-merge-draft = Dies ist ein Entwurf
 azforge-merge-draft-sub = Zum Zusammenführen muss er zur Prüfung freigegeben werden.
 azforge-merge-conflicts = Dieser Zweig hat Konflikte mit { $base }
@@ -219,7 +243,11 @@ azforge-acct-how-gh = Mit der gh-CLI angemeldet. Hier wird kein Token gespeicher
 azforge-acct-how-glab = Mit der glab-CLI angemeldet. Hier wird kein Token gespeichert.
 azforge-acct-works = Funktioniert
 azforge-acct-works-renews = Funktioniert, erneuert sich selbst
-azforge-acct-expires = { $count -> [one] Läuft in 1 Tag ab *[other] Läuft in { $count } Tagen ab }
+azforge-acct-expires =
+    { $count ->
+        [one] Läuft in 1 Tag ab
+       *[other] Läuft in { $count } Tagen ab
+    }
 azforge-acct-expired = Der Token ist abgelaufen
 azforge-acct-rejected = Abgelehnt: melde dich erneut an
 azforge-acct-signed-out = Abgemeldet
@@ -227,7 +255,11 @@ azforge-acct-desktop-only = Nur am Desktop angemeldet
 azforge-acct-orgs = Organisationen: { $names }
 azforge-acct-groups = Gruppen: { $names }
 azforge-acct-personal = Inhaber: { $login } (persönlich)
-azforge-acct-more = { $count -> [one] , und 1 weitere *[other] , und { $count } weitere }
+azforge-acct-more =
+    { $count ->
+        [one] , und 1 weitere
+       *[other] , und { $count } weitere
+    }
 azforge-acct-scopes = Berechtigungen: { $names }
 azforge-acct-scopes-cli = Berechtigungen: wie { $tool } sie hält
 azforge-acct-scopes-token = Berechtigungen: vom Token selbst bestimmt
@@ -307,7 +339,11 @@ azforge-commits-none = Diese Änderung hat keine Commits.
 azforge-commits-cut = Nur die ersten Commits werden gezeigt.
 azforge-checks-none = Auf dem letzten Commit lief keine Prüfung.
 azforge-files-none = Keine Datei geändert.
-azforge-files-summary = { $count -> [one] 1 Datei *[other] { $count } Dateien }  +{ $add } -{ $del }
+azforge-files-summary =
+    { $count ->
+        [one] 1 Datei
+       *[other] { $count } Dateien
+    }  +{ $add } -{ $del }
 azforge-files-viewed = Angesehen
 azforge-files-renamed = { $from } nach { $to }
 azforge-files-no-diff = Für diese Datei wird kein Diff gezeigt. Sie ist vielleicht binär oder zu groß.
@@ -351,10 +387,32 @@ azforge-commit-missing = Dieser Commit wurde nicht gefunden.
 azforge-commit-authored = { $author } hat { $when } geschrieben
 azforge-commit-parent = Eltern
 azforge-commit-id = Commit
-azforge-commit-checks-passed = { $count -> [one] 1 Prüfung bestanden *[other] { $count } Prüfungen bestanden }
-azforge-commit-checks-failed = { $count -> [one] 1 Prüfung fehlgeschlagen *[other] { $count } Prüfungen fehlgeschlagen }
-azforge-commit-checks-running = { $count -> [one] 1 Prüfung läuft *[other] { $count } Prüfungen laufen }
-azforge-commit-summary = { $files -> [one] 1 geänderte Datei *[other] { $files } geänderte Dateien }, { $add -> [one] 1 Ergänzung *[other] { $add } Ergänzungen } und { $del -> [one] 1 Löschung *[other] { $del } Löschungen }
+azforge-commit-checks-passed =
+    { $count ->
+        [one] 1 Prüfung bestanden
+       *[other] { $count } Prüfungen bestanden
+    }
+azforge-commit-checks-failed =
+    { $count ->
+        [one] 1 Prüfung fehlgeschlagen
+       *[other] { $count } Prüfungen fehlgeschlagen
+    }
+azforge-commit-checks-running =
+    { $count ->
+        [one] 1 Prüfung läuft
+       *[other] { $count } Prüfungen laufen
+    }
+azforge-commit-summary =
+    { $files ->
+        [one] 1 geänderte Datei
+       *[other] { $files } geänderte Dateien
+    }, { $add ->
+        [one] 1 Ergänzung
+       *[other] { $add } Ergänzungen
+    } und { $del ->
+        [one] 1 Löschung
+       *[other] { $del } Löschungen
+    }
 azforge-migrate-title = { $repo } ins Repository holen
 azforge-migrate-intro = Azlin kopiert, was die Plattform außerhalb von Git aufbewahrt: Issues, Pull-Requests, Kommentare, Reviews und Labels. Es schreibt sie als Refs in dieses Repository. Du kannst sie offline lesen, und sie wandern mit dem Repository zu jedem Host.
 azforge-migrate-step-source = Quelle
@@ -386,7 +444,11 @@ azforge-migrate-labels-note = die, die die Einträge benutzen
 azforge-migrate-people-note = wer einen Eintrag geschrieben hat
 azforge-migrate-releases-note = mit { $files } Dateien, { $size }
 azforge-migrate-uploads-note = Bilder und Dateien in den Beschreibungen
-azforge-migrate-requests = { $count -> [one] 1 Anfrage *[other] { $count } Anfragen }
+azforge-migrate-requests =
+    { $count ->
+        [one] 1 Anfrage
+       *[other] { $count } Anfragen
+    }
 azforge-migrate-same-calls = in denselben Aufrufen
 azforge-migrate-in-change-calls = in den Aufrufen der Pull-Requests
 azforge-migrate-in-item-calls = in den Aufrufen der Einträge
@@ -411,7 +473,11 @@ azforge-migrate-copy-counts = { $items } Einträge gelesen, { $created } neue Da
 azforge-migrate-copy-written = { $files } Dateien geschrieben, { $people } Personen gespeichert.
 azforge-migrate-copy-saved = Gespeichert { $when }.
 azforge-migrate-copy-goes-on = Starte die Kopie erneut, um dort weiterzumachen, wo sie angehalten hat.
-azforge-migrate-failed = { $count -> [one] 1 Eintrag konnte nicht kopiert werden *[other] { $count } Einträge konnten nicht kopiert werden }
+azforge-migrate-failed =
+    { $count ->
+        [one] 1 Eintrag konnte nicht kopiert werden
+       *[other] { $count } Einträge konnten nicht kopiert werden
+    }
 azforge-migrate-failed-more = ... und { $count } weitere.
 azforge-migrate-again = Erneut kopieren
 azforge-migrate-cutover-go = Umziehen
@@ -422,7 +488,12 @@ azforge-migrate-cut-push = Schiebe die Refs zu jedem Remote mit: git push origin
 azforge-migrate-cut-keep = Du kannst erneut kopieren, bis du die Plattform verlässt. Dann hörst du auf. Sonst ändert sich nichts.
 azforge-map-title = Git: welches Konto für welches Repository
 azforge-map-summary = { $total } Repositories in deinen Arbeitsordnern gefunden: { $matched } nach Organisation zugeordnet, { $pinned } von dir festgelegt.
-azforge-map-needs = { $count -> [0] Nichts braucht eine Wahl. Pro Repository ist nichts einzurichten. [one] 1 braucht eine Wahl. Pro Repository ist nichts einzurichten. *[other] { $count } brauchen eine Wahl. Pro Repository ist nichts einzurichten. }
+azforge-map-needs =
+    { $count ->
+        [0] Nichts braucht eine Wahl. Pro Repository ist nichts einzurichten.
+        [one] 1 braucht eine Wahl. Pro Repository ist nichts einzurichten.
+       *[other] { $count } brauchen eine Wahl. Pro Repository ist nichts einzurichten.
+    }
 azforge-map-col-repo = Repository
 azforge-map-col-host = Host
 azforge-map-col-account = Konto
@@ -435,9 +506,17 @@ azforge-map-why-organisation = Organisation
 azforge-map-why-personal = eigenes Repository
 azforge-map-why-host-default = Standard des Hosts
 azforge-map-why-only-account = das einzige Konto auf diesem Host
-azforge-map-why-choose = { $count -> [one] 1 Konto kann es sehen *[other] { $count } Konten können es sehen }
+azforge-map-why-choose =
+    { $count ->
+        [one] 1 Konto kann es sehen
+       *[other] { $count } Konten können es sehen
+    }
 azforge-map-why-none = füge ein Konto für diesen Host hinzu
-azforge-map-show-others = { $count -> [one] Das andere Repository zeigen *[other] Die anderen { $count } Repositories zeigen }
+azforge-map-show-others =
+    { $count ->
+        [one] Das andere Repository zeigen
+       *[other] Die anderen { $count } Repositories zeigen
+    }
 azforge-map-show-fewer = Weniger Repositories zeigen
 azforge-map-rules = Deine Regeln
 azforge-map-rules-none = Du hast keine Regeln gemacht. Eine Regel entsteht, wenn du für einen Eigentümer ein Konto auswählst.
