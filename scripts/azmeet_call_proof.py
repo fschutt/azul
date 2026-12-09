@@ -306,6 +306,8 @@ def all_hear_and_see(group, label, window, args, deadline, procs, results):
         a, b = first[peer.name], second[peer.name]
         seconds = (b["now_ms"] - a["now_ms"]) / 1000.0
         entry = {"seconds": round(seconds, 1), "peers": {}}
+        if a.get("pumps") is not None and b.get("pumps") is not None and seconds > 0:
+            entry["pump_hz"] = round((b["pumps"] - a["pumps"]) / seconds, 1)
         if use_a[peer.name] and use_b[peer.name]:
             entry["cpu_percent_of_one_core"] = round(100 * (use_b[peer.name][0] - use_a[peer.name][0]) / seconds, 1)
             entry["rss_mib"] = round(use_b[peer.name][1] / 1024.0, 1)

@@ -212,6 +212,7 @@ pub(crate) fn report(s: &MeetState) -> serde_json::Value {
         "name": s.name,
         "now_ms": now.saturating_duration_since(base).as_millis() as u64,
         "wall_ms": wall,
+        "pumps": s.pace.pumps(),
         "in_call": s.room.as_ref().is_some_and(|room| matches!(room.stage, Stage::InRoom)),
         "room": s.room.as_ref().map(|room| room.room_id.clone()),
         "mic_on": s.mic_on,

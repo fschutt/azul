@@ -17,6 +17,8 @@ pub const QUIET_AFTER_MS: u64 = 1000;
 pub struct PumpPace {
     interval_ms: u64,
     last_busy_ms: Option<u64>,
+    /// The pumps that ran: a proof run reads how often the timer really fired.
+    pumps: u64,
 }
 
 impl Default for PumpPace {
@@ -24,6 +26,7 @@ impl Default for PumpPace {
         PumpPace {
             interval_ms: BUSY_MS,
             last_busy_ms: None,
+            pumps: 0,
         }
     }
 }
@@ -31,6 +34,11 @@ impl Default for PumpPace {
 impl PumpPace {
     pub fn new() -> Self {
         PumpPace::default()
+    }
+
+    /// How many pumps ran so far.
+    pub fn pumps(&self) -> u64 {
+        self.pumps
     }
 
     /// The interval the pump runs at now (what the tests read).
@@ -43,6 +51,7 @@ impl PumpPace {
     /// received, a microphone or camera on, a decoder or the playout working). The new interval
     /// when the pump's timer must be re-armed, else `None`.
     pub fn after_pump(&mut self, busy: bool, now_ms: u64) -> Option<u64> {
+        self.pumps += 1;
         // The first pump counts as busy: a call starts fast.
         let last_busy = *self.last_busy_ms.get_or_insert(now_ms);
         if busy {
@@ -84,6 +93,16 @@ mod tests {
         assert_eq!(pace.after_pump(false, QUIET_AFTER_MS + IDLE_MS), None, "re-armed once");
         assert_eq!(pace.after_pump(true, 9000), Some(BUSY_MS));
         assert_eq!(pace.after_pump(true, 9015), None);
+    }
+
+    #[test]
+    fn every_pump_is_counted() {
+        let mut pace = PumpPace::new();
+        assert_eq!(pace.pumps(), 0);
+        for t in (0..300).step_by(15) {
+            pace.after_pump(true, t);
+        }
+        assert_eq!(pace.pumps(), 20);
     }
 
     #[test]
