@@ -7,6 +7,8 @@
   <field name="show_grid"/>
   <field name="show_legend"/>
   <field name="show_table"/>
+  <field name="x_time"/>
+  <field name="y_unit"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
   <field name="title" value="Monthly revenue"/>
   <field name="accent"/>
