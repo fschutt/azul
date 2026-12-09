@@ -571,6 +571,7 @@ pub fn refresh_git(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     }
     st.git.loading = true;
+    st.timing.begin_git();
     let folder = if st.git.scope.is_empty() { root.drive_root.clone() } else { root.drive_root.join(&st.git.scope) };
     storage::spawn_drive_jobs(
         info,
@@ -1745,6 +1746,9 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     continue;
                 }
                 println!("{}", git_line(&status));
+                if let Some(line) = st.timing.git() {
+                    println!("{line}");
+                }
                 if let git::Status::Repository { branch, .. } = &status {
                     st.branch.clone_from(branch);
                 }

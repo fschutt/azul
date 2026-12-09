@@ -299,6 +299,72 @@
       },
       {
         "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_open",
+        "key": "layout/src/lib.rs"
+      },
+      {
+        "op": "azcode_open",
+        "key": "core/src/lib.rs"
+      },
+      {
+        "op": "azcode_open",
+        "key": "css/src/lib.rs"
+      },
+      {
+        "op": "azcode_open",
+        "key": "dll/src/lib.rs"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "azcode_command",
+        "command": "split-right"
+      },
+      {
+        "op": "azcode_command",
+        "command": "other-window"
+      },
+      {
+        "op": "azcode_command",
+        "command": "only-this-window"
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "azcode_command",
+        "command": "show-source-control"
+      },
+      {
+        "op": "wait",
+        "ms": 5000,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "azcode_command",
+        "command": "toggle-terminal"
+      },
+      {
+        "op": "wait",
+        "ms": 2000,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "take_screenshot"
       }
     ]
   }

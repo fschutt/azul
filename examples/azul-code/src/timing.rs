@@ -8,6 +8,8 @@ use std::time::Instant;
 pub const MAX_READS: usize = 16;
 /// A line is said for every this many edits.
 pub const EDIT_EVERY: u64 = 50;
+/// An edit that takes this long (microseconds: a frame at 60 Hz) is said at once, with the file's lines.
+pub const SLOW_EDIT_US: u64 = 16_000;
 
 /// Count, sum and maximum of some microseconds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -49,6 +51,8 @@ pub struct Timing {
     reads: Vec<(String, Instant)>,
     /// The search began.
     searching: Option<Instant>,
+    /// `git status` was asked for.
+    git_asked: Option<Instant>,
     /// The keys typed.
     pub edits: Stat,
     /// The first layout was said.
@@ -65,7 +69,7 @@ impl Timing {
     /// A clock that starts now.
     #[must_use]
     pub fn new() -> Timing {
-        Timing { clock: Instant::now(), opened: None, reads: Vec::new(), searching: None, edits: Stat::default(), laid_out: false }
+        Timing { clock: Instant::now(), opened: None, reads: Vec::new(), searching: None, git_asked: None, edits: Stat::default(), laid_out: false }
     }
 
     /// The line for `what` with the milliseconds since the start.
@@ -121,9 +125,24 @@ impl Timing {
         Some(format!("AZCODE_TIMING search {:.1} hits={hits} files={files} searched={searched}", millis(began)))
     }
 
-    /// A key's edit took `us` microseconds: a line for every [`EDIT_EVERY`] of them.
-    pub fn edit(&mut self, us: u64) -> Option<String> {
+    /// `git status` is asked for.
+    pub fn begin_git(&mut self) {
+        self.git_asked = Some(Instant::now());
+    }
+
+    /// The answer of `git status` came: its line.
+    pub fn git(&mut self) -> Option<String> {
+        let began = self.git_asked.take()?;
+        Some(format!("AZCODE_TIMING git {:.1}", millis(began)))
+    }
+
+    /// A key's edit took `us` microseconds in a file of `lines` lines: a line for every [`EDIT_EVERY`] of them, and at
+    /// once for one that took [`SLOW_EDIT_US`] or more.
+    pub fn edit(&mut self, us: u64, lines: u32) -> Option<String> {
         self.edits.add(us);
+        if us >= SLOW_EDIT_US {
+            return Some(format!("AZCODE_TIMING slow_edit us={us} lines={lines}"));
+        }
         self.edits.count.is_multiple_of(EDIT_EVERY).then(|| {
             format!("AZCODE_TIMING edit count={} avg_us={} max_us={}", self.edits.count, self.edits.avg_us(), self.edits.max_us)
         })

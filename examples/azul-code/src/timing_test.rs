@@ -54,7 +54,26 @@ fn a_search_is_said_when_it_ends() {
 #[test]
 fn edits_are_said_in_batches() {
     let mut t = Timing::new();
-    let said: Vec<String> = (0..EDIT_EVERY * 2).filter_map(|i| t.edit(10 + i)).collect();
+    let said: Vec<String> = (0..EDIT_EVERY * 2).filter_map(|i| t.edit(10 + i, 100)).collect();
     assert_eq!(said.len(), 2);
     assert!(said[0].starts_with("AZCODE_TIMING edit count=50 "), "{}", said[0]);
+}
+
+#[test]
+fn a_slow_edit_is_said_at_once_with_the_lines_of_the_file() {
+    let mut t = Timing::new();
+    assert_eq!(t.edit(SLOW_EDIT_US - 1, 7), None);
+    let line = t.edit(SLOW_EDIT_US, 100_001).expect("a slow edit is said");
+    assert_eq!(line, format!("AZCODE_TIMING slow_edit us={SLOW_EDIT_US} lines=100001"));
+    assert_eq!(t.edits.count, 2, "a slow edit is counted too");
+}
+
+#[test]
+fn the_answer_of_git_status_is_said_once_after_the_ask() {
+    let mut t = Timing::new();
+    assert_eq!(t.git(), None, "no ask, no answer");
+    t.begin_git();
+    let line = t.git().expect("the answer");
+    assert!(line.starts_with("AZCODE_TIMING git "), "{line}");
+    assert_eq!(t.git(), None, "said once");
 }

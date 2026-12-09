@@ -969,7 +969,8 @@ pub extern "C" fn on_code_event(mut data: RefAny, mut info: CallbackInfo, event:
                 doc.apply_edits(event.edits.as_slice());
                 println!("AZCODE_EDITED {}", doc.caret_label(TAB_WIDTH as usize));
                 let us = u64::try_from(began.elapsed().as_micros()).unwrap_or(u64::MAX);
-                if let Some(line) = st.timing.edit(us) {
+                let lines = st.tabs.active().map_or(0, |d| d.line_count);
+                if let Some(line) = st.timing.edit(us, lines) {
                     println!("{line}");
                 }
             }
