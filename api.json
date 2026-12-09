@@ -8324,9 +8324,15 @@
                     {
                         "title": "A board for a list",
                         "text": [
-                            "A list can be a board with the columns To do, Doing and Done. Drag a card to start, complete or reopen it."
+                            "A list can be a board with the columns To do, Doing and Done. Drag a card to start, complete or reopen it.",
+                            "On a phone the board shows one column at a time, with a switch for the three columns."
                         ],
                         "shots": [
+                            {
+                                "scene": "board",
+                                "device": "mobile",
+                                "alt": "A task list as a one-column board under a three-part switch on a phone."
+                            },
                             {
                                 "scene": "board",
                                 "device": "desktop",
@@ -8458,13 +8464,14 @@
                     {
                         "title": "Search names and contents",
                         "text": [
-                            "The search lists names first, then files whose text holds your words, grouped by folder."
+                            "A word typed in the bar lists the best results in a panel under it.",
+                            "The last row opens the full search. It lists names first, then files whose text holds your words, grouped by folder."
                         ],
                         "shots": [
                             {
                                 "scene": "search",
                                 "device": "desktop",
-                                "alt": "The Search tab with results grouped by folder, each with a line of text around the match."
+                                "alt": "A word typed in the bar lists the best results in a panel under it, while the folder stays open."
                             }
                         ]
                     },
@@ -8514,7 +8521,7 @@
                     "",
                     "## Searching names and file contents",
                     "",
-                    "AzDrive makes it easy to track down files even when you only remember a phrase inside them. Search results show matching filenames first, followed by files whose text contains your words, neatly grouped by folder with a snippet around every match. You can narrow a search to the current folder, the current drive or every drive you have connected.",
+                    "AzDrive makes it easy to track down files even when you only remember a phrase inside them. Search results show matching filenames first, followed by files whose text contains your words, neatly grouped by folder with a snippet around every match. You can narrow a search to the current folder, the current drive or every drive you have connected. A word typed in the bar lists the best results in a panel under it, and the last row opens all of them.",
                     "",
                     "<!-- shot:desktop:search -->",
                     "",
@@ -9136,6 +9143,48 @@
                                 "scene": "editor",
                                 "device": "desktop",
                                 "alt": "AzCode on desktop with the file explorer, open file tabs, and syntax-highlighted Rust code."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Find where a name is used",
+                        "text": [
+                            "Put the caret on a function and choose Find Usages. The palette lists the places where it is used, and a pick opens the place.",
+                            "Go to Definition jumps from a call to its function, and Navigate Back returns to where you were."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "usages",
+                                "device": "desktop",
+                                "alt": "A palette lists the places where a function is used."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Two files side by side",
+                        "text": [
+                            "Choose Split Editor Right to see two files next to each other. A file you open goes into the pane that has the focus.",
+                            "Go to Other Pane moves the focus, and Close the Other Pane goes back to one editor."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "panes",
+                                "device": "desktop",
+                                "alt": "Two files side by side in two panes."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Compile errors in the editor",
+                        "text": [
+                            "Run the command Cargo: Check from the palette. A line with an error gets a red mark in the gutter, and the Problems list in the panel counts it.",
+                            "First Error opens the place of the first one."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "problems",
+                                "device": "desktop",
+                                "alt": "A type error in the editor and the compiler message in the panel below."
                             }
                         ]
                     },
@@ -10433,59 +10482,104 @@
             },
             "AzWorkspace": {
                 "card": [
-                    "Install the Azlin apps and keep them up to date. It also asks where your storage is."
+                    "Set up and look after your own mail, domains and servers from one window. It also installs the Azlin apps and keeps them up to date."
                 ],
                 "web": "https://workspace.azlin.io",
                 "description": [
-                    "Azlin Workspace installs the Azlin apps and keeps them up to date.",
-                    "The first run is a setup wizard. Later runs show a table of the installed apps.",
-                    "",
+                    "Azlin Workspace is the window where you set up and look after your own mail, domains and servers. It also installs the Azlin apps and keeps them up to date.",
+                    "The first run is a setup wizard. Later runs open the overview.",
+                    "- The overview shows how everything stands, with a tile for each section and one list of things to look at.",
+                    "- Servers are added by key. A private key is never shown.",
+                    "- Domains show who keeps their names and what DNS says. Mail shows the steps and the mailboxes.",
+                    "- People hold roles and a tree of groups. Runners are the computers that build and test your programs.",
                     "- The first page asks where your storage is: the address of a storage server and a team drive ID. Both are optional.",
                     "- The wizard installs the apps you pick into a folder of your own, without administrator rights.",
-                    "- It offers your system's package manager as an alternative, and shows the command to run.",
                     "- Choose the Stable or the Beta channel, and whether the apps update on their own.",
-                    "- The table shows each app's installed and available version, channel, size and last update.",
-                    "- Update, Revert and Uninstall for each app, and Update all.",
-                    "- Check for updates on demand. A background check stages updates for the banner that the apps show.",
+                    "- The Updates table shows each app's version, channel, size and last update, with Update, Revert, Uninstall and Update all.",
                     "- It speaks English and German."
                 ],
                 "sections": [
                     {
-                        "title": "A setup wizard",
+                        "title": "Everything at a glance",
                         "text": [
-                            "The first run is a wizard. Its first page asks where your storage is: the address of a storage server and a team drive ID. Both are optional."
+                            "The overview shows how everything stands in one line, with a tile for each of Servers, Domains, Mail and Updates.",
+                            "One list holds the things to look at, and every line has a button that takes you there."
                         ],
                         "shots": [
                             {
-                                "scene": "welcome",
+                                "scene": "overview",
                                 "device": "desktop",
-                                "alt": "The first page of the setup wizard. It asks for the address of a storage server and a team drive ID."
+                                "alt": "The overview with the status line, a tile for each of Servers, Domains, Mail and Updates, and the things to look at."
                             }
                         ]
                     },
                     {
-                        "title": "Pick your apps",
+                        "title": "Servers and their keys",
                         "text": [
-                            "Tick the apps you want, in groups. They go into a folder of your own, and the wizard never asks for administrator rights."
+                            "The Servers page lists your servers with what each one is used for and how it stands.",
+                            "You add a server by its key. The private key is never shown, and a key that changed shows as a red line."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "servers",
+                                "device": "desktop",
+                                "alt": "The Servers page with the list of servers and the standing of each one."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Domains and their names",
+                        "text": [
+                            "A domain shows who looks after its names, the lines it needs and what DNS says about each line.",
+                            "Add the lines at the provider, follow a checklist, or copy them as a table or a zone file. Check now reads the zone back."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "domains",
+                                "device": "desktop",
+                                "alt": "The Domains page with each domain, who keeps its names and how many lines need a look."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Mail and its mailboxes",
+                        "text": [
+                            "The Mail page shows how the mail of your company stands, with the steps to get it working and the people with their mailboxes.",
+                            "A step that is not done has a button that goes to the page where you do it."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "mail",
+                                "device": "desktop",
+                                "alt": "The Mail page with the people of the workspace and their mailboxes."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "People, groups and runners",
+                        "text": [
+                            "People lists everyone with a role and groups. Groups form a tree of departments, teams and projects, and each has its own rules.",
+                            "Runners lists the computers that build and test your programs. A switch is dim when your role may not change it, and a line says why."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "people",
+                                "device": "desktop",
+                                "alt": "The People page with the people of the workspace, each with a role, their groups and the state of the mailbox, and the chosen person on the right."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Install and update the apps",
+                        "text": [
+                            "The first run is a wizard. You pick the apps, and it installs them into a folder of your own, without administrator rights.",
+                            "Choose the Stable or the Beta channel. The Updates page lists each app with Update, Revert and Uninstall."
                         ],
                         "shots": [
                             {
                                 "scene": "apps",
                                 "device": "desktop",
                                 "alt": "The page of the apps to install, in groups, with a box to tick for each app."
-                            }
-                        ]
-                    },
-                    {
-                        "title": "Stable or Beta",
-                        "text": [
-                            "Choose the Stable or the Beta channel, and decide whether your apps update automatically. Once installed, every app appears in one overview table where you can update, revert or uninstall at any time."
-                        ],
-                        "shots": [
-                            {
-                                "scene": "updates",
-                                "device": "desktop",
-                                "alt": "The page for the update channel, with Stable and Beta to choose from."
                             }
                         ]
                     }
@@ -10521,6 +10615,32 @@
                     "",
                     "Even with automatic updates turned on, Azlin apps never interrupt your work unexpectedly. A quiet banner inside each app lets you know when a new version is staged and ready, so you can install it whenever it suits you. You can also check for new releases on demand at any time.",
                     "",
+                    "## Setting up your own mail",
+                    "",
+                    "The first setup asks for one thing at a time, in plain words. A rail of chapters at the left shows where you are. Stop for now keeps every answer, and Welcome back offers to continue where you stopped.",
+                    "",
+                    "<!-- shot:desktop:first-setup -->",
+                    "",
+                    "## Connecting a domain",
+                    "",
+                    "Open a domain to see its names, the lines they need and what DNS says about each line. Where the provider allows it, a button adds the lines for you.",
+                    "",
+                    "<!-- shot:desktop:connect -->",
+                    "",
+                    "Where it does not, a checklist says in plain words what to add at the provider. This is no error. If you keep your own DNS, copy the lines as a table or a zone file and press Check now. Each row is read from DNS, so the table is the truth.",
+                    "",
+                    "## Groups and roles",
+                    "",
+                    "The Groups tab of People shows the tree of groups at the left. The open group shows at the right, with its people and the rules that hold for it. A role decides what a person may do. A button is there only when you may press it, and one that is off says why.",
+                    "",
+                    "<!-- shot:desktop:groups -->",
+                    "",
+                    "## Runners and secrets",
+                    "",
+                    "The Runners section lists the runners with what each may do and see. The Secrets tab lists the names of the secrets. No secret value is shown or asked for. The Compute tab holds the choice for confidential compute.",
+                    "",
+                    "<!-- shot:desktop:runners -->",
+                    "",
                     "## Keyboard shortcuts and preferences",
                     "",
                     "Azlin Workspace speaks both English and German and matches the light or dark look of your system. Press F5 to check for updates immediately, F1 to open the About dialog, or Escape to close an open dialog. To change your update channel, automatic update preferences or language, press Ctrl+, (or Cmd+, on a Mac) to open Settings."
@@ -10532,6 +10652,7 @@
                             "### December 2026",
                             "",
                             "- The app is now called Azlin Workspace.",
+                            "- The window has a sidebar with the sections Overview, Servers, Domains, Mail, People, Runners, Updates and Settings.",
                             "- The Welcome page asks where your storage is. Both fields are optional.",
                             "",
                             "0.2.0 is the first release. These are the changes that led to it.",
