@@ -126,6 +126,13 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// The UTC year, month (1 to 12) and day (1 to 31) of a time in milliseconds.
+#[must_use]
+pub fn civil_date(ms: i64) -> (i64, u32, u32) {
+    let (year, month, day) = civil_from_days(ms.div_euclid(86_400_000));
+    (year, u32::try_from(month).unwrap_or(1), u32::try_from(day).unwrap_or(1))
+}
+
 /// `2026-12-09T14:25:03.123Z` for UTC milliseconds.
 #[must_use]
 pub fn format_iso8601_ms(ms: i64) -> String {

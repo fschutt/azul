@@ -27,8 +27,8 @@ use crate::model::{
     Anchor, Stage, Step, Thread, TreeEntry, TreeKind, User,
 };
 use crate::provider::{
-    ChangedFile, FileContent, FileStatus, ItemFilter, JobLog, Page, Provider, RepoPath, SortBy,
-    StateFilter,
+    ChangedFile, CommitDetail, FileContent, FileStatus, ItemFilter, JobLog, Page, Provider,
+    RepoPath, SortBy, StateFilter, MAX_COMMIT_FILES,
 };
 use crate::time::parse_iso8601_ms;
 use crate::transport::ApiRequest;
@@ -757,6 +757,18 @@ impl Provider for GithubProvider {
         Ok(Page { items, has_next })
     }
 
+    fn commit(&mut self, repo: &RepoPath, sha: &str) -> Result<CommitDetail, ForgeError> {
+        let value = self.object_at(&format!("{}/commits/{}", Self::base(repo), encode_component(sha)))?;
+        let commit = commit_from(&value, &mut self.notes)
+            .ok_or_else(|| ForgeError::Parse(String::from("the host sent no sha for the commit")))?;
+        let listed = value.get("files").and_then(Value::as_array);
+        let files: Vec<ChangedFile> = listed
+            .map(|l| l.iter().filter_map(|v| changed_file_from(v, &mut self.notes)).collect())
+            .unwrap_or_default();
+        let files_cut = listed.is_some_and(|l| l.len() >= MAX_COMMIT_FILES);
+        Ok(CommitDetail { commit, files, files_cut })
+    }
+
     fn change_commits(&mut self, repo: &RepoPath, number: u64, page: u32) -> Result<Page<Commit>, ForgeError> {
         let (items, has_next) = self.page_of(&format!(
             "{}/pulls/{number}/commits?per_page={PER_PAGE}&page={}",
@@ -1030,3 +1042,7 @@ pub fn single_stage(jobs: Vec<Job>) -> Vec<Stage> {
 #[cfg(test)]
 #[path = "github_test.rs"]
 mod github_test;
+
+#[cfg(test)]
+#[path = "github_commit_test.rs"]
+mod github_commit_test;
