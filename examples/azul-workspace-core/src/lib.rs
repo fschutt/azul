@@ -13,6 +13,7 @@
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`presets`] | the table of DNS providers: name servers, sellers, where to click, search pages |
 //! | [`rdap`] | RDAP: who holds a name, read from the registry; the pacing of the calls |
+//! | [`upgrade`] | the upgrade card, read only: installed and newest version, system updates, the certificate |
 //! | [`zone_net`] | asking the zone's own name servers one by one whether the records are there |
 //! | [`advanced`] | the Advanced page: rows, Copy all, the zone-file text, Check now, the reverse name |
 //! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
@@ -51,6 +52,7 @@ pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
 pub mod stalwart_ssh;
+pub mod upgrade;
 pub mod words;
 pub mod zone_net;
 
@@ -94,6 +96,8 @@ mod stalwart_check_tests;
 mod stalwart_plan_tests;
 #[cfg(test)]
 mod stalwart_ssh_tests;
+#[cfg(test)]
+mod upgrade_tests;
 #[cfg(test)]
 mod words_tests;
 #[cfg(test)]
