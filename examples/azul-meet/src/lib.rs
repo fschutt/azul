@@ -203,6 +203,7 @@ pub(crate) const ABOUT: azul_appkit::AboutInfo = azul_appkit::AboutInfo {
 
 mod args;
 mod audio;
+mod audio_probe;
 mod chat;
 mod chatroom;
 mod chat_link;
@@ -241,6 +242,7 @@ mod ui_sidebar;
 mod video_wire;
 // The app by concern (each reads the crate root with `use super::*`).
 mod call_audio;
+mod call_proof;
 mod call_video;
 mod connection;
 mod controls;
@@ -458,6 +460,8 @@ struct RoomSession {
     dialed: BTreeMap<String, Dialed>,
     polls: u32,
     announced_at: Option<u32>,
+    /// When this side entered the call (a meeting or a direct call): the zero of the call report's times.
+    entered_at: Option<std::time::Instant>,
     /// A request is in flight; `busy_polls` counts the polls it has been.
     busy: bool,
     busy_polls: u32,
@@ -580,6 +584,7 @@ impl RoomSession {
             dialed: BTreeMap::new(),
             polls: 0,
             announced_at: None,
+            entered_at: None,
             busy: false,
             busy_polls: 0,
             trouble: false,
@@ -603,6 +608,7 @@ impl RoomSession {
         self.dialed.clear();
         self.polls = 0;
         self.announced_at = None;
+        self.entered_at = Some(std::time::Instant::now());
         self.busy = false;
     }
 
@@ -620,6 +626,7 @@ impl RoomSession {
         self.dialed.clear();
         self.polls = 0;
         self.announced_at = None;
+        self.entered_at = Some(std::time::Instant::now());
     }
 
     fn leave(&mut self) {
@@ -789,6 +796,8 @@ struct MeetState {
     deafened: bool,
     /// The microphone is the test tone (`AZMEET_TEST_TONE=1`, and every headless run).
     tone_mic: bool,
+    /// What this side saw of the peers' media, for the call report a proof run asks for.
+    proof: call_proof::Proof,
     /// The tone while the microphone is on, and when it started.
     tone: Option<(audio::ToneSource, std::time::Instant)>,
     packetizer: audio::Packetizer,
@@ -1010,6 +1019,7 @@ impl MeetState {
             deafened: false,
             tone_mic: false,
             tone: None,
+            proof: call_proof::Proof::default(),
             packetizer: audio::Packetizer::new(),
             opus_out: None,
             opus_framer: audio::OpusFramer::new(),
@@ -1416,7 +1426,7 @@ fn stats_sections(s: &MeetState) -> Vec<ui::StatSection> {
     let mut video = vec![codec_status(s), s.link_status.clone()];
     video.extend(video_lines(s));
     let source = if s.tone_mic {
-        format!("{TONE_HZ} Hz test tone")
+        format!("{} Hz test tone", tone_hz())
     } else {
         String::from("microphone")
     };
@@ -2149,6 +2159,9 @@ fn accept_peer(s: &mut MeetState, handle: u64, node_id: String) -> bool {
     s.link_status = format!("connected to {}", short_id(&node_id));
     if !s.remotes.iter().any(|r| r.handle == handle) {
         s.remotes.push(Remote::new(handle, node_id));
+        if let Some(key) = s.remotes.last().map(|r| r.key) {
+            s.proof.connected(key);
+        }
     }
     send_state(s, &[handle]);
     // What this side decodes and encodes; until the peer's answer arrives it gets JPEG.

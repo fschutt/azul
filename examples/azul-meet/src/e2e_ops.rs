@@ -22,6 +22,10 @@
 //!   tab, the chat in the Preview, the sidebar as a start has it (the sample rooms stay).
 //! - `azmeet_tab` `{"index": 0..3}`: shows a tab of the ribbon (File, Home, Call, View): the tab
 //!   strip's words are icons on a phone, and a scenario names a tab by its place, not by its looks.
+//! - `azmeet_call_report`: what this participant saw of the call, as JSON (`call_proof.rs`): who is
+//!   connected and over which path, the pictures and the audio of each origin (count, size, pitch,
+//!   level), mute and camera state, the bytes of each connection, and when each first happened. A
+//!   proof run of two to four processes asks every one of them; it changes nothing.
 
 use super::*;
 
@@ -34,12 +38,13 @@ pub const OP_SHEET: &str = "azmeet_sheet";
 pub const OP_TAB: &str = "azmeet_tab";
 pub const OP_PANEL: &str = "azmeet_panel";
 pub const OP_RESET: &str = "azmeet_reset";
+pub const OP_CALL_REPORT: &str = "azmeet_call_report";
 
 /// How many tabs the ribbon has: File, Home, Call, View.
 pub(crate) const TAB_COUNT: u64 = 4;
 
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 7] = [
+static OPS: [(&str, &str); 8] = [
     (OP_LOAD_SAMPLE, "put five sample rooms (two meetings and three chat rooms, with made-up people and messages) into the rooms of this device"),
     (OP_OPEN_ROOM, "open a room's view: {\"room\": \"release-night|design|support|none\", \"live\": false}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
@@ -47,6 +52,7 @@ static OPS: [(&str, &str); 7] = [
     (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2|3} (File, Home, Call, View)"),
     (OP_PANEL, "what the Preview shows in a call: {\"panel\": \"chat|people|statistics|closed\"}"),
     (OP_RESET, "leave the call, the room, the settings and the sheet: the state of a start (the sample rooms stay)"),
+    (OP_CALL_REPORT, "what this participant saw of the call: the peers, their pictures and audio, mute and camera state, bytes and times (read only)"),
 ];
 
 /// A sample room: its id (the op's name for it), code, kind, the people besides this device (device
@@ -367,6 +373,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         OP_RESET => {
             reset(&mut s);
             answer(&serde_json::json!({ "success": true }))
+        }
+        // A read: nothing changed, so no rebuild of the window follows.
+        OP_CALL_REPORT => {
+            return answer(&serde_json::json!({ "success": true, "report": call_proof::report(&s) }));
         }
         OP_PANEL => match panel_of(&text("panel")) {
             Some(panel) => {

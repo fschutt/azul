@@ -447,6 +447,11 @@ impl PlayoutClock {
     }
 }
 
+/// A pulsed tone (`--tone-pulse`) sounds for this long at the start of every second of the computer's clock (ms).
+pub const PULSE_ON_MS: u64 = 200;
+/// The period of a pulsed tone (ms): the computer's seconds.
+pub const PULSE_PERIOD_MS: u64 = 1000;
+
 /// A sine for tests (`AZMEET_TEST_TONE=1`), handed out by wall time like a microphone would.
 #[derive(Debug)]
 pub struct ToneSource {
@@ -454,6 +459,10 @@ pub struct ToneSource {
     sample_rate: u32,
     /// Samples handed out so far.
     produced: u64,
+    /// For a pulsed tone: the computer's clock (ms since 1970) when the first sample was due. The
+    /// tone sounds while `(clock + sample's place) mod 1000 < 200`, so a listener on the same
+    /// computer reads the delay of a pulse from the clock at which it hears it.
+    pulse_start_ms: Option<u64>,
 }
 
 impl ToneSource {
@@ -462,6 +471,16 @@ impl ToneSource {
             frequency: f64::from(frequency),
             sample_rate,
             produced: 0,
+            pulse_start_ms: None,
+        }
+    }
+
+    /// A tone that sounds for [`PULSE_ON_MS`] at the start of every second of the computer's
+    /// clock; `start_unix_ms` is that clock now (the moment the first sample is due).
+    pub fn pulsed(frequency: f32, sample_rate: u32, start_unix_ms: u64) -> Self {
+        ToneSource {
+            pulse_start_ms: Some(start_unix_ms),
+            ..ToneSource::new(frequency, sample_rate)
         }
     }
 
@@ -485,10 +504,15 @@ impl ToneSource {
         let end = due.max(start);
         self.produced = end;
         let cycles_per_sample = self.frequency / rate as f64;
+        let pulse_start_ms = self.pulse_start_ms;
         (start..end)
             .map(|i| {
                 let phase = (i as f64 * cycles_per_sample).fract();
-                (phase * std::f64::consts::TAU).sin() as f32 * TONE_AMPLITUDE
+                let sample = (phase * std::f64::consts::TAU).sin() as f32 * TONE_AMPLITUDE;
+                match pulse_start_ms {
+                    Some(origin) if (origin + i * 1000 / rate) % PULSE_PERIOD_MS >= PULSE_ON_MS => 0.0,
+                    _ => sample,
+                }
             })
             .collect()
     }

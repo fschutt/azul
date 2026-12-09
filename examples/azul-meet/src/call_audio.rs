@@ -22,6 +22,9 @@ pub(crate) struct Playout {
     /// buffer: the whole clip arrives at once, and a jitter buffer keeps only 200 ms.
     pub(crate) check: std::collections::VecDeque<Vec<i16>>,
     pub(crate) check_rate: u32,
+    /// What the playout took of each origin, as a proof run reads it: the pitch, the level, the
+    /// clock of each onset (`audio_probe.rs`). Fed in a headless run and a real one alike.
+    pub(crate) probes: BTreeMap<u64, audio_probe::AudioProbe>,
 }
 
 /// The playout's key for the sound check's sink, next to the peers' keys. A peer's key is a hash
@@ -55,6 +58,7 @@ pub(crate) fn start_playout(play: bool) -> Arc<Mutex<Playout>> {
         echo,
         check: std::collections::VecDeque::new(),
         check_rate: MIC_RATE,
+        probes: BTreeMap::new(),
     }));
     let weak = Arc::downgrade(&shared);
     let spawned = std::thread::Builder::new()
@@ -75,6 +79,7 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
     let mut sinks: BTreeMap<u64, (u32, AudioSink)> = BTreeMap::new();
     loop {
         let turns = clock.due(started.elapsed().as_millis() as u64);
+        let wall = wall_ms();
         let mut out: Vec<(u64, u32, Vec<i16>)> = Vec::new();
         let (play, live) = {
             let Some(strong) = shared.upgrade() else {
@@ -85,8 +90,14 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                 // What this turn plays at the microphone's rate, mixed: the echo canceller's far
                 // end (peers at another rate play uncancelled - there is no resampler).
                 let mut mix: Vec<f32> = Vec::new();
-                for (handle, jitter) in playout.peers.iter_mut() {
+                let inner = &mut *playout;
+                for (handle, jitter) in inner.peers.iter_mut() {
                     if let Some(samples) = jitter.pop() {
+                        inner
+                            .probes
+                            .entry(*handle)
+                            .or_insert_with(audio_probe::AudioProbe::new)
+                            .feed(jitter.sample_rate(), &samples, wall);
                         if jitter.sample_rate() == MIC_RATE {
                             if mix.len() < samples.len() {
                                 mix.resize(samples.len(), 0.0);
@@ -185,17 +196,48 @@ pub(crate) fn configure_audio(s: &mut MeetState) {
         s.mic_on = true;
     }
     sync_mic(s);
+    let pitch = tone_hz();
     if !devices {
         eprintln!(
-            "[azmeet] {}: no audio device is opened: the microphone is a {TONE_HZ} Hz test tone and \
+            "[azmeet] {}: no audio device is opened: the microphone is a {pitch} Hz test tone and \
              received audio is counted, not played",
             s.name
         );
     } else if tone {
         eprintln!(
-            "[azmeet] {}: the microphone is a {TONE_HZ} Hz test tone (--test-tone)",
+            "[azmeet] {}: the microphone is a {pitch} Hz test tone (--test-tone)",
             s.name
         );
+    }
+}
+
+/// The lowest and the highest pitch of the test tone (Hz): below the first the packets hold less
+/// than a period, above the second the tone is no longer a sine of 48 000 samples a second.
+const TONE_HZ_RANGE: (u32, u32) = (50, 8_000);
+
+/// The pitch of the test tone: `--tone-hz` (`AZMEET_TONE_HZ`) held to [`TONE_HZ_RANGE`] (it says
+/// so when it holds it), else 440 Hz. People in a proof run get a pitch each, so a listener
+/// tells who it hears by the sound.
+pub(crate) fn tone_hz() -> f32 {
+    let Some(asked) = setting("AZMEET_TONE_HZ").and_then(|v| v.parse::<u32>().ok()) else {
+        return TONE_HZ;
+    };
+    let held = asked.clamp(TONE_HZ_RANGE.0, TONE_HZ_RANGE.1);
+    if held != asked {
+        eprintln!(
+            "[azmeet] --tone-hz {asked} is outside {} to {} Hz: {held} Hz is used",
+            TONE_HZ_RANGE.0, TONE_HZ_RANGE.1
+        );
+    }
+    held as f32
+}
+
+/// A new test tone: this device's pitch, pulsed (`--tone-pulse`) on the computer's clock or not.
+fn new_tone() -> audio::ToneSource {
+    if setting_on("AZMEET_TONE_PULSE") {
+        audio::ToneSource::pulsed(tone_hz(), MIC_RATE, wall_ms())
+    } else {
+        audio::ToneSource::new(tone_hz(), MIC_RATE)
     }
 }
 
@@ -209,10 +251,7 @@ pub(crate) fn sync_mic(s: &mut MeetState) {
     if !s.mic_on && !s.sound_check.records() {
         s.tone = None;
     } else if s.tone_mic && s.tone.is_none() {
-        s.tone = Some((
-            audio::ToneSource::new(TONE_HZ, MIC_RATE),
-            std::time::Instant::now(),
-        ));
+        s.tone = Some((new_tone(), std::time::Instant::now()));
     }
 }
 
@@ -378,6 +417,7 @@ pub(crate) fn receive_audio(s: &mut MeetState, origin: u64, bytes: &[u8]) -> boo
     if !s.remotes.iter().any(|r| r.key == origin) {
         return false;
     }
+    s.proof.audio(origin);
     let codec = audio::frame_codec(bytes).unwrap_or(audio::CODEC_PCM16);
     let (sample_rate, packets) = if codec == audio::CODEC_OPUS {
         (audio::OPUS_RATE, decode_opus(s, origin, bytes))
@@ -446,10 +486,12 @@ pub(crate) fn drop_audio(s: &mut MeetState, origin: Option<u64>) {
         Some(origin) => {
             s.opus_in.remove(&origin);
             s.audio_codec_in.remove(&origin);
+            s.proof.forget(Some(origin));
         }
         None => {
             s.opus_in.clear();
             s.audio_codec_in.clear();
+            s.proof.forget(None);
         }
     }
     let Some(shared) = s.playout.as_ref() else {
@@ -459,8 +501,12 @@ pub(crate) fn drop_audio(s: &mut MeetState, origin: Option<u64>) {
     match origin {
         Some(origin) => {
             playout.peers.remove(&origin);
+            playout.probes.remove(&origin);
         }
-        None => playout.peers.clear(),
+        None => {
+            playout.peers.clear();
+            playout.probes.clear();
+        }
     }
 }
 
