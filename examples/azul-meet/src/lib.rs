@@ -215,7 +215,7 @@ pub use azul_room_core::invite;
 // The sealed rooms AzMeet shares with AzChat (`azul-room-core`): the device identity and the room
 // keys, the room state machine and the records the peers exchange, the message text limit and the
 // list of this device's rooms. The modules keep the names the rest of AzMeet reads them by.
-pub(crate) use azul_room_core::{chat, chatroom, crypto, roomlist};
+pub(crate) use azul_room_core::{chatroom, crypto, roomlist};
 mod keys;
 mod l10n;
 #[cfg(test)]
@@ -308,9 +308,11 @@ use rooms::{Dialed, PeerRecord, Relay, RoomKey};
 use video_wire::{Codec, Control, Message};
 use self::{call_audio::*, call_video::*, connection::*, controls::*, data_tree::*, device_identity::*, forwarding::*, room_view::*, service::*};
 
-/// The protocol name, the chat's wire version (`chatroom::WIRE_VERSION`): peers of an older
-/// wire format cannot connect (a peer of `azmeet/4` does not know the chat's history lists).
-const ALPN: &str = "azmeet/5";
+/// The protocol name, the wire version of the sealed records (`chatroom::WIRE_VERSION_V2`): a peer of
+/// an older version cannot connect, and is not downgraded to. A peer of `azmeet/4` does not know the
+/// chat's history lists, and a peer of `azmeet/5` seals room keys to X25519 and signs with Ed25519
+/// only, where this version seals to suite 3 and signs with signature sets (CRYPTO.md section 12).
+const ALPN: &str = "azmeet/6";
 const CAMERA_TRACK: u32 = 1;
 const SCREEN_TRACK: u32 = 2;
 /// The audio track: 20 ms Opus or PCM packets, three to a frame (`audio.rs`).

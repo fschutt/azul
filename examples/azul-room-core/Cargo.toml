@@ -24,13 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A meeting's times (rooms.rs, which azul-calendar-core compiles by path too): the features azul-layout builds it with.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-# ---- end-to-end encryption (CRYPTO.md of AzMeet), moved here unchanged from AzMeet: CRYPTO-43 and CRYPTO-45 move them to azul-crypto's roles ----
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
-x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
-hkdf = "0.12"
-sha2 = "0.10"
-getrandom = "0.2"
+# ---- end-to-end encryption (CRYPTO.md of AzMeet): the roles of azul-crypto, no primitive crate ----
+azul-crypto = { path = "../azul-crypto" }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 [lib]

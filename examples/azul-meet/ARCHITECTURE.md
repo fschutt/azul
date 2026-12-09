@@ -243,7 +243,8 @@ Decided, built one at a time after an integration build, because each step needs
       service drops its message endpoints and table: a room then says `chat: "peers"` and a
       message posted to it is gone (410), and a device posts none any more - its messages reach
       the peers alone. The service side (recording each device's wire version, the switch) is the
-      meet Worker's.
+      meet Worker's. Version 2 of the keys and records (`CRYPTO.md`, section 12) moves the name to
+      `azmeet/6` and the wire to 6. A peer of `azmeet/5` is refused, not downgraded to.
 2. **Recording, transcript, summary** (see "Recording and transcripts").
 
 ## Open

@@ -22,6 +22,8 @@ use crate::crypto::{self, Identity, Invite, RoomKey};
 #[cfg(test)]
 use crate::crypto::Plain;
 use crate::entry::{Entry, Kind};
+use crate::limits::{self, ServiceLimits};
+use crate::strong;
 
 /// How long a request may go unanswered before it is given up (ms).
 pub const STUCK_MS: u64 = 20_000;
@@ -91,7 +93,14 @@ pub enum Membership {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Member {
     pub device: String,
+    /// The X25519 key of a member of version 1 (hex); empty for a member of version 2.
     pub dh: String,
+    /// The KEM public bundle of a member of version 2 (base64, 1,665 bytes before the base64);
+    /// empty for a member of version 1.
+    pub kem: String,
+    /// The signature key bundle of a member of version 2 (base64, Ed25519 32 + ML-DSA-87 2,592
+    /// bytes before the base64); empty for a member of version 1.
+    pub sig_pk: String,
     /// Its name (opened with the link's key; a knock's plain name); empty when it does not open.
     pub name: String,
     pub safety_code: String,
@@ -270,7 +279,15 @@ impl Changes {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct WireMember {
     pub device: String,
+    /// Version 1: the X25519 key (hex).
+    #[serde(default)]
     pub dh: String,
+    /// Version 2: the KEM bundle (base64).
+    #[serde(default)]
+    pub kem: String,
+    /// Version 2: the signature key bundle (base64).
+    #[serde(default)]
+    pub sig_pk: String,
     #[serde(default)]
     pub sealed_name: Option<String>,
     #[serde(default)]
@@ -285,6 +302,13 @@ pub(crate) struct WireMember {
     pub admission: Option<String>,
     #[serde(default)]
     pub state: String,
+}
+
+impl WireMember {
+    /// Whether this is a record of version 2 (it carries a KEM bundle).
+    fn is_v2(&self) -> bool {
+        !self.kem.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -320,6 +344,10 @@ pub const CHAT_VERSION: u8 = 1;
 /// a device registers: once every client speaks it the service stops carrying messages, and the
 /// chat travels over the peers alone, listed by when each message was written.
 pub const WIRE_VERSION: u64 = 5;
+/// The wire version of a device of version 2 (the sealed records of `strong.rs`, the iroh ALPN
+/// `azmeet/6`). A device of this version says it when it registers. The service counts every
+/// version from 5 up as speaking the chat's history lists.
+pub const WIRE_VERSION_V2: u64 = 6;
 /// What a room's `chat` says when the service no longer carries its messages.
 const CHAT_OVER_PEERS: &str = "peers";
 /// Kind byte of the list of records a peer holds (`ChatHave`), sent when two peers meet.
@@ -413,6 +441,9 @@ pub struct WireRoom {
 #[derive(Debug, Deserialize)]
 struct SyncAnswer {
     room: WireRoom,
+    /// The numbers the service holds the request bodies and the room to (`limits.rs`).
+    #[serde(default)]
+    limits: Option<serde_json::Value>,
     now: u64,
     members_rev: u64,
     #[serde(default)]
@@ -439,6 +470,9 @@ struct WireError {
     error: String,
     #[serde(default)]
     now: Option<u64>,
+    /// The number a refusal for size or count names (`body_too_large`, `room_full`).
+    #[serde(default)]
+    limit: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -558,6 +592,14 @@ pub struct ChatRoom {
     failures: u32,
     clock_offset: i64,
     last_record_ts: u64,
+    /// The sizes the service holds a request to; the defaults until its answer lists its own.
+    limits: ServiceLimits,
+    /// A notice for a request this device did not send because the service would refuse it (too
+    /// many members, a body past its limit): shown with the next answer.
+    pending_problem: Option<Text>,
+    /// Whether no room key can be made: the room has more members than the service allows, or a
+    /// key for them would not fit its limit.
+    key_blocked: bool,
 }
 
 impl ChatRoom {
@@ -621,6 +663,9 @@ impl ChatRoom {
             failures: 0,
             clock_offset: 0,
             last_record_ts: 0,
+            limits: ServiceLimits::default(),
+            pending_problem: None,
+            key_blocked: false,
         }
     }
 
@@ -649,6 +694,8 @@ impl ChatRoom {
                 Member {
                     device: (*device).to_string(),
                     dh: String::new(),
+                    kem: String::new(),
+                    sig_pk: String::new(),
                     name: (*name).to_string(),
                     safety_code: format!("{} {} {} {}", group(0), group(1), group(2), group(3)),
                     ts: 0,
@@ -836,12 +883,13 @@ impl ChatRoom {
     ) -> Option<&Member> {
         let (device, sig) = (device?, sig?);
         let member = self.members.get(device)?;
-        crypto::verify(
-            device,
-            sig,
-            &crypto::peer_input(&self.room, node_id, ticket),
-        )
-        .then_some(member)
+        // A member of version 2 signs with its signature set; one of version 1, bare.
+        let text = if member.sig_pk.is_empty() {
+            crypto::peer_input(&self.room, node_id, ticket)
+        } else {
+            strong::peer_input(&self.room, node_id, ticket)
+        };
+        crypto::verify_member(device, &member.sig_pk, sig, &text).then_some(member)
     }
 
     /// This device's signature of its iroh announcement (`lib.rs` signs `crypto::peer_input`
@@ -849,7 +897,7 @@ impl ChatRoom {
     #[cfg(test)]
     #[must_use]
     pub fn peer_sig(&self, me: &Identity, node_id: &str, ticket: &str) -> String {
-        me.sign(&crypto::peer_input(&self.room, node_id, ticket))
+        me.sign_peer(&self.room, node_id, ticket)
     }
 
     // ---- what the user does ----
@@ -1174,43 +1222,94 @@ impl ChatRoom {
 
     fn join_call(&mut self, me: &Identity, now_ms: u64) -> Option<Call> {
         let ts = self.server_now(now_ms).max(self.last_record_ts + 1);
+        let v2 = me.is_v2();
         let (sealed, plain, proof) = match &self.invite {
             Some(invite) => (
                 Some(invite.seal_name(me.device(), &self.name).ok()?),
                 None,
-                Some(invite.proof(me.device(), me.dh())),
+                Some(if v2 {
+                    invite.proof_v2(me.device(), me.kem(), me.sig_pk())
+                } else {
+                    invite.proof(me.device(), me.dh())
+                }),
             ),
             None => (None, Some(clean_name(&self.name)), None),
         };
-        let sig = me.sign(&crypto::member_input(
-            &self.room,
-            me.device(),
-            me.dh(),
-            sealed.as_deref(),
-            plain.as_deref(),
-            ts,
-        ));
-        let body = json!({
-            "dh": me.dh(),
-            "sealed_name": sealed,
-            "name": plain,
-            "ts": ts,
-            "sig": sig,
-            "proof": proof,
-            "wire": WIRE_VERSION,
-        });
+        let body = if v2 {
+            let sig = me.sign_text(&strong::member_input(
+                &self.room,
+                me.device(),
+                me.kem(),
+                me.sig_pk(),
+                sealed.as_deref(),
+                plain.as_deref(),
+                ts,
+            ));
+            json!({
+                "kem": me.kem(),
+                "sig_pk": me.sig_pk(),
+                "sealed_name": sealed,
+                "name": plain,
+                "ts": ts,
+                "sig": sig,
+                "proof": proof,
+                "wire": WIRE_VERSION_V2,
+            })
+        } else {
+            let sig = me.sign(&crypto::member_input(
+                &self.room,
+                me.device(),
+                me.dh(),
+                sealed.as_deref(),
+                plain.as_deref(),
+                ts,
+            ));
+            json!({
+                "dh": me.dh(),
+                "sealed_name": sealed,
+                "name": plain,
+                "ts": ts,
+                "sig": sig,
+                "proof": proof,
+                "wire": WIRE_VERSION,
+            })
+        };
         self.last_record_ts = ts;
-        Some(Call::signed(
+        let call = Call::signed(
             "PUT",
             self.path(&format!("members/{}", me.device())),
             &body,
             CallKind::Join,
-        ))
+        );
+        self.within_limit(call, self.limits.body_bytes)
+    }
+
+    /// `call` when its body is within `limit` bytes; else none is sent: the service would refuse
+    /// it, and the next answer tells the person which number it was.
+    fn within_limit(&mut self, call: Call, limit: usize) -> Option<Call> {
+        if call.body.len() <= limit {
+            return Some(call);
+        }
+        self.pending_problem = Some(
+            Phrase::new("azmeet-request-too-large")
+                .arg("size", call.body.len().to_string())
+                .arg("limit", limit.to_string())
+                .into(),
+        );
+        None
     }
 
     fn admit_call(&self, me: &Identity, device: &str) -> Option<Call> {
         let knock = self.knocks.get(device)?;
-        let admission = me.sign(&crypto::admit_input(&self.room, device, &knock.dh));
+        let admission = if me.is_v2() {
+            // A device of version 2 lets in a device of version 2 only.
+            if knock.kem.is_empty() {
+                return None;
+            }
+            me.sign_text(&strong::admit_input(&self.room, device, &knock.kem, &knock.sig_pk))
+        } else {
+            me.sign(&crypto::admit_input(&self.room, device, &knock.dh))
+        };
         Some(Call::signed(
             "POST",
             self.path(&format!("members/{device}/admit")),
@@ -1223,25 +1322,53 @@ impl ChatRoom {
     /// secret in each copy. Only a member that holds the link makes one.
     fn key_call(&mut self, me: &Identity) -> Option<Call> {
         let invite = self.invite.as_ref()?;
+        if self.key_blocked {
+            return None;
+        }
+        let members: Vec<String> = self.members.keys().cloned().collect();
+        // A key for more members than the service allows, or one that would not fit its body
+        // limit, is not made: it would be refused after the work of sealing it.
+        let copy_chars = strong::base64_chars(1800);
+        let estimate = limits::key_body_bytes(members.len(), copy_chars);
+        if members.len() > self.limits.members {
+            self.key_blocked = true;
+            self.pending_problem = Some(
+                Phrase::new("azmeet-room-too-many-members")
+                    .arg("members", members.len().to_string())
+                    .arg("limit", self.limits.members.to_string())
+                    .into(),
+            );
+            return None;
+        }
+        if estimate > self.limits.key_body_bytes {
+            self.key_blocked = true;
+            self.pending_problem = Some(
+                Phrase::new("azmeet-request-too-large")
+                    .arg("size", estimate.to_string())
+                    .arg("limit", self.limits.key_body_bytes.to_string())
+                    .into(),
+            );
+            return None;
+        }
         let key = RoomKey::generate().ok()?;
         let epoch = self.max_epoch + 1;
-        let members: Vec<String> = self.members.keys().cloned().collect();
+        let v2 = me.is_v2();
         let mut envelopes = Vec::with_capacity(members.len());
         for device in &members {
-            let dh = &self.members[device].dh;
-            let sealed = crypto::seal_key(
-                &self.room,
-                &key,
-                epoch,
-                me.device(),
-                device,
-                dh,
-                invite.secret(),
-            )
+            let member = &self.members[device];
+            let sealed = if v2 {
+                crypto::seal_key_v2(&self.room, &key, epoch, me.device(), device, &member.kem, invite.secret())
+            } else {
+                crypto::seal_key(&self.room, &key, epoch, me.device(), device, &member.dh, invite.secret())
+            }
             .ok()?;
             envelopes.push(json!({ "recipient": device, "sealed": sealed }));
         }
-        let sig = me.sign(&crypto::key_input(&self.room, key.id(), epoch, &members));
+        let sig = if v2 {
+            me.sign_text(&strong::key_input(&self.room, key.id(), epoch, &members))
+        } else {
+            me.sign(&crypto::key_input(&self.room, key.id(), epoch, &members))
+        };
         let body = json!({
             "key_id": key.id(),
             "epoch": epoch,
@@ -1250,13 +1377,18 @@ impl ChatRoom {
             "envelopes": envelopes,
         });
         let what = CallKind::PostKey(key.id().to_string());
+        let call = Call::signed("POST", self.path("keys"), &body, what);
+        let Some(call) = self.within_limit(call, self.limits.key_body_bytes) else {
+            self.key_blocked = true;
+            return None;
+        };
         self.pending_key = Some(HeldKey {
             key,
             epoch,
             sender: me.device().to_string(),
             members: members.iter().cloned().collect(),
         });
-        Some(Call::signed("POST", self.path("keys"), &body, what))
+        Some(call)
     }
 
     /// `out` sealed with `key` and signed, as the Worker and the peers get it.
@@ -1266,7 +1398,11 @@ impl ChatRoom {
             ..out.entry.clone()
         };
         let body = crypto::seal_entry(key, &self.room, &out.id, me.device(), &entry).ok()?;
-        let sig = me.sign(&crypto::message_input(&self.room, &out.id, key.id(), &body));
+        let sig = if me.is_v2() {
+            me.sign_text(&strong::message_input(&self.room, &out.id, key.id(), &body))
+        } else {
+            me.sign(&crypto::message_input(&self.room, &out.id, key.id(), &body))
+        };
         Some(ChatRecord {
             room: self.room.clone(),
             id: out.id.clone(),
@@ -1292,6 +1428,15 @@ impl ChatRoom {
             &body,
             CallKind::PostMessage(record.id.clone()),
         );
+        if call.body.len() > self.limits.message_body_bytes {
+            // The service would answer 413: the message is not sent, as it is not after that answer.
+            let id = record.id;
+            self.outbox.retain(|o| o.id != id);
+            self.release_sealed(&id);
+            self.messages.retain(|m| m.id != id);
+            let _refused = self.within_limit(call, self.limits.message_body_bytes);
+            return None;
+        }
         self.posting = Some(record);
         Some(call)
     }
@@ -1352,7 +1497,7 @@ impl ChatRoom {
                 (200, Ok(answer)) => self.apply_sync(me, answer, now_ms, &mut changes),
                 (200, Err(_)) => self.failed(now_ms, &mut changes, Text::key("azmeet-answer-unreadable")),
                 (404, _) => self.close(&mut changes, Text::key("azmeet-room-ended")),
-                _ => self.failed(now_ms, &mut changes, refused(status, &error.error)),
+                _ => self.failed(now_ms, &mut changes, refused_error(status, &error)),
             },
             CallKind::Join => self.joined(status, body, &error, now_ms, &mut changes),
             CallKind::PostKey(id) => {
@@ -1381,7 +1526,7 @@ impl ChatRoom {
                     if status == 403 {
                         self.state = Membership::Joining;
                     }
-                    self.failed(now_ms, &mut changes, refused(status, &error.error));
+                    self.failed(now_ms, &mut changes, refused_error(status, &error));
                 }
             }
             CallKind::PostMessage(id) => {
@@ -1410,22 +1555,25 @@ impl ChatRoom {
                         self.outbox.retain(|o| &o.id != id);
                         self.release_sealed(id);
                         self.messages.retain(|m| &m.id != id);
-                        changes.problem = Some(Text::key("azmeet-message-too-long"));
+                        changes.problem = Some(match error.limit {
+                            Some(_) => refused_error(status, &error),
+                            None => Text::key("azmeet-message-too-long"),
+                        });
                         changes.shown = true;
                     }
                     // The service carries no messages any more: the peers do.
                     410 => self.chat_over_peers(&mut changes),
                     403 => {
                         self.state = Membership::Joining;
-                        self.failed(now_ms, &mut changes, refused(status, &error.error));
+                        self.failed(now_ms, &mut changes, refused_error(status, &error));
                     }
                     409 => {
                         // The key is not there: make another, and seal the message again with it.
                         self.rotate = true;
                         self.sealed.remove(id);
-                        self.failed(now_ms, &mut changes, refused(status, &error.error));
+                        self.failed(now_ms, &mut changes, refused_error(status, &error));
                     }
-                    _ => self.failed(now_ms, &mut changes, refused(status, &error.error)),
+                    _ => self.failed(now_ms, &mut changes, refused_error(status, &error)),
                 }
             }
             CallKind::Admit(device) => {
@@ -1438,7 +1586,7 @@ impl ChatRoom {
                     self.last_sync = None;
                     changes.shown = true;
                 } else if status != 409 {
-                    changes.problem = Some(refused(status, &error.error));
+                    changes.problem = Some(refused_error(status, &error));
                     changes.shown = true;
                 }
             }
@@ -1453,9 +1601,16 @@ impl ChatRoom {
                         self.state = Membership::Left;
                         changes.shown = true;
                     } else {
-                        self.failed(now_ms, &mut changes, refused(status, &error.error));
+                        self.failed(now_ms, &mut changes, refused_error(status, &error));
                     }
                 }
+            }
+        }
+        if changes.problem.is_none() {
+            // A request this device did not send (the service would refuse it): said now.
+            if let Some(problem) = self.pending_problem.take() {
+                changes.problem = Some(problem);
+                changes.shown = true;
             }
         }
         changes
@@ -1490,17 +1645,21 @@ impl ChatRoom {
             (404, _) => self.close(changes, Text::key("azmeet-room-ended")),
             (403, "bad_proof") => self.close(changes, Text::key("azmeet-link-wrong-room")),
             (409, "not_encrypted") => self.close(changes, Text::key("azmeet-room-not-encrypted")),
-            (409, "room_full") => self.close(changes, Text::key("azmeet-room-full")),
+            (409, "room_full") => self.close(changes, refused_error(status, error)),
+            // A service from before suite 3 asks for a `dh` and knows no `kem`: it cannot hold this
+            // device's keys, and asking again would not change that. Only a device of version 2
+            // sends no `dh`, so only it gets this answer.
+            (400, "invalid_dh") => self.close(changes, Text::key("azmeet-service-too-old")),
             (401, "stale_request") | (409, "stale_record") => {
                 // The clock was corrected from the answer's time: again, with a newer record.
                 self.last_record_ts = self.last_record_ts.max(self.server_now(now_ms));
                 self.failures += 1;
                 self.retry_at = now_ms + 200 * u64::from(self.failures.min(10));
                 if self.failures > 5 {
-                    self.failed(now_ms, changes, refused(status, &error.error));
+                    self.failed(now_ms, changes, refused_error(status, error));
                 }
             }
-            _ => self.failed(now_ms, changes, refused(status, &error.error)),
+            _ => self.failed(now_ms, changes, refused_error(status, error)),
         }
     }
 
@@ -1540,6 +1699,13 @@ impl ChatRoom {
         self.last_sync = Some(now_ms);
         if !self.take_room(&answer.room, changes) {
             return;
+        }
+        if let Some(view) = &answer.limits {
+            let limits = ServiceLimits::default().with_view(view);
+            if limits != self.limits {
+                self.limits = limits;
+                self.key_blocked = false;
+            }
         }
         if answer.room.chat.as_deref() == Some(CHAT_OVER_PEERS) {
             self.chat_over_peers(changes);
@@ -1620,10 +1786,32 @@ impl ChatRoom {
         true
     }
 
-    /// Whether record `r` is signed by its device (and its keys are keys).
+    /// Whether record `r` is signed by its device (and its keys are keys). A record of version 2
+    /// must carry its KEM bundle and the signature key bundle whose Ed25519 part is its device,
+    /// and the signature set of suite 3 must verify, both components. A record of version 1 is
+    /// checked as before (only a device of version 1 reads it as a member; see `take_members`).
     fn signed_record(&self, r: &WireMember) -> bool {
-        crypto::is_device(&r.device)
-            && crypto::is_device(&r.dh)
+        if !crypto::is_device(&r.device) {
+            return false;
+        }
+        if r.is_v2() {
+            return strong::is_kem(&r.kem)
+                && strong::verify_set(
+                    &r.device,
+                    &r.sig_pk,
+                    &r.sig,
+                    &strong::member_input(
+                        &self.room,
+                        &r.device,
+                        &r.kem,
+                        &r.sig_pk,
+                        r.sealed_name.as_deref(),
+                        r.name.as_deref(),
+                        r.ts,
+                    ),
+                );
+        }
+        crypto::is_device(&r.dh)
             && crypto::verify(
                 &r.device,
                 &r.sig,
@@ -1641,24 +1829,37 @@ impl ChatRoom {
     /// Whether record `r` carries the link's proof.
     fn has_proof(&self, invite_key: &str, r: &WireMember) -> bool {
         r.proof.as_deref().is_some_and(|proof| {
-            crypto::verify(
-                invite_key,
-                proof,
-                &crypto::proof_input(&self.room, &r.device, &r.dh),
-            )
+            let text = if r.is_v2() {
+                strong::proof_input(&self.room, &r.device, &r.kem, &r.sig_pk)
+            } else {
+                crypto::proof_input(&self.room, &r.device, &r.dh)
+            };
+            crypto::verify(invite_key, proof, &text)
         })
     }
 
     /// Whether record `r` was let in by a device in `linked` (one with the link's proof).
-    fn admitted_by(&self, r: &WireMember, linked: &BTreeSet<String>) -> bool {
+    /// `keys` holds the signature key bundle of each device read so far (empty for version 1).
+    /// A member of version 2 lets in a record of version 2 with its signature set; one of version
+    /// 1 a record of version 1 with its bare signature.
+    fn admitted_by(&self, r: &WireMember, linked: &BTreeSet<String>, keys: &BTreeMap<String, String>) -> bool {
         match (r.admitted_by.as_deref(), r.admission.as_deref()) {
-            (Some(by), Some(admission)) => {
-                linked.contains(by)
-                    && crypto::verify(
+            (Some(by), Some(admission)) if linked.contains(by) => {
+                let by_key = keys.get(by).map_or("", String::as_str);
+                match (r.is_v2(), by_key.is_empty()) {
+                    (true, false) => crypto::verify_member(
+                        by,
+                        by_key,
+                        admission,
+                        &strong::admit_input(&self.room, &r.device, &r.kem, &r.sig_pk),
+                    ),
+                    (false, true) => crypto::verify(
                         by,
                         admission,
                         &crypto::admit_input(&self.room, &r.device, &r.dh),
-                    )
+                    ),
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -1672,11 +1873,18 @@ impl ChatRoom {
                 .unwrap_or_default(),
             _ => r.name.as_deref().map(clean_name).unwrap_or_default(),
         };
+        let safety_code = if r.is_v2() {
+            strong::safety_code(&r.device, &r.kem, &r.sig_pk)
+        } else {
+            crypto::safety_code(&r.device, &r.dh)
+        };
         Member {
             device: r.device.clone(),
             dh: r.dh.clone(),
+            kem: r.kem.clone(),
+            sig_pk: r.sig_pk.clone(),
             name,
-            safety_code: crypto::safety_code(&r.device, &r.dh).unwrap_or_default(),
+            safety_code: safety_code.unwrap_or_default(),
             ts: r.ts,
             admitted_by: r.admitted_by.clone(),
         }
@@ -1694,36 +1902,70 @@ impl ChatRoom {
         let Some(invite_key) = self.invite_key.clone() else {
             return;
         };
-        let valid: Vec<WireMember> = records
+        // A device keeps the keys it first showed: a record with other keys for a device whose keys
+        // are known, or one without keys of version 2 for a device that had them, is refused. The
+        // seed gives the keys, so a device that signs with its own never changes them.
+        let kept = |r: &WireMember| {
+            self.known
+                .get(&r.device)
+                .is_none_or(|k| k.sig_pk.is_empty() || (k.sig_pk == r.sig_pk && k.kem == r.kem))
+        };
+        let all: Vec<WireMember> = records
             .into_iter()
             .filter(|r| {
                 self.departed
                     .get(&r.device)
                     .is_none_or(|seen| r.ts > *seen)
                     && self.signed_record(r)
+                    && kept(r)
             })
             .collect();
-        for r in &valid {
+        let left: Vec<WireMember> = left
+            .into_iter()
+            .filter(|r| self.signed_record(r) && kept(r))
+            .collect();
+        for r in &all {
             if r.state == "member" && self.has_proof(&invite_key, r) {
                 self.linked.insert(r.device.clone());
             }
         }
+        // The signature keys of every device read so far: an admission is checked with them.
+        let mut keys: BTreeMap<String, String> = self
+            .known
+            .iter()
+            .map(|(device, m)| (device.clone(), m.sig_pk.clone()))
+            .collect();
+        for r in all.iter().chain(left.iter()) {
+            keys.insert(r.device.clone(), r.sig_pk.clone());
+        }
+        let v2 = me.is_v2();
         let mut members = BTreeMap::new();
         let mut knocks = BTreeMap::new();
-        for r in &valid {
+        // Members of the other version: known (what they signed still verifies and opens), but not
+        // members here and not sealed to. A device of version 2 reads the old records of a room
+        // this way; a device of version 1 does not read version 2 at all.
+        let mut other_version = Vec::new();
+        for r in &all {
             let with_link = self.linked.contains(&r.device) && self.has_proof(&invite_key, r);
-            if r.state == "member" && (with_link || self.admitted_by(r, &self.linked)) {
-                members.insert(r.device.clone(), self.member_of(r));
-            } else if r.state == "knocking" {
+            if r.state == "member" && (with_link || self.admitted_by(r, &self.linked, &keys)) {
+                if r.is_v2() == v2 {
+                    members.insert(r.device.clone(), self.member_of(r));
+                } else if v2 {
+                    other_version.push(self.member_of(r));
+                }
+            } else if r.state == "knocking" && r.is_v2() == v2 {
                 knocks.insert(r.device.clone(), self.member_of(r));
             }
         }
+        for member in other_version {
+            self.known.entry(member.device.clone()).or_insert(member);
+        }
         // Who left, by its own record: what it signed as a member still verifies.
         for r in &left {
-            if !self.signed_record(r) {
+            if r.is_v2() != v2 && !v2 {
                 continue;
             }
-            if self.has_proof(&invite_key, r) || self.admitted_by(r, &self.linked) {
+            if self.has_proof(&invite_key, r) || self.admitted_by(r, &self.linked, &keys) {
                 let member = self.member_of(r);
                 self.known.entry(r.device.clone()).or_insert(member);
             }
@@ -1749,7 +1991,7 @@ impl ChatRoom {
             }
         }
         // This device's own record: a new one must be newer.
-        if let Some(mine) = valid
+        if let Some(mine) = all
             .iter()
             .chain(left.iter())
             .find(|r| r.device == me.device())
@@ -1763,6 +2005,8 @@ impl ChatRoom {
         }
         if members != self.members || knocks != self.knocks {
             changes.shown = true;
+            // The members changed: a key may fit now (or a new one is needed).
+            self.key_blocked = false;
         }
         self.members = members;
         self.knocks = knocks;
@@ -1776,19 +2020,22 @@ impl ChatRoom {
         if self.keys.contains_key(&k.key_id) {
             return;
         }
-        if !self.known.contains_key(&k.sender) {
+        let Some(sender) = self.known.get(&k.sender) else {
             // Its sender's record may come with the next read.
             if self.waiting_keys.len() < MAX_WAITING {
                 self.waiting_keys.push(k);
             }
             return;
-        }
+        };
         let listed = k.members.iter().any(|m| m == me.device());
-        let signed = crypto::verify(
-            &k.sender,
-            &k.sig,
-            &crypto::key_input(&self.room, &k.key_id, k.epoch, &k.members),
-        );
+        // A sender of version 2 signs with its set (checked with the keys of its record); one of
+        // version 1, bare.
+        let text = if sender.sig_pk.is_empty() {
+            crypto::key_input(&self.room, &k.key_id, k.epoch, &k.members)
+        } else {
+            strong::key_input(&self.room, &k.key_id, k.epoch, &k.members)
+        };
+        let signed = crypto::verify_member(&k.sender, &sender.sig_pk, &k.sig, &text);
         if !listed || !signed {
             self.unreadable += 1;
             return;
@@ -1858,11 +2105,26 @@ impl ChatRoom {
             }
             return;
         }
-        let signed = crypto::verify(
-            &m.sender,
-            &m.sig,
-            &crypto::message_input(&self.room, &m.id, &m.key_id, &m.body),
-        );
+        let signed = match self.known.get(&m.sender) {
+            Some(sender) => {
+                let text = if sender.sig_pk.is_empty() {
+                    crypto::message_input(&self.room, &m.id, &m.key_id, &m.body)
+                } else {
+                    strong::message_input(&self.room, &m.id, &m.key_id, &m.body)
+                };
+                crypto::verify_member(&m.sender, &sender.sig_pk, &m.sig, &text)
+            }
+            // Its sender's record is not read yet. A bare signature is checked now. A set needs
+            // the keys of the record: the message waits for it below and is checked then.
+            None => {
+                strong::split_sig(&m.sig).is_some()
+                    || crypto::verify(
+                        &m.sender,
+                        &m.sig,
+                        &crypto::message_input(&self.room, &m.id, &m.key_id, &m.body),
+                    )
+            }
+        };
         if !signed {
             self.unreadable += 1;
             return;
@@ -1959,6 +2221,18 @@ impl ChatRoom {
     }
 }
 
+/// What to tell the user about a refused request: a refusal for size or count says the number.
+fn refused_error(status: u16, error: &WireError) -> Text {
+    match (status, error.limit) {
+        (413, Some(limit)) => Phrase::new("azmeet-request-too-large-service").arg("limit", limit.to_string()).into(),
+        (409, Some(limit)) if error.error == "room_full" => {
+            Phrase::new("azmeet-room-full-limit").arg("limit", limit.to_string()).into()
+        }
+        (409, None) if error.error == "room_full" => Text::key("azmeet-room-full"),
+        _ => refused(status, &error.error),
+    }
+}
+
 /// What to tell the user about a refused request.
 fn refused(status: u16, code: &str) -> Text {
     match (status, code) {
@@ -1974,6 +2248,10 @@ fn refused(status: u16, code: &str) -> Text {
 #[cfg(test)]
 #[path = "chatroom_sample_test.rs"]
 mod chatroom_sample_test;
+
+#[cfg(test)]
+#[path = "chatroom_v2_test.rs"]
+mod chatroom_v2_test;
 
 #[cfg(test)]
 mod tests {

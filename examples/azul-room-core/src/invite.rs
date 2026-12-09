@@ -3,12 +3,16 @@
 //! includes this file (`#[path]`, as it includes `rooms.rs`): it mints a room id and an invite
 //! secret for an event, registers the room with the invite key, and keeps the link with the
 //! secret as its fragment, so the meeting is end-to-end encrypted like one AzMeet made.
-//! `crypto::Invite` derives its signing key here, so the two never differ. Pure: hkdf, sha2 and
-//! ed25519-dalek, no azul types.
+//! `crypto::Invite` derives its signing key here, so the two never differ. Pure: `azul-crypto`, no
+//! azul types.
+//!
+//! The invite key is an Ed25519 key that everyone with the link derives. The service checks the
+//! proof it signs (Cloudflare WebCrypto has no ML-DSA), and so does every device. It proves that a
+//! device holds the link's secret, and nothing more. The secret stays 130 bits (CRYPTO.md section
+//! 12): Grover halves it to 65 bits of work that cannot be run in parallel, a link lives for
+//! days, and the room key it leads to is sealed with suite 3.
 
-use ed25519_dalek::SigningKey;
-use hkdf::Hkdf;
-use sha2::Sha256;
+use azul_crypto::compat::{ed25519_from_seed, hkdf_sha256};
 
 /// The HKDF salt of everything derived from an invite secret.
 pub const INVITE_SALT: &[u8] = b"azmeet/v1/invite";
@@ -28,8 +32,7 @@ pub fn is_secret(secret: &str) -> bool {
 #[must_use]
 pub fn sign_seed(room: &str, secret: &str) -> [u8; 32] {
     let mut seed = [0u8; 32];
-    Hkdf::<Sha256>::new(Some(INVITE_SALT), secret.as_bytes())
-        .expand(format!("sign\n{room}").as_bytes(), &mut seed)
+    hkdf_sha256(INVITE_SALT, secret.as_bytes(), format!("sign\n{room}").as_bytes(), &mut seed)
         .expect("HKDF-SHA256 gives 32 bytes");
     seed
 }
@@ -42,15 +45,9 @@ pub fn invite_key(room: &str, secret: &str) -> Option<String> {
         return None;
     }
     let mut seed = sign_seed(room, secret);
-    let key = SigningKey::from_bytes(&seed);
+    let key = ed25519_from_seed(&seed);
     seed.fill(0);
-    Some(
-        key.verifying_key()
-            .as_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    Some(key.public().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// 26 characters of the alphabet from 130 of `entropy`'s bits (both first words, the two lowest
