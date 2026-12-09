@@ -29,10 +29,14 @@ step() {
 # 1. the QA build of AzWorkspace over the bindings: lib.desktop-e2e and AzWorkspace-e2e-linux
 step build bash scripts/ci/desktop_e2e_build.sh linux AzWorkspace
 
-# 2. the unit tests of the app (the files next to the sources), linked against the library of the QA build
-lib="$PWD/demo-out/libs/demolib-linux-desktop-e2e/libazul.so"
+# 2. the unit tests of the app (the files next to the sources), linked against the whole C ABI of this tree: the library of the QA
+#    build holds only what the shipped app calls, and the test code calls more (the widgets of the toolkit, as in
+#    scripts/ci/mobile_apps_gate.sh)
 mkdir -p demo-out
-step tests bash -c "AZ_LINK_PATH='$lib' LD_LIBRARY_PATH='$(dirname "$lib")' cargo test -p AzWorkspace --lib --no-fail-fast 2>&1 | tee demo-out/azworkspace-tests.txt; exit \${PIPESTATUS[0]}"
+step dll cargo build -p azul-dll --features build-dll
+cabi_dir="$(mktemp -d)"
+cp target/debug/libazul.so "$cabi_dir/" 2>/dev/null
+step tests bash -c "AZ_LINK_PATH='$cabi_dir' LD_LIBRARY_PATH='$cabi_dir' cargo test -p AzWorkspace --lib --no-fail-fast 2>&1 | tee demo-out/azworkspace-tests.txt; exit \${PIPESTATUS[0]}"
 
 # 3. the scenarios, headless (AZ_BACKEND=headless is the matrix's own), every take_screenshot copied to AZ_E2E_SHOT_DIR
 matrix="python3 scripts/ci/e2e_matrix.py desktop --repo . --bin AzWorkspace=demo-out/apps/AzWorkspace-e2e-linux"
