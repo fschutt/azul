@@ -24,7 +24,9 @@ git diff --stat -- api.json
 for round in 1 2 3; do
   echo "=== round $round"
   mv target/autofix/patches target/autofix/patches-before-round-$round 2>/dev/null || true
-  $D autofix 2>&1 | tail -15
+  $D autofix > target/autofix-round-$round.log 2>&1 || true
+  grep -n 'panicked' -B2 -A6 target/autofix-round-$round.log | head -40
+  tail -5 target/autofix-round-$round.log
   $D autofix explain 2>&1 | tail -60
   $D patch safe target/autofix/patches 2>&1 | tail -5
   $D patch target/autofix/patches 2>&1 | tail -5
