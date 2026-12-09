@@ -32,8 +32,12 @@ done
 "$x86" help markdown | grep -qF '### `azdrive restore db`' || fail "azdrive help markdown has no section for restore db"
 "$x86" man | grep -q 'restore db' || fail "the man page has no entry for restore db"
 
+# The history of a server: the app installs the timer from the text these two verbs print.
+"$x86" monitor print-unit | grep -q '^User=azlin-monitor' || fail "azdrive monitor print-unit does not print the unit"
+"$x86" monitor print-timer | grep -q '^OnUnitInactiveSec=' || fail "azdrive monitor print-timer does not print the timer"
+
 # Both CPUs hold the verbs: the aarch64 file cannot run here, so its text is searched.
-for text in "backup verify" "restore db" "hook install" "backup detect"; do
+for text in "backup verify" "restore db" "hook install" "backup detect" "azlin-monitor"; do
   grep -aqF "$text" "$arm" || fail "the aarch64 file has no text \"$text\""
 done
 if command -v file >/dev/null; then
