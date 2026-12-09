@@ -499,6 +499,9 @@ pub struct GitState {
     pub status: Option<git::Status>,
     /// `git status` runs on a Thread.
     pub loading: bool,
+    /// The repository the view is about when the workspace's folder holds several: its folder, relative to the
+    /// workspace's ("" when the view is about the workspace's own folder).
+    pub scope: String,
 }
 
 /// The tasks of the workspace's root files (the Run view).

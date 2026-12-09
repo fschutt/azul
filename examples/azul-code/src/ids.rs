@@ -237,6 +237,15 @@ pub fn change(i: usize) -> AzString {
     AzString::from(format!("__azcode_change-{i}"))
 }
 
+/// Repository `i` of the source control view's list of repositories.
+#[must_use]
+pub fn repo(i: usize) -> AzString {
+    AzString::from(format!("__azcode_repo-{i}"))
+}
+
+/// The row of the source control view that goes back to the list of repositories.
+pub const GIT_BACK: AzString = AzString::from_const_str("__azcode_git-back");
+
 /// Task `i` of the run view's list.
 #[must_use]
 pub fn task(i: usize) -> AzString {

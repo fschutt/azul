@@ -392,3 +392,7 @@ azcode-pane-only-this-window = Close the Other Pane
 azcode-pane-find-file-other-window = Open File in Other Pane
 azcode-pane-switch-buffer-other-window = Switch to Open File in Other Pane
 azcode-pane-not-on-phone = A phone shows one editor at a time.
+azcode-git-repositories = Repositories
+azcode-git-repositories-cap = Only the first { $count } repositories are listed.
+azcode-git-repo-name = { $name } on { $branch }, { $count } changed files
+azcode-git-back = All repositories

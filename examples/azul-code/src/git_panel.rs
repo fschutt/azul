@@ -32,6 +32,12 @@ struct ChangeRef {
     key: Option<String>,
 }
 
+/// What a row of the list of repositories acts on: the app and the repository's folder in the workspace.
+struct RepoRef {
+    app: RefAny,
+    path: String,
+}
+
 /// The ink of a change's letter: the theme's (`system:warning` for a changed file, `system:success` for a new one, `system:danger`
 /// for a deleted or conflicted one - the letter itself tells those two apart). A literal red or green keeps its colour in every theme and
 /// mode; the tokens are mapped for flat, flora and the system palette by day and by night, and follow the contrast setting.
@@ -86,19 +92,81 @@ fn body(app: &RefAny, st: &AppState, compact: bool) -> Dom {
         // A workspace git was never asked about: the sample, which is no repository.
         None | Some(Status::NoRepository) => note("azcode-git-no-repository"),
         Some(Status::Unavailable(_)) => note("azcode-git-unavailable"),
-        Some(Status::Repository { branch, changes, more, prefix }) => repository(app, branch.as_deref(), changes, *more, prefix, compact),
+        Some(Status::Repositories(repos)) => repositories(app, repos, compact),
+        Some(Status::Repository { branch, changes, more, prefix }) => {
+            repository(app, branch.as_deref(), changes, *more, &Place { scope: &st.git.scope, prefix }, compact)
+        }
     }
 }
 
+/// Where the changes of a repository lie in the workspace: the repository's folder (when the workspace holds several) and the
+/// workspace folder's own place in the repository.
+struct Place<'a> {
+    scope: &'a str,
+    prefix: &'a str,
+}
+
+/// The list of repositories a folder of projects holds: each with its branch and how many files changed.
+fn repositories(app: &RefAny, repos: &[git::RepoSummary], compact: bool) -> Dom {
+    let height = if compact { phone::TOUCH } else { ROW_HEIGHT };
+    let mut list = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;")
+        .with_accessibility_info(AccessibilityInfo::named(l10n::label("azcode-git-repositories"), AccessibilityRole::List))
+        .with_child(label(
+            &t_args("azcode-git-repositories", &[("count", Arg::from(repos.len()))]).to_uppercase(),
+            "flex-shrink: 0; font-size: 11px; font-weight: 700; padding: 8px 16px 4px 16px; opacity: 0.8;",
+        ));
+    for (i, repo) in repos.iter().enumerate() {
+        list.add_child(repo_row(app, i, repo, height));
+    }
+    if repos.len() >= git::MAX_REPOS {
+        list.add_child(label(
+            &t_args("azcode-git-repositories-cap", &[("count", Arg::from(git::MAX_REPOS))]),
+            "flex-shrink: 0; font-size: 12px; opacity: 0.7; padding: 6px 16px;",
+        ));
+    }
+    list
+}
+
+/// One repository: its name, the folder it is in, its branch and the count of its changed files.
+fn repo_row(app: &RefAny, index: usize, repo: &git::RepoSummary, height: f32) -> Dom {
+    let name = file_name(&repo.path).to_string();
+    let folder = parent_folder(&repo.path).unwrap_or("").to_string();
+    let branch = repo.branch.clone().unwrap_or_else(|| "-".to_string());
+    ui::clickable(
+        ids::repo(index),
+        &format!(
+            "display: flex; flex-direction: row; align-items: center; min-height: {height}px; flex-shrink: 0; \
+             padding: 0px 12px 0px 16px; font-size: 13px; white-space: nowrap; overflow: hidden; cursor: pointer; \
+             :hover {{ background: rgba(128, 128, 128, 0.15); }}"
+        ),
+        &t_args("azcode-git-repo-name", &[("name", Arg::from(name.as_str())), ("branch", Arg::from(branch.as_str())), ("count", Arg::from(repo.changes))]),
+        AccessibilityRole::ListItem,
+        RefAny::new(RepoRef { app: app.clone(), path: repo.path.clone() }),
+        on_repo,
+    )
+    .with_child(Dom::create_icon("folder").with_css(format!("font-size: 16px; padding-right: 6px; flex-shrink: 0; {}", ui::SOFT_GLYPH)))
+    .with_child(label(&name, "flex-shrink: 0; padding-right: 8px;"))
+    .with_child(label(&folder, "min-width: 0px; overflow: hidden; font-size: 12px; opacity: 0.6; flex-grow: 1;"))
+    .with_child(label(&branch, "flex-shrink: 0; padding-left: 8px; font-size: 12px; opacity: 0.8;"))
+    .with_child(label(
+        &if repo.changes == 0 { String::new() } else { repo.changes.to_string() },
+        "flex-shrink: 0; min-width: 24px; text-align: right; padding-left: 8px; font-size: 12px; font-weight: 700; color: system:warning;",
+    ))
+}
+
 /// The branch, then the groups.
-fn repository(app: &RefAny, branch: Option<&str>, changes: &[Change], more: usize, prefix: &str, compact: bool) -> Dom {
+fn repository(app: &RefAny, branch: Option<&str>, changes: &[Change], more: usize, place: &Place<'_>, compact: bool) -> Dom {
     let height = if compact { phone::TOUCH } else { ROW_HEIGHT };
     let staged: Vec<(usize, &Change)> = changes.iter().enumerate().filter(|(_, c)| c.staged).collect();
     let unstaged: Vec<(usize, &Change)> = changes.iter().enumerate().filter(|(_, c)| !c.staged).collect();
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;")
-        .with_accessibility_info(AccessibilityInfo::named(l10n::label("azcode-action-git"), AccessibilityRole::List))
-        .with_child(
+        .with_accessibility_info(AccessibilityInfo::named(l10n::label("azcode-action-git"), AccessibilityRole::List));
+    if !place.scope.is_empty() {
+        list.add_child(back_row(app, place.scope, height));
+    }
+    list.add_child(
             Dom::create_div()
                 .with_css(format!(
                     "display: flex; flex-direction: row; align-items: center; height: {height}px; flex-shrink: 0; \
@@ -124,7 +192,7 @@ fn repository(app: &RefAny, branch: Option<&str>, changes: &[Change], more: usiz
             "flex-shrink: 0; font-size: 11px; font-weight: 700; padding: 8px 16px 4px 16px; opacity: 0.8;",
         ));
         for (i, change) in group {
-            list.add_child(change_row(app, i, change, prefix, height));
+            list.add_child(change_row(app, i, change, place, height));
         }
     }
     if more > 0 {
@@ -137,10 +205,10 @@ fn repository(app: &RefAny, branch: Option<&str>, changes: &[Change], more: usiz
 }
 
 /// One change: its file's name, its folder, the letter of what happened.
-fn change_row(app: &RefAny, index: usize, change: &Change, prefix: &str, height: f32) -> Dom {
+fn change_row(app: &RefAny, index: usize, change: &Change, place: &Place<'_>, height: f32) -> Dom {
     let name = file_name(change.path.trim_end_matches('/')).to_string();
     let folder = parent_folder(change.path.trim_end_matches('/')).unwrap_or("").to_string();
-    let key = openable_key(change, prefix);
+    let key = openable_key(change, place.prefix).map(|k| git::scoped_key(place.scope, &k));
     let openable = key.is_some();
     ui::clickable(
         ids::change(index),
@@ -165,6 +233,36 @@ fn change_row(app: &RefAny, index: usize, change: &Change, prefix: &str, height:
         change.kind.letter(),
         &format!("flex-shrink: 0; padding-left: 8px; font-size: 12px; font-weight: 700; color: {};", letter_colour(change.kind)),
     ))
+}
+
+/// The row over a repository's changes that goes back to the list of repositories.
+fn back_row(app: &RefAny, scope: &str, height: f32) -> Dom {
+    ui::clickable(
+        ids::GIT_BACK,
+        &format!(
+            "display: flex; flex-direction: row; align-items: center; min-height: {height}px; flex-shrink: 0; \
+             padding: 0px 12px 0px 12px; font-size: 13px; cursor: pointer; :hover {{ background: rgba(128, 128, 128, 0.15); }}"
+        ),
+        &t("azcode-git-back"),
+        AccessibilityRole::Button,
+        RefAny::new(RepoRef { app: app.clone(), path: String::new() }),
+        on_repo,
+    )
+    .with_child(Dom::create_icon("arrow_back").with_css(format!("font-size: 16px; padding-right: 6px; flex-shrink: 0; {}", ui::SOFT_GLYPH)))
+    .with_child(label(scope, "min-width: 0px; overflow: hidden; font-weight: 700;"))
+}
+
+/// A repository of the list picked (its changes are asked of git), or the way back to the list (an empty path).
+extern "C" fn on_repo(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, path)) = data.downcast_ref::<RepoRef>().map(|r| (r.app.clone(), r.path.clone())) else {
+        return Update::DoNothing;
+    };
+    ui::with_state(&mut app, &mut info, |st, info, app| {
+        st.git.scope = path;
+        st.git.status = None;
+        st.git.loading = false;
+        commands::refresh_git(st, info, app);
+    })
 }
 
 extern "C" fn on_change(mut data: RefAny, mut info: CallbackInfo) -> Update {

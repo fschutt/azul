@@ -392,3 +392,7 @@ azcode-pane-only-this-window = Anderen Bereich schließen
 azcode-pane-find-file-other-window = Datei im anderen Bereich öffnen
 azcode-pane-switch-buffer-other-window = Offene Datei im anderen Bereich wählen
 azcode-pane-not-on-phone = Ein Telefon zeigt jeweils einen Editor.
+azcode-git-repositories = Repositories
+azcode-git-repositories-cap = Es werden nur die ersten { $count } Repositories gezeigt.
+azcode-git-repo-name = { $name } auf { $branch }, { $count } geänderte Dateien
+azcode-git-back = Alle Repositories

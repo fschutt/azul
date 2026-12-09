@@ -570,12 +570,11 @@ pub fn refresh_git(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     }
     st.git.loading = true;
+    let folder = if st.git.scope.is_empty() { root.drive_root.clone() } else { root.drive_root.join(&st.git.scope) };
     storage::spawn_drive_jobs(
         info,
         &root,
-        vec![DriveJob::Status {
-            folder: root.drive_root.clone(),
-        }],
+        vec![DriveJob::Status { folder }],
         app.clone(),
         on_drive_done,
     );
@@ -1716,7 +1715,8 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 st.branch = branch;
             }
             DriveOutcome::Status { folder, status } => {
-                if !current || folder != root.drive_root {
+                let asked = if st.git.scope.is_empty() { root.drive_root.clone() } else { root.drive_root.join(&st.git.scope) };
+                if !current || folder != asked {
                     continue;
                 }
                 println!("{}", git_line(&status));
@@ -1726,6 +1726,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 st.git = GitState {
                     status: Some(status),
                     loading: false,
+                    scope: std::mem::take(&mut st.git.scope),
                 };
             }
             DriveOutcome::TaskFiles { files } => {
@@ -1898,6 +1899,7 @@ pub fn git_line(status: &git::Status) -> String {
         git::Status::Repository { branch, changes, more, .. } => {
             format!("AZCODE_GIT {} {} {more}", branch.as_deref().unwrap_or("-"), changes.len())
         }
+        git::Status::Repositories(repos) => format!("AZCODE_GIT repositories {}", repos.len()),
         git::Status::NoRepository => "AZCODE_GIT none".to_string(),
         git::Status::Unavailable(_) => "AZCODE_GIT unavailable".to_string(),
     }
