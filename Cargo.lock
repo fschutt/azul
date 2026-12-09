@@ -2296,6 +2296,7 @@ name = "azul-workspace-core"
 version = "0.1.0"
 dependencies = [
  "azul-appkit",
+ "azul-crypto",
  "azul-storage",
  "base64 0.22.1",
  "ed25519-dalek 2.2.0",

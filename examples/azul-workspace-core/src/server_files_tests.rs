@@ -23,6 +23,7 @@ fn binary(name: &str, sha: &str, target: &str) -> ServerBinary {
         url: format!("https://github.com/fschutt/azul/releases/download/azlin-0.1.0/{name}-{target}"),
         sha256: sha.to_string(),
         size: 4_000_000,
+        local_path: None,
     }
 }
 

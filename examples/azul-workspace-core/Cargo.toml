@@ -28,6 +28,8 @@ getrandom = "0.2"
 # The owner's crate: the DNS queries go through it.
 microdns = "0.2"
 sha2 = "0.10"
+# The one crypto crate: hashes by role (the pinned program hashes); core names roles and never a primitive crate here.
+azul-crypto = { path = "../azul-crypto" }
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).

@@ -93,6 +93,8 @@ mod record_tests;
 #[cfg(test)]
 mod server_files_tests;
 #[cfg(test)]
+mod deliver_local_tests;
+#[cfg(test)]
 mod ssh_keys_tests;
 #[cfg(test)]
 mod ssh_tests;

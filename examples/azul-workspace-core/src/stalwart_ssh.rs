@@ -11,6 +11,7 @@
 
 use std::{
     net::{TcpStream, ToSocketAddrs},
+    path::Path,
     time::Duration,
 };
 
@@ -19,11 +20,12 @@ use crate::{
     checks::{worst, Check, Level},
     dns_records::DkimKey,
     limits::Limits,
+    server_files::{chosen_binaries, deliver_script, deliver_script_staged, local_file, stage_path_ok, ServerBinary, STAGE_PREFIX},
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{
         acme_plan, apply_script, domain_id, domains_script, health_checks, health_script, host_checks, keys_of, mailbox_plan,
         mailbox_script_for, parse_acme_providers, parse_check, parse_domains, parse_health, parse_probe, parse_secret, parse_state, probe_script, restart_script, reveal_script, script_for,
-        script_for_mode, triple_for, undo_script, values, CheckReport, CheckState, HealthReport, HostReport, Mode, Secret, Spec, StepId, StepState, MAIL_PORTS,
+        script_for_mode, sh_quote, triple_for, undo_script, values, CheckReport, CheckState, HealthReport, HostReport, Mode, Secret, Spec, StepId, StepState, StepScript, MAIL_PORTS,
     },
     words::{redact, redact_hex_runs, Outcome, Words},
 };
@@ -281,6 +283,91 @@ pub fn apply_step(ssh: &dyn SshTransport, target: &Target, spec: &Spec, step: St
     let seconds = if step == StepId::Verify { 180 } else { limits.command_seconds };
     let output = run_step(ssh, target, step, &script.script, seconds, &[], limits)?;
     Ok(parse_state(&output.stdout))
+}
+
+/// Looks with the script of a step that has no script of the Stalwart plan (`Drive`, `SyncRule`,
+/// or `Deliver` without files): the script was built in check mode. Nothing is changed.
+///
+/// # Errors
+///
+/// The connection fails, the script fails (its words), or the server prints no state
+/// (`azworkspace-check-no-answer`).
+pub fn check_script(ssh: &dyn SshTransport, target: &Target, script: &StepScript, limits: &Limits) -> Outcome<CheckReport> {
+    let output = run_step(ssh, target, script.id, &script.script, 120, &[], limits)?;
+    let report = parse_check(&output.stdout, limits);
+    if report.state.is_none() {
+        return Err(Words::new("azworkspace-check-no-answer").arg("step", script.id.name()));
+    }
+    Ok(report)
+}
+
+/// Does the step of `script` (built in apply mode) and says what it did.
+///
+/// # Errors
+///
+/// The connection fails or the step fails (its words).
+pub fn apply_script_step(ssh: &dyn SshTransport, target: &Target, script: &StepScript, limits: &Limits) -> Outcome<StepState> {
+    let output = run_step(ssh, target, script.id, &script.script, limits.command_seconds, &[], limits)?;
+    Ok(parse_state(&output.stdout))
+}
+
+/// Looks at the `Deliver` step: are both programs there with the pinned hash, and do the units
+/// say what the programs print. A look needs no file, so a list with local files is looked at
+/// without copying anything.
+///
+/// # Errors
+///
+/// A binary of the list is not valid, or as [`check_script`].
+pub fn check_deliver(ssh: &dyn SshTransport, target: &Target, binaries: &[ServerBinary], triple: &str, limits: &Limits) -> Outcome<CheckReport> {
+    check_script(ssh, target, &deliver_script(binaries, triple, Mode::Check)?, limits)
+}
+
+/// Does the `Deliver` step. An entry with a `local_path` is the local path mode: the file is read
+/// here and compared with the size and the hash of the entry (a file that differs is refused and
+/// nothing is sent), copied to a new folder on the server (`/tmp/azlin-stage.<random>`, mode
+/// 0700), and installed from there after the server compares the hash again. The folder is
+/// removed at the end, also when the step fails. Entries with an address only are downloaded by
+/// the server, as before.
+///
+/// `list_dir` is the folder of the list: a relative `local_path` is read from it.
+///
+/// # Errors
+///
+/// A binary of the list is not valid or its file differs (`azworkspace-deliver-binary-bad`), the
+/// transport cannot copy, the connection fails, or the step fails (its words).
+pub fn apply_deliver(ssh: &dyn SshTransport, target: &Target, binaries: &[ServerBinary], triple: &str, list_dir: &Path, limits: &Limits) -> Outcome<StepState> {
+    let chosen = chosen_binaries(binaries, triple)?;
+    // everything that can be refused is refused before the first byte is sent
+    let mut files: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for binary in &chosen {
+        binary.check()?;
+        if binary.local_path.is_some() {
+            files.push((binary.name.clone(), local_file(binary, list_dir)?));
+        }
+    }
+    if files.is_empty() {
+        return apply_script_step(ssh, target, &deliver_script(binaries, triple, Mode::Apply)?, limits);
+    }
+    let make = ssh.run(target, &format!("d=$(mktemp -d {STAGE_PREFIX}XXXXXXXX) || exit 1\nchmod 0700 \"$d\"\necho \"AZ-STAGE=$d\"\n"), timeout(limits, 60))?;
+    let dir = values(&make.stdout, "AZ-STAGE", 200).first().map(|d| d.trim().to_string()).filter(|d| make.code == 0 && stage_path_ok(d));
+    let Some(dir) = dir else {
+        return Err(Words::new("azworkspace-deliver-stage-failed").arg("host", &target.host));
+    };
+    let result = run_staged(ssh, target, binaries, triple, &files, &dir, limits);
+    // the folder goes whether the step worked or not; a cleanup that fails does not hide the result
+    let _ = ssh.run(target, &format!("rm -rf -- {}\n", sh_quote(&dir)), timeout(limits, 60));
+    result
+}
+
+/// Copies the files into the stage folder and runs the step that installs them.
+fn run_staged(ssh: &dyn SshTransport, target: &Target, binaries: &[ServerBinary], triple: &str, files: &[(String, std::path::PathBuf)], dir: &str, limits: &Limits) -> Outcome<StepState> {
+    let mut staged = Vec::new();
+    for (name, local) in files {
+        let remote = format!("{dir}/{name}");
+        ssh.copy_file(target, local, &remote, timeout(limits, limits.command_seconds))?;
+        staged.push((name.clone(), remote));
+    }
+    apply_script_step(ssh, target, &deliver_script_staged(binaries, triple, Mode::Apply, &staged)?, limits)
 }
 
 /// What a resumed install found and did.
