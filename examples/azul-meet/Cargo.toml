@@ -37,21 +37,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A meeting's times in this computer's time zone (the features azul-pim and AzCalendar build it with).
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-# ---- end-to-end encryption (CRYPTO.md): every crate below is in Cargo.lock already ----
-# Ed25519: the device's signatures (iroh's endpoint keys are the same curve). No `rand_core`:
-# keys come from getrandom bytes.
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
-# X25519: sealing a room key to a member (`static_secrets` for the device's long-term key).
-x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
-# XChaCha20-Poly1305 (AzPasswordManager's vaults use it the same way): messages, sealed keys, sealed names.
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
-# HKDF-SHA256: every key derived from a seed or a shared secret.
-hkdf = "0.12"
-sha2 = "0.10"
-# The OS random source: seeds, room keys, nonces, ids.
-getrandom = "0.2"
-# Wiping secrets from memory.
-zeroize = { version = "1.8", features = ["alloc"] }
+# The sealed rooms (CRYPTO.md): the device identity, the invite, the room keys, the room state machine and the
+# records the peers exchange. Shared with AzChat; the primitive crates (Ed25519, X25519, XChaCha20-Poly1305,
+# HKDF, SHA-256) are its dependencies now (CRYPTO-43 and CRYPTO-45 move them to azul-crypto).
+azul-room-core = { path = "../azul-room-core" }
 
 [lib]
 name = "azmeet"

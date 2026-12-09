@@ -18,6 +18,7 @@ use chacha20poly1305::{
 };
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
+use crate::entry::Entry;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as DhPublic, StaticSecret};
@@ -764,13 +765,7 @@ pub fn seal_message(
     sender: &str,
     plain: &Plain,
 ) -> Result<String, CryptoError> {
-    let json = serde_json::to_vec(plain).map_err(|_| CryptoError::Malformed("a message"))?;
-    let text = padded(&json, PAD_STEP);
-    seal_b64(
-        &key.bytes,
-        &text,
-        message_aad(room, id, key.id(), sender).as_bytes(),
-    )
+    seal_json(key, room, id, sender, plain)
 }
 
 /// The plaintext of message `id` of `sender` sealed with `key`.
@@ -781,6 +776,55 @@ pub fn open_message(
     sender: &str,
     body: &str,
 ) -> Result<Plain, CryptoError> {
+    open_json(key, room, id, sender, body)
+}
+
+/// `entry` (a message, an edit, a reaction, ...) sealed as [`seal_message`] seals a plain message: the same key, the same
+/// additional data, so the Worker and every peer treat the record alike.
+pub fn seal_entry(
+    key: &RoomKey,
+    room: &str,
+    id: &str,
+    sender: &str,
+    entry: &Entry,
+) -> Result<String, CryptoError> {
+    seal_json(key, room, id, sender, entry)
+}
+
+/// The record `id` of `sender` sealed with `key`, whatever kind it is (a record from AzMeet is a message).
+pub fn open_entry(
+    key: &RoomKey,
+    room: &str,
+    id: &str,
+    sender: &str,
+    body: &str,
+) -> Result<Entry, CryptoError> {
+    open_json(key, room, id, sender, body)
+}
+
+fn seal_json<T: Serialize>(
+    key: &RoomKey,
+    room: &str,
+    id: &str,
+    sender: &str,
+    value: &T,
+) -> Result<String, CryptoError> {
+    let json = serde_json::to_vec(value).map_err(|_| CryptoError::Malformed("a message"))?;
+    let text = padded(&json, PAD_STEP);
+    seal_b64(
+        &key.bytes,
+        &text,
+        message_aad(room, id, key.id(), sender).as_bytes(),
+    )
+}
+
+fn open_json<T: serde::de::DeserializeOwned>(
+    key: &RoomKey,
+    room: &str,
+    id: &str,
+    sender: &str,
+    body: &str,
+) -> Result<T, CryptoError> {
     let plain = open_b64(
         &key.bytes,
         body,

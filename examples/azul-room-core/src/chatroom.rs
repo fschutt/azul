@@ -16,9 +16,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use azul_appkit::l10n::{Phrase, Text};
+use azul_appkit::phrase::{Phrase, Text};
 
-use crate::crypto::{self, Identity, Invite, Plain, RoomKey};
+use crate::crypto::{self, Identity, Invite, RoomKey};
+#[cfg(test)]
+use crate::crypto::Plain;
+use crate::entry::{Entry, Kind};
 
 /// How long a request may go unanswered before it is given up (ms).
 pub const STUCK_MS: u64 = 20_000;
@@ -113,6 +116,33 @@ pub struct RoomMessage {
     pub mine: bool,
 }
 
+/// One record of the room, opened, whatever kind it is (AzChat reads these; AzMeet lists only the messages among them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomEntry {
+    pub id: String,
+    /// The Worker's number; `None` for a record that came from a peer, or that is on its way.
+    pub seq: Option<u64>,
+    pub sender: String,
+    pub mine: bool,
+    /// What it says; its name is cleaned.
+    pub entry: Entry,
+}
+
+impl RoomEntry {
+    /// The message AzMeet lists for a record of the kind message.
+    pub fn to_message(&self) -> RoomMessage {
+        RoomMessage {
+            id: self.id.clone(),
+            seq: self.seq,
+            sender: self.sender.clone(),
+            name: self.entry.name.clone(),
+            text: self.entry.text.clone(),
+            ts: self.entry.ts,
+            mine: self.mine,
+        }
+    }
+}
+
 /// A room key this device holds.
 #[derive(Debug, Clone)]
 struct HeldKey {
@@ -126,8 +156,7 @@ struct HeldKey {
 #[derive(Debug, Clone)]
 struct Outgoing {
     id: String,
-    text: String,
-    ts: u64,
+    entry: Entry,
 }
 
 /// One request to the meet Worker.
@@ -204,6 +233,8 @@ pub struct Changes {
     pub shown: bool,
     /// Messages of others that arrived, oldest first.
     pub arrived: Vec<RoomMessage>,
+    /// Every record that was opened, of every kind, oldest first (also this device's own, read again from the history).
+    pub entries: Vec<RoomEntry>,
     pub joined: Vec<Member>,
     pub left: Vec<Member>,
     pub knocking: Vec<Member>,
@@ -886,23 +917,33 @@ impl ChatRoom {
     /// `None` for an empty message, or outside the room.
     pub fn send(&mut self, me: &Identity, text: &str, now_ms: u64) -> Option<RoomMessage> {
         let text = crate::chat::clean_text(text, crate::chat::MAX_CHAT_BYTES)?;
+        self.send_entry(me, Entry::message(&text, None, 0), now_ms)
+            .map(|e| e.to_message())
+    }
+
+    /// Writes `entry` (a message, an edit, a reaction, ...) as [`send`](Self::send) writes a text: held to the limits of
+    /// [`Entry::limited`], dated by the room's clock, listed at once when it is a message, sent when a key for the
+    /// current members is held. `None` for an empty one, or outside the room.
+    pub fn send_entry(&mut self, me: &Identity, entry: Entry, now_ms: u64) -> Option<RoomEntry> {
+        let mut entry = entry.limited()?;
         if !matches!(self.state, Membership::Member | Membership::Joining) {
             return None;
         }
         let id = crypto::new_message_id().ok()?;
-        let ts = self.server_now(now_ms);
-        let message = RoomMessage {
+        entry.ts = self.server_now(now_ms);
+        entry.name = self.name.clone();
+        let listed = RoomEntry {
             id: id.clone(),
             seq: None,
             sender: me.device().to_string(),
-            name: self.name.clone(),
-            text: text.clone(),
-            ts,
             mine: true,
+            entry: entry.clone(),
         };
         self.seen.insert(id.clone());
-        self.messages.push(message.clone());
-        self.trim_listed();
+        if entry.kind == Kind::Msg {
+            self.messages.push(listed.to_message());
+            self.trim_listed();
+        }
         // Waiting for a peer to be online: the oldest go past MAX_WAITING (the service has them
         // while it carries messages; a peer that comes online gets the rest).
         if self.peer_out.len() >= MAX_WAITING {
@@ -912,13 +953,12 @@ impl ChatRoom {
         }
         self.peer_out.push_back(Outgoing {
             id: id.clone(),
-            text: text.clone(),
-            ts,
+            entry: entry.clone(),
         });
         if !self.peers_only {
-            self.outbox.push_back(Outgoing { id, text, ts });
+            self.outbox.push_back(Outgoing { id, entry });
         }
-        Some(message)
+        Some(listed)
     }
 
     /// This device's messages for the peers, each once: the record the service got for one it
@@ -935,7 +975,7 @@ impl ChatRoom {
             }
             // One that cannot be sealed is not handed out; the Worker still gets it.
             if let Some(record) = self.record_of(me, &out) {
-                self.hold(out.ts, record.clone());
+                self.hold(out.entry.ts, record.clone());
                 // Kept while the outbox holds it: the service gets this same record.
                 self.sealed.insert(out.id.clone(), record.clone());
                 records.push(record);
@@ -1221,12 +1261,11 @@ impl ChatRoom {
 
     /// `out` sealed with `key` and signed, as the Worker and the peers get it.
     fn seal_record(&self, me: &Identity, key: &RoomKey, out: &Outgoing) -> Option<ChatRecord> {
-        let plain = Plain {
-            text: out.text.clone(),
+        let entry = Entry {
             name: self.name.clone(),
-            ts: out.ts,
+            ..out.entry.clone()
         };
-        let body = crypto::seal_message(key, &self.room, &out.id, me.device(), &plain).ok()?;
+        let body = crypto::seal_entry(key, &self.room, &out.id, me.device(), &entry).ok()?;
         let sig = me.sign(&crypto::message_input(&self.room, &out.id, key.id(), &body));
         Some(ChatRecord {
             room: self.room.clone(),
@@ -1842,7 +1881,7 @@ impl ChatRoom {
             self.unreadable += 1;
             return;
         }
-        let Ok(plain) = crypto::open_message(&key.key, &self.room, &m.id, &m.sender, &m.body)
+        let Ok(plain) = crypto::open_entry(&key.key, &self.room, &m.id, &m.sender, &m.body)
         else {
             self.unreadable += 1;
             return;
@@ -1859,21 +1898,27 @@ impl ChatRoom {
                 sig: m.sig.clone(),
             },
         );
-        let message = RoomMessage {
+        let opened = RoomEntry {
             id: m.id.clone(),
             seq: (m.seq != UNNUMBERED).then_some(m.seq),
             sender: m.sender,
-            name: clean_name(&plain.name),
-            text: plain.text,
-            ts: plain.ts,
             mine,
+            entry: Entry {
+                name: clean_name(&plain.name),
+                ..plain
+            },
         };
         self.seen.insert(m.id);
-        self.insert_listed(message.clone());
-        if !mine {
-            changes.arrived.push(message);
+        // AzMeet lists the messages only; AzChat reads every record from `entries`.
+        if opened.entry.kind == Kind::Msg {
+            let message = opened.to_message();
+            self.insert_listed(message.clone());
+            if !mine {
+                changes.arrived.push(message);
+            }
+            changes.shown = true;
         }
-        changes.shown = true;
+        changes.entries.push(opened);
     }
 
     /// Lists `message` by when it was written (its id between equal times): the order every
@@ -3398,5 +3443,50 @@ mod tests {
         settle(&mut cleo, &mut w);
         assert_eq!(cleo.room.before_join(), 1, "it counts as written before she could read it");
         assert_eq!(cleo.room.unreadable(), 0);
+    }
+
+    /// A record that is an edit, a reaction or a call is opened by the peer like a message, comes out in `entries`, and
+    /// is not listed as a message: AzMeet lists the messages only.
+    #[test]
+    fn a_record_of_another_kind_reaches_the_peer_as_an_entry_and_is_not_listed_as_a_message() {
+        let mut w = FakeWorker::new();
+        let (mut ada, mut ben, _, _) = ada_and_ben(&mut w);
+        ada.room.send(&ada.me, "First", w.now).unwrap();
+        settle(&mut ada, &mut w);
+        settle(&mut ben, &mut w);
+        let _ = ada.room.peer_records(&ada.me);
+        let first = ada.room.messages()[0].id.clone();
+        let reply = ada
+            .room
+            .send_entry(&ada.me, Entry::message("  Second  ", Some(&first), 0), w.now)
+            .unwrap();
+        assert_eq!(reply.entry.text, "Second", "the text is trimmed as a plain message is");
+        assert_eq!(reply.entry.to.as_deref(), Some(first.as_str()));
+        assert_eq!(ada.room.send_entry(&ada.me, Entry::message("   ", None, 0), w.now), None);
+        assert_eq!(ada.room.send_entry(&ada.me, Entry::edit("", "x", 0), w.now), None, "an edit needs its target");
+        ada.room.send_entry(&ada.me, Entry::edit(&reply.id, "Second, edited", 0), w.now).unwrap();
+        ada.room.send_entry(&ada.me, Entry::react(&first, "thumb", true, 0), w.now).unwrap();
+        ada.room.send_entry(&ada.me, Entry::call("azlin://meet/abc#def", 0), w.now).unwrap();
+        ada.room.send_entry(&ada.me, Entry::delete(&reply.id, 0), w.now).unwrap();
+        assert_eq!(ada.room.messages().len(), 2, "Ada lists her two messages, no edit, reaction, call or delete");
+        let records = ada.room.peer_records(&ada.me);
+        assert_eq!(records.len(), 5);
+        let mut kinds = Vec::new();
+        let mut listed = Vec::new();
+        for r in records {
+            let (changes, new) = ben.room.take_record(&ben.me, r);
+            assert!(new);
+            listed.extend(changes.arrived.iter().map(|m| m.text.clone()));
+            kinds.extend(changes.entries.iter().map(|e| e.entry.kind));
+        }
+        assert_eq!(listed, vec!["Second"], "Ben lists the second message and nothing of the other kinds");
+        let mut sorted = kinds.clone();
+        sorted.sort_by_key(|k| format!("{k:?}"));
+        assert_eq!(
+            sorted,
+            vec![Kind::Call, Kind::Del, Kind::Edit, Kind::Msg, Kind::React],
+            "every record of every kind was opened once: {kinds:?}"
+        );
+        assert_eq!(ben.room.unreadable(), 0);
     }
 }

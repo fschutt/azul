@@ -204,17 +204,18 @@ pub(crate) const ABOUT: azul_appkit::AboutInfo = azul_appkit::AboutInfo {
 mod args;
 mod audio;
 mod audio_probe;
-mod chat;
-mod chatroom;
 mod chat_link;
-mod crypto;
 mod direct;
 mod direct_call;
 mod identity;
 mod ids;
 /// A room's invite key from the invite secret of its link (CRYPTO.md section 4); public, since
-/// AzCalendar's meeting links are made with it too (it includes the file).
-pub mod invite;
+/// AzCalendar's meeting links are made with it too (it includes the file: `azul-room-core`'s).
+pub use azul_room_core::invite;
+// The sealed rooms AzMeet shares with AzChat (`azul-room-core`): the device identity and the room
+// keys, the room state machine and the records the peers exchange, the message text limit and the
+// list of this device's rooms. The modules keep the names the rest of AzMeet reads them by.
+pub(crate) use azul_room_core::{chat, chatroom, crypto, roomlist};
 mod keys;
 mod l10n;
 #[cfg(test)]
@@ -224,7 +225,6 @@ mod peer_chat;
 mod nav;
 mod notes;
 mod rate;
-mod roomlist;
 mod rooms;
 mod routes;
 mod share;
@@ -303,6 +303,7 @@ use azul_appkit::{
     l10n::{t, t_args, t_text, Arg, Phrase, Text},
     ui as kit,
 };
+use identity::Describe;
 use rooms::{Dialed, PeerRecord, Relay, RoomKey};
 use video_wire::{Codec, Control, Message};
 use self::{call_audio::*, call_video::*, connection::*, controls::*, data_tree::*, device_identity::*, forwarding::*, room_view::*, service::*};

@@ -7,10 +7,13 @@
 use azul::prelude::AppConfig;
 use azul_appkit::{args::LanguagePref, l10n};
 
-/// AzMeet's words in English.
-pub(crate) const EN: &str = include_str!("../resources/en.ftl");
+/// AzMeet's words in English: its own resource, then the shared rooms' (`azul-room-core`, the
+/// notices a room says; AzChat adds the same resource to its own).
+pub(crate) const EN: &str =
+    concat!(include_str!("../resources/en.ftl"), "\n", include_str!("../../azul-room-core/resources/en.ftl"));
 /// AzMeet's words in German.
-pub(crate) const DE: &str = include_str!("../resources/de.ftl");
+pub(crate) const DE: &str =
+    concat!(include_str!("../resources/de.ftl"), "\n", include_str!("../../azul-room-core/resources/de.ftl"));
 
 /// AzMeet's resources per language.
 const RESOURCES: [(&str, &str); 2] = [("en", EN), ("de", DE)];

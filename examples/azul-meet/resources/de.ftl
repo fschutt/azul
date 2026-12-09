@@ -170,8 +170,6 @@ azmeet-link-expired = Der Link dieser Besprechung ist abgelaufen: Alle hier blei
 azmeet-meeting-ended = Diese Besprechung ist beendet, oder der Link ist falsch.
 azmeet-meeting-not-encrypted = Diese Besprechung wurde von einem älteren AzMeet erstellt und ist nicht Ende-zu-Ende-verschlüsselt, daher tritt dieses AzMeet ihr nicht bei.
 azmeet-secret-damaged = Das Geheimnis dieses Links ist beschädigt: Frag noch einmal nach dem Link.
-azmeet-room-mismatch = Der Besprechungsserver hat einen Raum gesendet, der nicht zu diesem Link passt.
-azmeet-answer-unreadable = Der Besprechungsserver hat eine Antwort gesendet, die AzMeet nicht lesen kann.
 azmeet-not-server-address = Das ist keine Adresse eines Besprechungsdienstes: Sie beginnt mit https:// oder http://.
 azmeet-asking-server = { $server } wird gefragt ...
 azmeet-asking-server-from = { $server } ({ $from }) wird gefragt ...
@@ -218,16 +216,6 @@ azmeet-no-network = Keine Netzwerkverbindung, daher ist niemand erreichbar: { $w
 azmeet-identity-keyring = im Systemschlüsselbund aufbewahrt
 azmeet-identity-file = in { $path } aufbewahrt (--identity-file)
 azmeet-identity-session = nur für diesen Lauf: Der Systemschlüsselbund { $why }
-azmeet-server-silent-short = Der Besprechungsserver antwortet nicht.
-azmeet-room-ended = Dieser Raum ist beendet, oder der Link ist falsch.
-azmeet-message-too-long = Diese Nachricht ist zu lang für den Besprechungsserver.
-azmeet-link-wrong-room = Dieser Link öffnet diesen Raum nicht: Frag noch einmal nach dem Link.
-azmeet-room-not-encrypted = Dieser Raum wurde von einem älteren AzMeet erstellt und ist nicht Ende-zu-Ende-verschlüsselt, daher tritt dieses AzMeet ihm nicht bei.
-azmeet-room-full = Dieser Raum ist voll.
-azmeet-another-room = Der Besprechungsserver hat einen anderen Raum als diesen gesendet.
-azmeet-too-many-requests = Zu viele Anfragen aus diesem Netzwerk; AzMeet versucht es gleich noch einmal.
-azmeet-server-refused = Der Besprechungsserver antwortete { $status }.
-azmeet-server-refused-code = Der Besprechungsserver antwortete { $status } ({ $code }).
 azmeet-span-min = { $min } Min.
 azmeet-span-h = { $h } Std.
 azmeet-span-h-min = { $h } Std. { $min } Min.
@@ -241,7 +229,6 @@ azmeet-ended-ago = endete vor { $ago }
 azmeet-shortcuts-call = Anruf
 azmeet-shortcut-mic = Das Mikrofon stumm- oder lautschalten
 azmeet-shortcut-camera = Die Kamera starten oder beenden
-azmeet-room-old = Dieser Raum wurde von einem älteren AzMeet erstellt und ist nicht Ende-zu-Ende-verschlüsselt, daher nutzt dieses AzMeet ihn nicht.
 
 ## Der Besprechungsdienst und das Relay, auf dem Startbildschirm und in den Einstellungen
 
