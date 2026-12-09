@@ -3,9 +3,58 @@
 //! Each is visible here, by name, so the source gate has one place to look and a reader sees why
 //! the weaker primitive is used. None of these is a default for our own ends.
 
+use zeroize::Zeroizing;
+
+use crate::error::CryptoError;
 use crate::hash::{hash, HashAlg};
-use crate::registry::{SUITE_COMPAT_SSH_MLKEM768X25519, SUITE_COMPAT_SSH_SNTRUP761X25519};
 use crate::ids::SuiteId;
+use crate::registry::{SUITE_COMPAT_SSH_MLKEM768X25519, SUITE_COMPAT_SSH_SNTRUP761X25519};
+use crate::rng::Rng;
+
+/// An Ed25519 key pair, for the protocols that fix the algorithm (an OpenSSH key file). Our own
+/// signatures use the signature sets of [`crate::sig`], never this.
+pub struct Ed25519Pair {
+    seed: Zeroizing<[u8; 32]>,
+    public: [u8; 32],
+}
+
+impl Ed25519Pair {
+    /// The 32-byte seed (the private key of RFC 8032). Store it only sealed.
+    #[must_use]
+    pub fn seed(&self) -> Zeroizing<[u8; 32]> {
+        self.seed.clone()
+    }
+
+    /// The 32-byte public key.
+    #[must_use]
+    pub fn public(&self) -> [u8; 32] {
+        self.public
+    }
+}
+
+impl core::fmt::Debug for Ed25519Pair {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Ed25519Pair(..)")
+    }
+}
+
+/// The key pair of a seed (RFC 8032 section 5.1.5).
+#[must_use]
+pub fn ed25519_from_seed(seed: &[u8; 32]) -> Ed25519Pair {
+    let key = ed25519_dalek::SigningKey::from_bytes(seed);
+    Ed25519Pair { seed: Zeroizing::new(*seed), public: key.verifying_key().to_bytes() }
+}
+
+/// A new key pair from the caller's random source.
+///
+/// # Errors
+///
+/// `Rng` when the source fails.
+pub fn ed25519_generate(rng: &mut dyn Rng) -> Result<Ed25519Pair, CryptoError> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rng.fill(&mut *seed)?;
+    Ok(ed25519_from_seed(&seed))
+}
 
 /// The PKCE `S256` code challenge (RFC 7636): `BASE64URL(SHA-256(verifier))` without padding.
 /// RFC 7636 fixes SHA-256, so this is a compatibility use, not a hash role.
