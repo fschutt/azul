@@ -142,6 +142,7 @@ mod ui_open;
 mod ui_options;
 mod ui_preview;
 mod ui_chips;
+mod ui_ai_rules;
 mod ui_rules;
 mod ui_spam;
 mod ui_sheet;
@@ -339,6 +340,9 @@ pub(crate) struct MailApp {
     /// File > Info > Rules: the rules of the account being looked at, and the writes of the rules files.
     pub(crate) rules_page: Option<ui_rules::Page>,
     pub(crate) rules_writes: writes::Writes,
+    /// File > Options > On-device AI: the sorting rules (the same for every account) and the writes of their files.
+    pub(crate) ai_rules_page: Option<ui_ai_rules::Page>,
+    pub(crate) ai_rules_writes: writes::Writes,
     /// File > Info > Spam check: the suggestions of the account being looked at, and the writes of its list of senders.
     pub(crate) spam_page: Option<ui_spam::Page>,
     pub(crate) spam_writes: writes::Writes,
@@ -632,6 +636,8 @@ impl MailApp {
             migration_method: migrate::Method::default(),
             rules_page: None,
             rules_writes: writes::Writes::default(),
+            ai_rules_page: None,
+            ai_rules_writes: writes::Writes::default(),
             spam_page: None,
             spam_writes: writes::Writes::default(),
             show_chips: false,
@@ -2721,6 +2727,12 @@ pub(crate) enum IoJob {
         account_id: String,
         json: String,
     },
+    /// File > Options > On-device AI: the account's `ai-rules.json`.
+    SaveAiRules {
+        root: DriveFolder,
+        account_id: String,
+        json: String,
+    },
     /// File > Info > Spam check: a second look at the account's Inbox and Junk folder.
     SpamLook { root: DriveFolder, account: Account },
     /// File > Info > Spam check: the account's `spam.json` (the senders the person decided about).
@@ -2782,6 +2794,11 @@ pub(crate) enum IoDone {
     },
     /// The rules file of an account is written (or why not).
     RulesSaved {
+        account_id: String,
+        result: Result<(), String>,
+    },
+    /// The on-device sorting rules file of an account is written (or why not).
+    AiRulesSaved {
         account_id: String,
         result: Result<(), String>,
     },
@@ -2950,6 +2967,14 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             let result = rules_run::write_rules(&root, &account_id, &json);
             IoDone::RulesSaved { account_id, result }
         }
+        IoJob::SaveAiRules {
+            root,
+            account_id,
+            json,
+        } => {
+            let result = ai_run::write_rules_json(&root, &account_id, &json);
+            IoDone::AiRulesSaved { account_id, result }
+        }
         IoJob::SpamLook { root, account } => {
             let found = spam_run::look(&root, &account);
             IoDone::SpamLooked {
@@ -3107,6 +3132,10 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         }
         IoDone::RulesSaved { account_id, result } => {
             ui_rules::written(s, &mut info, app, &account_id, result);
+            Update::RefreshDom
+        }
+        IoDone::AiRulesSaved { account_id, result } => {
+            ui_ai_rules::written(s, &mut info, app, &account_id, result);
             Update::RefreshDom
         }
         IoDone::SpamLooked { account_id, found } => {

@@ -107,6 +107,15 @@ pub fn write_rules(root: &DriveFolder, account_id: &str, file: &RuleFile) -> Res
     account_store(root, account_id).put(RULES_FILE, file.to_json().as_bytes()).map_err(|e| e.to_string())
 }
 
+/// [`write_rules`] for the text of the file (the page keeps the newest text of each account while a write runs).
+///
+/// # Errors
+///
+/// The file cannot be written.
+pub fn write_rules_json(root: &DriveFolder, account_id: &str, json: &str) -> Result<(), String> {
+    account_store(root, account_id).put(RULES_FILE, json.as_bytes()).map_err(|e| e.to_string())
+}
+
 fn inbox_state(store: &MailStore) -> Option<FolderState> {
     let bytes = store.get(&state_key(FOLDER)).ok()?;
     FolderState::from_json(&String::from_utf8(bytes).ok()?)

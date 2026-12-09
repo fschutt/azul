@@ -65,8 +65,8 @@ use crate::{
     folders::Role,
     html, ids,
     listing::{self, ListRow},
-    message, pictures, ui_account, ui_ask, ui_backstage, ui_compose, ui_frame, ui_location,
-    ui_options, ui_share, with_app, MailApp, SyncState,
+    message, pictures, ui_account, ui_ai_rules, ui_ask, ui_backstage, ui_compose, ui_frame,
+    ui_location, ui_options, ui_share, with_app, MailApp, SyncState,
 };
 
 /// The libraries AzMail is built on and their licences (the About box, File > Help): the icon
@@ -512,7 +512,13 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
     let ai = azul_appkit::ui::AppSection {
         category: 1,
         title: String::from("azmail-category-on-device-ai"),
-        content: azul_appkit::ai_page::content(&s.ai),
+        content: azul_appkit::pieces::column(
+            "",
+            vec![
+                azul_appkit::ai_page::content(&s.ai),
+                azul_appkit::look::section("azmail-ai-sort-title", ui_ai_rules::section(s, app)),
+            ],
+        ),
     };
     vec![azul_appkit::ui::AppSection {
         category: 0,

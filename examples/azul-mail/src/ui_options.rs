@@ -36,6 +36,8 @@ const TITLE: &str = "azmail-options-title";
 /// Opens File > Options at `category` (a category's name: "Mail", "Shortcuts") in its own
 /// window; while that is open, it only moves to `category` (the caller redraws every window).
 pub(crate) fn open(s: &mut MailApp, info: &mut CallbackInfo, category: &str) {
+    // The sorting rules of the On-device AI page are read when Options opens (a small file), not in a layout.
+    s.ai_rules_page = Some(crate::ui_ai_rules::read_page(s));
     if kit::open_settings_window(&s.kit, Some(category), OPTIONS_WINDOW_ID) {
         info.create_window(window());
         println!("AZMAIL_SETTINGS_OPEN {OPTIONS_WINDOW_ID}");
