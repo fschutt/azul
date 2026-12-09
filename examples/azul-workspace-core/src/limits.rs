@@ -1,0 +1,104 @@
+//! The realistic caps of every input of the workspace: a typed text, a pasted key, a server's
+//! answer, a list. An input over its cap is cut or refused with a diagnostic ([`Words`]), never
+//! a crash and never a stall.
+//!
+//! The defaults are one table, here. A library job that really needs more builds a [`Limits`] of
+//! its own (the app reads its settings into one) and passes it where a function takes it.
+
+use crate::words::Words;
+
+/// The caps. Every field says what it caps and its default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// A domain name, in characters (RFC 1035): 253.
+    pub domain_chars: usize,
+    /// One label of a domain name: 63.
+    pub label_chars: usize,
+    /// A server address (a name or an IP address): 253.
+    pub host_chars: usize,
+    /// A user name on a server: 32.
+    pub user_chars: usize,
+    /// A display name (a server, a person, a page): 80.
+    pub name_chars: usize,
+    /// A mail address: 254.
+    pub address_chars: usize,
+    /// The local part of a mail address: 64.
+    pub local_part_chars: usize,
+    /// A pasted or read private key, in bytes (a 16384-bit RSA key is 13 KB): 16 KiB.
+    pub key_bytes: usize,
+    /// The answer of one command on a server (output and error each), in bytes: 1 MiB.
+    pub command_output_bytes: usize,
+    /// How long one command on a server may run, in seconds: 900.
+    pub command_seconds: u64,
+    /// The records one DNS answer is read for: 64.
+    pub dns_records_per_answer: usize,
+    /// One TXT record, in bytes: 8 KiB.
+    pub dns_txt_bytes: usize,
+    /// The answer of a provider's web service, in bytes: 1 MiB.
+    pub web_answer_bytes: usize,
+    /// Servers in one workspace: 100.
+    pub servers: usize,
+    /// Domains: 100.
+    pub domains: usize,
+    /// Pages: 1000.
+    pub pages: usize,
+    /// Runners: 500.
+    pub runners: usize,
+    /// People: 5000.
+    pub users: usize,
+    /// Teams: 500.
+    pub teams: usize,
+    /// Permission grants: 20000.
+    pub grants: usize,
+    /// The saved file of the workspace, in bytes: 16 MiB.
+    pub saved_file_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            domain_chars: 253,
+            label_chars: 63,
+            host_chars: 253,
+            user_chars: 32,
+            name_chars: 80,
+            address_chars: 254,
+            local_part_chars: 64,
+            key_bytes: 16 * 1024,
+            command_output_bytes: 1024 * 1024,
+            command_seconds: 900,
+            dns_records_per_answer: 64,
+            dns_txt_bytes: 8 * 1024,
+            web_answer_bytes: 1024 * 1024,
+            servers: 100,
+            domains: 100,
+            pages: 1000,
+            runners: 500,
+            users: 5000,
+            teams: 500,
+            grants: 20_000,
+            saved_file_bytes: 16 * 1024 * 1024,
+        }
+    }
+}
+
+/// `text` cut to `max` characters, with the words that say it was cut (`what` names the input:
+/// a key of the resources, e.g. `azworkspace-limit-name`). Cuts on a character, never in one.
+#[must_use]
+pub fn cap_text(text: &str, max: usize, what: &str) -> (String, Option<Words>) {
+    if text.chars().count() <= max {
+        return (text.to_string(), None);
+    }
+    let cut: String = text.chars().take(max).collect();
+    (cut, Some(Words::new(what).arg("max", max)))
+}
+
+/// `bytes` cut to `max` bytes and whether it was cut.
+#[must_use]
+pub fn cap_bytes(bytes: &[u8], max: usize) -> (&[u8], bool) {
+    if bytes.len() <= max {
+        (bytes, false)
+    } else {
+        (&bytes[..max], true)
+    }
+}

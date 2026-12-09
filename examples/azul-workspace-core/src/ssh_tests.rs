@@ -1,0 +1,332 @@
+//! The connection to a server: what may reach `ssh`, what a failure says, the host key that is
+//! confirmed and pinned, and the real `OpenSsh` transport driven against stand-in programs (a
+//! shell script for `ssh` and for `ssh-keyscan`; no network, no server).
+
+use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
+
+use azul_storage::testing::TempDir;
+
+use crate::{
+    limits::Limits,
+    ssh::{
+        check_host_key, classify_ssh_failure, known_host_name, pin, pinned_fingerprints, valid_host, valid_user, validate,
+        HostKey, HostTrust, OpenSsh, Output, SshTransport, Target,
+    },
+    ssh_keys::generate,
+    words::{Outcome, Words},
+};
+
+fn target(dir: &TempDir) -> Target {
+    Target {
+        host: "mail.example.org".to_string(),
+        port: 22,
+        user: "root".to_string(),
+        key_path: dir.path().join("id"),
+        known_hosts: dir.path().join("known_hosts"),
+    }
+}
+
+/// A host key line as `ssh-keyscan` prints it, of a key made now.
+fn scanned_line(host: &str) -> String {
+    let pair = generate("host").unwrap();
+    let mut parts = pair.public_line.split_whitespace();
+    let (algorithm, blob) = (parts.next().unwrap(), parts.next().unwrap());
+    format!("{host} {algorithm} {blob}")
+}
+
+fn host_key(host: &str) -> HostKey {
+    let line = scanned_line(host);
+    HostKey {
+        algorithm: line.split_whitespace().nth(1).unwrap().to_string(),
+        fingerprint: crate::ssh_keys::fingerprint_of_line(&line).unwrap(),
+        line,
+    }
+}
+
+/// A transport that shows one key and never runs a command.
+struct Shows(Mutex<Option<HostKey>>);
+
+impl SshTransport for Shows {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+        self.0.lock().unwrap().clone().ok_or_else(|| Words::new("azworkspace-ssh-unreachable"))
+    }
+
+    fn run(&self, _target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
+        Err(Words::new("azworkspace-ssh-failed"))
+    }
+}
+
+#[test]
+fn only_a_name_or_an_address_may_be_given_to_ssh_as_the_host() {
+    let limits = Limits::default();
+    for good in ["mail.example.org", "192.0.2.10", "2001:db8::1", "my_vm-1", "localhost"] {
+        assert!(valid_host(good, &limits), "{good}");
+    }
+    for bad in ["", "-oProxyCommand=touch x", "host name", "host;reboot", "a@b", "host\n", "$(id)", "ho`st`"] {
+        assert!(!valid_host(bad, &limits), "{bad:?}");
+    }
+    assert!(!valid_host(&"a".repeat(254), &limits));
+}
+
+#[test]
+fn only_a_plain_user_name_may_be_given_to_ssh() {
+    let limits = Limits::default();
+    for good in ["root", "ubuntu", "felix.schutt", "deploy-1", "svc_mail"] {
+        assert!(valid_user(good, &limits), "{good}");
+    }
+    for bad in ["", "-l", "a b", "a@b", "root;id", "x\n", &"u".repeat(33)] {
+        assert!(!valid_user(bad, &limits), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_target_is_checked_before_any_process_starts() {
+    let dir = TempDir::new("ssh-validate");
+    let limits = Limits::default();
+    assert!(validate(&target(&dir), &limits).is_ok());
+    let bad_host = Target { host: "-oProxyCommand=x".to_string(), ..target(&dir) };
+    assert_eq!(validate(&bad_host, &limits).unwrap_err().key, "azworkspace-ssh-host-invalid");
+    let bad_user = Target { user: "a b".to_string(), ..target(&dir) };
+    assert_eq!(validate(&bad_user, &limits).unwrap_err().key, "azworkspace-ssh-user-invalid");
+    let bad_port = Target { port: 0, ..target(&dir) };
+    assert_eq!(validate(&bad_port, &limits).unwrap_err().key, "azworkspace-ssh-port-invalid");
+}
+
+#[test]
+fn what_ssh_says_when_it_cannot_run_the_command_becomes_words() {
+    let dir = TempDir::new("ssh-classify");
+    let target = target(&dir);
+    let cases = [
+        ("root@mail.example.org: Permission denied (publickey).", "azworkspace-ssh-auth-failed"),
+        ("Host key verification failed.", "azworkspace-ssh-host-key-changed"),
+        ("@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@", "azworkspace-ssh-host-key-changed"),
+        ("ssh: connect to host mail.example.org port 22: Connection refused", "azworkspace-ssh-refused"),
+        ("ssh: connect to host mail.example.org port 22: Connection timed out", "azworkspace-ssh-unreachable"),
+        ("ssh: Could not resolve hostname mail.example.org: Name or service not known", "azworkspace-ssh-no-such-host"),
+        ("ssh: connect to host 10.0.0.9 port 22: No route to host", "azworkspace-ssh-unreachable"),
+        ("Load key \"/keys/id\": invalid format", "azworkspace-ssh-key-unusable"),
+        ("something nobody planned for", "azworkspace-ssh-failed"),
+    ];
+    for (said, key) in cases {
+        let words = classify_ssh_failure(said, &target);
+        assert_eq!(words.key, key, "{said}");
+        assert_eq!(words.get("host"), Some("mail.example.org"));
+    }
+}
+
+#[test]
+fn the_name_a_known_hosts_line_uses_depends_on_the_port() {
+    assert_eq!(known_host_name("mail.example.org", 22), "mail.example.org");
+    assert_eq!(known_host_name("mail.example.org", 2222), "[mail.example.org]:2222");
+}
+
+#[test]
+fn a_server_never_seen_is_new_and_asks_for_a_confirmation() {
+    let dir = TempDir::new("ssh-new");
+    let key = host_key("mail.example.org");
+    let shows = Shows(Mutex::new(Some(key.clone())));
+    let trust = check_host_key(&shows, &dir.path().join("known_hosts"), "mail.example.org", 22).unwrap();
+    assert_eq!(trust, HostTrust::New(key));
+}
+
+#[test]
+fn a_confirmed_key_is_pinned_once_and_recognised_afterwards() {
+    let dir = TempDir::new("ssh-pin");
+    let known = dir.path().join("known_hosts");
+    let key = host_key("mail.example.org");
+    pin(&known, &key).unwrap();
+    pin(&known, &key).unwrap();
+    let text = fs::read_to_string(&known).unwrap();
+    assert_eq!(text.lines().count(), 1, "pinned twice: {text}");
+    assert_eq!(pinned_fingerprints(&known, "mail.example.org", 22), vec![key.fingerprint.clone()]);
+    let shows = Shows(Mutex::new(Some(key.clone())));
+    let trust = check_host_key(&shows, &known, "mail.example.org", 22).unwrap();
+    assert_eq!(trust, HostTrust::Pinned { fingerprint: key.fingerprint });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&known).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "known_hosts is for its owner only");
+    }
+}
+
+#[test]
+fn another_key_than_the_confirmed_one_is_a_red_line_never_a_silent_accept() {
+    let dir = TempDir::new("ssh-changed");
+    let known = dir.path().join("known_hosts");
+    let first = host_key("mail.example.org");
+    pin(&known, &first).unwrap();
+    let second = host_key("mail.example.org");
+    let shows = Shows(Mutex::new(Some(second.clone())));
+    match check_host_key(&shows, &known, "mail.example.org", 22).unwrap() {
+        HostTrust::Changed { pinned, seen } => {
+            assert_eq!(pinned, vec![first.fingerprint]);
+            assert_eq!(seen, second);
+        }
+        other => panic!("expected Changed, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_key_pinned_for_one_server_does_not_vouch_for_another() {
+    let dir = TempDir::new("ssh-other-host");
+    let known = dir.path().join("known_hosts");
+    pin(&known, &host_key("mail.example.org")).unwrap();
+    let other = host_key("other.example.org");
+    let shows = Shows(Mutex::new(Some(other.clone())));
+    let trust = check_host_key(&shows, &known, "other.example.org", 22).unwrap();
+    assert_eq!(trust, HostTrust::New(other));
+    // and the same name on another port is another server
+    assert!(pinned_fingerprints(&known, "mail.example.org", 2222).is_empty());
+}
+
+#[test]
+fn a_server_that_cannot_be_reached_is_an_error_not_a_new_key() {
+    let dir = TempDir::new("ssh-down");
+    let shows = Shows(Mutex::new(None));
+    let error = check_host_key(&shows, &dir.path().join("known_hosts"), "mail.example.org", 22).unwrap_err();
+    assert_eq!(error.key, "azworkspace-ssh-unreachable");
+}
+
+#[test]
+fn the_arguments_of_a_connection_pin_the_host_and_never_carry_the_script_or_a_password() {
+    let dir = TempDir::new("ssh-args");
+    let target = target(&dir);
+    let args = OpenSsh::default().arguments(&target);
+    let joined = args.join(" ");
+    for wanted in [
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        "IdentitiesOnly=yes",
+        "PasswordAuthentication=no",
+        "KbdInteractiveAuthentication=no",
+    ] {
+        assert!(joined.contains(wanted), "{wanted} missing from {joined}");
+    }
+    assert!(joined.contains(&format!("UserKnownHostsFile={}", target.known_hosts.display())));
+    assert!(joined.contains("-p 22"));
+    assert!(args.contains(&"root@mail.example.org".to_string()));
+    // the command is the shell that reads the script from the standard input
+    assert_eq!(args.last().map(String::as_str), Some("sh -s"));
+}
+
+/// A stand-in program: a shell script in `dir` that is executable.
+#[cfg(unix)]
+fn program(dir: &TempDir, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path: PathBuf = dir.path().join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path.display().to_string()
+}
+
+#[cfg(unix)]
+fn with_programs(ssh: String, keyscan: String) -> OpenSsh {
+    OpenSsh { ssh, keyscan, limits: Limits::default() }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_is_sent_on_the_standard_input_and_its_exit_code_is_data() {
+    let dir = TempDir::new("ssh-run");
+    // the stand-in prints what it was sent and ends with a code of its own
+    let ssh = program(&dir, "ssh", "cat\necho 'a problem' >&2\nexit 3");
+    let transport = with_programs(ssh, "unused".to_string());
+    let output = transport.run(&target(&dir), "echo hello\n", Duration::from_secs(10)).unwrap();
+    assert_eq!(output.code, 3);
+    assert_eq!(output.stdout, "echo hello\n");
+    assert_eq!(output.stderr, "a problem\n");
+    assert!(!output.truncated);
+}
+
+#[cfg(unix)]
+#[test]
+fn exit_code_255_is_ssh_itself_failing_and_becomes_words() {
+    let dir = TempDir::new("ssh-255");
+    let ssh = program(&dir, "ssh", "cat >/dev/null\necho 'root@mail.example.org: Permission denied (publickey).' >&2\nexit 255");
+    let transport = with_programs(ssh, "unused".to_string());
+    let error = transport.run(&target(&dir), "true", Duration::from_secs(10)).unwrap_err();
+    assert_eq!(error.key, "azworkspace-ssh-auth-failed");
+    assert_eq!(error.get("user"), Some("root"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_that_runs_too_long_is_stopped_and_says_so() {
+    let dir = TempDir::new("ssh-slow");
+    let ssh = program(&dir, "ssh", "exec sleep 30");
+    let transport = with_programs(ssh, "unused".to_string());
+    let started = std::time::Instant::now();
+    let error = transport.run(&target(&dir), "true", Duration::from_millis(300)).unwrap_err();
+    assert_eq!(error.key, "azworkspace-ssh-timeout");
+    assert!(started.elapsed() < Duration::from_secs(10), "the process was not stopped");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_answer_over_the_cap_is_cut_and_the_command_is_not_blocked() {
+    let dir = TempDir::new("ssh-big");
+    let ssh = program(&dir, "ssh", "cat >/dev/null\nhead -c 300000 /dev/zero | tr '\\0' 'x'");
+    let limits = Limits { command_output_bytes: 1000, ..Limits::default() };
+    let transport = OpenSsh { ssh, keyscan: "unused".to_string(), limits };
+    let output = transport.run(&target(&dir), "true", Duration::from_secs(10)).unwrap();
+    assert_eq!(output.code, 0);
+    assert_eq!(output.stdout.len(), 1000);
+    assert!(output.truncated);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_missing_ssh_program_is_said_plainly() {
+    let dir = TempDir::new("ssh-missing");
+    let transport = with_programs(dir.path().join("no-such-ssh").display().to_string(), "unused".to_string());
+    let error = transport.run(&target(&dir), "true", Duration::from_secs(5)).unwrap_err();
+    assert_eq!(error.key, "azworkspace-ssh-no-client");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_target_with_an_option_for_a_host_never_starts_a_process() {
+    let dir = TempDir::new("ssh-inject");
+    let marker = dir.path().join("started");
+    let ssh = program(&dir, "ssh", &format!("touch {}", marker.display()));
+    let transport = with_programs(ssh, "unused".to_string());
+    let bad = Target { host: "-oProxyCommand=touch".to_string(), ..target(&dir) };
+    assert!(transport.run(&bad, "true", Duration::from_secs(5)).is_err());
+    assert!(!marker.exists(), "ssh was started with an option as the host");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_host_key_is_read_from_ssh_keyscan_and_ed25519_comes_first() {
+    let dir = TempDir::new("ssh-scan");
+    let rsa = "mail.example.org ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC7";
+    let ed = scanned_line("mail.example.org");
+    // a comment line, then an RSA key, then the Ed25519 one
+    let keyscan = program(&dir, "ssh-keyscan", &format!("echo '# mail.example.org:22 SSH-2.0-OpenSSH'\necho '{rsa}'\necho '{ed}'"));
+    let transport = with_programs("unused".to_string(), keyscan);
+    let key = transport.scan_host_key("mail.example.org", 22).unwrap();
+    assert_eq!(key.algorithm, "ssh-ed25519");
+    assert_eq!(key.line, ed);
+    assert!(key.fingerprint.starts_with("SHA256:"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_that_shows_no_key_is_unreachable() {
+    let dir = TempDir::new("ssh-scan-none");
+    let keyscan = program(&dir, "ssh-keyscan", "exit 0");
+    let transport = with_programs("unused".to_string(), keyscan);
+    assert_eq!(transport.scan_host_key("mail.example.org", 22).unwrap_err().key, "azworkspace-ssh-unreachable");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_with_an_option_for_a_name_is_not_scanned() {
+    let dir = TempDir::new("ssh-scan-inject");
+    let marker = dir.path().join("started");
+    let keyscan = program(&dir, "ssh-keyscan", &format!("touch {}", marker.display()));
+    let transport = with_programs("unused".to_string(), keyscan);
+    assert_eq!(transport.scan_host_key("-f/etc/passwd", 22).unwrap_err().key, "azworkspace-ssh-host-invalid");
+    assert!(!marker.exists());
+}

@@ -1,0 +1,40 @@
+[package]
+name = "azul-workspace-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    What Azlin Workspace does for a company, without azul types, for the app
+    and for headless processes: DNS lookups (microdns), Domain Connect
+    (discovery, the apply link, the records a provider has to hold and the
+    check that they are there), SSH keys and the connection to a server (the
+    host key is confirmed first), the Stalwart install as a plan of small
+    steps, the health of the server, and the generic data of the workspace
+    (servers, domains, mail, pages, runners, teams, users, permissions).
+    No libazul.
+"""
+publish = false
+
+[dependencies]
+# The transport the app sends its HTTPS calls through (the trait only: no libazul).
+azul-storage = { path = "../azul-storage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+# Ed25519 key pairs for the server's SSH key, written in the OpenSSH format.
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
+getrandom = "0.2"
+# The owner's crate: the DNS queries go through it.
+microdns = "0.1"
+sha2 = "0.10"
+
+[dev-dependencies]
+# The one temporary folder for tests (azul_storage::testing::TempDir).
+azul-storage = { path = "../azul-storage", features = ["testing"] }
+# The localization check (every key the source names is in both resources).
+azul-appkit = { path = "../azul-appkit" }
+
+[lib]
+name = "azworkspace_core"
+path = "src/lib.rs"

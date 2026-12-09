@@ -214,3 +214,119 @@ azworkspace-storage-drive = Team-Laufwerk-ID
 azworkspace-storage-drive-placeholder = Optional
 azworkspace-storage-server-invalid = Der Speicherserver ist eine Webadresse, zum Beispiel speicher.example.com.
 azworkspace-storage-drive-invalid = Eine Team-Laufwerk-ID hat Buchstaben, Ziffern, Bindestriche und Unterstriche, höchstens 64.
+
+## Probleme des Verwaltungskerns (examples/azul-workspace-core): Namen nachschlagen
+azworkspace-dns-name-invalid = "{ $name }" ist kein gültiger Name. Ein Name hat Buchstaben, Ziffern und Bindestriche, in Teilen mit Punkten dazwischen.
+azworkspace-dns-unreachable = Keine Antwort vom Namensserver { $server }.
+azworkspace-dns-server-error = Der Namensserver antwortete mit dem Fehlercode { $code }.
+azworkspace-dns-truncated = Die Antwort für { $name } war zu groß zum Lesen.
+azworkspace-dns-answer-malformed = Die Antwort des Namensservers ließ sich nicht lesen.
+
+## Probleme des Verwaltungskerns: die Verbindung zu Ihrem Namensanbieter
+azworkspace-dc-no-zone = { $name } ist ein Name der obersten Ebene. Geben Sie den Namen Ihrer Domain an, zum Beispiel example.org.
+azworkspace-dc-endpoint-invalid = Der Anbieter nannte eine Adresse, die sich nicht verwenden lässt.
+azworkspace-dc-url-not-https = Die Seite des Anbieters ist keine https-Adresse. Sie wurde nicht geöffnet.
+azworkspace-dc-settings-unreadable = Die Antwort des Anbieters ließ sich nicht lesen.
+azworkspace-dc-settings-status = Der Anbieter antwortete mit dem Status { $status }.
+azworkspace-dc-settings-unreachable = { $host } antwortete nicht.
+azworkspace-dc-probe-status = Der Anbieter antwortete auf die Frage nach unseren Einträgen mit dem Status { $status }.
+azworkspace-dc-no-sync = Dieser Anbieter kann die Einträge nicht für Sie anlegen.
+azworkspace-dc-no-signer = Die Signatur für den Link ist nicht verfügbar. Legen Sie die Einträge stattdessen von Hand an.
+azworkspace-dc-variables-missing = Für die Einträge fehlt etwas: { $what }.
+azworkspace-dc-why-no-provider = Wir konnten nicht feststellen, wer die Namen dieser Domain verwaltet.
+azworkspace-dc-why-unreadable = Der Anbieter hat uns nicht gesagt, wie wir Einträge für Sie anlegen.
+azworkspace-dc-why-no-sync = Dieser Anbieter legt Einträge nicht per Klick an.
+azworkspace-dc-why-no-template = Dieser Anbieter kennt unsere Einträge noch nicht.
+azworkspace-dc-why-unchecked = Wir konnten nicht prüfen, ob dieser Anbieter unsere Einträge kennt.
+azworkspace-dc-why-no-signer = Die Signatur für den Link ist noch nicht verfügbar.
+
+## Probleme des Verwaltungskerns: Schlüssel und die Verbindung zu einem Server
+azworkspace-ssh-key-invalid = Das ist kein privater Schlüssel, der sich verwenden lässt.
+azworkspace-ssh-key-is-public = Das ist die öffentliche Hälfte eines Schlüssels. Wählen Sie den privaten.
+azworkspace-ssh-key-passphrase = Dieser Schlüssel ist durch eine Passphrase geschützt. Nehmen Sie einen Schlüssel ohne, oder lassen Sie die App einen erzeugen.
+azworkspace-ssh-key-putty = Das ist ein PuTTY-Schlüssel. Speichern Sie ihn zuerst als OpenSSH-Schlüssel.
+azworkspace-ssh-key-too-big = Der Schlüssel ist länger als { $max } Bytes. Ein Schlüssel ist viel kürzer.
+azworkspace-ssh-key-unreadable = Die Schlüsseldatei { $path } ließ sich nicht lesen.
+azworkspace-ssh-key-write-failed = Der Schlüssel ließ sich nicht in { $folder } speichern.
+azworkspace-ssh-random-failed = Dieser Computer lieferte keine Zufallszahlen für einen Schlüssel.
+azworkspace-ssh-host-invalid = Das ist keine Adresse eines Servers.
+azworkspace-ssh-user-invalid = Das ist kein Benutzername auf einem Server.
+azworkspace-ssh-port-invalid = Der Port muss eine Zahl von 1 bis 65535 sein.
+azworkspace-ssh-no-client = Dieser Computer hat kein ssh-Programm. Installieren Sie den OpenSSH-Client.
+azworkspace-ssh-auth-failed = { $host } hat den Schlüssel für { $user } nicht angenommen. Liegt der öffentliche Schlüssel auf dem Server?
+azworkspace-ssh-host-key-changed = Der Schlüssel von { $host } ist nicht der, den Sie bestätigt haben. Machen Sie nicht weiter, bevor Sie wissen, warum.
+azworkspace-ssh-refused = { $host } hat die Verbindung abgelehnt. Läuft der ssh-Dienst?
+azworkspace-ssh-unreachable = { $host } antwortete nicht.
+azworkspace-ssh-no-such-host = { $host } gibt es nicht. Prüfen Sie die Adresse.
+azworkspace-ssh-key-unusable = Die Schlüsseldatei lässt sich mit ssh nicht verwenden.
+azworkspace-ssh-timeout = { $host } brauchte zu lange für eine Antwort. Der Befehl wurde abgebrochen.
+azworkspace-ssh-failed = Die Verbindung zu { $host } ist fehlgeschlagen.
+
+## Prüfungen und Schritte des Verwaltungskerns: einen Server ansehen
+azworkspace-check-system = { $os } auf einem { $cpu }-Rechner.
+azworkspace-check-not-linux = Auf diesem Server läuft { $system }. Der Mailserver braucht Linux.
+azworkspace-check-no-privilege = Dieser Benutzer darf nicht als Administrator handeln. Nehmen Sie root oder einen Benutzer, der sudo ohne Passwort ausführen darf.
+azworkspace-check-no-systemd = Dieser Server nutzt kein systemd. Der Mailserver braucht es, um von selbst zu starten.
+azworkspace-check-disk-small = Nur { $free } MB Platz sind frei. Der Mailserver braucht mindestens 2 GB.
+azworkspace-check-disk = { $free } GB Platz sind frei.
+azworkspace-check-memory-small = Dieser Server hat { $ram } MB Arbeitsspeicher. Mail läuft, aber 1 GB oder mehr ist besser.
+azworkspace-check-tools-missing = Diese Programme fehlen, und die App kann sie nicht installieren: { $tools }.
+azworkspace-check-port-taken = Port { $port } wird von { $program } benutzt. Der Mailserver braucht ihn.
+azworkspace-check-installed = Der Mailserver ist installiert: { $version }.
+azworkspace-install-cpu = Dieser Server hat einen { $cpu }-Prozessor. Der Mailserver läuft auf x86_64 und aarch64.
+azworkspace-install-script-unsafe = Ein Text der Einrichtung lässt sich nicht sicher senden.
+azworkspace-install-version = { $version } ist keine Versionsnummer wie v1.2.4.
+
+## Prüfungen des Verwaltungskerns: ein Server, der läuft
+azworkspace-check-service-running = Der Mailserver läuft ({ $version }).
+azworkspace-check-service-stopped = Der Mailserver läuft nicht ({ $state }).
+azworkspace-check-ready = Der Mailserver antwortet.
+azworkspace-check-not-ready = Der Mailserver läuft, antwortet aber noch nicht (Code { $code }).
+azworkspace-check-port-open = Port { $port } ({ $name }) ist offen.
+azworkspace-check-port-closed = Port { $port } ({ $name }) ist geschlossen.
+azworkspace-check-certificate-ok = Das Zertifikat ist gültig.
+azworkspace-check-certificate-temporary = Das Zertifikat ist ein vorläufiges. Mailprogramme warnen, bis Sie ein echtes haben.
+azworkspace-check-certificate-expiring = Das Zertifikat läuft in weniger als zwei Wochen ab.
+azworkspace-check-certificate-none = Der Server zeigt noch kein Zertifikat.
+azworkspace-check-disk-full = Die Festplatte ist zu { $used } Prozent voll. Schaffen Sie jetzt Platz.
+azworkspace-check-disk-filling = Die Festplatte ist zu { $used } Prozent voll.
+azworkspace-check-disk-fine = Die Festplatte ist zu { $used } Prozent voll.
+
+## Die sieben Schritte der Installation
+azworkspace-install-step-connect = Beim Server anmelden
+azworkspace-install-step-host-check = Den Server ansehen
+azworkspace-install-step-download = Den Mailserver holen und prüfen
+azworkspace-install-step-service = Als Dienst einrichten
+azworkspace-install-step-configure = Ihre Domain und die Mail-Ports einrichten
+azworkspace-install-step-firewall = Die Mail-Ports öffnen
+azworkspace-install-step-verify = Prüfen, ob alles läuft
+
+## Der gespeicherte Arbeitsbereich
+azworkspace-limit-name = Der Name wurde auf { $max } Zeichen gekürzt.
+azworkspace-limit-servers = Ein Arbeitsbereich hält höchstens { $max } Server.
+azworkspace-limit-domains = Ein Arbeitsbereich hält höchstens { $max } Domains.
+azworkspace-limit-people = Ein Arbeitsbereich hält höchstens { $max } Personen.
+azworkspace-model-server-exists = { $host } steht schon in der Liste.
+azworkspace-model-domain-exists = { $name } steht schon in der Liste.
+azworkspace-model-person-exists = { $address } gibt es schon.
+azworkspace-model-last-owner = Ein Arbeitsbereich braucht mindestens eine Inhaberin oder einen Inhaber.
+azworkspace-model-local-part = Der Teil vor dem @ hat nur Buchstaben, Ziffern und . _ - +, höchstens { $max } Zeichen.
+azworkspace-model-unknown = { $what } gibt es in diesem Arbeitsbereich nicht.
+azworkspace-model-newer = Die Datei { $path } wurde von einer neueren Version dieser App gespeichert. Sie wurde nicht geöffnet.
+azworkspace-model-unreadable = Der gespeicherte Arbeitsbereich ließ sich nicht lesen. Es wurde nichts gelöscht. Die Datei ist { $path }.
+azworkspace-model-too-big = Der gespeicherte Arbeitsbereich in { $path } ist zu groß.
+azworkspace-model-save-failed = Der Arbeitsbereich ließ sich nicht in { $path } speichern.
+
+## Probleme der Installation und der Postfächer
+azworkspace-install-blocked = Die Installation kann nicht beginnen. Sehen Sie sich zuerst die Zeile "{ $why }" an.
+azworkspace-install-failed = Der Schritt "{ $step }" endete mit Code { $code }. { $detail }
+azworkspace-install-checksum = Die Datei { $file } passt nicht zu ihrer Prüfsumme. Sie wurde nicht verwendet.
+azworkspace-install-tools-missing = Diese Programme fehlen auf dem Server und ließen sich nicht installieren: { $tools }.
+azworkspace-install-recovery = Der Mailserver ist für seine Einrichtung nicht gestartet. Sehen Sie ins Protokoll des Servers.
+azworkspace-install-archive = Die heruntergeladene Datei enthielt den Mailserver nicht.
+azworkspace-install-not-running = Der Mailserver läuft nach der Installation nicht ({ $state }).
+azworkspace-install-no-keys = Der Server hat seine Signaturschlüssel noch nicht erzeugt. Versuchen Sie es in einer Minute erneut.
+azworkspace-mail-no-domain = Der Server kennt die Domain { $domain } nicht.
+azworkspace-mail-failed = Die Adresse { $address } ließ sich nicht anlegen. { $detail }
+azworkspace-check-reachable = Port { $port } ({ $name }) antwortet von diesem Computer aus.
+azworkspace-check-unreachable = Port { $port } ({ $name }) antwortet von diesem Computer aus nicht. Ein Netz kann ihn sperren. Das heißt nicht, dass der Server ausgefallen ist.

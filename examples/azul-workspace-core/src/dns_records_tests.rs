@@ -1,0 +1,288 @@
+//! The records a domain has to hold and the check that they are there, against a resolver with
+//! written-down answers. No network.
+
+use std::sync::Mutex;
+
+use crate::{
+    dns::{DnsLookup, Kind, StaticDns},
+    dns_records::{
+        checklist, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, verify,
+        zone_text, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Need, Role, State,
+    },
+    words::Outcome,
+};
+
+fn spec() -> MailSpec {
+    MailSpec {
+        domain: "example.org".to_string(),
+        server_ip: Some("203.0.113.7".to_string()),
+        dkim: vec![
+            DkimKey { selector: "rsa1".to_string(), algorithm: DkimAlgorithm::Rsa, public_key: "MIIBIjANBgkq".to_string() },
+            DkimKey { selector: "ed1".to_string(), algorithm: DkimAlgorithm::Ed25519, public_key: "11qYAYKxCrfV".to_string() },
+        ],
+        dmarc: DmarcPolicy::Quarantine,
+    }
+}
+
+/// A resolver that holds exactly what the records want.
+fn dns_with_everything(records: &[Expected]) -> StaticDns {
+    let mut dns = StaticDns::new();
+    for r in records {
+        let value = if r.kind == Kind::Txt && r.role == Role::Spf { "v=spf1 mx ~all".to_string() } else { r.value.clone() };
+        dns.set(&r.fqdn, r.kind, &[value.as_str()]);
+    }
+    dns
+}
+
+fn state_of(records: &[Expected], role: Role) -> State {
+    records.iter().find(|r| r.role == role).unwrap().state.clone()
+}
+
+#[test]
+fn the_mail_of_a_domain_needs_seven_records_with_the_required_ones_first() {
+    let records = mail_records(&spec());
+    let shown: Vec<(Role, &str, Kind, Need)> = records.iter().map(|r| (r.role, r.name.as_str(), r.kind, r.need)).collect();
+    assert_eq!(
+        shown,
+        vec![
+            (Role::Address, "mail", Kind::A, Need::Required),
+            (Role::MailExchanger, "@", Kind::Mx, Need::Required),
+            (Role::Spf, "@", Kind::Txt, Need::Required),
+            (Role::Dkim, "rsa1._domainkey", Kind::Txt, Need::Advised),
+            (Role::Dkim, "ed1._domainkey", Kind::Txt, Need::Advised),
+            (Role::Dmarc, "_dmarc", Kind::Txt, Need::Advised),
+            (Role::TlsReport, "_smtp._tls", Kind::Txt, Need::Advised),
+        ]
+    );
+    assert_eq!(records[0].value, "203.0.113.7");
+    assert_eq!(records[0].fqdn, "mail.example.org");
+    assert_eq!(records[1].value, "10 mail.example.org");
+    assert_eq!(records[3].value, "v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkq");
+    assert_eq!(records[4].value, "v=DKIM1; k=ed25519; h=sha256; p=11qYAYKxCrfV");
+    assert_eq!(records[5].value, "v=DMARC1; p=quarantine; rua=mailto:postmaster@example.org");
+    assert_eq!(records[6].fqdn, "_smtp._tls.example.org");
+    assert!(records.iter().all(|r| r.state == State::Waiting));
+}
+
+#[test]
+fn the_address_of_the_mail_host_waits_for_the_server_and_follows_its_kind() {
+    let mut without = spec();
+    without.server_ip = None;
+    assert!(mail_records(&without).iter().all(|r| r.role != Role::Address));
+    let mut six = spec();
+    six.server_ip = Some("2001:db8::7".to_string());
+    assert_eq!(mail_records(&six)[0].kind, Kind::Aaaa);
+    assert_eq!(mail_host("example.org"), "mail.example.org");
+}
+
+#[test]
+fn a_domain_with_everything_in_place_is_ready() {
+    let mut records = mail_records(&spec());
+    verify(&dns_with_everything(&records), &mut records);
+    assert!(records.iter().all(|r| r.state == State::Found), "{records:#?}");
+    let c = counts(&records);
+    assert_eq!((c.found, c.total, c.required_found, c.required_total), (7, 7, 3, 3));
+    assert!(required_ready(&records));
+}
+
+#[test]
+fn a_domain_with_nothing_has_every_record_missing_and_is_not_ready() {
+    let mut records = mail_records(&spec());
+    verify(&StaticDns::new(), &mut records);
+    assert!(records.iter().all(|r| r.state == State::Missing));
+    assert!(!required_ready(&records));
+}
+
+#[test]
+fn only_the_advised_records_missing_still_lets_the_step_go_on() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("_dmarc.example.org", Kind::Txt, &[]);
+    dns.set("rsa1._domainkey.example.org", Kind::Txt, &[]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::Dmarc), State::Missing);
+    assert!(required_ready(&records));
+    let c = counts(&records);
+    assert_eq!((c.found, c.total), (5, 7));
+}
+
+#[test]
+fn a_dns_that_cannot_be_asked_gives_no_verdict_and_is_not_ready() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.down = true;
+    verify(&dns, &mut records);
+    assert!(records.iter().all(|r| r.state == State::CouldNotAsk));
+    assert!(!required_ready(&records));
+}
+
+#[test]
+fn an_mx_record_that_names_another_host_is_wrong_and_shows_what_is_there() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("example.org", Kind::Mx, &["5 mx.old-provider.net"]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::MailExchanger), State::Wrong("5 mx.old-provider.net".to_string()));
+}
+
+#[test]
+fn the_priority_of_the_mx_record_does_not_matter_only_the_host() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("example.org", Kind::Mx, &["20 MAIL.example.org", "5 other.example.net"]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::MailExchanger), State::Found);
+}
+
+#[test]
+fn a_wrong_address_is_wrong_and_the_same_address_written_another_way_is_right() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("mail.example.org", Kind::A, &["198.51.100.9"]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::Address), State::Wrong("198.51.100.9".to_string()));
+
+    let mut six = spec();
+    six.server_ip = Some("2001:db8::7".to_string());
+    let mut records = mail_records(&six);
+    let dns = StaticDns::new().with("mail.example.org", Kind::Aaaa, &["2001:0db8:0000:0000:0000:0000:0000:0007"]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::Address), State::Found);
+}
+
+#[test]
+fn an_spf_record_that_lets_the_mail_server_send_is_right_in_every_usual_form() {
+    for good in ["v=spf1 mx ~all", "v=spf1 mx -all", "v=spf1 a mx include:_spf.example.net ~all", "v=spf1 +mx ?all", "v=spf1 ip4:203.0.113.7 -all", "V=SPF1 include:spf.example.net ~all"] {
+        let mut records = mail_records(&spec());
+        let mut dns = dns_with_everything(&records);
+        dns.set("example.org", Kind::Txt, &["google-site-verification=abc", good]);
+        verify(&dns, &mut records);
+        assert_eq!(state_of(&records, Role::Spf), State::Found, "{good}");
+    }
+}
+
+#[test]
+fn an_spf_record_that_does_not_let_us_send_or_a_second_one_is_wrong() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("example.org", Kind::Txt, &["v=spf1 -all"]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::Spf), State::Wrong("v=spf1 -all".to_string()));
+
+    dns.set("example.org", Kind::Txt, &["v=spf1 mx ~all", "v=spf1 include:other.example.net ~all"]);
+    verify(&dns, &mut records);
+    match state_of(&records, Role::Spf) {
+        State::Wrong(text) => assert!(text.starts_with("more than one SPF record"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+
+    dns.set("example.org", Kind::Txt, &["unrelated text"]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::Spf), State::Missing);
+}
+
+#[test]
+fn a_dkim_record_is_right_when_its_key_is_the_one_the_server_made() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    // the provider may have split or spaced the key; the key itself is what counts
+    dns.set("rsa1._domainkey.example.org", Kind::Txt, &["v=DKIM1; k=rsa; p=MIIB IjAN Bgkq"]);
+    dns.set("ed1._domainkey.example.org", Kind::Txt, &["v=DKIM1; k=ed25519; p=OTHERKEY"]);
+    verify(&dns, &mut records);
+    let states: Vec<State> = records.iter().filter(|r| r.role == Role::Dkim).map(|r| r.state.clone()).collect();
+    assert_eq!(states, vec![State::Found, State::Wrong("v=DKIM1; k=ed25519; p=OTHERKEY".to_string())]);
+    dns.set("ed1._domainkey.example.org", Kind::Txt, &["something else"]);
+    verify(&dns, &mut records);
+    assert_eq!(records.iter().rfind(|r| r.role == Role::Dkim).unwrap().state, State::Missing);
+}
+
+#[test]
+fn the_key_of_a_dkim_record_is_read_with_its_spaces_and_quotes_taken_out() {
+    assert_eq!(dkim_public_key("v=DKIM1; k=rsa; p=AB CD\"EF").as_deref(), Some("ABCDEF"));
+    assert_eq!(dkim_public_key("v=DKIM1;k=rsa;P=XY").as_deref(), Some("XY"));
+    assert_eq!(dkim_public_key("v=DKIM1; k=rsa"), None);
+}
+
+#[test]
+fn any_dmarc_policy_and_any_report_address_count_as_found() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("_dmarc.example.org", Kind::Txt, &["v=DMARC1; p=reject; rua=mailto:dmarc@elsewhere.example"]);
+    dns.set("_smtp._tls.example.org", Kind::Txt, &["v=TLSRPTv1; rua=mailto:tls@elsewhere.example"]);
+    verify(&dns, &mut records);
+    assert_eq!(state_of(&records, Role::Dmarc), State::Found);
+    assert_eq!(state_of(&records, Role::TlsReport), State::Found);
+}
+
+/// Counts what is asked.
+struct Counting {
+    inner: StaticDns,
+    asked: Mutex<Vec<(String, Kind)>>,
+}
+
+impl DnsLookup for Counting {
+    fn lookup(&self, name: &str, kind: Kind) -> Outcome<Vec<String>> {
+        self.asked.lock().unwrap().push((name.to_string(), kind));
+        self.inner.lookup(name, kind)
+    }
+}
+
+#[test]
+fn a_name_and_type_is_asked_once_however_many_records_share_it() {
+    let mut records = page_records("docs.example.org", &["198.51.100.1".to_string(), "198.51.100.2".to_string()]);
+    let counting = Counting {
+        inner: StaticDns::new().with("docs.example.org", Kind::A, &["198.51.100.2"]),
+        asked: Mutex::new(Vec::new()),
+    };
+    verify(&counting, &mut records);
+    assert_eq!(counting.asked.lock().unwrap().len(), 1);
+    // the first server's address is not there yet; the second's is, and that is not "wrong"
+    assert_eq!(records[0].state, State::Missing);
+    assert_eq!(records[1].state, State::Found);
+}
+
+#[test]
+fn a_page_on_two_servers_has_one_address_record_per_server_and_never_a_cname() {
+    let records = page_records(" Docs.Example.org. ", &["198.51.100.1".to_string(), "".to_string(), "2001:db8::2".to_string()]);
+    assert_eq!(records.len(), 2);
+    assert_eq!((records[0].kind, records[0].fqdn.as_str(), records[0].value.as_str()), (Kind::A, "docs.example.org", "198.51.100.1"));
+    assert_eq!(records[1].kind, Kind::Aaaa);
+    assert!(records.iter().all(|r| r.need == Need::Required && r.ttl == 300));
+}
+
+#[test]
+fn the_checklist_gives_the_mx_priority_and_host_apart() {
+    let rows = checklist(&mail_records(&spec()));
+    let mx = rows.iter().find(|r| r.kind == "MX").unwrap();
+    assert_eq!((mx.priority, mx.value.as_str(), mx.name.as_str()), (Some(10), "mail.example.org", "@"));
+    let a = &rows[0];
+    assert_eq!((a.kind, a.priority, a.value.as_str()), ("A", None, "203.0.113.7"));
+}
+
+#[test]
+fn a_long_txt_value_is_written_as_strings_of_at_most_255_bytes() {
+    let value = format!("v=DKIM1; k=rsa; p={}", "A".repeat(400));
+    let quoted = quote_txt(&value);
+    let pieces: Vec<&str> = quoted.split("\" \"").collect();
+    assert_eq!(pieces.len(), 2);
+    assert!(pieces[0].trim_start_matches('"').len() <= 255);
+    assert!(quoted.starts_with('"') && quoted.ends_with('"'));
+    assert_eq!(quote_txt("say \"hi\""), "\"say \\\"hi\\\"\"");
+}
+
+#[test]
+fn the_zone_text_has_one_line_per_record() {
+    let text = zone_text(&mail_records(&spec()));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 7);
+    assert_eq!(lines[0], "mail 3600 IN A 203.0.113.7");
+    assert_eq!(lines[1], "@ 3600 IN MX 10 mail.example.org");
+    assert_eq!(lines[2], "@ 3600 IN TXT \"v=spf1 mx ~all\"");
+}
+
+#[test]
+fn a_dmarc_policy_is_read_from_its_word() {
+    assert_eq!(DmarcPolicy::parse(" Reject "), Some(DmarcPolicy::Reject));
+    assert_eq!(DmarcPolicy::parse("none"), Some(DmarcPolicy::None));
+    assert_eq!(DmarcPolicy::parse("strict"), None);
+}

@@ -1,0 +1,72 @@
+{
+  "providerId": "azlin.io",
+  "providerName": "Azlin",
+  "serviceId": "mail-stalwart",
+  "serviceName": "Azlin Workspace: your own mail server",
+  "version": 1,
+  "logoUrl": "https://azlin.io/logo.svg",
+  "description": "Sets up a domain for the mail server that Azlin Workspace installed on your own server: the mail host, MX, SPF, DKIM, DMARC and TLS reports.",
+  "variableDescription": "ip: the public IPv4 address of your mail server. dkimselector, dkimrsakey: the selector and the base64 public key of the RSA DKIM key that your mail server made. dkimedselector, dkimedkey: the same for the Ed25519 key. dmarcpolicy: none, quarantine or reject.",
+  "syncBlock": false,
+  "syncPubKeyDomain": "azlin.io",
+  "syncRedirectDomain": "workspace.azlin.io",
+  "records": [
+    {
+      "groupId": "server",
+      "type": "A",
+      "host": "mail",
+      "pointsTo": "%ip%",
+      "ttl": 3600
+    },
+    {
+      "groupId": "mail",
+      "type": "MX",
+      "host": "@",
+      "pointsTo": "mail.%fqdn%",
+      "priority": 10,
+      "ttl": 3600
+    },
+    {
+      "groupId": "mail",
+      "type": "SPFM",
+      "host": "@",
+      "spfRules": "mx"
+    },
+    {
+      "groupId": "dkim",
+      "type": "TXT",
+      "host": "%dkimselector%._domainkey",
+      "data": "v=DKIM1; k=rsa; h=sha256; p=%dkimrsakey%",
+      "ttl": 3600,
+      "txtConflictMatchingMode": "All"
+    },
+    {
+      "groupId": "dkim",
+      "type": "TXT",
+      "host": "%dkimedselector%._domainkey",
+      "data": "v=DKIM1; k=ed25519; h=sha256; p=%dkimedkey%",
+      "ttl": 3600,
+      "txtConflictMatchingMode": "All"
+    },
+    {
+      "groupId": "dmarc",
+      "type": "TXT",
+      "host": "_dmarc",
+      "data": "v=DMARC1; p=%dmarcpolicy%; rua=mailto:postmaster@%fqdn%",
+      "ttl": 3600,
+      "txtConflictMatchingMode": "Prefix",
+      "txtConflictMatchingPrefix": "v=DMARC1",
+      "essential": "OnApply"
+    },
+    {
+      "groupId": "reports",
+      "type": "TXT",
+      "host": "_smtp._tls",
+      "data": "v=TLSRPTv1; rua=mailto:postmaster@%fqdn%",
+      "ttl": 3600,
+      "txtConflictMatchingMode": "Prefix",
+      "txtConflictMatchingPrefix": "v=TLSRPTv1",
+      "essential": "OnApply"
+    }
+  ]
+}
