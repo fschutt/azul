@@ -161,8 +161,11 @@ impl Workspace {
     }
 
     /// The rules that would get looser for some group of the subtree of `id` if it sat under
-    /// `new_parent`, as the groups and the fields.
-    fn loosened_by_move(&self, id: &str, new_parent: Option<&str>) -> Vec<(Id, PolicyField)> {
+    /// `new_parent`, as the groups and the fields. It changes nothing: the move sheet shows it before
+    /// the move, and [`Workspace::move_group`] notes or refuses by the same list. Empty for a group
+    /// that does not exist and for a move that only makes rules stricter.
+    #[must_use]
+    pub fn loosened_by_move(&self, id: &str, new_parent: Option<&str>) -> Vec<(Id, PolicyField)> {
         let mut trial = self.groups.clone();
         if let Some(at) = trial.index_of(id) {
             trial.groups[at].parent = new_parent.map(str::to_string);

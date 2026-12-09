@@ -549,6 +549,26 @@ fn a_move_that_loosens_the_rules_of_a_group_below_is_for_admins_of_the_workspace
 }
 
 #[test]
+fn the_move_sheet_can_ask_what_a_move_would_loosen_before_it_is_made() {
+    let mut t = staffed();
+    let limits = Limits::default();
+    let anna = addr("anna");
+    t.ws.set_group_policy(&ctx(&anna, &limits), &t.eng, patch_devices(5)).unwrap();
+    let before = t.ws.clone();
+    // Docs and the project below it both lose the stricter limit of Engineering.
+    assert_eq!(
+        t.ws.loosened_by_move(&t.docs, Some(&t.sales)),
+        [(t.docs.clone(), PolicyField::MaxDevices), (t.rel.clone(), PolicyField::MaxDevices)]
+    );
+    assert!(t.ws.loosened_by_move(&t.docs, Some(&t.eng)).is_empty(), "where it is, nothing changes");
+    assert!(t.ws.loosened_by_move("no-such-group", Some(&t.sales)).is_empty());
+    assert_eq!(t.ws, before, "asking changes nothing");
+    let notes = t.ws.move_group(&ctx(&anna, &limits), &t.docs, Some(&t.sales)).unwrap();
+    assert_eq!(notes[0].key, "azworkspace-groups-move-loosened");
+    assert_eq!(notes[0].args, [("count".to_string(), "2".to_string())], "the note counts what the preview lists");
+}
+
+#[test]
 fn stricter_of_two_is_the_strictest_in_every_field() {
     let a = crate::group_policy::Policy::business();
     let mut b = a.clone();
