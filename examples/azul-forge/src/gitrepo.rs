@@ -569,7 +569,8 @@ impl ShardRepo for GitRepo {
 
     fn list_refs(&self, prefix: &str) -> Result<Vec<(String, CommitId)>, StoreError> {
         let trimmed = prefix.trim_end_matches('/');
-        if !valid_read_ref(trimmed) {
+        // A prefix is valid when a ref below it would be.
+        if !valid_read_ref(&format!("{trimmed}/x")) {
             return Err(bad_ref(prefix));
         }
         let out = self.run(&self.job(

@@ -225,6 +225,19 @@ impl ShardKind {
 
 /// All shard refs start with this.
 pub const PREFIX: &str = "refs/azlin/meta/";
+/// Every ref this crate keeps starts with this.
+const OWN_REFS: &str = "refs/azlin/";
+/// The ref of the identities (a set of immutable records, merged by union like a shard).
+pub const IDENTITIES_REF: &str = "refs/azlin/identities";
+/// The refs of the drain state of each source start with this (also merged by union).
+pub const SOURCES_PREFIX: &str = "refs/azlin/sources/";
+
+/// Whether `name` is a ref whose tree is a set of immutable files that two sides merge by union:
+/// a shard, the identities, the state of a source. (The numbers chain is not: it fast-forwards.)
+#[must_use]
+pub fn is_union_ref(name: &str) -> bool {
+    name.starts_with(PREFIX) || name == IDENTITIES_REF || name.starts_with(SOURCES_PREFIX)
+}
 
 /// The path of a pack in a shard's tree: `<entity id>/<pack id>.cbor`.
 #[must_use]
@@ -549,7 +562,7 @@ impl<R: ShardRepo> ShardStore<R> {
     pub fn merge(&mut self, remote_tips: &[(String, CommitId)]) -> Result<SyncReport, StoreError> {
         let mut report = SyncReport::default();
         for (name, theirs) in remote_tips {
-            if !name.starts_with(PREFIX) {
+            if !is_union_ref(name) {
                 continue;
             }
             let (ff, merged, files) = self.join(name, theirs)?;
@@ -581,8 +594,9 @@ impl<R: ShardRepo> ShardStore<R> {
                 theirs.iter().map(|(n, c)| (n.as_str(), c)).collect();
             let ahead: Vec<String> = self
                 .repo
-                .list_refs(PREFIX)?
+                .list_refs(OWN_REFS)?
                 .into_iter()
+                .filter(|(name, _)| is_union_ref(name))
                 .filter(|(name, tip)| theirs.get(name.as_str()).is_none_or(|t| *t != tip))
                 .map(|(name, _)| name)
                 .collect();
