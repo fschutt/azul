@@ -27,6 +27,8 @@
 //! | the group tree, the kind, state and roles of its groups, and the subtree queries a scope is made of | [`groups`] | 7.2, 5.3 |
 //! | `TeamState` and its plain `StateView`; the limits | [`state`] | 5.9, 5.3 |
 //! | the canonical `state_hash` and the entry hash | [`hash`] | 5.9 |
+//! | the company directory (`azul-directory`) read from the state | [`directory`] | 5.3, 5.11 |
+//! | the groups a member is in through nesting, the assertion's list, the members of a group | [`effective`] | 5.11, 7.2 |
 //! | `Effects`, `RegistryDelta`, `Notice` | [`effects`] | 5.9, 5.3 |
 //! | `apply` and the `Admitted` witness | [`apply`](mod@apply) | 5.9 |
 //! | the entry as it arrives, `Proposal`, `TrustedKeys` | [`proposal`] | 5.9 |
@@ -42,8 +44,8 @@
 //! Nothing here does I/O, reads a clock or draws entropy by itself: the stamp, the verifier and the
 //! entropy are parameters. Every collection is ordered, so two replicas that apply the same entries hold
 //! equal states and equal state hashes. The crate depends on the azul crates `azlin-seams`,
-//! `azlin-chain` and `azlin-policy` only (and BLAKE3, XChaCha20-Poly1305, `zeroize`, `thiserror`);
-//! it builds for `wasm32` without a change, because the clients check the log too.
+//! `azlin-chain`, `azlin-policy` and `azul-directory` (std only) only (and BLAKE3, XChaCha20-Poly1305,
+//! `zeroize`, `thiserror`); it builds for `wasm32` without a change, because the clients check the log too.
 //!
 //! The authority table is the owner's to ratify (ARCH29 9.13, X-D-54): until then lanes S17c and S47a
 //! implement table v0 and every place where the plan is silent is a row of the drift register
@@ -66,6 +68,8 @@
 
 pub mod apply;
 pub mod devices;
+pub mod directory;
+pub mod effective;
 pub mod effects;
 pub mod groups;
 pub mod hash;
@@ -92,6 +96,8 @@ pub use apply::{apply, Admitted};
 pub use decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
 pub use delegate::{delegable_ops, is_delegable};
 pub use devices::{Device, DeviceState, EnrolledBy, PublicKeys};
+pub use directory::DisplayNames;
+pub use effective::{AssertionGroups, ASSERTION_GROUPS_MAX, GUEST_MEMBERSHIP_GOES_UP};
 pub use effects::{
     subject_of, Audience, Effects, Notice, PersonChange, PersonNotice, RegistryDelta,
     RevocationReason, RevocationSubject, Subject,
@@ -132,6 +138,8 @@ mod tests {
     mod admit_tests;
     mod delegate_tests;
     mod determinism_tests;
+    mod directory_tests;
+    mod effective_tests;
     mod escalation_tests;
     mod group_ops_tests;
     mod invite_tests;
