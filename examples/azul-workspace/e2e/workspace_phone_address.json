@@ -1,0 +1,373 @@
+[
+  {
+    "name": "azworkspace_phone_address",
+    "description": "Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "onboarding-4-list"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-title"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-quick-button"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-tiles"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-cloudflare"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-no-domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-do-not-know"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-manage-myself"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.page",
+        "equals": 4
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picker_mode",
+        "equals": "list"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picked",
+        "equals": "none"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "onboarding-4"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-quick"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-next"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-show-lines"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your domain was sold by Namecheap. Its DNS is at Cloudflare."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Continue with Cloudflare"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picker_mode",
+        "equals": "list"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picked",
+        "equals": "cloudflare"
+      },
+      {
+        "op": "print",
+        "text": "SHOT After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "onboarding-4-unknown"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-ob-quick"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pick-next"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-pick-show-lines"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "We do not know this provider."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picked",
+        "equals": "advanced"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "onboarding-4-name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-idea"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-check"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-verdict"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-seller-porkbun"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-bought"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-back"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picker_mode",
+        "equals": "nodomain"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.names_checked",
+        "equals": 4
+      },
+      {
+        "op": "print",
+        "text": "SHOT I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "onboarding-4-waiting"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-wait-last"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-wait-look"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-name-back"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "is not registered yet"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.picker_mode",
+        "equals": "waiting"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Waiting for the name: what the last look found, Look now, and Back to the list"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

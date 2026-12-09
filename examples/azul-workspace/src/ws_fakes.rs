@@ -152,7 +152,34 @@ impl Transport for SampleHttp {
                 return Ok(json(404, "{}"));
             }
         }
+        if let Some((_, name)) = url.rsplit_once("/domain/") {
+            return Ok(rdap_answer(name));
+        }
         Err("no such host in a sample run".to_string())
+    }
+}
+
+/// The registry of a sample run: `example.org` was sold by Namecheap and its DNS is at Cloudflare
+/// (the case the page tells in one sentence), `my-mail.com` is taken, the registry of `my-mail.de`
+/// is down, every other name is not registered.
+fn rdap_answer(name: &str) -> HttpReply {
+    let json = |status: u16, body: &str| HttpReply {
+        status,
+        headers: vec![("Content-Type".to_string(), "application/rdap+json".to_string())],
+        body: body.as_bytes().to_vec(),
+    };
+    match name {
+        "example.org" => json(
+            200,
+            r#"{"ldhName":"example.org","status":["client transfer prohibited"],"events":[{"eventAction":"registration","eventDate":"2019-05-02T10:00:00Z"},{"eventAction":"expiration","eventDate":"2027-05-02T10:00:00Z"}],"entities":[{"roles":["registrar"],"publicIds":[{"type":"IANA Registrar ID","identifier":"1068"}],"vcardArray":["vcard",[["fn",{},"text","NameCheap, Inc."]]]}],"nameservers":[{"ldhName":"anna.ns.cloudflare.com"},{"ldhName":"bob.ns.cloudflare.com"}]}"#,
+        ),
+        "my-mail.com" => json(
+            200,
+            r#"{"ldhName":"my-mail.com","status":["active"],"events":[{"eventAction":"registration","eventDate":"2016-03-11T08:30:00Z"}],"entities":[{"roles":["registrar"],"publicIds":[{"type":"IANA Registrar ID","identifier":"146"}],"vcardArray":["vcard",[["fn",{},"text","GoDaddy.com, LLC"]]]}],"nameservers":[]}"#,
+        ),
+        // a registry that is down: the page says it cannot tell
+        "my-mail.de" => json(503, "{}"),
+        _ => json(404, r#"{"errorCode":404}"#),
     }
 }
 

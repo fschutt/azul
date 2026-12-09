@@ -98,6 +98,8 @@ pub(crate) enum Field {
     ServerUser,
     KeyText,
     Domain,
+    /// A name the user would like ("I do not have a domain yet").
+    Idea,
     NameServer,
     FirstAddress,
     PersonName,
@@ -114,6 +116,8 @@ pub(crate) struct Drafts {
     /// A pasted private key. In memory only: never in `workspace.json`, a log or a command line.
     pub(crate) key_text: String,
     pub(crate) domain: String,
+    /// A name the user would like to buy, typed on the page "I do not have a domain yet".
+    pub(crate) idea: String,
     /// One name server typed for "Check now" (empty: the zone's own).
     pub(crate) name_server: String,
     pub(crate) first_address: String,
@@ -133,6 +137,7 @@ impl Drafts {
             Field::ServerUser => &self.server_user,
             Field::KeyText => &self.key_text,
             Field::Domain => &self.domain,
+            Field::Idea => &self.idea,
             Field::NameServer => &self.name_server,
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
@@ -150,6 +155,7 @@ impl Drafts {
             Field::ServerUser => &mut self.server_user,
             Field::KeyText => &mut self.key_text,
             Field::Domain => &mut self.domain,
+            Field::Idea => &mut self.idea,
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,

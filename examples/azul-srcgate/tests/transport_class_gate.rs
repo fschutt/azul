@@ -83,9 +83,10 @@ const ALLOWED: &[Allow] = &[
         "examples/azul-workspace/src/ws.rs",
         FOREIGN,
         1,
-        "the DNS provider of the user's domain: the Domain Connect settings and template of the \
-         host that the domain's own _domainconnect record names (anybody's, never an Azlin host); \
-         the one transport of the app's services, nothing of Azlin's is sent",
+        "the DNS provider and the registry of the user's domain: the Domain Connect settings and \
+         template of the host that the domain's own _domainconnect record names, and the RDAP \
+         service of its ending (anybody's, never an Azlin host); the one transport of the app's \
+         services, nothing of Azlin's is sent",
     ),
 ];
 

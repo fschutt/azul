@@ -5,11 +5,12 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Goal, Page},
+    admin_model::{ConnectPath, Goal, Page},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
     dns_records::{self, Expected, MailSpec},
+    presets,
     stalwart_plan::StepId,
     words::Words,
     zone_net::{self, CheckSource},
@@ -21,6 +22,7 @@ use crate::{
     ws_jobs::{self, WsJob},
     ws_look,
     ws_nav::Section,
+    ws_picker::{self, Mode, Pick},
     Manager,
 };
 
@@ -97,8 +99,28 @@ pub(crate) enum Act {
     StartAgain,
     GoTo(Page),
     Choose(Goal),
-    /// The quick check of the web address.
+    /// "Look it up": who keeps the DNS of the web address, and who sold it.
     QuickAddress,
+    /// A company of the list, or "I manage my DNS myself".
+    Pick(Pick),
+    /// "I do not have a domain yet".
+    NoDomain,
+    /// Back to the list of companies.
+    BackToList,
+    /// Checks the name typed in the field of the names.
+    CheckName,
+    /// Shows the sellers of a name that was checked.
+    SelectName(String),
+    /// The page of a seller opens in the browser and the app waits for the name.
+    OpenSeller { url: String, name: String },
+    /// "I bought it": the app waits for the name.
+    Bought(String),
+    /// Looks at the name the app waits for.
+    WaitLook,
+    /// "Yes, it is mine".
+    WaitYes,
+    /// "No, it is not mine".
+    WaitNo,
     /// Sets up the mail server now.
     InstallNow,
     /// "Skip storage": the question is left for later in Settings.
@@ -153,6 +175,10 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
         Page::WebAddress => {
+            if let Some(key) = ws_picker::blocked(ws) {
+                ws.notice = Some(Words::new(key));
+                return;
+            }
             let typed = ws.drafts.domain.trim().to_string();
             if typed.is_empty() {
                 ws.notice = Some(Words::new("azworkspace-ob-quick-address-empty"));
@@ -162,13 +188,16 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
                 Ok(added) => {
                     ws.workspace.onboarding.domain = added.id.clone();
                     ws.domain_view(&added.id);
+                    keep_pick(ws, &added.id);
                     let services = ws.services.clone();
                     work(ws, "azworkspace-busy-who", WsJob::Discover { domain: added.id, services }, out);
                 }
                 Err(words) => {
                     // the domain was added before (the user went back): it is the one of the setup
-                    if ws.workspace.domain(&typed.to_ascii_lowercase()).is_some() {
-                        ws.workspace.onboarding.domain = typed.to_ascii_lowercase();
+                    let id = typed.to_ascii_lowercase();
+                    if ws.workspace.domain(&id).is_some() {
+                        ws.workspace.onboarding.domain = id.clone();
+                        keep_pick(ws, &id);
                     } else {
                         ws.notice = Some(words);
                         return;
@@ -211,6 +240,24 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
     }
     ws.workspace.onboarding.next();
     out.push(Effect::Save);
+}
+
+/// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
+/// the lines are copied by hand.
+fn keep_pick(ws: &mut Ws, domain: &str) {
+    let (provider, path) = match ws.onboard.picker.pick {
+        Some(Pick::Provider(id)) => (presets::by_id(id).map(|p| p.name.to_string()), None),
+        Some(Pick::Advanced) => (None, Some(ConnectPath::Checklist)),
+        None => (None, None),
+    };
+    if let Some(entry) = ws.workspace.domain_mut(domain) {
+        if provider.is_some() {
+            entry.provider = provider;
+        }
+        if let Some(path) = path {
+            entry.path = path;
+        }
+    }
 }
 
 /// The name the key of the server being added is kept under.
@@ -507,14 +554,56 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
         Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
         Act::QuickAddress => {
-            let typed = ws.drafts.domain.trim().to_string();
+            let typed = ws.drafts.domain.trim().to_ascii_lowercase();
             if typed.is_empty() {
                 ws.onboard.quick = crate::ws_onboard::Quick::Problem(Words::new("azworkspace-ob-quick-address-empty"));
             } else {
                 ws.onboard.quick = crate::ws_onboard::Quick::Running;
                 let services = ws.services.clone();
-                work(ws, "azworkspace-busy-who", WsJob::Discover { domain: typed, services }, &mut out);
+                work(ws, "azworkspace-busy-who", WsJob::Identify { typed, services }, &mut out);
             }
+        }
+        Act::Pick(pick) => ws.onboard.picker.pick = Some(pick),
+        Act::NoDomain => {
+            ws.onboard.picker.mode = Mode::NoDomain;
+            ws.notice = None;
+        }
+        Act::BackToList => {
+            ws.onboard.picker.mode = Mode::List;
+            ws.notice = None;
+        }
+        Act::CheckName => {
+            let name = ws.drafts.idea.trim().to_ascii_lowercase();
+            if name.is_empty() {
+                ws.notice = Some(Words::new("azworkspace-name-empty"));
+            } else {
+                ws.notice = None;
+                let services = ws.services.clone();
+                work(ws, "azworkspace-busy-who", WsJob::Available { name, services }, &mut out);
+            }
+        }
+        Act::SelectName(name) => ws.onboard.picker.chosen_name = Some(name),
+        Act::OpenSeller { url, name } => {
+            ws.onboard.picker.begin_wait(&name, now());
+            out.push(Effect::OpenUrl(url));
+        }
+        Act::Bought(name) => ws.onboard.picker.begin_wait(&name, now()),
+        Act::WaitLook => {
+            if let Some(name) = ws.onboard.picker.wait.as_ref().map(|w| w.name.clone()) {
+                let services = ws.services.clone();
+                work(ws, "azworkspace-busy-who", WsJob::Wait { name, services }, &mut out);
+            }
+        }
+        Act::WaitYes => {
+            if let Some(facts) = ws.onboard.picker.wait.as_mut().and_then(|w| w.ask.take()) {
+                if let Some(domain) = ws.onboard.picker.accept(facts) {
+                    ws.drafts.domain = domain;
+                }
+            }
+        }
+        Act::WaitNo => {
+            ws.onboard.picker.wait = None;
+            ws.onboard.picker.mode = Mode::NoDomain;
         }
         Act::SkipStorage => {
             ws.workspace.onboarding.storage.skipped = true;
@@ -606,10 +695,16 @@ pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
     }
 }
 
+/// The first setup is on its page for the web address.
+fn on_address_page(app: &RefAny) -> bool {
+    app.downcast_ref::<Manager>().is_some_and(|m| m.ws.onboarding_open && m.ws.workspace.onboarding.page == Page::WebAddress)
+}
+
 /// Enter in a field: the button the field belongs to is pressed.
 pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
     let act = match field {
-        Field::Domain => Some(Act::AddDomain),
+        Field::Domain => Some(if on_address_page(app) { Act::QuickAddress } else { Act::AddDomain }),
+        Field::Idea => Some(Act::CheckName),
         Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(Act::SubmitServer),
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         _ => None,
@@ -692,10 +787,14 @@ pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    let (due, health) = match app.downcast_ref::<Manager>() {
-        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now())),
+    let (due, health, waiting) = match app.downcast_ref::<Manager>() {
+        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now()), ws_picker::wait_due(&m.ws, now())),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
+    if waiting.is_some() {
+        let _updated = run(app, &mut info.callback_info, Act::WaitLook);
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
     if let Some(domain) = due {
         let _updated = run(app, &mut info.callback_info, Act::LookNow(domain));
         return TimerCallbackReturn::continue_and_refresh_dom();

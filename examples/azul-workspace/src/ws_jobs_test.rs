@@ -2,6 +2,7 @@ use azworkspace_core::{
     admin_model::{sample, ConnectPath, NewServer, ServerRole, Workspace},
     advanced::{PtrSpec, RowKind},
     dns_records::State,
+    domain_facts::Verdict,
     ssh::HostKey,
     ssh_keys::KeyRef,
     stalwart_plan::StepId,
@@ -11,6 +12,7 @@ use azworkspace_core::{
 use std::sync::Arc;
 
 use super::*;
+use crate::ws_picker::Pick;
 use crate::ws_fakes::{SampleSigner, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT};
 
 fn window_with(domain: &str, services: Services) -> Ws {
@@ -185,20 +187,73 @@ fn a_link_that_was_made_opens_the_provider_sheet() {
 }
 
 #[test]
-fn the_quick_check_of_the_address_says_what_the_look_found() {
+fn the_quick_check_of_the_address_says_who_sold_it_and_where_its_names_are() {
+    let _words = crate::l10n::in_english();
     let services = Services::sample();
     let mut ws = window_with(CASE_CONNECT, services.clone());
     ws.drafts.domain = "Example.org".to_string();
     ws.onboard.quick = Quick::Running;
-    let answer = run(WsJob::Discover { domain: CASE_CONNECT.to_string(), services }, &Limits::default());
+    let answer = run(WsJob::Identify { typed: "example.org".to_string(), services }, &Limits::default());
     apply(&mut ws, answer);
     match &ws.onboard.quick {
         Quick::Good(words) => {
-            assert_eq!(words.key, "azworkspace-ob-quick-address-provider");
-            assert_eq!(words.get("provider"), Some("Cloudflare"));
+            assert_eq!(words.key, "azworkspace-facts-both");
+            assert_eq!(words.get("seller"), Some("Namecheap"));
+            assert_eq!(words.get("host"), Some("Cloudflare"));
         }
         other => panic!("a good answer was expected, not {other:?}"),
     }
+    assert_eq!(ws.onboard.picker.pick, Some(Pick::Provider("cloudflare")));
+}
+
+#[test]
+fn a_look_for_a_name_that_was_typed_over_is_not_shown() {
+    let services = Services::sample();
+    let mut ws = window_with(CASE_CONNECT, services.clone());
+    ws.drafts.domain = "other.org".to_string();
+    ws.onboard.quick = Quick::Running;
+    let answer = run(WsJob::Identify { typed: "example.org".to_string(), services }, &Limits::default());
+    apply(&mut ws, answer);
+    assert_eq!(ws.onboard.quick, Quick::Running);
+    assert_eq!(ws.onboard.picker.pick, None);
+}
+
+#[test]
+fn names_that_no_row_knows_lead_to_the_lines_to_copy_with_the_names_shown() {
+    let services = Services::sample();
+    let mut ws = window_with(CASE_UNKNOWN, services.clone());
+    ws.drafts.domain = CASE_UNKNOWN.to_string();
+    ws.onboard.quick = Quick::Running;
+    apply(&mut ws, run(WsJob::Identify { typed: CASE_UNKNOWN.to_string(), services }, &Limits::default()));
+    match &ws.onboard.quick {
+        Quick::Problem(words) => {
+            assert_eq!(words.key, "azworkspace-facts-unknown");
+            assert!(words.get("servers").unwrap_or_default().contains("ns1.smalldns.example"));
+        }
+        other => panic!("a calm warning was expected, not {other:?}"),
+    }
+    assert_eq!(ws.onboard.picker.pick, Some(Pick::Advanced));
+}
+
+#[test]
+fn a_name_is_taken_looks_free_or_cannot_be_told_and_the_newest_is_the_one_shown() {
+    let services = Services::sample();
+    let mut ws = window_with(CASE_CONNECT, services.clone());
+    for (name, verdict) in [("my-mail.com", Verdict::Taken), ("my-mail.org", Verdict::LooksFree), ("my-mail.de", Verdict::CannotTell)] {
+        apply(&mut ws, run(WsJob::Available { name: name.to_string(), services: services.clone() }, &Limits::default()));
+        let last = ws.onboard.picker.names.last().expect("an answer");
+        assert_eq!((last.name.as_str(), last.verdict), (name, verdict));
+        assert_eq!(ws.onboard.picker.chosen_name.as_deref(), Some(name));
+    }
+    assert_eq!(ws.onboard.picker.names.len(), 3);
+}
+
+#[test]
+fn a_name_that_is_no_name_is_said_in_words_and_changes_no_list() {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    apply(&mut ws, run(WsJob::Available { name: "nodots".to_string(), services: Services::sample() }, &Limits::default()));
+    assert!(ws.onboard.picker.names.is_empty());
+    assert!(ws.onboard.picker.failed_name.is_some());
 }
 
 // ---- the server ----

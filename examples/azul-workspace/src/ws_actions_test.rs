@@ -362,7 +362,7 @@ fn the_quick_check_of_the_address_waits_for_an_address_and_then_asks() {
     assert!(reduce(&mut ws, Act::QuickAddress).is_empty());
     assert!(matches!(ws.onboard.quick, crate::ws_onboard::Quick::Problem(_)));
     ws.drafts.domain = "example.org".to_string();
-    assert_eq!(jobs(&reduce(&mut ws, Act::QuickAddress)), vec!["discover"]);
+    assert_eq!(jobs(&reduce(&mut ws, Act::QuickAddress)), vec!["identify"]);
     assert_eq!(ws.onboard.quick, crate::ws_onboard::Quick::Running);
 }
 

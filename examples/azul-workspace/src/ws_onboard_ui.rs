@@ -21,7 +21,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
     ws_dns,
-    ws_look::{self, button, controls, dot, field, heading, idle_button, muted, plain, pressable, primary},
+    ws_look::{self, button, controls, dot, field, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_onboard::{self, Quick},
     ws_servers, ws_sheet, Manager,
 };
@@ -102,7 +102,7 @@ fn column(children: Vec<Dom>) -> Dom {
 }
 
 /// What a quick check says, if it said anything.
-fn quick_line(m: &Manager) -> Option<Dom> {
+pub(crate) fn quick_line(m: &Manager) -> Option<Dom> {
     match &m.ws.onboard.quick {
         Quick::Idle => None,
         Quick::Running => Some(muted(&t("azworkspace-ob-quick-running"))),
@@ -163,14 +163,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             ]
         }
         Page::Storage => vec![storage::section(m, app)],
-        Page::WebAddress => {
-            let mut rows = vec![controls(vec![
-                field(app, Field::Domain, &ws.drafts.domain, "azworkspace-domain-field", "azworkspace-domain-placeholder", "workspace-ob-domain", "gap: 3px; flex-grow: 1; min-width: 220px;"),
-                button(app, "azworkspace-ob-quick-address", "workspace-ob-quick-button", Act::QuickAddress),
-            ])];
-            rows.extend(quick_line(m));
-            rows
-        }
+        Page::WebAddress => crate::ws_picker::content(m, app),
         Page::Server => vec![
             field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
             field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
@@ -242,9 +235,12 @@ fn nav(ws: &Ws, app: &RefAny, page: Page) -> Dom {
         row.push(button(app, "azworkspace-ob-skip-storage", "workspace-ob-skip-storage", Act::SkipStorage));
     }
     let blocked = blocked(ws, page);
-    row.push(match blocked {
-        Some(reason) => idle_button(app, next_label, "workspace-ob-next", Act::Next, reason),
-        None => primary(app, next_label, "workspace-ob-next", Act::Next),
+    // a company chosen on page 4 is named on the button
+    let named = if page == Page::WebAddress { crate::ws_picker::next_label(ws) } else { None };
+    row.push(match (blocked, named) {
+        (Some(reason), _) => idle_button(app, next_label, "workspace-ob-next", Act::Next, reason),
+        (None, Some(text)) => primary_text(app, &text, "workspace-ob-next", Act::Next),
+        (None, None) => primary(app, next_label, "workspace-ob-next", Act::Next),
     });
     if page > Page::Welcome && !last {
         row.push(button(app, "azworkspace-ob-stop", "workspace-ob-stop", Act::Stop));
@@ -256,6 +252,7 @@ fn nav(ws: &Ws, app: &RefAny, page: Page) -> Dom {
 fn blocked(ws: &Ws, page: Page) -> Option<&'static str> {
     match page {
         Page::Goal if ws.workspace.onboarding.goal.is_none() => Some("azworkspace-ob-goal-needed"),
+        Page::WebAddress => crate::ws_picker::blocked(ws),
         Page::Key if ws.pending_key.is_none() && ws.workspace.onboarding.server.is_none() => Some("azworkspace-server-needs-key"),
         Page::Install => {
             let done = ws

@@ -21,8 +21,10 @@ use azworkspace_core::{
     checks::{Check, Level},
     dns_records::{Expected, MailSpec, State},
     domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
+    domain_facts::{self, Availability, DomainFacts, WaitStep},
     drift,
     limits::Limits,
+    rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, Given, KeyRef},
     stalwart_plan::{self, CheckReport, Spec, StepId},
@@ -43,6 +45,13 @@ pub(crate) enum WsJob {
     Save { dir: PathBuf, workspace: Box<Workspace> },
     /// Find out who looks after the names of `domain` and whether the provider takes our lines.
     Discover { domain: String, services: Services },
+    /// Look up who keeps the DNS of the domain the user typed and who sold it (`typed` is what was
+    /// asked, lower case, so that an answer that comes late can be told from the field).
+    Identify { typed: String, services: Services },
+    /// Ask whether a name the user would like looks free.
+    Available { name: String, services: Services },
+    /// One look of the waiting screen at a name that was bought.
+    Wait { name: String, services: Services },
     /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
     /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
     /// reverse name of the mail server to look at too.
@@ -78,6 +87,9 @@ impl WsJob {
         match self {
             WsJob::Save { .. } => "save",
             WsJob::Discover { .. } => "discover",
+            WsJob::Identify { .. } => "identify",
+            WsJob::Available { .. } => "available",
+            WsJob::Wait { .. } => "wait",
             WsJob::Look { .. } => "look",
             WsJob::ApplyLink { .. } => "apply-link",
             WsJob::SaveText { .. } => "save-text",
@@ -114,6 +126,12 @@ pub(crate) type StepReports = Vec<(StepId, Result<CheckReport, Words>)>;
 pub(crate) enum WsResult {
     Saved(Result<(), Words>),
     Discovered { domain: String, result: Result<Discovery, Words>, can_sign: bool },
+    /// Who keeps the DNS of what was typed, and who sold it.
+    Identified { typed: String, result: Result<Box<DomainFacts>, Words> },
+    /// Whether a name looks free.
+    Available { result: Result<Box<Availability>, Words> },
+    /// One look at a name that was bought.
+    Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
     Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
     ApplyLink { domain: String, result: Result<String, Words> },
     TextSaved(Result<PathBuf, Words>),
@@ -297,6 +315,27 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = domain_connect::discover(dns.as_ref(), services.http.as_ref(), &domain, Service::MailStalwart, limits);
             WsResult::Discovered { domain, result, can_sign: services.can_sign() }
         }
+        WsJob::Identify { typed, services } => {
+            let dns = services.discovery_dns();
+            let bootstrap = Bootstrap::builtin();
+            let rdap = Rdap::new(services.http.as_ref(), &bootstrap, limits.clone());
+            let result = domain_facts::identify(dns.as_ref(), &rdap, &typed, limits).map(Box::new);
+            WsResult::Identified { typed, result }
+        }
+        WsJob::Available { name, services } => {
+            let dns = services.discovery_dns();
+            let bootstrap = Bootstrap::builtin();
+            let rdap = Rdap::new(services.http.as_ref(), &bootstrap, limits.clone());
+            WsResult::Available { result: domain_facts::availability(dns.as_ref(), &rdap, &name, limits).map(Box::new) }
+        }
+        WsJob::Wait { name, services } => {
+            let at = now();
+            let dns = services.discovery_dns();
+            let bootstrap = Bootstrap::builtin();
+            let rdap = Rdap::new(services.http.as_ref(), &bootstrap, limits.clone());
+            let result = domain_facts::look(dns.as_ref(), &rdap, &name, i64::try_from(at).unwrap_or(i64::MAX), limits).map(Box::new);
+            WsResult::Waited { result, at }
+        }
         WsJob::Look { domain, records, source, ptr, services } => {
             let at = now();
             let net = services.zone_net_for(&records);
@@ -379,8 +418,36 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             ws.notice = Some(words);
             Next::nothing()
         }
+        WsResult::Identified { typed, result } => {
+            // the user typed on: the answer is for another name
+            if ws.drafts.domain.trim().to_ascii_lowercase() != typed {
+                return Next::nothing();
+            }
+            match result {
+                Ok(facts) => {
+                    let calm = matches!(facts.next(), domain_facts::Next::Provider(_));
+                    let words = facts.sentence();
+                    ws.onboard.quick = if calm { Quick::Good(words) } else { Quick::Problem(words) };
+                    ws.onboard.picker.identified(facts);
+                }
+                Err(words) => ws.onboard.quick = Quick::Problem(words),
+            }
+            Next::nothing()
+        }
+        WsResult::Available { result } => {
+            match result {
+                Ok(found) => ws.onboard.picker.available(found),
+                Err(words) => ws.onboard.picker.failed_name = Some(words),
+            }
+            Next::nothing()
+        }
+        WsResult::Waited { result, at } => {
+            if let Some(domain) = ws.onboard.picker.waited(result, at) {
+                ws.drafts.domain = domain;
+            }
+            Next::nothing()
+        }
         WsResult::Discovered { domain, result, can_sign } => {
-            quick_from_discovery(ws, &domain, &result);
             let view = ws.domain_view(&domain);
             view.can_sign = can_sign;
             match result {
@@ -390,7 +457,10 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     let provider = found.provider_name();
                     view.discovery = Some(found);
                     if let Some(entry) = ws.workspace.domain_mut(&domain) {
-                        entry.provider = provider;
+                        // the company the user chose on page 4 stays when the provider's page says nothing
+                        if provider.is_some() {
+                            entry.provider = provider;
+                        }
                         entry.path = match route {
                             Route::Automatic => ConnectPath::Connect,
                             Route::Checklist { .. } => ConnectPath::Checklist,
@@ -576,20 +646,6 @@ fn install_looked(ws: &mut Ws, server: &str, result: Result<StepReports, Words>,
         Err(words) => DriftLook { server: server.to_string(), at, rows: Vec::new(), failed: Some(words) },
     };
     ws.drift.push(look);
-}
-
-/// The quick check of the web address page: what the one look at the name found, in a sentence.
-fn quick_from_discovery(ws: &mut Ws, domain: &str, result: &Result<Discovery, Words>) {
-    if ws.onboard.quick != Quick::Running || ws.drafts.domain.trim().to_ascii_lowercase() != domain {
-        return;
-    }
-    ws.onboard.quick = match result {
-        Ok(found) => match found.provider_name() {
-            Some(provider) => Quick::Good(Words::new("azworkspace-ob-quick-address-provider").arg("provider", provider)),
-            None => Quick::Good(Words::new("azworkspace-ob-quick-address-found")),
-        },
-        Err(words) => Quick::Problem(words.clone()),
-    };
 }
 
 /// What the server showed: a key to confirm, one that is pinned already, or one that changed.

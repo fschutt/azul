@@ -27,6 +27,7 @@ use azworkspace_core::{
 use crate::{
     ws::{Drafts, DriftLook, Lines, Services, Sheet, Ws},
     ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT},
+    ws_actions::{self, Act, Effect},
     ws_jobs::{self, WsJob},
     ws_nav::Section,
     ws_onboard::Transient,
@@ -41,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 46] = [
+pub(crate) static SCENES: [&str; 50] = [
     "overview",
     "servers",
     "server-detail",
@@ -76,6 +77,10 @@ pub(crate) static SCENES: [&str; 46] = [
     "onboarding-2",
     "onboarding-3",
     "onboarding-4",
+    "onboarding-4-list",
+    "onboarding-4-unknown",
+    "onboarding-4-name",
+    "onboarding-4-waiting",
     "onboarding-5",
     "onboarding-6",
     "onboarding-7",
@@ -142,6 +147,33 @@ fn discover(ws: &mut Ws, domain: &str) {
     let services = ws.services.clone();
     let answer = ws_jobs::run(WsJob::Discover { domain: domain.to_string(), services }, &ws.limits);
     ws_jobs::apply(ws, answer);
+}
+
+/// A press of a button as the window handles it, with the work done at once and its answers kept.
+fn press(ws: &mut Ws, act: Act) {
+    for effect in ws_actions::reduce(ws, act) {
+        if let Effect::Job(job) = effect {
+            let answer = ws_jobs::run(*job, &ws.limits);
+            ws.running = ws.running.saturating_sub(1);
+            ws_jobs::apply(ws, answer);
+        }
+    }
+    ws.busy = None;
+}
+
+/// Page 4 with nothing typed and nothing looked up.
+fn address_page_empty(ws: &mut Ws) {
+    onboarding_at(ws, Page::WebAddress);
+    ws.onboard = Transient::default();
+    ws.drafts.domain.clear();
+}
+
+/// Checks the names, one after the other, as the page does when the button is pressed.
+fn check_names(ws: &mut Ws, names: &[&str]) {
+    for name in names {
+        ws.drafts.idea = (*name).to_string();
+        press(ws, Act::CheckName);
+    }
 }
 
 /// The look at `domain` as "Check now" shows it once the answer is in: the sample DNS holds the
@@ -302,7 +334,8 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
-        ws.onboard.quick = crate::ws_onboard::Quick::Good(Words::new("azworkspace-ob-quick-address-provider").arg("provider", "Cloudflare"));
+        // "Look it up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        press(ws, Act::QuickAddress);
     }
     if page == Page::FirstAddress {
         ws.drafts.first_address = "anna".to_string();
@@ -511,6 +544,24 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Mail);
             ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string() };
         }
+        "onboarding-4-list" => address_page_empty(ws),
+        "onboarding-4-unknown" => {
+            address_page_empty(ws);
+            ws.drafts.domain = CASE_UNKNOWN.to_string();
+            press(ws, Act::QuickAddress);
+        }
+        "onboarding-4-name" => {
+            address_page_empty(ws);
+            press(ws, Act::NoDomain);
+            check_names(ws, &["my-mail.com", "my-mail.dev", "my-mail.de", "my-mail.org"]);
+        }
+        "onboarding-4-waiting" => {
+            address_page_empty(ws);
+            press(ws, Act::NoDomain);
+            check_names(ws, &["my-mail.org"]);
+            press(ws, Act::Bought("my-mail.org".to_string()));
+            press(ws, Act::WaitLook);
+        }
         "onboarding-welcome-back" => {
             onboarding_at(ws, Page::Fingerprint);
             ws.sheet = Sheet::None;
@@ -570,6 +621,13 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "to_look_at": crate::ws_lines::to_look_at(&ws.lines()),
         "running": ws.running,
         "notice": ws.notice.as_ref().map(|w| w.key.clone()),
+        "picker_mode": format!("{:?}", ws.onboard.picker.mode).to_ascii_lowercase(),
+        "picked": match ws.onboard.picker.pick {
+            Some(crate::ws_picker::Pick::Provider(id)) => id,
+            Some(crate::ws_picker::Pick::Advanced) => "advanced",
+            None => "none",
+        },
+        "names_checked": ws.onboard.picker.names.len(),
         "sample_dns": ws.services.sample_dns,
     })
     .to_string()
@@ -599,7 +657,7 @@ static OPS: [Op; 3] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, names_checked, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
 ];

@@ -46,6 +46,7 @@ mod ws_nav;
 mod ws_onboard;
 mod ws_onboard_ui;
 mod ws_overview;
+mod ws_picker;
 mod ws_servers;
 mod ws_settings;
 mod ws_sheet;
