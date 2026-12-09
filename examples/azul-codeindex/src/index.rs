@@ -629,7 +629,7 @@ impl Index {
 
         p(Phase::Scan, 0, jobs.len());
         let ts = Instant::now();
-        let outs = run_jobs(&jobs, threads, &self.limits, &mut |d| p(Phase::Scan, d, jobs.len()));
+        let outs = if jobs.is_empty() { Vec::new() } else { run_jobs(&jobs, threads, &self.limits, &mut |d| p(Phase::Scan, d, jobs.len())) };
         self.stats.scan_ms += ts.elapsed().as_secs_f64() * 1000.0;
         let mut remove: Vec<usize> = Vec::new();
         for (k, out) in outs.into_iter().enumerate() {
