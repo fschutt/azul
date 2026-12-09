@@ -16,7 +16,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accounts;
 pub mod action;
+pub mod add;
 pub mod ago;
 pub mod code;
 pub mod errors;

@@ -1,4 +1,4 @@
-//! The Issues and Pull requests lists (picture 03): the state switch over the list, and one row
+//! The Issues and Pull requests lists (picture 09): the state switch over the list, and one row
 //! per item with its state, title, labels, number, author, milestone, assignees and comment count.
 //! A row does not know which forge it came from.
 

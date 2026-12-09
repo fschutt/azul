@@ -4,12 +4,26 @@
 //! [`Action`]; the handler changes the state, starts a worker thread for what is slow and says
 //! whether the window is built again. Nothing here blocks.
 
-use azul::{dom::AccessibilityRole, prelude::*};
+use azul::{
+    dom::AccessibilityRole,
+    prelude::*,
+    str::String as AzString,
+    widgets::{OnTextInputReturn, TextInput, TextInputState, TextInputValid},
+};
 use azul_appkit::pieces::clickable_as;
 
-use azul_forge::provider::StateFilter;
+use azul_forge::{provider::StateFilter, secret::Secret};
 
-use crate::tabs::RepoTab;
+use crate::{add::Choice, tabs::RepoTab};
+
+/// A text field of the forge views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// The host of a self-hosted forge (`git.corp.example`).
+    Host,
+    /// A token the person pastes.
+    Token,
+}
 
 /// A thing the person asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +56,27 @@ pub enum Action {
     MoreItems,
     /// The form for a new issue or pull request.
     NewItem,
+    /// The text of a field after a key press. The handler keeps it in the app's state and does
+    /// not ask for a new window (that would reset the field). A token is a [`Secret`].
+    Typed(Field, Secret),
+    /// The Add account dialog.
+    AddAccount,
+    /// One of the doors of the Add account dialog.
+    PickDoor(Choice),
+    /// Use the login the person's own CLI already has (an index of the dialog's found list).
+    UseCli(usize),
+    /// Check what was typed and add the account.
+    SubmitAdd,
+    /// Close the Add account dialog without adding anything.
+    CancelAdd,
+    /// The account was added; close the dialog.
+    DoneAdd,
+    /// Remove the account from the list (its id).
+    SignOut(String),
+    /// Sign in again to an account whose sign-in was rejected (its id).
+    SignInAgain(String),
+    /// Write the credential helper into the git configuration for the hosts that lack it.
+    SetUpHelper,
     /// Look again at what failed.
     Retry,
     /// Open the sign-in of the account the source strip names.
@@ -106,6 +141,46 @@ impl Bound {
         drop(click);
         handler(&mut app, action, info)
     }
+}
+
+/// What a text field keeps: where to send the text, and which field it is.
+struct Typing {
+    bound: Bound,
+    field: Field,
+}
+
+impl Bound {
+    /// A text field that sends [`Action::Typed`] on every key press. A password field shows
+    /// bullets and its text is a secret in the widget as well.
+    #[must_use]
+    pub fn text_input(&self, field: Field, password: bool, placeholder: &str) -> Dom {
+        let base = if password { TextInput::create_password() } else { TextInput::create() };
+        let typing = RefAny::new(Typing {
+            bound: self.clone(),
+            field,
+        });
+        base.with_placeholder(AzString::from(placeholder))
+            .with_on_text_input(typing, on_typed as azul::callbacks::TextInputOnTextInputCallbackType)
+            .dom()
+    }
+}
+
+extern "C" fn on_typed(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let keep = OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    };
+    let Some(typing) = data.downcast_ref::<Typing>() else {
+        return keep;
+    };
+    let mut app = typing.bound.app.clone();
+    let handler = typing.bound.handler;
+    let field = typing.field;
+    drop(typing);
+    let text = Secret::new(state.get_text().as_str().to_string());
+    // What the handler answers is dropped on purpose: a new window would reset the field.
+    let _ = handler(&mut app, Action::Typed(field, text), &mut info);
+    keep
 }
 
 pub(crate) extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
