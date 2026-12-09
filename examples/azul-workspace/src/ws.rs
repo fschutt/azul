@@ -1,0 +1,415 @@
+//! What the workspace window holds while it runs: the saved workspace, the section and tab that are
+//! open, the sheet that lies over the page, the texts being typed, what the worker is doing.
+//!
+//! Nothing here draws and nothing waits: the screens read it (`ws_frame` and the section files),
+//! the callbacks change it (`ws_actions`), the worker's answers are put into it (`ws_jobs`). The
+//! saved part is `Workspace` of the core crate, written to `workspace.json` on the worker after
+//! every change. A pasted private key is in `Drafts` and nowhere else; it is never written.
+
+use std::{path::PathBuf, sync::Arc};
+
+use azul_storage::transport::Transport;
+use azul_workspace_core::{
+    admin_model::{self, Workspace},
+    dns::{DnsLookup, MicroDns},
+    dns_records::Expected,
+    domain_connect::{Discovery, Route, UrlSigner},
+    limits::Limits,
+    ssh::{HostKey, OpenSsh, SshTransport},
+    ssh_keys::KeyRef,
+    stalwart_ssh::{Reach, TcpReach},
+    words::Words,
+};
+
+use crate::{
+    ws_fakes,
+    ws_lines::{self, Line},
+    ws_nav::{Section, View},
+};
+
+/// The outside world a worker may touch. A run for users has the real one; `--sample` and the
+/// scenarios have the stand-ins of `ws_fakes` and touch nothing.
+#[derive(Clone)]
+pub(crate) struct Services {
+    pub(crate) ssh: Arc<dyn SshTransport>,
+    pub(crate) reach: Arc<dyn Reach>,
+    pub(crate) http: Arc<dyn Transport>,
+    /// The signing service of the Domain Connect links; none until it exists.
+    pub(crate) signer: Option<Arc<dyn UrlSigner>>,
+    /// `None`: the real name servers. `Some(n)`: the sample DNS holds the first `n` lines asked.
+    pub(crate) sample_dns: Option<usize>,
+}
+
+impl Services {
+    /// The real world.
+    pub(crate) fn real() -> Services {
+        Services {
+            ssh: Arc::new(OpenSsh::default()),
+            reach: Arc::new(TcpReach::default()),
+            http: Arc::new(azul_storage::azul_transport::AzulTransport::foreign("AzWorkspace")),
+            signer: None,
+            sample_dns: None,
+        }
+    }
+
+    /// The stand-ins: nothing leaves this computer.
+    pub(crate) fn sample() -> Services {
+        Services {
+            ssh: Arc::new(ws_fakes::SampleSsh),
+            reach: Arc::new(ws_fakes::SampleReach(true)),
+            http: Arc::new(ws_fakes::SampleHttp),
+            signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
+            sample_dns: Some(0),
+        }
+    }
+
+    /// The DNS that finds out who looks after a domain.
+    pub(crate) fn discovery_dns(&self) -> Box<dyn DnsLookup> {
+        match self.sample_dns {
+            Some(_) => Box::new(ws_fakes::discovery_dns()),
+            None => Box::new(MicroDns::default()),
+        }
+    }
+
+    /// The DNS that reads the lines of a zone back: the zone's own name servers when they are named.
+    pub(crate) fn zone_dns(&self, servers: &[String], records: &[Expected]) -> Box<dyn DnsLookup> {
+        match self.sample_dns {
+            Some(found) => Box::new(ws_fakes::dns_answering(records, found)),
+            None if servers.is_empty() => Box::new(MicroDns::default()),
+            None => Box::new(MicroDns::with_servers(servers.to_vec())),
+        }
+    }
+
+    /// Whether the signing service answers: asked once with a harmless query.
+    pub(crate) fn can_sign(&self) -> bool {
+        self.signer.as_ref().is_some_and(|signer| signer.sign("probe=1").is_ok())
+    }
+}
+
+/// The texts a field holds while it is typed (nothing of it is saved before a button keeps it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Field {
+    #[default]
+    None,
+    ServerName,
+    ServerHost,
+    ServerPort,
+    ServerUser,
+    KeyText,
+    Domain,
+    NameServer,
+    FirstAddress,
+    PersonName,
+    PersonLocal,
+    Mailbox,
+}
+
+/// The drafts, one per field.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Drafts {
+    pub(crate) server_name: String,
+    pub(crate) server_host: String,
+    pub(crate) server_port: String,
+    pub(crate) server_user: String,
+    /// A pasted private key. In memory only: never in `workspace.json`, a log or a command line.
+    pub(crate) key_text: String,
+    pub(crate) domain: String,
+    /// One name server typed for "Check now" (empty: the zone's own).
+    pub(crate) name_server: String,
+    pub(crate) first_address: String,
+    pub(crate) person_name: String,
+    pub(crate) person_local: String,
+}
+
+impl Drafts {
+    /// The draft of `field`.
+    pub(crate) fn get(&self, field: &Field) -> &str {
+        match field {
+            Field::None => "",
+            Field::ServerName => &self.server_name,
+            Field::ServerHost => &self.server_host,
+            Field::ServerPort => &self.server_port,
+            Field::ServerUser => &self.server_user,
+            Field::KeyText => &self.key_text,
+            Field::Domain => &self.domain,
+            Field::NameServer => &self.name_server,
+            Field::FirstAddress => &self.first_address,
+            Field::PersonName => &self.person_name,
+            Field::PersonLocal | Field::Mailbox => &self.person_local,
+        }
+    }
+
+    /// Keeps `text` as the draft of `field`.
+    pub(crate) fn set(&mut self, field: &Field, text: &str) {
+        let slot = match field {
+            Field::None => return,
+            Field::ServerName => &mut self.server_name,
+            Field::ServerHost => &mut self.server_host,
+            Field::ServerPort => &mut self.server_port,
+            Field::ServerUser => &mut self.server_user,
+            Field::KeyText => &mut self.key_text,
+            Field::Domain => &mut self.domain,
+            Field::NameServer => &mut self.name_server,
+            Field::FirstAddress => &mut self.first_address,
+            Field::PersonName => &mut self.person_name,
+            Field::PersonLocal | Field::Mailbox => &mut self.person_local,
+        };
+        *slot = text.to_string();
+    }
+}
+
+/// Which text the Advanced page shows its lines in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lines {
+    Table,
+    Zone,
+}
+
+/// Whom the "Check now" of the Advanced page asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ask {
+    /// The name servers of the zone, each one directly.
+    ZoneServers,
+    /// A public resolver: what the world sees.
+    Public,
+    /// One name server typed by the user.
+    OneServer,
+}
+
+/// What is known of one domain beyond what is saved: the discovery and the page the user is on.
+#[derive(Clone, Debug)]
+pub(crate) struct DomainView {
+    pub(crate) name: String,
+    /// What the discovery found; `None` before it ran or when it failed.
+    pub(crate) discovery: Option<Discovery>,
+    /// Why the discovery failed.
+    pub(crate) failed: Option<Words>,
+    /// Whether the signing service answered when the discovery ran.
+    pub(crate) can_sign: bool,
+    /// The user took the way of copying the lines, or there is no other way.
+    pub(crate) advanced: bool,
+    pub(crate) lines: Lines,
+    pub(crate) ask: Ask,
+    /// Which servers answered the last look: `(name server, answered)`.
+    pub(crate) answered: Vec<(String, bool)>,
+    /// When the last look was made (seconds since 1970; 0: none).
+    pub(crate) looked_at: u64,
+}
+
+impl DomainView {
+    pub(crate) fn new(name: &str) -> DomainView {
+        DomainView {
+            name: name.to_string(),
+            discovery: None,
+            failed: None,
+            can_sign: false,
+            advanced: false,
+            lines: Lines::Table,
+            ask: Ask::ZoneServers,
+            answered: Vec::new(),
+            looked_at: 0,
+        }
+    }
+
+    /// What the app does about the lines of this domain.
+    pub(crate) fn route(&self) -> Route {
+        match &self.discovery {
+            Some(found) => found.route(self.can_sign),
+            None => Route::Checklist { why: Words::new("azworkspace-dc-why-no-provider") },
+        }
+    }
+
+    /// The button that has the provider add the lines is offered: the template is known and the
+    /// signing service answers. Otherwise the checklist is the page.
+    pub(crate) fn connect_offered(&self) -> bool {
+        self.route() == Route::Automatic
+    }
+}
+
+/// What lies over the page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Sheet {
+    #[default]
+    None,
+    /// Add a server by key.
+    AddServer,
+    /// The key of the server shown for the user to confirm (`changed`: another than before).
+    HostKey { host: String, port: u16, key: HostKey, changed: bool },
+    /// The pasted key (or the one the app makes).
+    Key,
+    /// The provider's page that adds the lines, in a web view.
+    Connect { domain: String, url: String },
+    /// A text to copy or save: the lines of the Advanced page.
+    Text { title: &'static str, text: String, name: String },
+    /// A mailbox password shown once.
+    Password { address: String, password: String },
+}
+
+/// What a worker is doing, for the line at the foot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Busy {
+    pub(crate) words: Words,
+}
+
+/// One line of the Activity tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Activity {
+    pub(crate) at: u64,
+    pub(crate) words: Words,
+}
+
+/// The longest the activity list gets.
+pub(crate) const ACTIVITY_MAX: usize = 200;
+
+/// The state of the workspace window.
+pub(crate) struct Ws {
+    /// Where `workspace.json` is.
+    pub(crate) dir: PathBuf,
+    pub(crate) workspace: Workspace,
+    pub(crate) limits: Limits,
+    pub(crate) services: Services,
+    pub(crate) section: Section,
+    /// The index of the open tab among the views of the section.
+    pub(crate) tab: usize,
+    /// The sidebar's state (a phone's drawer starts shut, a desktop's sidebar open).
+    pub(crate) sidebar: azul::widgets::SidebarState,
+    /// The form the sidebar's state was decided for.
+    pub(crate) seen_phone: Option<bool>,
+    /// The window is laid out as a phone's.
+    pub(crate) phone: bool,
+    /// The form the window was asked to be (`AZWORKSPACE_FORM`: a scenario or a picture of a desktop
+    /// window uses `phone`); else the window decides.
+    pub(crate) form: azul::widgets::FormFactor,
+    pub(crate) sheet: Sheet,
+    pub(crate) drafts: Drafts,
+    /// The key made or kept for the server being added (the path and the public half; never the key).
+    pub(crate) pending_key: Option<KeyRef>,
+    /// The field that has the keyboard (what a scenario types into).
+    pub(crate) field: Field,
+    pub(crate) domains: Vec<DomainView>,
+    /// The domain the Domains page shows.
+    pub(crate) domain_open: Option<String>,
+    /// The server the Servers page shows.
+    pub(crate) server_open: Option<String>,
+    pub(crate) activity: Vec<Activity>,
+    pub(crate) busy: Option<Busy>,
+    /// How many jobs the window waits for.
+    pub(crate) running: usize,
+    /// The last thing to tell the user, in words.
+    pub(crate) notice: Option<Words>,
+    /// How many apps have an update waiting (the manager's table).
+    pub(crate) updates_ready: usize,
+    /// The onboarding is on its pages (before the frame).
+    pub(crate) onboarding_open: bool,
+    pub(crate) onboard: crate::ws_onboard::Transient,
+    /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
+    pub(crate) unreadable: Option<Words>,
+}
+
+impl Ws {
+    /// A window on the workspace in `dir`, read now (at the start, before a window exists).
+    pub(crate) fn open(dir: PathBuf, services: Services) -> Ws {
+        let limits = Limits::default();
+        let (workspace, notice, unreadable) = match admin_model::load(&dir, &limits) {
+            Ok(loaded) => (loaded.workspace, loaded.notice, None),
+            Err(words) => (Workspace::default(), None, Some(words)),
+        };
+        let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
+        ws.notice = notice;
+        ws
+    }
+
+    /// A window on `workspace`.
+    pub(crate) fn with(dir: PathBuf, workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
+        let started = workspace.onboarding.resume_page().is_some() || (workspace.servers.is_empty() && workspace.domains.is_empty());
+        let domains = workspace.domains.iter().map(|d| DomainView::new(&d.name)).collect();
+        Ws {
+            dir,
+            onboarding_open: started && !workspace.onboarding.finished,
+            workspace,
+            limits,
+            services,
+            section: Section::Overview,
+            tab: 0,
+            sidebar: azul_appkit::shell::initial_sidebar(false),
+            seen_phone: None,
+            phone: false,
+            form: azul::widgets::FormFactor::Auto,
+            sheet: Sheet::None,
+            drafts: Drafts::default(),
+            pending_key: None,
+            field: Field::None,
+            domains,
+            domain_open: None,
+            server_open: None,
+            activity: Vec::new(),
+            busy: None,
+            running: 0,
+            notice: None,
+            updates_ready: 0,
+            onboard: crate::ws_onboard::Transient::default(),
+            unreadable,
+        }
+    }
+
+    /// What the engine says this window is, asked once per layout. A window that turns into a
+    /// phone's starts as a phone does, with the drawer shut; one that is widened is a desktop's
+    /// again, with its sidebar open.
+    pub(crate) fn set_phone(&mut self, phone: bool) {
+        self.phone = phone;
+        azul_appkit::shell::follow_form_factor(&mut self.seen_phone, &mut self.sidebar, phone);
+    }
+
+    /// The open view.
+    pub(crate) fn view(&self) -> View {
+        self.section.view_at(self.tab)
+    }
+
+    /// Goes to `section`, on its first tab.
+    pub(crate) fn open_section(&mut self, section: Section) {
+        self.section = section;
+        self.tab = 0;
+        self.sheet = Sheet::None;
+        self.onboarding_open = false;
+    }
+
+    /// The workspace's own `known_hosts`: the keys the user confirmed.
+    pub(crate) fn known_hosts(&self) -> PathBuf {
+        self.dir.join("known_hosts")
+    }
+
+    /// The folder of the keys.
+    pub(crate) fn keys_dir(&self) -> PathBuf {
+        self.dir.join("keys")
+    }
+
+    /// The lines to look at now.
+    pub(crate) fn lines(&self) -> Vec<Line> {
+        ws_lines::lines(&self.workspace, self.updates_ready)
+    }
+
+    /// The view of `domain` (made when it is not there yet).
+    pub(crate) fn domain_view(&mut self, name: &str) -> &mut DomainView {
+        if let Some(i) = self.domains.iter().position(|d| d.name == name) {
+            return &mut self.domains[i];
+        }
+        self.domains.push(DomainView::new(name));
+        let last = self.domains.len() - 1;
+        &mut self.domains[last]
+    }
+
+    /// The view of `domain`, if there is one.
+    pub(crate) fn domain_view_of(&self, name: &str) -> Option<&DomainView> {
+        self.domains.iter().find(|d| d.name == name)
+    }
+
+    /// Adds a line to the Activity tab (the newest first, the list is capped).
+    pub(crate) fn log(&mut self, at: u64, words: Words) {
+        self.activity.insert(0, Activity { at, words });
+        self.activity.truncate(ACTIVITY_MAX);
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_test.rs"]
+mod ws_test;

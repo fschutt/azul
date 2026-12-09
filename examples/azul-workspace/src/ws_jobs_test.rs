@@ -1,0 +1,265 @@
+use azul_workspace_core::{
+    admin_model::{sample, ConnectPath, NewServer, ServerRole, Workspace},
+    dns_records::State,
+    ssh::HostKey,
+    ssh_keys::KeyRef,
+};
+
+use super::*;
+use crate::ws_fakes::{SampleSigner, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT};
+
+fn window_with(domain: &str, services: Services) -> Ws {
+    let mut workspace = Workspace::default();
+    workspace.add_domain(domain, &Limits::default()).expect("a domain of the sample cases");
+    Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), workspace, Limits::default(), services, None)
+}
+
+/// The window after the discovery of `domain` ran against `services`.
+fn discovered(domain: &str, services: Services) -> Ws {
+    let mut ws = window_with(domain, services.clone());
+    let answer = run(WsJob::Discover { domain: domain.to_string(), services }, &Limits::default());
+    let next = apply(&mut ws, answer);
+    assert!(next.save, "the workspace keeps what was found");
+    ws
+}
+
+fn why_of(ws: &Ws, domain: &str) -> String {
+    match ws.domain_view_of(domain).expect("a view of the domain").route() {
+        Route::Checklist { why } => why.key,
+        Route::Automatic => String::new(),
+    }
+}
+
+fn with_server() -> (Ws, String) {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    let id = ws
+        .workspace
+        .add_server(
+            NewServer { name: "Mail".to_string(), host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] },
+            &Limits::default(),
+        )
+        .expect("a server")
+        .id;
+    (ws, id)
+}
+
+// ---- the five cases of "who looks after the names" ----
+
+#[test]
+fn case_one_the_provider_takes_our_template_and_the_signer_answers_so_the_button_is_offered() {
+    let ws = discovered(CASE_CONNECT, Services::sample());
+    let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
+    assert!(view.connect_offered());
+    let entry = ws.workspace.domain(CASE_CONNECT).expect("the domain");
+    assert_eq!(entry.path, ConnectPath::Connect);
+    assert_eq!(entry.provider.as_deref(), Some("Cloudflare"));
+}
+
+#[test]
+fn case_two_the_provider_does_not_know_our_template_so_the_checklist_is_the_page() {
+    let ws = discovered(CASE_NO_TEMPLATE, Services::sample());
+    assert!(!ws.domain_view_of(CASE_NO_TEMPLATE).expect("a view").connect_offered());
+    assert_eq!(why_of(&ws, CASE_NO_TEMPLATE), "azworkspace-dc-why-no-template");
+    assert_eq!(ws.workspace.domain(CASE_NO_TEMPLATE).expect("the domain").path, ConnectPath::Checklist);
+}
+
+#[test]
+fn case_three_the_signing_service_does_not_answer_so_there_is_no_button_though_the_template_is_known() {
+    let mut services = Services::sample();
+    services.signer = Some(Arc::new(SampleSigner { works: false }));
+    let ws = discovered(CASE_CONNECT, services);
+    assert!(!ws.domain_view_of(CASE_CONNECT).expect("a view").connect_offered());
+    assert_eq!(why_of(&ws, CASE_CONNECT), "azworkspace-dc-why-no-signer");
+}
+
+#[test]
+fn case_four_a_provider_nobody_knows_has_the_checklist_and_no_name() {
+    let ws = discovered(CASE_UNKNOWN, Services::sample());
+    assert!(!ws.domain_view_of(CASE_UNKNOWN).expect("a view").connect_offered());
+    assert_eq!(why_of(&ws, CASE_UNKNOWN), "azworkspace-dc-why-no-provider");
+    assert_eq!(ws.workspace.domain(CASE_UNKNOWN).expect("the domain").provider, None);
+}
+
+#[test]
+fn case_five_the_companys_own_name_servers_are_each_asked_by_the_check() {
+    let ws = discovered(CASE_OWN_NS, Services::sample());
+    let found = ws.domain_view_of(CASE_OWN_NS).expect("a view").discovery.clone().expect("what was found");
+    assert_eq!(found.name_servers, vec!["ns1.ownns.example".to_string(), "ns2.ownns.example".to_string()]);
+    let records = sample().domains[0].records.clone();
+    let services = Services { sample_dns: Some(3), ..Services::sample() };
+    let answer = run(
+        WsJob::Look { domain: CASE_OWN_NS.to_string(), records, name_servers: Some(found.name_servers.clone()), services },
+        &Limits::default(),
+    );
+    match answer {
+        WsResult::Looked { records, answered, .. } => {
+            assert_eq!(
+                answered,
+                vec![("ns1.ownns.example".to_string(), true), ("ns2.ownns.example".to_string(), true)],
+                "each name server of the zone is asked by itself"
+            );
+            assert_eq!(records.iter().filter(|r| r.state == State::Found).count(), 3);
+        }
+        other => panic!("a look answers with Looked, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_look_without_named_servers_asks_the_public_resolvers_once() {
+    let records = sample().domains[0].records.clone();
+    let services = Services { sample_dns: Some(99), ..Services::sample() };
+    match run(WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), name_servers: None, services }, &Limits::default()) {
+        WsResult::Looked { records: looked, answered, .. } => {
+            assert_eq!(answered, vec![("-".to_string(), true)]);
+            assert_eq!(looked.iter().filter(|r| r.state == State::Found).count(), records.len());
+        }
+        other => panic!("a look answers with Looked, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_discovery_that_could_not_ask_keeps_the_domain_on_the_checklist_with_the_reason() {
+    let mut ws = window_with("a.example", Services::sample());
+    let next = apply(
+        &mut ws,
+        WsResult::Discovered { domain: "a.example".to_string(), result: Err(Words::new("azworkspace-dns-unreachable").arg("server", "1.1.1.1")), can_sign: true },
+    );
+    assert!(!next.save);
+    let view = ws.domain_view_of("a.example").expect("a view");
+    assert!(view.failed.is_some());
+    assert!(!view.connect_offered());
+}
+
+// ---- the link, the look, the first setup ----
+
+#[test]
+fn a_link_is_made_for_the_automatic_case_and_not_for_the_others() {
+    let services = Services::sample();
+    let ws = discovered(CASE_CONNECT, services.clone());
+    let found = ws.domain_view_of(CASE_CONNECT).and_then(|v| v.discovery.clone()).expect("what was found");
+    let spec = MailSpec { domain: CASE_CONNECT.to_string(), server_ip: Some("203.0.113.10".to_string()), dkim: Vec::new(), dmarc: azul_workspace_core::dns_records::DmarcPolicy::None };
+    match run(WsJob::ApplyLink { domain: CASE_CONNECT.to_string(), discovery: Box::new(found), spec, services }, &Limits::default()) {
+        WsResult::ApplyLink { result: Ok(url), .. } => assert!(url.starts_with("https://"), "{url}"),
+        other => panic!("a link was expected, not {other:?}"),
+    }
+}
+
+#[test]
+fn a_link_that_could_not_be_made_leaves_the_lines_to_copy_as_the_page() {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    let next = apply(&mut ws, WsResult::ApplyLink { domain: CASE_CONNECT.to_string(), result: Err(Words::new("azworkspace-dc-signer-unreachable")) });
+    assert!(next.jobs.is_empty());
+    let view = ws.domain_view_of(CASE_CONNECT).expect("a view");
+    assert!(view.advanced);
+    assert!(!view.can_sign);
+    assert_eq!(ws.sheet, Sheet::None);
+}
+
+#[test]
+fn a_link_that_was_made_opens_the_provider_sheet() {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    apply(&mut ws, WsResult::ApplyLink { domain: CASE_CONNECT.to_string(), result: Ok("https://dash.example/apply".to_string()) });
+    assert_eq!(ws.sheet, Sheet::Connect { domain: CASE_CONNECT.to_string(), url: "https://dash.example/apply".to_string() });
+}
+
+#[test]
+fn the_quick_check_of_the_address_says_what_the_look_found() {
+    let services = Services::sample();
+    let mut ws = window_with(CASE_CONNECT, services.clone());
+    ws.drafts.domain = "Example.org".to_string();
+    ws.onboard.quick = Quick::Running;
+    let answer = run(WsJob::Discover { domain: CASE_CONNECT.to_string(), services }, &Limits::default());
+    apply(&mut ws, answer);
+    match &ws.onboard.quick {
+        Quick::Good(words) => {
+            assert_eq!(words.key, "azworkspace-ob-quick-address-provider");
+            assert_eq!(words.get("provider"), Some("Cloudflare"));
+        }
+        other => panic!("a good answer was expected, not {other:?}"),
+    }
+}
+
+// ---- the server ----
+
+#[test]
+fn a_new_host_key_is_shown_to_be_confirmed_and_a_changed_one_is_shown_as_a_warning() {
+    let (mut ws, id) = with_server();
+    let key = HostKey { line: String::new(), algorithm: "ssh-ed25519".to_string(), fingerprint: SAMPLE_FINGERPRINT.to_string() };
+    apply(&mut ws, WsResult::HostScanned { server: id.clone(), result: Ok(HostTrust::New(key.clone())) });
+    assert!(matches!(ws.sheet, Sheet::HostKey { changed: false, .. }));
+    apply(&mut ws, WsResult::HostScanned { server: id, result: Ok(HostTrust::Changed { pinned: vec!["SHA256:old".to_string()], seen: key }) });
+    assert!(matches!(ws.sheet, Sheet::HostKey { changed: true, .. }));
+}
+
+#[test]
+fn a_server_that_did_not_answer_has_a_failed_check_and_a_notice() {
+    let (mut ws, id) = with_server();
+    let next = apply(&mut ws, WsResult::HostScanned { server: id.clone(), result: Err(Words::new("azworkspace-ssh-unreachable").arg("host", "203.0.113.10")) });
+    assert!(next.save);
+    assert!(ws.notice.is_some());
+    assert_eq!(ws.workspace.server(&id).expect("the server").checks[0].level, Level::Fail);
+}
+
+#[test]
+fn a_confirmed_key_is_remembered_and_the_first_setup_goes_on_to_the_look_at_the_server() {
+    let (mut ws, id) = with_server();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = admin_model::Page::Fingerprint;
+    ws.workspace.onboarding.furthest = admin_model::Page::Fingerprint;
+    ws.sheet = Sheet::HostKey {
+        host: "203.0.113.10".to_string(),
+        port: 22,
+        key: HostKey { line: String::new(), algorithm: "ssh-ed25519".to_string(), fingerprint: SAMPLE_FINGERPRINT.to_string() },
+        changed: false,
+    };
+    let next = apply(&mut ws, WsResult::HostPinned { server: id.clone(), fingerprint: SAMPLE_FINGERPRINT.to_string(), result: Ok(()) });
+    assert!(next.save);
+    assert_eq!(ws.sheet, Sheet::None);
+    assert_eq!(ws.workspace.server(&id).and_then(|s| s.host_key.clone()).as_deref(), Some(SAMPLE_FINGERPRINT));
+    assert_eq!(ws.workspace.onboarding.page, admin_model::Page::HostCheck);
+}
+
+#[test]
+fn a_key_that_is_ready_goes_to_the_form_and_the_pasted_text_is_let_go() {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    ws.drafts.key_text = "pasted".to_string();
+    let key = KeyRef {
+        label: "mail".to_string(),
+        path: "/keys/mail.key".to_string(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: Some("ssh-ed25519 AAAA mail".to_string()),
+        fingerprint: Some(SAMPLE_FINGERPRINT.to_string()),
+        generated: true,
+    };
+    apply(&mut ws, WsResult::KeyReady(Ok(key.clone())));
+    assert_eq!(ws.pending_key, Some(key));
+    assert_eq!(ws.sheet, Sheet::AddServer);
+    assert!(ws.drafts.key_text.is_empty());
+    ws.drafts.key_text = "pasted again".to_string();
+    apply(&mut ws, WsResult::KeyReady(Err(Words::new("azworkspace-ssh-key-invalid"))));
+    assert!(ws.drafts.key_text.is_empty(), "the text is let go whatever came of it");
+    assert!(ws.notice.is_some());
+}
+
+#[test]
+fn a_job_with_a_pasted_key_never_prints_the_key() {
+    let job = WsJob::ImportKey { keys_dir: PathBuf::from("/keys"), label: "mail".to_string(), pasted: "-----BEGIN OPENSSH PRIVATE KEY----- secret".to_string() };
+    let shown = format!("{job:?}");
+    assert!(!shown.contains("secret") && !shown.contains("BEGIN"), "{shown}");
+    assert_eq!(job.name(), "import-key");
+}
+
+#[test]
+fn a_look_at_the_server_needs_its_key() {
+    let (mut ws, id) = with_server();
+    assert!(host_check_job(&ws, &id).is_none());
+    ws.workspace.server_mut(&id).expect("the server").key = Some(KeyRef {
+        label: "mail".to_string(),
+        path: "/keys/mail.key".to_string(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: None,
+        fingerprint: None,
+        generated: false,
+    });
+    assert!(host_check_job(&ws, &id).is_some());
+}
