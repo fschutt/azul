@@ -1705,6 +1705,7 @@ dependencies = [
  "azul-css",
  "azul-dll",
  "azul-icons-haiku",
+ "azul-localai",
  "azul-office-core",
  "azul-pim",
  "azul-storage",
@@ -1715,6 +1716,7 @@ dependencies = [
  "minisign-verify",
  "serde",
  "serde_json",
+ "sysinfo",
 ]
 
 [[package]]

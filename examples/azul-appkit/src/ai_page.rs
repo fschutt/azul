@@ -63,6 +63,20 @@ pub fn settings_of(kit: &Kit) -> Settings {
     Settings::read(&get, cfg!(any(target_os = "android", target_os = "ios"))).0
 }
 
+/// What a computer has free in memory now, megabytes; `None` when the system does not say.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn system_free_ram_mb() -> Option<u64> {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let free = system.available_memory() / (1024 * 1024);
+    (free > 0).then_some(free)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn system_free_ram_mb() -> Option<u64> {
+    Some(azul_localai::limits::PHONE_MODEL_BUDGET_MB)
+}
+
 /// What a job of the page did.
 enum Done {
     Downloaded,
@@ -85,7 +99,8 @@ pub struct AiPanel {
     asked: Option<&'static str>,
     /// The last thing that went wrong or that was checked.
     notice: Option<Text>,
-    /// What the device has free in memory, in megabytes, when the app knows it. Unknown: no model is called too big.
+    /// What the device had free in memory when the panel was made, in megabytes ([`system_free_ram_mb`]); a phone gets a fixed budget.
+    /// Unknown: no model is called too big. A model that does not fit is shown with the reason and has no Download.
     pub free_ram_mb: Option<u64>,
     /// A `--sample` run (pictures and scenario files): the models folder holds fake files, and a press on the second Download or on
     /// Check files asks no question and starts no job. Nothing is fetched and nothing is read.
@@ -116,7 +131,7 @@ impl AiPanel {
             cancelling: None,
             asked: None,
             notice: None,
-            free_ram_mb: None,
+            free_ram_mb: system_free_ram_mb(),
             sample,
         })
     }
@@ -179,6 +194,9 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
             .with_css("font-size: 12px; opacity: 0.75; padding-top: 2px;")
             .with_children(DomVec::from_vec(vec![span(r.role_key, &[]), text(" - ".to_string()), size_dom(r.download_bytes), text(format!(" - {}", r.licence))])),
     ];
+    if let Some(key) = r.time_key {
+        lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px;").with_child(span(key, &[])));
+    }
     let state_line = match r.state {
         RowState::Downloading { done, total, paused } => {
             let percent = if total == 0 { 0.0 } else { (done as f32 / total as f32) * 100.0 };
@@ -207,6 +225,10 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
         buttons.push(button(panel, model, "ai-button-cancel", Do::Dismiss));
     } else {
         for b in &r.buttons {
+            // A model that does not fit in the memory has no Download: the line above says why.
+            if r.too_big.is_some() && matches!(b, page::Button::Download | page::Button::Resume) {
+                continue;
+            }
             buttons.push(button(panel, model, b.key(), Do::Page(*b)));
         }
     }
@@ -224,7 +246,7 @@ pub fn content(panel: &RefAny) -> Dom {
     let store = ModelStore::at(&p.store_root);
     let rows = page::rows(&store, &p.actives(), p.free_ram_mb);
     let settings = p.settings();
-    let mut children = vec![note("ai-page-intro"), note("ai-page-nothing-leaves")];
+    let mut children = vec![note("ai-page-intro"), note("ai-page-nothing-leaves"), note("ai-page-time-phones")];
     let disk = page::size_text(store.disk_bytes());
     let disk = format!("{} {}", disk.number, crate::l10n::t(disk.unit_key));
     children.push(Dom::create_div().with_css("padding: 4px 0px; font-size: 12px;").with_child(span("ai-page-uses-disk", &[("size", Arg::from(disk))])));

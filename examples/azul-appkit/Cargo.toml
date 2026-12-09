@@ -56,6 +56,11 @@ azul-css = { path = "../../css", default-features = false, optional = true }
 # through azul-layout's `updater`; no dependencies of its own.
 minisign-verify = "0.2"
 
+# The free memory the On-device AI page compares a model with (ai_page.rs, feature `azul`; computers only, a phone gets a fixed
+# budget). In Cargo.lock (AzMonitor); the `system` feature only.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+sysinfo = { version = "0.38", default-features = false, features = ["system"], optional = true }
+
 [features]
 default = []
 # The settings page's look (Outlook's Options dialog in pieces) and the small
@@ -64,7 +69,7 @@ default = []
 look = ["dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "azul-storage/azul"]
+azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "azul-storage/azul", "dep:sysinfo"]
 # Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
 # registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
 # Material icons.

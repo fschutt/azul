@@ -187,7 +187,11 @@ pub static QWEN3_1_7B: ModelSpec = ModelSpec {
     ],
 };
 
-/// Qwen3-4B, 4-bit k-quant GGUF: the optional large writer (a desktop with 8 GB or more).
+/// Qwen3-4B, 4-bit k-quant GGUF: the optional large writer, "better, slower" (a desktop with 8 GB or more).
+///
+/// `ram_mb` is computed, not measured: the weights (2.5 GB), the K and V cache of 4,096 tokens (36 layers x 8 heads x 128 x 2 x 2
+/// bytes = 147 KB a token, 0.6 GB) and the buffers of a pass (about 0.4 GB). The page keeps a quarter of the free memory for the app
+/// ([`crate::limits::ram_fits`]), so the model is offered from about 4.7 GB free.
 pub static QWEN3_4B: ModelSpec = ModelSpec {
     id: "qwen3-4b",
     name_key: "ai-model-qwen3-4b",
@@ -199,7 +203,7 @@ pub static QWEN3_4B: ModelSpec = ModelSpec {
     repo: "Qwen/Qwen3-4B-GGUF",
     commit: "bc640142c66e1fdd12af0bd68f40445458f3869b",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 3200,
+    ram_mb: 3500,
     files: &[
         FileSpec {
             name: "Qwen3-4B-Q4_K_M.gguf",
