@@ -1,0 +1,33 @@
+[package]
+name = "azlin-drop"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The sealed drop: one message sealed to a team drive's public drop key by a program that
+    never holds the secret half (the mail server's azlin-deliver), opened by a device of the
+    drive. The audit's header (magic, version, suite id, key id), the suite table, the
+    hybrid X25519 + ML-KEM-1024 sealing, the drop's plain text, and the hand-over files
+    (spool names, the ack, the drive's public drop key record). No libazul, no I/O.
+"""
+publish = false
+
+[dependencies]
+# One crypto module (`suite`) calls these; no other file of the crate and no caller names a primitive.
+# XChaCha20-Poly1305, X25519 and the OS random source: the versions azlin-keys and azul-storage build.
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+# ML-KEM-1024 (FIPS 203), the crate azlin-keys builds for its ML-KEM-768 wrap.
+ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
+hkdf = "0.12"
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["alloc"] }
+getrandom = "0.2"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[lib]
+name = "azlin_drop"
+path = "src/lib.rs"
