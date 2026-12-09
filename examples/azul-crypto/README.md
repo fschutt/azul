@@ -41,13 +41,13 @@ cannot do better, through a `PeerRule`: per peer, visible, logged on every use a
 | 1 | classic-v2 | X25519 | Ed25519 | deprecated from day 0: opens and verifies, never written |
 | 2 | hybrid-768 | X25519 + ML-KEM-768 | Ed25519 + ML-DSA-65 | accepted, per-peer rule only |
 | 3 | strong-1024 | P-384 + ML-KEM-1024 | Ed25519 + ML-DSA-87 | recommended, the default |
-| 4 | root-1024 | suite 3 + FrodoKEM-1344 | suite 3 + SLH-DSA-SHAKE-256s | for roots; signatures work, the FrodoKEM half is reserved |
+| 4 | root-1024 | suite 3 + FrodoKEM-1344 | suite 3 + SLH-DSA-SHAKE-256s | for roots; seals and signs (FrodoKEM-1344 is the third KEM) |
 | 5 | drop-x25519-1024 | X25519 + ML-KEM-1024 | none | recommended, the sealed mail drop |
 | 0x8001 to 0x8005 | compat-* | named for rules and logs | | not run by this crate |
 
 Reserved ids, not run: KEM 21 (Classic McEliece), 22 (HQC). The BSI advice of 2026-10 is
-against new Classic McEliece deployments. FrodoKEM-1344 (id 20) is the third KEM of suite 4;
-see "Not yet".
+against new Classic McEliece deployments. FrodoKEM-1344-SHAKE (id 20) is the third KEM of
+suite 4. It runs.
 
 Suite 5 is byte-compatible with what `azlin-drop` 0.1 wrote first. Its labels and its layout are
 the specification of the mail-to-drive lane. A second implementation of that specification
@@ -67,6 +67,7 @@ the ones `azul-forge` wrote first.
 | ML-KEM (FIPS 203) | `ml-kem` (RustCrypto) | 0.2.3 | not audited, young; stays on the 0.2 line while `azlin-keys` does (see below) |
 | ML-DSA (FIPS 204) | `ml-dsa` (RustCrypto) | 0.1 | not audited, young |
 | SLH-DSA (FIPS 205) | `slh-dsa` (RustCrypto) | 0.2 | not audited, young |
+| FrodoKEM-1344-SHAKE | `frodo-kem` (RustCrypto/KEMs) | 0.1 | not audited, young; the salted form of ISO/IEC 18033-2 Amd 2; tested against the team's reference vector |
 | AEAD | `chacha20poly1305`, `aes-gcm` (RustCrypto) | 0.10 | the AEAD crates had an NCC Group audit in 2020 |
 | hash, KDF, MAC | `sha2`, `sha3`, `hkdf`, `hmac`, `blake3` | 0.10, 0.12, 1.8 | widely used |
 | password hash | `argon2` (RustCrypto) | 0.5.3 | widely used |
@@ -101,6 +102,9 @@ Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dale
 * ML-DSA-87 and ML-DSA-65: NIST ACVP-Server FIPS 204, key generation. ML-DSA-87 verification
   with a context, one valid and one invalid.
 * SLH-DSA-SHAKE-256s: NIST ACVP-Server FIPS 205, key generation and verification.
+* FrodoKEM-1344-SHAKE: the FrodoKEM team's reference vector, count 0 of
+  `KAT/PQCkemKAT_43088_shake.rsp` (microsoft/PQCrypto-LWEKE, commit 7a4e7219), the salted form.
+  Decapsulation of the vector's ciphertext, and the public key inside the vector's secret key.
 * PKCE: RFC 7636 appendix B. Argon2id: RFC 9106 section 5.3 (inline in `src/pwhash_test.rs`).
 
 Signing with ML-DSA and SLH-DSA is hedged (32 fresh random bytes), so the signing output has no
@@ -118,7 +122,5 @@ Tests live in `src/*_test.rs`, next to the file they test.
 
 ## Not yet
 
-* FrodoKEM-1344 for the root suite. Candidate: `frodo-kem-rs` (pure Rust, passes the reference
-  KATs, never audited). Until it is in, suite 4 cannot seal; its signatures work.
 * An interop test against OpenSSL 3.5 for ML-KEM, ML-DSA and SLH-DSA, and the bench binary of
   the audit (test 23).

@@ -115,13 +115,14 @@ fn ml_kem_refuses_a_public_key_that_is_not_canonical() {
 }
 
 #[test]
-fn the_reserved_third_kem_says_so() {
-    assert!(!kem_implemented(FRODO_KEM_1344_SHAKE));
+fn the_reserved_ids_say_so() {
     assert!(!kem_implemented(AlgId(999)));
-    for alg in [X25519, P384_ECDH, ML_KEM_768, ML_KEM_1024] {
+    for alg in [X25519, P384_ECDH, ML_KEM_768, ML_KEM_1024, FRODO_KEM_1344_SHAKE] {
         assert!(kem_implemented(alg));
     }
-    assert_eq!(kem_keygen(SUITE_ROOT_1024, &mut SeqRng::counting(0, 1024)).unwrap_err(), CryptoError::Unsupported { suite: SUITE_ROOT_1024, what: "kem" });
+    for reserved in [crate::ids::CLASSIC_MCELIECE_8192128, crate::ids::HQC_256] {
+        assert!(!kem_implemented(reserved));
+    }
     assert_eq!(kem_keygen(SuiteId(77), &mut SeqRng::counting(0, 1024)).unwrap_err(), CryptoError::UnknownSuite(77));
     assert_eq!(comp_keygen(AlgId(999), &mut SeqRng::counting(0, 64)).unwrap_err(), CryptoError::UnknownAlg(999));
 }
@@ -175,7 +176,8 @@ fn secrets_are_read_with_their_exact_length_only() {
     long.push(0);
     assert_eq!(KemSecret::from_bytes(SUITE_DROP, &long).unwrap_err(), CryptoError::Malformed("kem-secret-length"));
     assert_eq!(KemSecret::from_bytes(SuiteId(77), &bytes).unwrap_err(), CryptoError::UnknownSuite(77));
-    assert_eq!(KemSecret::from_bytes(SUITE_ROOT_1024, &bytes).unwrap_err(), CryptoError::Unsupported { suite: SUITE_ROOT_1024, what: "kem" });
+    // A suite-5 secret is not a suite-4 secret: the lengths differ.
+    assert_eq!(KemSecret::from_bytes(SUITE_ROOT_1024, &bytes).unwrap_err(), CryptoError::Malformed("kem-secret-length"));
 }
 
 #[test]

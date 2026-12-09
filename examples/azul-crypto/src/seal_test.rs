@@ -275,7 +275,8 @@ fn the_policy_decides_what_may_be_written() {
     let unknown = KemPublic { suite: SuiteId(77), bytes: vec![0; 10] };
     assert_eq!(seal_to(&strict, &unknown, b"c", b"x", &mut stream(1)).unwrap_err(), CryptoError::UnknownSuite(77));
     let root = KemPublic { suite: SUITE_ROOT_1024, bytes: vec![0; 10] };
-    assert_eq!(seal_to(&strict, &root, b"c", b"x", &mut stream(1)).unwrap_err(), CryptoError::Unsupported { suite: SUITE_ROOT_1024, what: "kem" });
+    // The root suite runs now; a public key of ten bytes is not a key.
+    assert_eq!(seal_to(&strict, &root, b"c", b"x", &mut stream(1)).unwrap_err(), CryptoError::Malformed("kem-public-length"));
 }
 
 #[test]

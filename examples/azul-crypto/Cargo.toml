@@ -40,6 +40,10 @@ ed25519-dalek = { version = "2.2", default-features = false, features = ["std", 
 # cannot share a workspace with. `deterministic` gives the encapsulation and the key generation from
 # fixed bytes that the seam and the known-answer tests need.
 ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
+# FrodoKEM-1344-SHAKE, the third KEM of suite 4: RustCrypto/KEMs `frodo-kem`. It has no `kem` trait
+# crate behind it (frodo-kem-rs needs kem 0.3, which ml-kem 0.2 cannot share a workspace with).
+frodo-kem = { version = "0.1", default-features = false, features = ["frodo1344shake"] }
+rand_core = { version = "0.10", default-features = false }
 ml-dsa = { version = "0.1", features = ["zeroize"] }
 slh-dsa = { version = "0.2", features = ["zeroize"] }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
