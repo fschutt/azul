@@ -36,15 +36,15 @@
         "op": "azcode_wait_index"
       },
       {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
         "op": "assert_response",
         "path": "result.index",
         "equals": "ready"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "azcode_open",
