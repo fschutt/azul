@@ -1,0 +1,32 @@
+[package]
+name = "azdrive-cli"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    azdrive: the headless program that runs next to azlin-deliver on the user's own server. It
+    watches the spool folder for sealed mail files, uploads each one to the team drive under
+    .azlin/drop/<name> with azul-storage (resumable, multipart for big files), reads the object
+    back and compares it with its own file, and only then writes the ack that lets azlin-deliver
+    delete the mail. Plain Rust without libazul; the library part is shared with the desktop app.
+"""
+publish = false
+
+[dependencies]
+azlin-drop = { path = "../azlin-drop" }
+azul-storage = { path = "../azul-storage" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The HTTP client under the drive without libazul: exactly the features azul-bridge builds it with
+# (rustls, the pure-Rust RustCrypto provider, the Mozilla roots), so no crate enters Cargo.lock.
+ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0" }
+
+[lib]
+name = "azdrive_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azdrive"
+path = "src/main.rs"

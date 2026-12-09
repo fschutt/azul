@@ -2,10 +2,12 @@
 //! the editor - a header with its three tabs, TERMINAL, PROBLEMS and OUTPUT, over the view of the one
 //! in front. The terminal is [`crate::terminal`]'s (a shell on a PTY in azul's `TerminalView`); the
 //! problems and the output are what AzCode says about its own work ([`crate::diagnostics`]): a file
-//! that could not be read, a folder opened, a search run - each problem with a file opens it on a
-//! click. On a phone the same panel is the content of the bottom sheet, its tabs a finger tall.
+//! that could not be read, a folder opened, a search run, and the errors and warnings of the last run of
+//! cargo or go - each problem with a file opens it (at its line, for a place of a run) on a click. On a phone the same panel is the content of the bottom sheet, its tabs a finger tall.
 //!
 //! On stdout (for scripts): `AZCODE_PANEL open|closed`, `AZCODE_PANEL_TAB terminal|problems|output`.
+
+use std::path::{Path, PathBuf};
 
 use azul::{
     dom::{AccessibilityInfo, AccessibilityRole},
@@ -298,7 +300,8 @@ fn problems_view(app: &RefAny, st: &AppState, phone: bool) -> Dom {
         )
         .with_child(ui::label(&problem.message, "min-width: 0px; white-space: normal;"));
         if let Some(file) = &problem.file {
-            row.add_child(ui::label(file, "font-size: 12px; opacity: 0.6; padding-left: 10px; white-space: nowrap; flex-shrink: 0;"));
+            let place = problem.line.map_or_else(|| file.clone(), |line| format!("{file}:{}", line + 1));
+            row.add_child(ui::label(&place, "font-size: 12px; opacity: 0.6; padding-left: 10px; white-space: nowrap; flex-shrink: 0;"));
         }
         list.add_child(row);
     }
@@ -361,7 +364,7 @@ fn compile_view(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     let Some(run) = st.compile.run.as_ref() else {
         return empty("azcode-compile-empty", ids::COMPILE);
     };
-    let command = run.tool.command_line();
+    let command = run.command.clone();
     let folder = run.folder.display().to_string();
     let status = if run.running {
         l10n::t_args("azcode-compile-running", &[("command", l10n::Arg::from(command)), ("folder", l10n::Arg::from(folder))])
@@ -477,9 +480,18 @@ extern "C" fn on_problem(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     ui::with_state(&mut app, &mut info, |st, info, app| {
-        let file = st.diag.problems().get(index).and_then(|p| p.file.clone());
-        if let Some(file) = file {
+        let target = st.diag.problems().get(index).map(|p| (p.file.clone(), p.line, p.column));
+        let Some((Some(file), line, column)) = target else {
+            return;
+        };
+        let Some(line) = line else {
             commands::open_file(st, info, app, &file);
+            return;
+        };
+        // A place of a run: a key of the workspace, or a path outside it.
+        let path = if Path::new(&file).is_absolute() { Some(PathBuf::from(&file)) } else { st.workspace_folder().map(|folder| folder.join(&file)) };
+        if let Some(path) = path {
+            commands::open_place(st, info, app, &path, line, column.unwrap_or(0));
         }
     })
 }

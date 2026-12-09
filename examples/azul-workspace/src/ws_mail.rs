@@ -131,7 +131,7 @@ fn setup(m: &Manager, app: &RefAny) -> Dom {
         }
         rows.push(
             pieces::flex_row("gap: 10px; padding: 8px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px;", row)
-                .with_id(format!("workspace-setup-{i}").as_str().into()),
+                .with_id(format!("workspace-setup-{i}").as_str()),
         );
     }
     children.push(pieces::column("gap: 8px;", rows));
@@ -228,5 +228,5 @@ fn drift_row(app: &RefAny, server: &str, i: usize, row: &azworkspace_core::drift
     if !buttons.is_empty() {
         children.push(controls(buttons));
     }
-    pieces::column("gap: 4px; padding: 6px 4px;", children).with_id(format!("workspace-drift-{server}-{i}").as_str().into())
+    pieces::column("gap: 4px; padding: 6px 4px;", children).with_id(format!("workspace-drift-{server}-{i}").as_str())
 }

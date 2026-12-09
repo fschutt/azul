@@ -43,18 +43,18 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
             check,
         ],
     )
-    .with_id("workspace-overview-status".into());
+    .with_id("workspace-overview-status");
     let tiles = ws_lines::tiles(&ws.workspace, lines, ws.updates_ready);
     let tile_row = Dom::create_div()
         .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 10px;")
         .with_children(DomVec::from_vec(tiles.iter().map(|tile| tile_card(app, tile)).collect()))
-        .with_id("workspace-tiles".into());
+        .with_id("workspace-tiles");
     let mut children = vec![status, checked, tile_row, heading(&t("azworkspace-overview-things"))];
     if lines.is_empty() {
         children.push(card("workspace-nothing", vec![muted(&t("azworkspace-overview-nothing"))]));
     } else {
         let rows: Vec<Dom> = lines.iter().map(|line| look_row(app, line)).collect();
-        children.push(pieces::column("gap: 8px;", rows).with_id("workspace-things".into()));
+        children.push(pieces::column("gap: 8px;", rows).with_id("workspace-things"));
     }
     frame_page("workspace-page-overview", children)
 }
@@ -73,7 +73,7 @@ fn tile_card(app: &RefAny, tile: &Tile) -> Dom {
             pieces::block("font-size: 12px; opacity: 0.85;", pieces::text(words)),
         ],
     );
-    pressable(app, inside, &name, Act::Open(tile.section)).with_id(format!("workspace-tile-{}", tile.section.name()).as_str().into())
+    pressable(app, inside, &name, Act::Open(tile.section)).with_id(format!("workspace-tile-{}", tile.section.name()).as_str())
 }
 
 /// One thing to look at: what is wrong in plain words and the button that deals with it.

@@ -31054,11 +31054,13 @@ impl LayoutWindow {
     /// ids, classes and text (a selector, a counting assertion or an attribute read still found them, a restyle still walked them,
     /// and a display list built from the old layout tree still painted their text, which the cascade no longer gave a colour).
     ///
-    /// The node is unlinked from its siblings, except as the FIRST child of a parent that has more: the flat hierarchy derives a
-    /// node's first child as `id + 1`, so the parent's walk starts at the tombstone whatever its pointers say, and clearing its
-    /// `next_sibling` dropped every later sibling from the tree. That tombstone stays in the sibling chain as a placeholder (no parent
-    /// of its own, so it is no node of the document: a selector does not find it, `get_parent_node` of it answers none), `display: none`
-    /// so that it paints and lays out nothing.
+    /// The node is unlinked from its siblings, except as the FIRST child of a parent: the flat hierarchy derives a node's first child
+    /// as `id + 1`, so the parent's walk starts at the tombstone whatever its pointers say. Clearing its `next_sibling` dropped every
+    /// later sibling from the tree, and a node that was the ONLY child left a parent whose walk started at the tombstone: a node
+    /// inserted under that parent later was linked to a parent whose first child is another node, and was never laid out. That
+    /// tombstone stays in the sibling chain as a placeholder (no parent of its own, so it is no node of the document: a selector does
+    /// not find it, `get_parent_node` of it answers none), `display: none` so that it paints and lays out nothing. The parent keeps it
+    /// as its last child while it has no other, so the next child is linked behind it.
     pub fn delete_node(&mut self, dom_id: DomId, node_id: NodeId) -> bool {
         let placeholder = {
             let Some(layout_result) = self.layout_results.get_mut(&dom_id) else {
@@ -31104,7 +31106,7 @@ impl LayoutWindow {
                     h[node_id].parent_id(),
                 )
             };
-            let placeholder = prev_sib.is_none() && next_sib.is_some();
+            let placeholder = prev_sib.is_none() && (next_sib.is_some() || parent.is_some());
             if let Some(prev) = prev_sib {
                 hierarchy.as_container_mut()[prev].next_sibling = NodeId::into_raw(&next_sib);
             }
@@ -31112,8 +31114,9 @@ impl LayoutWindow {
                 if !placeholder {
                     hierarchy.as_container_mut()[next].previous_sibling = NodeId::into_raw(&prev_sib);
                 }
-            } else if let Some(p) = parent {
-                // The last child: the parent's last child is the one before it (none: the parent has no children left).
+            } else if let Some(p) = parent.filter(|_| !placeholder) {
+                // The last child: the parent's last child is the one before it. A placeholder that is the only child stays the
+                // parent's last child, so a child inserted later is linked behind it, where the parent's walk looks.
                 hierarchy.as_container_mut()[p].last_child = NodeId::into_raw(&prev_sib);
             }
             for &n in &doomed {
@@ -35078,7 +35081,7 @@ impl LayoutWindow {
         if limit != 0 && crate::managers::clipboard::clipboard_text_bytes(content) > limit {
             let mut capped = content.clone();
             if let Some(cut) = crate::managers::clipboard::cap_clipboard_text(&mut capped, limit) {
-                std::eprintln!("{}", cut.describe(limit, "AZ_MAX_TEXT_INPUT"));
+                std::eprintln!("{}", cut.describe(limit, crate::settings::window::MAX_TEXT_INPUT_VAR));
             }
             return self.paste_clipboard_content(&capped);
         }

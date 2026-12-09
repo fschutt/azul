@@ -1,0 +1,317 @@
+# The forge views' words in English (src/l10n.rs). Every key the source names is here and in de.ftl.
+
+## The repository's tabs
+azforge-tab-code = Code
+azforge-tab-issues = Issues
+azforge-tab-pulls = Pull requests
+azforge-tab-pulls-short = PRs
+azforge-tab-actions = Actions
+azforge-tab-insights = Insights
+
+## How long ago
+azforge-ago-now = just now
+azforge-ago-seconds = { $count } s ago
+azforge-ago-minutes =
+    { $count ->
+        [one] 1 minute ago
+       *[other] { $count } minutes ago
+    }
+azforge-ago-hours =
+    { $count ->
+        [one] 1 hour ago
+       *[other] { $count } hours ago
+    }
+azforge-ago-yesterday = yesterday
+azforge-ago-days =
+    { $count ->
+        [one] 1 day ago
+       *[other] { $count } days ago
+    }
+azforge-ago-weeks =
+    { $count ->
+        [one] 1 week ago
+       *[other] { $count } weeks ago
+    }
+azforge-ago-months =
+    { $count ->
+        [one] 1 month ago
+       *[other] { $count } months ago
+    }
+azforge-ago-years =
+    { $count ->
+        [one] 1 year ago
+       *[other] { $count } years ago
+    }
+
+## The source strip
+azforge-strip-live = Live from { $host } as { $login }. Updated { $when }.
+azforge-strip-live-cli = Live from { $host } through the command line as { $login }. Updated { $when }.
+azforge-strip-quota = { $left } of { $limit } requests left.
+azforge-strip-public = Public view of { $host }.
+azforge-strip-sign-in-for-more = Sign in for more.
+azforge-strip-offline = Offline copy from this repository (refs/azlin). Last drained from { $host } on { $date }.
+azforge-strip-offline-never = Offline copy from this repository (refs/azlin). Never drained from { $host }.
+azforge-strip-attention = The sign-in of { $login } on { $host } needs your attention.
+azforge-strip-limited = The request limit of { $host } is reached.
+azforge-strip-limited-reset =
+    { $minutes ->
+        [one] The request limit of { $host } is reached. It resets in 1 minute.
+       *[other] The request limit of { $host } is reached. It resets in { $minutes } minutes.
+    }
+azforge-strip-unreachable = Could not reach { $host }.
+azforge-strip-unreachable-since = Could not reach { $host }. Showing what was loaded { $when }.
+
+## What went wrong
+azforge-error-transport = Could not reach the server. Check the network connection.
+azforge-error-unauthorized = The sign-in was rejected. Sign in again.
+azforge-error-sso-required = The organisation wants this sign-in authorised first. Open the organisation's settings.
+azforge-error-rate-limited = The request limit is reached. Try again later.
+azforge-error-forbidden = This sign-in may not do that. It lacks a permission.
+azforge-error-not-found = Not found, or not visible to this account.
+azforge-error-status = The server answered with an error. Try again later.
+azforge-error-parse = The server sent an answer that could not be read.
+azforge-error-limit = A limit was reached. Part of the data is left out.
+azforge-error-door-unavailable = The command line tool could not be started.
+azforge-error-door-not-installed = The command line tool is not installed.
+azforge-error-door-too-old = The command line tool is too old. Update it.
+azforge-error-door-not-signed-in = The command line tool is not signed in. Sign in there first.
+azforge-error-door-wrong-account = The command line tool is signed in as another account.
+azforge-error-door-login-rejected = The sign-in of the command line tool was rejected. Sign in there again.
+azforge-error-door-wanted-input = The command line tool asked for input. Run it once by hand.
+azforge-error-door-failed = The command line tool failed.
+azforge-error-keyring = The system keyring did not give the sign-in. Unlock it and try again.
+azforge-error-store = The account file could not be read or written.
+azforge-error-cancelled = Cancelled.
+
+## The Code tab
+azforge-retry = Try again
+azforge-loading = Loading ...
+azforge-readme = Readme
+azforge-readme-plain = Shown as plain text.
+azforge-code-tags-group = Tags
+azforge-code-branches =
+    { $count ->
+        [one] 1 branch
+       *[other] { $count } branches
+    }
+azforge-code-tags =
+    { $count ->
+        [one] 1 tag
+       *[other] { $count } tags
+    }
+azforge-code-clone = Clone
+azforge-code-commits-total =
+    { $count ->
+        [one] 1 commit
+       *[other] { $count } commits
+    }
+azforge-code-open-commits = Show the commits
+azforge-code-up = Up to the folder above
+azforge-code-empty-folder = This folder is empty.
+azforge-code-about = About
+azforge-code-no-description = No description.
+azforge-code-licence = { $name } licence
+azforge-code-stars =
+    { $count ->
+        [one] 1 star
+       *[other] { $count } stars
+    }
+azforge-code-forks =
+    { $count ->
+        [one] 1 fork
+       *[other] { $count } forks
+    }
+azforge-code-releases = Releases
+azforge-code-latest = Latest
+azforge-code-no-releases = No releases yet.
+azforge-code-languages = Languages
+
+## The state of an issue or a pull request
+azforge-state-open = Open
+azforge-state-closed = Closed
+azforge-state-merged = Merged
+
+## The preview window
+azforge-preview-title = Forge preview
+
+## The Issues and Pull requests lists
+azforge-items-open = Open
+azforge-items-closed = Closed
+azforge-items-all = All
+azforge-items-new-issue = New issue
+azforge-items-new-change = New pull request
+azforge-items-more = Load more
+azforge-items-none-issues = No issues match.
+azforge-items-none-changes = No pull requests match.
+azforge-item-opened = { $ref } opened { $when } by { $author }
+azforge-item-merged = { $ref } by { $author } was merged { $when }
+azforge-item-closed = { $ref } was closed { $when }
+
+## The page of an issue or a pull request
+azforge-someone = someone
+azforge-state-draft = Draft
+azforge-role-author = Author
+azforge-page-back = Back to the list
+azforge-page-back-issues = Issues
+azforge-page-back-changes = Pull requests
+azforge-page-no-description = No description given.
+azforge-page-cut = Only the first { $count } comments are shown.
+azforge-page-opened-issue = { $author } opened this issue { $when } - { $count -> [one] 1 comment *[other] { $count } comments }
+azforge-page-wants = { $author } wants to merge { $count -> [one] 1 commit *[other] { $count } commits } into { $base } from { $head }
+azforge-page-wants-plain = { $author } wants to merge changes into { $base } from { $head }
+azforge-page-merged = { $author } merged { $count -> [one] 1 commit *[other] { $count } commits } into { $base } from { $head }
+azforge-page-merged-plain = { $author } merged changes into { $base } from { $head }
+azforge-event-opened = opened this { $when }
+azforge-event-commented = commented { $when }
+azforge-event-reviewed = reviewed { $when }
+azforge-event-approved = { $author } approved these changes { $when }
+azforge-event-changes = { $author } asked for changes { $when }
+azforge-event-dismissed = A review by { $author } was dismissed { $when }
+azforge-event-merged = { $author } merged this { $when }
+azforge-event-closed = Closed { $when }
+azforge-field-reviewers = Reviewers
+azforge-field-assignees = Assignees
+azforge-field-labels = Labels
+azforge-field-milestone = Milestone
+azforge-field-none = None
+azforge-review-approved = approved
+azforge-review-changes = asked for changes
+azforge-review-dismissed = dismissed
+azforge-review-commented = commented
+azforge-review-requested = asked to review
+azforge-merge-approved = { $count -> [one] 1 approving review *[other] { $count } approving reviews }
+azforge-merge-required-met = Required: { $required }. Met.
+azforge-merge-required-short = Required: { $required }. Not met yet.
+azforge-merge-none-yet = No approving review yet.
+azforge-merge-review-needed = A review is needed
+azforge-merge-changes = Changes were asked for
+azforge-merge-changes-sub = { $count -> [one] 1 reviewer asks for changes. *[other] { $count } reviewers ask for changes. }
+azforge-merge-checks-none = No checks
+azforge-merge-checks-none-sub = No check has run on this commit.
+azforge-merge-checks-failed = Checks have failed
+azforge-merge-checks-failed-sub = { $failed } of { $total } checks failed.
+azforge-merge-checks-running = Checks are running
+azforge-merge-checks-running-sub = { $done } of { $total } have finished.
+azforge-merge-checks-ok = All checks have passed
+azforge-merge-checks-ok-sub = { $count -> [one] 1 successful check *[other] { $count } successful checks }
+azforge-merge-draft = This is a draft
+azforge-merge-draft-sub = Mark it ready for review to merge it.
+azforge-merge-conflicts = This branch has conflicts with { $base }
+azforge-merge-conflicts-sub = Resolve them before merging.
+azforge-merge-behind = This branch is out of date with { $base }
+azforge-merge-behind-sub = Update it before merging.
+azforge-merge-unknown = The merge state is not known yet
+azforge-merge-unknown-sub = Look again in a moment.
+azforge-merge-clean = This branch has no conflicts with { $base }
+azforge-merge-clean-sub = Merging can be done automatically.
+
+## The Accounts section
+azforge-acct-title = Accounts
+azforge-acct-intro = Sign in to the places your code lives. Your apps share these accounts. Tokens are kept in the system keyring, never in a file.
+azforge-acct-none = No account yet. Add one to see private repositories and to write.
+azforge-acct-add = Add account
+azforge-acct-sign-out = Sign out
+azforge-acct-sign-in-again = Sign in again
+azforge-acct-how-browser = Browser sign-in
+azforge-acct-how-device = Sign-in with a device code
+azforge-acct-how-token = Token you pasted
+azforge-acct-how-gh = Signed in with the gh CLI. No token is kept here.
+azforge-acct-how-glab = Signed in with the glab CLI. No token is kept here.
+azforge-acct-works = Works
+azforge-acct-works-renews = Works, renews itself
+azforge-acct-expires = { $count -> [one] Expires in 1 day *[other] Expires in { $count } days }
+azforge-acct-expired = The token has run out
+azforge-acct-rejected = Rejected: sign in again
+azforge-acct-signed-out = Signed out
+azforge-acct-desktop-only = Desktop sign-in only
+azforge-acct-orgs = Orgs: { $names }
+azforge-acct-groups = Groups: { $names }
+azforge-acct-personal = Owner: { $login } (personal)
+azforge-acct-more = { $count -> [one] , and 1 more *[other] , and { $count } more }
+azforge-acct-scopes = Scopes: { $names }
+azforge-acct-scopes-cli = Scopes: as { $tool } holds them
+azforge-acct-scopes-token = Scopes: set by the token itself
+azforge-acct-reach = Reaches the forge: { $doors }
+azforge-acct-reach-sign-in = Reaches the forge: sign in here to use it
+azforge-acct-then = { ", then " }
+azforge-acct-door-token = Token
+azforge-acct-door-gh = gh CLI
+azforge-acct-door-glab = glab CLI
+azforge-acct-door-read-only = read-only
+azforge-acct-helper-title = Git in the terminal and for go get
+azforge-acct-helper-what = git push, git pull and go get of private modules use these accounts through the Azlin credential helper.
+azforge-acct-helper-phone = Desktop only. This device has no git program, and the gh and glab CLIs are not available on it.
+azforge-acct-helper-all = Set up for { $hosts }.
+azforge-acct-helper-none = Not set up yet for { $hosts }.
+azforge-acct-helper-some = Set up for { $set }. Not yet for { $missing }.
+azforge-acct-helper-set-up = Set up for all hosts
+
+## The Add account dialog
+azforge-add-title = Add an account
+azforge-add-github = GitHub
+azforge-add-github-sub = github.com
+azforge-add-ghe = GitHub Enterprise
+azforge-add-ghe-sub = A company server or ghe.com
+azforge-add-gitlab = GitLab
+azforge-add-gitlab-sub = gitlab.com
+azforge-add-gitlab-self = GitLab, self-hosted
+azforge-add-gitlab-self-sub = A company server
+azforge-add-found = Found: { $tool } is signed in as { $login } ({ $host })
+azforge-add-found-sub = Azlin asks { $tool } when it needs the token. No copy is kept.
+azforge-add-use = Use it
+azforge-add-browser-later = Signing in with the browser is not set up yet. Use a token for now.
+azforge-add-host = Host
+azforge-add-host-hint = git.company.example
+azforge-add-token = Token
+azforge-add-token-hint = Paste the token here
+azforge-add-keyring = The token is kept in the system keyring. It is never written to a file.
+azforge-add-what-github = Give the token read access to the repositories, issues, pull requests and Actions you want to see. Add write access only to comment or merge.
+azforge-add-what-gitlab = Give the token the scopes read_api and read_repository. Add write_repository only to push.
+azforge-add-submit = Add account
+azforge-add-cancel = Cancel
+azforge-add-close = Done
+azforge-add-checking = Checking the token with { $host } ...
+azforge-add-done = Signed in
+azforge-add-done-sub = { $host }. Works. The token is kept in the system keyring.
+azforge-add-orgs-found = Organisations found
+azforge-add-groups-found = Groups found
+azforge-add-clones-title = Your repositories on this computer
+azforge-add-clones = { $matched } of { $total } clones matched this account by their remote URL.
+azforge-preview-options = Options
+
+## The Actions tab
+azforge-actions-runs = Workflow runs
+azforge-actions-jobs = Jobs
+azforge-actions-no-runs = No workflow has run yet.
+azforge-actions-no-jobs = This run has no jobs.
+azforge-run-subline = { $name } - { $actor }, { $when }
+azforge-run-passed = Passed
+azforge-run-failed = Failed
+azforge-run-timed-out = Timed out
+azforge-run-action-required = Needs you
+azforge-run-queued = Waiting
+azforge-run-running = Running
+azforge-run-skipped = Skipped
+azforge-run-cancelled = Cancelled
+azforge-log-none = No job is selected.
+azforge-log-expired = The host no longer keeps the log of this job.
+azforge-log-cut = The log is longer than what is shown here. The rest is left out.
+
+## The tabs of a pull request
+azforge-pr-tab-conversation = Conversation
+azforge-pr-tab-commits = Commits
+azforge-pr-tab-checks = Checks
+azforge-pr-tab-files = Files changed
+azforge-commits-by = { $author } committed { $when }
+azforge-commits-none = This change has no commits.
+azforge-commits-cut = Only the first commits are shown.
+azforge-checks-none = No check has run on the latest commit.
+azforge-files-none = No file changed.
+azforge-files-summary = { $count -> [one] 1 file *[other] { $count } files }  +{ $add } -{ $del }
+azforge-files-viewed = Viewed
+azforge-files-renamed = { $from } to { $to }
+azforge-files-no-diff = No diff is shown for this file. It may be binary, or too large.
+azforge-files-diff-cut = The diff of this file is longer than what is shown. The rest is left out.
+azforge-files-cut = Only the first { $count } files are shown.
+azforge-thread-outdated = Outdated: the code it is about has changed
+azforge-thread-resolved = Resolved

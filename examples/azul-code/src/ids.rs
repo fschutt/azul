@@ -7,6 +7,9 @@ use azul::str::String as AzString;
 
 /// The code view of the file in front.
 pub const EDITOR: AzString = AzString::from_const_str("__azcode_editor");
+/// The code view of the pane that does not have the focus (the focused pane has [`EDITOR`], whichever side it is on).
+pub const BREADCRUMBS_OTHER: AzString = AzString::from_const_str("__azcode_breadcrumbs-other");
+pub const EDITOR_OTHER: AzString = AzString::from_const_str("__azcode_editor-other");
 /// The explorer's tree.
 pub const EXPLORER: AzString = AzString::from_const_str("__azcode_explorer");
 /// The explorer's Refresh button (in the side bar's title row).
@@ -234,6 +237,15 @@ pub fn change(i: usize) -> AzString {
     AzString::from(format!("__azcode_change-{i}"))
 }
 
+/// Repository `i` of the source control view's list of repositories.
+#[must_use]
+pub fn repo(i: usize) -> AzString {
+    AzString::from(format!("__azcode_repo-{i}"))
+}
+
+/// The row of the source control view that goes back to the list of repositories.
+pub const GIT_BACK: AzString = AzString::from_const_str("__azcode_git-back");
+
 /// Task `i` of the run view's list.
 #[must_use]
 pub fn task(i: usize) -> AzString {
@@ -280,6 +292,8 @@ pub const SETTING_META: AzString = AzString::from_const_str("__azcode_setting-me
 /// The settings page's choice of clearing tabs on save.
 pub const SETTING_UNTABIFY: AzString = AzString::from_const_str("__azcode_setting-untabify");
 pub const SETTING_FORMAT_ON_SAVE: AzString = AzString::from_const_str("__azcode_setting-format-on-save");
+/// The settings page's choice of the editing aids.
+pub const SETTING_EDIT_AIDS: AzString = AzString::from_const_str("__azcode_setting-edit-aids");
 
 #[cfg(test)]
 #[path = "ids_test.rs"]

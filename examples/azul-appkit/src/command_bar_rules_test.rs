@@ -179,20 +179,6 @@ fn an_unknown_name_shows_a_line_and_enter_does_nothing() {
 }
 
 #[test]
-fn escape_closes_the_popup_then_clears_the_bar_then_gives_the_keyboard_back() {
-    let ctx = ctx();
-    let mut bar = BarState::default();
-    bar.set_text("/bo", &ctx);
-    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Redraw);
-    assert!(!bar.popup_open(), "the popup is closed");
-    assert_eq!(bar.text(), "/bo", "the text stays");
-    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Clear);
-    assert_eq!(bar.text(), "");
-    assert_eq!(bar.mode(), Mode::Search);
-    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Blur);
-}
-
-#[test]
 fn escape_in_a_search_clears_it_and_the_next_one_blurs() {
     let ctx = ctx();
     let mut bar = BarState::default();
@@ -578,4 +564,111 @@ fn the_nine_rows_of_a_short_window_scroll_inside_the_cap() {
     assert_eq!(popup_height(30, ROW_PX_PHONE, Some(room)), 300.0, "the list scrolls in 300 px");
     assert_eq!(popup_height(30, ROW_PX_DESKTOP, Some(room)), 9.0 * 28.0 + 8.0, "a desktop's nine rows are 260 and fit");
     assert_eq!(popup_height(3, ROW_PX_DESKTOP, Some(room)), 3.0 * 28.0 + 8.0, "few rows keep their own height");
+}
+
+/// A bar with the word `word` typed and an app that lists `listed` rows of `total` for it in a popover.
+fn bar_with_results(word: &str, listed: usize, total: usize) -> (BarState, Ctx<'static>) {
+    let ctx = ctx();
+    let mut bar = BarState::default();
+    bar.set_text(word, &ctx);
+    bar.set_results(listed, total, true);
+    (bar, ctx)
+}
+
+#[test]
+fn a_word_typed_in_the_bar_shows_the_results_popover_when_the_app_offers_one() {
+    let ctx = ctx();
+    let mut bar = BarState::default();
+    bar.set_text("notes", &ctx);
+    assert!(!bar.results_open(), "an app that lists no results has no popover, and Enter steps as it did");
+    assert_eq!(bar.press(Key::Enter, &ctx), Effect::Step { forward: true });
+    bar.set_results(3, 3, true);
+    assert!(bar.results_open());
+    assert!(!bar.popup_open(), "the popover is no command popup");
+    bar.set_text("", &ctx);
+    assert!(!bar.results_open(), "an empty bar has no results");
+    bar.set_text("/bold", &ctx);
+    assert!(!bar.results_open(), "a command line has none either");
+    bar.set_text("notes", &ctx);
+    bar.set_results(3, 3, false);
+    assert!(!bar.results_open(), "an app whose own view shows the results offers no popover");
+}
+
+#[test]
+fn the_arrows_move_in_the_results_and_wrap_with_the_show_all_row_last() {
+    let (mut bar, ctx) = bar_with_results("notes", 3, 12);
+    assert_eq!(bar.result_rows(), 4, "three rows and the row that shows all twelve");
+    assert_eq!(bar.result_row(), 0);
+    assert_eq!(bar.press(Key::Down, &ctx), Effect::Redraw);
+    assert_eq!(bar.result_row(), 1);
+    assert_eq!(bar.press(Key::End, &ctx), Effect::Redraw);
+    assert_eq!(bar.result_row(), 3, "the last row is Show all");
+    assert_eq!(bar.press(Key::Down, &ctx), Effect::Redraw);
+    assert_eq!(bar.result_row(), 0, "down from the last wraps to the first");
+    assert_eq!(bar.press(Key::Up, &ctx), Effect::Redraw);
+    assert_eq!(bar.result_row(), 3, "up from the first wraps to the last");
+    assert_eq!(bar.press(Key::PageUp, &ctx), Effect::Redraw);
+    assert_eq!(bar.result_row(), 0);
+}
+
+#[test]
+fn the_show_all_row_is_there_whenever_something_was_found() {
+    let (bar, _ctx) = bar_with_results("notes", 3, 3);
+    assert_eq!(bar.result_rows(), 4, "the view with the columns and the filters is one row away, also for three results");
+    let (bar, _ctx) = bar_with_results("notes", 0, 0);
+    assert_eq!(bar.result_rows(), 0, "nothing found: no row, Enter opens the view anyway");
+}
+
+#[test]
+fn enter_goes_to_the_highlighted_result_and_the_last_row_shows_all() {
+    let (mut bar, ctx) = bar_with_results("notes", 3, 12);
+    assert_eq!(bar.press(Key::Enter, &ctx), Effect::OpenResult { row: 0 });
+    bar.press(Key::Down, &ctx);
+    bar.press(Key::Down, &ctx);
+    assert_eq!(bar.press(Key::Enter, &ctx), Effect::OpenResult { row: 2 });
+    bar.press(Key::Down, &ctx);
+    assert_eq!(bar.result_row(), 3);
+    assert_eq!(bar.press(Key::Enter, &ctx), Effect::ShowAll, "the row after the results shows them all");
+    assert_eq!(bar.press(Key::ShiftEnter, &ctx), Effect::ShowAll, "Shift and Enter show all from any row");
+}
+
+#[test]
+fn a_search_that_found_nothing_opens_the_own_view_on_enter() {
+    let (mut bar, ctx) = bar_with_results("zzz", 0, 0);
+    assert_eq!(bar.result_rows(), 0);
+    assert_eq!(bar.press(Key::Down, &ctx), Effect::Pass, "no rows, no arrows");
+    assert_eq!(bar.press(Key::Enter, &ctx), Effect::ShowAll, "the view says what to try instead");
+}
+
+#[test]
+fn escape_puts_the_results_away_with_the_text_and_the_next_escape_gives_the_keyboard_back() {
+    let (mut bar, ctx) = bar_with_results("notes", 3, 3);
+    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Clear);
+    assert_eq!(bar.text(), "");
+    assert_eq!(bar.press(Key::Escape, &ctx), Effect::Blur, "two presses leave the bar, as a console does");
+}
+
+#[test]
+fn a_press_outside_hides_the_results_until_the_text_changes() {
+    let (mut bar, ctx) = bar_with_results("notes", 3, 3);
+    bar.close_popup();
+    assert!(!bar.results_open());
+    assert!(bar.text() == "notes", "the text stays");
+    bar.set_text("notes.", &ctx);
+    assert!(bar.results_open(), "a new letter shows them again");
+}
+
+#[test]
+fn the_highlight_goes_back_to_the_first_result_with_every_letter_and_stays_inside_the_rows() {
+    let (mut bar, ctx) = bar_with_results("not", 5, 5);
+    bar.press(Key::End, &ctx);
+    assert_eq!(bar.result_row(), 5, "the last row is Show all");
+    bar.set_text("note", &ctx);
+    assert_eq!(bar.result_row(), 0);
+    bar.highlight_result(3);
+    assert_eq!(bar.result_row(), 3);
+    bar.set_results(2, 2, true);
+    assert_eq!(bar.result_row(), 2, "fewer rows than the highlight: it moves to the last (Show all)");
+    bar.highlight_result(9);
+    assert_eq!(bar.result_row(), 2, "a row that is not listed is not highlighted");
 }

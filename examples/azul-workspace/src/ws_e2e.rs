@@ -26,7 +26,8 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Drafts, DriftLook, Lines, Services, Sheet, Ws},
-    ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT},
+    ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_CF_TOKEN, SAMPLE_FINGERPRINT},
+    ws_actions::{self, Act, Effect},
     ws_jobs::{self, WsJob},
     ws_nav::Section,
     ws_onboard::Transient,
@@ -41,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 45] = [
+pub(crate) static SCENES: [&str; 53] = [
     "overview",
     "servers",
     "server-detail",
@@ -53,6 +54,9 @@ pub(crate) static SCENES: [&str; 45] = [
     "names-checklist-unknown",
     "names-own-servers",
     "names-wrong-line",
+    "names-cloudflare",
+    "names-cloudflare-conflict",
+    "names-cloudflare-done",
     "advanced-table",
     "advanced-zone",
     "mail-people",
@@ -70,11 +74,16 @@ pub(crate) static SCENES: [&str; 45] = [
     "sheet-connect",
     "sheet-lines",
     "sheet-zone",
+    "sheet-check",
     "sheet-password",
     "onboarding-1",
     "onboarding-2",
     "onboarding-3",
     "onboarding-4",
+    "onboarding-4-list",
+    "onboarding-4-unknown",
+    "onboarding-4-name",
+    "onboarding-4-waiting",
     "onboarding-5",
     "onboarding-6",
     "onboarding-7",
@@ -99,6 +108,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Key => "key",
         Sheet::Connect { .. } => "connect",
         Sheet::Text { .. } => "text",
+        Sheet::Check { .. } => "check",
         Sheet::Password { .. } => "password",
     }
 }
@@ -142,6 +152,62 @@ fn discover(ws: &mut Ws, domain: &str) {
     ws_jobs::apply(ws, answer);
 }
 
+/// A press of a button as the window handles it, with the work done at once and its answers kept.
+fn press(ws: &mut Ws, act: Act) {
+    let mut queue: Vec<WsJob> = ws_actions::reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).collect();
+    // an answer may ask for more work (the lines read back after they were written)
+    while let Some(job) = queue.pop() {
+        let answer = ws_jobs::run(job, &ws.limits);
+        ws.running = ws.running.saturating_sub(1);
+        let next = ws_jobs::apply(ws, answer);
+        ws.running += next.jobs.len();
+        queue.extend(next.jobs);
+    }
+    ws.busy = None;
+}
+
+/// The names page of a domain at Cloudflare as a first release has it: no signing service, so no
+/// one-click button, and the page offers the key.
+fn cloudflare_page(ws: &mut Ws) {
+    reset(ws, admin_model::sample());
+    ws.services.signer = None;
+    discover_all(ws);
+    ws.open_section(Section::Domains);
+    ws.tab = 1;
+    ws.domain_open = Some(CASE_CONNECT.to_string());
+}
+
+/// Page 4 with nothing typed and nothing looked up.
+fn address_page_empty(ws: &mut Ws) {
+    onboarding_at(ws, Page::WebAddress);
+    ws.onboard = Transient::default();
+    ws.drafts.domain.clear();
+}
+
+/// Checks the names, one after the other, as the page does when the button is pressed.
+fn check_names(ws: &mut Ws, names: &[&str]) {
+    for name in names {
+        ws.drafts.idea = (*name).to_string();
+        press(ws, Act::CheckName);
+    }
+}
+
+/// The look at `domain` as "Check now" shows it once the answer is in: the sample DNS holds the
+/// first `found` lines, the worker's job is run at once, and the answer says it came `seconds_ago`.
+fn look(ws: &mut Ws, domain: &str, found: usize, seconds_ago: u64) {
+    ws.services.sample_dns = Some(found);
+    for effect in crate::ws_actions::reduce(ws, crate::ws_actions::Act::LookNow(domain.to_string())) {
+        if let crate::ws_actions::Effect::Job(job) = effect {
+            let answer = ws_jobs::run(*job, &ws.limits);
+            ws.running = ws.running.saturating_sub(1);
+            ws_jobs::apply(ws, answer);
+        }
+    }
+    ws.busy = None;
+    let at = azul_appkit::update::unix_now().saturating_sub(seconds_ago);
+    ws.domain_view(domain).looked_at = at;
+}
+
 /// Discovers every domain of the workspace.
 fn discover_all(ws: &mut Ws) {
     let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
@@ -178,6 +244,7 @@ fn made_key() -> KeyRef {
         algorithm: "ssh-ed25519".to_string(),
         public_line: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo azlin-workspace".to_string()),
         fingerprint: Some("SHA256:Gk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo".to_string()),
+        key_id: None,
         generated: true,
     }
 }
@@ -212,8 +279,7 @@ fn with_trouble(ws: &mut Ws) {
 /// The first setup on `page`, with what the pages before it would have kept.
 #[allow(clippy::too_many_lines)] // one match: a page, its state
 fn onboarding_at(ws: &mut Ws, page: Page) {
-    let mut start = Workspace::default();
-    start.onboarding = Onboarding { page, furthest: page, goal: Some(Goal::Mail), ..Onboarding::default() };
+    let mut start = Workspace { onboarding: Onboarding { page, furthest: page, goal: Some(Goal::Mail), ..Onboarding::default() }, ..Workspace::default() };
     if page <= Page::Goal {
         start.onboarding.goal = None;
     }
@@ -284,7 +350,8 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
-        ws.onboard.quick = crate::ws_onboard::Quick::Good(Words::new("azworkspace-ob-quick-address-provider").arg("provider", "Cloudflare"));
+        // "Look it up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
+        press(ws, Act::QuickAddress);
     }
     if page == Page::FirstAddress {
         ws.drafts.first_address = "anna".to_string();
@@ -357,8 +424,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             reset(ws, admin_model::sample());
             add_case(ws, CASE_OWN_NS, 5);
             ws.domain_view(CASE_OWN_NS).advanced = true;
-            ws.domain_view(CASE_OWN_NS).looked_at = 1_800_000_120;
-            ws.domain_view(CASE_OWN_NS).answered = vec![("ns1.ownns.example".to_string(), true), ("ns2.ownns.example".to_string(), true)];
+            look(ws, CASE_OWN_NS, 5, 12);
             ws.open_section(Section::Domains);
             ws.tab = 1;
             ws.domain_open = Some(CASE_OWN_NS.to_string());
@@ -375,6 +441,13 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.tab = 1;
             ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
         }
+        "names-cloudflare" => cloudflare_page(ws),
+        "names-cloudflare-conflict" | "names-cloudflare-done" => {
+            cloudflare_page(ws);
+            ws.drafts.cf_token = SAMPLE_CF_TOKEN.to_string();
+            press(ws, Act::CfCheck(CASE_CONNECT.to_string()));
+            press(ws, Act::CfWrite { domain: CASE_CONNECT.to_string(), replace: name == "names-cloudflare-done" });
+        }
         "advanced-table" | "advanced-zone" => {
             reset(ws, admin_model::sample());
             add_case(ws, CASE_NO_TEMPLATE, 3);
@@ -382,6 +455,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let view = ws.domain_view(CASE_NO_TEMPLATE);
             view.advanced = true;
             view.lines = if zone { Lines::Zone } else { Lines::Table };
+            look(ws, CASE_NO_TEMPLATE, 2, 12);
             ws.open_section(Section::Domains);
             ws.tab = 1;
             ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
@@ -473,15 +547,43 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.domain_view(CASE_NO_TEMPLATE).advanced = true;
             let records = ws.workspace.domain(CASE_NO_TEMPLATE).map(|d| d.records.clone()).unwrap_or_default();
             ws.sheet = if name == "sheet-lines" {
-                Sheet::Text { title: "azworkspace-adv-sheet-lines", text: crate::ws_dns::table_text(&records), name: CASE_NO_TEMPLATE.to_string() }
+                Sheet::Text { title: "azworkspace-adv-sheet-lines", text: crate::ws_dns::table_text(CASE_NO_TEMPLATE, &records), name: CASE_NO_TEMPLATE.to_string() }
             } else {
                 Sheet::Text { title: "azworkspace-adv-sheet-zone", text: crate::ws_dns::zone_file(CASE_NO_TEMPLATE, &records), name: CASE_NO_TEMPLATE.to_string() }
             };
+        }
+        "sheet-check" => {
+            reset(ws, admin_model::sample());
+            add_case(ws, CASE_NO_TEMPLATE, 3);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
+            ws.domain_view(CASE_NO_TEMPLATE).advanced = true;
+            look(ws, CASE_NO_TEMPLATE, 2, 12);
+            ws.sheet = Sheet::Check { domain: CASE_NO_TEMPLATE.to_string() };
         }
         "sheet-password" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Mail);
             ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string() };
+        }
+        "onboarding-4-list" => address_page_empty(ws),
+        "onboarding-4-unknown" => {
+            address_page_empty(ws);
+            ws.drafts.domain = CASE_UNKNOWN.to_string();
+            press(ws, Act::QuickAddress);
+        }
+        "onboarding-4-name" => {
+            address_page_empty(ws);
+            press(ws, Act::NoDomain);
+            check_names(ws, &["my-mail.com", "my-mail.dev", "my-mail.de", "my-mail.org"]);
+        }
+        "onboarding-4-waiting" => {
+            address_page_empty(ws);
+            press(ws, Act::NoDomain);
+            check_names(ws, &["my-mail.org"]);
+            press(ws, Act::Bought("my-mail.org".to_string()));
+            press(ws, Act::WaitLook);
         }
         "onboarding-welcome-back" => {
             onboarding_at(ws, Page::Fingerprint);
@@ -499,7 +601,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
-            _ => return Err(format!("no scene named {other}")),
+            _ => return Err(format!("no scene named {other}; the scenes are {}", SCENES.join(", "))),
         },
     }
     Ok(())
@@ -542,6 +644,13 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "to_look_at": crate::ws_lines::to_look_at(&ws.lines()),
         "running": ws.running,
         "notice": ws.notice.as_ref().map(|w| w.key.clone()),
+        "picker_mode": format!("{:?}", ws.onboard.picker.mode).to_ascii_lowercase(),
+        "picked": match ws.onboard.picker.pick {
+            Some(crate::ws_picker::Pick::Provider(id)) => id,
+            Some(crate::ws_picker::Pick::Advanced) => "advanced",
+            None => "none",
+        },
+        "names_checked": ws.onboard.picker.names.len(),
         "sample_dns": ws.services.sample_dns,
     })
     .to_string()
@@ -571,7 +680,7 @@ static OPS: [Op; 3] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, names_checked, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
 ];

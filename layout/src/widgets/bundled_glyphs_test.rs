@@ -7,8 +7,9 @@
 //! icon font (`Dom::create_icon`: its code points are private-use ones, the icon font's) or with a character the UI face has
 //! (`text3::ui_fonts::eb_garamond_ranges`: Latin-1, the typographic punctuation, `↑` `↓` `−`).
 //!
-//! The sweep covers the text of the DOM of every widget with its defaults (`all_widget_doms_for_lint`) and the variants that write a
-//! symbol: the sorted header of a table, the side panel of a wizard.
+//! The sweep covers the text of the DOM of every widget with its defaults (`all_widget_doms_for_lint`) and the variant that writes a
+//! symbol: the side panel of a wizard. The sort arrow of a table header is an icon, and `data_table_tests` holds that the header's text is
+//! the title alone.
 
 use azul_core::dom::{Dom, NodeType};
 
@@ -98,22 +99,8 @@ fn the_side_panel_of_a_wizard_marks_its_steps_with_icons() {
     // One icon for each step, none of them text.
     let mut marks = Vec::new();
     icons(&dom, &mut marks);
-    for wanted in ["check", "circle", "radio_button_unchecked"] {
+    for wanted in ["check", "fiber_manual_record", "radio_button_unchecked"] {
         assert!(marks.iter().any(|m| m == wanted), "no `{wanted}` mark among {marks:?}");
-    }
-}
-
-#[test]
-fn the_sort_arrows_of_a_table_header_are_characters_the_ui_face_has() {
-    use crate::widgets::data_table::{header_label, DataTableSortDirection};
-
-    let ranges = eb_garamond_ranges();
-    for direction in [DataTableSortDirection::Ascending, DataTableSortDirection::Descending] {
-        for keys in [1, 3] {
-            let label = header_label("Amount", Some((0, direction)), keys);
-            let undrawn: Vec<char> = label.chars().filter(|c| !drawn_by_bundled_faces(*c, &ranges)).collect();
-            assert!(undrawn.is_empty(), "{label:?} holds characters no bundled face draws: {undrawn:?}");
-        }
     }
 }
 

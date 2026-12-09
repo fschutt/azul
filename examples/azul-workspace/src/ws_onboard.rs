@@ -22,6 +22,8 @@ pub(crate) enum Quick {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Transient {
     pub(crate) quick: Quick,
+    /// "Who looks after your domain?": what page 4 found and which way it is on.
+    pub(crate) picker: crate::ws_picker::Picker,
 }
 
 /// The key of the title of a page.

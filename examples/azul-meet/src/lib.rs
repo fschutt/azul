@@ -2882,7 +2882,7 @@ fn launch_look() -> (azul_appkit::Theme, azul_appkit::ModePref) {
 /// participant's state.
 fn apply_launch_args(s: &mut MeetState) {
     if launch_args().screen == args::Screen::Settings {
-        kit::open_settings(&s.kit, None);
+        kit::open_settings(&s.kit, launch_args().kit.category.as_deref());
     }
     let prefs = kit_prefs(&s.kit);
     s.quality = prefs.quality.min(QUALITY_CAPS.len() - 1);

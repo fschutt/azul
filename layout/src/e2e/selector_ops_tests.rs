@@ -369,6 +369,33 @@ fn deleting_the_first_child_keeps_the_siblings_after_it_in_the_tree() {
 }
 
 #[test]
+fn a_child_inserted_after_the_only_child_was_deleted_is_laid_out() {
+    // The flat hierarchy derives a parent's first child as `id + 1`. The only child of `#panel` was deleted, and the tombstone
+    // stayed at `id + 1` with no sibling: the node inserted under `#panel` next sat at the end of the arrays, behind a parent whose
+    // walk ended at the tombstone, and had no box (`get_node_rect` answered null, `mouse_move` said "no box").
+    let steps = vec![
+        serde_json::json!({ "op": "mount", "html": [
+            "<div id=\"root\"><div id=\"tabs\"></div><div id=\"panel\"><div id=\"pane-a\" class=\"pane\"></div></div></div>"
+        ], "css": ["html, body { margin: 0; padding: 0; }", "#root { width: 400px; height: 300px; }",
+                   "#tabs { width: 400px; height: 40px; }", "#panel { width: 400px; height: 260px; }",
+                   ".pane { width: 400px; height: 260px; }"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "delete_node", "selector": "#pane-a" }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "insert_node", "parent_selector": "#panel", "node_type": "div",
+                            "id": "pane-b", "classes": ["pane"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "get_node_rect", "node_id": "#pane-b" }),
+        serde_json::json!({ "op": "assert_response", "path": "result.y", "at_least": 39.5, "at_most": 40.5 }),
+        serde_json::json!({ "op": "assert_response", "path": "result.width", "at_least": 399.5, "at_most": 400.5 }),
+        serde_json::json!({ "op": "assert_response", "path": "result.height", "at_least": 259.5, "at_most": 260.5 }),
+        serde_json::json!({ "op": "assert_not_exists", "selector": "#pane-a" }),
+        serde_json::json!({ "op": "assert_node_count", "selector": "#panel > .pane", "expected": 1 }),
+    ];
+    assert_passes(&run("insert_after_the_only_child_was_deleted", false, steps));
+}
+
+#[test]
 fn deleting_a_node_clears_the_ids_of_everything_that_hung_below_it_at_once() {
     // The tombstone is the node AND its subtree, and the next step reads the state after the change: node 3 is `#first`, a child of
     // the deleted `#list`, and answers no `id` any more (`null`) - without a `wait_frame` in between.

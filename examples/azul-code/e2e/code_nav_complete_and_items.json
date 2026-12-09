@@ -1,0 +1,148 @@
+[
+  {
+    "name": "azul_code_nav_complete_word_and_item_edges",
+    "description": "AzCode: Go to Start / End of Item moves the caret to the first and the last line of the function it is in, and Complete Word finishes the word before the caret from the open text.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "azcode_command",
+        "command": "open-sample"
+      },
+      {
+        "op": "azcode_wait_index"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.index",
+        "equals": "ready"
+      },
+      {
+        "op": "azcode_open",
+        "key": "src/main.rs"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.file",
+        "equals": "src/main.rs"
+      },
+      {
+        "op": "azcode_open",
+        "key": "src/lib.rs"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "azcode_caret",
+        "line": 12,
+        "column": 20
+      },
+      {
+        "op": "azcode_command",
+        "command": "item-start"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.line",
+        "equals": 10
+      },
+      {
+        "op": "assert_response",
+        "path": "result.column",
+        "equals": 4
+      },
+      {
+        "op": "azcode_caret",
+        "line": 12,
+        "column": 20
+      },
+      {
+        "op": "azcode_command",
+        "command": "item-end"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.line",
+        "equals": 15
+      },
+      {
+        "op": "azcode_set_text",
+        "text": "pub enum Shape {}\nstruct ShapeList;\nfn f() { Sha"
+      },
+      {
+        "op": "azcode_caret",
+        "line": 2,
+        "column": 12
+      },
+      {
+        "op": "azcode_command",
+        "command": "complete-word"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.line_text",
+        "equals": "fn f() { ShapeList"
+      },
+      {
+        "op": "azcode_command",
+        "command": "complete-word"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.line_text",
+        "equals": "fn f() { Shape"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.line",
+        "equals": 2
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -1,14 +1,17 @@
 //! What AzCode says about its own work, for the bottom panel's two lists: the PROBLEMS (a file that
 //! could not be read or saved, a folder that could not be listed or searched, a terminal that would
 //! not start) and the OUTPUT (what AzCode did: a folder opened, a file saved, a search run, a task
-//! typed into the terminal). There is no language server in the tree to find problems in the code:
-//! these are the problems of the workspace's operations, and each names its file when it has one, so
-//! a click opens it. Plain Rust; both lists are capped and a cap is told, never a crash.
+//! typed into the terminal). The problems of the code are the errors and the warnings of the last run of a
+//! tool (`cargo check`, `go vet`): each run replaces those of the one before. Each problem names its file
+//! (and its line, for a place of a run) when it has one, so a click opens it. Plain Rust; both lists are
+//! capped and a cap is told, never a crash.
 
 use std::collections::VecDeque;
 
 /// The most problems kept (the oldest go).
 pub const MAX_PROBLEMS: usize = 200;
+/// The most places of a run the list keeps (the rest are counted as let go).
+pub const MAX_RUN_PROBLEMS: usize = 150;
 /// The most lines of output kept (the oldest go).
 pub const MAX_OUTPUT: usize = 1000;
 /// A line or a message is cut to this many characters.
@@ -53,6 +56,10 @@ pub struct Problem {
     pub file: Option<String>,
     /// The line in it (counted from 0), when the problem has one.
     pub line: Option<usize>,
+    /// The column in it (counted from 0), when the problem has one.
+    pub column: Option<usize>,
+    /// A place a run of a tool found (cargo, go): the next run's places take the place of these.
+    pub from_run: bool,
 }
 
 /// The two lists, and how many entries each has let go of at its cap (the panel says so under the list).
@@ -85,10 +92,32 @@ impl Diagnostics {
             message: tidy(message),
             file: file.map(str::to_string),
             line,
+            column: None,
+            from_run: false,
         };
         self.say(&problem.message);
         self.problems.retain(|p| *p != problem);
         self.problems.push(problem);
+        if self.problems.len() > MAX_PROBLEMS {
+            let extra = self.problems.len() - MAX_PROBLEMS;
+            self.problems.drain(..extra);
+            self.dropped_problems = self.dropped_problems.saturating_add(extra);
+        }
+    }
+
+    /// The places a run of a tool found (errors and warnings, in the order the run printed them) take the place of
+    /// those the run before it found; the problems of the workspace's operations stay. More than
+    /// [`MAX_RUN_PROBLEMS`] are cut and counted.
+    pub fn replace_run_problems(&mut self, found: Vec<Problem>) {
+        self.problems.retain(|p| !p.from_run);
+        let kept = found.len().min(MAX_RUN_PROBLEMS);
+        self.dropped_problems = self.dropped_problems.saturating_add(found.len() - kept);
+        // The list shows the newest first: the first place the run printed goes in last.
+        for mut problem in found.into_iter().take(kept).rev() {
+            problem.message = tidy(&problem.message);
+            problem.from_run = true;
+            self.problems.push(problem);
+        }
         if self.problems.len() > MAX_PROBLEMS {
             let extra = self.problems.len() - MAX_PROBLEMS;
             self.problems.drain(..extra);
@@ -161,3 +190,7 @@ impl Diagnostics {
 #[cfg(test)]
 #[path = "diagnostics_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "diagnostics_run_test.rs"]
+mod run_tests;

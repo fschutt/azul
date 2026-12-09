@@ -17,17 +17,22 @@ use azul::{
 };
 use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, StepStatus, Workspace},
+    advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Level},
-    dns::Kind,
-    dns_records::{self, Expected, MailSpec, State},
-    domain_connect::{self, ApplyRequest, Discovery, Route, Service},
+    cloudflare::{Cloudflare, Endpoints, Written, Zone},
+    dns_writer::{CloudflareWriter, DnsWriter, Wanted},
+    dns_records::{Expected, MailSpec, State},
+    domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
+    domain_facts::{self, Availability, DomainFacts, WaitStep},
     drift,
     limits::Limits,
+    rdap::{Bootstrap, Rdap},
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, Given, KeyRef},
-    stalwart_plan::{self, CheckReport, Spec, StepId},
-    stalwart_ssh::{self, Event, HostCheck, Resume, Resumed},
+    stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
+    stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
     words::Words,
+    zone_net::CheckSource,
 };
 
 use crate::{
@@ -36,14 +41,28 @@ use crate::{
 };
 
 /// One piece of work.
+#[derive(Clone)]
 pub(crate) enum WsJob {
     /// Write the workspace to `dir`.
     Save { dir: PathBuf, workspace: Box<Workspace> },
     /// Find out who looks after the names of `domain` and whether the provider takes our lines.
     Discover { domain: String, services: Services },
-    /// Read the lines of `domain` back from DNS. `name_servers` are asked each one by itself
-    /// (`Some`), or the public resolvers are asked (`None`).
-    Look { domain: String, records: Vec<Expected>, name_servers: Option<Vec<String>>, services: Services },
+    /// Look up who keeps the DNS of the domain the user typed and who sold it (`typed` is what was
+    /// asked, lower case, so that an answer that comes late can be told from the field).
+    Identify { typed: String, services: Services },
+    /// Ask whether a name the user would like looks free.
+    Available { name: String, services: Services },
+    /// One look of the waiting screen at a name that was bought.
+    Wait { name: String, services: Services },
+    /// Check a key at Cloudflare: it works, and the domain is in its account. The key is in this
+    /// job and nowhere else; the job prints no more than its name.
+    CfCheck { domain: String, token: Secret, services: Services },
+    /// Write the lines at Cloudflare (`replace`: also the lines of the user's that are in the way).
+    CfWrite { domain: String, token: Secret, records: Vec<Expected>, replace: bool, services: Services },
+    /// Read the lines of `domain` back from DNS: `source` says whom to ask (the zone's own name
+    /// servers, each one by itself, a public resolver, or a server the user named), `ptr` the
+    /// reverse name of the mail server to look at too.
+    Look { domain: String, records: Vec<Expected>, source: CheckSource, ptr: Option<PtrSpec>, services: Services },
     /// Make the link that has the provider add the lines of `domain` (signed by the signing service).
     ApplyLink { domain: String, discovery: Box<Discovery>, spec: MailSpec, services: Services },
     /// Write `text` to `path`.
@@ -60,6 +79,9 @@ pub(crate) enum WsJob {
     HostCheck { server: String, target: Target, services: Services },
     /// Put the mail program on the server: what is not there yet is done, what is there is left.
     Install { server: String, target: Target, domain: String, install: Box<Install>, services: Services },
+    /// Look at the running mail server: from inside (service, ports, disk, certificate) and from here
+    /// (whether the mail ports answer). It changes nothing.
+    Health { server: String, target: Target, domain: String, services: Services },
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -72,6 +94,11 @@ impl WsJob {
         match self {
             WsJob::Save { .. } => "save",
             WsJob::Discover { .. } => "discover",
+            WsJob::Identify { .. } => "identify",
+            WsJob::Available { .. } => "available",
+            WsJob::Wait { .. } => "wait",
+            WsJob::CfCheck { .. } => "cf-check",
+            WsJob::CfWrite { .. } => "cf-write",
             WsJob::Look { .. } => "look",
             WsJob::ApplyLink { .. } => "apply-link",
             WsJob::SaveText { .. } => "save-text",
@@ -81,6 +108,7 @@ impl WsJob {
             WsJob::PinHostKey { .. } => "pin-host-key",
             WsJob::HostCheck { .. } => "host-check",
             WsJob::Install { .. } => "install",
+            WsJob::Health { .. } => "health",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
         }
@@ -99,24 +127,39 @@ impl PartialEq for WsJob {
     }
 }
 
+/// What a look at the steps of an install found: one report per step, or why a step could not be looked at.
+pub(crate) type StepReports = Vec<(StepId, Result<CheckReport, Words>)>;
+
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum WsResult {
     Saved(Result<(), Words>),
     Discovered { domain: String, result: Result<Discovery, Words>, can_sign: bool },
-    Looked { domain: String, records: Vec<Expected>, answered: Vec<(String, bool)>, at: u64 },
+    /// Who keeps the DNS of what was typed, and who sold it.
+    Identified { typed: String, result: Result<Box<DomainFacts>, Words> },
+    /// Whether a name looks free.
+    Available { result: Result<Box<Availability>, Words> },
+    /// One look at a name that was bought.
+    Waited { result: Result<Box<WaitStep>, Words>, at: u64 },
+    /// What the check of the key at Cloudflare found.
+    CfChecked { domain: String, result: Result<Zone, Words> },
+    /// What was written at Cloudflare.
+    CfWritten { domain: String, result: Result<Written, Words> },
+    Looked { domain: String, records: Vec<Expected>, view: Box<AdvancedView>, at: u64 },
     ApplyLink { domain: String, result: Result<String, Words> },
     TextSaved(Result<PathBuf, Words>),
     KeyReady(Result<KeyRef, Words>),
     HostScanned { server: String, result: Result<HostTrust, Words> },
     HostPinned { server: String, fingerprint: String, result: Result<(), Words> },
     HostChecked { server: String, result: Result<HostCheck, Words>, at: u64 },
+    /// The look at the running server ended.
+    Healthy { server: String, result: Result<Box<Health>, Words>, at: u64 },
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
     Installed { server: String, domain: String, install: Box<Install>, result: Result<Box<(HostCheck, Resumed)>, Words> },
     /// The look at the install ended.
-    InstallLooked { server: String, domain: String, result: Result<Vec<(StepId, Result<CheckReport, Words>)>, Words>, at: u64 },
+    InstallLooked { server: String, result: Result<StepReports, Words>, at: u64 },
     /// One step was done again.
     StepApplied { server: String, step: StepId, result: Result<StepStatus, Words> },
 }
@@ -145,69 +188,21 @@ fn now() -> u64 {
     azul_appkit::update::unix_now()
 }
 
-/// The addresses of the name servers, asked of the public resolvers: the servers of a zone are
-/// named, and a name server is asked at its address.
-fn addresses_of(services: &Services, name_servers: &[String]) -> Vec<(String, Vec<String>)> {
-    let dns = services.discovery_dns();
-    name_servers
-        .iter()
-        .map(|name| {
-            // a server typed as an address is asked at that address
-            if name.parse::<std::net::IpAddr>().is_ok() {
-                return (name.clone(), vec![name.clone()]);
-            }
-            let mut found = Vec::new();
-            for kind in [Kind::A, Kind::Aaaa] {
-                if let Ok(mut values) = dns.lookup(name, kind) {
-                    found.append(&mut values);
-                }
-            }
-            (name.clone(), found)
-        })
-        .collect()
-}
-
-/// Whether a look gave any verdict: at least one line that is not "could not ask".
-fn answered(records: &[Expected]) -> bool {
-    records.iter().any(|r| r.state != State::CouldNotAsk)
-}
-
-fn rank(state: &State) -> u8 {
-    match state {
-        State::CouldNotAsk => 0,
-        State::Waiting => 1,
-        State::Missing => 2,
-        State::Wrong(_) => 3,
-        State::Found => 4,
+/// The records with the states a look found: every record row of the view says how its line stands.
+/// The rows are in the order of the records; the reverse name, when asked, comes last and is no record.
+fn states_from(records: &[Expected], view: &AdvancedView) -> Vec<Expected> {
+    let mut out = records.to_vec();
+    for (record, row) in out.iter_mut().zip(view.rows.iter().filter(|r| r.kind == RowKind::Record)) {
+        record.state = match row.state.key.as_str() {
+            "azworkspace-adv-state-found" => State::Found,
+            "azworkspace-adv-state-missing" => State::Missing,
+            "azworkspace-adv-state-wrong" => State::Wrong(row.state.get("found").unwrap_or_default().to_string()),
+            "azworkspace-adv-state-needs-change" => State::Wrong(row.old_lines.join(", ")),
+            "azworkspace-adv-state-could-not-ask" => State::CouldNotAsk,
+            _ => State::Waiting,
+        };
     }
-}
-
-/// Reads the lines back from each of `name_servers` by itself (the zone's own), or from the public
-/// resolvers when there are none named. A line is right when any server found it right.
-fn look(services: &Services, records: &[Expected], name_servers: Option<&[String]>) -> (Vec<Expected>, Vec<(String, bool)>) {
-    let Some(servers) = name_servers.filter(|s| !s.is_empty()) else {
-        let mut once = records.to_vec();
-        dns_records::verify(services.zone_dns(&[], records).as_ref(), &mut once);
-        let ok = answered(&once);
-        return (once, vec![("-".to_string(), ok)]);
-    };
-    let mut result: Vec<Expected> = records.to_vec();
-    for record in &mut result {
-        record.state = State::CouldNotAsk;
-    }
-    let mut who = Vec::new();
-    for (name, addresses) in addresses_of(services, servers) {
-        let mut mine = records.to_vec();
-        dns_records::verify(services.zone_dns(&addresses, records).as_ref(), &mut mine);
-        who.push((name, answered(&mine)));
-        for (slot, found) in result.iter_mut().zip(mine) {
-            // the best verdict of any server stands: right beats wrong beats missing beats unasked
-            if rank(&found.state) > rank(&slot.state) {
-                slot.state = found.state;
-            }
-        }
-    }
-    (result, who)
+    out
 }
 
 /// The link that has the provider add the lines, signed.
@@ -220,7 +215,9 @@ fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result
         zone: &found.zone,
         host: found.host.as_deref(),
         variables: &variables,
+        groups: None,
         state: None,
+        order: SignatureOrder::default(),
     };
     domain_connect::apply_url(&request, services.signer.as_deref())
 }
@@ -283,6 +280,24 @@ pub(crate) fn look_install_job(ws: &Ws, server: &str) -> Option<WsJob> {
     })
 }
 
+/// The job that looks at the running mail server.
+pub(crate) fn health_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    ws.workspace.server(server)?.host_key.as_ref()?;
+    Some(WsJob::Health { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services.clone() })
+}
+
+/// The look a press of "Check" on a server starts: the health of the mail server when the install
+/// is done, else the look at the host.
+pub(crate) fn check_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    let installed = ws.workspace.server(server).is_some_and(|s| s.install.next_to_run().is_none());
+    if installed {
+        if let Some(job) = health_job(ws, server) {
+            return Some(job);
+        }
+    }
+    host_check_job(ws, server)
+}
+
 /// The job that does `step` of the install on `server` again.
 pub(crate) fn apply_step_job(ws: &Ws, server: &str, step: StepId) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
@@ -313,9 +328,47 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = domain_connect::discover(dns.as_ref(), services.http.as_ref(), &domain, Service::MailStalwart, limits);
             WsResult::Discovered { domain, result, can_sign: services.can_sign() }
         }
-        WsJob::Look { domain, records, name_servers, services } => {
-            let (records, answered) = look(&services, &records, name_servers.as_deref());
-            WsResult::Looked { domain, records, answered, at: now() }
+        WsJob::Identify { typed, services } => {
+            let dns = services.discovery_dns();
+            let bootstrap = Bootstrap::builtin();
+            let rdap = Rdap::new(services.http.as_ref(), &bootstrap, limits.clone());
+            let result = domain_facts::identify(dns.as_ref(), &rdap, &typed, limits).map(Box::new);
+            WsResult::Identified { typed, result }
+        }
+        WsJob::Available { name, services } => {
+            let dns = services.discovery_dns();
+            let bootstrap = Bootstrap::builtin();
+            let rdap = Rdap::new(services.http.as_ref(), &bootstrap, limits.clone());
+            WsResult::Available { result: domain_facts::availability(dns.as_ref(), &rdap, &name, limits).map(Box::new) }
+        }
+        WsJob::Wait { name, services } => {
+            let at = now();
+            let dns = services.discovery_dns();
+            let bootstrap = Bootstrap::builtin();
+            let rdap = Rdap::new(services.http.as_ref(), &bootstrap, limits.clone());
+            let result = domain_facts::look(dns.as_ref(), &rdap, &name, i64::try_from(at).unwrap_or(i64::MAX), limits).map(Box::new);
+            WsResult::Waited { result, at }
+        }
+        WsJob::CfCheck { domain, token, services } => {
+            let client = Cloudflare::new(services.http.as_ref(), token, Endpoints::production(), limits.clone());
+            let result = client
+                .verify_token()
+                .and_then(|_| client.find_zone(&domain)?.ok_or_else(|| Words::new("azworkspace-cf-no-zone").arg("domain", &domain)));
+            WsResult::CfChecked { domain, result }
+        }
+        WsJob::CfWrite { domain, token, records, replace, services } => {
+            let client = Cloudflare::new(services.http.as_ref(), token, Endpoints::production(), limits.clone());
+            let writer = CloudflareWriter { client: &client, replace_conflicts: replace };
+            let result = writer.write(&Wanted { zone: domain.clone(), records, template: None }).map(|report| report.written);
+            WsResult::CfWritten { domain, result }
+        }
+        WsJob::Look { domain, records, source, ptr, services } => {
+            let at = now();
+            let net = services.zone_net_for(&records);
+            let request = AdvancedRequest { zone: domain.clone(), records: records.clone(), source, ptr };
+            let view = advanced::advanced(net.as_ref(), &request, i64::try_from(at).unwrap_or(i64::MAX));
+            let records = states_from(&records, &view);
+            WsResult::Looked { domain, records, view: Box::new(view), at }
         }
         WsJob::ApplyLink { domain, discovery, spec, services } => {
             let result = apply_link(&discovery, &spec, &services);
@@ -359,12 +412,18 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             })();
             WsResult::Installed { server, domain, install, result }
         }
+        WsJob::Health { server, target, domain, services } => {
+            let result = Spec::new(&domain, stalwart_plan::Release::default(), limits)
+                .and_then(|spec| stalwart_ssh::health(services.ssh.as_ref(), &target, &spec, services.reach.as_ref(), limits))
+                .map(Box::new);
+            WsResult::Healthy { server, result, at: now() }
+        }
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
                 stalwart_ssh::check_install(services.ssh.as_ref(), &target, &spec, triple, limits)
             });
-            WsResult::InstallLooked { server, domain, result, at: now() }
+            WsResult::InstallLooked { server, result, at: now() }
         }
         WsJob::ApplyStep { server, target, domain, step, services } => {
             let release = stalwart_plan::Release::default();
@@ -385,8 +444,51 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             ws.notice = Some(words);
             Next::nothing()
         }
+        WsResult::Identified { typed, result } => {
+            // the user typed on: the answer is for another name
+            if ws.drafts.domain.trim().to_ascii_lowercase() != typed {
+                return Next::nothing();
+            }
+            match result {
+                Ok(facts) => {
+                    let calm = matches!(facts.next(), domain_facts::Next::Provider(_));
+                    let words = facts.sentence();
+                    ws.onboard.quick = if calm { Quick::Good(words) } else { Quick::Problem(words) };
+                    ws.onboard.picker.identified(facts);
+                }
+                Err(words) => ws.onboard.quick = Quick::Problem(words),
+            }
+            Next::nothing()
+        }
+        WsResult::Available { result } => {
+            match result {
+                Ok(found) => ws.onboard.picker.available(found),
+                Err(words) => ws.onboard.picker.failed_name = Some(words),
+            }
+            Next::nothing()
+        }
+        WsResult::CfChecked { domain, result } => {
+            ws.domain_view(&domain).cf = crate::ws_cloudflare::checked(result);
+            Next::nothing()
+        }
+        WsResult::CfWritten { domain, result } => {
+            let wrote = result.is_ok();
+            ws.domain_view(&domain).cf = crate::ws_cloudflare::written(result);
+            // a sample run: the sample zone now holds every line
+            if wrote && ws.services.sample_dns.is_some() {
+                ws.services.sample_dns = Some(usize::MAX);
+            }
+            // the lines are read back from DNS at once: only that turns a line green
+            let jobs = if wrote { crate::ws_actions::look_job(ws, &domain).into_iter().collect() } else { Vec::new() };
+            Next { save: false, jobs }
+        }
+        WsResult::Waited { result, at } => {
+            if let Some(domain) = ws.onboard.picker.waited(result, at) {
+                ws.drafts.domain = domain;
+            }
+            Next::nothing()
+        }
         WsResult::Discovered { domain, result, can_sign } => {
-            quick_from_discovery(ws, &domain, &result);
             let view = ws.domain_view(&domain);
             view.can_sign = can_sign;
             match result {
@@ -396,7 +498,10 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     let provider = found.provider_name();
                     view.discovery = Some(found);
                     if let Some(entry) = ws.workspace.domain_mut(&domain) {
-                        entry.provider = provider;
+                        // the company the user chose on page 4 stays when the provider's page says nothing
+                        if provider.is_some() {
+                            entry.provider = provider;
+                        }
                         entry.path = match route {
                             Route::Automatic => ConnectPath::Connect,
                             Route::Checklist { .. } => ConnectPath::Checklist,
@@ -411,9 +516,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 }
             }
         }
-        WsResult::Looked { domain, records, answered, at } => {
+        WsResult::Looked { domain, records, view: found, at } => {
             let view = ws.domain_view(&domain);
-            view.answered = answered;
+            view.adv = Some(found);
             view.looked_at = at;
             if let Some(entry) = ws.workspace.domain_mut(&domain) {
                 entry.records = records;
@@ -507,6 +612,17 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 Next::save()
             }
         },
+        WsResult::Healthy { server, result, at } => {
+            let Some(entry) = ws.workspace.server_mut(&server) else {
+                return Next::nothing();
+            };
+            entry.checked_at = at;
+            entry.checks = match result {
+                Ok(found) => found.checks,
+                Err(words) => vec![Check::new("connect", Level::Fail, words)],
+            };
+            Next::save()
+        }
         WsResult::HostChecked { server, result, at } => {
             let Some(entry) = ws.workspace.server_mut(&server) else {
                 return Next::nothing();
@@ -561,7 +677,7 @@ fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: 
 }
 
 /// Keeps what a look at the install found, as the rows of the drift view.
-fn install_looked(ws: &mut Ws, server: &str, result: Result<Vec<(StepId, Result<CheckReport, Words>)>, Words>, at: u64) {
+fn install_looked(ws: &mut Ws, server: &str, result: Result<StepReports, Words>, at: u64) {
     ws.drift.retain(|look| look.server != server);
     let Some(entry) = ws.workspace.server(server) else {
         return;
@@ -571,20 +687,6 @@ fn install_looked(ws: &mut Ws, server: &str, result: Result<Vec<(StepId, Result<
         Err(words) => DriftLook { server: server.to_string(), at, rows: Vec::new(), failed: Some(words) },
     };
     ws.drift.push(look);
-}
-
-/// The quick check of the web address page: what the one look at the name found, in a sentence.
-fn quick_from_discovery(ws: &mut Ws, domain: &str, result: &Result<Discovery, Words>) {
-    if ws.onboard.quick != Quick::Running || ws.drafts.domain.trim().to_ascii_lowercase() != domain {
-        return;
-    }
-    ws.onboard.quick = match result {
-        Ok(found) => match found.provider_name() {
-            Some(provider) => Quick::Good(Words::new("azworkspace-ob-quick-address-provider").arg("provider", provider)),
-            None => Quick::Good(Words::new("azworkspace-ob-quick-address-found")),
-        },
-        Err(words) => Quick::Problem(words.clone()),
-    };
 }
 
 /// What the server showed: a key to confirm, one that is pinned already, or one that changed.

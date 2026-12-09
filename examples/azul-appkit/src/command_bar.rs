@@ -9,8 +9,8 @@
 //!   A popup lists the matching commands: icon, `/name`, argument hint, title and keys.
 //!   Up, Down, Home and End move the highlight. Tab completes the name.
 //!   Enter or a tap runs the command. A command with arguments takes the rest of the line (`/goto B3`).
-//! - Escape closes the popup and keeps the text. A second Escape clears the bar and returns to search.
-//!   A third gives the keyboard back to the view.
+//! - Escape clears the bar, which closes the popup and ends a search, and returns to search. A second Escape gives the keyboard back
+//!   to the view. Two presses leave the bar. A press outside the popup closes it and keeps the text.
 //! - Ctrl and F (Cmd and F on a Mac) focus the bar from anywhere in the window.
 //!   It is the only shortcut. [`attach_shortcut`] registers it once, on the root of the frame.
 //!   The app shows the bar first ([`BarHost::reveal`]): the Home tab comes forward and a folded band opens.
@@ -58,7 +58,8 @@ use azul::{
 };
 
 pub use crate::command_bar_rules::{
-    Args, BarLimits, BarState, Capped, Command, Ctx, Effect, Hit, Key, Mode, Registry, SearchStatus, ACTION_HELP, ACTION_SHORTCUTS,
+    Args, BarLimits, BarState, Capped, Command, Ctx, Effect, Hit, Key, Mode, Registry, ResultRow, Results, SearchStatus, ACTION_HELP,
+    ACTION_SHORTCUTS, RESULT_ROWS,
 };
 use crate::{
     command_bar_rules::{popup_height, popup_room, popup_width, PopupKey, ROW_PX_DESKTOP, ROW_PX_PHONE},
@@ -148,6 +149,19 @@ pub trait BarHost: 'static {
     fn unknown_hint(&self, _typed: &str) -> Option<String> {
         None
     }
+    /// What the search found, listed for the results popover under the bar: the best `limit` rows and how many there are. `None`
+    /// (the default) shows no popover: the app shows its results in its own view, as it did before, and the count and the two step
+    /// buttons stand beside the field. An app that answers here shows its page below the popover and keeps its own view for
+    /// [`BarHost::show_all`].
+    fn results(&self, _limit: usize) -> Option<Results> {
+        None
+    }
+    /// Enter or a tap on row `row` of the results popover: the app goes to that result. The search ends, and the app clears the bar
+    /// (`put_text` with an empty text), or the kit does it when the app leaves the text.
+    fn open_result(&mut self, _info: &mut CallbackInfo, _app: &RefAny, _row: usize) {}
+    /// The last row of the results popover, or Shift and Enter: the app opens its own view of all the results. It answers
+    /// [`BarHost::results`] with `None` from then on, until the search ends.
+    fn show_all(&mut self, _info: &mut CallbackInfo, _app: &RefAny) {}
 }
 
 // ==== The words ====
@@ -191,7 +205,10 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
     let phone = host.phone();
     let command_mode = bar.mode() == Mode::Command;
     let needle = bar.needle();
-    let searching = !command_mode && !needle.is_empty();
+    // a search shows its results as a popover under the bar when the app offers one: the count and the step buttons are for an app
+    // that shows them in its own view
+    let found = if bar.results_wanted() { host.results(RESULT_ROWS) } else { None };
+    let searching = !command_mode && !needle.is_empty() && found.is_none();
     let scope = t_label(host.scope());
     let placeholder = t_args("kit-bar-placeholder", &[("scope", Arg::from(scope.as_str()))]);
     let height = if phone { 40.0 } else { 30.0 };
@@ -229,8 +246,8 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
     }
 
     let ctx = if bar.popup_open() { Some(context(host, &|text: &str| t_label(text))) } else { None };
-    let expanded = if bar.popup_open() { AccessibilityState::Expanded } else { AccessibilityState::Collapsed };
-    let announce = announcement(bar, status, ctx.as_ref());
+    let expanded = if bar.popup_open() || found.is_some() { AccessibilityState::Expanded } else { AccessibilityState::Collapsed };
+    let announce = announcement(bar, status, ctx.as_ref(), found.as_ref());
     Dom::create_div()
         .with_id(AzString::from(BAR_ID))
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
@@ -240,7 +257,7 @@ pub fn command_bar<S: BarHost>(app: &RefAny, host: &S, window_width: f32) -> Dom
         })
         .with_child(row)
         .with_child(live_region(&announce))
-        .with_child(popup::<S>(app, host, ctx.as_ref(), window_width))
+        .with_child(popup::<S>(app, host, ctx.as_ref(), found.as_ref(), window_width))
 }
 
 /// The count at the right of a search: `3 / 12`, or that nothing was found.
@@ -252,7 +269,14 @@ fn count_label(status: SearchStatus) -> Dom {
 }
 
 /// What a screen reader is told when the bar changes: the mode, the number of commands, the match shown.
-fn announcement(bar: &BarState, status: SearchStatus, ctx: Option<&Ctx<'_>>) -> String {
+fn announcement(bar: &BarState, status: SearchStatus, ctx: Option<&Ctx<'_>>, found: Option<&Results>) -> String {
+    if let Some(found) = found {
+        return if found.total == 0 {
+            t_label(if found.searching { "kit-bar-searching" } else { "kit-bar-no-matches" })
+        } else {
+            t_args("kit-bar-announce-results", &[("count", Arg::from(i64::try_from(found.total).unwrap_or(i64::MAX)))])
+        };
+    }
     match (bar.mode(), ctx) {
         (Mode::Command, Some(_)) => {
             let n = bar.hits().len();
@@ -302,13 +326,13 @@ struct StepRef {
 }
 
 /// The popup: a `<transient-window>` that holds the list while it is open.
-fn popup<S: BarHost>(app: &RefAny, host: &S, ctx: Option<&Ctx<'_>>, window_width: f32) -> Dom {
+fn popup<S: BarHost>(app: &RefAny, host: &S, ctx: Option<&Ctx<'_>>, found: Option<&Results>, window_width: f32) -> Dom {
     let bar = host.bar();
     let anchor = match host.dock() {
         Dock::Band => TransientAnchor::Bottom,
         Dock::Foot => TransientAnchor::Top,
     };
-    let base = if ctx.is_some() { TransientWindowConfig::opened() } else { TransientWindowConfig::closed() };
+    let base = if ctx.is_some() || found.is_some() { TransientWindowConfig::opened() } else { TransientWindowConfig::closed() };
     let config = base.with_anchor(anchor).with_dismiss(TransientDismiss::OutsideOnly);
     let mut node = Dom::create_from_data(NodeData::create_node(NodeType::TransientWindow(config))).with_callback(
         EventFilter::Component(ComponentEventFilter::Dismissed),
@@ -317,8 +341,83 @@ fn popup<S: BarHost>(app: &RefAny, host: &S, ctx: Option<&Ctx<'_>>, window_width
     );
     if let Some(ctx) = ctx {
         node.add_child(list::<S>(app, host, ctx, window_width, bar));
+    } else if let Some(found) = found {
+        node.add_child(results_list::<S>(app, host, found, window_width, bar));
     }
     node
+}
+
+/// The list of what the search found: a row for each of the best results, and the row that opens them all.
+fn results_list<S: BarHost>(app: &RefAny, host: &S, found: &Results, window_width: f32, bar: &BarState) -> Dom {
+    let phone = host.phone();
+    let row_px = if phone { ROW_PX_PHONE } else { ROW_PX_DESKTOP };
+    let listed = found.rows.len();
+    let more = listed > 0;
+    let height = popup_height(listed + usize::from(more) + usize::from(listed == 0), row_px, bar.room_px());
+    let mut panel = Dom::create_div()
+        .with_id(AzString::from(LIST_ID))
+        .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_list_key::<S>)
+        .with_css(format!(
+            "display: flex; flex-direction: column; width: {}px; max-width: 100%; max-height: {height}px; overflow-y: auto; \
+             box-sizing: border-box; padding: 4px 0px; background: system:window-background; color: system:text; \
+             border: 1px solid system:separator; border-radius: 8px;",
+            popup_width(window_width, phone)
+        ))
+        .with_accessibility_info(AccessibilityInfo::named(AzString::from(t_label("kit-bar-results")), AccessibilityRole::List));
+    for (i, found_row) in found.rows.iter().enumerate() {
+        panel.add_child(result_row::<S>(app, i, found_row, i == bar.result_row(), phone));
+    }
+    if more {
+        let count = i64::try_from(found.total).unwrap_or(i64::MAX);
+        let text = t_args("kit-bar-show-all", &[("count", Arg::from(count))]);
+        let all = ResultRow { icon: String::from("list"), name: text, detail: String::new() };
+        panel.add_child(result_row::<S>(app, listed, &all, listed == bar.result_row(), phone));
+    }
+    if listed == 0 {
+        panel.add_child(line(&t_label(if found.searching { "kit-bar-searching" } else { "kit-bar-no-matches" }), false, row_px));
+    }
+    panel
+}
+
+/// One row of the results: the icon, the name, and where it is.
+fn result_row<S: BarHost>(app: &RefAny, i: usize, row: &ResultRow, selected: bool, phone: bool) -> Dom {
+    let row_px = if phone { ROW_PX_PHONE } else { ROW_PX_DESKTOP };
+    let colors = if selected { "background: system:selection-background; color: system:selection-text;" } else { "" };
+    let font = if phone { 16 } else { 13 };
+    let mut states = vec![];
+    if selected {
+        states.push(AccessibilityState::Selected);
+    }
+    let described = if row.detail.is_empty() { row.name.clone() } else { format!("{}, {}", row.name, row.detail) };
+    let mut dom = Dom::create_div()
+        .with_id(AzString::from(format!("{ROW_ID_PREFIX}{i}")))
+        .with_css(format!(
+            "display: flex; flex-direction: row; align-items: center; min-height: {row_px}px; padding: 0px 12px; \
+             box-sizing: border-box; cursor: default; font-size: {font}px; {colors}"
+        ))
+        .with_accessibility_info(AccessibilityInfo {
+            states: AccessibilityStateVec::from_vec(states),
+            ..AccessibilityInfo::named(AzString::from(described), AccessibilityRole::ListItem)
+        })
+        .with_callback(
+            EventFilter::Hover(HoverEventFilter::Click),
+            RefAny::new(RowRef { app: app.clone(), row: i }),
+            on_result_row::<S>,
+        )
+        .with_child(
+            Dom::create_icon(AzString::from(row.icon.as_str()))
+                .with_css("flex-grow: 0; flex-shrink: 0; font-size: 18px; margin-right: 10px;"),
+        )
+        .with_child(
+            Dom::create_span_with_text(AzString::from(row.name.as_str()))
+                .with_css("flex-grow: 0; flex-shrink: 1; min-width: 0px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;"),
+        );
+    if !row.detail.is_empty() {
+        dom.add_child(Dom::create_span_with_text(AzString::from(row.detail.as_str())).with_css(
+            "flex-grow: 1; flex-shrink: 1; min-width: 0px; margin-left: 12px; opacity: 0.7; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;",
+        ));
+    }
+    dom
 }
 
 /// The list of rows, the line for an unknown name and the line for a bad argument.
@@ -565,6 +664,8 @@ fn text_changed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, te
             let needle = s.bar().needle().to_string();
             let status = s.search(info, app, &needle);
             s.bar_mut().set_search_status(status);
+            sync_results(s);
+            measure_room(info, s);
         }
         Mode::Command => {
             if before == Mode::Search {
@@ -576,6 +677,13 @@ fn text_changed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, te
         }
     }
     Update::RefreshDom
+}
+
+/// The bar learns what the app lists for the results popover now: how many rows, how many found, and whether it offers one. The popover
+/// is built from the app's own answer; the keys need the numbers.
+fn sync_results<S: BarHost>(s: &mut S) {
+    let (listed, total, offered) = s.results(RESULT_ROWS).map_or((0, 0, false), |r| (r.rows.len(), r.total, true));
+    s.bar_mut().set_results(listed, total, offered);
 }
 
 /// Prints one line per cap that was hit for the first time.
@@ -643,14 +751,19 @@ pub fn key_of(code: VirtualKeyCode, shift: bool) -> Option<Key> {
 /// A key in the field: the bar decides, the window carries it out.
 fn pressed<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, key: Key) -> Update {
     let ctx = context_in(info, s);
+    sync_results(s);
+    // the window may have been resized, or the keyboard may have come or gone, since the text last changed: the room is measured on
+    // every key while a popup shows
+    if s.bar().popup_open() || s.bar().results_open() {
+        measure_room(info, s);
+    }
     let effect = s.bar_mut().press(key, &ctx);
     if effect == Effect::Pass {
         return Update::DoNothing;
     }
     info.stop_propagation();
-    // Escape closed the popup, or cleared the bar: the engine takes the keyboard from the field with the popup and its own Escape lets
-    // go of the focus, so the field asks for it again. The next Escape then clears the bar, and the one after it gives the keyboard to
-    // the view.
+    // Escape cleared the bar: the engine takes the keyboard from the field with the popup and its own Escape lets go of the focus, so
+    // the field asks for it again. The next Escape gives the keyboard to the view.
     let keeps_keyboard = key == Key::Escape && matches!(effect, Effect::Redraw | Effect::Clear);
     let update = apply(s, info, app, effect, &ctx);
     if keeps_keyboard {
@@ -665,7 +778,8 @@ fn apply<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, effect: E
     match effect {
         Effect::Pass | Effect::Nothing => Update::DoNothing,
         Effect::Redraw => {
-            reveal_row(info, s.bar().highlight());
+            let row = if s.bar().results_open() { s.bar().result_row() } else { s.bar().highlight() };
+            reveal_row(info, row);
             Update::RefreshDom
         }
         Effect::Complete(text) => {
@@ -688,6 +802,23 @@ fn apply<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, effect: E
         Effect::Run { index, args } => run_command(s, info, app, ctx, index, &args),
         Effect::Blur => {
             info.clear_focus();
+            Update::RefreshDom
+        }
+        Effect::OpenResult { row } => {
+            s.open_result(info, app, row);
+            s.bar_mut().reset(ctx);
+            set_input_text(info, "");
+            if s.phone() {
+                info.clear_focus();
+            }
+            Update::RefreshDom
+        }
+        Effect::ShowAll => {
+            s.show_all(info, app);
+            sync_results(s);
+            // the results popover took the keyboard from the field on its way out: the field asks for it again
+            s.bar_mut().want_focus();
+            start_ticks::<S>(info, app);
             Update::RefreshDom
         }
     }
@@ -749,6 +880,20 @@ extern "C" fn on_row<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Up
     with_state::<S>(&mut app, &mut info, |info, app, s| {
         let ctx = context_in(info, s);
         s.bar_mut().highlight_row(row);
+        let effect = s.bar_mut().press(Key::Enter, &ctx);
+        apply(s, info, app, effect, &ctx)
+    })
+}
+
+extern "C" fn on_result_row<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, row)) = data.downcast_ref::<RowRef>().map(|r| (r.app.clone(), r.row)) else {
+        return Update::DoNothing;
+    };
+    info.stop_propagation();
+    with_state::<S>(&mut app, &mut info, |info, app, s| {
+        let ctx = context_in(info, s);
+        sync_results(s);
+        s.bar_mut().highlight_result(row);
         let effect = s.bar_mut().press(Key::Enter, &ctx);
         apply(s, info, app, effect, &ctx)
     })
@@ -817,6 +962,7 @@ extern "C" fn on_list_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo) 
     info.prevent_default();
     with_state::<S>(&mut data, &mut info, |info, _app, s| {
         let ctx = context_in(info, s);
+        sync_results(s);
         match s.bar_mut().list_key(key, &ctx) {
             PopupKey::Ignore => Update::DoNothing,
             PopupKey::Redraw => Update::RefreshDom,
@@ -864,7 +1010,8 @@ pub fn put_text<S: BarHost>(info: &mut CallbackInfo, s: &mut S, text: &str) {
     let (replacement, caps) = s.bar_mut().set_text(text, &ctx);
     report(s.bar_mut(), &caps);
     set_input_text(info, replacement.as_deref().unwrap_or(text));
-    if s.bar().mode() == Mode::Command {
+    sync_results(s);
+    if s.bar().mode() == Mode::Command || s.bar().results_open() {
         measure_room(info, s);
     }
 }

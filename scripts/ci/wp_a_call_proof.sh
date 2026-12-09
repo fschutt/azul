@@ -36,7 +36,16 @@ fi
 [ -x "$bin" ] || { echo "=== no AzMeet binary at $bin"; exit 1; }
 # PROOF_PACK=1: the app and its library as one archive (an artifact), to try a call between two of one's own computers
 if [ -n "${PROOF_PACK:-}" ] && [ -n "${link:-}" ]; then
-  tar -czf "$out/azmeet-$(uname -s)-$(uname -m).tar.gz" -C "$(dirname "$bin")" AzMeet -C "$link" $(cd "$link" && ls libazul.*)
+  pack=$(mktemp -d)
+  cp "$bin" "$pack/AzMeet"
+  cp "$link"/libazul.* "$pack/"
+  if [ "$(uname -s)" = Darwin ]; then
+    # the app looks for the library at the path of this runner: it looks next to itself instead (a changed binary is signed again)
+    old=$(otool -L "$pack/AzMeet" | awk '/libazul/ {print $1}')
+    install_name_tool -change "$old" @executable_path/libazul.dylib "$pack/AzMeet"
+    codesign --force --sign - "$pack/AzMeet"
+  fi
+  tar -czf "$out/azmeet-$(uname -s)-$(uname -m).tar.gz" -C "$pack" AzMeet $(cd "$pack" && ls libazul.*)
   ls -la "$out"/azmeet-*.tar.gz
 fi
 

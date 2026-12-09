@@ -11,6 +11,7 @@ use std::{path::PathBuf, sync::Arc};
 use azul_storage::transport::Transport;
 use azworkspace_core::{
     admin_model::{self, Workspace},
+    advanced::AdvancedView,
     dns::{DnsLookup, MicroDns},
     dns_records::Expected,
     domain_connect::{Discovery, Route, UrlSigner},
@@ -19,6 +20,7 @@ use azworkspace_core::{
     ssh_keys::KeyRef,
     stalwart_ssh::{Reach, TcpReach},
     words::Words,
+    zone_net::{MicroNet, ZoneNet},
 };
 
 use crate::{
@@ -57,7 +59,7 @@ impl Services {
         Services {
             ssh: Arc::new(ws_fakes::SampleSsh),
             reach: Arc::new(ws_fakes::SampleReach(true)),
-            http: Arc::new(ws_fakes::SampleHttp),
+            http: Arc::new(ws_fakes::SampleHttp::default()),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
             sample_dns: Some(0),
         }
@@ -71,12 +73,11 @@ impl Services {
         }
     }
 
-    /// The DNS that reads the lines of a zone back: the zone's own name servers when they are named.
-    pub(crate) fn zone_dns(&self, servers: &[String], records: &[Expected]) -> Box<dyn DnsLookup> {
+    /// The network that reads the lines of a zone back from the zone's own name servers.
+    pub(crate) fn zone_net_for(&self, records: &[Expected]) -> Box<dyn ZoneNet> {
         match self.sample_dns {
-            Some(found) => Box::new(ws_fakes::dns_answering(records, found)),
-            None if servers.is_empty() => Box::new(MicroDns::default()),
-            None => Box::new(MicroDns::with_servers(servers.to_vec())),
+            Some(found) => Box::new(ws_fakes::SampleZone::new(records, found)),
+            None => Box::new(MicroNet::default()),
         }
     }
 
@@ -97,11 +98,14 @@ pub(crate) enum Field {
     ServerUser,
     KeyText,
     Domain,
+    /// A name the user would like ("I do not have a domain yet").
+    Idea,
+    /// The key pasted for Cloudflare. In memory only.
+    CfToken,
     NameServer,
     FirstAddress,
     PersonName,
     PersonLocal,
-    Mailbox,
 }
 
 /// The drafts, one per field.
@@ -114,6 +118,10 @@ pub(crate) struct Drafts {
     /// A pasted private key. In memory only: never in `workspace.json`, a log or a command line.
     pub(crate) key_text: String,
     pub(crate) domain: String,
+    /// A name the user would like to buy, typed on the page "I do not have a domain yet".
+    pub(crate) idea: String,
+    /// The key pasted for Cloudflare: in memory only, never in `workspace.json`, a log or a command line.
+    pub(crate) cf_token: String,
     /// One name server typed for "Check now" (empty: the zone's own).
     pub(crate) name_server: String,
     pub(crate) first_address: String,
@@ -123,6 +131,7 @@ pub(crate) struct Drafts {
 
 impl Drafts {
     /// The draft of `field`.
+    #[cfg(test)]
     pub(crate) fn get(&self, field: &Field) -> &str {
         match field {
             Field::None => "",
@@ -132,10 +141,12 @@ impl Drafts {
             Field::ServerUser => &self.server_user,
             Field::KeyText => &self.key_text,
             Field::Domain => &self.domain,
+            Field::Idea => &self.idea,
+            Field::CfToken => &self.cf_token,
             Field::NameServer => &self.name_server,
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
-            Field::PersonLocal | Field::Mailbox => &self.person_local,
+            Field::PersonLocal => &self.person_local,
         }
     }
 
@@ -149,10 +160,12 @@ impl Drafts {
             Field::ServerUser => &mut self.server_user,
             Field::KeyText => &mut self.key_text,
             Field::Domain => &mut self.domain,
+            Field::Idea => &mut self.idea,
+            Field::CfToken => &mut self.cf_token,
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
-            Field::PersonLocal | Field::Mailbox => &mut self.person_local,
+            Field::PersonLocal => &mut self.person_local,
         };
         *slot = text.to_string();
     }
@@ -190,10 +203,13 @@ pub(crate) struct DomainView {
     pub(crate) advanced: bool,
     pub(crate) lines: Lines,
     pub(crate) ask: Ask,
-    /// Which servers answered the last look: `(name server, answered)`.
-    pub(crate) answered: Vec<(String, bool)>,
+    /// What the last look found, as the Advanced page shows it (the rows, which servers answered,
+    /// the texts to copy); `None` before the first look.
+    pub(crate) adv: Option<Box<AdvancedView>>,
     /// When the last look was made (seconds since 1970; 0: none).
     pub(crate) looked_at: u64,
+    /// Where the lines stand at Cloudflare, for a domain whose names are kept there.
+    pub(crate) cf: crate::ws_cloudflare::Cf,
 }
 
 impl DomainView {
@@ -206,8 +222,9 @@ impl DomainView {
             advanced: false,
             lines: Lines::Table,
             ask: Ask::ZoneServers,
-            answered: Vec::new(),
+            adv: None,
             looked_at: 0,
+            cf: crate::ws_cloudflare::Cf::default(),
         }
     }
 
@@ -241,6 +258,8 @@ pub(crate) enum Sheet {
     Connect { domain: String, url: String },
     /// A text to copy or save: the lines of the Advanced page.
     Text { title: &'static str, text: String, name: String },
+    /// "Check now" on a phone: whom is asked, what each one said, what is not green yet.
+    Check { domain: String },
     /// A mailbox password shown once.
     Password { address: String, password: String },
 }

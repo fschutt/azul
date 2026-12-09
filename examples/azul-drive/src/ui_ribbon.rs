@@ -848,7 +848,7 @@ pub(crate) fn strip_offsets(strip: &Strip) -> TabsInTitlebar {
 
 /// The ribbon for the open place; the tab strip is the window's title bar.
 pub(crate) fn ribbon(s: &DriveState, app: &RefAny, strip: &Strip) -> Dom {
-    let searching = s.search_open || s.find.is_some();
+    let searching = s.search_in_leaf();
     let tabs: Vec<RibbonTab> = tabs_of(&s.place, searching)
         .iter()
         .map(|tab| {
@@ -900,7 +900,7 @@ extern "C" fn on_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize)
     let Some(mut s) = data.downcast_mut::<DriveState>() else {
         return Update::DoNothing;
     };
-    let searching = s.search_open || s.find.is_some();
+    let searching = s.search_in_leaf();
     let Some(tab) = tabs_of(&s.place, searching).get(index).copied() else {
         return Update::DoNothing;
     };

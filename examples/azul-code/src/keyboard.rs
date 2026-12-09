@@ -10,7 +10,7 @@ use azul_appkit::{
 
 use crate::{
     actions::Action,
-    app::{AppState, FORMAT_ON_SAVE_KEY, META_KEY, UNTABIFY_KEY},
+    app::{AppState, EDIT_AIDS_KEY, FORMAT_ON_SAVE_KEY, META_KEY, UNTABIFY_KEY},
     commands, ids,
     keymap::{self, MetaKey, Preset},
     ui,
@@ -85,6 +85,15 @@ pub fn editor_section(app: &RefAny, st: &AppState) -> kit::AppSection {
                 .with_id(ids::SETTING_FORMAT_ON_SAVE),
         ),
         kit::note("azcode-setting-format-note"),
+        kit::row(
+            "azcode-setting-edit-aids",
+            Segmented::create(labels(&["azcode-setting-on", "azcode-setting-off"]))
+                .with_selected_index(usize::from(!st.edit_aids()))
+                .with_on_change(app.clone(), on_edit_aids as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id(ids::SETTING_EDIT_AIDS),
+        ),
+        kit::note("azcode-setting-edit-aids-note"),
     ];
     kit::AppSection {
         category: 1,
@@ -98,6 +107,14 @@ extern "C" fn on_format_on_save(mut data: RefAny, mut info: CallbackInfo, state:
     ui::with_state(&mut data, &mut info, |st, info, _| {
         let kit_ref = st.kit.clone();
         kit::set_value(&kit_ref, info, FORMAT_ON_SAVE_KEY, if on { "true" } else { "false" });
+    })
+}
+
+extern "C" fn on_edit_aids(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
+    let on = state.selected_index == 0;
+    ui::with_state(&mut data, &mut info, |st, info, _| {
+        let kit_ref = st.kit.clone();
+        kit::set_value(&kit_ref, info, EDIT_AIDS_KEY, if on { "true" } else { "false" });
     })
 }
 

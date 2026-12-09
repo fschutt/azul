@@ -12,17 +12,22 @@
 //!
 //! "The signing service cannot be reached" is not a domain but a [`SampleSigner`] that fails.
 
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
 use azul_storage::transport::{HttpCall, HttpReply, Transport};
 use azworkspace_core::{
-    dns::{Kind, StaticDns},
+    dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
     ssh::{HostKey, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
+    zone_net::{ServerEntry, ZoneNet},
 };
-
-use std::time::Duration;
 
 /// The domain whose provider takes our template.
 pub(crate) const CASE_CONNECT: &str = "example.org";
@@ -58,14 +63,92 @@ pub(crate) fn dns_answering(records: &[Expected], found: usize) -> StaticDns {
     dns
 }
 
+/// The old SPF line a sample zone holds while our own is not there: what the page shows as a line
+/// that is in the way.
+pub(crate) const OLD_SPF: &str = "v=spf1 mx include:_spf.google.com ~all";
+
+/// The address of the sample zone's second name server, the one that does not answer.
+const SILENT_SERVER: [u8; 4] = [192, 0, 2, 54];
+
+/// The zone check of a sample run: the zone has two name servers. The first answers with what the
+/// sample DNS holds (the first `found` of the lines, and an old SPF line while ours is not there);
+/// the second does not answer. A public resolver answers the same.
+#[derive(Clone, Debug)]
+pub(crate) struct SampleZone {
+    records: Vec<Expected>,
+    found: usize,
+}
+
+impl SampleZone {
+    pub(crate) fn new(records: &[Expected], found: usize) -> SampleZone {
+        SampleZone { records: records.to_vec(), found }
+    }
+
+    /// What the answering server holds.
+    fn dns(&self) -> StaticDns {
+        let mut dns = dns_answering(&self.records, self.found);
+        if let Some(spf) = self.records.iter().find(|r| r.kind == Kind::Txt && r.value.starts_with("v=spf1")) {
+            if dns.lookup(&spf.fqdn, Kind::Txt).map_or(true, |found| found.is_empty()) {
+                dns.set(&spf.fqdn, Kind::Txt, &[OLD_SPF]);
+            }
+        }
+        dns
+    }
+}
+
+impl ZoneNet for SampleZone {
+    fn name_servers(&self, zone: &str) -> Outcome<Vec<ServerEntry>> {
+        Ok(vec![
+            ServerEntry { host: format!("ns1.{zone}"), addresses: vec![SocketAddr::from(([192, 0, 2, 53], 53))] },
+            ServerEntry { host: format!("ns2.{zone}"), addresses: vec![SocketAddr::from((SILENT_SERVER, 53))] },
+        ])
+    }
+
+    fn ask(&self, addresses: &[SocketAddr], _recursion: bool) -> Box<dyn DnsLookup> {
+        if addresses.iter().any(|a| a.ip() == IpAddr::from(SILENT_SERVER)) {
+            let mut down = StaticDns::new();
+            down.down = true;
+            return Box::new(down);
+        }
+        Box::new(self.dns())
+    }
+
+    fn public_servers(&self) -> Vec<ServerEntry> {
+        vec![ServerEntry { host: "203.0.113.250".to_string(), addresses: vec![SocketAddr::from(([203, 0, 113, 250], 53))] }]
+    }
+}
+
+/// The key of the sample Cloudflare account: what a scenario types into the field of the key.
+pub(crate) const SAMPLE_CF_TOKEN: &str = "sample-cloudflare-key-0000000000000000";
+
 /// The web of a sample run: the Domain Connect settings of the two providers and the probe of
-/// our template at each (Cloudflare knows it, GoDaddy does not).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct SampleHttp;
+/// our template at each (Cloudflare knows it, GoDaddy does not), the registry, and a Cloudflare
+/// account with one zone (`example.org`, with an old mail line of the user's in the way). The
+/// account is one value that every clone shares: what was written is there at the next call.
+#[derive(Clone)]
+pub(crate) struct SampleHttp {
+    cloudflare: azworkspace_testbeds::net::VirtualNet,
+}
+
+impl Default for SampleHttp {
+    fn default() -> SampleHttp {
+        let account = azworkspace_testbeds::cloudflare_sim::CloudflareSim::new();
+        account.add_token(SAMPLE_CF_TOKEN);
+        let zone = account.add_zone(CASE_CONNECT, "active");
+        // a line of the user's own, not Azlin's: it stays unless the user says to replace it
+        account.put_record(&zone, "TXT", CASE_CONNECT, OLD_SPF, None, None);
+        let net = azworkspace_testbeds::net::VirtualNet::new();
+        net.add("api.cloudflare.com", Arc::new(account));
+        SampleHttp { cloudflare: net }
+    }
+}
 
 impl Transport for SampleHttp {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
         let url = call.url.as_str();
+        if url.contains("api.cloudflare.com/client/v4/") && !url.contains("/domainconnect") {
+            return self.cloudflare.send(call);
+        }
         let json = |status: u16, body: &str| HttpReply {
             status,
             headers: vec![("Content-Type".to_string(), "application/json".to_string())],
@@ -93,7 +176,34 @@ impl Transport for SampleHttp {
                 return Ok(json(404, "{}"));
             }
         }
+        if let Some((_, name)) = url.rsplit_once("/domain/") {
+            return Ok(rdap_answer(name));
+        }
         Err("no such host in a sample run".to_string())
+    }
+}
+
+/// The registry of a sample run: `example.org` was sold by Namecheap and its DNS is at Cloudflare
+/// (the case the page tells in one sentence), `my-mail.com` is taken, the registry of `my-mail.de`
+/// is down, every other name is not registered.
+fn rdap_answer(name: &str) -> HttpReply {
+    let json = |status: u16, body: &str| HttpReply {
+        status,
+        headers: vec![("Content-Type".to_string(), "application/rdap+json".to_string())],
+        body: body.as_bytes().to_vec(),
+    };
+    match name {
+        "example.org" => json(
+            200,
+            r#"{"ldhName":"example.org","status":["client transfer prohibited"],"events":[{"eventAction":"registration","eventDate":"2019-05-02T10:00:00Z"},{"eventAction":"expiration","eventDate":"2027-05-02T10:00:00Z"}],"entities":[{"roles":["registrar"],"publicIds":[{"type":"IANA Registrar ID","identifier":"1068"}],"vcardArray":["vcard",[["fn",{},"text","NameCheap, Inc."]]]}],"nameservers":[{"ldhName":"anna.ns.cloudflare.com"},{"ldhName":"bob.ns.cloudflare.com"}]}"#,
+        ),
+        "my-mail.com" => json(
+            200,
+            r#"{"ldhName":"my-mail.com","status":["active"],"events":[{"eventAction":"registration","eventDate":"2016-03-11T08:30:00Z"}],"entities":[{"roles":["registrar"],"publicIds":[{"type":"IANA Registrar ID","identifier":"146"}],"vcardArray":["vcard",[["fn",{},"text","GoDaddy.com, LLC"]]]}],"nameservers":[]}"#,
+        ),
+        // a registry that is down: the page says it cannot tell
+        "my-mail.de" => json(503, "{}"),
+        _ => json(404, r#"{"errorCode":404}"#),
     }
 }
 
@@ -132,10 +242,10 @@ pub(crate) struct SampleSigner {
 }
 
 impl UrlSigner for SampleSigner {
-    fn sign(&self, query: &str) -> Outcome<Signed> {
+    fn sign(&self, query: &str) -> Outcome<Vec<Signed>> {
         if self.works {
             // not a real signature: the length of the query stands in for one
-            Ok(Signed { signature: format!("c2FtcGxlLXNpZ25hdHVyZS17{}fQ==", query.len()), key: "_dcpubkeyv1".to_string() })
+            Ok(vec![Signed { algorithm: "rsa-sha256".to_string(), signature: format!("c2FtcGxlLXNpZ25hdHVyZS17{}fQ==", query.len()), key: "_dcpubkeyv1".to_string() }])
         } else {
             Err(Words::new("azworkspace-dc-signer-unreachable"))
         }

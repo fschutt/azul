@@ -54,6 +54,7 @@ PORTS = {"Ada": 8801, "Ben": 8802, "Cleo": 8803, "Dan": 8804}
 PITCH_TOLERANCE_HZ = 4.0
 SAMPLE_RATE = 48_000
 MESSAGES = ("Hello Ben, can you see me?", "Loud and clear, Ada", "Back again, Ada", "Cleo is here too")
+SET_UP_LINE = "Testing one two, this line makes the room key"
 
 MIN_FPS = [8.0]
 RESULTS = {"checks": [], "metrics": {}, "reports": {}}
@@ -305,6 +306,8 @@ def all_hear_and_see(group, label, window, args, deadline, procs, results):
         a, b = first[peer.name], second[peer.name]
         seconds = (b["now_ms"] - a["now_ms"]) / 1000.0
         entry = {"seconds": round(seconds, 1), "peers": {}}
+        if a.get("pumps") is not None and b.get("pumps") is not None and seconds > 0:
+            entry["pump_hz"] = round((b["pumps"] - a["pumps"]) / seconds, 1)
         if use_a[peer.name] and use_b[peer.name]:
             entry["cpu_percent_of_one_core"] = round(100 * (use_b[peer.name][0] - use_a[peer.name][0]) / seconds, 1)
             entry["rss_mib"] = round(use_b[peer.name][1] / 1024.0, 1)
@@ -467,12 +470,25 @@ def chat_line(sender, receiver, sender_name, text, use_enter, deadline, procs, r
     return from_peer
 
 
+def holds_room_key(peer, members):
+    """Whether `peer` has opened a key of its call's room that is sealed to `members` people (its line AZMEET_KEY <room> epoch=.. key=.. members=N)."""
+    rooms = peer.app.printed("AZMEET_ROOM")
+    if not rooms:
+        return False
+    return any(line.startswith(rooms[0] + " ") and ("members=%d " % members) in line + " " for line in peer.app.printed("AZMEET_KEY"))
+
+
 def chat_both_ways(ada, ben, service, label, procs, require_peer=False):
     """Ada writes with Enter, Ben answers with the Send button: each arrives and reads in the other's panel; then none of the words is readable
-    on the service (when there is one to look at, and the room's chat goes through it)."""
+    on the service (when there is one to look at, and the room's chat goes through it). A set-up line comes first (see below)."""
     ok = True
     paths = []
     try:
+        # The room's key is made when the first line is written (the rotation rule) and reaches the other with its next read of the service,
+        # so a first line arrives as a record of the peer before its key, and opens when the key comes. A set-up line makes the key; then the
+        # two lines that are measured meet a key on both sides, and show which path they took.
+        chat_line(ada, ben, "Ada", SET_UP_LINE, True, deadline_in(args_timeout()), procs, False)
+        m.until("both holding the room key of two", lambda: holds_room_key(ada, 2) and holds_room_key(ben, 2), deadline_in(args_timeout()), procs)
         paths.append(chat_line(ada, ben, "Ada", MESSAGES[0], True, deadline_in(args_timeout()), procs, require_peer))
         paths.append(chat_line(ben, ada, "Ben", MESSAGES[1], False, deadline_in(args_timeout()), procs, require_peer))
     except Failure as e:
@@ -481,7 +497,7 @@ def chat_both_ways(ada, ben, service, label, procs, require_peer=False):
     check("%s: chat arrives both ways and reads in the other's panel" % label, ok, "first over the peer: %s" % paths)
     if service is not None:
         time.sleep(3)  # the sealed copies reach the service
-        found, held = sealed_on_service(service, MESSAGES[:2])
+        found, held = sealed_on_service(service, [*MESSAGES[:2], SET_UP_LINE])
         stored = sum(len(r.messages) for r in service.rooms.values())
         metric("%s.messages_on_service" % label, stored)
         if service.chat_over_peers:

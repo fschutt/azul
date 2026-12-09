@@ -506,9 +506,10 @@ uti = "public.comma-separated-values-text"
 package = "AzWorkspace"
 status = "demo"
 dir = "examples/azul-workspace"
-description = "installs and updates the Azlin apps and asks where your storage is"
+description = "sets up your own domain and mail server, and keeps the Azlin apps up to date"
 platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
 weight = 1
+e2e = true   # the QA variant too: the scripted scenarios of examples/azul-workspace/e2e with their pictures (scripts/ci/azworkspace_pictures.sh), an artifact, never shipped
 
 [[app]]
 package = "AzMail"

@@ -47,6 +47,7 @@ const PARSERS: &[&str] = &[
     "examples/azul-storage/src/crypto/keys.rs",
     "examples/azul-storage/src/crypto/device.rs",
     "examples/azul-storage/src/crypto/drops.rs",
+    "examples/azul-storage/src/crypto/hybrid_drop.rs",
     "examples/azul-storage/src/crypto/share.rs",
     "examples/azul-storage/src/crypto/contacts.rs",
     "examples/azul-storage/src/crypto/mod.rs",

@@ -75,3 +75,15 @@ fn kinds_serialise_as_kebab_case_names() {
     assert_eq!(serde_json::to_string(&ReviewState::ChangesRequested).unwrap_or_default(), "\"changes-requested\"");
     assert_eq!(serde_json::to_string(&MergeMethod::FastForward).unwrap_or_default(), "\"fast-forward\"");
 }
+
+#[test]
+fn a_run_is_titled_by_its_commit_when_the_host_says_and_by_its_workflow_when_not() {
+    let mut run = Run { name: String::from("CI"), ..Run::default() };
+    assert_eq!(run.title(), "CI");
+    run.extra.insert(String::from("display_title"), serde_json::json!("fix: retry on 503"));
+    assert_eq!(run.title(), "fix: retry on 503");
+    run.extra.insert(String::from("display_title"), serde_json::json!(""));
+    assert_eq!(run.title(), "CI", "an empty title is no title");
+    run.extra.insert(String::from("display_title"), serde_json::json!(7));
+    assert_eq!(run.title(), "CI", "a title that is no text is no title");
+}

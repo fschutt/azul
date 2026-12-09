@@ -232,8 +232,13 @@ pub struct Comment {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Thread {
     pub id: String,
+    /// Where the thread is NOW, for the diff being read (the line moves when the code does).
     #[serde(default)]
     pub anchor: Option<Anchor>,
+    /// Where the first comment was made: the commit and lines of that day, which never change.
+    /// The drain writes this one, so two imports of the same thread are the same record.
+    #[serde(default)]
+    pub origin: Option<Anchor>,
     #[serde(default)]
     pub resolved: Option<bool>,
     #[serde(default)]
@@ -259,6 +264,9 @@ pub struct ChangeInfo {
     pub deletions: Option<u32>,
     #[serde(default)]
     pub changed_files: Option<u32>,
+    /// How many commits the change holds, when the host says.
+    #[serde(default)]
+    pub commits: Option<u32>,
     #[serde(default)]
     pub requested_reviewers: Vec<User>,
     #[serde(default)]
@@ -415,6 +423,19 @@ pub struct Run {
     pub stages: Vec<Stage>,
     #[serde(default)]
     pub extra: Extra,
+}
+
+impl Run {
+    /// What a list shows as the run's title: the title of the commit or pull request it is for
+    /// when the host said it (GitHub's `display_title`), else the workflow's name.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        self.extra
+            .get("display_title")
+            .and_then(serde_json::Value::as_str)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

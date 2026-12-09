@@ -442,6 +442,7 @@ dependencies = [
  "azul-dll",
  "azul-storage",
  "azul-workspace-core",
+ "azul-workspace-testbeds",
  "serde",
  "serde_json",
 ]
@@ -1296,6 +1297,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azdrive-cli"
+version = "0.1.0"
+dependencies = [
+ "azlin-drop",
+ "azul-storage",
+ "rustls-rustcrypto-azul",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "azlin-cbor"
 version = "0.1.0"
 dependencies = [
@@ -1360,6 +1373,33 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "subtle",
  "thiserror 2.0.20",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-deliver"
+version = "0.1.0"
+dependencies = [
+ "azlin-drop",
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "azlin-drop"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chacha20poly1305 0.10.1",
+ "getrandom 0.2.17",
+ "hkdf 0.12.4",
+ "ml-kem",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "x25519-dalek 2.0.1",
  "zeroize",
 ]
 
@@ -1665,6 +1705,7 @@ dependencies = [
  "azul-css",
  "azul-dll",
  "azul-icons-haiku",
+ "azul-localai",
  "azul-office-core",
  "azul-pim",
  "azul-storage",
@@ -1675,6 +1716,7 @@ dependencies = [
  "minisign-verify",
  "serde",
  "serde_json",
+ "sysinfo",
 ]
 
 [[package]]
@@ -1922,10 +1964,21 @@ dependencies = [
 name = "azul-forge"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azul-storage",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "azul-forge-ui"
+version = "0.1.0"
+dependencies = [
+ "azul-appkit",
+ "azul-dll",
+ "azul-forge",
+ "material-icons",
 ]
 
 [[package]]
@@ -2018,6 +2071,7 @@ name = "azul-mail-core"
 version = "0.1.0"
 dependencies = [
  "azcloud-kit",
+ "azlin-drop",
  "azul-appkit",
  "azul-core",
  "azul-pim",
@@ -2170,6 +2224,7 @@ dependencies = [
  "argon2",
  "azlin-compress",
  "azlin-contract",
+ "azlin-drop",
  "azul-dll",
  "azul-srcgate",
  "base64 0.22.1",

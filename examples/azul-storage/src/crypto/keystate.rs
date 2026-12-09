@@ -1887,6 +1887,13 @@ pub const DROPS: Consumer = Consumer {
         "examples/azul-storage/src/crypto/drops.rs#replace_drop_key",
         "examples/azul-storage/src/crypto/drops.rs#enable_drop",
         "examples/azul-storage/src/crypto/drops.rs#disable_drop",
+        // The drive's own mail server's drop key (`_drop-hybrid.key`): sealed under a key derived from the
+        // drive key, made and removed by these, and changed with the drive key by `rotate` (a step of
+        // `drops::rotate_drop_key`).
+        "examples/azul-storage/src/crypto/hybrid_drop.rs#wrapping_key",
+        "examples/azul-storage/src/crypto/hybrid_drop.rs#enable",
+        "examples/azul-storage/src/crypto/hybrid_drop.rs#disable",
+        "examples/azul-storage/src/crypto/hybrid_drop.rs#rotate",
     ],
 };
 

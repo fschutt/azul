@@ -5,6 +5,7 @@
 //! The tools are the owner's cargo chords (`cargo-process`) and the Go ones for his services: `cargo check`
 //! from the nearest `Cargo.toml`, `go build ./...` from the nearest `go.mod`.
 
+use crate::diagnostics::{Problem, Severity as ProblemSeverity};
 use azul_codeindex::diag::{Event, Format, LineParser, Severity};
 use std::{
     collections::VecDeque,
@@ -537,6 +538,8 @@ pub struct Run {
     pub exit: Option<i32>,
     /// Why it could not start (the program is not there).
     pub failure: Option<String>,
+    /// The command line as it is shown (`cargo check --message-format=json`).
+    pub command: String,
 }
 
 impl Run {
@@ -544,6 +547,7 @@ impl Run {
     #[must_use]
     pub fn start(tool: Tool, folder: PathBuf, generation: u64) -> Run {
         Run {
+            command: tool.command_line(),
             tool,
             folder,
             generation,
@@ -684,6 +688,26 @@ pub fn resolve_place(folder: &Path, file: &str) -> PathBuf {
     first
 }
 
+/// The errors and the warnings `run` found, as the Problems list holds them, in the order the run printed them:
+/// the file as `key_of` names it (a workspace key), or, for a place outside the workspace, by its path.
+#[must_use]
+pub fn problems_of(run: &Run, key_of: &dyn Fn(&Path) -> Option<String>) -> Vec<Problem> {
+    run.results
+        .items
+        .iter()
+        .filter_map(|item| {
+            let severity = match item.level {
+                Level::Error => ProblemSeverity::Error,
+                Level::Warning => ProblemSeverity::Warning,
+                Level::Info => return None,
+            };
+            let path = resolve_place(&run.folder, &item.file);
+            let file = key_of(&path).unwrap_or_else(|| path.display().to_string());
+            Some(Problem { severity, message: item.text.clone(), file: Some(file), line: Some(item.line), column: Some(item.column), from_run: true })
+        })
+        .collect()
+}
+
 /// The compile loop's state in the window.
 #[derive(Debug)]
 pub struct State {
@@ -701,6 +725,9 @@ pub struct State {
     pub cancel: Option<Arc<AtomicBool>>,
     /// The PATH of the user's shell, once asked.
     pub shell_path: Option<String>,
+    /// The arguments the runs use in place of the tool's own (a test of one function, `cargo test -p x --lib
+    /// a::b -- --exact`); `None` for the tool's own.
+    pub args: Option<Vec<String>>,
 }
 
 impl Default for State {
@@ -713,6 +740,7 @@ impl Default for State {
             generation: 0,
             cancel: None,
             shell_path: None,
+            args: None,
         }
     }
 }
@@ -727,7 +755,11 @@ impl State {
         self.cancel = Some(Arc::clone(&cancel));
         self.reader = Reader::new(tool.reading());
         self.last = Some((tool, folder.clone()));
-        self.run = Some(Run::start(tool, folder, self.generation));
+        let mut run = Run::start(tool, folder, self.generation);
+        if let Some(args) = &self.args {
+            run.command = std::iter::once(tool.argv().0).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+        }
+        self.run = Some(run);
         (self.generation, cancel)
     }
 
@@ -783,3 +815,7 @@ impl State {
 #[cfg(test)]
 #[path = "compile_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "compile_problems_test.rs"]
+mod problems_tests;

@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::error::ForgeError;
-use crate::http::{json, Session};
+use crate::http::{json, RateState, Session};
 use crate::limits::{cap_text, Notes, MAX_BODY_LEN, MAX_TITLE_LEN};
 use crate::link;
 use crate::model::{
@@ -27,7 +27,7 @@ use crate::model::{
     Anchor, Stage, Step, Thread, TreeEntry, TreeKind, User,
 };
 use crate::provider::{
-    ChangedFile, FileContent, FileStatus, ItemFilter, Page, Provider, RepoPath, SortBy,
+    ChangedFile, FileContent, FileStatus, ItemFilter, JobLog, Page, Provider, RepoPath, SortBy,
     StateFilter,
 };
 use crate::time::parse_iso8601_ms;
@@ -38,6 +38,8 @@ use crate::urlenc::{encode_component, encode_path};
 pub const PER_PAGE: u32 = 30;
 /// A file longer than this is cut when it is read for a view (2 MiB).
 pub const MAX_FILE_VIEW: usize = 2 * 1024 * 1024;
+/// The most bytes of a job's log one view keeps.
+pub const MAX_LOG_VIEW: usize = 1024 * 1024;
 /// A diff longer than this is cut per file (256 KiB).
 pub const MAX_PATCH: usize = 256 * 1024;
 
@@ -378,6 +380,7 @@ fn change_from(v: &Value) -> ChangeInfo {
         additions: v.get("additions").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         deletions: v.get("deletions").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         changed_files: v.get("changed_files").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
+        commits: v.get("commits").and_then(Value::as_u64).map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
         requested_reviewers: users_from(v, "requested_reviewers"),
         reviews: Vec::new(),
         approvals: Approvals::default(),
@@ -456,9 +459,21 @@ pub fn threads_from(list: &[Value], notes: &mut Notes) -> Vec<Thread> {
                 .map(|n| u32::try_from(n).unwrap_or(u32::MAX)),
             context: Vec::new(),
         });
+        let origin = nonempty(v, "path").and_then(|path| {
+            let line = number(v, "original_line")?;
+            Some(Anchor {
+                commit: text(v, "original_commit_id")?,
+                path,
+                side: if text(v, "side").as_deref() == Some("LEFT") { Side::Old } else { Side::New },
+                start_line: Some(u32::try_from(number(v, "original_start_line").unwrap_or(line)).unwrap_or(u32::MAX)),
+                end_line: Some(u32::try_from(line).unwrap_or(u32::MAX)),
+                context: Vec::new(),
+            })
+        });
         threads.push(Thread {
             id: root_id,
             anchor,
+            origin,
             resolved: None,
             outdated: Some(v.get("line").is_some_and(Value::is_null)),
             comments: vec![comment],
@@ -527,7 +542,11 @@ pub fn run_from(v: &Value) -> Option<Run> {
         updated_at: when(v, "updated_at").unwrap_or(created_at),
         url: nonempty(v, "html_url"),
         stages: Vec::new(),
-        extra: BTreeMap::new(),
+        // The title of the commit or pull request the run is for: the model has no field for it.
+        extra: nonempty(v, "display_title")
+            .map(|t| (String::from("display_title"), Value::String(t)))
+            .into_iter()
+            .collect(),
     })
 }
 
@@ -738,6 +757,30 @@ impl Provider for GithubProvider {
         Ok(Page { items, has_next })
     }
 
+    fn change_commits(&mut self, repo: &RepoPath, number: u64, page: u32) -> Result<Page<Commit>, ForgeError> {
+        let (items, has_next) = self.page_of(&format!(
+            "{}/pulls/{number}/commits?per_page={PER_PAGE}&page={}",
+            Self::base(repo),
+            page.max(1)
+        ))?;
+        let items = items.iter().filter_map(|v| commit_from(v, &mut self.notes)).collect();
+        Ok(Page { items, has_next })
+    }
+
+    fn commit_count(&mut self, repo: &RepoPath, rev: &str) -> Result<Option<u64>, ForgeError> {
+        let reply = self.session.get(&ApiRequest::get(&format!(
+            "{}/commits?sha={}&per_page=1&page=1",
+            Self::base(repo),
+            encode_component(rev)
+        )))?;
+        let shown = json::<Value>(&reply)?.as_array().map_or(0, Vec::len) as u64;
+        let last = reply
+            .header("link")
+            .and_then(|h| link::parse(h).last)
+            .and_then(|url| page_number(&url));
+        Ok(Some(last.unwrap_or(shown)))
+    }
+
     fn items(
         &mut self,
         repo: &RepoPath,
@@ -914,11 +957,46 @@ impl Provider for GithubProvider {
             .unwrap_or_default())
     }
 
+    fn job_log(&mut self, repo: &RepoPath, job_id: &str) -> Result<JobLog, ForgeError> {
+        if job_id.is_empty() || !job_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ForgeError::Limit(String::from("a job id is a number")));
+        }
+        let request = ApiRequest::get(&format!("{}/actions/jobs/{job_id}/logs", Self::base(repo)))
+            .with_header("Accept", "application/vnd.github+json")
+            .listing();
+        let reply = self.session.get(&request)?;
+        let size = reply.body.len() as u64;
+        let truncated = reply.body.len() > MAX_LOG_VIEW;
+        let mut bytes = reply.body;
+        if truncated {
+            self.notes.add("log bytes", MAX_LOG_VIEW as u64, size);
+            bytes.truncate(MAX_LOG_VIEW);
+        }
+        Ok(JobLog {
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            truncated,
+        })
+    }
+
     fn notes(&self) -> Notes {
         let mut all = self.notes.clone();
         all.0.extend(self.session.notes().0.iter().cloned());
         all
     }
+
+    fn rate(&self) -> RateState {
+        self.session.rate().clone()
+    }
+}
+
+/// The `page` parameter of a list URL (`...?per_page=1&page=412`).
+#[must_use]
+pub fn page_number(url: &str) -> Option<u64> {
+    let query = url.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="))
+        .and_then(|n| n.parse().ok())
 }
 
 /// The filters the pulls list cannot apply itself.

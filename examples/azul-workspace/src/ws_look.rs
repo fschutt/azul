@@ -15,7 +15,7 @@ use azul::{
     prelude::*,
     str::String as AzString,
     vec::StyledTextRunVec,
-    widgets::{Button, ButtonType, OnTextInputReturn, TextArea, TextAreaState, TextInput, TextInputState, TextInputValid},
+    widgets::{Button, ButtonType, OnTextInputReturn, TextArea, TextAreaState, TextInput, TextInputKind, TextInputState, TextInputValid},
 };
 use azul_appkit::{
     l10n::{t, t_args, Arg},
@@ -291,8 +291,20 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputS
 /// `placeholder` are keys of the resources.
 #[must_use]
 pub(crate) fn field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+    field_of(TextInputKind::Text, app, which, value, label, placeholder, id, css)
+}
+
+/// The same for a secret (a key that is pasted): the line shows bullets and copy and cut are refused.
+#[must_use]
+pub(crate) fn secret_field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
+    field_of(TextInputKind::Password, app, which, value, label, placeholder, id, css)
+}
+
+#[allow(clippy::too_many_arguments)] // the seven things a field is made of, and its kind
+fn field_of(kind: TextInputKind, app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str, id: &str, css: &str) -> Dom {
     let target = RefAny::new(FieldRef { app: app.clone(), field: which });
     let input = TextInput::create()
+        .with_kind(kind)
         .with_text(s(value))
         .with_placeholder(s(&t(placeholder)))
         .with_accessibility_name(s(&t(label)))

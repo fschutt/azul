@@ -21,7 +21,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
     ws_dns,
-    ws_look::{self, button, card, controls, dot, field, heading, idle_button, muted, plain, pressable, primary},
+    ws_look::{self, button, controls, dot, field, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_onboard::{self, Quick},
     ws_servers, ws_sheet, Manager,
 };
@@ -51,7 +51,7 @@ pub(crate) fn screen(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
             root.add_child(sheet);
         }
     }
-    root.with_id(ID.into())
+    root.with_id(ID)
 }
 
 /// The rail: the chapters, the one the user is in marked, those reached open to go back to.
@@ -77,7 +77,7 @@ fn rail(m: &Manager, app: &RefAny) -> Dom {
         "width: 190px; min-width: 190px; padding: 24px 6px; gap: 2px; border-right: 1px solid rgba(127, 127, 127, 0.25); box-sizing: border-box;",
         items,
     )
-    .with_id("workspace-ob-rail".into())
+    .with_id("workspace-ob-rail")
 }
 
 /// "Welcome back": continue where the user stopped, or start again.
@@ -102,15 +102,15 @@ fn column(children: Vec<Dom>) -> Dom {
 }
 
 /// What a quick check says, if it said anything.
-fn quick_line(m: &Manager) -> Option<Dom> {
+pub(crate) fn quick_line(m: &Manager) -> Option<Dom> {
     match &m.ws.onboard.quick {
         Quick::Idle => None,
         Quick::Running => Some(muted(&t("azworkspace-ob-quick-running"))),
         Quick::Good(words) => Some(
-            pieces::flex_row("gap: 8px;", vec![dot(Level::Ok), plain(&ws_look::say(words))]).with_id("workspace-ob-quick".into()),
+            pieces::flex_row("gap: 8px;", vec![dot(Level::Ok), plain(&ws_look::say(words))]).with_id("workspace-ob-quick"),
         ),
         Quick::Problem(words) => Some(
-            pieces::flex_row("gap: 8px;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id("workspace-ob-quick".into()),
+            pieces::flex_row("gap: 8px;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id("workspace-ob-quick"),
         ),
     }
 }
@@ -120,7 +120,7 @@ fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
     let ws = &m.ws;
     let mut children = vec![
         muted(&t_args("azworkspace-ob-step", &[("n", Arg::from(page.number())), ("of", Arg::from(Page::ALL.len()))])),
-        pieces::block("font-size: 24px; font-weight: bold;", pieces::text(t(ws_onboard::title(page)))).with_id("workspace-ob-title".into()),
+        pieces::block("font-size: 24px; font-weight: bold;", pieces::text(t(ws_onboard::title(page)))).with_id("workspace-ob-title"),
         plain(&t(ws_onboard::lead(page))),
     ];
     children.extend(content(m, app, page));
@@ -135,7 +135,7 @@ fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
 fn notice_line(ws: &Ws) -> Option<Dom> {
     ws.notice
         .as_ref()
-        .map(|words| pieces::flex_row("gap: 8px;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id("workspace-ob-notice".into()))
+        .map(|words| pieces::flex_row("gap: 8px;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id("workspace-ob-notice"))
 }
 
 /// What a page holds.
@@ -155,7 +155,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                     ),
                     vec![pieces::block("font-weight: bold;", pieces::text(t(title))), muted(&t(note))],
                 );
-                pressable(app, inside, &t(title), Act::Choose(goal)).with_id(id.into())
+                pressable(app, inside, &t(title), Act::Choose(goal)).with_id(id)
             };
             vec![
                 option(Goal::Mail, "azworkspace-ob-goal-mail", "azworkspace-ob-goal-mail-note", "workspace-ob-goal-mail"),
@@ -163,14 +163,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             ]
         }
         Page::Storage => vec![storage::section(m, app)],
-        Page::WebAddress => {
-            let mut rows = vec![controls(vec![
-                field(app, Field::Domain, &ws.drafts.domain, "azworkspace-domain-field", "azworkspace-domain-placeholder", "workspace-ob-domain", "gap: 3px; flex-grow: 1; min-width: 220px;"),
-                button(app, "azworkspace-ob-quick-address", "workspace-ob-quick-button", Act::QuickAddress),
-            ])];
-            rows.extend(quick_line(m));
-            rows
-        }
+        Page::WebAddress => crate::ws_picker::content(m, app),
         Page::Server => vec![
             field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
             field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
@@ -242,20 +235,24 @@ fn nav(ws: &Ws, app: &RefAny, page: Page) -> Dom {
         row.push(button(app, "azworkspace-ob-skip-storage", "workspace-ob-skip-storage", Act::SkipStorage));
     }
     let blocked = blocked(ws, page);
-    row.push(match blocked {
-        Some(reason) => idle_button(app, next_label, "workspace-ob-next", Act::Next, reason),
-        None => primary(app, next_label, "workspace-ob-next", Act::Next),
+    // a company chosen on page 4 is named on the button
+    let named = if page == Page::WebAddress { crate::ws_picker::next_label(ws) } else { None };
+    row.push(match (blocked, named) {
+        (Some(reason), _) => idle_button(app, next_label, "workspace-ob-next", Act::Next, reason),
+        (None, Some(text)) => primary_text(app, &text, "workspace-ob-next", Act::Next),
+        (None, None) => primary(app, next_label, "workspace-ob-next", Act::Next),
     });
     if page > Page::Welcome && !last {
         row.push(button(app, "azworkspace-ob-stop", "workspace-ob-stop", Act::Stop));
     }
-    controls(row).with_id("workspace-ob-nav".into())
+    controls(row).with_id("workspace-ob-nav")
 }
 
 /// Why Next waits on a page, as a key (`None`: it does not).
 fn blocked(ws: &Ws, page: Page) -> Option<&'static str> {
     match page {
         Page::Goal if ws.workspace.onboarding.goal.is_none() => Some("azworkspace-ob-goal-needed"),
+        Page::WebAddress => crate::ws_picker::blocked(ws),
         Page::Key if ws.pending_key.is_none() && ws.workspace.onboarding.server.is_none() => Some("azworkspace-server-needs-key"),
         Page::Install => {
             let done = ws

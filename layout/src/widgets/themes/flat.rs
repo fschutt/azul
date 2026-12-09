@@ -7320,6 +7320,9 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
     let mut thumb = decl::themed_fill(LIGHT_SOFT2, DARK_SOFT2).to_vec();
     thumb.extend(decl::radius(4));
 
+    let mut bracket = decl::themed_fill(LIGHT_SOFT2, DARK_SOFT2).to_vec();
+    bracket.extend(decl::radius(2));
+
     crate::widgets::code_view::CodeViewLook {
         view,
         gutter,
@@ -7327,6 +7330,7 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
         current_line: decl::themed_fill(LIGHT_SUR, DARK_SUR).to_vec(),
         selection: decl::themed_fill(TILE_SELECTED_LIGHT, TILE_SELECTED_DARK).to_vec(),
         caret: decl::themed_fill(LIGHT_INK, DARK_INK).to_vec(),
+        bracket,
         track: decl::themed_fill(LIGHT_SUR, DARK_SUR).to_vec(),
         thumb,
         tokens: CODE_VIEW_INKS

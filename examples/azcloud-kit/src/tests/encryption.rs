@@ -560,6 +560,31 @@ fn a_configured_s3_endpoint_is_the_one_the_keys_go_to() {
 }
 
 #[test]
+fn the_mail_server_gets_a_hybrid_drop_key_whose_public_half_goes_into_its_drive_json() {
+    let s3 = FakeS3::new();
+    let transports = cloud(&s3);
+    let dir = TempDir::new("azcloud-enc-server-drop");
+    let a = signed_up(&transports, &dir);
+    let keys = MemoryKeyring::new();
+    assert!(
+        matches!(a.enable_server_mail_drop(&keys), Err(CloudError::Failed(_))),
+        "a plain drive gets its mail as it is"
+    );
+    assert_eq!(a.server_mail_drop_record(&keys).unwrap(), None);
+    a.setup_encryption(&keys, cheap()).unwrap();
+    assert_eq!(a.server_mail_drop_record(&keys).unwrap(), None, "not on yet");
+    let record = a.enable_server_mail_drop(&keys).unwrap();
+    assert_eq!(record.suite, 5);
+    assert_eq!(a.enable_server_mail_drop(&keys).unwrap(), record, "the same key again");
+    assert_eq!(a.server_mail_drop_record(&keys).unwrap(), Some(record));
+    assert!(s3.keys().iter().any(|k| k == ".azlin/keys/_drop-hybrid.key"));
+    assert!(
+        !s3.keys().iter().any(|k| k == ".azlin/keys/_drop.key"),
+        "the Worker's key is another file and is not made"
+    );
+}
+
+#[test]
 fn incoming_mail_gets_a_drop_key_whose_public_half_goes_to_the_customers_worker() {
     let s3 = FakeS3::new();
     let transports = cloud(&s3);

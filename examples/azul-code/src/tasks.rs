@@ -11,9 +11,13 @@ pub const MAX_TASKS: usize = 40;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Cargo,
+    Go,
     Npm,
     Make,
 }
+
+/// Every source, in the order the Run view lists them.
+pub static ALL: [Source; 4] = [Source::Cargo, Source::Go, Source::Npm, Source::Make];
 
 impl Source {
     /// The key of the words that name the source (`azcode-task-cargo`).
@@ -21,6 +25,7 @@ impl Source {
     pub const fn name(self) -> &'static str {
         match self {
             Source::Cargo => "azcode-task-cargo",
+            Source::Go => "azcode-task-go",
             Source::Npm => "azcode-task-npm",
             Source::Make => "azcode-task-make",
         }
@@ -31,6 +36,7 @@ impl Source {
     pub const fn file(self) -> &'static str {
         match self {
             Source::Cargo => "Cargo.toml",
+            Source::Go => "go.mod",
             Source::Npm => "package.json",
             Source::Make => "Makefile",
         }
@@ -75,6 +81,18 @@ pub fn from_cargo(manifest: &str) -> Vec<Task> {
     verbs
         .into_iter()
         .map(|verb| Task { source: Source::Cargo, label: verb.to_string(), command: format!("cargo {verb}") })
+        .collect()
+}
+
+/// The Go tasks of a `go.mod`: build, test and vet every package of the module, and tidy its requirements.
+#[must_use]
+pub fn from_go_mod(text: &str) -> Vec<Task> {
+    if !text.lines().any(|l| l.trim_start().starts_with("module ")) {
+        return Vec::new();
+    }
+    [("build", "go build ./..."), ("test", "go test ./..."), ("vet", "go vet ./..."), ("tidy", "go mod tidy")]
+        .into_iter()
+        .map(|(label, command)| Task { source: Source::Go, label: label.to_string(), command: command.to_string() })
         .collect()
 }
 
@@ -136,12 +154,13 @@ pub fn from_makefile(text: &str) -> Vec<Task> {
 #[must_use]
 pub fn detect(files: &[(String, String)]) -> Vec<Task> {
     let mut tasks = Vec::new();
-    for source in [Source::Cargo, Source::Npm, Source::Make] {
+    for source in ALL {
         let Some((_, text)) = files.iter().find(|(name, _)| name == source.file()) else {
             continue;
         };
         tasks.extend(match source {
             Source::Cargo => from_cargo(text),
+            Source::Go => from_go_mod(text),
             Source::Npm => from_package_json(text),
             Source::Make => from_makefile(text),
         });
@@ -152,3 +171,7 @@ pub fn detect(files: &[(String, String)]) -> Vec<Task> {
 #[cfg(test)]
 #[path = "tasks_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tasks_go_test.rs"]
+mod go_tests;

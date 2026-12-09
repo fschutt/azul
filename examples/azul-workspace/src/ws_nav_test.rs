@@ -18,15 +18,6 @@ fn a_tag_of_none_or_out_of_range_is_no_section() {
 }
 
 #[test]
-fn a_screen_name_gives_its_section_and_back() {
-    for section in Section::all() {
-        assert_eq!(Section::from_name(section.name()), Some(section));
-    }
-    assert_eq!(Section::from_name("pages"), None);
-    assert_eq!(Section::from_name(""), None);
-}
-
-#[test]
 fn a_view_index_past_the_last_tab_is_the_last_tab() {
     assert_eq!(Section::Servers.view_at(0), View::Servers);
     assert_eq!(Section::Servers.view_at(2), View::Activity);

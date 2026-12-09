@@ -1314,6 +1314,10 @@ pub(crate) struct DriveState {
     /// The search view is open: from the first key typed into the search box until Escape on
     /// an empty box (or another place). An empty query shows the recent and saved searches.
     pub search_open: bool,
+    /// The search typed in the bar shows its results as a popover under the bar: the leaf keeps the folder, whole and unfiltered, and
+    /// the search view takes the leaf only when "Show all" asks for it (or a search is opened from the Search tab or a recent search).
+    /// The search itself runs as before; only where its results show differs.
+    pub search_popover: bool,
     /// The search box's own Escape emptied it just now: the window hears the same Escape next,
     /// which then is not the second Escape that closes the search view.
     pub search_cleared_now: bool,
@@ -1559,15 +1563,21 @@ impl DriveState {
     /// type filter (folders, and the files it lets through).
     fn shows_entry(&self, e: &Entry) -> bool {
         (self.settings.show_hidden || !e.is_hidden())
-            && browse::matches_search(e, &self.search)
+            // the folder under the results popover is whole: its names are not narrowed by the word typed
+            && (self.search_popover || browse::matches_search(e, &self.search))
             && (!self.editing_path || browse::matches_search(e, &self.location_text))
             && self.picker.as_ref().is_none_or(|p| p.shows(&e.name, e.is_folder))
+    }
+
+    /// Whether the search view (the results as rows) takes the leaf: a search is open and the bar's popover does not show its results.
+    pub fn search_in_leaf(&self) -> bool {
+        (self.search_open || self.find.is_some()) && !self.search_popover
     }
 
     /// The rows shown: the search's results while a search is open (the walk left the hidden
     /// items out unless they show), else the open folder's rows - hidden items only when asked.
     pub fn visible_entries(&self) -> Vec<&Entry> {
-        if let Some(find) = &self.find {
+        if let Some(find) = self.find.as_ref().filter(|_| !self.search_popover) {
             return find.shown();
         }
         self.entries.iter().filter(|e| self.shows_entry(e)).collect()
@@ -1575,7 +1585,7 @@ impl DriveState {
 
     /// The first row shown ([`Self::visible_entries`] without building them all).
     pub fn first_visible(&self) -> Option<&Entry> {
-        if let Some(find) = &self.find {
+        if let Some(find) = self.find.as_ref().filter(|_| !self.search_popover) {
             return find.shown().into_iter().next();
         }
         self.entries.iter().find(|e| self.shows_entry(e))
@@ -1584,7 +1594,7 @@ impl DriveState {
     /// The layout the folder view draws: the search's results always in Details (a row each,
     /// with its folder and the line it matched on), else the user's.
     pub fn view_layout(&self) -> model::ViewLayout {
-        if self.find.is_some() || self.search_open {
+        if self.search_in_leaf() {
             model::ViewLayout::Details
         } else {
             self.settings.layout
@@ -1594,7 +1604,7 @@ impl DriveState {
     /// The grouping the folder view draws: none for the search's results (they come in the
     /// order they were found: names first), else the user's.
     pub fn view_grouping(&self) -> model::GroupBy {
-        if self.find.is_some() || self.search_open {
+        if self.search_in_leaf() {
             model::GroupBy::None
         } else {
             self.settings.group_by
@@ -2583,6 +2593,7 @@ pub(crate) fn go(
         save_settings(info, app, s);
     }
     s.search_open = false;
+    s.search_popover = false;
     ui_overlays::close_quick_look(s);
     s.recent.retain(|p| *p != place);
     s.recent.insert(0, place.clone());
@@ -4547,6 +4558,7 @@ pub fn start() {
         tab_overview: false,
         tab_overview_highlight: usize::MAX,
         search_open: false,
+        search_popover: false,
         search_cleared_now: false,
         quick_look: false,
         editing_path: false,

@@ -8,8 +8,8 @@
 //! site cannot leave the class unsaid. What this gate keeps is the other direction: a call site
 //! that takes `foreign` because it is easier. A token server, a drive's endpoint or a node is
 //! Azlin's; the sites below are the ones that are not - a data source the user typed, an OAuth
-//! provider, a feed, a link that is signed and never sent. A new one is a decision, and a
-//! decision gets a line here with its reason; the counts only go down.
+//! provider, a feed, a model file from a public host, a link that is signed and never sent. A new
+//! one is a decision, and a decision gets a line here with its reason; the counts only go down.
 //!
 //! What it finds is a call of `AzulTransport::foreign` in shipped code. Comments and test items
 //! are not read.
@@ -71,6 +71,22 @@ const ALLOWED: &[Allow] = &[
         FOREIGN,
         4,
         "a feed, an article and its pictures are anybody's",
+    ),
+    Allow::exactly(
+        "examples/azul-appkit/src/ai_page.rs",
+        FOREIGN,
+        1,
+        "the download of a model file the person asked for, from the host the catalog names (a public \
+         model host, never an Azlin service); nothing of the person's is sent",
+    ),
+    Allow::exactly(
+        "examples/azul-workspace/src/ws.rs",
+        FOREIGN,
+        1,
+        "the DNS provider and the registry of the user's domain: the Domain Connect settings and \
+         template of the host that the domain's own _domainconnect record names, and the RDAP \
+         service of its ending (anybody's, never an Azlin host); the one transport of the app's \
+         services, nothing of Azlin's is sent",
     ),
 ];
 

@@ -71,7 +71,7 @@ const SOUNDS: &str = "AZ_SOUNDS";
 /// `AZ_MAX_CLIPBOARD_TEXT`: how much text one paste or one read of the system clipboard takes, in
 /// bytes (a `k`, `m` or `g` after the number counts KiB, MiB and GiB; `0` takes it all); the default
 /// is 16 MiB ([`clipboard_text_limit_from_value`]).
-const MAX_CLIPBOARD_TEXT: &str = "AZ_MAX_CLIPBOARD_TEXT";
+const MAX_CLIPBOARD_TEXT: &str = azul_layout::settings::window::MAX_CLIPBOARD_TEXT_VAR;
 
 /// The channel the telemetry reports when the environment names none.
 const DEFAULT_TELEMETRY_CHANNEL: &str = "default";

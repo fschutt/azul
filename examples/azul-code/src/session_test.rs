@@ -11,8 +11,29 @@ fn a_session_is_kept_and_read_back_as_it_was() {
         files: vec![entry("/home/me/azul/src/lib.rs", 120, 4), entry("/home/me/notes.txt", 0, 0)],
         active: 1,
         recent: vec!["src/lib.rs".to_string(), "Cargo.toml".to_string()],
+        other: None,
     };
     assert_eq!(Session::from_json(&session.to_json()), Some(session));
+}
+
+#[test]
+fn the_second_pane_is_kept_with_its_file_its_caret_and_its_side() {
+    let session = Session {
+        folder: Some("/home/me/azul".to_string()),
+        files: vec![entry("/home/me/azul/src/lib.rs", 3, 1), entry("/home/me/azul/src/main.rs", 9, 2)],
+        active: 0,
+        recent: Vec::new(),
+        other: Some((entry("/home/me/azul/src/main.rs", 40, 8), true)),
+    };
+    assert_eq!(Session::from_json(&session.to_json()), Some(session));
+}
+
+#[test]
+fn a_second_pane_without_a_path_is_left_out() {
+    let read = Session::from_json(r#"{"files": [], "other": {"path": "", "line": 1}}"#).expect("a session");
+    assert_eq!(read.other, None);
+    let read = Session::from_json(r#"{"files": [], "other": {"path": "/a.rs"}}"#).expect("a session");
+    assert_eq!(read.other, Some((entry("/a.rs", 0, 0), false)));
 }
 
 #[test]

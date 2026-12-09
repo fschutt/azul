@@ -20,11 +20,26 @@
 //!   function for the app and the git credential helper; never a guess).
 //! - [`provider`] and [`github`]: what the views ask a forge for, one page at a time, and the
 //!   GitHub REST API mapped to the model.
+//! - [`standin`] (tests and the `testing` feature): a GitHub that answers from made-up data of one
+//!   repository, for the provider's tests, the screenshot scenes and the end-to-end runs.
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
 //!   run) that keep what GitHub and GitLab each have without loss.
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
 //! - [`algs`]: the algorithm ids and versions of every signature, key and hash the forge writes.
 //!   Nothing here names an algorithm in a stored or wire format; a verifier takes a list.
+//! - [`ops`] and [`fold`]: the "azlin-ops" format, the metadata a repository keeps about its own
+//!   issues and pull requests. An op pack is one canonical CBOR record, written once, with an id
+//!   made by a hash that goes through a seam. [`fold::fold`] reads an issue from a SET of packs, in
+//!   any arrival order: the merge of two sets is their union.
+//! - [`drain`]: copies a forge's issues, pull requests, comments, reviews and threads into op
+//!   packs through the neutral provider. A record is a birth pack that never changes plus a
+//!   content pack that does, so two devices that drain the same forge never write one comment twice.
+//! - [`store`]: the packs in a git repository, 256 shard refs per kind, each a set of immutable
+//!   files; the merge of two tips is the union of their trees. Git is reached through one seam.
+//! - [`numbers`]: `#412` for an item born here: claims on one linear chain that only a fast-forward
+//!   push can extend, so two clients never hold one number.
+//! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
+//!   through the same spawner as `gh` (a compare-and-swap on every ref, no shell, no prompt).
 //!
 //! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
 //! Azlin apps share; nothing in this crate puts one in a log, a panic, a URL or a file, and no
@@ -45,18 +60,27 @@ pub mod algs;
 pub mod caps;
 pub mod cli;
 pub mod credential;
+pub mod diff;
+pub mod drain;
 pub mod error;
+pub mod fold;
 pub mod github;
+pub mod gitrepo;
 pub mod gitconfig;
 pub mod http;
 pub mod limits;
 pub mod link;
 pub mod mapping;
 pub mod model;
+pub mod numbers;
+pub mod ops;
 pub mod provider;
 pub mod remote_url;
 pub mod secret;
 pub mod signin;
+#[cfg(any(test, feature = "testing"))]
+pub mod standin;
+pub mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testkit;
 pub mod time;

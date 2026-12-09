@@ -22,7 +22,7 @@ use crate::{
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{
         acme_plan, apply_script, domain_id, domains_script, health_checks, health_script, host_checks, keys_of, mailbox_plan,
-        mailbox_script, parse_acme_providers, parse_check, parse_domains, parse_health, parse_probe, parse_secret, parse_state, probe_script, restart_script, reveal_script, script_for,
+        mailbox_script_for, parse_acme_providers, parse_check, parse_domains, parse_health, parse_probe, parse_secret, parse_state, probe_script, restart_script, reveal_script, script_for,
         script_for_mode, triple_for, undo_script, values, CheckReport, CheckState, HealthReport, HostReport, Mode, Secret, Spec, StepId, StepState, MAIL_PORTS,
     },
     words::{redact, redact_hex_runs, Outcome, Words},
@@ -451,7 +451,7 @@ pub fn create_mailbox(
         .map(|(id, _)| id.as_str())
         .ok_or_else(|| Words::new("azworkspace-mail-no-domain").arg("domain", domain))?;
     let plan = mailbox_plan(local_part, id, password);
-    let script = mailbox_script(&plan).ok_or_else(|| Words::new("azworkspace-install-script-unsafe"))?;
+    let script = mailbox_script_for(&plan, &format!("{local_part}@{domain}"), password).ok_or_else(|| Words::new("azworkspace-install-script-unsafe"))?;
     let output = ssh.run(target, &script, timeout(limits, 120))?;
     if output.code != 0 {
         return Err(Words::new("azworkspace-mail-failed").arg("address", format!("{local_part}@{domain}")).arg("detail", last_line(&output.stderr, &secrets)));

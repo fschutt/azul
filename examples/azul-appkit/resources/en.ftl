@@ -437,6 +437,16 @@ kit-bar-announce-commands = { $count ->
     [one] 1 command
    *[other] { $count } commands
  }
+kit-bar-results = Results
+kit-bar-searching = Searching...
+kit-bar-show-all = { $count ->
+    [one] Show the result in the list
+   *[other] Show all { $count } results in the list
+ }
+kit-bar-announce-results = { $count ->
+    [one] 1 result
+   *[other] { $count } results
+ }
 kit-bar-help-title = List the commands
 kit-bar-shortcuts-title = Show the keyboard shortcuts
 kit-arrive-too-large = { $name } is too large ({ $size } MiB; the limit is { $limit } MiB)
@@ -468,6 +478,10 @@ ai-page-title = On-device AI
 ai-page-intro = These models run on this device. They sort mail and write meeting notes. A model is downloaded only when you ask.
 ai-page-nothing-leaves = Nothing leaves this device. Your mail and your meetings are not sent anywhere.
 ai-page-uses-disk = Models use { $size } on this device.
+ai-page-time-phones = The times below are for a computer. On a phone they can be much longer, and a large model may not fit. There is no promise for phones.
+ai-time-short = Time: 5 to 15 minutes for a meeting of an hour on a computer with 4 cores. It runs in the background after the meeting.
+ai-time-minutes = Time: 10 to 30 minutes for a meeting of an hour on a computer with 4 cores. It runs in the background after the meeting.
+ai-time-long = Better, but slower. Time: 20 to 50 minutes for a meeting of an hour on a computer with 4 cores. It runs in the background after the meeting. It needs much memory.
 ai-setting-idle = Unload a model after this many idle minutes
 ai-setting-charging = Run long jobs only while charging
 ai-role-classifier = Sorts mail
@@ -511,6 +525,7 @@ ai-limit-utterance = One sentence of the transcript was cut to { $used } of its 
 ai-limit-speaker = A name in the transcript was cut to { $used } of its { $asked } characters.
 ai-limit-voices = Only { $used } voices of this call can be transcribed. { $asked } asked.
 ai-limit-chunks = The meeting is long. Only the first { $used } of { $asked } parts were summarized.
+ai-limit-input-chars = The text was cut to the first { $used } characters. It had { $asked }.
 ai-job-downloading = Downloading { $name }
 ai-job-checking = Checking { $name }
 ai-note-checked = All files are as they should be.
@@ -531,7 +546,7 @@ ai-why-no-model = No model is installed, so only the words decided.
 ai-model-kev-0-6b = Kev 0.6B: answers yes or no to a question about a mail
 ai-model-qwen3-0-6b = Qwen3 0.6B: a small writer. Its summaries are poor.
 ai-model-qwen3-1-7b = Qwen3 1.7B: writes meeting notes
-ai-model-qwen3-4b = Qwen3 4B: a large writer for computers with much memory
+ai-model-qwen3-4b = Qwen3 4B: better notes, slower. For computers with much memory
 ai-summary-heading-summary = Summary
 ai-summary-heading-decisions = Decisions
 ai-summary-heading-actions = Action items

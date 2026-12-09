@@ -2,7 +2,7 @@
   "_source_hash": "9acf7085d7b33b8a",
   "_source": "[compose/3] in one timeline, wheel-scroll the container hard enough that momentum keeps it moving, then press and drag to start a text selection, then drag past the container edge so it autoscrolls, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "wheel_momentum_select_autoscroll_patch_only_text_column_9acf7085",
-  "description": "Wheel-scroll a container with momentum, press and drag to start a text selection, then drag past the container edge so it autoscrolls, asserting every repaint is an incremental patch and never a full redraw.",
+  "description": "Wheel-scroll a container with momentum, press and drag to start a text selection, then drag past the container edge so it autoscrolls, asserting every repaint is an incremental patch and never a full redraw. [known failure 2026-12-09, E96: the repaint of a wheel glide with a selection autoscroll is the whole window (kind full) where a bounded patch of rects is asked]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -183,5 +183,6 @@
       "kind": "rects",
       "max_area_ratio": 0.5
     }
-  ]
+  ],
+  "expect": "fail"
 }

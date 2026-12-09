@@ -512,3 +512,61 @@ fn the_same_path_as_a_folder_and_as_raw_bytes_does_not_share_a_cache_entry() {
         "the raw request carries no ETag of the JSON answer"
     );
 }
+
+#[test]
+fn the_commit_count_is_the_last_page_of_a_list_of_one_per_page() {
+    let (mut p, api) = provider();
+    ok_with(
+        &api,
+        &[("Link", "<https://api.github.com/repositories/1/commits?sha=main&per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1/commits?sha=main&per_page=1&page=412>; rel=\"last\"")],
+        &json!([{"sha": "a"}]),
+    );
+    assert_eq!(p.commit_count(&repo(), "release/1.x"), Ok(Some(412)));
+    assert_eq!(paths(&api), vec!["repos/acme/payments-api/commits?sha=release%2F1.x&per_page=1&page=1"]);
+    ok(&api, &json!([{"sha": "a"}]));
+    assert_eq!(p.commit_count(&repo(), "main"), Ok(Some(1)), "one page, one commit");
+    ok(&api, &json!([]));
+    assert_eq!(p.commit_count(&repo(), "empty"), Ok(Some(0)));
+}
+
+#[test]
+fn the_page_number_of_a_url() {
+    assert_eq!(page_number("https://api.github.com/x?per_page=1&page=412"), Some(412));
+    assert_eq!(page_number("https://api.github.com/x?page=3&per_page=1"), Some(3));
+    assert_eq!(page_number("https://api.github.com/x?per_page=1"), None);
+    assert_eq!(page_number("https://api.github.com/x"), None);
+    assert_eq!(page_number("https://api.github.com/x?page=abc"), None);
+}
+
+#[test]
+fn a_pull_request_says_how_many_commits_it_holds() {
+    let mut notes = Notes::default();
+    let mut v = pull(431, false, false);
+    v["commits"] = json!(3);
+    let item = item_from(&v, ItemKind::Change, &mut notes).expect("item");
+    assert_eq!(item.change.as_ref().and_then(|c| c.commits), Some(3));
+    v.as_object_mut().map(|o| o.remove("commits"));
+    let item = item_from(&v, ItemKind::Change, &mut notes).expect("item");
+    assert_eq!(item.change.as_ref().and_then(|c| c.commits), None);
+}
+
+#[test]
+fn a_thread_keeps_where_its_first_comment_was_made() {
+    let (mut p, api) = provider();
+    ok(&api, &json!([
+        {"id": 10, "user": user("dev-1"), "body": "Why?", "created_at": "2026-12-06T10:00:00Z", "path": "a.go",
+         "commit_id": "h2", "original_commit_id": "h1", "side": "RIGHT", "line": 44, "start_line": 42,
+         "original_line": 40, "original_start_line": 38},
+        {"id": 20, "user": user("dev-2"), "body": "Old host", "created_at": "2026-12-06T11:00:00Z", "path": "b.go",
+         "commit_id": "h2", "side": "RIGHT", "line": 3}
+    ]));
+    let threads = p.threads(&repo(), 12).expect("threads");
+    let origin = threads[0].origin.as_ref().expect("origin");
+    assert_eq!(
+        (origin.commit.as_str(), origin.path.as_str(), origin.start_line, origin.end_line),
+        ("h1", "a.go", Some(38), Some(40))
+    );
+    let now = threads[0].anchor.as_ref().expect("anchor");
+    assert_eq!((now.commit.as_str(), now.start_line, now.end_line), ("h2", Some(42), Some(44)));
+    assert_eq!(threads[1].origin, None, "a host that does not say has no origin");
+}

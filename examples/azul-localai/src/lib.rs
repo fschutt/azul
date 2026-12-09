@@ -6,6 +6,7 @@
 //! * [`fetch`]: how bytes arrive (a seam); [`transport_fetch`] is the real one, windows of `Range` requests through azul-storage's transport.
 //! * [`limits`]: what is capped, and the note that says so.
 //! * [`page`]: the model of the "On-device AI" settings page (rows, buttons, sizes, the two settings).
+//! * [`sample`]: fake model files (holes of the right size) for pictures and scenario runs, what an app's `--sample` puts in its models folder.
 //! * [`kev`]: the layout of a yes/no question for the Kev classifier and how its answer is read.
 //! * [`ask`]: the traits a runtime implements ([`ask::Classifier`], [`ask::Generator`]) and [`ask::Resident`], a model that is
 //!   unloaded after a while.
@@ -27,6 +28,7 @@ pub mod limits;
 #[cfg(feature = "loader")]
 pub mod loader;
 pub mod page;
+pub mod sample;
 pub mod sorter;
 pub mod store;
 pub mod summary;

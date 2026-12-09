@@ -984,6 +984,22 @@ pub fn health_script(spec: &Spec, keys: bool) -> String {
 /// as `AZ-SECRET=...` after the tool has accepted the plan.
 #[must_use]
 pub fn mailbox_script(plan: &str) -> Option<String> {
+    build_mailbox_script(plan, "", "")
+}
+
+/// The same script, and when the mailbox is accepted it also writes the password into its file for
+/// `azlin-deliver` (`/etc/azlin/mailboxes/<address>.secret`, owner `azlin`, mode 0600), if the user
+/// `azlin` is on the server. `typed` is the password the user typed; without it the server's own
+/// password is written. `None` when the plan or the address is not safe to write into a script.
+#[must_use]
+pub fn mailbox_script_for(plan: &str, address: &str, typed: Option<&Secret>) -> Option<String> {
+    let snippet = crate::server_files::mailbox_secret_snippet(address)?;
+    let define = typed.map(|secret| format!("PASSWORD={}\n", sh_quote(secret.expose()))).unwrap_or_default();
+    build_mailbox_script(plan, &define, &snippet)
+}
+
+/// `define_password` goes before the plan is applied, `after_apply` after the tool accepted it.
+fn build_mailbox_script(plan: &str, define_password: &str, after_apply: &str) -> Option<String> {
     heredoc_safe(plan).then(|| {
         let generate = if plan.contains(PASSWORD_PLACEHOLDER) {
             format!(
@@ -994,7 +1010,7 @@ pub fn mailbox_script(plan: &str) -> Option<String> {
         };
         let print = if generate.is_empty() { "" } else { "echo \"AZ-SECRET=$PASSWORD\"\n" };
         format!(
-            "{PRELUDE}{CLI_FUNCTION}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0755 \"$TMP\"\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\n{generate}cli apply --file \"$TMP/mailbox.ndjson\"\n{print}echo 'AZ-STATE=changed'\n"
+            "{PRELUDE}{CLI_FUNCTION}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0755 \"$TMP\"\ncat > \"$TMP/mailbox.ndjson\" <<'PLAN'\n{plan}PLAN\n{define_password}{generate}cli apply --file \"$TMP/mailbox.ndjson\"\n{after_apply}{print}echo 'AZ-STATE=changed'\n"
         )
     })
 }

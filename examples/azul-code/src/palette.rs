@@ -20,7 +20,7 @@ use azul_appkit::l10n::label;
 use crate::{
     actions::{self, Action},
     app::{AppState, IndexState, Palette, PaletteKind},
-    commands, ids, ui,
+    commands, ids, navigate, ui,
 };
 
 /// The palette over the window while one is showing.
@@ -31,6 +31,7 @@ pub fn palette(app: &RefAny, st: &AppState) -> Option<Dom> {
         PaletteKind::Files => files(app, st, &p.query),
         PaletteKind::Commands => commands_palette(app, st, &p.query),
         PaletteKind::Buffers => buffers(app, st, &p.query),
+        PaletteKind::Places | PaletteKind::Symbols => places(app, st, &p.query),
     })
 }
 
@@ -84,6 +85,24 @@ fn buffers(app: &RefAny, st: &AppState, query: &str) -> Dom {
     )
 }
 
+/// A list of places (the outline of the file, the definitions or the usages of a name, the folder's symbols):
+/// the rows of [`AppState::places`], narrowed by what is typed.
+fn places(app: &RefAny, st: &AppState, query: &str) -> Dom {
+    let commands: Vec<ShellPaletteCommand> =
+        st.places.iter().map(|row| ShellPaletteCommand::create(row.label.as_str()).with_icon(row.icon)).collect();
+    Dom::create_div().with_id(ids::QUICK_OPEN).with_child(
+        ShellCommandPalette::create()
+            .with_commands(commands)
+            .with_query(query)
+            .with_placeholder(label(st.places_hint))
+            .with_open(true)
+            .with_on_query(app.clone(), on_query as ShellCommandPaletteOnQueryCallbackType)
+            .with_on_run(app.clone(), on_run as ShellCommandPaletteOnRunCallbackType)
+            .with_on_close(app.clone(), on_close as ButtonOnClickCallbackType)
+            .dom(),
+    )
+}
+
 /// The command palette: every command available now, "Category: Label"
 /// with its keys.
 fn commands_palette(app: &RefAny, st: &AppState, query: &str) -> Dom {
@@ -113,22 +132,31 @@ fn commands_palette(app: &RefAny, st: &AppState, query: &str) -> Dom {
 /// palette (VSCode's way).
 extern "C" fn on_query(mut data: RefAny, mut info: CallbackInfo, query: AzString) -> Update {
     let query = query.as_str().to_string();
-    ui::with_state(&mut data, &mut info, |st, info, _| {
-        let Some(p) = st.palette.as_mut() else {
+    ui::with_state(&mut data, &mut info, |st, info, _| typed(st, info, query))
+}
+
+/// `query` is what the field of the palette holds now.
+pub fn typed(st: &mut AppState, info: &mut CallbackInfo, query: String) {
+    let Some(p) = st.palette.as_mut() else {
+        return;
+    };
+    if p.kind == PaletteKind::Files {
+        if let Some(rest) = query.strip_prefix('>') {
+            *p = Palette {
+                kind: PaletteKind::Commands,
+                query: rest.trim_start().to_string(),
+            };
+            commands::focus_soon(info, ids::COMMAND_PALETTE.as_str());
             return;
-        };
-        if p.kind == PaletteKind::Files {
-            if let Some(rest) = query.strip_prefix('>') {
-                *p = Palette {
-                    kind: PaletteKind::Commands,
-                    query: rest.trim_start().to_string(),
-                };
-                commands::focus_soon(info, ids::COMMAND_PALETTE.as_str());
-                return;
-            }
         }
-        p.query = query;
-    })
+    }
+    if p.kind == PaletteKind::Symbols {
+        // The folder's symbols follow what is typed: the index is asked on every key.
+        p.query.clone_from(&query);
+        st.places = navigate::symbol_rows(st, &query);
+        return;
+    }
+    p.query = query;
 }
 
 /// A row picked (a click, or Enter on the first or a chosen row): the file
@@ -160,6 +188,10 @@ extern "C" fn on_run(mut data: RefAny, mut info: CallbackInfo, index: usize) -> 
                     commands::focus_soon(info, ids::EDITOR.as_str());
                     commands::reveal_active_tab(st, info);
                 }
+            }
+            PaletteKind::Places | PaletteKind::Symbols => {
+                st.palette = None;
+                navigate::jump_to_row(st, info, app, index);
             }
             PaletteKind::Commands => {
                 let action: Option<Action> = actions::available(st).get(index).copied();

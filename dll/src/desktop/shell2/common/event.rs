@@ -3363,7 +3363,7 @@ pub trait PlatformWindow {
             crate::log_warn!(
                 crate::desktop::shell2::common::debug_server::LogCategory::Window,
                 "{}",
-                cut.describe(limit, "AZ_MAX_CLIPBOARD_TEXT")
+                cut.describe(limit, azul_layout::settings::window::MAX_CLIPBOARD_TEXT_VAR)
             );
         }
         Some(content)

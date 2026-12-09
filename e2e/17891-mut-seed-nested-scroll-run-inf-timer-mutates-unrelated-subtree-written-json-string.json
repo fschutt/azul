@@ -54,7 +54,7 @@
     },
     {
       "op": "add_timer",
-      "timer_id": 1,
+      "timer_id": 257,
       "interval_ms": 16,
       "node_id": 4,
       "text": "tick"
@@ -127,7 +127,7 @@
     },
     {
       "op": "remove_timer",
-      "timer_id": 1
+      "timer_id": 257
     },
     {
       "op": "wait_frame"

@@ -67,6 +67,24 @@ What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
 6. A mailbox password, shown once, with Copy the password
 
+## workspace_desktop_address
+
+Page 4 of the first setup on a desktop window (1280 x 800, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
+
+1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
+2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
+3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
+4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
+5. Waiting for the name: what the last look found, Look now, and Back to the list
+
+## workspace_desktop_cloudflare
+
+A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
+
+1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
+2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
+3. The lines are added, the old line was replaced, and the lines are read back from the name servers
+
 ## workspace_desktop_first_setup
 
 The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
@@ -150,6 +168,24 @@ What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bo
 4. The code of the server is not the one confirmed: a warning and no way to go on
 5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
 6. A mailbox password, shown once, with Copy the password
+
+## workspace_phone_address
+
+Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.
+
+1. Who looks after your domain: the field, the tiles with Cloudflare first, and the three plain lines
+2. After Look it up: sold by Namecheap, its DNS is at Cloudflare, Cloudflare is chosen and the button names it
+3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
+4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
+5. Waiting for the name: what the last look found, Look now, and Back to the list
+
+## workspace_phone_cloudflare
+
+A domain whose names are kept at Cloudflare, on the phone's layout (Pixel 8, 412 x 915, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
+
+1. At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead
+2. The lines are added, a line of yours is in the way: it is named and left alone, with Replace them
+3. The lines are added, the old line was replaced, and the lines are read back from the name servers
 
 ## workspace_phone_first_setup
 

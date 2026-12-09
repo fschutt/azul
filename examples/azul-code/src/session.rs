@@ -33,6 +33,8 @@ pub struct Session {
     pub active: usize,
     /// The files of the folder used lately (their keys in it), the latest first.
     pub recent: Vec<String>,
+    /// The second editor pane, when there was one: the file it showed with its caret, and whether it was the right pane.
+    pub other: Option<(Entry, bool)>,
 }
 
 impl Session {
@@ -52,7 +54,11 @@ impl Session {
             .map(|e| serde_json::json!({ "path": e.path, "line": e.line, "column": e.column }))
             .collect();
         let recent: Vec<&String> = self.recent.iter().take(MAX_RECENT).collect();
-        serde_json::json!({ "folder": self.folder, "files": files, "active": self.active, "recent": recent }).to_string()
+        let other = self
+            .other
+            .as_ref()
+            .map(|(e, right)| serde_json::json!({ "path": e.path, "line": e.line, "column": e.column, "right": right }));
+        serde_json::json!({ "folder": self.folder, "files": files, "active": self.active, "recent": recent, "other": other }).to_string()
     }
 
     /// The session a settings value holds; `None` for text that is not one. Entries that are not a path with
@@ -86,7 +92,12 @@ impl Session {
             .and_then(|r| r.as_array())
             .map(|list| list.iter().filter_map(|k| k.as_str().filter(|k| !k.is_empty())).map(str::to_string).take(MAX_RECENT).collect())
             .unwrap_or_default();
-        Some(Session { folder, files, active, recent })
+        let other = object.get("other").and_then(|item| {
+            let path = item.get("path")?.as_str().filter(|p| !p.is_empty())?.to_string();
+            let right = item.get("right").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            Some((Entry { path, line: number(item.get("line")).unwrap_or(0), column: number(item.get("column")).unwrap_or(0) }, right))
+        });
+        Some(Session { folder, files, active, recent, other })
     }
 }
 

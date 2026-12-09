@@ -22,6 +22,7 @@ use azul::{
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     vec::StyledTextRunVec,
+    widgets::{CodeViewPosition, CodeViewView},
 };
 use azul_appkit::ui as kit;
 
@@ -37,7 +38,10 @@ use crate::{
     highlight::HighlightJob,
     ids, keyfile,
     keymap::{self, Lookup, Preset},
-    keyrow, procrun, sample,
+    keyrow,
+    nav::NavCommand,
+    panes::{PaneCommand, Panes},
+    navigate, procrun, sample,
     search::Found,
     session::{Session, SESSION_KEY},
     storage::{self, DriveJob, DriveOutcome, SearchJob, INDEX_MAX_FILES},
@@ -130,6 +134,7 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
         return;
     }
     st.tabs = Tabs::default();
+    st.panes = None;
     st.palette = None;
     st.index.clear();
     st.index_state = IndexState::None;
@@ -140,6 +145,10 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
     st.reveal = None;
     reset_search(st);
     st.workspace = Some(Workspace::new(root.clone()));
+    st.timing.begin_open();
+    st.back = crate::nav::Back::default();
+    st.complete = None;
+    navigate::open_index(st, info, app);
     st.recent_files.clear();
     st.git = GitState::default();
     st.tasks = TaskState::default();
@@ -176,8 +185,13 @@ pub fn close_folder(st: &mut AppState) {
         return;
     }
     st.workspace = None;
+    st.code.clear();
+    st.back = crate::nav::Back::default();
+    st.complete = None;
+    st.places.clear();
     st.recent_files.clear();
     st.tabs = Tabs::default();
+    st.panes = None;
     st.palette = None;
     st.index.clear();
     st.index_state = IndexState::None;
@@ -356,6 +370,7 @@ pub fn open_file_in(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ro
         reveal_active_tab(st, info);
         return;
     }
+    st.timing.begin_read(key);
     storage::spawn_drive_jobs(
         info,
         &root,
@@ -382,6 +397,7 @@ pub fn close_tab_at(st: &mut AppState, index: usize) {
         }
         Some(_) => {
             st.tabs.close(index);
+            st.prune_panes();
             st.refresh_find();
         }
         None => {}
@@ -465,6 +481,58 @@ pub fn quick_open(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     focus_soon(info, ids::QUICK_OPEN.as_str());
 }
 
+/// Switch Buffer: the palette over the open files, the last used first, its field focused.
+pub fn switch_buffer(st: &mut AppState, info: &mut CallbackInfo) {
+    st.note_front_file();
+    st.palette = Some(Palette {
+        kind: PaletteKind::Buffers,
+        query: String::new(),
+    });
+    focus_soon(info, ids::QUICK_OPEN.as_str());
+}
+
+/// A command on the two editor panes. A phone has one pane.
+pub fn run_pane(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, command: PaneCommand) {
+    if st.compact {
+        st.notice = t_args("azcode-pane-not-on-phone", &[]);
+        return;
+    }
+    let Some(front) = st.tabs.active() else {
+        return;
+    };
+    let (ident, view) = (front.ident.clone(), front.view.clone());
+    match command {
+        PaneCommand::SplitRight => {
+            // A second pane with the file in front; with two panes already, the other one shows the file in front too.
+            st.panes = Some(Panes::split(&ident, &view));
+            focus_soon(info, ids::EDITOR.as_str());
+        }
+        PaneCommand::OtherWindow => other_window(st, info),
+        PaneCommand::OnlyThisWindow => st.panes = None,
+        PaneCommand::FindFileOtherWindow => {
+            other_window(st, info);
+            quick_open(st, info, app);
+        }
+        PaneCommand::SwitchBufferOtherWindow => {
+            other_window(st, info);
+            switch_buffer(st, info);
+        }
+    }
+}
+
+/// The focus moves to the other pane; with one pane only, a second one is made (with the file in front) and the focus is in it.
+fn other_window(st: &mut AppState, info: &mut CallbackInfo) {
+    if st.panes.is_none() {
+        let Some(front) = st.tabs.active() else {
+            return;
+        };
+        st.panes = Some(Panes::split(&front.ident, &front.view));
+    } else {
+        st.swap_panes();
+    }
+    focus_soon(info, ids::EDITOR.as_str());
+}
+
 /// Mod+F (the find bar) or Mod+H (find and replace), its field focused.
 pub fn open_find(st: &mut AppState, info: &mut CallbackInfo, replace: bool) {
     st.find.open = true;
@@ -503,12 +571,11 @@ pub fn refresh_git(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     }
     st.git.loading = true;
+    let folder = if st.git.scope.is_empty() { root.drive_root.clone() } else { root.drive_root.join(&st.git.scope) };
     storage::spawn_drive_jobs(
         info,
         &root,
-        vec![DriveJob::Status {
-            folder: root.drive_root.clone(),
-        }],
+        vec![DriveJob::Status { folder }],
         app.clone(),
         on_drive_done,
     );
@@ -558,6 +625,7 @@ pub fn search_folder(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         generation: st.search.generation,
         cancel,
     };
+    st.timing.begin_search();
     storage::spawn_search(info, &root, job, app.clone(), on_search_done);
 }
 
@@ -587,6 +655,7 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
     let primary = m.primary_down();
     let shift = m.shift;
     let action = match key {
+        K::O if primary && shift && has_file => Action::Nav(NavCommand::GoToSymbolInFile),
         K::O if primary => Action::OpenFolder,
         K::P if primary && shift => Action::CommandPalette,
         K::P if primary => Action::QuickOpen,
@@ -602,8 +671,14 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
         K::U if primary && shift => Action::ShowOutput,
         K::G if primary && has_file => Action::GoToLine,
         K::F if shift && m.alt && has_file => Action::FormatFile,
+        K::F12 if shift => Action::Nav(NavCommand::FindUsages),
+        K::F12 => Action::Nav(NavCommand::GoToDefinition),
+        K::T if primary => Action::Nav(NavCommand::GoToSymbol),
+        K::Minus if m.ctrl && !shift => Action::Nav(NavCommand::NavigateBack),
+        K::Slash if m.alt && has_file => Action::Nav(NavCommand::CompleteWord),
         K::F8 if shift => Action::PreviousError,
         K::F8 => Action::NextError,
+        K::Backslash if primary && has_file => Action::Pane(PaneCommand::SplitRight),
         K::W if primary => Action::CloseEditor,
         K::J if primary => Action::ToggleTerminal,
         K::Grave if m.ctrl && shift => Action::NewTerminal,
@@ -619,6 +694,7 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
 pub fn chord_command(key: VirtualKeyCode, m: KeyModifiers) -> Option<Action> {
     match key {
         VirtualKeyCode::O if m.primary_down() => Some(Action::OpenFolder),
+        VirtualKeyCode::I if m.primary_down() => Some(Action::Nav(NavCommand::ShowHover)),
         VirtualKeyCode::F => Some(Action::CloseFolder),
         _ => None,
     }
@@ -987,6 +1063,18 @@ pub fn restore_session(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny,
         st.restore.positions.insert(ident, Pos::new(entry.line, entry.column));
         open_file_in(st, info, app, root, &key);
     }
+    // The second pane waits until the files are open.
+    if let Some((entry, right)) = session.other.as_ref().filter(|_| !st.compact) {
+        let path = PathBuf::from(&entry.path);
+        let target = st
+            .workspace
+            .as_ref()
+            .and_then(|w| key_of_path(&w.root, &path).map(|key| (w.root.clone(), key)))
+            .or_else(|| file_root(&path));
+        if let Some((root, key)) = target.filter(|_| path.is_file()) {
+            st.restore.other = Some((doc_ident(&root, &key), *right, Pos::new(entry.line, entry.column)));
+        }
+    }
 }
 
 /// How many ticks (a quarter second each) the window must show the same session before it is written.
@@ -1174,6 +1262,7 @@ fn tool_folder(st: &AppState, tool: Tool) -> Result<PathBuf, String> {
 /// A tool run in the project of the file in front: the files with changes in that project are saved first (the
 /// run starts when the writes are done), then the process starts on a Thread and the Compile tab shows it.
 pub fn run_tool(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool) {
+    st.compile.args = None;
     match tool_folder(st, tool) {
         Ok(folder) => run_tool_in(st, info, app, tool, folder),
         Err(why) => st.notice = why,
@@ -1185,16 +1274,22 @@ fn start_run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Too
     let (generation, cancel) = st.compile.begin(tool, folder.clone());
     st.walk_search = false;
     crate::terminal::show_tab(st, info, app, PanelTab::Compile);
-    let (program, args) = tool.argv();
+    let (program, own) = tool.argv();
     let spec = procrun::Spec {
         program: program.to_string(),
-        args: args.iter().map(|a| (*a).to_string()).collect(),
+        args: st.compile.args.clone().unwrap_or_else(|| own.iter().map(|a| (*a).to_string()).collect()),
         folder,
         path: st.compile.shell_path.clone(),
     };
     println!("AZCODE_COMPILE_START {}", tool.name());
-    st.diag.say(&t_args("azcode-compile-started", &[("command", Arg::from(tool.command_line()))]));
+    st.diag.say(&t_args("azcode-compile-started", &[("command", Arg::from(st.compile.run.as_ref().map_or_else(|| tool.command_line(), |r| r.command.clone())))]));
     procrun::spawn(info, spec, generation, cancel, app.clone(), on_compile_chunk);
+}
+
+/// `tool` run in `folder` with `args` in place of its own (the test at the caret): the same as [`run_tool`] otherwise.
+pub fn run_tool_args(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool, folder: PathBuf, args: Vec<String>) {
+    st.compile.args = Some(args);
+    run_tool_in(st, info, app, tool, folder);
 }
 
 /// The tool that waited for the files to be written, started when nothing is being written any more.
@@ -1260,12 +1355,15 @@ pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: Call
                 let summary = t_args(
                     "azcode-compile-summary",
                     &[
-                        ("command", Arg::from(run.tool.command_line())),
+                        ("command", Arg::from(run.command.as_str())),
                         ("errors", Arg::from(run.results.errors())),
                         ("warnings", Arg::from(run.results.warnings())),
                     ],
                 );
                 st.diag.say(&summary);
+                let root = st.workspace.as_ref().map(|w| w.root.clone());
+                let found = compile::problems_of(run, &|path| root.as_ref().and_then(|r| key_of_path(r, path)));
+                st.diag.replace_run_problems(found);
             }
         }
     }
@@ -1509,6 +1607,11 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     w.set_listing(&folder, folders, files);
                 }
                 println!("AZCODE_LISTED {} {n}", if folder.is_empty() { "/" } else { folder.as_str() });
+                if folder.is_empty() {
+                    if let Some(line) = st.timing.listed(n) {
+                        println!("{line}");
+                    }
+                }
                 // A phone's first look is code: the file the start named, once the root is listed (a sample that
                 // has just been written is listed again after it, so this waits for the answer with files in it).
                 if folder.is_empty() && n > 0 {
@@ -1523,6 +1626,9 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                     let grammar = st.grammar();
                     let mut doc = Doc::open(id, &root, &key, &bytes, &grammar);
                     println!("AZCODE_OPENED {key} {}", doc.line_count);
+                    if let Some(line) = st.timing.read(&key, bytes.len()) {
+                        println!("{line}");
+                    }
                     st.diag.say(&t_args("azcode-opened-file", &[("file", Arg::from(key.as_str()))]));
                     if let Some((ident, found)) = st.reveal.take() {
                         if ident == doc.ident {
@@ -1546,6 +1652,16 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         }
                         if st.restore.positions.is_empty() {
                             st.restore.active = None;
+                            if let Some((ident, right, at)) = st.restore.other.take() {
+                                if st.tabs.find(&ident).is_some() {
+                                    let mut view = CodeViewView::create();
+                                    view.set_cursor(CodeViewPosition::create(
+                                        u32::try_from(at.line).unwrap_or(u32::MAX),
+                                        u32::try_from(at.column).unwrap_or(u32::MAX),
+                                    ));
+                                    st.panes = Some(Panes { ident, view, other_right: right });
+                                }
+                            }
                         }
                     }
                     st.refresh_find();
@@ -1581,6 +1697,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             reload_keymap(st);
                         }
                         st.diag.say(&t_args("azcode-saved-file", &[("file", Arg::from(key.as_str()))]));
+                        navigate::file_saved(st, &root.folder().join(&key));
                         println!("AZCODE_SAVED {key}");
                     }
                     Err(e) => {
@@ -1621,7 +1738,8 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 st.branch = branch;
             }
             DriveOutcome::Status { folder, status } => {
-                if !current || folder != root.drive_root {
+                let asked = if st.git.scope.is_empty() { root.drive_root.clone() } else { root.drive_root.join(&st.git.scope) };
+                if !current || folder != asked {
                     continue;
                 }
                 println!("{}", git_line(&status));
@@ -1631,6 +1749,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 st.git = GitState {
                     status: Some(status),
                     loading: false,
+                    scope: std::mem::take(&mut st.git.scope),
                 };
             }
             DriveOutcome::TaskFiles { files } => {
@@ -1640,7 +1759,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 let found = tasks::detect(&files);
                 println!("AZCODE_TASKS {}", found.len());
                 // A cap is told: a source with this many may have had more (a package.json of thousands of scripts).
-                for source in [tasks::Source::Cargo, tasks::Source::Npm, tasks::Source::Make] {
+                for source in tasks::ALL {
                     if found.iter().filter(|t| t.source == source).count() >= tasks::MAX_TASKS {
                         st.diag.say(&t_args(
                             "azcode-tasks-capped",
@@ -1699,6 +1818,9 @@ pub extern "C" fn on_search_done(mut app: RefAny, mut msg: RefAny, _info: Callba
         ],
     ));
     println!("AZCODE_SEARCHED {} {}", st.search.hit_count(), st.search.results.len());
+    if let Some(line) = st.timing.searched(st.search.hit_count(), st.search.results.len(), st.search.searched) {
+        println!("{line}");
+    }
     Update::RefreshDom
 }
 
@@ -1721,6 +1843,8 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
     if let Some(e) = reply.outcomes.iter().find_map(|o| o.error()) {
         st.fail(sample_failed(&e), None);
     }
+    // The sample's files are there now: the code index reads them.
+    navigate::open_index(st, &mut info, &handle);
     if let Some(root) = st.workspace.as_ref().map(|w| w.root.clone()) {
         // The tasks were asked for when the folder was still empty (the sample's Cargo.toml was not there yet).
         storage::spawn_drive_jobs(
@@ -1798,6 +1922,7 @@ pub fn git_line(status: &git::Status) -> String {
         git::Status::Repository { branch, changes, more, .. } => {
             format!("AZCODE_GIT {} {} {more}", branch.as_deref().unwrap_or("-"), changes.len())
         }
+        git::Status::Repositories(repos) => format!("AZCODE_GIT repositories {}", repos.len()),
         git::Status::NoRepository => "AZCODE_GIT none".to_string(),
         git::Status::Unavailable(_) => "AZCODE_GIT unavailable".to_string(),
     }

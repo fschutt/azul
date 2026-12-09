@@ -19,12 +19,16 @@ members = [
     "examples/azul-storage", # azul-storage: the Drive trait (LocalDrive, S3Drive) AzDrive and AzMail share
     "examples/azul-codeindex", # azul-codeindex: the fast code index inside AzCode (an error-tolerant item scanner for Rust and Go, a persistent parallel index, name-based queries, the parsers of compiler diagnostics); std only
     "examples/azul-forge", # azul-forge: the forge layer of AzDrive and AzCode (GitHub / GitLab accounts, the ApiTransport seam with the token and the gh / glab CLI doors, the neutral model, algorithm ids), no azul types
+    "examples/azul-forge-ui", # azul-forge-ui: the views of the forge layer (repository pages, the source strip, the accounts section), Dom builders over azul-forge
     "examples/azul-srcgate", # azul-srcgate: the source-gate kit (a lexer that blanks comments and test items, the files a build compiles, finders, a Budget of counted allowances) and the gates of the apps' code; dev only, nothing depends on it
     "examples/azlin-compress", # azlin-compress: AzDrive's client-side lossless compression (detection, Lepton and deflate-rebuild transforms, per-segment zstd / brotli / dictionaries, the AZC1 container); azul-storage seals its output
     "examples/azlin-preflate", # azlin-preflate: deflate reconstruction (preflate-rs 0.7.6, Apache-2.0, vendored without its LGPL range coder) for azlin-compress
     "examples/azlin-contract", # azlin-contract: what the Azlin apps and services say to each other (contract version, client hello, ids and units, idempotency key, deadlines, error codes, golden fixtures); serde only
     "examples/azlin-cbor", # Strict deterministic CBOR: the one codec of the Azlin engine's wire and signed formats (W1-S14a)
     "examples/azlin-keys", # Azlin keys: typed ids, secrets, entropy and clock seams, key derivation, signatures, envelopes, key hierarchy, recovery (W1-S15a)
+    "examples/azlin-drop", # azlin-drop: the sealed drop (AZX header, suite 5 hybrid X25519 + ML-KEM-1024, the drop plain text, the spool hand-over files); no libazul, no I/O
+    "examples/azlin-deliver", # azlin-deliver: the server-side program next to Stalwart (JMAP reader, sealer, journal, the delete rule); plain Rust, static musl, no libazul
+    "examples/azdrive-cli", # azdrive-cli: the headless uploader next to azlin-deliver (spool folder, resumable upload to .azlin/drop/<name> with azul-storage, read-back, ack); plain Rust, static musl, no libazul
     "examples/azlin-content", # Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup and client prune (W1-S14b)
     "examples/azlin-seams", # Azlin seams: the engine's vocabulary adapter (hashes, stamps, sizes, signature verifier seam, mutation guards, seeded simulation) (W1-S17a)
     "examples/azlin-chain", # Azlin chain: signed hash chains (team log, space chains): entries, links, pins, peers, checkpoints, restore (W1-S17a)

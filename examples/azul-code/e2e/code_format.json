@@ -1,0 +1,115 @@
+[
+  {
+    "name": "azul_code_format_file",
+    "description": "AzCode: Format File runs rustfmt over the text of the file in front and puts the result back as one edit (a one-line main becomes three lines). The picture shows the formatted file.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "azcode_command",
+        "command": "open-sample"
+      },
+      {
+        "op": "azcode_wait_index"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.index",
+        "equals": "ready"
+      },
+      {
+        "op": "azcode_open",
+        "key": "src/main.rs"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.file",
+        "equals": "src/main.rs"
+      },
+      {
+        "op": "azcode_set_text",
+        "text": "fn main(){println!(\"x\");}"
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.lines",
+        "equals": 1
+      },
+      {
+        "op": "azcode_command",
+        "command": "format-file"
+      },
+      {
+        "op": "azcode_wait_format"
+      },
+      {
+        "op": "wait",
+        "ms": 500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.lines",
+        "at_least": 3
+      },
+      {
+        "op": "assert_response",
+        "path": "result.text_first_line",
+        "equals": "fn main() {"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_set_text",
+        "text": "//! A tiny program to edit.\n\nuse std::collections::BTreeMap;\n\n/// Counts the words of `text`.\nfn word_counts(text: &str) -> BTreeMap<String, usize> {\n    let mut counts = BTreeMap::new();\n    for word in text.split_whitespace() {\n        *counts.entry(word.to_lowercase()).or_insert(0) += 1;\n    }\n    counts\n}\n\nfn main() {\n    let text = \"the quick brown fox jumps over the lazy dog\";\n    /* the counts, most frequent first */\n    let mut counts: Vec<(String, usize)> = word_counts(text).into_iter().collect();\n    counts.sort_by(|a, b| b.1.cmp(&a.1));\n    for (word, n) in counts.iter().take(3) {\n        println!(\"{word}: {n}\");\n    }\n}\n"
+      }
+    ]
+  }
+]

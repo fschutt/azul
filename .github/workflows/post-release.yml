@@ -394,10 +394,10 @@ jobs:
         run: |
           set -euo pipefail
           case "${{ runner.os }}-${{ runner.arch }}" in
-            Linux-X64)     pkg=zig-linux-x86_64-0.14.1.tar.xz ;;
-            macOS-ARM64)   pkg=zig-macos-aarch64-0.14.1.tar.xz ;;
-            macOS-X64)     pkg=zig-macos-x86_64-0.14.1.tar.xz ;;
-            Windows-X64)   pkg=zig-windows-x86_64-0.14.1.zip ;;
+            Linux-X64)     pkg=zig-x86_64-linux-0.14.1.tar.xz ;;
+            macOS-ARM64)   pkg=zig-aarch64-macos-0.14.1.tar.xz ;;
+            macOS-X64)     pkg=zig-x86_64-macos-0.14.1.tar.xz ;;
+            Windows-X64)   pkg=zig-x86_64-windows-0.14.1.zip ;;
             *) echo "::error::no Zig 0.14.1 package for ${{ runner.os }} ${{ runner.arch }}"; exit 1 ;;
           esac
           curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/$pkg" "https://ziglang.org/download/0.14.1/$pkg"

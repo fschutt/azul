@@ -31,6 +31,7 @@ use azul_storage::{
     crypto::{
         device,
         drops::{self, Dropped},
+        hybrid_drop,
     },
     encrypted::{open_encrypted, AutoEncrypted, IndexProvider},
     rotation, Precondition,
@@ -273,41 +274,82 @@ pub fn file_drops(
     let Some(drive_key) = device::load_drive_key(keyring, drive_id)? else {
         return Ok(Filed::nothing());
     };
-    let secret = match drops::load_drop_key(bucket, &drive_key, drive_id) {
-        Ok(Some(secret)) => secret,
-        Ok(None) => return Ok(Filed::nothing()),
-        // A file sealed under another drive key: a key change of this computer's own that is not finished
-        // (it holds the NEWEST key, the file is the one before it) is told from an old key here - the way out
-        // is not the same (X-DELTA-KEYS5-3). A keyring that cannot say is the keyring's error, as above.
-        Err(DriveError::KeyRefused { .. }) => {
-            let wait = if rotation::unfinished(keyring, drive_id)? {
-                DropsWait::KeyChangeUnfinished
-            } else {
-                DropsWait::OtherKey
-            };
-            return Ok(Filed::waiting(wait));
+    // Two kinds of drops wait in the bucket's `.azlin/drop/`: the Cloudflare Worker's (AZD1, the drop key
+    // `_drop.key`) and the drive's own mail server's (AZX, the hybrid drop key `_drop-hybrid.key`). Each is
+    // opened by its own key and leaves the other's alone.
+    let mut wait = None;
+    let classic = match drops::load_drop_key(bucket, &drive_key, drive_id) {
+        Ok(secret) => secret,
+        Err(e) => {
+            wait = Some(waiting(keyring, drive_id, e)?);
+            None
         }
-        Err(DriveError::Corrupt { .. }) => return Ok(Filed::waiting(DropsWait::Damaged)),
-        Err(e) => return Err(e),
     };
+    let hybrid = match hybrid_drop::load_key(bucket, &drive_key, drive_id) {
+        Ok(secret) => secret,
+        Err(e) => {
+            let why = waiting(keyring, drive_id, e)?;
+            wait = wait.or(Some(why));
+            None
+        }
+    };
+    if classic.is_none() && hybrid.is_none() {
+        return Ok(wait.map_or_else(Filed::nothing, Filed::waiting));
+    }
     let drive = open()?;
-    let mut delivered = drops::ingest(bucket, &secret, drive_id, &mut |dropped| {
-        file_drop(drive.as_ref(), dropped)
-    })?
-    .delivered;
-    // After key rotations: the drops the Worker sealed to an old drop key before it got the new
-    // one - the key of the last rotation and the ones before it (a second rotation before the
-    // Worker was updated must not strand the mail sealed to the first key).
-    for previous in drops::load_previous_drop_keys(bucket, &drive_key, drive_id)? {
-        delivered += drops::ingest(bucket, &previous, drive_id, &mut |dropped| {
+    let mut delivered = 0;
+    if let Some(secret) = classic {
+        delivered += drops::ingest(bucket, &secret, drive_id, &mut |dropped| {
             file_drop(drive.as_ref(), dropped)
         })?
         .delivered;
+        // After key rotations: the drops the Worker sealed to an old drop key before it got the new
+        // one - the key of the last rotation and the ones before it (a second rotation before the
+        // Worker was updated must not strand the mail sealed to the first key).
+        for previous in drops::load_previous_drop_keys(bucket, &drive_key, drive_id)? {
+            delivered += drops::ingest(bucket, &previous, drive_id, &mut |dropped| {
+                file_drop(drive.as_ref(), dropped)
+            })?
+            .delivered;
+        }
+    }
+    if let Some(secret) = hybrid {
+        delivered += hybrid_drop::ingest(bucket, &secret, &mut |dropped| {
+            file_drop(drive.as_ref(), dropped)
+        })?
+        .delivered;
+        for previous in hybrid_drop::load_previous_keys(bucket, &drive_key, drive_id)? {
+            delivered += hybrid_drop::ingest(bucket, &previous, &mut |dropped| {
+                file_drop(drive.as_ref(), dropped)
+            })?
+            .delivered;
+        }
     }
     Ok(Filed {
         delivered,
-        waiting: None,
+        waiting: wait,
     })
+}
+
+/// Why the drops of a drive wait when its drop key file was refused with `refused`: a file sealed under
+/// another drive key (a key change of this computer's own that is not finished holds the NEWEST key, the file
+/// is the one before it) is told from an old key here - the way out is not the same (X-DELTA-KEYS5-3); a
+/// damaged file is damaged. Any other error is the drive's.
+#[cfg(feature = "encryption")]
+fn waiting(
+    keyring: &dyn KeyringStore,
+    drive_id: &str,
+    refused: DriveError,
+) -> Result<DropsWait, DriveError> {
+    match refused {
+        DriveError::KeyRefused { .. } => Ok(if rotation::unfinished(keyring, drive_id)? {
+            DropsWait::KeyChangeUnfinished
+        } else {
+            DropsWait::OtherKey
+        }),
+        DriveError::Corrupt { .. } => Ok(DropsWait::Damaged),
+        e => Err(e),
+    }
 }
 
 /// [`file_drops`] for a drive opened with [`wrap_auto`]: the drops of its bucket into the same
@@ -364,14 +406,34 @@ pub fn receive_drops(
 
 /// One drop's message into `drive` (the encrypted drive) at `mail/<Folder>/<stamp>-<hash>.eml`:
 /// a name that is there already is this message (a drop filed twice), not an error.
+///
+/// The flags the mail server kept (`$seen`, `$flagged`, `$answered`) become the message's state markers
+/// (`mail/.state/<id>/<flag>`), written after the message: a drop that is filed again after a stop writes
+/// the same markers again. A keyword AzMail has no marker for is left out.
 #[cfg(feature = "encryption")]
 pub fn file_drop(drive: &dyn Drive, dropped: &Dropped) -> Result<(), DriveError> {
     let name = crate::azlin::object_name(&dropped.raw, dropped.received);
     let key = crate::azlin::message_key(dropped.folder.name(), &name);
     match drive.put_if(&key, &dropped.raw, &Precondition::Absent) {
-        Ok(_) | Err(DriveError::Conflict { .. }) => Ok(()),
-        Err(e) => Err(e),
+        Ok(_) | Err(DriveError::Conflict { .. }) => {}
+        Err(e) => return Err(e),
     }
+    let Some(id) = crate::azlin::message_id(&key) else {
+        return Ok(());
+    };
+    for keyword in &dropped.keywords {
+        let flag = if keyword.eq_ignore_ascii_case("$seen") {
+            crate::azlin::SEEN
+        } else if keyword.eq_ignore_ascii_case("$flagged") {
+            crate::azlin::FLAGGED
+        } else if keyword.eq_ignore_ascii_case("$answered") {
+            crate::azlin::ANSWERED
+        } else {
+            continue;
+        };
+        drive.put(&crate::azlin::marker_key(id, flag), &[])?;
+    }
+    Ok(())
 }
 
 /// The mail's drive of `session` (its bucket at `endpoint_override` when one is configured),
@@ -597,6 +659,7 @@ mod tests {
             received: 1_791_619_200,
             folder: DropFolder::Spam,
             raw: Zeroizing::new(raw.clone()),
+            keywords: Vec::new(),
         };
         super::file_drop(&drive, &dropped).unwrap();
         super::file_drop(&drive, &dropped).unwrap();
@@ -673,6 +736,81 @@ mod tests {
         );
         assert_eq!(
             super::receive_drops_into(&plain, keyring.as_ref()).unwrap(),
+            super::Filed::nothing()
+        );
+    }
+
+    /// The drive's own mail server's drops (AZX, sealed to the hybrid drop key) are filed next to the Worker's:
+    /// the message under its stable name, its flags as state markers, the drop deleted, and the Worker's own
+    /// kind of drop left alone.
+    #[cfg(feature = "encryption")]
+    #[test]
+    fn the_mail_servers_drops_are_filed_with_their_flags() {
+        let _turn = provider_turn();
+        use azlin_drop::{handover, plain, seal, DropMeta, Folder, Seeded};
+        use azul_storage::{
+            crypto::{device, hybrid_drop, keys::RecoveryKdf},
+            meta::MemoryBucket,
+            ops::list_all,
+        };
+        let drive = "d_hybrid";
+        let keyring = Arc::new(MemoryKeyring::new());
+        let bucket = Arc::new(MemoryBucket::new());
+        let cheap = RecoveryKdf::with_cost(64, 1, 1).unwrap();
+        device::setup_new_drive(bucket.as_ref(), keyring.as_ref(), drive, cheap).unwrap();
+        let drive_key = device::load_drive_key(keyring.as_ref(), drive)
+            .unwrap()
+            .unwrap();
+        let permit =
+            device::drop_key_permit(bucket.as_ref(), keyring.as_ref(), drive, &drive_key).unwrap();
+        let record = hybrid_drop::enable(&permit, bucket.as_ref(), &drive_key, drive).unwrap();
+
+        let raw = b"From: ben@example.net\r\nSubject: Lunch\r\n\r\nNoon.\r\n";
+        let received = 1_791_619_200;
+        let name = handover::new_name(&mut Seeded::new(b"mail-name")).unwrap();
+        let keywords = vec![
+            String::from("$seen"),
+            String::from("$flagged"),
+            String::from("$junk"),
+        ];
+        let meta = DropMeta::new(received, Folder::Inbox, &keywords);
+        let sealed = seal::seal(
+            &record.to_public().unwrap(),
+            &hybrid_drop::context_of(&name),
+            &plain::encode(&meta, raw).unwrap(),
+            &mut Seeded::new(b"mail-seal"),
+        )
+        .unwrap();
+        let object = handover::object_key(&name).unwrap();
+        bucket.put(&object, &sealed).unwrap();
+
+        let auto = super::wrap_auto(bucket.clone(), drive, keyring.clone(), no_restore());
+        assert_eq!(
+            super::receive_drops_into(&auto, keyring.as_ref()).unwrap(),
+            super::Filed {
+                delivered: 1,
+                waiting: None
+            }
+        );
+        let file = crate::azlin::object_name(raw, received);
+        let id = file.strip_suffix(".eml").unwrap();
+        assert_eq!(auto.get(&format!("mail/Inbox/{file}")).unwrap(), raw);
+        assert!(auto.get(&crate::azlin::marker_key(id, crate::azlin::SEEN)).is_ok());
+        assert!(auto.get(&crate::azlin::marker_key(id, crate::azlin::FLAGGED)).is_ok());
+        assert!(
+            auto.get(&crate::azlin::marker_key(id, crate::azlin::ANSWERED)).is_err(),
+            "a flag the message did not have is not set"
+        );
+        assert!(
+            list_all(bucket.as_ref(), ".azlin/drop/").unwrap().is_empty(),
+            "the drop is gone"
+        );
+        assert!(
+            list_all(bucket.as_ref(), "mail/").unwrap().is_empty(),
+            "no message and no marker in the bucket in the clear"
+        );
+        assert_eq!(
+            super::receive_drops_into(&auto, keyring.as_ref()).unwrap(),
             super::Filed::nothing()
         );
     }

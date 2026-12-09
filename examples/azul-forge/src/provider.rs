@@ -8,6 +8,7 @@
 //! unasked. What is longer than its cap is cut with a [`crate::limits::Note`], never a crash.
 
 use crate::error::ForgeError;
+use crate::http::RateState;
 use crate::limits::Notes;
 use crate::model::{
     Check, Comment, Commit, Item, ItemKind, Job, RefEntry, Release, Repo, Review, Run, Thread,
@@ -117,6 +118,14 @@ pub struct ChangedFile {
     pub patch: Option<String>,
 }
 
+/// The log of a job as text: the bytes read (cut at [`crate::limits::MAX_REPLY_BYTES`] and at the
+/// provider's own log cap) and whether anything was left out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct JobLog {
+    pub text: String,
+    pub truncated: bool,
+}
+
 /// A branch or tag name with the commit it points at.
 pub type Refs = Vec<RefEntry>;
 
@@ -178,6 +187,21 @@ pub trait Provider {
         path: Option<&str>,
         page: u32,
     ) -> Result<Page<Commit>, ForgeError>;
+
+    /// The commits of a change, oldest first (as the host lists them).
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn change_commits(&mut self, repo: &RepoPath, number: u64, page: u32) -> Result<Page<Commit>, ForgeError>;
+
+    /// How many commits `rev` has, when the host can say: GitHub has no count, so the number is
+    /// the last page of a list with one commit per page. `None` when the host cannot say.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    fn commit_count(&mut self, repo: &RepoPath, rev: &str) -> Result<Option<u64>, ForgeError>;
 
     /// Issues (`ItemKind::Issue`) or pull / merge requests (`ItemKind::Change`).
     ///
@@ -265,8 +289,19 @@ pub trait Provider {
     /// As above.
     fn run_jobs(&mut self, repo: &RepoPath, run_id: &str) -> Result<Vec<Job>, ForgeError>;
 
+    /// The log of a job (GitHub: the host answers with a redirect to a signed address, which the
+    /// door follows; the address carries no token of ours).
+    ///
+    /// # Errors
+    ///
+    /// As above; a log that has expired is [`ForgeError::NotFound`].
+    fn job_log(&mut self, repo: &RepoPath, job_id: &str) -> Result<JobLog, ForgeError>;
+
     /// What was capped so far (long texts cut, pages cut).
     fn notes(&self) -> Notes;
+
+    /// What the last answers said about the request limits (the source strip shows it).
+    fn rate(&self) -> RateState;
 }
 
 /// The README of a folder listing: `README`, `README.md`, `readme.rst`, ... Markdown first, then

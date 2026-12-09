@@ -231,7 +231,7 @@ impl Doc {
     }
 
     /// The selection or the caret put where `anchor` and `head` say, and brought in sight.
-    fn put_selection(&mut self, anchor: Pos, head: Pos) {
+    pub fn put_selection(&mut self, anchor: Pos, head: Pos) {
         if anchor == head {
             self.view.set_cursor(position(head));
         } else {
@@ -499,6 +499,9 @@ pub struct GitState {
     pub status: Option<git::Status>,
     /// `git status` runs on a Thread.
     pub loading: bool,
+    /// The repository the view is about when the workspace's folder holds several: its folder, relative to the
+    /// workspace's ("" when the view is about the workspace's own folder).
+    pub scope: String,
 }
 
 /// The tasks of the workspace's root files (the Run view).
@@ -561,6 +564,10 @@ pub enum PaletteKind {
     Commands,
     /// The open files, the one used last first (switch buffer).
     Buffers,
+    /// A list of places ([`AppState::places`]): the outline of a file, the definitions or the usages of a name.
+    Places,
+    /// The symbols of the folder: the list follows what is typed ([`AppState::places`]).
+    Symbols,
 }
 
 /// The palette over the window and what was typed into it.
@@ -672,6 +679,10 @@ pub const UNTABIFY_KEY: &str = "untabify_on_save";
 /// The settings value that formats a file with the formatter of its language before it is saved: `true` or
 /// `false` (off unless the user turns it on).
 pub const FORMAT_ON_SAVE_KEY: &str = "format_on_save";
+
+/// The settings value that turns the editing aids (brackets and quotes closed, a closing bracket pulled back, the bracket
+/// at the caret marked with its partner) off: `false`; they are on otherwise.
+pub const EDIT_AIDS_KEY: &str = "edit_aids";
 /// The settings value that says the column a paragraph is filled to.
 pub const FILL_COLUMN_KEY: &str = "fill_column";
 /// The least and the most columns a paragraph is filled to (a number outside is cut to it).
@@ -720,6 +731,8 @@ pub struct Restore {
     pub positions: std::collections::HashMap<String, Pos>,
     /// The tab to bring to the front: a file's ident.
     pub active: Option<String>,
+    /// The second pane to make once the files are open: the ident of its file, whether it is the right pane, and its caret.
+    pub other: Option<(String, bool, Pos)>,
     /// The session of the last run, until the window exists and opens it.
     pub wanted: Option<Session>,
 }
@@ -813,6 +826,22 @@ pub struct AppState {
     pub format: FormatState,
     /// The keys that step through places (F9 to F11) go through the last search, not the last run.
     pub walk_search: bool,
+    /// The code index of the workspace's folder: its open, and the index once it is ready.
+    pub code: crate::codeidx::CodeIndex,
+    /// The rows of the palette that lists places (the outline, the definitions, the usages, the symbols).
+    pub places: Vec<crate::nav::PlaceRow>,
+    /// The key of the words in the field of that palette.
+    pub places_hint: &'static str,
+    /// The places the jumps started from (navigate back).
+    pub back: crate::nav::Back,
+    /// The command run last (Repeat Last Command runs it again).
+    pub last_action: Option<crate::actions::Action>,
+    /// The second editor pane, the one that does not have the focus (the file in front is in the other).
+    pub panes: Option<crate::panes::Panes<CodeViewView>>,
+    /// How long the start, a folder, a file, a search and a key took (the audit's lines on stdout).
+    pub timing: crate::timing::Timing,
+    /// The completion under way: the file it is in and the words to cycle through.
+    pub complete: Option<(String, crate::complete::Cycle)>,
     /// The session kept in the settings.
     pub keeping: SessionKeeping,
     /// The workspace's files (keys) for quick open.
@@ -876,9 +905,18 @@ impl AppState {
             user_keys: Vec::new(),
             pending: Vec::new(),
             kill: Kill::default(),
+            format: FormatState::default(),
             restore: Restore::default(),
             compile: crate::compile::State::default(),
             walk_search: false,
+            code: crate::codeidx::CodeIndex::default(),
+            places: Vec::new(),
+            places_hint: "azcode-nav-outline",
+            back: crate::nav::Back::default(),
+            last_action: None,
+            panes: None,
+            timing: crate::timing::Timing::new(),
+            complete: None,
             keeping: SessionKeeping::default(),
             index: Vec::new(),
             index_state: IndexState::None,
@@ -946,6 +984,13 @@ impl AppState {
         self.setting(FORMAT_ON_SAVE_KEY).as_deref() == Some("true")
     }
 
+    /// Whether the editor closes brackets and quotes, splits a pair on Enter and marks the bracket pair at the caret (the setting; on
+    /// by default).
+    #[must_use]
+    pub fn edit_aids(&self) -> bool {
+        self.setting(EDIT_AIDS_KEY).as_deref() != Some("false")
+    }
+
     /// The column a paragraph is filled to: the setting, between [`FILL_COLUMN_MIN`] and [`FILL_COLUMN_MAX`].
     #[must_use]
     pub fn fill_column(&self) -> usize {
@@ -975,7 +1020,16 @@ impl AppState {
                 column: head.column as usize,
             });
         }
-        Session { folder, files, active, recent: self.recent_files.iter().take(session::MAX_RECENT).cloned().collect() }
+        let other = self.other_pane().filter(|(_, d)| !d.root.data_tree).map(|(panes, doc)| {
+            let head = panes.view.primary().head;
+            let entry = session::Entry {
+                path: doc.root.folder().join(&doc.key).display().to_string(),
+                line: head.line as usize,
+                column: head.column as usize,
+            };
+            (entry, panes.other_right)
+        });
+        Session { folder, files, active, recent: self.recent_files.iter().take(session::MAX_RECENT).cloned().collect(), other }
     }
 
     /// A fresh document id.
@@ -1030,6 +1084,46 @@ impl AppState {
             return;
         };
         touch_recent(&mut self.recent_files, &key);
+    }
+
+    /// The pane that does not have the focus, with the file it shows; `None` when there is one pane (or the file of
+    /// the other pane is closed).
+    #[must_use]
+    pub fn other_pane(&self) -> Option<(&crate::panes::Panes<CodeViewView>, &Doc)> {
+        let panes = self.panes.as_ref()?;
+        let doc = self.tabs.docs.iter().find(|d| d.ident == panes.ident)?;
+        Some((panes, doc))
+    }
+
+    /// The focus moves to the other pane: its file comes to the front with the carets and scroll it had there, and the
+    /// file that was in front takes its place in the other pane. `false` when there is no other pane (a pane whose
+    /// file has been closed is dropped).
+    pub fn swap_panes(&mut self) -> bool {
+        let Some(front) = self.tabs.active() else {
+            return false;
+        };
+        let (ident, view) = (front.ident.clone(), front.view.clone());
+        let Some(panes) = self.panes.as_mut() else {
+            return false;
+        };
+        let (next_ident, next_view) = panes.swap(&ident, &view);
+        let Some(index) = self.tabs.find(&next_ident) else {
+            self.panes = None;
+            return false;
+        };
+        self.tabs.active = index;
+        if let Some(doc) = self.tabs.docs.get_mut(index) {
+            doc.view = next_view;
+        }
+        self.note_front_file();
+        true
+    }
+
+    /// The second pane dropped when its file is no longer open.
+    pub fn prune_panes(&mut self) {
+        if self.panes.as_ref().is_some_and(|p| self.tabs.find(&p.ident).is_none()) {
+            self.panes = None;
+        }
     }
 
     /// The open files as the buffer list shows them: indices into the tabs, the file used last first, the

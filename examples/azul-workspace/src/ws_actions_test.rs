@@ -1,6 +1,7 @@
 use azworkspace_core::{
     admin_model::{sample, NewServer, ServerRole, Workspace},
     limits::Limits,
+    zone_net::CheckSource,
 };
 
 use super::*;
@@ -93,7 +94,7 @@ fn copy_all_puts_the_table_on_the_clipboard_and_a_phone_shows_it_in_a_sheet_too(
     let mut ws = finished();
     let name = ws.workspace.domains[0].name.clone();
     let effects = reduce(&mut ws, Act::CopyAll(name.clone()));
-    let text = ws_dns::table_text(&ws.workspace.domains[0].records);
+    let text = ws_dns::table_text(&name, &ws.workspace.domains[0].records);
     assert!(effects.contains(&Effect::Copy(text.clone())));
     assert_eq!(ws.sheet, Sheet::None, "a desktop shows no sheet for it");
     ws.phone = true;
@@ -122,7 +123,7 @@ fn the_zone_file_is_saved_next_to_the_workspace_by_a_job() {
 fn check_now_looks_at_every_domain_that_has_lines() {
     let mut ws = finished();
     let effects = reduce(&mut ws, Act::CheckNow);
-    assert_eq!(jobs(&effects), vec!["look"]);
+    assert_eq!(jobs(&effects), vec!["look"], "the sample server has no key: it cannot be reached yet");
     let mut empty = window_on(Workspace::default());
     assert!(reduce(&mut empty, Act::CheckNow).is_empty());
 }
@@ -138,15 +139,23 @@ fn the_look_asks_the_servers_of_the_zone_the_public_resolver_or_the_one_typed() 
     let server = ws.workspace.servers[0].id.clone();
     ws.workspace.plan_mail_records(CASE_CONNECT, &server).expect("lines");
     let asked = |ws: &mut Ws| match reduce(ws, Act::LookNow(CASE_CONNECT.to_string())).into_iter().next() {
-        Some(Effect::Job(WsJob::Look { name_servers, .. })) => name_servers,
-        other => panic!("a look was expected, not {other:?}"),
+        Some(Effect::Job(job)) => match *job {
+            WsJob::Look { source, ptr, .. } => (source, ptr),
+            other => panic!("a look was expected, not {other:?}"),
+        },
+        other => panic!("a job was expected, not {other:?}"),
     };
-    assert_eq!(asked(&mut ws).map(|s| s.len()), Some(2));
+    let (source, ptr) = asked(&mut ws);
+    assert_eq!(source, CheckSource::ZoneServers);
+    assert_eq!(ptr.expect("the reverse name of the mail server").host, "mail.example.org");
     reduce(&mut ws, Act::AskWho(CASE_CONNECT.to_string(), Ask::Public));
-    assert_eq!(asked(&mut ws), None);
+    assert_eq!(asked(&mut ws).0, CheckSource::PublicResolvers);
     reduce(&mut ws, Act::AskWho(CASE_CONNECT.to_string(), Ask::OneServer));
-    ws.drafts.name_server = "ns1.example.net".to_string();
-    assert_eq!(asked(&mut ws), Some(vec!["ns1.example.net".to_string()]));
+    ws.drafts.name_server = "203.0.113.5".to_string();
+    assert_eq!(asked(&mut ws).0, CheckSource::Named(vec!["203.0.113.5:53".parse().expect("an address")]));
+    ws.drafts.name_server = "not an address".to_string();
+    assert!(reduce(&mut ws, Act::LookNow(CASE_CONNECT.to_string())).is_empty(), "a server that is no address is asked nothing");
+    assert!(ws.notice.is_some(), "and the user is told why");
 }
 
 // ---- servers ----
@@ -174,6 +183,7 @@ fn a_server_cannot_be_added_without_a_key_nor_with_a_bad_port() {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: true,
     });
     ws.drafts.server_port = "99999".to_string();
@@ -193,6 +203,7 @@ fn a_server_with_a_key_is_added_saved_and_its_host_key_is_read() {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: true,
     });
     let effects = reduce(&mut ws, Act::SubmitServer);
@@ -351,7 +362,7 @@ fn the_quick_check_of_the_address_waits_for_an_address_and_then_asks() {
     assert!(reduce(&mut ws, Act::QuickAddress).is_empty());
     assert!(matches!(ws.onboard.quick, crate::ws_onboard::Quick::Problem(_)));
     ws.drafts.domain = "example.org".to_string();
-    assert_eq!(jobs(&reduce(&mut ws, Act::QuickAddress)), vec!["discover"]);
+    assert_eq!(jobs(&reduce(&mut ws, Act::QuickAddress)), vec!["identify"]);
     assert_eq!(ws.onboard.quick, crate::ws_onboard::Quick::Running);
 }
 
@@ -379,6 +390,17 @@ fn the_open_names_page_looks_again_after_half_a_minute_and_a_sample_run_never_do
     assert_eq!(look_due(&ws, 1_000_000), None, "a sample run has nothing to ask");
 }
 
+#[test]
+fn check_now_also_looks_at_the_health_of_a_server_that_is_installed_and_has_its_key() {
+    let mut ws = with_confirmed_server();
+    let effects = reduce(&mut ws, Act::CheckNow);
+    assert_eq!(jobs(&effects), vec!["look", "health"]);
+    let id = ws.workspace.servers[0].id.clone();
+    ws.workspace.servers[0].install = azworkspace_core::admin_model::Install::default();
+    let effects = reduce(&mut ws, Act::CheckServer(id));
+    assert_eq!(jobs(&effects), vec!["host-check"], "a server that is not installed is looked at as a host");
+}
+
 // ---- the install and the health of a server ----
 
 fn with_confirmed_server() -> Ws {
@@ -389,6 +411,7 @@ fn with_confirmed_server() -> Ws {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: false,
     });
     ws

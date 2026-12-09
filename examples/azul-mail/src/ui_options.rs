@@ -33,6 +33,13 @@ pub(crate) const OPTIONS_WINDOW_ID: &str = "azmail-options";
 /// Its title (Outlook's "Outlook Options"): a key of the resources.
 const TITLE: &str = "azmail-options-title";
 
+/// The category `--screen options` opens at: `--category` of the command line, else the first (Mail).
+pub(crate) fn launch_category(s: &MailApp) -> String {
+    let mut handle = s.kit.clone();
+    let asked = handle.downcast_ref::<kit::Kit>().and_then(|k| k.args.category.clone());
+    asked.unwrap_or_else(|| crate::args::APP_CATEGORIES[0].to_string())
+}
+
 /// Opens File > Options at `category` (a category's name: "Mail", "Shortcuts") in its own
 /// window; while that is open, it only moves to `category` (the caller redraws every window).
 pub(crate) fn open(s: &mut MailApp, info: &mut CallbackInfo, category: &str) {

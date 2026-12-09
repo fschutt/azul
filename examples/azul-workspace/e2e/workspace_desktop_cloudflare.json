@@ -1,0 +1,171 @@
+[
+  {
+    "name": "azworkspace_desktop_cloudflare",
+    "description": "A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "names-cloudflare"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-header"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-token"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-check"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-write"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-adv-enter"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-connect"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-cf-ready"
+      },
+      {
+        "op": "print",
+        "text": "SHOT At Cloudflare: the key to paste, Check the key, Add the lines (waiting for the check), and Show me the lines instead"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "names-cloudflare-conflict"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-done"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-conflicts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-replace"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-forget"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The lines are added, a line of yours is in the way: it is named and left alone, with Replace them"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "names-cloudflare-done"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-done"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-cf-replaced"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-cf-conflicts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-table"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The lines are added, the old line was replaced, and the lines are read back from the name servers"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

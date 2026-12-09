@@ -128,11 +128,6 @@ impl Section {
         }
     }
 
-    /// The section a name (a `--screen` value) stands for.
-    pub(crate) fn from_name(name: &str) -> Option<Section> {
-        Section::all().find(|s| s.name() == name)
-    }
-
     /// Its tabs.
     pub(crate) fn views(self) -> &'static [View] {
         self.def().views

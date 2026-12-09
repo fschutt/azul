@@ -1,0 +1,39 @@
+[package]
+name = "azul-forge-ui"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The views of the forge layer: a repository's Code, Issues, Pull requests and Actions pages,
+    the source strip that says where the data comes from, and the accounts section. Functions
+    that take a view state and return a Dom; AzDrive and AzCode embed them. The data comes
+    from azul-forge (no network code here), the words from azul-appkit's localization.
+"""
+publish = false
+
+[dependencies]
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+azul-appkit = { path = "../azul-appkit", features = ["azul"] }
+azul-forge = { path = "../azul-forge" }
+
+[features]
+default = []
+# The preview window on the stand-in GitHub (the screenshots and the end-to-end runs look at it).
+# It pulls in the stand-in of azul-forge, which a build for users never has.
+preview = ["azul-forge/testing"]
+
+[dev-dependencies]
+# The Material icon names azul registers (in the tree already, azul-appkit has it too): the tabs' icons are checked against them.
+material-icons = "0.3"
+# The stand-in GitHub the views are tried on.
+azul-forge = { path = "../azul-forge", features = ["testing"] }
+
+[lib]
+name = "azul_forge_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forge-preview"
+path = "src/bin/forge-preview.rs"
+required-features = ["preview"]

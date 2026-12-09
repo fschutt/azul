@@ -3,8 +3,9 @@
 //! Plain functions of the core crate's `Expected`: no widgets, no DNS.
 
 use azworkspace_core::{
+    advanced,
     checks::Level,
-    dns_records::{self, Expected, Need, State},
+    dns_records::{Expected, Need, State},
 };
 
 /// One row of the table.
@@ -68,28 +69,22 @@ pub(crate) fn row_text(record: &Expected) -> String {
     format!("{}\t{}\t{}\t{}", record.name, record.kind.label(), record.ttl, record.value)
 }
 
-/// Every row as a plain table: one line each.
+/// "Copy all": every line as a plain table, one record per line (the core crate's text).
 #[must_use]
-pub(crate) fn table_text(records: &[Expected]) -> String {
-    records.iter().map(row_text).collect::<Vec<_>>().join("\n")
+pub(crate) fn table_text(domain: &str, records: &[Expected]) -> String {
+    advanced::copy_all_text(domain, records)
 }
 
-/// The lines as a zone file: the origin and the default time to live first, then one line per record.
+/// The lines as a BIND zone-file excerpt (the core crate's text, with the strings cut at 255 bytes).
 #[must_use]
 pub(crate) fn zone_file(domain: &str, records: &[Expected]) -> String {
-    format!("$ORIGIN {domain}.\n$TTL 3600\n{}", dns_records::zone_text(records))
+    advanced::bind_zone(domain, records)
 }
 
 /// How many lines are right, and how many there are.
 #[must_use]
 pub(crate) fn tally(records: &[Expected]) -> (usize, usize) {
     (records.iter().filter(|r| r.state == State::Found).count(), records.len())
-}
-
-/// The three lines that must be green before mail works: the address of the mail host, MX and SPF.
-#[must_use]
-pub(crate) fn required_ready(records: &[Expected]) -> bool {
-    dns_records::required_ready(records)
 }
 
 #[cfg(test)]

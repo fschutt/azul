@@ -160,6 +160,23 @@ pub struct Row {
     pub buttons: Vec<Button>,
     /// Set when the device has too little free memory for the model: the app says so next to the Download button.
     pub too_big: Option<Note>,
+    /// How long the notes of a meeting take with this model, as a sentence of the page (a writer only).
+    pub time_key: Option<&'static str>,
+}
+
+/// The time class of a model: what it takes to write the notes of a meeting of an hour on a computer with 4 cores.
+///
+/// Measured with llama.cpp on 4 cores, meetings of about 6,000 words: Qwen3-0.6B 212 s, Qwen3-1.7B 515 s, Qwen3-4B 914 s. The
+/// pure-Rust engine can be up to 2.5 times slower (its Qwen3-0.6B speed was measured at that ratio, the larger sizes were not). An
+/// hour is about 8,000 words. So the sentences say 5 to 15, 10 to 30 and 20 to 50 minutes. A phone gets no promise.
+#[must_use]
+pub fn time_key_of(spec: &ModelSpec) -> Option<&'static str> {
+    match spec.role {
+        Role::Classifier => None,
+        Role::Generator if spec.params_millions < 1_000 => Some("ai-time-short"),
+        Role::Generator if spec.params_millions < 3_000 => Some("ai-time-minutes"),
+        Role::Generator => Some("ai-time-long"),
+    }
 }
 
 /// The size a person reads: a number and the key of its unit.
@@ -214,6 +231,7 @@ fn row_of(spec: &'static ModelSpec, status: &Status, active: &[Active], availabl
         state,
         buttons,
         too_big: available_ram_mb.and_then(|free| ram_fits(spec.ram_mb, free)),
+        time_key: time_key_of(spec),
     }
 }
 
@@ -230,6 +248,10 @@ static PAGE_KEYS: &[&str] = &[
     "ai-page-intro",
     "ai-page-nothing-leaves",
     "ai-page-uses-disk",
+    "ai-page-time-phones",
+    "ai-time-short",
+    "ai-time-minutes",
+    "ai-time-long",
     "ai-setting-idle",
     "ai-setting-charging",
     "ai-role-classifier",
@@ -279,3 +301,7 @@ mod page_test;
 #[cfg(test)]
 #[path = "page_settings_test.rs"]
 mod page_settings_test;
+
+#[cfg(test)]
+#[path = "page_time_test.rs"]
+mod page_time_test;

@@ -145,3 +145,28 @@ fn a_pulsed_tone_sounds_for_200_ms_at_the_start_of_each_second_of_the_clock() {
     assert!(!loud(910, 1_690), "silent again");
     assert!(loud(1_700, 1_900), "the next second's pulse");
 }
+
+#[test]
+fn breaks_in_the_wave_do_not_move_the_pitch() {
+    // At the start of every fifth packet of a second of 440 Hz, 40 samples of the sine are gone: the wave jumps ahead there, as it
+    // does where a lost packet is repaired. A mean of all periods reads the ten short periods as a higher pitch (a shift of 3.7 Hz);
+    // the middle period does not.
+    let mut packets = Vec::new();
+    for i in 0..50 {
+        let gone = 40 * ((i + 3) / 5);
+        packets.push(sine(440.0, 0.2, i * PACKET + gone, 1).remove(0));
+    }
+    let mut probe = AudioProbe::new();
+    feed_all(&mut probe, &packets, 0);
+    let read = probe.tone_hz().expect("the tone has a pitch");
+    assert!((read - 440.0).abs() < 2.0, "read {read}");
+}
+
+#[test]
+fn a_tone_of_two_pitches_in_turn_reads_the_one_that_holds_longer() {
+    let mut probe = AudioProbe::new();
+    feed_all(&mut probe, &sine(660.0, 0.2, 0, 40), 0);
+    feed_all(&mut probe, &sine(440.0, 0.2, 40 * PACKET, 10), 800);
+    let read = probe.tone_hz().expect("a pitch");
+    assert!((read - 660.0).abs() < 4.0, "read {read}");
+}

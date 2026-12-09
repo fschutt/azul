@@ -1,0 +1,44 @@
+//! The views of the forge layer (the pictures are in `design/forge`). Every view is a function
+//! of a view state that returns a `Dom`; the app that embeds the views owns the state, the worker
+//! threads and the windows. Nothing here calls a network: the data comes from `azul-forge`.
+//!
+//! - [`action`]: what a click asks the app to do, and how the app hears it.
+//! - [`actions`] and [`runlog`]: the Actions tab and a job's log as a terminal view.
+//! - [`ago`]: "2 hours ago", "yesterday", "3 weeks ago", from two times.
+//! - [`change`]: the inner tabs of a pull request: commits, checks, files with diffs.
+//! - [`code`]: the Code tab (branch, latest commit, files, README, About).
+//! - [`errors`]: the sentence for each way a call can fail.
+//! - `preview` (feature `preview`): a window that shows the views on the stand-in GitHub.
+//! - [`items`]: the Issues and Pull requests lists.
+//! - [`page`]: the page of one issue or pull request.
+//! - [`loader`]: fills a view from a provider, on a worker thread.
+//! - [`languages`] and [`readme`]: the languages bar and the README as formatted plain text.
+//! - [`strip`]: the source strip, the one line that says where the data comes from.
+//! - [`tabs`]: the repository's tabs with their counts.
+
+#![forbid(unsafe_code)]
+
+pub mod accounts;
+pub mod action;
+pub mod actions;
+pub mod add;
+pub mod ago;
+pub mod change;
+pub mod code;
+pub mod errors;
+mod l10n;
+pub mod items;
+pub mod languages;
+pub mod loader;
+pub mod page;
+#[cfg(feature = "preview")]
+pub mod preview;
+pub mod readme;
+pub mod runlog;
+pub mod strip;
+pub mod tabs;
+
+pub use l10n::{register, EN, DE};
+
+#[cfg(test)]
+mod l10n_test;

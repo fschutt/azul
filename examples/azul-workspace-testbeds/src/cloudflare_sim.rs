@@ -89,6 +89,9 @@ struct State {
     propagation_questions: u32,
 }
 
+/// A record of the simulated zone: `(kind, name, content, priority, comment)`.
+pub type SimRecord = (String, String, String, Option<u64>, Option<String>);
+
 /// The simulator. Clones share the same state.
 #[derive(Clone)]
 pub struct CloudflareSim {
@@ -196,9 +199,9 @@ impl CloudflareSim {
         })
     }
 
-    /// The records of a zone now: `(kind, name, content, priority, comment)`.
+    /// The records of a zone now.
     #[must_use]
-    pub fn records(&self, zone_id: &str) -> Vec<(String, String, String, Option<u64>, Option<String>)> {
+    pub fn records(&self, zone_id: &str) -> Vec<SimRecord> {
         self.with(|s| {
             s.records.iter().filter(|r| r.zone_id == zone_id).map(|r| (r.kind.clone(), r.name.clone(), r.content.clone(), r.priority, r.comment.clone())).collect()
         })

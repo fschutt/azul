@@ -126,7 +126,8 @@ fn open_the_popover(window: &mut HeadlessWindow) -> usize {
     passes
 }
 
-fn a_popover_opened_after_the_first_layout_is_laid_out(bars: bool) {
+/// Opens the popover of a settled phone, with or without its bars, and holds that the passes that follow lay it out.
+fn check_a_popover_opened_after_the_first_layout(bars: bool) {
     let mut window = settled_phone(bars);
     let popover = popover_node(&window);
     let panel = panel_node(&window);
@@ -152,7 +153,7 @@ fn a_popover_opened_after_the_first_layout_is_laid_out(bars: bool) {
 /// Without bars: the window's context is the one of the first layout.
 #[test]
 fn a_popover_opened_after_the_first_layout_is_laid_out() {
-    a_popover_opened_after_the_first_layout_is_laid_out(false);
+    check_a_popover_opened_after_the_first_layout(false);
 }
 
 /// Under the bars of a phone (Android: the first layout knows them): the same.
@@ -161,7 +162,7 @@ fn a_popover_opened_after_the_first_layout_is_laid_out() {
 /// the overlays say: the popover keeps its box and none of its nodes a rect, and the passes never converge.
 #[test]
 fn a_popover_opened_after_the_first_layout_is_laid_out_under_the_bars_of_a_phone() {
-    a_popover_opened_after_the_first_layout_is_laid_out(true);
+    check_a_popover_opened_after_the_first_layout(true);
 }
 
 /// The same popover closed again leaves the layout as it was: the overlay goes, the page stands.

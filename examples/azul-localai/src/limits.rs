@@ -100,6 +100,10 @@ pub fn cap_chars<'a>(key: &'static str, text: &'a str, max: usize) -> (&'a str, 
     }
 }
 
+/// What a phone is taken to have free for a model, megabytes: it fits the 1.7B writer (1,700) and not the 4B one (3,500). The page cannot
+/// read a phone's free memory, and says that it promises nothing for phones.
+pub const PHONE_MODEL_BUDGET_MB: u64 = 3072;
+
 /// Whether a model of `ram_mb` fits next to what the device has free: a note when it does not (the app then offers a smaller model).
 #[must_use]
 pub fn ram_fits(ram_mb: u32, available_mb: u64) -> Option<Note> {

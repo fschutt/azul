@@ -1,0 +1,433 @@
+//! The upgrade card of the Servers page, read only: which version is installed, which is the
+//! newest, what the operating system waits for, how long the certificate lasts. The app only
+//! shows it; it upgrades nothing (that is a later step). The notes say how to upgrade by hand.
+//!
+//! The newest version comes from the project's public releases (the GitHub releases API for the
+//! Stalwart repository), asked from the user's computer with a conditional request (`ETag`), so a
+//! repeat costs nothing and nothing about the user is sent. The page asks when it opens and then at
+//! most every six hours. **Offline is not an error**: the card shows the last answer in grey with
+//! "last checked 3 days ago".
+//!
+//! "Read the notes first" is set when the release text has the heading "Upgrade instructions",
+//! when the words "breaking" or "migration" appear in it, or when the major number changes. That
+//! rule is ours and is not checked on more than the latest releases.
+
+use azul_storage::transport::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{fmt, time::Duration};
+
+use crate::{
+    checks::Level,
+    cloudflare::Endpoints,
+    limits::Limits,
+    stalwart_plan::{values, DEFAULT_STALWART},
+    words::Words,
+};
+
+/// The public release list of the Stalwart repository (the newest one that is no draft and no
+/// pre-release).
+pub const RELEASES_API: &str = "https://api.github.com/repos/stalwartlabs/stalwart/releases/latest";
+/// The page looks again after this many seconds while it stays open.
+pub const ASK_EVERY_SECS: i64 = 6 * 3600;
+/// The release text that is read, in bytes. A longer one is cut.
+pub const MAX_NOTES_BYTES: usize = 64 * 1024;
+/// A certificate with fewer days left than this is a warning.
+pub const CERT_WARN_DAYS: i64 = 14;
+
+/// A version of three numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Version {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// The first `major.minor.patch` in a text: `v1.2.4`, `stalwart 1.2.4`, `azdrive 0.3.1-beta`.
+#[must_use]
+pub fn parse_version(text: &str) -> Option<Version> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.')).find_map(|token| {
+        let mut numbers = token.split('.').filter(|n| !n.is_empty()).map(|n| if n.len() <= 4 { n.parse::<u32>().ok() } else { None });
+        let (major, minor, patch) = (numbers.next()??, numbers.next()??, numbers.next()??);
+        Some(Version { major, minor, patch })
+    })
+}
+
+/// The newest release the project published.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Newest {
+    /// The tag (`v1.2.5`).
+    pub tag: String,
+    pub version: Version,
+    /// The date, `2026-12-05`.
+    pub published: Option<String>,
+    /// The page of the release notes ("What changed").
+    pub notes_url: String,
+    /// The text says to read it first (heading, or the words breaking or migration).
+    pub notes_first: bool,
+}
+
+/// What the app keeps of the last answer: the `ETag`, when it was asked, and the answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseCache {
+    pub etag: Option<String>,
+    /// Seconds since 1970 of the last successful answer.
+    pub checked_at: i64,
+    pub newest: Option<Newest>,
+}
+
+/// How the last attempt went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefreshState {
+    /// A new answer.
+    Fresh,
+    /// `304`: the answer of the cache is still the newest.
+    Unchanged,
+    /// Nothing could be asked: the cache stays as it was. Never shown as an error.
+    Offline(Words),
+}
+
+/// The cache after an attempt, and how the attempt went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refresh {
+    pub cache: ReleaseCache,
+    pub state: RefreshState,
+}
+
+/// Whether the page asks now: it has never asked, or its page has just been opened, or six hours
+/// have passed.
+#[must_use]
+pub fn due(cache: Option<&ReleaseCache>, now: i64, page_just_opened: bool) -> bool {
+    match cache {
+        None => true,
+        Some(_) if page_just_opened => true,
+        Some(c) => now.saturating_sub(c.checked_at) >= ASK_EVERY_SECS,
+    }
+}
+
+/// The date part of `2026-12-05T10:00:00Z`.
+fn date_of(text: &str) -> Option<String> {
+    let day = text.trim().get(..10)?;
+    let bytes = day.as_bytes();
+    let shape = bytes.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() });
+    shape.then(|| day.to_string())
+}
+
+/// Whether the release text asks to be read before the upgrade.
+#[must_use]
+pub fn notes_say_read_first(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let heading = lower.lines().any(|line| line.trim_start().starts_with('#') && line.contains("upgrade instructions"));
+    heading || lower.contains("breaking") || lower.contains("migration")
+}
+
+/// The newest release from the answer of the releases API.
+fn read_release(body: &[u8]) -> Option<Newest> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    if value.get("draft").and_then(Value::as_bool) == Some(true) || value.get("prerelease").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let tag = value.get("tag_name")?.as_str()?.trim().to_string();
+    let version = parse_version(&tag)?;
+    if tag.len() > 32 || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')) {
+        return None;
+    }
+    let notes_url = value
+        .get("html_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://github.com/") && u.bytes().all(|b| b.is_ascii_graphic()))
+        .map_or_else(|| format!("https://github.com/stalwartlabs/stalwart/releases/tag/{tag}"), str::to_string);
+    let text = value.get("body").and_then(Value::as_str).unwrap_or_default();
+    let (text, _) = crate::limits::cap_bytes(text.as_bytes(), MAX_NOTES_BYTES);
+    Some(Newest {
+        tag,
+        version,
+        published: value.get("published_at").and_then(Value::as_str).and_then(date_of),
+        notes_url,
+        notes_first: notes_say_read_first(&String::from_utf8_lossy(text)),
+    })
+}
+
+/// Asks for the newest release. A failure never loses the last answer: `previous` stays in the
+/// cache and the state says `Offline`.
+#[must_use]
+pub fn refresh(http: &dyn Transport, endpoints: &Endpoints, url: &str, previous: Option<&ReleaseCache>, now: i64, limits: &Limits) -> Refresh {
+    let keep = previous.cloned().unwrap_or_default();
+    let offline = |why: Words| Refresh { cache: keep.clone(), state: RefreshState::Offline(why) };
+    if !endpoints.allows(url) {
+        return offline(Words::new("azworkspace-upgrade-url-refused"));
+    }
+    let mut headers = vec![
+        ("Accept".to_string(), "application/vnd.github+json".to_string()),
+        ("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string()),
+        ("User-Agent".to_string(), "azlin-workspace".to_string()),
+    ];
+    if let Some(etag) = previous.and_then(|p| p.etag.as_deref()).filter(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_graphic() || b == b' ')) {
+        headers.push(("If-None-Match".to_string(), etag.to_string()));
+    }
+    let call = HttpCall {
+        method: Method::Get,
+        url: url.to_string(),
+        headers,
+        body: Vec::new(),
+        content_type: String::new(),
+        limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(15)), answer: ExpectedBody::Json { max: limits.web_answer_bytes as u64 } },
+    };
+    let reply = match http.send(&call) {
+        Ok(reply) => reply,
+        Err(_) => return offline(Words::new("azworkspace-upgrade-offline")),
+    };
+    match reply.status {
+        304 if previous.is_some() => Refresh { cache: ReleaseCache { checked_at: now, ..keep.clone() }, state: RefreshState::Unchanged },
+        200 => match read_release(&reply.body) {
+            Some(newest) => {
+                let etag = reply.header("etag").map(|e| e.trim().to_string()).filter(|e| !e.is_empty() && e.len() <= 200);
+                Refresh { cache: ReleaseCache { etag, checked_at: now, newest: Some(newest) }, state: RefreshState::Fresh }
+            }
+            None => offline(Words::new("azworkspace-upgrade-unreadable")),
+        },
+        403 | 429 => offline(Words::new("azworkspace-upgrade-rate-limited")),
+        status => offline(Words::new("azworkspace-upgrade-status").arg("status", status)),
+    }
+}
+
+/// The script that reads what the card needs from the server. It changes nothing and needs no
+/// privilege. `None` when `mail_host` is not a host name (it is written into the script).
+#[must_use]
+pub fn facts_script(mail_host: &str) -> Option<String> {
+    let fine = !mail_host.is_empty() && mail_host.len() <= 253 && mail_host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
+    if !fine {
+        return None;
+    }
+    Some(format!(
+        r#"echo "AZ-STALWART=$(/opt/stalwart/bin/stalwart --version 2>/dev/null | head -1)"
+echo "AZ-DELIVER=$(/usr/local/bin/azlin-deliver --version 2>/dev/null | head -1)"
+echo "AZ-DRIVE=$(/usr/local/bin/azdrive --version 2>/dev/null | head -1)"
+if command -v apt-get >/dev/null 2>&1; then
+  LIST=$(apt list --upgradable 2>/dev/null | grep -v '^Listing' || true)
+  echo "AZ-UPDATES=$(printf '%s' "$LIST" | grep -c . || true)"
+  echo "AZ-SECURITY=$(printf '%s' "$LIST" | grep -ci security || true)"
+else
+  echo "AZ-UPDATES=unknown"
+fi
+if [ -f /var/run/reboot-required ]; then echo "AZ-REBOOT=yes"; else echo "AZ-REBOOT=no"; fi
+echo "AZ-CERT-END=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername {mail_host} 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | sed 's/^notAfter=//')"
+"#
+    ))
+}
+
+/// What the server told.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerFacts {
+    pub stalwart: Option<Version>,
+    pub deliver: Option<Version>,
+    pub drive: Option<Version>,
+    /// Packages that can be upgraded; none when the system has no `apt`.
+    pub updates: Option<u32>,
+    pub security: Option<u32>,
+    pub restart_needed: bool,
+    /// When the certificate on port 443 ends, in seconds since 1970.
+    pub cert_end: Option<i64>,
+}
+
+/// Reads what [`facts_script`] printed. A line that does not read is left out.
+#[must_use]
+pub fn parse_facts(stdout: &str) -> ServerFacts {
+    let one = |key: &str| values(stdout, key, 120).into_iter().next().map(str::trim).unwrap_or_default().to_string();
+    ServerFacts {
+        stalwart: parse_version(&one("AZ-STALWART")),
+        deliver: parse_version(&one("AZ-DELIVER")),
+        drive: parse_version(&one("AZ-DRIVE")),
+        updates: one("AZ-UPDATES").parse().ok(),
+        security: one("AZ-SECURITY").parse().ok(),
+        restart_needed: one("AZ-REBOOT") == "yes",
+        cert_end: parse_not_after(&one("AZ-CERT-END")),
+    }
+}
+
+/// `Mar  9 10:00:00 2027 GMT` (the `notAfter` of openssl) as seconds since 1970.
+#[must_use]
+pub fn parse_not_after(text: &str) -> Option<i64> {
+    let mut parts = text.split_whitespace();
+    let name = parts.next()?.to_ascii_lowercase();
+    let month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].iter().position(|m| name.starts_with(m))?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    let mut clock = parts.next()?.split(':');
+    let (hour, minute, second): (i64, i64, i64) = (clock.next()?.parse().ok()?, clock.next()?.parse().ok()?, clock.next()?.parse().ok()?);
+    let year: i64 = parts.next()?.parse().ok()?;
+    if !(1..=31).contains(&day) || !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..61).contains(&second) || !(1970..=9999).contains(&year) {
+        return None;
+    }
+    Some(days_from_civil(year, month as i64 + 1, day) * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// Days from 1970-01-01 to a civil date (proleptic Gregorian).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = (if year >= 0 { year } else { year - 399 }) / 400;
+    let year_of_era = year - era * 400;
+    let month_from_march = (month + 9) % 12;
+    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// Where the installed version stands against the newest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradeState {
+    /// The installed version is the newest.
+    Current,
+    /// A newer one exists.
+    Available,
+    /// The installed one is newer than the newest published (a pre-release or a build of the owner).
+    Ahead,
+    /// Not enough is known: nothing installed, or the newest was never read.
+    Unknown,
+}
+
+/// One line of the card with its level (green, yellow, red as the page paints it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardLine {
+    pub words: Words,
+    pub level: Level,
+}
+
+/// How fresh the answer about the newest version is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Freshness {
+    /// Never asked.
+    Never,
+    /// Asked just now.
+    Current,
+    /// The last answer is this old, the last try failed: grey, with "last checked ... ago".
+    LastChecked { seconds_ago: i64 },
+}
+
+/// The card of one server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpgradeCard {
+    pub installed: Option<Version>,
+    pub newest: Option<Newest>,
+    pub state: UpgradeState,
+    /// "Stalwart 1.2.4 installed. 1.2.5 is available."
+    pub headline: Words,
+    /// "What changed": the notes page.
+    pub notes_url: Option<String>,
+    /// The date of the release.
+    pub released: Option<String>,
+    /// The yellow tag "Read the notes first".
+    pub notes_first: bool,
+    /// A later "Upgrade" button needs a tick "I read the notes".
+    pub needs_tick: bool,
+    /// "Newer than the newest version Azlin tested (1.2.4)".
+    pub untested: Option<Words>,
+    pub freshness: Freshness,
+    /// The two programs of the mail-to-drive path, with their versions.
+    pub programs: Vec<CardLine>,
+    /// Operating system updates, restart, certificate.
+    pub system: Vec<CardLine>,
+}
+
+fn tested_version() -> Option<Version> {
+    parse_version(DEFAULT_STALWART)
+}
+
+/// The card from the last answer about the newest release, what the server said, and the clock.
+/// `renews_by_itself`: the server asks for its own certificate (the certificate step is done).
+#[must_use]
+pub fn card(refresh: &Refresh, facts: Option<&ServerFacts>, now: i64, renews_by_itself: bool) -> UpgradeCard {
+    let installed = facts.and_then(|f| f.stalwart);
+    let newest = refresh.cache.newest.clone();
+    let state = match (installed, &newest) {
+        (Some(have), Some(n)) if have < n.version => UpgradeState::Available,
+        (Some(have), Some(n)) if have > n.version => UpgradeState::Ahead,
+        (Some(_), Some(_)) => UpgradeState::Current,
+        _ => UpgradeState::Unknown,
+    };
+    let headline = match (installed, &newest, state) {
+        (Some(have), Some(n), UpgradeState::Available) => Words::new("azworkspace-upgrade-available").arg("installed", have).arg("newest", n.version),
+        (Some(have), _, UpgradeState::Current) => Words::new("azworkspace-upgrade-current").arg("installed", have),
+        (Some(have), _, UpgradeState::Ahead) => Words::new("azworkspace-upgrade-ahead").arg("installed", have),
+        (Some(have), None, _) => Words::new("azworkspace-upgrade-newest-unknown").arg("installed", have),
+        (None, _, _) => Words::new("azworkspace-upgrade-installed-unknown"),
+        (Some(have), Some(_), UpgradeState::Unknown) => Words::new("azworkspace-upgrade-newest-unknown").arg("installed", have),
+    };
+    let major_changes = matches!((installed, &newest), (Some(have), Some(n)) if n.version.major != have.major);
+    let notes_first = state == UpgradeState::Available && (major_changes || newest.as_ref().is_some_and(|n| n.notes_first));
+    let untested = match (&newest, tested_version()) {
+        (Some(n), Some(tested)) if n.version > tested => Some(Words::new("azworkspace-upgrade-untested").arg("tested", tested)),
+        _ => None,
+    };
+    let freshness = match (&refresh.state, refresh.cache.checked_at) {
+        (RefreshState::Fresh | RefreshState::Unchanged, _) => Freshness::Current,
+        (RefreshState::Offline(_), 0) => Freshness::Never,
+        (RefreshState::Offline(_), at) => Freshness::LastChecked { seconds_ago: now.saturating_sub(at).max(0) },
+    };
+    let mut programs = Vec::new();
+    if let Some(f) = facts {
+        for (name, version) in [("azlin-deliver", f.deliver), ("azdrive", f.drive)] {
+            let words = match version {
+                Some(v) => Words::new("azworkspace-upgrade-program").arg("name", name).arg("version", v),
+                None => Words::new("azworkspace-upgrade-program-missing").arg("name", name),
+            };
+            programs.push(CardLine { words, level: Level::Ok });
+        }
+    }
+    UpgradeCard {
+        notes_url: newest.as_ref().map(|n| n.notes_url.clone()),
+        released: newest.as_ref().and_then(|n| n.published.clone()),
+        needs_tick: notes_first,
+        installed,
+        newest,
+        state,
+        headline,
+        notes_first,
+        untested,
+        freshness,
+        programs,
+        system: facts.map(|f| system_lines(f, now, renews_by_itself)).unwrap_or_default(),
+    }
+}
+
+/// Operating system updates, the restart, the certificate.
+fn system_lines(facts: &ServerFacts, now: i64, renews_by_itself: bool) -> Vec<CardLine> {
+    let mut out = Vec::new();
+    match (facts.updates, facts.security) {
+        (Some(0), _) => out.push(CardLine { words: Words::new("azworkspace-upgrade-updates-none"), level: Level::Ok }),
+        (Some(total), security) => {
+            let security = security.unwrap_or(0);
+            let level = if security > 0 { Level::Warn } else { Level::Ok };
+            out.push(CardLine { words: Words::new("azworkspace-upgrade-updates").arg("total", total).arg("security", security), level });
+        }
+        (None, _) => out.push(CardLine { words: Words::new("azworkspace-upgrade-updates-unknown"), level: Level::Ok }),
+    }
+    if facts.restart_needed {
+        out.push(CardLine { words: Words::new("azworkspace-upgrade-restart-needed"), level: Level::Warn });
+    }
+    if let Some(end) = facts.cert_end {
+        let days = (end - now).div_euclid(86_400);
+        let (key, level) = if end <= now {
+            ("azworkspace-upgrade-cert-expired", Level::Fail)
+        } else if days < CERT_WARN_DAYS {
+            ("azworkspace-upgrade-cert-days", Level::Warn)
+        } else {
+            ("azworkspace-upgrade-cert-days", Level::Ok)
+        };
+        let mut words = Words::new(key);
+        if end > now {
+            words = words.arg("days", days);
+        }
+        out.push(CardLine { words, level });
+        if renews_by_itself && end > now {
+            out.push(CardLine { words: Words::new("azworkspace-upgrade-cert-renews"), level: Level::Ok });
+        }
+    }
+    out
+}

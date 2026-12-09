@@ -167,7 +167,7 @@ fn cargo(args: Vec<String>, format: Option<Format>) -> Option<Command> {
     })
 }
 
-fn tool(program: &str, args: Vec<String>, format: Option<Format>) -> Option<Command> {
+fn external_command(program: &str, args: Vec<String>, format: Option<Format>) -> Option<Command> {
     Some(Command { program: program.to_owned(), args, cwd: None, env: Vec::new(), format })
 }
 
@@ -303,7 +303,7 @@ fn rust_command(kind: CommandKind, scope: &Scope) -> Option<Command> {
         CommandKind::Fmt => match scope {
             Scope::Workspace => cargo(strings(&["fmt"]), None),
             Scope::Package(p) => cargo(strings(&["fmt", "-p", p]), None),
-            Scope::File(path) => tool("rustfmt", strings(&[path]), None),
+            Scope::File(path) => external_command("rustfmt", strings(&[path]), None),
             Scope::Test(_) | Scope::Bin(_) | Scope::Example(_) => None,
         },
         CommandKind::Doc => match scope {
@@ -373,11 +373,11 @@ fn go_command(kind: CommandKind, scope: &Scope) -> Option<Command> {
     match kind {
         CommandKind::Check | CommandKind::Vet => {
             let target = go_target(scope)?;
-            tool("go", vec!["vet".to_owned(), target], Some(Format::GoText))
+            external_command("go", vec!["vet".to_owned(), target], Some(Format::GoText))
         }
         CommandKind::Build => {
             let target = go_target(scope)?;
-            tool("go", vec!["build".to_owned(), target], Some(Format::GoText))
+            external_command("go", vec!["build".to_owned(), target], Some(Format::GoText))
         }
         CommandKind::Test => {
             let mut args = strings(&["test"]);
@@ -394,47 +394,47 @@ fn go_command(kind: CommandKind, scope: &Scope) -> Option<Command> {
                 }
                 Scope::Bin(_) | Scope::Example(_) => return None,
             }
-            tool("go", args, Some(Format::GoTestText))
+            external_command("go", args, Some(Format::GoTestText))
         }
         CommandKind::Run => match scope {
-            Scope::Workspace => tool("go", strings(&["run", "."]), None),
-            Scope::Package(p) => tool("go", strings(&["run", p]), None),
-            Scope::File(path) => tool("go", strings(&["run", path]), None),
+            Scope::Workspace => external_command("go", strings(&["run", "."]), None),
+            Scope::Package(p) => external_command("go", strings(&["run", p]), None),
+            Scope::File(path) => external_command("go", strings(&["run", path]), None),
             Scope::Test(_) | Scope::Bin(_) | Scope::Example(_) => None,
         },
         CommandKind::Lint => {
             let target = go_target(scope)?;
-            tool(
+            external_command(
                 "golangci-lint",
                 vec!["run".to_owned(), "--out-format".to_owned(), "json".to_owned(), target],
                 Some(Format::GolangciJson),
             )
         }
         CommandKind::Fmt => match scope {
-            Scope::Workspace => tool("gofmt", strings(&["-l", "-w", "."]), None),
-            Scope::Package(p) => tool("gofmt", strings(&["-l", "-w", p]), None),
-            Scope::File(path) => tool("gofmt", strings(&["-l", "-w", path]), None),
+            Scope::Workspace => external_command("gofmt", strings(&["-l", "-w", "."]), None),
+            Scope::Package(p) => external_command("gofmt", strings(&["-l", "-w", p]), None),
+            Scope::File(path) => external_command("gofmt", strings(&["-l", "-w", path]), None),
             Scope::Test(_) | Scope::Bin(_) | Scope::Example(_) => None,
         },
         CommandKind::Doc => match scope {
-            Scope::Workspace => tool("go", strings(&["doc"]), None),
-            Scope::Package(p) => tool("go", strings(&["doc", p]), None),
+            Scope::Workspace => external_command("go", strings(&["doc"]), None),
+            Scope::Package(p) => external_command("go", strings(&["doc", p]), None),
             _ => None,
         },
         CommandKind::Bench => match scope {
-            Scope::Workspace => tool("go", strings(&["test", "-bench", ".", "./..."]), Some(Format::GoTestText)),
-            Scope::Package(p) => tool("go", strings(&["test", "-bench", ".", p]), Some(Format::GoTestText)),
+            Scope::Workspace => external_command("go", strings(&["test", "-bench", ".", "./..."]), Some(Format::GoTestText)),
+            Scope::Package(p) => external_command("go", strings(&["test", "-bench", ".", p]), Some(Format::GoTestText)),
             Scope::Test(t) => {
                 let mut args = strings(&["test", "-run", "^$", "-bench"]);
                 args.push(if t.name.is_empty() { ".".to_owned() } else { go_run_pattern(&t.name) });
                 args.push(t.package.clone().unwrap_or_else(|| "./...".to_owned()));
-                tool("go", args, Some(Format::GoTestText))
+                external_command("go", args, Some(Format::GoTestText))
             }
             Scope::File(_) | Scope::Bin(_) | Scope::Example(_) => None,
         },
         CommandKind::Clean => match scope {
-            Scope::Package(p) => tool("go", strings(&["clean", p]), None),
-            _ => tool("go", strings(&["clean"]), None),
+            Scope::Package(p) => external_command("go", strings(&["clean", p]), None),
+            _ => external_command("go", strings(&["clean"]), None),
         },
     }
 }

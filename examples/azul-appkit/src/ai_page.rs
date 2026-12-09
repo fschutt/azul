@@ -63,6 +63,20 @@ pub fn settings_of(kit: &Kit) -> Settings {
     Settings::read(&get, cfg!(any(target_os = "android", target_os = "ios"))).0
 }
 
+/// What a computer has free in memory now, megabytes; `None` when the system does not say.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn system_free_ram_mb() -> Option<u64> {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let free = system.available_memory() / (1024 * 1024);
+    (free > 0).then_some(free)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn system_free_ram_mb() -> Option<u64> {
+    Some(azul_localai::limits::PHONE_MODEL_BUDGET_MB)
+}
+
 /// What a job of the page did.
 enum Done {
     Downloaded,
@@ -85,14 +99,29 @@ pub struct AiPanel {
     asked: Option<&'static str>,
     /// The last thing that went wrong or that was checked.
     notice: Option<Text>,
-    /// What the device has free in memory, in megabytes, when the app knows it. Unknown: no model is called too big.
+    /// What the device had free in memory when the panel was made, in megabytes ([`system_free_ram_mb`]); a phone gets a fixed budget.
+    /// Unknown: no model is called too big. A model that does not fit is shown with the reason and has no Download.
     pub free_ram_mb: Option<u64>,
+    /// A `--sample` run (pictures and scenario files): the models folder holds fake files, and a press on the second Download or on
+    /// Check files asks no question and starts no job. Nothing is fetched and nothing is read.
+    sample: bool,
 }
 
 impl AiPanel {
     /// A panel for the kit `kit` and the models at `store_root`. The app keeps the `RefAny`.
+    ///
+    /// In a `--sample` run the folder gets the fake model files of [`azul_localai::sample`] first, and the panel starts no download.
     #[must_use]
     pub fn new(kit: &RefAny, store_root: PathBuf) -> RefAny {
+        let sample = {
+            let mut handle = kit.clone();
+            handle.downcast_ref::<Kit>().is_some_and(|k| k.args.sample)
+        };
+        if sample {
+            if let Err(e) = azul_localai::sample::install(&store_root) {
+                eprintln!("[appkit] the sample models could not be made in {}: {e}", store_root.display());
+            }
+        }
         RefAny::new(AiPanel {
             kit: kit.clone(),
             store_root,
@@ -102,7 +131,8 @@ impl AiPanel {
             cancelling: None,
             asked: None,
             notice: None,
-            free_ram_mb: None,
+            free_ram_mb: system_free_ram_mb(),
+            sample,
         })
     }
 
@@ -145,7 +175,8 @@ fn button(panel: &RefAny, model: &'static str, key: &str, action: Do) -> Dom {
     Button::create(label(key))
         .with_on_click(RefAny::new(Click { panel: panel.clone(), model, action }), on_click as ButtonOnClickCallbackType)
         .dom()
-        .with_id(AzString::from(format!("appkit-ai-{model}-{key}").as_str()))
+        // A dot in a model's id (`qwen3-1.7b`) would read as a class in a selector.
+        .with_id(AzString::from(format!("appkit-ai-{}-{key}", model.replace('.', "-")).as_str()))
 }
 
 fn size_dom(bytes: u64) -> Dom {
@@ -163,6 +194,9 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
             .with_css("font-size: 12px; opacity: 0.75; padding-top: 2px;")
             .with_children(DomVec::from_vec(vec![span(r.role_key, &[]), text(" - ".to_string()), size_dom(r.download_bytes), text(format!(" - {}", r.licence))])),
     ];
+    if let Some(key) = r.time_key {
+        lines.push(Dom::create_div().with_css("font-size: 12px; padding-top: 2px;").with_child(span(key, &[])));
+    }
     let state_line = match r.state {
         RowState::Downloading { done, total, paused } => {
             let percent = if total == 0 { 0.0 } else { (done as f32 / total as f32) * 100.0 };
@@ -191,6 +225,10 @@ fn row_dom(panel: &RefAny, r: &Row, asked: bool) -> Dom {
         buttons.push(button(panel, model, "ai-button-cancel", Do::Dismiss));
     } else {
         for b in &r.buttons {
+            // A model that does not fit in the memory has no Download: the line above says why.
+            if r.too_big.is_some() && matches!(b, page::Button::Download | page::Button::Resume) {
+                continue;
+            }
             buttons.push(button(panel, model, b.key(), Do::Page(*b)));
         }
     }
@@ -208,7 +246,7 @@ pub fn content(panel: &RefAny) -> Dom {
     let store = ModelStore::at(&p.store_root);
     let rows = page::rows(&store, &p.actives(), p.free_ram_mb);
     let settings = p.settings();
-    let mut children = vec![note("ai-page-intro"), note("ai-page-nothing-leaves")];
+    let mut children = vec![note("ai-page-intro"), note("ai-page-nothing-leaves"), note("ai-page-time-phones")];
     let disk = page::size_text(store.disk_bytes());
     let disk = format!("{} {}", disk.number, crate::l10n::t(disk.unit_key));
     children.push(Dom::create_div().with_css("padding: 4px 0px; font-size: 12px;").with_child(span("ai-page-uses-disk", &[("size", Arg::from(disk))])));
@@ -241,7 +279,20 @@ fn failure_of(error: &StoreError) -> Failure {
     }
 }
 
+/// A `--sample` run starts no job: the question is answered with nothing (and closed).
+fn sample_run(panel_ref: &RefAny) -> bool {
+    let mut handle = panel_ref.clone();
+    let Some(mut p) = handle.downcast_mut::<AiPanel>() else { return false };
+    if p.sample {
+        p.asked = None;
+    }
+    p.sample
+}
+
 fn start_download(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static ModelSpec) {
+    if sample_run(panel_ref) {
+        return;
+    }
     // The person asked, saw the size and the sentence that nothing leaves the device, and pressed Download: this is that handler.
     let consent = Consent::given_for(spec);
     let (board, root) = {
@@ -280,10 +331,13 @@ fn start_download(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static Mo
         p.cancelling = None;
         p.asked = None;
         p.notice = None;
-    }
+    };
 }
 
 fn start_check(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static ModelSpec) {
+    if sample_run(panel_ref) {
+        return;
+    }
     let (board, root) = {
         let mut handle = panel_ref.clone();
         let Some(p) = handle.downcast_ref::<AiPanel>() else { return };
@@ -303,7 +357,7 @@ fn start_check(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static Model
     if let Some(mut p) = handle.downcast_mut::<AiPanel>() {
         p.running = Some((id, spec.id));
         p.notice = None;
-    }
+    };
 }
 
 extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {

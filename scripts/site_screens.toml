@@ -706,6 +706,19 @@ steps = [
   { op = "key_up", key = "Return" },
 ]
 
+# The On-device AI page of the Options window: the sample puts fake model files into the models folder (kev-0.6b installed,
+# qwen3-0.6b half way, two not downloaded). A scene never downloads: in a sample run the buttons start no job.
+[[app.scene]]
+platform = "desktop"
+name = "On-device AI"
+key = "ai"
+alt = "The Options page On-device AI with the models in rows, each with its size and state, and the five sorting rules."
+args = ["--screen", "options", "--category", "On-device AI"]
+# The Options window is a window of its own on a desktop: on a phone display it has no second surface and shows inside the window.
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
+
 # ---------------------------------------------------------------------------------------------------
 # AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
 # The word {service} in the arguments is the address of a stand-in meetings service that the run starts, so the start
@@ -778,6 +791,24 @@ key = "settings"
 strip = false
 alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
+
+[[app.scene]]
+platform = "desktop"
+name = "On-device AI"
+key = "ai"
+alt = "The settings page On-device AI with the models in rows, each with its size and state, and the line that nothing leaves the device."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Download a model"
+key = "ai-download"
+alt = "The question before a model is downloaded, with its size, the sentence that nothing leaves the device, and the buttons Download and Cancel."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+steps = [
+  { op = "click", selector = "#appkit-ai-qwen3-4b-ai-button-download" },
+  { op = "wait", ms = 300 },
+]
 
 # ---------------------------------------------------------------------------------------------------
 # AzCalendar's Print page and its form for a new event are windows of their own on a desktop, and the picture of the main
@@ -955,6 +986,69 @@ steps = [
   { op = "click", text = "Next >" },
   { op = "click", text = "Next >" },
   { op = "click", text = "Next >" },
+]
+
+# The scenes below are named scenes of the app (the op azworkspace_scene, examples/azul-workspace/src/ws_e2e.rs): a window with
+# invented servers, domains and mailboxes. No real server, domain or key is in them.
+
+[[app.scene]]
+platform = "desktop"
+name = "Overview"
+key = "overview"
+alt = "The overview with the status line, a tile for each of Servers, Domains, Mail and Updates, and the things to look at."
+steps = [
+  { op = "azworkspace_scene", name = "overview" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Servers"
+key = "servers"
+alt = "The Servers page with the list of servers and the standing of each one."
+steps = [
+  { op = "azworkspace_scene", name = "servers" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Domains"
+key = "domains"
+alt = "The Domains page with each domain, who keeps its names and how many lines need a look."
+steps = [
+  { op = "azworkspace_scene", name = "domains" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Connect a domain"
+key = "connect"
+alt = "A domain at a provider that knows our lines, with the lines found and not yet found."
+steps = [
+  { op = "azworkspace_scene", name = "names-connect" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Mail"
+key = "mail"
+alt = "The Mail page with the people of the workspace and their mailboxes."
+steps = [
+  { op = "azworkspace_scene", name = "mail-people" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "First setup"
+key = "first-setup"
+alt = "The first page of the setup of a workspace, titled Your own mail, your own address."
+steps = [
+  { op = "azworkspace_scene", name = "onboarding-1" },
+  { op = "wait_settled" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -1143,6 +1237,38 @@ steps = [
   { op = "wait", ms = 800, real = true },
 ]
 
+# The two scenes below follow the scenario files code_nav_definition.json and code_panes.json of the app (examples/azul-code/e2e).
+[[app.scene]]
+platform = "desktop"
+name = "Usages"
+key = "usages"
+alt = "The list of the places where a function is used, in the palette over the code."
+steps = [
+  { op = "azcode_command", command = "open-sample" },
+  { op = "azcode_wait_index" },
+  { op = "azcode_open", key = "src/main.rs" },
+  { op = "wait", ms = 1500, real = true },
+  { op = "azcode_caret", line = 16, column = 43 },
+  { op = "azcode_command", command = "find-usages" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Two panes"
+key = "panes"
+alt = "Two editor panes side by side, each with its own file."
+steps = [
+  { op = "azcode_command", command = "open-sample" },
+  { op = "azcode_wait_index" },
+  { op = "azcode_open", key = "src/main.rs" },
+  { op = "wait", ms = 1500, real = true },
+  { op = "azcode_command", command = "split-right" },
+  { op = "azcode_open", key = "src/lib.rs" },
+  { op = "wait", ms = 800, real = true },
+  { op = "wait_settled" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzReader"
@@ -1203,11 +1329,13 @@ key = "code"
 alt = "Source files rendered as paper pages with ink tools and the file tree."
 data = "scripts/site_screens/samples"
 args = ["{data}/review-code"]
-# The folder opens on Cargo.toml, a page of four lines. The scene opens the source file instead.
+# The folder opens on Cargo.toml, a page of four lines. The scene opens the source file instead. The rows of the tree are in a
+# virtual view, which a selector or a text cannot reach: the clicks are at the rows (22 px apart; src is the first, its file
+# the second).
 steps = [
-  { op = "click", text = "src" },
+  { op = "click", x = 60.0, y = 68.0 },
   { op = "wait", ms = 300 },
-  { op = "click", text = "lib.rs" },
+  { op = "click", x = 72.0, y = 90.0 },
   { op = "wait", ms = 800 },
 ]
 

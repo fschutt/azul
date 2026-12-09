@@ -8,9 +8,16 @@
 //! | [`checks`] | the check list: one row per thing looked at, with its level and the fix the app offers |
 //! | [`dns`] | DNS lookups through the `microdns` crate, behind the [`dns::DnsLookup`] seam |
 //! | [`dns_records`] | the records a domain has to hold, and the check that they are there |
+//! | [`dns_path`] | which way the lines are written (token, provider page, rows) and the calm sentence for the rows |
 //! | [`dns_writer`] | one way to put those records into a zone: Cloudflare, Domain Connect, or rows to copy |
 //! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
+//! | [`presets`] | the table of DNS providers: name servers, sellers, where to click, search pages |
+//! | [`rdap`] | RDAP: who holds a name, read from the registry; the pacing of the calls |
+//! | [`upgrade`] | the upgrade card, read only: installed and newest version, system updates, the certificate |
+//! | [`zone_net`] | asking the zone's own name servers one by one whether the records are there |
+//! | [`advanced`] | the Advanced page: rows, Copy all, the zone-file text, Check now, the reverse name |
+//! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
 //! | [`drift`] | what a look at the server found, as rows: done, needed, different, and the buttons |
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
@@ -27,27 +34,38 @@
 //! saved data.
 
 pub mod admin_model;
+pub mod advanced;
 pub mod checks;
 pub mod cloudflare;
 pub mod dns;
+pub mod dns_path;
 pub mod dns_records;
 pub mod dns_writer;
 pub mod domain_connect;
+pub mod domain_facts;
 pub mod drift;
 pub mod limits;
 pub mod policy;
+pub mod presets;
+pub mod rdap;
 pub mod record;
 pub mod server_files;
 pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
 pub mod stalwart_ssh;
+pub mod upgrade;
 pub mod words;
+pub mod zone_net;
 
 #[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
+mod advanced_tests;
+#[cfg(test)]
 mod cloudflare_tests;
+#[cfg(test)]
+mod dns_path_tests;
 #[cfg(test)]
 mod dns_records_tests;
 #[cfg(test)]
@@ -55,11 +73,19 @@ mod dns_tests;
 #[cfg(test)]
 mod domain_connect_tests;
 #[cfg(test)]
+mod domain_facts_tests;
+#[cfg(test)]
 mod drift_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
+mod mailbox_secret_tests;
+#[cfg(test)]
 mod policy_tests;
+#[cfg(test)]
+mod presets_tests;
+#[cfg(test)]
+mod rdap_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
@@ -75,4 +101,8 @@ mod stalwart_plan_tests;
 #[cfg(test)]
 mod stalwart_ssh_tests;
 #[cfg(test)]
+mod upgrade_tests;
+#[cfg(test)]
 mod words_tests;
+#[cfg(test)]
+mod zone_net_tests;

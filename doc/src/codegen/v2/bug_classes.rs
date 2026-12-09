@@ -1125,6 +1125,29 @@ fn azul_h_never_emits_one_name_as_macro_and_function_or_with_two_linkages() {
     assert_none("azul.h names with two meanings", offenders);
 }
 
+/// The C89 port of `restrict` is a macro for the declarations of azul.h only. A program that
+/// includes azul.h and then `<string>` or `<stdlib.h>` met `__declspec(__restrict)` in the Windows
+/// SDK's corecrt_malloc.h: C2485, 42 times, in every C++17 route of the Windows tab (2026-12-09).
+/// The macro is undefined again before the header ends, and the reflection macros, which expand
+/// in the program after that, do not name it.
+#[test]
+fn azul_h_leaves_no_restrict_macro_to_the_program() {
+    let h = azul_h();
+    let defined_at = h
+        .find("#    define restrict __restrict")
+        .expect("azul.h ports `restrict` to C89 compilers");
+    let undef_at = h.rfind("#    undef restrict").expect("and undefines the port again");
+    assert!(defined_at < undef_at, "the macro is undefined after it is defined");
+    assert!(
+        h[..undef_at].rfind("#ifdef AZ_RESTRICT_MACRO_DEFINED").is_some(),
+        "and only when the header defined it"
+    );
+    let start = h.find("#define AZ_REFLECT_FULL").expect("azul.h has the reflection macros");
+    let len = h[start..].find("end of C-only reflection macro").expect("the macros end");
+    let body = h[start..start + len].replace("AZ_RESTRICT", "");
+    assert!(!body.contains("restrict"), "the reflection macros expand in the program: AZ_RESTRICT, not restrict");
+}
+
 /// Ada (GNAT): an `in` parameter of a Convention-C record type is passed BY
 /// REFERENCE (RM B.3(69)), while libazul's C functions take records by
 /// value - every by-value record argument of the Ada binding was a pointer

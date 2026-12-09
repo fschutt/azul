@@ -21,6 +21,9 @@
 //! - [`Account::enable_mail_drop`]: incoming mail for the encrypted drive - its drop key
 //!   (azul-storage's `crypto::drops`), whose public half the customer's mail Worker seals to
 //!   (set there with the customer's own Cloudflare token: [`crate::cloudflare`]).
+//! - [`Account::enable_server_mail_drop`]: the same for the drive's own mail server - its hybrid
+//!   drop key (azul-storage's `crypto::hybrid_drop`), whose public half goes into the server's
+//!   `drive.json`.
 //!
 //! `keyring` is the OS keyring in the apps (azul-storage's `AzulKeyring`) and the state
 //! folder's secrets file on the command line ([`crate::secrets::FileSecrets`]). Blocking: call
@@ -36,6 +39,7 @@ use azul_storage::{
     crypto::{
         device::{self, Adopted},
         drops::{self, DropPublic},
+        hybrid_drop::{self, DropPublicRecord},
         keys::{RecoveryCode, RecoveryKdf},
         keystate::Op,
         DriveKey, KeyId,
@@ -520,6 +524,50 @@ impl Account {
         };
         let bucket = self.bucket_drive()?;
         Ok(drops::load_drop_key(&bucket, &drive_key, &self.record().id)?.map(|secret| secret.public()))
+    }
+
+    /// Turns incoming mail on for the drive's own mail server (`azlin-deliver` on the user's server, its
+    /// uploads by `azdrive`): the drive's hybrid drop key (the bucket's, else a new one sealed with the
+    /// drive key). Returns the public half as the server's `drive.json` holds it (`drop`).
+    ///
+    /// The key permit's `DropKey` cell asks first, as for [`Account::enable_mail_drop`]: a key change
+    /// that is not over, or a hybrid drop key file sealed under another drive key than this device holds,
+    /// refuses, and nothing is written. The Worker's drop key and this key are two files and do not
+    /// depend on each other.
+    ///
+    /// # Errors
+    ///
+    /// As [`Account::enable_mail_drop`].
+    pub fn enable_server_mail_drop(&self, keyring: &dyn KeyringStore) -> CloudResult<DropPublicRecord> {
+        let Some(drive_key) = self.unlock_key(keyring)? else {
+            fail!(
+                "incoming mail is sealed to an encrypted drive's key, and this device has none for \
+                 drive {} (encrypt it, or unlock it here first)",
+                self.record().id
+            );
+        };
+        let drive = self.record().id.clone();
+        let bucket = self.bucket_drive()?;
+        let permit = device::drop_key_permit(&bucket, keyring, &drive, &drive_key)?;
+        Ok(hybrid_drop::enable(&permit, &bucket, &drive_key, &drive)?)
+    }
+
+    /// The public half of the drive's hybrid drop key when the drive's own mail server's incoming mail is
+    /// on (and this device holds the drive key); `None` otherwise. After a key change this is the NEW
+    /// key, which the server must be given.
+    ///
+    /// # Errors
+    ///
+    /// The bucket's or the keyring's refusal, a damaged key file.
+    pub fn server_mail_drop_record(
+        &self,
+        keyring: &dyn KeyringStore,
+    ) -> CloudResult<Option<DropPublicRecord>> {
+        let Some(drive_key) = device::load_drive_key(keyring, &self.record().id)? else {
+            return Ok(None);
+        };
+        let bucket = self.bucket_drive()?;
+        Ok(hybrid_drop::public_record(&bucket, &drive_key, &self.record().id)?)
     }
 
     /// The drive's files through the encryption: the bucket with the current credentials, the
