@@ -42,6 +42,16 @@ impl Seams {
         }
     }
 
+    /// Seams for a host that has no choice of its own: the sync state goes to `sync` in the data
+    /// root the Azlin apps share (`AZLIN_DATA`, else `Azlin` in `os_data_dir`, else in the working
+    /// folder). No network: the host adds its transports with `with_transports`.
+    #[must_use]
+    pub fn host(os_data_dir: Option<PathBuf>) -> Seams {
+        let var = std::env::var(azul_appkit_config::data::DATA_VAR).ok();
+        let root = azul_appkit_config::data::data_root(None, var.as_deref(), os_data_dir);
+        Seams::new(root.join("sync"))
+    }
+
     /// The same seams with another device name.
     #[must_use]
     pub fn with_device(mut self, device: &str) -> Seams {

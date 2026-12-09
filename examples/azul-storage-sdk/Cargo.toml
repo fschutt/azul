@@ -19,9 +19,17 @@ publish = false
 # the same two crates azul-appkit takes with their default features off.
 azul-css = { path = "../../css", default-features = false }
 azul-core = { path = "../../core", default-features = false, features = ["std"] }
-# The engine behind the handles.
-azul-storage = { path = "../azul-storage", features = ["encryption"] }
-azcloud-kit = { path = "../azcloud-kit", features = ["encryption"] }
+# The engine behind the handles (feature `engine`).
+azul-storage = { path = "../azul-storage", features = ["encryption"], optional = true }
+azcloud-kit = { path = "../azcloud-kit", features = ["encryption"], optional = true }
+# Where the Azlin apps keep their data (`AZLIN_DATA`, the OS data folder): the default state root.
+azul-appkit-config = { path = "../azul-appkit-config", optional = true }
+
+[features]
+# On by default. Without it the types and handles are the same and every method answers
+# `Unsupported`: what libazul has on a platform that does not carry the engine.
+default = ["engine"]
+engine = ["dep:azul-storage", "dep:azcloud-kit", "dep:azul-appkit-config"]
 
 [lib]
 name = "azul_storage_sdk"

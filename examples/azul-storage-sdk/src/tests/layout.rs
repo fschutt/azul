@@ -14,6 +14,7 @@ use azul_css::{
 };
 
 use crate::types::*;
+use crate::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
 
 /// The layout C gives a struct whose fields have these (size, alignment), in order: the size, the
 /// alignment and the offset of each field.
@@ -169,3 +170,11 @@ tagged_layout!(option_pause, OptionStoragePause, [(0, 1), of!(StoragePause)]);
 tagged_layout!(option_mass_delete, OptionStorageMassDelete, [(0, 1), of!(StorageMassDelete)]);
 tagged_layout!(option_sync_report, OptionStorageSyncReport, [(0, 1), of!(StorageSyncReport)]);
 tagged_layout!(option_sync_event_result, OptionStorageSyncEventResult, [(0, 1), of!(StorageSyncEventResult)]);
+
+// The six handles are a pointer and a flag, the same two fields as `Db` and `IrohEndpoint`.
+struct_layout!(client_handle, SyncClient { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(drive_handle, StorageDrive { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(space_handle, StorageSpace { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(log_handle, StorageLog { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(folder_handle, SyncFolder { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(cancel_handle, StorageCancel { ptr: *mut core::ffi::c_void, run_destructor: bool });

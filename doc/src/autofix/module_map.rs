@@ -61,6 +61,7 @@ pub const MODULES: &[&str] = &[
     "url",
     "uuid",
     "speech",
+    "storage",
 ];
 
 /// Keywords that map to specific modules
@@ -1319,6 +1320,11 @@ fn module_from_external_path(path: &str) -> Option<String> {
     if path.starts_with("azul_dll::unified::iroh::") {
         return Some("iroh".to_string());
     }
+    // The Sync SDK: the facade crate and the constructors libazul adds to it. Routed by path: its
+    // names (`SyncClient`, `StorageSpace`, `SyncError`) carry keywords other modules claim.
+    if path.starts_with("azul_storage_sdk::") || path.starts_with("azul_dll::unified::storage::") {
+        return Some("storage".to_string());
+    }
     // The app's one light (sun or point) its materials and shadows are lit by.
     if path.starts_with("azul_core::light::") {
         return Some("app".to_string());
@@ -1440,6 +1446,7 @@ pub fn default_module_doc(module: &str) -> Option<&'static str> {
         "sensor" => Some("Device sensors (proximity, power, battery, thermal, and network connectivity status)."),
         "shells" => Some("High-level application shell templates (browser, media player, call UI, navigation, and command palette)."),
         "speech" => Some("Speech-to-text recognition sessions, audio streaming, and offline model management."),
+        "storage" => Some("Synced storage: connect to a storage service, open spaces, put and get files, and keep folders in sync."),
         "tray" => Some("System tray / menu bar icons, retained context menus, and tray activation events."),
         "url" => Some("URL parsing and OAuth/PKCE browser authentication session helpers."),
         "uuid" => Some("Universally unique identifier (UUID) generation and formatting utilities."),
