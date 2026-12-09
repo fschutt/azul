@@ -54,6 +54,22 @@ fn what_is_dumped_is_read_back_to_the_same_answer() {
 }
 
 #[test]
+fn the_day_tier_is_dumped_too() {
+    let mut store = Store::standard();
+    let k = key("a", &[]);
+    for day in 0..60u64 {
+        store.push(&k, Kind::Gauge, NOW - (60 - day) * 86_400, day as f64).unwrap();
+    }
+    store.compact(NOW);
+    assert!(!store.get(&k).unwrap().long.is_empty());
+    let d = dump(&store, 0, NOW);
+    assert!(d.text.contains("\"x\":2"));
+    let mut copy = Store::standard();
+    ingest(&mut copy, &d.text, &[]);
+    assert_eq!(copy.get(&k).unwrap().long.len(), store.get(&k).unwrap().long.len());
+}
+
+#[test]
 fn reading_the_same_dump_twice_changes_nothing() {
     let store = filled();
     let d = dump(&store, 0, NOW);

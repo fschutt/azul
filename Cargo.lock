@@ -1329,6 +1329,7 @@ version = "0.3.0"
 dependencies = [
  "azlin-deliver",
  "azlin-drop",
+ "azlin-metrics",
  "azul-storage",
  "rustls-rustcrypto-azul",
  "serde",

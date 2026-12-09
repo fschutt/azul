@@ -49,12 +49,19 @@ fn labels_of(key: &Key) -> BTreeMap<String, String> {
 }
 
 /// The dump of everything newer than `since` (a point at exactly `since` is not newer), at most
-/// [`Limits::dump_lines`] lines, the oldest first. Only the raw and the middle tier are dumped.
+/// [`Limits::dump_lines`] lines, the oldest first. All three tiers are dumped, so a new copy of the app
+/// gets the whole history of the server (in pages: a dump that ends at the cap says so).
 #[must_use]
 pub fn dump(store: &Store, since: Time, now: Time) -> Dump {
     let mut rows: Vec<(Time, String)> = Vec::new();
     for (key, series) in store.iter() {
         let first_raw = series.raw.first().map_or(Time::MAX, |p| p.t);
+        for b in series.long.iter().filter(|b| b.last_t > since) {
+            let row = Row::Bucket { x: 2, t: b.t, n: key.name.clone(), l: labels_of(key), k: series.kind.letter().to_string(), mean: b.mean, min: b.min, max: b.max, last: b.last, lt: b.last_t, c: b.count };
+            if let Ok(text) = serde_json::to_string(&row) {
+                rows.push((b.last_t, text));
+            }
+        }
         for b in series.mid.iter().filter(|b| b.last_t > since && b.t < first_raw) {
             let row = Row::Bucket { x: 1, t: b.t, n: key.name.clone(), l: labels_of(key), k: series.kind.letter().to_string(), mean: b.mean, min: b.min, max: b.max, last: b.last, lt: b.last_t, c: b.count };
             if let Ok(text) = serde_json::to_string(&row) {

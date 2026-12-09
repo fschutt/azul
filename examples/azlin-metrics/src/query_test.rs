@@ -71,6 +71,18 @@ fn rate_is_growth_per_second_and_a_restart_is_not_a_drop() {
 }
 
 #[test]
+fn the_rate_of_a_gauge_can_be_negative() {
+    let mut store = Store::standard();
+    let k = key("mail.queue.length", &[]);
+    for m in 0..10u64 {
+        store.push(&k, Kind::Gauge, NOW - (10 - m) * 60, 100.0 - 10.0 * m as f64).unwrap();
+    }
+    let q = Query { step: Some(3600), agg: Agg::Rate, ..Query::of("mail.queue.length", Range::H1) };
+    let rate = run(&store, &q, NOW).lines[0].points[0].v;
+    assert!((rate + 10.0 / 60.0).abs() < 1e-9, "{rate}");
+}
+
+#[test]
 fn filters_and_by_fold_series() {
     let mut store = Store::standard();
     for (server, mount, v) in [("srv-1", "/", 50.0), ("srv-1", "/data", 70.0), ("srv-2", "/", 30.0)] {

@@ -209,7 +209,7 @@ struct Acc {
     last_t: Time,
 }
 
-fn rate_cells(cells: &[Cell]) -> Vec<Cell> {
+fn rate_cells(cells: &[Cell], kind: Kind) -> Vec<Cell> {
     let mut out = Vec::with_capacity(cells.len());
     for pair in cells.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
@@ -217,8 +217,9 @@ fn rate_cells(cells: &[Cell]) -> Vec<Cell> {
         if dt == 0 {
             continue;
         }
-        // a total that went down started again: what it holds now is the growth since
-        let delta = if b.last >= a.last { b.last - a.last } else { b.last };
+        // a counter that went down started again: what it holds now is the growth since; a gauge
+        // goes down as it likes, and its rate is negative then
+        let delta = if b.last >= a.last || kind == Kind::Gauge { b.last - a.last } else { b.last };
         let rate = delta / dt as f64;
         out.push(Cell { t: b.t, mean: rate, min: rate, max: rate, last: rate, last_t: b.last_t, count: 1 });
     }
@@ -287,7 +288,7 @@ pub fn run(store: &Store, query: &Query, now: Time) -> Answer {
     for (key, series) in matched {
         let mut cells = series.cells();
         if query.agg == Agg::Rate && series.kind != Kind::State {
-            cells = rate_cells(&cells);
+            cells = rate_cells(&cells, series.kind);
         }
         let group_key = match &query.by {
             Some(keep) => key.project(keep),

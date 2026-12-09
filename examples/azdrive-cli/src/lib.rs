@@ -19,6 +19,7 @@
 //! | [`cli`] | the commands of the sync side and their output |
 //! | [`units`] | the text of the systemd unit |
 //! | [`tools`] | the commands for people and scripts: `put`, `get`, `ls`, `rm`, `login`, `keygen`, the help |
+//! | [`monitor`] | `azdrive monitor`: the look at the server once a minute, the ring file, the unit and the timer |
 //!
 //! No global state: the clock and the opener of the drive are handed in.
 
@@ -26,6 +27,7 @@ pub mod app;
 pub mod check;
 pub mod cli;
 pub mod link;
+pub mod monitor;
 pub mod status;
 pub mod time;
 pub mod tools;
@@ -43,6 +45,8 @@ mod link_tests;
 mod loopback_tests;
 #[cfg(test)]
 mod mem_drive_tests;
+#[cfg(test)]
+mod monitor_tests;
 #[cfg(test)]
 mod s3_stub;
 #[cfg(test)]

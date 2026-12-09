@@ -1,26 +1,30 @@
-//! The one program `azdrive`. It has two sides that run as two units under two users:
+//! The one program `azdrive`. It has two sides that run as two units under two users, and a monitor
+//! that runs as a third:
 //!
 //! ```text
 //! azdrive deliver run|once|check|status|journal|backlog|hold|release|print-unit [flags]
 //! azdrive sync    run|once|check|status|print-unit [flags]
+//! azdrive monitor sample|dump|check|print-unit|print-timer [flags]
 //! azdrive version
 //! azdrive put|get|ls|rm|login|logout|whoami|keygen|completions|man|help [flags]
 //! ```
 //!
 //! `deliver` is `azlin-deliver`'s library (the side that sees the plain mail), `sync` is this
-//! crate's (the side that holds the storage credentials and sees only sealed files). There is no
-//! other entry: the program is one file, and what each unit may do is decided by its user and its
-//! sandbox (`print-unit`), not by which file it runs. The commands for people and scripts (files,
-//! streams, backups, the login and the keys) are [`crate::tools`].
+//! crate's (the side that holds the storage credentials and sees only sealed files). `monitor` is
+//! the third thing: a look at the server once a minute, kept in a small ring file (see
+//! [`crate::monitor`]); it holds no secret and reads none. There is no other entry: the program is
+//! one file, and what each unit may do is decided by its user and its sandbox (`print-unit`), not by
+//! which file it runs. The commands for people and scripts (files, streams, backups, the login and
+//! the keys) are [`crate::tools`].
 
 use azlin_deliver::cli as deliver;
 
-use crate::{cli as sync, tools};
+use crate::{cli as sync, monitor, tools};
 
 /// The program's name and version, the first line of `azdrive version`.
 pub static VERSION: &str = concat!("azdrive ", env!("CARGO_PKG_VERSION"));
 
-const USAGE: &str = "usage: azdrive <command> [flags] (azdrive --help lists them) | azdrive deliver <command> [flags] | azdrive sync <command> [flags] | azdrive version";
+const USAGE: &str = "usage: azdrive <command> [flags] (azdrive --help lists them) | azdrive deliver <command> [flags] | azdrive sync <command> [flags] | azdrive monitor <command> [flags] | azdrive version";
 
 /// Where the arguments lead.
 #[derive(Debug, PartialEq, Eq)]
@@ -31,6 +35,8 @@ pub enum Route<'a> {
     Sync(&'a [String]),
     /// The whole command line: the commands for people and scripts ([`crate::tools`]).
     Tools(&'a [String]),
+    /// The arguments after `monitor`.
+    Monitor(&'a [String]),
     Version,
 }
 
@@ -43,6 +49,7 @@ pub fn route(args: &[String]) -> Result<Route<'_>, String> {
     match args.first().map(String::as_str) {
         Some("deliver") => Ok(Route::Deliver(args.get(1..).unwrap_or(&[]))),
         Some("sync") => Ok(Route::Sync(args.get(1..).unwrap_or(&[]))),
+        Some("monitor") => Ok(Route::Monitor(args.get(1..).unwrap_or(&[]))),
         Some("version") if args.len() == 1 => Ok(Route::Version),
         Some(word) if tools::is_tools_word(word) => Ok(Route::Tools(args)),
         Some(other) => Err(format!("unknown command {other}. {USAGE}")),
@@ -97,6 +104,18 @@ pub fn run(args: &[String]) -> i32 {
             Ok(sync::Command::Run(flags)) => sync::run_forever(&flags, sync::Parts::system()),
             Ok(command) => {
                 let output = sync::execute(&command, sync::Parts::system());
+                print!("{}", output.stdout);
+                eprint!("{}", output.stderr);
+                output.code
+            }
+        },
+        Ok(Route::Monitor(rest)) => match monitor::parse(rest) {
+            Err(sentence) => {
+                eprintln!("azdrive monitor: {sentence}");
+                64
+            }
+            Ok(command) => {
+                let output = monitor::execute(&command, &monitor::Parts::system());
                 print!("{}", output.stdout);
                 eprint!("{}", output.stderr);
                 output.code
