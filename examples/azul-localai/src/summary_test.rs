@@ -2,7 +2,7 @@ use crate::{
     ask::{AiError, Flow, GenLimits, Generated, Generator},
     limits::Limits,
     summary::{
-        chunk_prompt, chunks, extractive, merge_prompt, parse_sections, parse_transcript, render, summarize, to_markdown, unverified_terms, Headings, Line, Source, Step,
+        chunk_prompt, chunks, extractive, merge_prompt, parse_sections, parse_transcript, render, split_long_turns, summarize, to_markdown, unverified_terms, Headings, Line, Source, Step,
     },
 };
 
