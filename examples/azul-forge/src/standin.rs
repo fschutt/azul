@@ -1013,6 +1013,10 @@ impl ApiTransport for std::sync::Arc<StandIn> {
     }
 }
 
+#[path = "standin_gitlab.rs"]
+mod gitlab_standin;
+pub use gitlab_standin::{GitlabStandIn, GITLAB_HOST};
+
 #[cfg(test)]
 #[path = "standin_test.rs"]
 mod standin_test;

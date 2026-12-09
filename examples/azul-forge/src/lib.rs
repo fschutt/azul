@@ -44,6 +44,9 @@
 //!   a forge stopped.
 //! - [`migrate`]: the dry run (what a copy reads and costs) and the copy itself: read the forge,
 //!   write the packs, the people and the state of the source. It can run again until the cut-over.
+//! - [`gitlab`]: the GitLab REST API (v4) as a provider, with merge requests, discussions on code,
+//!   approvals and pipelines mapped to the same neutral model. `standin::GitlabStandIn` serves the
+//!   same synthetic repository in GitLab's shapes.
 //! - [`offline`]: the copy read back through the same [`provider::Provider`] the host's answers go
 //!   through, so the Issues and Pull requests tabs work after the person left the forge.
 //! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
@@ -74,6 +77,7 @@ pub mod error;
 pub mod fold;
 pub mod gitconfig;
 pub mod github;
+pub mod gitlab;
 pub mod gitrepo;
 pub mod hasher;
 pub mod http;
