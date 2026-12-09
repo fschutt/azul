@@ -714,6 +714,11 @@ pub(crate) fn all_widget_doms_for_lint() -> Vec<(&'static str, azul_core::dom::D
     label_convention::every_widget_dom()
 }
 
+/// The text the widgets write is drawn by the faces azul bundles (no wait for the scan of the machine's fonts): see the file.
+#[cfg(test)]
+#[path = "bundled_glyphs_test.rs"]
+mod bundled_glyphs_test;
+
 /// Reading a rendered node's inline style apart from the theme's contribution.
 ///
 /// A widget resolves its own style; the theme module then appends the
