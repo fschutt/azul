@@ -254,7 +254,7 @@ impl Action {
             Action::Settings => "azcode-category-preferences",
             Action::KeyboardShortcuts | Action::About => "azcode-menu-help",
             Action::Text(command) if command.is_motion() => "azcode-menu-go",
-            Action::Nav(NavCommand::CompleteWord) => "azcode-menu-edit",
+            Action::Nav(NavCommand::CompleteWord | NavCommand::Complete) => "azcode-menu-edit",
             Action::Nav(NavCommand::TestAtCaret | NavCommand::TestPackage) => "azcode-category-compile",
             Action::Nav(_) => "azcode-menu-go",
             Action::Text(_)
@@ -309,6 +309,7 @@ impl Action {
             Action::Nav(NavCommand::GoToSymbol) => "Mod+T",
             Action::Nav(NavCommand::NavigateBack) => "Ctrl+-",
             Action::Nav(NavCommand::CompleteWord) => "Alt+/",
+            Action::Nav(NavCommand::Complete) => "Ctrl+Space",
             Action::Nav(NavCommand::ShowHover) => "Mod+K Mod+I",
             Action::Nav(NavCommand::ItemStart | NavCommand::ItemEnd | NavCommand::TestAtCaret | NavCommand::TestPackage) => "",
             Action::Pane(PaneCommand::SplitRight) => "Mod+\\",
@@ -536,6 +537,8 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         st.last_action = Some(action);
     }
     let has_file = st.tabs.active().is_some();
+    // Any command puts the popup away; the one that opens it opens it again below.
+    st.popup.dismiss();
     match action {
         Action::OpenFolder => commands::ask_folder(app),
         Action::OpenFile => commands::ask_file(app),

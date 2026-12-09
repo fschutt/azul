@@ -258,6 +258,7 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Meta+T", "go-to-symbol"),
     ("Shift+F12", "find-usages"),
     ("Meta+I", "show-hover"),
+    ("Ctrl+Alt+I", "complete"),
     ("Ctrl+Alt+A", "item-start"),
     ("Ctrl+Alt+E", "item-end"),
     // Compile and the list of places.

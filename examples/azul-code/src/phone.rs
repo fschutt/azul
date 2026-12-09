@@ -19,7 +19,7 @@ use azul_appkit::l10n::{self, t_args, Arg};
 
 use crate::{
     app::{AppState, Doc, PanelTab, Side},
-    commands, explorer, find_in_files, git_panel, ids, keyrow, palette, panel, run_panel, terminal,
+    commands, explorer, find_in_files, git_panel, ids, keyrow, palette, panel, popup_view, run_panel, terminal,
     ui::{self, clickable, column, icon_button_sized, label, with_state, RULE},
 };
 
@@ -60,6 +60,9 @@ pub fn window(app: &RefAny, st: &AppState) -> Dom {
     if st.phone.drawer {
         root.add_child(scrim(app));
         root.add_child(drawer(app, st));
+    }
+    if let Some(overlay) = popup_view::overlay(app, st) {
+        root.add_child(overlay);
     }
     if let Some(overlay) = palette::palette(app, st) {
         root.add_child(overlay);
