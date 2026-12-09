@@ -18,6 +18,7 @@
 //! | [`check`] | `azdrive sync check` |
 //! | [`cli`] | the commands of the sync side and their output |
 //! | [`units`] | the text of the systemd unit |
+//! | [`tools`] | the commands for people and scripts: `put`, `get`, `ls`, `rm`, `login`, `keygen`, the help |
 //!
 //! No global state: the clock and the opener of the drive are handed in.
 
@@ -27,6 +28,7 @@ pub mod cli;
 pub mod link;
 pub mod status;
 pub mod time;
+pub mod tools;
 pub mod transport;
 pub mod units;
 pub mod upload;
@@ -45,5 +47,13 @@ mod mem_drive_tests;
 mod s3_stub;
 #[cfg(test)]
 mod testdir;
+#[cfg(test)]
+mod tools_files_tests;
+#[cfg(test)]
+mod tools_harness;
+#[cfg(test)]
+mod tools_login_tests;
+#[cfg(test)]
+mod tools_spec_tests;
 #[cfg(test)]
 mod upload_tests;

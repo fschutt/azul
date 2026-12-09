@@ -5,7 +5,10 @@
 //! app, which owns the words in other languages) and a plain English sentence.
 
 use azlin_drop::DropError;
-use azul_storage::DriveError;
+use azul_storage::{
+    verbs::{OpsError, OpsErrorKind},
+    DriveError,
+};
 use serde_json::{json, Value};
 
 use crate::upload::{classify, Kind};
@@ -206,4 +209,31 @@ pub fn from_drop(error: &DropError, what: &str) -> Failure {
             format!("{what}: the sealed data did not check out (code {code})"),
         ),
     }
+}
+
+/// A verb's error as a failure of the command `what`. The message of the verb is kept; the code
+/// and the exit status come from its kind.
+#[must_use]
+pub fn from_ops(error: &OpsError, what: &str) -> Failure {
+    let (exit, code) = match error.kind {
+        OpsErrorKind::Usage => (USAGE, "usage"),
+        OpsErrorKind::TryLater => (TRY_LATER, "storage-down"),
+        OpsErrorKind::Denied => (DENIED, "denied"),
+        OpsErrorKind::NotFound => (NOT_FOUND, "not-found"),
+        OpsErrorKind::Conflict => (EXISTS, "exists"),
+        OpsErrorKind::StorageFull => (STORAGE_FULL, "storage-full"),
+        OpsErrorKind::Limit => (STORAGE_FULL, "limit"),
+        OpsErrorKind::Unsupported => (FAILED, "unsupported"),
+        OpsErrorKind::Io => (IO, "io"),
+        OpsErrorKind::Cancelled => (FAILED, "cancelled"),
+        OpsErrorKind::Integrity => (INTEGRITY, "integrity"),
+        OpsErrorKind::Other => (FAILED, "failed"),
+    };
+    let own = format!("{what}:");
+    let message = if error.message.starts_with(&own) {
+        error.message.clone()
+    } else {
+        format!("{what}: {}", error.message)
+    };
+    Failure::new(exit, code, message)
 }

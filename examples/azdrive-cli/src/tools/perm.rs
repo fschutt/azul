@@ -184,3 +184,89 @@ pub fn unreadable(path: &Path, error: &std::io::Error) -> Failure {
         Failure::new(IO, "io", format!("{}: {error}", path.display()))
     }
 }
+
+/// A file that is written under a temporary name next to its target and renamed when everything
+/// has been written. A file that is dropped without [`PartFile::commit`] is removed, so a failed
+/// download leaves nothing behind. An existing target is replaced only with `replace`.
+pub struct PartFile {
+    file: fs::File,
+    temp: std::path::PathBuf,
+    target: std::path::PathBuf,
+    replace: bool,
+}
+
+impl PartFile {
+    /// Opens the temporary file with `mode` (0600 for a dump), making the folder of the target
+    /// when it is new.
+    ///
+    /// # Errors
+    ///
+    /// A failure (73, `exists`) when the target is there and `replace` is false; (74) for an error
+    /// of the disk.
+    pub fn create(target: &Path, mode: u32, replace: bool) -> Result<PartFile, Failure> {
+        if !replace && target.exists() {
+            return Err(Failure::new(
+                CANNOT_CREATE,
+                "exists",
+                format!("{} is there already. It is not replaced without --force", target.display()),
+            ));
+        }
+        if target.is_dir() {
+            return Err(Failure::new(
+                CANNOT_CREATE,
+                "is-folder",
+                format!("{} is a folder. Give a file name", target.display()),
+            ));
+        }
+        if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).map_err(|e| Failure::io(&parent.display().to_string(), &e))?;
+        }
+        let name = target
+            .file_name()
+            .map_or_else(|| "file".to_string(), |n| n.to_string_lossy().to_string());
+        let temp = target.with_file_name(format!(".{name}.azdrive-part-{}", std::process::id()));
+        let file = open_new(&temp, mode).map_err(|e| Failure::io(&temp.display().to_string(), &e))?;
+        Ok(PartFile {
+            file,
+            temp,
+            target: target.to_path_buf(),
+            replace,
+        })
+    }
+
+    /// What to write to.
+    pub fn writer(&mut self) -> &mut fs::File {
+        &mut self.file
+    }
+
+    /// Flushes to disk and renames to the target.
+    ///
+    /// # Errors
+    ///
+    /// A failure (74) for an error of the disk; (73) when the target appeared meanwhile and
+    /// `replace` is false.
+    pub fn commit(mut self) -> Result<(), Failure> {
+        self.file
+            .sync_all()
+            .map_err(|e| Failure::io(&self.temp.display().to_string(), &e))?;
+        if !self.replace && self.target.exists() {
+            return Err(Failure::new(
+                CANNOT_CREATE,
+                "exists",
+                format!("{} appeared while it was written. It is not replaced", self.target.display()),
+            ));
+        }
+        fs::rename(&self.temp, &self.target)
+            .map_err(|e| Failure::io(&self.target.display().to_string(), &e))?;
+        self.temp = std::path::PathBuf::new();
+        Ok(())
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if !self.temp.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.temp);
+        }
+    }
+}

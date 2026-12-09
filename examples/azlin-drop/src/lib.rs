@@ -8,6 +8,7 @@
 //! | [`keys`] | the drop key pair, and the public half a server is given |
 //! | [`keyfile`] | the secret half sealed under a key the caller names, as the drive keeps it |
 //! | [`seal`] | [`seal::seal`] and [`seal::open`]: the two calls of the role `drop.seal` |
+//! | [`secretfile`] | the file of a SECRET drop key (`azdrive keygen`), mode 0600, on the owner's computer only |
 //! | [`stream`] | a big file or a pipe sealed to the public key a chunk at a time (`AZBK`), for backups |
 //! | [`plain`] | what is inside a drop: one JSON line (when, which folder, flags), then the message |
 //! | [`handover`] | the files two programs pass to each other: spool names, the ack, the drive's key record |
@@ -29,6 +30,7 @@ pub mod keyfile;
 pub mod keys;
 pub mod plain;
 pub mod seal;
+pub mod secretfile;
 pub mod stream;
 pub mod suite;
 
@@ -54,6 +56,8 @@ mod keys_tests;
 mod plain_tests;
 #[cfg(test)]
 mod seal_tests;
+#[cfg(test)]
+mod secretfile_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]

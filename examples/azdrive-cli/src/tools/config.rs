@@ -237,4 +237,16 @@ impl Settings {
             system_config_dir(&self.vars).join("link.json"),
         ]
     }
+
+    /// The public key files to try, in order: the one that was named, the user's, the computer's.
+    #[must_use]
+    pub fn recipient_candidates(&self) -> Vec<PathBuf> {
+        if let Some(path) = &self.recipient {
+            return vec![path.clone()];
+        }
+        vec![
+            config_dir(&self.vars, false).join("recipient.pub"),
+            system_config_dir(&self.vars).join("recipient.pub"),
+        ]
+    }
 }
