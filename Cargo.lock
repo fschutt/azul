@@ -2057,6 +2057,7 @@ name = "azul-mail-core"
 version = "0.1.0"
 dependencies = [
  "azcloud-kit",
+ "azlin-drop",
  "azul-appkit",
  "azul-core",
  "azul-pim",
@@ -2209,6 +2210,7 @@ dependencies = [
  "argon2",
  "azlin-compress",
  "azlin-contract",
+ "azlin-drop",
  "azul-dll",
  "azul-srcgate",
  "base64 0.22.1",

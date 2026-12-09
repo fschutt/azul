@@ -173,6 +173,6 @@ mod tests {
         let a = seal(&key, CONTEXT, b"same").unwrap();
         let b = seal(&key, CONTEXT, b"same").unwrap();
         assert_ne!(a, b, "a nonce is reused");
-        assert_ne!(new_key().unwrap().as_ref(), new_key().unwrap().as_ref());
+        assert_ne!(new_key().unwrap()[..], new_key().unwrap()[..]);
     }
 }

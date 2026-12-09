@@ -169,6 +169,9 @@ mod encrypted_resume;
 /// The drops of incoming mail, AZD1 (feature `encryption`).
 #[cfg(feature = "encryption")]
 mod drops;
+/// The drops of the drive's own mail server, hybrid AZX (feature `encryption`).
+#[cfg(feature = "encryption")]
+mod hybrid_drop;
 /// Share manifests and links (feature `encryption`).
 #[cfg(feature = "encryption")]
 mod sharing;

@@ -53,7 +53,7 @@ use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 use super::{
-    device, hex_array,
+    device, hex_array, hybrid_drop,
     keys::associated_data,
     keystate::{DropFile, Op, Permit},
     random_bytes, to_hex, CryptoError, DriveKey, KeyId, KEY_LEN, NONCE_LEN, TAG_LEN,
@@ -216,6 +216,9 @@ pub struct Dropped {
     pub folder: DropFolder,
     /// The RFC 5322 message, exactly as it arrived. Wiped when dropped.
     pub raw: Zeroizing<Vec<u8>>,
+    /// The flags the mail server kept (`$seen`, `$flagged`, `$answered`, ...): only drops of the mail
+    /// server's own delivery ([`super::hybrid_drop`]) have any; the Worker's AZD1 drops have none.
+    pub keywords: Vec<String>,
 }
 
 impl fmt::Debug for Dropped {
@@ -399,6 +402,7 @@ pub fn open_drop(
         received: header.received,
         folder: header.folder,
         raw: Zeroizing::new(plain[newline + 1..].to_vec()),
+        keywords: Vec::new(),
     })
 }
 
@@ -609,12 +613,18 @@ pub(crate) fn drop_file_fact(
     drive_key: &DriveKey,
     drive: &str,
 ) -> Result<Option<DropFile>, DriveError> {
-    match drop_file_at(bucket, DROP_KEY_FILE, drive_key, drive)? {
-        Found::Key(_) => Ok(Some(DropFile::Opens)),
-        Found::OtherKey(_) => Ok(Some(DropFile::OtherKey)),
-        Found::Damaged => Err(damaged_file(DROP_KEY_FILE)),
-        Found::Nothing => Ok(None),
-    }
+    let classic = match drop_file_at(bucket, DROP_KEY_FILE, drive_key, drive)? {
+        Found::Key(_) => Some(DropFile::Opens),
+        Found::OtherKey(_) => Some(DropFile::OtherKey),
+        Found::Damaged => return Err(damaged_file(DROP_KEY_FILE)),
+        Found::Nothing => None,
+    };
+    // The mail server's hybrid drop key counts the same: a file of another key refuses, whichever file it is.
+    Ok(match (classic, hybrid_drop::fact(bucket, drive_key, drive)?) {
+        (Some(DropFile::OtherKey), _) | (_, Some(DropFile::OtherKey)) => Some(DropFile::OtherKey),
+        (Some(DropFile::Opens), _) | (_, Some(DropFile::Opens)) => Some(DropFile::Opens),
+        (None, None) => None,
+    })
 }
 
 /// The drive's drop key, opened with its drive key; `None` when the bucket holds none (or a file that is no
@@ -692,6 +702,9 @@ pub fn rotate_drop_key(
     new: &DriveKey,
     drive: &str,
 ) -> Result<Option<DropPublic>, DriveError> {
+    // The mail server's hybrid drop key changes with the drive key too (it is no result of this step: the
+    // server's public half is read with `hybrid_drop::public_record`).
+    hybrid_drop::rotate(bucket, old, new, drive)?;
     // Done already (a resumed rotation): the file is `new`'s only once its successors and predecessors are
     // written - `_drop.key` is the LAST file this step puts.
     if let Found::Key(current) = drop_file_at(bucket, DROP_KEY_FILE, new, drive)? {
@@ -736,7 +749,7 @@ pub fn forget_previous_drop_key(bucket: &dyn Drive) -> Result<(), DriveError> {
 
 /// `Ok` when `permit` is the permit of a drop key's flow for `drive`, asked while the keyring held
 /// `drive_key`: the file is written or deleted with that very key.
-fn permitted(permit: &Permit, drive_key: &DriveKey, drive: &str) -> Result<(), DriveError> {
+pub(super) fn permitted(permit: &Permit, drive_key: &DriveKey, drive: &str) -> Result<(), DriveError> {
     permit.allows(Op::DropKey, drive)?;
     permit.allows_key(Op::DropKey, drive_key.id())
 }
