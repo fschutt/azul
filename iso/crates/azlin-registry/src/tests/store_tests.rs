@@ -4,7 +4,7 @@
 use azlin_keys::UnixTime;
 use azlin_regbase::{
     AccountId, AccountRole, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, PublicKey32, TokenHash, VoterId,
+    LeaderTime, MemberId, MetaGroupId, PublicKey32, TokenHash, UserGroupId, VoterId,
 };
 
 use crate::digest::registry_digest;
@@ -15,7 +15,9 @@ use crate::rows::{
     DeviceState, FamilyRow, KeyEpochRow, KeyKind, KeyState, LogAction, LogLine, MemberState,
     RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
-use crate::store::{KeyEpochKey, LogSeq, Overlay, RegistryStore, LOG_LINES_KEPT, PAGE_MAX};
+use crate::store::{
+    GroupMemberKey, KeyEpochKey, LogSeq, Overlay, RegistryStore, LOG_LINES_KEPT, PAGE_MAX,
+};
 use crate::testkit::{CountingRead, FaultyRead, Fixture, SeededRng};
 use crate::{Change, MemRegistry, PageLimit, RegistryRead, StoreError};
 
@@ -67,9 +69,10 @@ fn registry() -> (MemRegistry, Keys) {
     (fixture.reg, keys)
 }
 
-/// Every method of the trait once, in this order, as a unit result (22 methods).
+/// Every method of the trait once, in this order, as a unit result (29 methods: 22 before the user groups, 7 for them).
 fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<(), StoreError>)> {
     let limit = PageLimit::MAX;
+    let group = UserGroupId::from_bytes([1; 16]);
     vec![
         ("account", view.account(&k.account).map(drop)),
         ("member", view.member(&k.account, &k.member).map(drop)),
@@ -129,6 +132,32 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             "revocations_prunable",
             view.revocations_prunable(day(5), limit).map(drop),
         ),
+        ("group", view.group(&k.account, &group).map(drop)),
+        (
+            "groups_page",
+            view.groups_page(&k.account, None, limit).map(drop),
+        ),
+        (
+            "group_member",
+            view.group_member(&k.account, &group, &k.member).map(drop),
+        ),
+        (
+            "groups_of_member",
+            view.groups_of_member(&k.account, &k.member).map(drop),
+        ),
+        (
+            "group_members_page",
+            view.group_members_page(&k.account, None::<&GroupMemberKey>, limit)
+                .map(drop),
+        ),
+        (
+            "group_policy",
+            view.group_policy(&k.account, &group).map(drop),
+        ),
+        (
+            "group_policies_page",
+            view.group_policies_page(&k.account, None, limit).map(drop),
+        ),
     ]
 }
 
@@ -143,17 +172,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 22);
+    assert_eq!(names.len(), 29);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        22,
+        29,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=22 {
+    for fail_at in 1..=29 {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -166,7 +195,7 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
                 assert_eq!(result, Ok(()), "{name} (read {fail_at})");
             }
         }
-        assert_eq!(faulty.calls(), 22);
+        assert_eq!(faulty.calls(), 29);
     }
 }
 

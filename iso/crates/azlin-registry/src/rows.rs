@@ -938,11 +938,11 @@ registry_tables! {
         pub sealed: Vec<(VoterId, SealedBlob)> => ["sealed" NotATime Sealed],
     }
 
-    /// A row of `reg_group` (planning/architecture.md section 5.3): a user group. Modelled so
-    /// that the column list is the plan's; the team-log glue (S9-int) writes it, and the store has
-    /// no seam for it yet (DRIFT X-DELTA-W1S9A-14).
+    /// A row of `reg_group` (planning/architecture.md section 5.3): a user group. The team-log
+    /// glue writes it through `groups::group_changes`; the store has a seam for it (`Change::PutGroup`,
+    /// `RegistryRead::group`, `groups_page`).
     ///
-    /// Caller: the schema list; none yet.
+    /// Caller: `groups::group_changes`, the digest and the dump, the schema list.
     table "reg_group", pub struct GroupRow {
         /// `account_id`: the account the group belongs to.
         pub account: AccountId => ["account_id" NotATime Id],
@@ -956,8 +956,8 @@ registry_tables! {
         pub state: GroupState => ["state" NotATime Word],
         /// `ends_at`: the last day of a project; `None`: no end.
         pub ends_at: Option<DayStart> => ["ends_at" DayStart Time],
-        /// `name_sealed`: the group's name, sealed.
-        pub name_sealed: SealedBlob => ["name_sealed" NotATime Sealed],
+        /// `name_sealed`: the group's name, sealed; `None` when the `group_create` entry gave none.
+        pub name_sealed: Option<SealedBlob> => ["name_sealed" NotATime Sealed],
         /// `key_epoch`: the group key's epoch.
         pub key_epoch: azlin_keys::Epoch => ["key_epoch" NotATime Count],
         /// `log_seq`: the team-log position of the group's last entry.
@@ -967,7 +967,7 @@ registry_tables! {
     /// A row of `reg_group_member` (planning/architecture.md section 5.3): one person or app that
     /// a `group_member` entry put into one group. Membership in the groups above is computed.
     ///
-    /// Caller: the schema list; none yet.
+    /// Caller: `groups::group_changes`, the digest and the dump, the schema list.
     table "reg_group_member", pub struct GroupMemberRow {
         /// `account_id`.
         pub account: AccountId => ["account_id" NotATime Id],
@@ -990,7 +990,7 @@ registry_tables! {
     /// A row of `reg_group_policy` (planning/architecture.md section 5.3): what one group makes
     /// stricter. The registry stores the patch and never reads it.
     ///
-    /// Caller: the schema list; none yet.
+    /// Caller: `groups::group_changes`, the digest and the dump, the schema list.
     table "reg_group_policy", pub struct GroupPolicyRow {
         /// `account_id`.
         pub account: AccountId => ["account_id" NotATime Id],

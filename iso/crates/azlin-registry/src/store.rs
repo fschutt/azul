@@ -29,13 +29,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 
 use azlin_regbase::{
-    AccountId, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId, MetaGroupId,
+    AccountId, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId,
+    MetaGroupId, UserGroupId,
 };
 
 use crate::error::StoreError;
 use crate::rows::{
-    AccountRow, DeviceRow, DeviceState, FamilyRow, KeyEpochRow, KeyKind, LogLine, MemberRow,
-    RevocationRow, RevocationSubject, VoterSet, VOTERS_MAX,
+    AccountRow, DeviceRow, DeviceState, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow,
+    KeyEpochRow, KeyKind, LogLine, MemberRow, RevocationRow, RevocationSubject, VoterSet,
+    VOTERS_MAX,
 };
 
 /// The most rows of a page, whatever limit was asked for (planning/architecture.md section 1.4
@@ -55,6 +57,11 @@ pub const DEVICE_FAMILIES_MAX: usize = 1_024;
 
 /// The most key epoch rows of one metadata group: a read of more is [`StoreError::TooLarge`].
 pub const KEY_EPOCHS_PER_GROUP_MAX: usize = 64;
+
+/// The most user groups one member can be put into directly: a read of more is
+/// [`StoreError::TooLarge`], never truncated. The member assertion lists at most 128 groups with
+/// the ones above, so a member over this bound is a defect of the account, not of the read.
+pub const GROUPS_OF_MEMBER_MAX: usize = 1_024;
 
 /// How many rows a page may hold: at least one, at most [`PAGE_MAX`]. A limit of zero is refused
 /// ([`StoreError::BadPage`]); one above the maximum is clamped to it.
@@ -151,6 +158,30 @@ impl KeyEpochKey {
     }
 }
 
+/// The key of a membership row inside one account: its group and its member, in that order.
+///
+/// Implements planning/architecture.md section 5.3 (`reg_group_member`: one row for each person or
+/// app in each group).
+///
+/// Caller: `RegistryRead::group_members_page`; the digest and the dump.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GroupMemberKey {
+    /// The group.
+    pub group: UserGroupId,
+    /// The member.
+    pub member: MemberId,
+}
+
+impl GroupMemberKey {
+    /// The key of a row.
+    pub fn of(row: &GroupMemberRow) -> GroupMemberKey {
+        GroupMemberKey {
+            group: row.group,
+            member: row.member,
+        }
+    }
+}
+
 // ---- the read trait ------------------------------------------------------------------------------
 
 /// The one table of the read methods: the trait, the blanket impl for references and the wrappers
@@ -195,6 +226,22 @@ macro_rules! registry_read_methods {
             fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;
             /// The key epoch rows after `after`, in key order.
             fn key_epochs_page(&self, after: Option<&KeyEpochKey>, limit: PageLimit) -> Vec<KeyEpochRow>;
+            /// One user group of an account.
+            fn group(&self, account: &AccountId, group: &UserGroupId) -> Option<GroupRow>;
+            /// The user groups of an account after `after`, in group-id order.
+            fn groups_page(&self, account: &AccountId, after: Option<&UserGroupId>, limit: PageLimit) -> Vec<GroupRow>;
+            /// One membership: a member in a group.
+            fn group_member(&self, account: &AccountId, group: &UserGroupId, member: &MemberId) -> Option<GroupMemberRow>;
+            /// Every membership a member was put into, in group-id order; at most
+            /// [`GROUPS_OF_MEMBER_MAX`], more is `TooLarge`. The groups above them are not rows:
+            /// the caller climbs the `parent` of each group.
+            fn groups_of_member(&self, account: &AccountId, member: &MemberId) -> Vec<GroupMemberRow>;
+            /// The memberships of an account after `after`, in (group, member) order.
+            fn group_members_page(&self, account: &AccountId, after: Option<&GroupMemberKey>, limit: PageLimit) -> Vec<GroupMemberRow>;
+            /// The policy patch of one group.
+            fn group_policy(&self, account: &AccountId, group: &UserGroupId) -> Option<GroupPolicyRow>;
+            /// The policy patches of an account after `after`, in group-id order.
+            fn group_policies_page(&self, account: &AccountId, after: Option<&UserGroupId>, limit: PageLimit) -> Vec<GroupPolicyRow>;
             /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
             /// oldest hold first, ties by id.
             fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
@@ -284,6 +331,29 @@ pub enum Change {
     PutVoters(VoterSet),
     /// Writes a key epoch row.
     PutKeyEpoch(KeyEpochRow),
+    /// Writes a user group row (replacing the row of the same account and group). A group is
+    /// archived, never deleted: the team log has no delete.
+    PutGroup(GroupRow),
+    /// Writes a membership row (replacing the row of the same account, group and member).
+    PutGroupMember(GroupMemberRow),
+    /// Removes a membership row.
+    DeleteGroupMember {
+        /// The account.
+        account: AccountId,
+        /// The group.
+        group: UserGroupId,
+        /// The member.
+        member: MemberId,
+    },
+    /// Writes the policy patch row of a group.
+    PutGroupPolicy(GroupPolicyRow),
+    /// Removes the policy patch row of a group (the group sets no field any more).
+    DeleteGroupPolicy {
+        /// The account.
+        account: AccountId,
+        /// The group.
+        group: UserGroupId,
+    },
 }
 
 /// A readable store that commits changes.
@@ -374,6 +444,10 @@ pub struct MemRegistry {
     anchors: AnchorSet,
     voters: VoterSet,
     key_epochs: BTreeMap<KeyEpochKey, KeyEpochRow>,
+    groups: BTreeMap<(AccountId, UserGroupId), GroupRow>,
+    group_members: BTreeMap<(AccountId, UserGroupId, MemberId), GroupMemberRow>,
+    group_members_by_member: BTreeSet<(AccountId, MemberId, UserGroupId)>,
+    group_policies: BTreeMap<(AccountId, UserGroupId), GroupPolicyRow>,
 }
 
 /// The smallest member id: the start of an account's members in key order.
@@ -389,6 +463,11 @@ fn min_device() -> DeviceId {
 /// The smallest family id.
 fn min_family() -> FamilyId {
     FamilyId::from_bytes([0; 16])
+}
+
+/// The smallest user group id.
+fn min_group() -> UserGroupId {
+    UserGroupId::from_bytes([0; 16])
 }
 
 impl MemRegistry {
@@ -447,6 +526,19 @@ impl MemRegistry {
         }
     }
 
+    fn put_group_member(&mut self, row: &GroupMemberRow) {
+        self.group_members_by_member
+            .insert((row.account, row.member, row.group));
+        self.group_members
+            .insert((row.account, row.group, row.member), row.clone());
+    }
+
+    fn delete_group_member(&mut self, account: &AccountId, group: &UserGroupId, member: &MemberId) {
+        self.group_members_by_member
+            .remove(&(*account, *member, *group));
+        self.group_members.remove(&(*account, *group, *member));
+    }
+
     fn append_log(&mut self, line: &LogLine) {
         let book = self.logs.entry(line.account).or_default();
         let seq = LogSeq::new(book.next);
@@ -484,6 +576,22 @@ impl MemRegistry {
             Change::PutVoters(voters) => self.voters = voters.clone(),
             Change::PutKeyEpoch(row) => {
                 self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
+            }
+            Change::PutGroup(row) => {
+                self.groups.insert((row.account, row.group), row.clone());
+            }
+            Change::PutGroupMember(row) => self.put_group_member(row),
+            Change::DeleteGroupMember {
+                account,
+                group,
+                member,
+            } => self.delete_group_member(account, group, member),
+            Change::PutGroupPolicy(row) => {
+                self.group_policies
+                    .insert((row.account, row.group), row.clone());
+            }
+            Change::DeleteGroupPolicy { account, group } => {
+                self.group_policies.remove(&(*account, *group));
             }
         }
     }
@@ -723,6 +831,114 @@ impl RegistryRead for MemRegistry {
             .collect())
     }
 
+    fn group(
+        &self,
+        account: &AccountId,
+        group: &UserGroupId,
+    ) -> Result<Option<GroupRow>, StoreError> {
+        Ok(self.groups.get(&(*account, *group)).cloned())
+    }
+
+    fn groups_page(
+        &self,
+        account: &AccountId,
+        after: Option<&UserGroupId>,
+        limit: PageLimit,
+    ) -> Result<Vec<GroupRow>, StoreError> {
+        let start = match after {
+            Some(group) => Bound::Excluded((*account, *group)),
+            None => Bound::Included((*account, min_group())),
+        };
+        Ok(self
+            .groups
+            .range((start, Bound::Unbounded))
+            .take_while(|((a, _), _)| a == account)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn group_member(
+        &self,
+        account: &AccountId,
+        group: &UserGroupId,
+        member: &MemberId,
+    ) -> Result<Option<GroupMemberRow>, StoreError> {
+        Ok(self
+            .group_members
+            .get(&(*account, *group, *member))
+            .cloned())
+    }
+
+    fn groups_of_member(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+    ) -> Result<Vec<GroupMemberRow>, StoreError> {
+        let start = (*account, *member, min_group());
+        let mut rows = Vec::new();
+        for (_, _, group) in self
+            .group_members_by_member
+            .range((Bound::Included(start), Bound::Unbounded))
+            .take_while(|(a, m, _)| a == account && m == member)
+        {
+            if rows.len() >= GROUPS_OF_MEMBER_MAX {
+                return Err(StoreError::TooLarge("groups of a member"));
+            }
+            let key = (*account, *group, *member);
+            rows.push(
+                MemRegistry::indexed(&self.group_members, &key, "group member index")?.clone(),
+            );
+        }
+        Ok(rows)
+    }
+
+    fn group_members_page(
+        &self,
+        account: &AccountId,
+        after: Option<&GroupMemberKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<GroupMemberRow>, StoreError> {
+        let start = match after {
+            Some(key) => Bound::Excluded((*account, key.group, key.member)),
+            None => Bound::Included((*account, min_group(), min_member())),
+        };
+        Ok(self
+            .group_members
+            .range((start, Bound::Unbounded))
+            .take_while(|((a, _, _), _)| a == account)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn group_policy(
+        &self,
+        account: &AccountId,
+        group: &UserGroupId,
+    ) -> Result<Option<GroupPolicyRow>, StoreError> {
+        Ok(self.group_policies.get(&(*account, *group)).cloned())
+    }
+
+    fn group_policies_page(
+        &self,
+        account: &AccountId,
+        after: Option<&UserGroupId>,
+        limit: PageLimit,
+    ) -> Result<Vec<GroupPolicyRow>, StoreError> {
+        let start = match after {
+            Some(group) => Bound::Excluded((*account, *group)),
+            None => Bound::Included((*account, min_group())),
+        };
+        Ok(self
+            .group_policies
+            .range((start, Bound::Unbounded))
+            .take_while(|((a, _), _)| a == account)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -889,6 +1105,9 @@ pub struct Overlay<'a, R: RegistryRead> {
     anchors: Option<AnchorSet>,
     voters: Option<VoterSet>,
     key_epochs: BTreeMap<KeyEpochKey, KeyEpochRow>,
+    groups: BTreeMap<(AccountId, UserGroupId), GroupRow>,
+    group_members: BTreeMap<(AccountId, UserGroupId, MemberId), Option<GroupMemberRow>>,
+    group_policies: BTreeMap<(AccountId, UserGroupId), Option<GroupPolicyRow>>,
 }
 
 impl<'a, R: RegistryRead> Overlay<'a, R> {
@@ -906,6 +1125,9 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             anchors: None,
             voters: None,
             key_epochs: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            group_members: BTreeMap::new(),
+            group_policies: BTreeMap::new(),
         }
     }
 
@@ -944,6 +1166,27 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 Change::PutVoters(voters) => self.voters = Some(voters.clone()),
                 Change::PutKeyEpoch(row) => {
                     self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
+                }
+                Change::PutGroup(row) => {
+                    self.groups.insert((row.account, row.group), row.clone());
+                }
+                Change::PutGroupMember(row) => {
+                    self.group_members
+                        .insert((row.account, row.group, row.member), Some(row.clone()));
+                }
+                Change::DeleteGroupMember {
+                    account,
+                    group,
+                    member,
+                } => {
+                    self.group_members.insert((*account, *group, *member), None);
+                }
+                Change::PutGroupPolicy(row) => {
+                    self.group_policies
+                        .insert((row.account, row.group), Some(row.clone()));
+                }
+                Change::DeleteGroupPolicy { account, group } => {
+                    self.group_policies.insert((*account, *group), None);
                 }
             }
             self.changes.push(change.clone());
@@ -1238,6 +1481,139 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             &overlay,
             |cursor, l| self.base.key_epochs_page(cursor, l),
             KeyEpochKey::of,
+        )
+    }
+
+    fn group(
+        &self,
+        account: &AccountId,
+        group: &UserGroupId,
+    ) -> Result<Option<GroupRow>, StoreError> {
+        match self.groups.get(&(*account, *group)) {
+            Some(row) => Ok(Some(row.clone())),
+            None => self.base.group(account, group),
+        }
+    }
+
+    fn groups_page(
+        &self,
+        account: &AccountId,
+        after: Option<&UserGroupId>,
+        limit: PageLimit,
+    ) -> Result<Vec<GroupRow>, StoreError> {
+        let overlay: BTreeMap<UserGroupId, Option<GroupRow>> = self
+            .groups
+            .iter()
+            .filter(|((a, _), _)| a == account)
+            .map(|((_, group), row)| (*group, Some(row.clone())))
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.groups_page(account, cursor, l),
+            |row| row.group,
+        )
+    }
+
+    fn group_member(
+        &self,
+        account: &AccountId,
+        group: &UserGroupId,
+        member: &MemberId,
+    ) -> Result<Option<GroupMemberRow>, StoreError> {
+        match self.group_members.get(&(*account, *group, *member)) {
+            Some(entry) => Ok(entry.clone()),
+            None => self.base.group_member(account, group, member),
+        }
+    }
+
+    fn groups_of_member(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+    ) -> Result<Vec<GroupMemberRow>, StoreError> {
+        let mut rows: BTreeMap<UserGroupId, GroupMemberRow> = BTreeMap::new();
+        for row in self.base.groups_of_member(account, member)? {
+            rows.insert(row.group, row);
+        }
+        for ((a, group, m), entry) in &self.group_members {
+            if a != account || m != member {
+                continue;
+            }
+            match entry {
+                Some(row) => {
+                    rows.insert(*group, row.clone());
+                }
+                None => {
+                    rows.remove(group);
+                }
+            }
+        }
+        if rows.len() > GROUPS_OF_MEMBER_MAX {
+            return Err(StoreError::TooLarge("groups of a member"));
+        }
+        Ok(rows.into_values().collect())
+    }
+
+    fn group_members_page(
+        &self,
+        account: &AccountId,
+        after: Option<&GroupMemberKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<GroupMemberRow>, StoreError> {
+        let overlay: BTreeMap<GroupMemberKey, Option<GroupMemberRow>> = self
+            .group_members
+            .iter()
+            .filter(|((a, _, _), _)| a == account)
+            .map(|((_, group, member), entry)| {
+                (
+                    GroupMemberKey {
+                        group: *group,
+                        member: *member,
+                    },
+                    entry.clone(),
+                )
+            })
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.group_members_page(account, cursor, l),
+            GroupMemberKey::of,
+        )
+    }
+
+    fn group_policy(
+        &self,
+        account: &AccountId,
+        group: &UserGroupId,
+    ) -> Result<Option<GroupPolicyRow>, StoreError> {
+        match self.group_policies.get(&(*account, *group)) {
+            Some(entry) => Ok(entry.clone()),
+            None => self.base.group_policy(account, group),
+        }
+    }
+
+    fn group_policies_page(
+        &self,
+        account: &AccountId,
+        after: Option<&UserGroupId>,
+        limit: PageLimit,
+    ) -> Result<Vec<GroupPolicyRow>, StoreError> {
+        let overlay: BTreeMap<UserGroupId, Option<GroupPolicyRow>> = self
+            .group_policies
+            .iter()
+            .filter(|((a, _), _)| a == account)
+            .map(|((_, group), entry)| (*group, entry.clone()))
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.group_policies_page(account, cursor, l),
+            |row| row.group,
         )
     }
 

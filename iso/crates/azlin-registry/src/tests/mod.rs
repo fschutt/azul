@@ -13,6 +13,7 @@
 //! | `family_tests` | S9A-15 to -20 |
 //! | `events_tests` | S9A-14 and the apply plumbing |
 //! | `group_rows_tests` | the rows of the user groups and the rule that no operator database holds a group table |
+//! | `group_store_tests` | the store seam of the user groups: pages, the overlay, the digest, the dump, `group_changes` |
 //! | `signing_tests` | S9A-28, second half: the rule against azlin-contract |
 //! | `hygiene_tests` | S9A-21, -26 |
 
@@ -22,6 +23,7 @@ mod dump_tests;
 mod events_tests;
 mod family_tests;
 mod group_rows_tests;
+mod group_store_tests;
 mod hygiene_tests;
 mod rows_tests;
 mod signing_tests;

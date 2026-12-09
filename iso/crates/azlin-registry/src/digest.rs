@@ -8,10 +8,13 @@
 //! - [`account_digest`] (domain `azlin-account-state-v1`): ONE account: its row, its members,
 //!   devices and families in key order, the revocations tied to them, and its log lines in order
 //!   (their content, not their positions: a log keeps the newest lines and the position is the
-//!   store's own count). It does not change when another account changes. A revocation is tied to
-//!   an account through its subject: a family or device row of the account, or a member of it; a
-//!   credential nonce or a key epoch is tied to none (DRIFT X-DELTA-W1S9A-13: a revocation row of a
-//!   family or device whose row was deleted is not part of its account's digest or dump).
+//!   store's own count). After the log come the account's user groups, their memberships and their
+//!   policy patches, each in key order, behind a marker and only when the account has one of them:
+//!   an account without groups keeps the digest it had before the groups existed. It does not
+//!   change when another account changes. A revocation is tied to an account through its subject:
+//!   a family or device row of the account, or a member of it; a credential nonce or a key epoch
+//!   is tied to none (DRIFT X-DELTA-W1S9A-13: a revocation row of a family or device whose row was
+//!   deleted is not part of its account's digest or dump).
 //! - [`registry_digest`] (domain `azlin-registry-state-v1`): the whole registry: the digest of
 //!   every account in id order, every revocation, the anchors, the voters and the key epochs. The
 //!   checkpoint's state hash and the divergence check of S40.
@@ -27,9 +30,10 @@ use azlin_regbase::AccountId;
 use crate::canon::{Canon, Writer};
 use crate::error::StoreError;
 use crate::rows::{
-    AccountRow, DeviceRow, FamilyRow, LogLine, MemberRow, RevocationRow, RevocationSubject,
+    AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
+    RevocationRow, RevocationSubject,
 };
-use crate::store::{KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
+use crate::store::{GroupMemberKey, KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
 
 /// The domain of the whole-registry digest.
 pub const REGISTRY_STATE_DOMAIN: &str = "azlin-registry-state-v1";
@@ -49,6 +53,9 @@ const ROW_FOLLOWS: u8 = 1;
 
 /// The end of a section.
 const END_OF_SECTION: u8 = 0;
+
+/// The three tables of the user groups follow the log (only when the account has a row in one of them).
+const GROUPS_FOLLOW: u8 = 2;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -109,6 +116,16 @@ pub(crate) struct AccountRows {
     pub(crate) families: Vec<FamilyRow>,
     pub(crate) revocations: Vec<RevocationRow>,
     pub(crate) log: Vec<LogLine>,
+    pub(crate) groups: Vec<GroupRow>,
+    pub(crate) group_members: Vec<GroupMemberRow>,
+    pub(crate) group_policies: Vec<GroupPolicyRow>,
+}
+
+impl AccountRows {
+    /// Whether the account has a row in any of the three tables of the user groups.
+    pub(crate) fn has_groups(&self) -> bool {
+        !self.groups.is_empty() || !self.group_members.is_empty() || !self.group_policies.is_empty()
+    }
 }
 
 /// Reads every row of one account through the bounded pages of `r`.
@@ -169,6 +186,20 @@ pub(crate) fn collect_account(
         }
         after = last;
     }
+
+    // the user groups, their memberships and their policy patches
+    let groups = collect_pages(
+        |after, limit| r.groups_page(id, after, limit),
+        |row| row.group,
+    )?;
+    let group_members = collect_pages(
+        |after, limit| r.group_members_page(id, after, limit),
+        GroupMemberKey::of,
+    )?;
+    let group_policies = collect_pages(
+        |after, limit| r.group_policies_page(id, after, limit),
+        |row| row.group,
+    )?;
     Ok(AccountRows {
         account,
         members,
@@ -176,6 +207,9 @@ pub(crate) fn collect_account(
         families,
         revocations,
         log,
+        groups,
+        group_members,
+        group_policies,
     })
 }
 
@@ -210,6 +244,12 @@ pub(crate) fn write_account(sink: &mut impl Sink, id: &AccountId, rows: &Account
     section(sink, &rows.families);
     section(sink, &rows.revocations);
     section(sink, &rows.log);
+    if rows.has_groups() {
+        sink.put(&[GROUPS_FOLLOW]);
+        section(sink, &rows.groups);
+        section(sink, &rows.group_members);
+        section(sink, &rows.group_policies);
+    }
 }
 
 /// The digest of an account's rows as collected.

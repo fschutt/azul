@@ -10,7 +10,8 @@
 //! or a digest that does not match).
 //!
 //! What a dump holds: the account row, its members, devices and families in key order, the
-//! revocations tied to them (see `digest`) and its log lines. The account's OPAQUE setup moves with
+//! revocations tied to them (see `digest`), its log lines and, when it has any, its user groups with
+//! their memberships and policy patches. The account's OPAQUE setup moves with
 //! its row (planning/architecture.md section 5.3 `opaque_setup`: "it moves with the account"), byte
 //! for byte. What it does not hold: the team-log segment, the spaces, the links and the objects:
 //! the other units' parts of the move.
@@ -21,12 +22,18 @@ use crate::canon::{Canon, Reader, Writer};
 use crate::digest::{collect_account, digest_of_rows, AccountRows};
 use crate::error::{CanonError, DumpError};
 use crate::rows::{
-    AccountRow, DeviceRow, FamilyRow, LogLine, MemberRow, RevocationRow, RevocationSubject,
+    AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
+    RevocationRow, RevocationSubject,
 };
 use crate::store::{Change, RegistryRead, RegistryStore};
 
 /// The first bytes of a dump's byte form: its format and version.
 pub const DUMP_MAGIC: &str = "azlin-account-dump-v1";
+
+/// The first bytes of the byte form of a dump that holds user groups. A dump without any is written
+/// with [`DUMP_MAGIC`] and the layout it always had, so a dump of an account without groups is the
+/// same bytes as before the groups existed.
+pub const DUMP_MAGIC_GROUPS: &str = "azlin-account-dump-v2";
 
 /// The longest magic a reader accepts.
 const MAGIC_MAX_LEN: usize = 64;
@@ -51,6 +58,12 @@ pub struct AccountDump {
     pub revocations: Vec<RevocationRow>,
     /// Its log lines, oldest first.
     pub log: Vec<LogLine>,
+    /// Its user groups, in group-id order.
+    pub groups: Vec<GroupRow>,
+    /// Its memberships in the user groups, in (group, member) order.
+    pub group_members: Vec<GroupMemberRow>,
+    /// Its policy patches of the user groups, in group-id order.
+    pub group_policies: Vec<GroupPolicyRow>,
     /// The digest of the rows above (`account_digest`).
     pub digest: [u8; 32],
 }
@@ -65,7 +78,15 @@ impl AccountDump {
             families: self.families.clone(),
             revocations: self.revocations.clone(),
             log: self.log.clone(),
+            groups: self.groups.clone(),
+            group_members: self.group_members.clone(),
+            group_policies: self.group_policies.clone(),
         }
+    }
+
+    /// Whether the dump holds a row of the user groups.
+    fn has_groups(&self) -> bool {
+        !self.groups.is_empty() || !self.group_members.is_empty() || !self.group_policies.is_empty()
     }
 
     /// The digest of the rows of this dump (what `digest` must equal).
@@ -73,16 +94,29 @@ impl AccountDump {
         digest_of_rows(&self.account.account, &self.rows())
     }
 
-    /// The canonical byte form: the magic, the account row, the five sections and the digest.
+    /// The canonical byte form: the magic, the account row, the five sections, the three sections of
+    /// the user groups when there is a row in one of them (and then the magic of the groups), and the
+    /// digest.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.blob(DUMP_MAGIC.as_bytes());
+        let with_groups = self.has_groups();
+        let magic = if with_groups {
+            DUMP_MAGIC_GROUPS
+        } else {
+            DUMP_MAGIC
+        };
+        w.blob(magic.as_bytes());
         self.account.put(&mut w);
         self.members.put(&mut w);
         self.devices.put(&mut w);
         self.families.put(&mut w);
         self.revocations.put(&mut w);
         self.log.put(&mut w);
+        if with_groups {
+            self.groups.put(&mut w);
+            self.group_members.put(&mut w);
+            self.group_policies.put(&mut w);
+        }
         w.raw(&self.digest);
         w.into_bytes()
     }
@@ -91,19 +125,46 @@ impl AccountDump {
     /// its canonical form. It does NOT check the digest (that is [`load_dump`]'s).
     pub fn from_bytes(bytes: &[u8]) -> Result<AccountDump, DumpError> {
         let mut r = Reader::new(bytes);
-        if r.blob(MAGIC_MAX_LEN)? != DUMP_MAGIC.as_bytes() {
+        let magic = r.blob(MAGIC_MAX_LEN)?;
+        let with_groups = if magic == DUMP_MAGIC.as_bytes() {
+            false
+        } else if magic == DUMP_MAGIC_GROUPS.as_bytes() {
+            true
+        } else {
             return Err(DumpError::Malformed(CanonError::BadValue("dump magic")));
-        }
+        };
+        let account = AccountRow::get(&mut r)?;
+        let members = Vec::<MemberRow>::get(&mut r)?;
+        let devices = Vec::<DeviceRow>::get(&mut r)?;
+        let families = Vec::<FamilyRow>::get(&mut r)?;
+        let revocations = Vec::<RevocationRow>::get(&mut r)?;
+        let log = Vec::<LogLine>::get(&mut r)?;
+        let (groups, group_members, group_policies) = if with_groups {
+            (
+                Vec::<GroupRow>::get(&mut r)?,
+                Vec::<GroupMemberRow>::get(&mut r)?,
+                Vec::<GroupPolicyRow>::get(&mut r)?,
+            )
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
         let dump = AccountDump {
-            account: AccountRow::get(&mut r)?,
-            members: Vec::<MemberRow>::get(&mut r)?,
-            devices: Vec::<DeviceRow>::get(&mut r)?,
-            families: Vec::<FamilyRow>::get(&mut r)?,
-            revocations: Vec::<RevocationRow>::get(&mut r)?,
-            log: Vec::<LogLine>::get(&mut r)?,
+            account,
+            members,
+            devices,
+            families,
+            revocations,
+            log,
+            groups,
+            group_members,
+            group_policies,
             digest: r.array::<32>()?,
         };
         r.finish()?;
+        // one byte form for one dump: the groups magic is written only when there is a group row
+        if with_groups && !dump.has_groups() {
+            return Err(DumpError::Malformed(CanonError::BadValue("dump magic")));
+        }
         Ok(dump)
     }
 }
@@ -125,6 +186,9 @@ pub fn dump_account(r: &impl RegistryRead, id: &AccountId) -> Result<AccountDump
         families,
         revocations,
         log,
+        groups,
+        group_members,
+        group_policies,
     } = rows;
     Ok(AccountDump {
         account: account.ok_or(DumpError::NotFound)?,
@@ -133,6 +197,9 @@ pub fn dump_account(r: &impl RegistryRead, id: &AccountId) -> Result<AccountDump
         families,
         revocations,
         log,
+        groups,
+        group_members,
+        group_policies,
         digest,
     })
 }
@@ -166,6 +233,9 @@ pub fn load_dump(w: &mut impl RegistryStore, dump: &AccountDump) -> Result<(), D
         || dump.devices.iter().any(|row| row.account != id)
         || dump.families.iter().any(|row| row.account != id)
         || dump.log.iter().any(|row| row.account != id)
+        || dump.groups.iter().any(|row| row.account != id)
+        || dump.group_members.iter().any(|row| row.account != id)
+        || dump.group_policies.iter().any(|row| row.account != id)
         || dump
             .revocations
             .iter()
@@ -191,6 +261,21 @@ pub fn load_dump(w: &mut impl RegistryStore, dump: &AccountDump) -> Result<(), D
             return Err(DumpError::Exists);
         }
     }
+    for row in &dump.groups {
+        if w.group(&id, &row.group)?.is_some() {
+            return Err(DumpError::Exists);
+        }
+    }
+    for row in &dump.group_members {
+        if w.group_member(&id, &row.group, &row.member)?.is_some() {
+            return Err(DumpError::Exists);
+        }
+    }
+    for row in &dump.group_policies {
+        if w.group_policy(&id, &row.group)?.is_some() {
+            return Err(DumpError::Exists);
+        }
+    }
 
     let mut changes = vec![Change::PutAccount(dump.account.clone())];
     changes.extend(dump.members.iter().cloned().map(Change::PutMember));
@@ -198,6 +283,19 @@ pub fn load_dump(w: &mut impl RegistryStore, dump: &AccountDump) -> Result<(), D
     changes.extend(dump.families.iter().cloned().map(Change::PutFamily));
     changes.extend(dump.revocations.iter().cloned().map(Change::PutRevocation));
     changes.extend(dump.log.iter().cloned().map(Change::AppendLog));
+    changes.extend(dump.groups.iter().cloned().map(Change::PutGroup));
+    changes.extend(
+        dump.group_members
+            .iter()
+            .cloned()
+            .map(Change::PutGroupMember),
+    );
+    changes.extend(
+        dump.group_policies
+            .iter()
+            .cloned()
+            .map(Change::PutGroupPolicy),
+    );
     w.commit(&changes)?;
     Ok(())
 }
