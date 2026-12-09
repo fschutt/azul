@@ -61,7 +61,7 @@ pub use crate::command_bar_rules::{
     Args, BarLimits, BarState, Capped, Command, Ctx, Effect, Hit, Key, Mode, Registry, SearchStatus, ACTION_HELP, ACTION_SHORTCUTS,
 };
 use crate::{
-    command_bar_rules::{popup_height, popup_width, PopupKey, ROW_PX_DESKTOP, ROW_PX_PHONE},
+    command_bar_rules::{popup_height, popup_room, popup_width, PopupKey, ROW_PX_DESKTOP, ROW_PX_PHONE},
     l10n::{is_key, t_args, t_label, translate, Arg},
     shortcuts::display_keys,
 };
@@ -587,7 +587,8 @@ fn report(bar: &mut BarState, caps: &[Capped]) {
     }
 }
 
-/// Measures the room between the bar and the edge of the window or the keyboard, for the next build of the popup.
+/// Measures the room between the bar and the edge of the window or the keyboard, for the next build of the popup. The popup takes at most
+/// half the window ([`popup_room`]).
 fn measure_room<S: BarHost>(info: &CallbackInfo, s: &mut S) {
     let Some(node) = node_of(info, INPUT_ID) else {
         return;
@@ -601,7 +602,7 @@ fn measure_room<S: BarHost>(info: &CallbackInfo, s: &mut S) {
         Dock::Band => window.height - keyboard - (rect.origin.y + rect.size.height),
         Dock::Foot => rect.origin.y,
     };
-    s.bar_mut().set_room_px(room - EDGE_PX);
+    s.bar_mut().set_room_px(popup_room(window.height, room - EDGE_PX));
 }
 
 extern "C" fn on_key<S: BarHost>(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
@@ -702,6 +703,7 @@ fn run_command<S: BarHost>(s: &mut S, info: &mut CallbackInfo, app: &RefAny, ctx
             // the list of every command: a bare slash
             s.bar_mut().set_text("/", ctx);
             set_input_text(info, "/");
+            measure_room(info, s);
             s.bar_mut().want_caret();
             start_ticks::<S>(info, app);
             Update::RefreshDom
@@ -862,6 +864,9 @@ pub fn put_text<S: BarHost>(info: &mut CallbackInfo, s: &mut S, text: &str) {
     let (replacement, caps) = s.bar_mut().set_text(text, &ctx);
     report(s.bar_mut(), &caps);
     set_input_text(info, replacement.as_deref().unwrap_or(text));
+    if s.bar().mode() == Mode::Command {
+        measure_room(info, s);
+    }
 }
 
 /// The caret goes behind the text of the field.
