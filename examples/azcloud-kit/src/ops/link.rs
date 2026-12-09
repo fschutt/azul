@@ -23,13 +23,19 @@ pub fn link_create(
     Ok(share::public_link(account, endpoint, key, expires_secs, crate::now())?)
 }
 
+/// The error of a link verb the service does not have.
+#[must_use]
+pub fn unsupported(what: &str) -> OpsError {
+    OpsError::new(OpsErrorKind::Unsupported, format!("the service cannot do {what} yet"))
+}
+
 /// The links this account made. The service has no list route yet.
 ///
 /// # Errors
 ///
 /// Always `Unsupported` until the service has one.
 pub fn link_list(_account: &Account) -> Result<Vec<Link>, OpsError> {
-    Err(OpsError::new(OpsErrorKind::Unsupported, "the service cannot list links yet"))
+    Err(unsupported("listing links"))
 }
 
 /// Revokes a link. The service has no revoke route yet. A link made here ends by itself when its

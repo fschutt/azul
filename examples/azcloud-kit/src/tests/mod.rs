@@ -90,6 +90,8 @@ mod sync_merge;
 mod sync_named;
 /// The look a pass takes at its planned deletes right before the commit, and the saves that hold one.
 mod sync_relook;
+/// The verbs of the cloud client: a pass, an estimate that changes nothing, the status, the errors.
+mod ops;
 mod sync_ondemand;
 /// The per-file problem list: codes, what stays listed, escaped names.
 mod sync_problems;
