@@ -1951,3 +1951,65 @@ azworkspace-rep-card-snds-body = Microsoft shows the owner of a server address h
 azworkspace-port25-open = Your server can send mail. Outgoing port 25 is open.
 azworkspace-port25-shut = Your server can receive mail, but cannot send yet. Your provider keeps this closed at first.
 azworkspace-port25-unclear = Azlin could not tell whether your server can send mail. Try again in a moment.
+
+
+# Pages: the words of the model (refusals, states, notes).
+azworkspace-pages-not-allowed = Only admins and owners of the workspace may change the pages.
+azworkspace-pages-unknown = There is no such page.
+azworkspace-pages-limit-pages = A workspace holds at most { $max } pages.
+azworkspace-pages-limit-vms = A page may be served by at most { $max } Pages VMs.
+azworkspace-pages-file-empty = Choose the file of the page.
+azworkspace-pages-file-too-long = The name of the file may have at most { $max } characters.
+azworkspace-pages-file-not-sdt = The file must end in .sdt.
+azworkspace-pages-file-name = That is not the name of a file. Give the name only, without a folder.
+azworkspace-pages-file-exists = The file { $file } is a page already.
+azworkspace-pages-name-empty = Give the page a name.
+azworkspace-pages-name-exists = A page named { $name } is in the list already.
+azworkspace-pages-mode-link = Link
+azworkspace-pages-mode-proxy = Proxy
+azworkspace-pages-mode-cleared-proxy = The address and the Pages VMs of the page were taken away. A Link page has none.
+azworkspace-pages-mode-cleared-link = The share link of the page was taken away. A Proxy page is served under its own address.
+azworkspace-pages-address-empty = Type the address of the page.
+azworkspace-pages-address-invalid = { $name } is not an address that visitors can type. Use a name such as www.example.org.
+azworkspace-pages-address-exists = The address { $name } belongs to another page.
+azworkspace-pages-address-needs-proxy = Only a Proxy page has an address. A Link page is its share link.
+azworkspace-pages-vm-needs-proxy = Only a Proxy page is served by Pages VMs.
+azworkspace-pages-vm-not-a-vm = That server is not a Pages VM.
+azworkspace-pages-link-needs-link = Only a Link page has a share link.
+azworkspace-pages-link-empty = Paste the share link.
+azworkspace-pages-link-too-long = A share link has at most { $max } characters.
+azworkspace-pages-link-spaces = The link has a space or a line break in it. Paste it again, in one piece.
+azworkspace-pages-link-not-https = A share link starts with https://.
+azworkspace-pages-link-credentials = The link holds a user name. A share link has none.
+azworkspace-pages-link-host = The address in the link is not the name of a server.
+azworkspace-pages-link-query = The link has a ? before the #. Paste the link as it was made.
+azworkspace-pages-link-no-key = The link has no part after a #, so it cannot open a page. Paste the whole link.
+azworkspace-pages-link-key = The part after the # holds no key. Paste the whole link.
+azworkspace-pages-link-manifest = The list of the page in the link is not an https:// address.
+azworkspace-pages-version-unknown = The version { $version } is not in the list.
+azworkspace-pages-no-older = There is no older version to go back to.
+azworkspace-pages-state-paused = Paused
+azworkspace-pages-state-no-link = No share link yet
+azworkspace-pages-state-link-ok = Served from its share link
+azworkspace-pages-state-no-address = No address yet
+azworkspace-pages-state-no-vm = No Pages VM yet
+azworkspace-pages-state-vm-down = { $vm } does not answer
+azworkspace-pages-state-vm-quiet = { $vm } needs a look
+azworkspace-pages-state-cert-ended = The certificate has ended
+azworkspace-pages-state-cert-soon = { $days ->
+    [0] The certificate ends today
+    [one] The certificate ends tomorrow
+   *[other] The certificate ends in { $days } days
+}
+azworkspace-pages-state-no-version = Waiting for the first version
+azworkspace-pages-state-proxy-ok = Served
+azworkspace-pages-vm-reporting = Reporting
+azworkspace-pages-vm-no-report = No report for 2 minutes
+azworkspace-pages-vm-state-ok = Reporting
+azworkspace-pages-vm-state-unknown = Not heard from yet
+azworkspace-pages-clear-text = The proxy on { $vm } will read this page in clear text. Visitors see it anyway. The storage never does.
+azworkspace-pages-clear-text-many = The proxies on { $vms } will read this page in clear text. Visitors see it anyway. The storage never does.
+azworkspace-pages-heal = { $count ->
+    [one] One entry of the pages did not fit any more and was corrected.
+   *[other] { $count } entries of the pages did not fit any more and were corrected.
+}

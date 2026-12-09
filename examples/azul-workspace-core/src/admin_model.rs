@@ -21,6 +21,7 @@ use crate::{
     checks::Check,
     dns::normalize_name,
     groups::Groups,
+    pages::Pages,
     runners::Runners,
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
     limits::{cap_text, Limits},
@@ -479,6 +480,9 @@ pub struct Workspace {
     /// What the company decided about its runners. Old files have nothing: every runner has the defaults.
     #[serde(default)]
     pub runners: Runners,
+    /// The pages the company publishes, how each is served, and their versions. Old files have none.
+    #[serde(default)]
+    pub pages: Pages,
     pub onboarding: Onboarding,
     /// The next number for an id.
     pub counter: u64,
@@ -492,7 +496,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), onboarding: Onboarding::default(), counter: 1 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), onboarding: Onboarding::default(), counter: 1 }
     }
 }
 
@@ -627,6 +631,8 @@ impl Workspace {
         if self.onboarding.server.as_deref() == Some(id) {
             self.onboarding.server = None;
         }
+        self.forget_server_in_pages(id);
+        self.forget_server_in_runners(id);
         self.servers.len() != before
     }
 

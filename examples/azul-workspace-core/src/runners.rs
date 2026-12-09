@@ -570,6 +570,15 @@ impl Workspace {
         Ok(())
     }
 
+    /// A server is gone: its setting goes with it, and the signed settings are new.
+    pub(crate) fn forget_server_in_runners(&mut self, server: &str) {
+        let before = self.runners.settings.len();
+        self.runners.settings.retain(|s| s.runner != server);
+        if self.runners.settings.len() != before {
+            self.runners.rev += 1;
+        }
+    }
+
     /// Repairs the runners after a load, and says what was repaired: a setting of a server that is
     /// no runner any more, a secret or an agent that is not in the lists, a repeat, what is over
     /// a cap. Nothing here fails.

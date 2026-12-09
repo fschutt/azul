@@ -57,6 +57,9 @@
 //! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
 //! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
 //! | [`vm`] | "Get a server": order a server at the user's own provider account, billed-action safety, the guided path for BuyVM |
+//! | [`pages`] | the pages: Link or Proxy, address, Pages VMs, versions, rolling back, pausing, the DNS lines of a Proxy page |
+//! | [`page_link`] | a pasted share link read into what the workspace keeps and the part that opens the page, which it does not |
+//! | [`pages_sample`] | a workspace with pages and Pages VMs, for the pictures and the tests of the screens |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -83,6 +86,9 @@ pub mod groups_ops;
 pub mod key_store;
 pub mod limits;
 pub mod move_dns;
+pub mod page_link;
+pub mod pages;
+pub mod pages_sample;
 pub mod provider_epik;
 pub mod provider_godaddy;
 pub mod provider_gandi;

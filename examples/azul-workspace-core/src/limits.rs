@@ -66,6 +66,14 @@ pub struct Limits {
     pub secrets_per_runner: usize,
     /// Agents in the list of the runners: 100.
     pub agents: usize,
+    /// Pages VMs that serve one page: 8.
+    pub page_vms: usize,
+    /// Versions of one page the list keeps: 50.
+    pub page_versions: usize,
+    /// The name of a page's file, in characters (the longest name most file systems take): 255.
+    pub file_chars: usize,
+    /// A share link, in characters: 4096.
+    pub link_chars: usize,
     /// The saved file of the workspace, in bytes: 16 MiB.
     pub saved_file_bytes: usize,
 }
@@ -101,6 +109,10 @@ impl Default for Limits {
             secrets: 200,
             secrets_per_runner: 50,
             agents: 100,
+            page_vms: 8,
+            page_versions: 50,
+            file_chars: 255,
+            link_chars: 4096,
             saved_file_bytes: 16 * 1024 * 1024,
         }
     }

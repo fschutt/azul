@@ -1951,3 +1951,65 @@ azworkspace-rep-card-snds-body = Microsoft zeigt dem Inhaber einer Serveradresse
 azworkspace-port25-open = Ihr Server kann E-Mails senden. Der ausgehende Port 25 ist offen.
 azworkspace-port25-shut = Ihr Server kann E-Mails empfangen, aber noch nicht senden. Ihr Anbieter hält das zu Beginn geschlossen.
 azworkspace-port25-unclear = Azlin konnte nicht feststellen, ob Ihr Server E-Mails senden kann. Versuchen Sie es gleich noch einmal.
+
+
+# Pages: the words of the model (refusals, states, notes).
+azworkspace-pages-not-allowed = Nur Admins und Inhaber des Arbeitsbereichs dürfen die Seiten ändern.
+azworkspace-pages-unknown = Diese Seite gibt es nicht.
+azworkspace-pages-limit-pages = Ein Arbeitsbereich hält höchstens { $max } Seiten.
+azworkspace-pages-limit-vms = Eine Seite darf von höchstens { $max } Pages-VMs ausgeliefert werden.
+azworkspace-pages-file-empty = Wählen Sie die Datei der Seite.
+azworkspace-pages-file-too-long = Der Dateiname darf höchstens { $max } Zeichen lang sein.
+azworkspace-pages-file-not-sdt = Die Datei muss auf .sdt enden.
+azworkspace-pages-file-name = Das ist kein Dateiname. Geben Sie nur den Namen an, ohne Ordner.
+azworkspace-pages-file-exists = Die Datei { $file } ist schon eine Seite.
+azworkspace-pages-name-empty = Geben Sie der Seite einen Namen.
+azworkspace-pages-name-exists = Eine Seite namens { $name } steht schon in der Liste.
+azworkspace-pages-mode-link = Link
+azworkspace-pages-mode-proxy = Proxy
+azworkspace-pages-mode-cleared-proxy = Die Adresse und die Pages-VMs der Seite wurden entfernt. Eine Link-Seite hat keine.
+azworkspace-pages-mode-cleared-link = Der Freigabe-Link der Seite wurde entfernt. Eine Proxy-Seite wird unter ihrer eigenen Adresse ausgeliefert.
+azworkspace-pages-address-empty = Geben Sie die Adresse der Seite ein.
+azworkspace-pages-address-invalid = { $name } ist keine Adresse, die Besucher eintippen können. Nehmen Sie einen Namen wie www.example.org.
+azworkspace-pages-address-exists = Die Adresse { $name } gehört zu einer anderen Seite.
+azworkspace-pages-address-needs-proxy = Nur eine Proxy-Seite hat eine Adresse. Eine Link-Seite ist ihr Freigabe-Link.
+azworkspace-pages-vm-needs-proxy = Nur eine Proxy-Seite wird von Pages-VMs ausgeliefert.
+azworkspace-pages-vm-not-a-vm = Dieser Server ist keine Pages-VM.
+azworkspace-pages-link-needs-link = Nur eine Link-Seite hat einen Freigabe-Link.
+azworkspace-pages-link-empty = Fügen Sie den Freigabe-Link ein.
+azworkspace-pages-link-too-long = Ein Freigabe-Link hat höchstens { $max } Zeichen.
+azworkspace-pages-link-spaces = Im Link steht ein Leerzeichen oder ein Zeilenumbruch. Fügen Sie ihn noch einmal ein, in einem Stück.
+azworkspace-pages-link-not-https = Ein Freigabe-Link beginnt mit https://.
+azworkspace-pages-link-credentials = Im Link steht ein Benutzername. Ein Freigabe-Link hat keinen.
+azworkspace-pages-link-host = Die Adresse im Link ist kein Servername.
+azworkspace-pages-link-query = Im Link steht ein ? vor dem #. Fügen Sie den Link so ein, wie er erstellt wurde.
+azworkspace-pages-link-no-key = Dem Link fehlt der Teil nach dem #, er kann keine Seite öffnen. Fügen Sie den ganzen Link ein.
+azworkspace-pages-link-key = Hinter dem # steht kein Schlüssel. Fügen Sie den ganzen Link ein.
+azworkspace-pages-link-manifest = Die Liste der Seite im Link ist keine https://-Adresse.
+azworkspace-pages-version-unknown = Die Version { $version } steht nicht in der Liste.
+azworkspace-pages-no-older = Es gibt keine ältere Version, zu der Sie zurückgehen können.
+azworkspace-pages-state-paused = Angehalten
+azworkspace-pages-state-no-link = Noch kein Freigabe-Link
+azworkspace-pages-state-link-ok = Wird über den Freigabe-Link ausgeliefert
+azworkspace-pages-state-no-address = Noch keine Adresse
+azworkspace-pages-state-no-vm = Noch keine Pages-VM
+azworkspace-pages-state-vm-down = { $vm } antwortet nicht
+azworkspace-pages-state-vm-quiet = { $vm } braucht einen Blick
+azworkspace-pages-state-cert-ended = Das Zertifikat ist abgelaufen
+azworkspace-pages-state-cert-soon = { $days ->
+    [0] Das Zertifikat läuft heute ab
+    [one] Das Zertifikat läuft morgen ab
+   *[other] Das Zertifikat läuft in { $days } Tagen ab
+}
+azworkspace-pages-state-no-version = Wartet auf die erste Version
+azworkspace-pages-state-proxy-ok = Wird ausgeliefert
+azworkspace-pages-vm-reporting = Meldet sich
+azworkspace-pages-vm-no-report = Seit 2 Minuten keine Meldung
+azworkspace-pages-vm-state-ok = Meldet sich
+azworkspace-pages-vm-state-unknown = Noch nichts gehört
+azworkspace-pages-clear-text = Der Proxy auf { $vm } liest diese Seite im Klartext. Besucher sehen sie ohnehin. Der Speicher nie.
+azworkspace-pages-clear-text-many = Die Proxys auf { $vms } lesen diese Seite im Klartext. Besucher sehen sie ohnehin. Der Speicher nie.
+azworkspace-pages-heal = { $count ->
+    [one] Ein Eintrag der Seiten passte nicht mehr und wurde berichtigt.
+   *[other] { $count } Einträge der Seiten passten nicht mehr und wurden berichtigt.
+}
