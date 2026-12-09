@@ -1,0 +1,101 @@
+# The real output of the bed `sample` of linux.sh (Ubuntu 22.04, PostgreSQL 14, an S3 server of versitygw).
+# The paths are those of the CI runner. Nothing was changed but this header and the prefix of the lines.
+
+$ azdrive whoami
+link file    /tmp/tmp.FPk6g0WW5S/config/link.json
+drive        http://127.0.0.1:9000 (testbed)
+bucket       azdrive
+credentials  file /tmp/tmp.FPk6g0WW5S/creds.json
+expires      2100-01-01 00:00:00 UTC (in 26685 days)
+seals to     key 35a0e4e0ad82b00da0faea78a153991a (/tmp/tmp.FPk6g0WW5S/config/recipient.pub)
+opens with   no secret key is set (get and restore need --secret-file)
+$ azdrive backup detect
+azdrive backup detect: what this computer has. Nothing was changed.
+
+postgres
+  tools      /usr/bin/pg_dump, /usr/bin/pg_dumpall
+  service    postgresql@14-main (running)
+  port       5432 answers on 127.0.0.1
+  backup     azdrive backup db postgres DATABASE
+  schedule   sudo azdrive hook install postgres-DATABASE --run-as postgres --yes -- backup db postgres DATABASE --keep-daily 7 --keep-weekly 4
+  where      DATABASE is the database to back up (psql -l lists them)
+
+mysql
+  tools      /usr/bin/mysqldump
+  backup     azdrive backup db mysql DATABASE --user USER --password-file /etc/azdrive/db.pw
+  schedule   azdrive hook install mysql-DATABASE --yes -- backup db mysql DATABASE --user USER --password-file /etc/azdrive/db.pw --keep-daily 7 --keep-weekly 4
+  where      DATABASE is the database to back up; USER and the password file are those of a user who may read it
+
+sqlite
+  tools      /usr/bin/sqlite3
+  backup     azdrive backup db sqlite FILE
+  schedule   azdrive hook install sqlite-FILE --yes -- backup db sqlite FILE --keep-daily 7 --keep-weekly 4
+  where      FILE is the absolute path of the database file (azdrive backup detect --scan DIR finds them)
+$ azdrive backup db postgres shop --host 127.0.0.1 --user azd --password-file /tmp/tmp.FPk6g0WW5S/pg.pw --keep-last 7
+backup db postgres-shop: backups/postgres-shop/20261209T194656Z.pgdump.azb  20.8 KiB read, 10.4 KiB stored, sealed to key 35a0e4e0, 0.0 s
+retention: kept 2, removed 0
+$ azdrive backup list postgres-shop
+  10.4 KiB  2026-12-09 19:46:56  backups/postgres-shop/20261209T194656Z.pgdump.azb
+  10.4 KiB  2026-12-09 19:46:53  backups/postgres-shop/20261209T194653Z.pgdump.azb
+$ azdrive backup verify postgres-shop --secret-file /tmp/tmp.FPk6g0WW5S/keys/backups.key
+backup verify backups/postgres-shop/20261209T194656Z.pgdump.azb: 20.8 KiB read, sha256 daf7f24c0fb6431f1faa97de0f69be0ed5b61f77ddc2134ee7209f91e0590241, sealed to key 35a0e4e0, made 2026-12-09 19:46:56 UTC by pg_dump (PostgreSQL) 14.25 (Ubuntu 14.25-1.pgdg22.04+1)
+$ azdrive restore db postgres postgres-shop --to shop_sample --host 127.0.0.1 --user azd --password-file /tmp/tmp.FPk6g0WW5S/pg.pw --secret-file /tmp/tmp.FPk6g0WW5S/keys/backups.key
+restore db: backups/postgres-shop/20261209T194656Z.pgdump.azb into postgres database shop_sample (20.8 KiB from the backup of 2026-12-09 19:46:56 UTC by pg_dump (PostgreSQL) 14.25 (Ubuntu 14.25-1.pgdg22.04+1), with pg_restore (PostgreSQL) 14.25 (Ubuntu 14.25-1.pgdg22.04+1))
+$ azdrive backup prune postgres-shop --keep-last 1 --dry-run
+would remove backups/postgres-shop/20261209T194653Z.pgdump.azb
+kept 1, would remove 1
+$ azdrive hook install nightly --user --at 03:15 -- backup db postgres shop --host 127.0.0.1 --user azd --password-file /tmp/tmp.FPk6g0WW5S/pg.pw --keep-daily 7
+azdrive hook install nightly: dry run, nothing is changed. Add --yes to do it.
+
+scheduler  systemd (user scope): systemd: systemctl --user answers
+schedule   every day at 03:15 (local time)
+runs       /home/runner/work/azul/azul/target/debug/azdrive backup run nightly
+
+new        /tmp/tmp.FPk6g0WW5S/config/jobs/nightly.job (mode 644)
+| # azdrive-hook v1 job=nightly
+| # Written by `azdrive hook install`. One argument per line.
+| backup
+| db
+| postgres
+| shop
+| --host
+| 127.0.0.1
+| --user
+| azd
+| --password-file
+| /tmp/tmp.FPk6g0WW5S/pg.pw
+| --keep-daily
+| 7
+new        /home/runner/.config/systemd/user/azdrive-nightly.service (mode 644)
+| # azdrive-hook v1 job=nightly scope=user
+| # Written by `azdrive hook install`. The job itself: /tmp/tmp.FPk6g0WW5S/config/jobs/nightly.job
+| # Remove it with: azdrive hook uninstall nightly --user
+| [Unit]
+| Description=azdrive backup job nightly
+| 
+| [Service]
+| Type=oneshot
+| ExecStart=/home/runner/work/azul/azul/target/debug/azdrive backup run nightly
+| Environment=AZDRIVE_CONFIG_DIR=/tmp/tmp.FPk6g0WW5S/config
+| Environment=AZDRIVE_STATE_DIR=/tmp/tmp.FPk6g0WW5S/state
+| Environment=PATH=/snap/bin:/home/runner/.local/bin:/opt/pipx_bin:/home/runner/.cargo/bin:/home/runner/.config/composer/vendor/bin:/usr/local/.ghcup/bin:/home/runner/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin
+| Nice=10
+| NoNewPrivileges=yes
+new        /home/runner/.config/systemd/user/azdrive-nightly.timer (mode 644)
+| # azdrive-hook v1 job=nightly scope=user
+| # Written by `azdrive hook install`.
+| [Unit]
+| Description=azdrive backup job nightly (every day at 03:15)
+| 
+| [Timer]
+| OnCalendar=*-*-* 03:15:00
+| Persistent=true
+| Unit=azdrive-nightly.service
+| 
+| [Install]
+| WantedBy=timers.target
+run        systemctl --user daemon-reload
+run        systemctl --user enable --now azdrive-nightly.timer
+$ azdrive restore db postgres postgres-shop --to shop_sample ... (again, the database is there)
+azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample
+exit status 73
