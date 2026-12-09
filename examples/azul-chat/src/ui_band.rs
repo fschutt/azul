@@ -80,6 +80,7 @@ pub(crate) fn location(s: &ChatApp, app: &RefAny) -> Dom {
 /// One button of the band: it runs `action`. A `reason` makes it idle and says why.
 fn band_action(app: &RefAny, icon: &str, name: &str, action: Action, toggled: bool, reason: Option<&str>, phone: bool) -> Dom {
     band_button(icon, name, actions::action_ref(app, action), actions::on_action as ButtonOnClickCallbackType, toggled, reason, phone)
+        .with_id(ids::band_button(name))
 }
 
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.

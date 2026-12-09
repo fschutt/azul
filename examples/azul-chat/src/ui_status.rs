@@ -51,6 +51,9 @@ pub(crate) fn footer(s: &ChatApp, app: &RefAny, facts: &Facts) -> Dom {
         StatusBarSegment::create(storage_words(&s.backup))
             .with_on_click(actions::action_ref(app, Action::OpenStorage), actions::on_action as ButtonOnClickCallbackType),
     );
+    if s.net.peer_count() > 0 {
+        segments.push(StatusBarSegment::create(t_args("azchat-status-direct", &[("count", Arg::from(s.net.peer_count()))])));
+    }
     if !s.notice.is_empty() {
         segments.push(StatusBarSegment::create(s.notice.as_str()));
     }

@@ -152,6 +152,10 @@
         "op": "take_screenshot"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_reaction-1-0"
+      },
+      {
         "op": "click",
         "selector": "#__azchat_picker-1"
       },
@@ -174,7 +178,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__azchat_reaction-0"
+        "selector": "#__azchat_reaction-1-0"
       },
       {
         "op": "print",
@@ -185,7 +189,7 @@
       },
       {
         "op": "click",
-        "selector": "#__azchat_reaction-0"
+        "selector": "#__azchat_reaction-1-0"
       },
       {
         "op": "wait_frame"
@@ -202,7 +206,7 @@
       },
       {
         "op": "assert_not_exists",
-        "selector": "#__azchat_reaction-0"
+        "selector": "#__azchat_reaction-1-0"
       },
       {
         "op": "key_down",

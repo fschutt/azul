@@ -74,7 +74,7 @@
       },
       {
         "op": "click",
-        "text": "New conversation"
+        "selector": "#__azchat_band-new-conversation"
       },
       {
         "op": "wait_frame"
@@ -95,39 +95,14 @@
       },
       {
         "op": "print",
-        "text": "SHOT The new conversation form on a phone"
+        "text": "SHOT The new conversation form on a phone, with Join by link next to Create and Cancel"
       },
       {
         "op": "take_screenshot"
       },
       {
         "op": "click",
-        "selector": "#__azchat_new-cancel"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "azchat_state"
-      },
-      {
-        "op": "assert_response",
-        "path": "result.reading",
-        "equals": "conversation"
-      },
-      {
-        "op": "click",
-        "text": "Join by link"
+        "selector": "#__azchat_new-join"
       },
       {
         "op": "wait_frame"

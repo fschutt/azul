@@ -73,6 +73,7 @@ names! {
     NEW_PEOPLE = "new-people";
     NEW_CREATE = "new-create";
     NEW_CANCEL = "new-cancel";
+    NEW_JOIN = "new-join";
     JOIN_SCREEN = "join-screen";
     JOIN_FIELD = "join-field";
     JOIN_RUN = "join-run";
@@ -110,11 +111,22 @@ names! {
     SET_NOTIFY = "set-notify";
 }
 
+/// A button of the Home band, by the key of its words (`azchat-call` is `band-call`).
+#[must_use]
+pub fn band_button(words: &str) -> AzString {
+    AzString::from(format!("__azchat_band-{}", words.strip_prefix("azchat-").unwrap_or(words)))
+}
+
+/// A reaction chip of a message: `<row>` is the message's place in what is listed, `<i>` the chip's place under it (`thread` for a
+/// row of the open thread).
+#[must_use]
+pub fn reaction_chip(thread: bool, row: usize, i: usize) -> AzString {
+    AzString::from(format!("__azchat_{}reaction-{row}-{i}", if thread { "thread-" } else { "" }))
+}
+
 indexed! {
     /// A row of the message list: `<index>` is its place in what is listed.
     message_row = "message-";
-    /// A reaction chip of a message.
-    reaction_chip = "reaction-";
     /// An answer of the open thread.
     thread_row = "thread-row-";
     /// A person of the members screen or the new-conversation picker.

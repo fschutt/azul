@@ -114,6 +114,8 @@ fn new_screen(s: &ChatApp, app: &RefAny, form: &NewForm) -> Dom {
     rows.push(buttons(vec![
         action_button(app, "azchat-create", ids::NEW_CREATE, Action::CreateConversation, ButtonType::Primary),
         action_button(app, "azchat-cancel", ids::NEW_CANCEL, Action::BackToConversation, ButtonType::Default),
+        // a phone's band has no ribbon over it: the link of a conversation somebody sent is joined from here
+        action_button(app, "azchat-join-by-link", ids::NEW_JOIN, Action::JoinByLink, ButtonType::Default),
     ]));
     screen(ids::NEW_SCREEN, "azchat-new-conversation", rows)
 }

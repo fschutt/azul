@@ -126,7 +126,7 @@ AzChat with the phone's layout (AZCHAT_FORM=phone, 412 x 915): the tab row is th
 
 The new conversation form, the join form, the people and the storage fit a phone's width and scroll when they are longer than it is high.
 
-1. The new conversation form on a phone
+1. The new conversation form on a phone, with Join by link next to Create and Cancel
 2. The join form on a phone
 
 ## chat_phone_the_thread_is_the_bottom_pane

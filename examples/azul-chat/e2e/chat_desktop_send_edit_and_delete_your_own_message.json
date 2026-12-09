@@ -279,21 +279,8 @@
         "equals": ""
       },
       {
-        "op": "click",
-        "text": "Yes, after lunch is fine."
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
+        "op": "assert_exists",
+        "selector": "#__azchat_tool-delete"
       },
       {
         "op": "click",

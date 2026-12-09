@@ -239,7 +239,7 @@ pub(crate) fn message_block(s: &ChatApp, app: &RefAny, m: &Message, head: bool, 
             .iter()
             .filter(|(_, who)| !who.is_empty())
             .enumerate()
-            .map(|(i, (reaction, who))| chip(app, m, reaction, who.len(), who.contains(&s.me), i))
+            .map(|(i, (reaction, who))| chip(app, m, reaction, who.len(), who.contains(&s.me), ids::reaction_chip(pane == Pane::Thread, index, i)))
             .collect();
         if !chips.is_empty() {
             body.push(flex_row("flex-wrap: wrap; margin-top: 4px;", chips));
@@ -329,7 +329,7 @@ fn call_card(app: &RefAny, m: &Message, name: &str, index: usize) -> Dom {
     )
 }
 
-fn chip(app: &RefAny, m: &Message, reaction: &str, count: usize, mine: bool, i: usize) -> Dom {
+fn chip(app: &RefAny, m: &Message, reaction: &str, count: usize, mine: bool, id: AzString) -> Dom {
     let (icon, words) = nav::reaction_look(reaction);
     let spoken = t_args(
         "azchat-reaction-chip",
@@ -344,7 +344,7 @@ fn chip(app: &RefAny, m: &Message, reaction: &str, count: usize, mine: bool, i: 
         ],
     );
     clickable_as(
-        inner.with_id(ids::reaction_chip(i)),
+        inner.with_id(id),
         &spoken,
         AccessibilityRole::PushButton,
         actions::msg_ref(app, &m.id, MsgAction::React(reaction.to_string())),
