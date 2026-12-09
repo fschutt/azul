@@ -157,7 +157,7 @@ pub fn code_dom(view: &CodeView, now_ms: i64, wide: bool, bound: &Bound) -> Dom 
 pub(crate) fn spaced(children: Vec<Dom>, gap: u32) -> Vec<Dom> {
     children
         .into_iter()
-        .map(|child| Dom::create_div().with_css(&format!("margin-bottom: {gap}px;")).with_child(child))
+        .map(|child| Dom::create_div().with_css(format!("margin-bottom: {gap}px;")).with_child(child))
         .collect()
 }
 
@@ -296,7 +296,7 @@ fn file_table(view: &CodeView, now_ms: i64, bound: &Bound) -> Dom {
         rows.push(muted(text).with_css("padding: 14px;"));
     }
     Dom::create_div()
-        .with_css(&format!("{} overflow: hidden;", card_css()))
+        .with_css(format!("{} overflow: hidden;", card_css()))
         .with_children(DomVec::from_vec(rows))
 }
 
@@ -311,7 +311,7 @@ fn file_line(icon: Dom, name: &str, last: Option<&(String, i64)>, now_ms: i64, b
         "padding: 5px 14px; border-bottom: 1px solid system:separator; cursor: pointer;",
         vec![
             icon.with_css("margin-right: 10px; font-size: 18px; color: system:secondary-text; flex-shrink: 0;"),
-            pieces::text(name.to_string()).with_css(&format!("width: 200px; flex-shrink: 0; overflow: hidden; {weight}")),
+            pieces::text(name.to_string()).with_css(format!("width: 200px; flex-shrink: 0; overflow: hidden; {weight}")),
             muted(message).with_css("flex-grow: 1; overflow: hidden; font-size: 13px;"),
             muted(when).with_css("margin-left: 10px; font-size: 12px; flex-shrink: 0;"),
         ],
@@ -341,7 +341,7 @@ fn readme_card(name: &str, text: &str, open: bool) -> Dom {
             .unwrap_or_default()
     };
     Dom::create_div()
-        .with_css(&format!("{} overflow: hidden;", card_css()))
+        .with_css(format!("{} overflow: hidden;", card_css()))
         .with_child(head)
         .with_child(Dom::create_div().with_css("padding: 10px 18px;").with_children(DomVec::from_vec(shown)))
 }
@@ -355,7 +355,7 @@ pub(crate) fn block_dom(block: &Block) -> Dom {
                 3 => 17,
                 _ => 15,
             };
-            pieces::text(text.clone()).with_css(&format!(
+            pieces::text(text.clone()).with_css(format!(
                 "display: block; font-size: {size}px; font-weight: bold; margin: 12px 0px 6px 0px;"
             ))
         }
@@ -447,7 +447,7 @@ fn languages_part(view: &CodeView) -> Option<Dom> {
     let segments: Vec<Dom> = shares
         .iter()
         .map(|s| {
-            Dom::create_div().with_css(&format!(
+            Dom::create_div().with_css(format!(
                 "width: {:.2}%; height: 8px; background: {};",
                 s.percent, s.color
             ))

@@ -153,7 +153,7 @@ pub fn load_code(provider: &mut dyn Provider, request: &CodeRequest) -> CodeView
     let releases = part(provider.releases(&request.repo, 1), &mut error);
     let (release, release_total) = match releases {
         Some(page) => {
-            let total = (!page.has_next).then(|| page.items.len() as u64);
+            let total = (!page.has_next).then_some(page.items.len() as u64);
             (page.items.into_iter().find(|r| !r.draft), total)
         }
         None => (None, None),

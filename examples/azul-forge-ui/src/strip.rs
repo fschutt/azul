@@ -188,7 +188,7 @@ pub fn strip_dom(source: &Source, now_ms: i64) -> Dom {
              padding: 5px 12px; color: {ink}; font-size: 12px;"
         ),
         vec![
-            Dom::create_div().with_css(&format!(
+            Dom::create_div().with_css(format!(
                 "width: 8px; height: 8px; border-radius: 4px; background: {dot}; \
                  margin-right: 10px; flex-shrink: 0;"
             )),

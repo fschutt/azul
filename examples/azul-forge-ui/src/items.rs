@@ -191,7 +191,7 @@ pub fn subline(item: &Item, now_ms: i64) -> String {
 
 pub(crate) fn label_chip(name: &str, color: Option<&str>) -> Dom {
     let (background, ink) = label_colors(color);
-    pieces::text(name.to_string()).with_css(&format!(
+    pieces::text(name.to_string()).with_css(format!(
         "background: {background}; color: {ink}; font-size: 11px; padding: 1px 8px; \
          border-radius: 9px; margin-left: 6px; flex-shrink: 0;"
     ))
@@ -227,7 +227,7 @@ fn row(item: &Item, now_ms: i64, bound: &Bound) -> Dom {
         "padding: 10px 14px; border-bottom: 1px solid system:separator; cursor: pointer;",
         vec![
             Dom::create_icon(AzString::from(icon))
-                .with_css(&format!("font-size: 20px; margin-right: 12px; color: {color}; flex-shrink: 0;")),
+                .with_css(format!("font-size: 20px; margin-right: 12px; color: {color}; flex-shrink: 0;")),
             body,
             pieces::flex_row("flex-shrink: 0; margin-left: 10px;", tail),
         ],

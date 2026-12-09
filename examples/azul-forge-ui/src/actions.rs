@@ -261,7 +261,7 @@ fn run_row(run: &Run, selected: bool, now_ms: i64, bound: &Bound) -> Dom {
     let body = pieces::flex_row(
         &format!("padding: 8px 10px; border-bottom: 1px solid system:separator; cursor: pointer; {background}"),
         vec![
-            Dom::create_icon(AzString::from(icon)).with_css(&format!("font-size: 20px; margin-right: 10px; color: {color}; flex-shrink: 0;")),
+            Dom::create_icon(AzString::from(icon)).with_css(format!("font-size: 20px; margin-right: 10px; color: {color}; flex-shrink: 0;")),
             pieces::column(
                 "flex-grow: 1; min-width: 0px;",
                 vec![
@@ -278,7 +278,7 @@ fn job_row(job: &Job, selected: bool, bound: &Bound) -> Dom {
     let (icon, color) = state_icon(job.state);
     let background = if selected { "background: system:selection-background;" } else { "" };
     let mut parts = vec![
-        Dom::create_icon(AzString::from(icon)).with_css(&format!("font-size: 18px; margin-right: 10px; color: {color};")),
+        Dom::create_icon(AzString::from(icon)).with_css(format!("font-size: 18px; margin-right: 10px; color: {color};")),
         pieces::text(job.name.clone()).with_css("flex-grow: 1;"),
     ];
     if let Some(took) = job_duration(job) {
@@ -336,7 +336,7 @@ fn log_dom(view: &ActionsView, bound: &Bound) -> Dom {
             pieces::text(line.time.clone().unwrap_or_default())
                 .with_css("color: #7d8087; width: 62px; flex-shrink: 0; margin-right: 10px;"),
         );
-        parts.push(pieces::text(line.text.clone()).with_css(&format!("color: {}; white-space: pre;", line_color(line.kind))));
+        parts.push(pieces::text(line.text.clone()).with_css(format!("color: {}; white-space: pre;", line_color(line.kind))));
         let row = pieces::flex_row("align-items: flex-start;", parts);
         rows.push(match (line.kind, line.group) {
             (Kind::Group, Some(group)) => bound.clickable(row, &line.text, AccessibilityRole::PushButton, Action::ToggleGroup(group)),
@@ -363,7 +363,7 @@ pub fn actions_dom(view: &ActionsView, now_ms: i64, wide: bool, bound: &Bound) -
             "margin-top: 8px;",
             vec![
                 pieces::text(format!("{}{number}", run.name)).with_css("font-size: 20px; font-weight: bold; margin-right: 10px;"),
-                pieces::text(t(state_key(run.state))).with_css(&format!(
+                pieces::text(t(state_key(run.state))).with_css(format!(
                     "background: {color}; color: #ffffff; font-size: 12px; font-weight: bold; padding: 2px 12px; border-radius: 12px;"
                 )),
             ],
@@ -391,7 +391,7 @@ pub fn actions_dom(view: &ActionsView, now_ms: i64, wide: bool, bound: &Bound) -
     jobs.extend(view.jobs.iter().map(|j| job_row(j, view.job.as_deref() == Some(j.id.as_str()), bound)));
     let panel = |children: Vec<Dom>, css: &str| {
         Dom::create_div()
-            .with_css(&format!("{} overflow: hidden; {css}", card_css()))
+            .with_css(format!("{} overflow: hidden; {css}", card_css()))
             .with_children(DomVec::from_vec(children))
     };
     let body = if wide {

@@ -241,7 +241,7 @@ fn buttons(left: &str, left_action: Action, right: Option<(&str, Action)>, bound
 
 fn choose_dom(view: &AddView, bound: &Bound) -> Vec<Dom> {
     let mut out: Vec<Dom> = vec![Dom::create_div()
-        .with_css(&format!("{} overflow: hidden;", card_css()))
+        .with_css(format!("{} overflow: hidden;", card_css()))
         .with_children(DomVec::from_vec(DOORS.iter().map(|c| door_row(*c, bound)).collect()))];
     for (i, found) in view.found.iter().enumerate() {
         out.push(found_card(found, i, bound));

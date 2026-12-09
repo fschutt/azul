@@ -359,7 +359,7 @@ impl AccountRow {
 
 fn chip(health: Health) -> Dom {
     let (background, edge, ink) = health_colors(health);
-    pieces::text(health_text(health)).with_css(&format!(
+    pieces::text(health_text(health)).with_css(format!(
         "background: {background}; border: 1px solid {edge}; color: {ink}; font-size: 11px; \
          padding: 1px 10px; border-radius: 10px; margin-top: 6px;"
     ))
@@ -401,7 +401,7 @@ fn card(row: &AccountRow, wide: bool, bound: &Bound) -> Dom {
         ]
     };
     Dom::create_div()
-        .with_css(&format!("{} padding: 12px 14px; margin-bottom: 10px;", card_css()))
+        .with_css(format!("{} padding: 12px 14px; margin-bottom: 10px;", card_css()))
         .with_children(DomVec::from_vec(parts))
 }
 
@@ -439,7 +439,7 @@ fn helper_card(helper: &HelperCard, bound: &Bound) -> Dom {
     ];
     if let Some((state, warn)) = state {
         let (background, ink) = if warn { ("#fbf1dc", "#5c4a14") } else { ("#e3f1e5", "#2f4a33") };
-        column.push(pieces::text(state).with_css(&format!(
+        column.push(pieces::text(state).with_css(format!(
             "background: {background}; color: {ink}; font-size: 11px; padding: 2px 10px; border-radius: 10px; margin-top: 8px;"
         )));
     }
@@ -452,7 +452,7 @@ fn helper_card(helper: &HelperCard, bound: &Bound) -> Dom {
         );
     }
     Dom::create_div()
-        .with_css(&format!("{} padding: 12px 14px; margin-bottom: 10px;", card_css()))
+        .with_css(format!("{} padding: 12px 14px; margin-bottom: 10px;", card_css()))
         .with_child(pieces::flex_row("align-items: flex-start;", row))
 }
 

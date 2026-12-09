@@ -292,7 +292,7 @@ pub fn commits_dom(commits: &[Commit], cut: bool, now_ms: i64) -> Dom {
         rows.push(muted(t("azforge-commits-cut")).with_css("display: block; padding: 8px 14px;"));
     }
     Dom::create_div()
-        .with_css(&format!("{} overflow: hidden;", card_css()))
+        .with_css(format!("{} overflow: hidden;", card_css()))
         .with_children(DomVec::from_vec(rows))
 }
 
@@ -304,7 +304,7 @@ pub fn checks_dom(checks: &[Check]) -> Dom {
         .map(|c| {
             let (icon, color) = state_icon(c.state);
             let mut line = vec![
-                Dom::create_icon(AzString::from(icon)).with_css(&format!("font-size: 20px; margin-right: 12px; color: {color};")),
+                Dom::create_icon(AzString::from(icon)).with_css(format!("font-size: 20px; margin-right: 12px; color: {color};")),
                 pieces::column(
                     "flex-grow: 1;",
                     {
@@ -326,7 +326,7 @@ pub fn checks_dom(checks: &[Check]) -> Dom {
         rows.push(muted(t("azforge-checks-none")).with_css("display: block; padding: 12px;"));
     }
     Dom::create_div()
-        .with_css(&format!("{} overflow: hidden;", card_css()))
+        .with_css(format!("{} overflow: hidden;", card_css()))
         .with_children(DomVec::from_vec(rows))
 }
 
@@ -385,7 +385,7 @@ fn diff_row_dom(row: &azul_forge::diff::Row) -> Dom {
         &format!("background: {background}; font-family: monospace; font-size: 12px; align-items: flex-start;"),
         vec![
             Dom::create_div()
-                .with_css(&format!("background: {gutter}; display: flex; flex-direction: row; flex-shrink: 0;"))
+                .with_css(format!("background: {gutter}; display: flex; flex-direction: row; flex-shrink: 0;"))
                 .with_child(number(row.old))
                 .with_child(number(row.new)),
             pieces::text(text).with_css("white-space: pre; margin-left: 8px;"),
@@ -460,7 +460,7 @@ fn tree_dom(files: &[ChangedFile], selected: Option<&str>, bound: &Bound) -> Dom
             pieces::text(row.name.clone()).with_css(if is_selected { "font-weight: bold; flex-grow: 1;" } else { "flex-grow: 1;" }),
         ];
         if let Some((letter, color)) = row.status.and_then(status_letter) {
-            parts.push(pieces::text(letter.to_string()).with_css(&format!("color: {color}; font-weight: bold; font-size: 11px;")));
+            parts.push(pieces::text(letter.to_string()).with_css(format!("color: {color}; font-weight: bold; font-size: 11px;")));
         }
         let line = pieces::flex_row(&format!("padding: 4px 12px 4px {indent}px; {background}"), parts);
         rows.push(match row.path {
@@ -469,7 +469,7 @@ fn tree_dom(files: &[ChangedFile], selected: Option<&str>, bound: &Bound) -> Dom
         });
     }
     Dom::create_div()
-        .with_css(&format!("{} overflow: hidden; width: 240px; flex-shrink: 0; margin-right: 12px;", card_css()))
+        .with_css(format!("{} overflow: hidden; width: 240px; flex-shrink: 0; margin-right: 12px;", card_css()))
         .with_children(DomVec::from_vec(rows))
 }
 
@@ -491,7 +491,7 @@ pub fn files_dom(parts: &ChangeParts, selected: Option<&str>, viewed: &[String],
             || muted(t("azforge-files-none")),
             |file| {
                 Dom::create_div()
-                    .with_css(&format!("{} overflow: hidden; flex-grow: 1; min-width: 0px;", card_css()))
+                    .with_css(format!("{} overflow: hidden; flex-grow: 1; min-width: 0px;", card_css()))
                     .with_child(file_header(file, viewed.contains(&file.path), bound))
                     .with_child(diff_dom(file, &parts.threads, now_ms))
             },
@@ -517,7 +517,7 @@ pub fn files_dom(parts: &ChangeParts, selected: Option<&str>, viewed: &[String],
                 );
                 let head = bound.clickable(head, &file.path, AccessibilityRole::PushButton, Action::SelectFile(file.path.clone()));
                 let mut card = Dom::create_div()
-                    .with_css(&format!("{} overflow: hidden; margin-bottom: 8px;", card_css()))
+                    .with_css(format!("{} overflow: hidden; margin-bottom: 8px;", card_css()))
                     .with_child(head);
                 if open {
                     card.add_child(file_header(file, viewed.contains(&file.path), bound));

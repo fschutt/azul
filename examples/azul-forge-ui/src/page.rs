@@ -134,13 +134,10 @@ pub fn load_page(provider: &mut dyn Provider, request: &PageRequest) -> PageView
     }
     let mut error = None;
     let mut page_number = 1;
-    loop {
-        let Some(page) = part(
-            provider.comments(&request.repo, request.kind, request.number, page_number),
-            &mut error,
-        ) else {
-            break;
-        };
+    while let Some(page) = part(
+        provider.comments(&request.repo, request.kind, request.number, page_number),
+        &mut error,
+    ) {
         for comment in page.items {
             if view.comments.len() >= MAX_COMMENTS {
                 view.comments_cut = true;
@@ -396,7 +393,7 @@ fn event_line(icon: &str, color: &str, text: String) -> Dom {
         "margin: 10px 0px 10px 6px; align-items: center;",
         vec![
             Dom::create_icon(AzString::from(icon))
-                .with_css(&format!("font-size: 20px; color: {color}; margin-right: 12px;")),
+                .with_css(format!("font-size: 20px; color: {color}; margin-right: 12px;")),
             muted(text).with_css("font-size: 12px;"),
         ],
     )
@@ -439,7 +436,7 @@ fn comment_card(author: &str, verb: String, text: &str, role: Option<String>, re
         ));
     }
     Dom::create_div()
-        .with_css(&format!("{} overflow: hidden; margin: 6px 0px;", card_css()))
+        .with_css(format!("{} overflow: hidden; margin: 6px 0px;", card_css()))
         .with_child(pieces::flex_row(
             "padding: 8px 14px; background: system:window-background; border-bottom: 1px solid system:separator; align-items: center;",
             head,
@@ -488,14 +485,14 @@ fn merge_box(change: &ChangeInfo, reviews: &[Review], checks: &[Check]) -> Dom {
             pieces::flex_row(
                 "padding: 10px 16px; border-bottom: 1px solid system:separator; align-items: center;",
                 vec![
-                    Dom::create_icon(AzString::from(icon)).with_css(&format!("font-size: 24px; color: {color}; margin-right: 14px;")),
+                    Dom::create_icon(AzString::from(icon)).with_css(format!("font-size: 24px; color: {color}; margin-right: 14px;")),
                     pieces::column("flex-grow: 1;", text),
                 ],
             )
         })
         .collect();
     Dom::create_div()
-        .with_css(&format!("{} overflow: hidden; margin: 12px 0px;", card_css()))
+        .with_css(format!("{} overflow: hidden; margin: 12px 0px;", card_css()))
         .with_children(DomVec::from_vec(rows))
 }
 
@@ -621,7 +618,7 @@ fn tab_counts(view: &PageView, item: &Item) -> [Option<u64>; 4] {
     [
         None,
         change.and_then(|c| c.commits).map(u64::from),
-        (!view.checks.is_empty()).then(|| view.checks.len() as u64),
+        (!view.checks.is_empty()).then_some(view.checks.len() as u64),
         change.and_then(|c| c.changed_files).map(u64::from),
     ]
 }
@@ -731,7 +728,7 @@ pub fn page_dom(view: &PageView, now_ms: i64, wide: bool, bound: &Bound) -> Dom 
             "",
             vec![
                 Dom::create_div()
-                    .with_css(&format!("{} padding: 4px 14px 12px 14px; margin: 8px 0px;", card_css()))
+                    .with_css(format!("{} padding: 4px 14px 12px 14px; margin: 8px 0px;", card_css()))
                     .with_child(side),
                 pieces::column("", main),
             ],
