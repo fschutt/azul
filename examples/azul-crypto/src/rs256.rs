@@ -184,6 +184,7 @@ impl core::fmt::Debug for Rs256Key {
     }
 }
 
-#[cfg(test)]
+// Every test draws from the operating system's source (`OsRng`), which a build without `os-rng` does not have.
+#[cfg(all(test, feature = "os-rng"))]
 #[path = "rs256_test.rs"]
 mod rs256_test;
