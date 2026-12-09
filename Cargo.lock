@@ -2249,6 +2249,7 @@ dependencies = [
  "azlin-compress",
  "azlin-contract",
  "azlin-drop",
+ "azul-crypto",
  "azul-dll",
  "azul-srcgate",
  "base64 0.22.1",
