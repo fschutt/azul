@@ -532,3 +532,6 @@ azforge-map-step-org-body = The account whose organisations or groups hold the o
 azforge-map-step-default = The host's default
 azforge-map-step-default-body = The only account on the host, or the one you marked.
 azforge-map-terminal = Git in the terminal asks the same question, with the path of the URL.
+azforge-place-ask-title = Which account should open this repository?
+azforge-place-ask-body = Several of your accounts fit { $repo }. Choose one. You can make it a rule on the Git page.
+azforge-place-ask-use = Use { $login }

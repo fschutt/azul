@@ -532,3 +532,6 @@ azforge-map-step-org-body = Das Konto, dessen Organisationen oder Gruppen den Ei
 azforge-map-step-default = Der Standard des Hosts
 azforge-map-step-default-body = Das einzige Konto auf dem Host oder das, das du markiert hast.
 azforge-map-terminal = Git im Terminal stellt dieselbe Frage, mit dem Pfad der URL.
+azforge-place-ask-title = Mit welchem Konto soll dieses Repository geöffnet werden?
+azforge-place-ask-body = Mehrere deiner Konten passen zu { $repo }. Wähle eines. Auf der Git-Seite kannst du daraus eine Regel machen.
+azforge-place-ask-use = { $login } verwenden

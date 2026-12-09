@@ -16,7 +16,7 @@
 //! - [`migrate`]: moving the issues and pull requests into the repository: the dry run and the copy.
 //! - [`page`]: the page of one issue or pull request.
 //! - [`place`]: the controller an app embeds: the state of one repository's views, what a click does
-//!   to it, and the jobs (connect, ask) that a thread of the app's own runs.
+//!   to it, and the jobs (connect, ask) that a thread of the app's own runs; [`place_view`] draws it.
 //! - [`loader`]: fills a view from a provider, on a worker thread.
 //! - [`languages`] and [`readme`]: the languages bar and the README as formatted plain text.
 //! - [`strip`]: the source strip, the one line that says where the data comes from.
@@ -43,6 +43,7 @@ pub mod mapping;
 pub mod migrate;
 pub mod page;
 pub mod place;
+pub mod place_view;
 #[cfg(feature = "preview")]
 pub mod preview;
 pub mod readme;
