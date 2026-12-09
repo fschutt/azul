@@ -554,6 +554,7 @@ fn a_fetch_names_the_tips_as_local_shard_refs() {
                 String::from("refs/azlin/meta/pulls/00"),
                 String::from(OID_B)
             ),
+            (String::from("refs/azlin/numbers"), String::from(OID_C)),
         ]
     );
     let jobs = spawner.jobs();
@@ -561,7 +562,7 @@ fn a_fetch_names_the_tips_as_local_shard_refs() {
     assert!(has_run(&args, &["fetch", "--quiet", "--no-tags"]));
     assert_eq!(
         args.last(),
-        Some(&"+refs/azlin/meta/*:refs/azlin/remote/origin/meta/*")
+        Some(&"+refs/azlin/*:refs/azlin-remote/origin/*")
     );
     assert_eq!(jobs[0].timeout, Duration::from_secs(NETWORK_TIMEOUT_SECS));
     assert_eq!(args_of(&jobs[1]).last(), Some(&"refs/azlin-remote/origin"));

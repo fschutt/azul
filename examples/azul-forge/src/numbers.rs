@@ -226,13 +226,16 @@ pub struct Assigned {
     pub rounds: usize,
 }
 
+/// What a round plans: the files to add (name and bytes) and the number each entity gets.
+type Planned = (Vec<(String, Vec<u8>)>, Vec<(HashId, u64)>);
+
 /// The files to add and the numbers for `wants` on top of `table`.
 fn plan(
     table: &NumberTable,
     wants: &[Want],
     floor: u64,
     now_ms: u64,
-) -> Result<(Vec<(String, Vec<u8>)>, Vec<(HashId, u64)>), StoreError> {
+) -> Result<Planned, StoreError> {
     if wants.len() > MAX_WANTS {
         return Err(StoreError::Limit(format!(
             "more than {MAX_WANTS} numbers at once"
