@@ -11,6 +11,7 @@
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
+//! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -24,6 +25,7 @@ pub mod domain_connect;
 pub mod limits;
 pub mod ssh;
 pub mod ssh_keys;
+pub mod stalwart_plan;
 pub mod words;
 
 #[cfg(test)]
@@ -38,5 +40,7 @@ mod limits_tests;
 mod ssh_keys_tests;
 #[cfg(test)]
 mod ssh_tests;
+#[cfg(test)]
+mod stalwart_plan_tests;
 #[cfg(test)]
 mod words_tests;
