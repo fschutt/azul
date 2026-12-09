@@ -1444,6 +1444,32 @@ jobs:
           cargo test -p azlin-groupkeys --no-fail-fast 2>&1 | tee azlin-groupkeys-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-groupkeys-tests.txt
 
+      - name: Run azul-crypto tests
+        run: |
+          set -o pipefail
+          # The one crypto crate (roles, numbered suites, versioned envelopes): its tests ran in no job. azlin-groupkeys takes it
+          # with the default features off, so that build must compile too.
+          cargo test -p azul-crypto --no-fail-fast 2>&1 | tee azul-crypto-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-crypto-tests.txt
+          cargo check -p azul-crypto --tests --no-default-features
+
+      - name: Run azul-room-core tests
+        # It takes azul-appkit (plain modules only), which the other app tests link against the libazul of this job.
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: |
+          set -o pipefail
+          # The sealed rooms of AzMeet and AzChat in plain Rust: the room state machine, the invite secret, the signed messages.
+          cargo test -p azul-room-core --no-fail-fast 2>&1 | tee azul-room-core-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-room-core-tests.txt
+
+      - name: Run azul-storage-sdk tests
+        run: |
+          set -o pipefail
+          # The facade of the Sync SDK: the repr(C) handles and their layout against a C struct, the conversions from the engine.
+          cargo test -p azul-storage-sdk --no-fail-fast 2>&1 | tee azul-storage-sdk-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-storage-sdk-tests.txt
+
       - name: Run azul-workspace-core tests
         run: |
           set -o pipefail
