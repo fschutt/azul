@@ -1,0 +1,16 @@
+//! The runtime of the on-device AI layer: Qwen3 and Kev on candle, in pure Rust.
+//!
+//! * [`model`]: the Qwen3 forward pass over the quantized weights of a GGUF file. The token embedding stays quantized (a row is
+//!   read and dequantized per token), the K and V caches are preallocated, prefill runs in chunks.
+//! * [`generator`]: [`generator::CandleGenerator`], an `azul_localai::ask::Generator` (ChatML without thinking, greedy, cancel
+//!   between tokens, text streamed to the caller).
+//!
+//! The crate has no global state: a model is a value, a cache is a value, and the caller says when to drop them. It is its own
+//! workspace (see `Cargo.toml`) so that candle stays out of the lockfile of the repository's workspace.
+
+pub mod generator;
+pub mod model;
+
+#[cfg(test)]
+#[path = "testmodel.rs"]
+mod testmodel;

@@ -1,0 +1,38 @@
+[package]
+name = "azul-localai-candle"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The runtime of the on-device AI layer, in pure Rust on candle: Qwen3 in GGUF form
+    as an azul_localai::ask::Generator, and Kev (a decision model on Qwen3) as an
+    azul_localai::ask::Classifier. The token embedding stays quantized. It builds
+    as a cdylib the apps load after the person turned the on-device AI on, so the
+    candle crates stay out of the lockfile of the repository's workspace.
+"""
+publish = false
+
+# Its own workspace and lockfile, like the measurement crate beside it: candle and its crates are about fifty crates that the
+# repository's workspace (and its supply-chain gate) does not carry. It is built on a runner (scripts/remote.sh), never here.
+[workspace]
+
+[lib]
+name = "azul_localai_candle"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+azul-localai = { path = "../azul-localai" }
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "parity_gen"
+path = "src/bin/parity_gen.rs"
+
+[profile.release]
+opt-level = 3
+debug = false
