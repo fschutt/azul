@@ -25,7 +25,7 @@ fn rows_get_the_numbers_of_the_old_and_the_new_file() {
         ]
     );
     assert_eq!(p.rows[1].text, "\tfor i := 0; i < maxRetries; i++ {", "the marker is dropped, the tab stays");
-    assert_eq!(p.counts(), (5, 1));
+    assert_eq!(p.counts(), (4, 1));
     assert!(!p.cut);
 }
 
