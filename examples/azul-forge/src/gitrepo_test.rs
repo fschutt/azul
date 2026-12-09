@@ -554,6 +554,7 @@ fn a_fetch_names_the_tips_as_local_shard_refs() {
                 String::from("refs/azlin/meta/pulls/00"),
                 String::from(OID_B)
             ),
+            (String::from("refs/azlin/numbers"), String::from(OID_C)),
         ]
     );
     let jobs = spawner.jobs();
