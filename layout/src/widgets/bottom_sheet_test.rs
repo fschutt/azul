@@ -611,3 +611,9 @@ fn the_drag_state_measures_its_detents_over_the_same_room() {
     let h = st.heights();
     assert!(near(h.half, 250.0) && near(h.full, 400.0), "{h:?}");
 }
+
+#[test]
+fn the_sheet_stands_over_the_rail_and_the_drawer_catcher_of_a_frame() {
+    let css = root_css(300.0, 0.0);
+    assert!(css.contains("z-index: 50;"), "the sheet layer, over the rail (6) and the catcher (40): {css}");
+}

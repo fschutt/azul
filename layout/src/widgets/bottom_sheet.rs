@@ -865,10 +865,12 @@ const fn detent_class(detent: SheetDetent) -> &'static str {
 }
 
 /// The sheet's root look: a ground that follows the window, rounded at the top under a shadow, flora's
-/// own corners and warm shadow under the flora theme.
+/// own corners and warm shadow under the flora theme. It stands in the sheet layer (`z-index: 50`,
+/// as the action sheet does): over a frame's rail (6) and its drawer catcher (40), so the rail does
+/// not cover the left edge of what the sheet shows.
 fn root_css(height: f32, bottom_inset: f32) -> String {
     format!(
-        "position: absolute; left: 0px; right: 0px; bottom: {bottom}px; height: {height}px; \
+        "position: absolute; left: 0px; right: 0px; bottom: {bottom}px; height: {height}px; z-index: 50; \
          box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; \
          background: system:window-background; color: system:text; border-radius: 16px 16px 0px 0px; \
          box-shadow: 0px -2px 12px rgba(0, 0, 0, 0.28); \
