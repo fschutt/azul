@@ -30,6 +30,7 @@ pub fn palette(app: &RefAny, st: &AppState) -> Option<Dom> {
     Some(match p.kind {
         PaletteKind::Files => files(app, st, &p.query),
         PaletteKind::Commands => commands_palette(app, st, &p.query),
+        PaletteKind::Buffers => buffers(app, st, &p.query),
     })
 }
 
@@ -51,6 +52,30 @@ fn files(app: &RefAny, st: &AppState, query: &str) -> Dom {
             .with_commands(commands)
             .with_query(query)
             .with_placeholder(label(placeholder))
+            .with_open(true)
+            .with_on_query(app.clone(), on_query as ShellCommandPaletteOnQueryCallbackType)
+            .with_on_run(app.clone(), on_run as ShellCommandPaletteOnRunCallbackType)
+            .with_on_close(app.clone(), on_close as ButtonOnClickCallbackType)
+            .dom(),
+    )
+}
+
+/// Switch buffer: the open files, the one used last first, a dot after the ones with changes.
+fn buffers(app: &RefAny, st: &AppState, query: &str) -> Dom {
+    let commands: Vec<ShellPaletteCommand> = st
+        .buffers()
+        .into_iter()
+        .filter_map(|i| st.tabs.docs.get(i))
+        .map(|d| {
+            let shown = if d.dirty { format!("{} \u{25cf}", d.key) } else { d.key.clone() };
+            ShellPaletteCommand::create(shown.as_str()).with_icon("description")
+        })
+        .collect();
+    Dom::create_div().with_id(ids::QUICK_OPEN).with_child(
+        ShellCommandPalette::create()
+            .with_commands(commands)
+            .with_query(query)
+            .with_placeholder(label("azcode-buffers-placeholder"))
             .with_open(true)
             .with_on_query(app.clone(), on_query as ShellCommandPaletteOnQueryCallbackType)
             .with_on_run(app.clone(), on_run as ShellCommandPaletteOnRunCallbackType)
@@ -123,6 +148,17 @@ extern "C" fn on_run(mut data: RefAny, mut info: CallbackInfo, index: usize) -> 
                 st.palette = None;
                 if let Some(key) = key {
                     commands::open_file(st, info, app, &key);
+                }
+            }
+            PaletteKind::Buffers => {
+                let target = st.buffers().get(index).copied();
+                st.palette = None;
+                if let Some(i) = target {
+                    st.tabs.active = i;
+                    st.refresh_find();
+                    st.note_front_file();
+                    commands::focus_soon(info, ids::EDITOR.as_str());
+                    commands::reveal_active_tab(st, info);
                 }
             }
             PaletteKind::Commands => {

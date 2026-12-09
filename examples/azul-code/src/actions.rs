@@ -10,7 +10,12 @@ use azul_appkit::ui as kit;
 
 use crate::{
     app::{AppState, Palette, PaletteKind, PanelTab, Side},
-    commands, panel, terminal,
+    commands,
+    compile::{self, Tool, Walk},
+    keymap::Preset,
+    panel,
+    textops::{self, TextCommand},
+    terminal,
 };
 
 /// A command of the window.
@@ -44,6 +49,43 @@ pub enum Action {
     Settings,
     KeyboardShortcuts,
     About,
+    /// A command of the Emacs-style keys: a motion, a kill, a change of case, a comment, a fill
+    /// ([`TextCommand`]). Not in [`ACTIONS`] (the menu bar has no item for it).
+    Text(TextCommand),
+    /// The mark set at the caret.
+    SetMark,
+    /// The caret and the mark swapped.
+    ExchangeMark,
+    /// The selection copied to the clipboard.
+    CopyRegion,
+    /// The selection cut to the clipboard.
+    KillRegion,
+    /// The file in front read again from the disk (its changes are dropped).
+    RevertFile,
+    /// The keys of a preset in force.
+    UseKeymap(Preset),
+    /// The user's `keymap.json` read again.
+    ReloadKeymap,
+    /// The user's `keymap.json` opened in the editor.
+    OpenKeymapFile,
+    /// A tool of the compile loop run in the project of the file in front.
+    Run(Tool),
+    /// The Compile tab shown.
+    ShowCompile,
+    /// The last tool run again.
+    RepeatTask,
+    /// The running tool stopped.
+    StopRun,
+    /// The open files listed, the one used last first, to pick one to go to.
+    SwitchBuffer,
+    /// The file in front formatted by the formatter of its language (rustfmt, gofmt).
+    FormatFile,
+    /// The first place of the last run's list opened.
+    FirstError,
+    /// The place before the current one opened.
+    PreviousError,
+    /// The place after the current one opened.
+    NextError,
 }
 
 /// Every command, in the order the command palette lists them.
@@ -78,7 +120,45 @@ pub static ACTIONS: [Action; 28] = [
     Action::About,
 ];
 
+/// The commands that only the palette and the keys run, after those of [`ACTIONS`] in the palette.
+#[must_use]
+pub fn extras() -> Vec<Action> {
+    let mut all = vec![
+        Action::SetMark,
+        Action::ExchangeMark,
+        Action::CopyRegion,
+        Action::KillRegion,
+        Action::RevertFile,
+    ];
+    all.extend(textops::ALL.iter().copied().map(Action::Text));
+    all.extend([
+        Action::UseKeymap(Preset::Standard),
+        Action::UseKeymap(Preset::Emacs),
+        Action::ReloadKeymap,
+        Action::OpenKeymapFile,
+    ]);
+    all.extend(compile::TOOLS.iter().copied().map(Action::Run));
+    all.extend([
+        Action::ShowCompile,
+        Action::RepeatTask,
+        Action::StopRun,
+        Action::SwitchBuffer,
+        Action::FormatFile,
+        Action::FirstError,
+        Action::PreviousError,
+        Action::NextError,
+    ]);
+    all
+}
+
 impl Action {
+    /// The command named `name` (what [`Action::name`] says; what a keymap binds a chord to).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Action> {
+        let name = name.trim();
+        ACTIONS.iter().copied().chain(extras()).find(|a| a.name() == name)
+    }
+
     /// What the menu and the palette call it: a key of the resources.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -111,6 +191,25 @@ impl Action {
             Action::Settings => "azcode-action-settings",
             Action::KeyboardShortcuts => "azcode-action-keyboard-shortcuts",
             Action::About => "azcode-action-about",
+            Action::Text(command) => text_label(command),
+            Action::SetMark => "azcode-action-set-mark",
+            Action::ExchangeMark => "azcode-action-exchange-mark",
+            Action::CopyRegion => "azcode-action-copy",
+            Action::KillRegion => "azcode-action-kill-region",
+            Action::RevertFile => "azcode-action-revert-file",
+            Action::UseKeymap(Preset::Standard) => "azcode-action-use-keymap-standard",
+            Action::UseKeymap(Preset::Emacs) => "azcode-action-use-keymap-emacs",
+            Action::ReloadKeymap => "azcode-action-reload-keymap",
+            Action::OpenKeymapFile => "azcode-action-open-keymap-file",
+            Action::Run(tool) => tool_label(tool),
+            Action::ShowCompile => "azcode-panel-compile",
+            Action::RepeatTask => "azcode-action-repeat-task",
+            Action::SwitchBuffer => "azcode-action-switch-buffer",
+            Action::FormatFile => "azcode-action-format-file",
+            Action::StopRun => "azcode-compile-stop",
+            Action::FirstError => "azcode-action-first-error",
+            Action::PreviousError => "azcode-action-previous-error",
+            Action::NextError => "azcode-action-next-error",
         }
     }
 
@@ -134,11 +233,27 @@ impl Action {
             | Action::ShowOutput
             | Action::ToggleSideBar
             | Action::ToggleTerminal => "azcode-menu-view",
-            Action::QuickOpen | Action::GoToLine => "azcode-menu-go",
+            Action::QuickOpen | Action::GoToLine | Action::SwitchBuffer => "azcode-menu-go",
             Action::NewTerminal | Action::KillTerminal => "azcode-action-terminal",
             Action::RefreshExplorer | Action::CollapseFolders => "azcode-action-explorer",
             Action::Settings => "azcode-category-preferences",
             Action::KeyboardShortcuts | Action::About => "azcode-menu-help",
+            Action::Text(command) if command.is_motion() => "azcode-menu-go",
+            Action::Text(_)
+            | Action::SetMark
+            | Action::ExchangeMark
+            | Action::CopyRegion
+            | Action::KillRegion
+            | Action::FormatFile => "azcode-menu-edit",
+            Action::RevertFile => "azcode-menu-file",
+            Action::UseKeymap(_) | Action::ReloadKeymap | Action::OpenKeymapFile => "azcode-category-preferences",
+            Action::Run(_)
+            | Action::ShowCompile
+            | Action::RepeatTask
+            | Action::StopRun
+            | Action::FirstError
+            | Action::PreviousError
+            | Action::NextError => "azcode-category-compile",
         }
     }
 
@@ -174,7 +289,25 @@ impl Action {
             | Action::KillTerminal
             | Action::RefreshExplorer
             | Action::CollapseFolders
-            | Action::About => "",
+            | Action::About
+            | Action::Text(_)
+            | Action::SetMark
+            | Action::ExchangeMark
+            | Action::CopyRegion
+            | Action::KillRegion
+            | Action::RevertFile
+            | Action::UseKeymap(_)
+            | Action::ReloadKeymap
+            | Action::OpenKeymapFile
+            | Action::Run(_)
+            | Action::ShowCompile
+            | Action::RepeatTask
+            | Action::StopRun
+            | Action::SwitchBuffer
+            | Action::FirstError
+            | Action::PreviousError
+            | Action::NextError => "",
+            Action::FormatFile => "Shift+Alt+F",
         }
     }
 
@@ -210,6 +343,25 @@ impl Action {
             Action::Settings => "settings",
             Action::KeyboardShortcuts => "keyboard-shortcuts",
             Action::About => "about",
+            Action::Text(command) => command.name(),
+            Action::SetMark => "set-mark",
+            Action::ExchangeMark => "exchange-mark",
+            Action::CopyRegion => "copy",
+            Action::KillRegion => "kill-region",
+            Action::RevertFile => "revert-file",
+            Action::UseKeymap(Preset::Standard) => "use-keymap-standard",
+            Action::UseKeymap(Preset::Emacs) => "use-keymap-emacs",
+            Action::ReloadKeymap => "reload-keymap",
+            Action::OpenKeymapFile => "open-keymap-file",
+            Action::Run(tool) => tool.name(),
+            Action::ShowCompile => "show-compile",
+            Action::RepeatTask => "repeat-last-task",
+            Action::SwitchBuffer => "switch-buffer",
+            Action::FormatFile => "format-file",
+            Action::StopRun => "stop-run",
+            Action::FirstError => "first-error",
+            Action::PreviousError => "previous-error",
+            Action::NextError => "next-error",
         }
     }
 
@@ -240,7 +392,93 @@ impl Action {
             Action::Settings => "settings",
             Action::KeyboardShortcuts => "keyboard",
             Action::About => "info",
+            Action::Text(_) => "edit",
+            Action::SetMark | Action::ExchangeMark => "bookmark",
+            Action::CopyRegion => "content_copy",
+            Action::KillRegion => "content_cut",
+            Action::RevertFile => "refresh",
+            Action::UseKeymap(_) | Action::ReloadKeymap => "keyboard",
+            Action::OpenKeymapFile => "file_open",
+            Action::Run(_) | Action::ShowCompile => "build",
+            Action::RepeatTask => "replay",
+            Action::SwitchBuffer => "tab",
+            Action::FormatFile => "format_align_left",
+            Action::StopRun => "stop",
+            Action::FirstError => "first_page",
+            Action::PreviousError => "navigate_before",
+            Action::NextError => "navigate_next",
         }
+    }
+
+    /// Its keys as the window shows them now: the standard ones, or what the keymap in force binds
+    /// (`Ctrl+X`, a chord with a space between); "" for none.
+    #[must_use]
+    pub fn keys_in(self, st: &AppState) -> String {
+        match st.keymap.preset() {
+            Preset::Standard => {
+                let bound = st.keymap.keys_of(self.name());
+                if bound.is_empty() {
+                    self.keys().to_string()
+                } else {
+                    bound
+                }
+            }
+            Preset::Emacs => st.keymap.keys_of(self.name()),
+        }
+    }
+}
+
+/// The words of a tool: a key of the resources.
+fn tool_label(tool: Tool) -> &'static str {
+    match tool {
+        Tool::CargoCheck => "azcode-tool-cargo-check",
+        Tool::CargoBuild => "azcode-tool-cargo-build",
+        Tool::CargoRun => "azcode-tool-cargo-run",
+        Tool::CargoTest => "azcode-tool-cargo-test",
+        Tool::CargoClippy => "azcode-tool-cargo-clippy",
+        Tool::CargoFmt => "azcode-tool-cargo-fmt",
+        Tool::CargoBench => "azcode-tool-cargo-bench",
+        Tool::CargoDoc => "azcode-tool-cargo-doc",
+        Tool::CargoClean => "azcode-tool-cargo-clean",
+        Tool::CargoUpdate => "azcode-tool-cargo-update",
+        Tool::GoBuild => "azcode-tool-go-build",
+        Tool::GoVet => "azcode-tool-go-vet",
+        Tool::GoTest => "azcode-tool-go-test",
+        Tool::GoRun => "azcode-tool-go-run",
+        Tool::GoLint => "azcode-tool-go-lint",
+        Tool::GoFmt => "azcode-tool-go-fmt",
+    }
+}
+
+/// The words of a text command: a key of the resources.
+fn text_label(command: TextCommand) -> &'static str {
+    match command {
+        TextCommand::CharLeft => "azcode-text-char-left",
+        TextCommand::CharRight => "azcode-text-char-right",
+        TextCommand::LineUp => "azcode-text-line-up",
+        TextCommand::LineDown => "azcode-text-line-down",
+        TextCommand::LineStart => "azcode-text-line-start",
+        TextCommand::LineEnd => "azcode-text-line-end",
+        TextCommand::BufferStart => "azcode-text-buffer-start",
+        TextCommand::BufferEnd => "azcode-text-buffer-end",
+        TextCommand::BlankLineUp => "azcode-text-blank-line-up",
+        TextCommand::BlankLineDown => "azcode-text-blank-line-down",
+        TextCommand::WordLeft => "azcode-text-word-left",
+        TextCommand::WordRight => "azcode-text-word-right",
+        TextCommand::SelectLine => "azcode-text-select-line",
+        TextCommand::SelectAll => "azcode-text-select-all",
+        TextCommand::DuplicateLine => "azcode-text-duplicate-line",
+        TextCommand::KillWord => "azcode-text-kill-word",
+        TextCommand::KillWordBack => "azcode-text-kill-word-back",
+        TextCommand::KillLine => "azcode-text-kill-line",
+        TextCommand::UpcaseWord => "azcode-text-upcase-word",
+        TextCommand::DowncaseWord => "azcode-text-downcase-word",
+        TextCommand::CapitalizeWord => "azcode-text-capitalize-word",
+        TextCommand::MoveLineUp => "azcode-text-move-line-up",
+        TextCommand::MoveLineDown => "azcode-text-move-line-down",
+        TextCommand::ToggleComment => "azcode-text-toggle-comment",
+        TextCommand::FillParagraph => "azcode-text-fill-paragraph",
+        TextCommand::Reindent => "azcode-text-reindent",
     }
 }
 
@@ -300,6 +538,24 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         Action::Settings => kit::open_settings(&st.kit, None),
         Action::KeyboardShortcuts => kit::open_settings(&st.kit, Some("Shortcuts")),
         Action::About => kit::open_settings(&st.kit, Some("About")),
+        Action::Text(command) => commands::run_text(st, info, command),
+        Action::SetMark => commands::set_mark(st),
+        Action::ExchangeMark => commands::exchange_mark(st),
+        Action::CopyRegion => commands::copy_region(st, info),
+        Action::KillRegion => commands::kill_region(st, info),
+        Action::RevertFile => commands::revert_file(st, info, app),
+        Action::UseKeymap(preset) => commands::use_keymap(st, info, preset),
+        Action::ReloadKeymap => commands::reload_keymap(st),
+        Action::OpenKeymapFile => commands::open_keymap_file(st, info, app),
+        Action::Run(tool) => commands::run_tool(st, info, app, tool),
+        Action::ShowCompile => panel::toggle_tab(st, info, app, PanelTab::Compile),
+        Action::RepeatTask => commands::repeat_task(st, info, app),
+        Action::SwitchBuffer => commands::switch_buffer(st, info),
+        Action::FormatFile => commands::format_file(st, info, app),
+        Action::StopRun => st.compile.stop(),
+        Action::FirstError => commands::walk_places(st, info, app, Walk::First),
+        Action::PreviousError => commands::walk_places(st, info, app, Walk::Previous),
+        Action::NextError => commands::walk_places(st, info, app, Walk::Next),
     }
 }
 
@@ -313,19 +569,32 @@ pub fn available(st: &AppState) -> Vec<Action> {
     ACTIONS
         .iter()
         .copied()
+        .chain(extras())
         .filter(|a| match a {
             Action::CloseEditor
             | Action::Undo
             | Action::Redo
             | Action::Find
             | Action::Replace
-            | Action::GoToLine => has_file,
+            | Action::GoToLine
+            | Action::Text(_)
+            | Action::SetMark
+            | Action::ExchangeMark
+            | Action::CopyRegion
+            | Action::KillRegion
+            | Action::FormatFile
+            | Action::RevertFile => has_file,
             Action::CloseFolder
             | Action::QuickOpen
             | Action::RefreshExplorer
             | Action::CollapseFolders => has_folder,
             Action::KillTerminal => has_shell,
             Action::CommandPalette => false,
+            Action::UseKeymap(preset) => *preset != st.keymap.preset(),
+            Action::Run(_) => has_folder || has_file,
+            Action::StopRun => st.compile.running(),
+            Action::RepeatTask => st.compile.last.is_some(),
+            Action::SwitchBuffer => !st.tabs.docs.is_empty(),
             _ => true,
         })
         .collect()
@@ -334,3 +603,7 @@ pub fn available(st: &AppState) -> Vec<Action> {
 #[cfg(test)]
 #[path = "actions_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "actions_keys_test.rs"]
+mod keys_tests;

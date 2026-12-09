@@ -61,15 +61,22 @@ pub mod app;
 pub mod args;
 pub mod buffer;
 pub mod commands;
+pub mod compile;
 pub mod diagnostics;
 pub mod explorer;
+pub mod filter;
 pub mod find_in_files;
+pub mod format;
 pub mod git;
 pub mod git_panel;
 pub mod highlight;
 pub mod ids;
+pub mod keyboard;
+pub mod keyfile;
+pub mod keymap;
 pub mod keyrow;
 pub mod l10n;
+pub mod linereader;
 #[cfg(test)]
 mod l10n_tests;
 pub mod menu;
@@ -77,12 +84,16 @@ pub mod palette;
 pub mod panel;
 pub mod phone;
 pub mod phone_model;
+pub mod procrun;
 pub mod run_panel;
 pub mod sample;
 pub mod search;
+pub mod session;
+pub mod simple;
 pub mod storage;
 pub mod tasks;
 pub mod terminal;
+pub mod textops;
 pub mod ui;
 pub mod workspace;
 
@@ -109,6 +120,9 @@ pub use crate::app::AppState;
 // ==== The app's facts ====
 
 pub static SCREENS: [&str; 2] = ["editor", "settings"];
+
+/// The settings page's own categories (their words: `azcode-category-keyboard`, `azcode-category-editor`).
+pub static APP_CATEGORIES: [&str; 2] = ["keyboard", "editor"];
 
 pub static SPEC: AppSpec = AppSpec {
     name: "AzCode",
@@ -172,7 +186,7 @@ pub fn start() {
     };
     // TERM / COLORTERM for the terminal panel's shells (before any thread exists).
     azul_termkit::pane::setup_env();
-    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args.kit.clone());
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.kit.clone());
     dark_by_default(&kit_ref, &args.kit);
     let data_root = {
         let mut k = kit_ref.clone();
@@ -191,6 +205,9 @@ pub fn start() {
     let mut st = AppState::new(kit_ref.clone(), data_root, args.kit.sample);
     st.recent = recent_of(&kit_ref);
     st.shell = args.shell.clone();
+    // The keys: the preset the settings name, the user's `keymap.json` over it.
+    st.sync_keymap();
+    commands::load_user_keys(&mut st);
     // `--folder`, else a bare folder or file.
     let named = args.folder.clone().or_else(|| args.kit.files.first().cloned());
     if let Some(named) = named {
@@ -206,6 +223,17 @@ pub fn start() {
                 &[("path", azul_appkit::l10n::Arg::from(path.display().to_string()))],
             );
             st.fail(message, None);
+        }
+    }
+    // A start that names nothing opens what was open the last time (not on a phone, not the sample).
+    let nothing_named = st.workspace_to_open.is_none() && st.file_to_open.is_none() && !st.sample;
+    st.keeping.on = nothing_named && !cfg!(any(target_os = "android", target_os = "ios"));
+    if st.keeping.on {
+        if let Some(text) = st.setting(session::SESSION_KEY) {
+            st.keeping.saved.clone_from(&text);
+            if let Some(last) = session::Session::from_json(&text).filter(|s| !s.is_empty()) {
+                st.restore.wanted = Some(last);
+            }
         }
     }
     // A phone has no folder dialog worth the name (iOS opens a folder in place, Android's picker copies one
@@ -299,6 +327,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         st.editor_scale = editor_scale;
         st.insets = insets;
         st.phone.observe(insets.keyboard);
+        st.sync_keymap();
     }
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<AppState>() else {
@@ -307,7 +336,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let st = &*guard;
     let content = if kit::settings_open(&st.kit) {
         // The root starts under the status bar and the cutout and ends over the home indicator: nothing to keep clear of.
-        ui::column(vec![kit::title_row(&st.title()), kit::settings_page(&st.kit, Vec::new())])
+        ui::column(vec![
+            kit::title_row(&st.title()),
+            kit::settings_page(&st.kit, vec![keyboard::section(&app, st), keyboard::editor_section(&app, st)]),
+        ])
     } else {
         ui::window(&app, st)
     };
@@ -347,6 +379,9 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     if let Some(path) = st.file_to_open.take() {
         commands::open_path(st, &mut info, &app, &path);
     }
+    if let Some(last) = st.restore.wanted.take() {
+        commands::restore_session(st, &mut info, &app, last);
+    }
     // Far jumps are coloured on a Thread; the timer starts the walks.
     let timer = Timer::create(app.clone(), commands::highlight_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(250)));
@@ -382,16 +417,26 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(kit_ref) = data.downcast_ref::<AppState>().map(|s| s.kit.clone()) else {
         return Update::DoNothing;
     };
-    if let Some(update) = kit::handle_key(&kit_ref, &mut info) {
-        return update;
+    let key = info.get_current_keyboard_state().current_virtual_keycode.into_option();
+    let modifiers = info.get_key_modifiers();
+    // F1 is the kit's (the shortcuts page) unless the keymap in force binds it (the Emacs keys: the palette).
+    let own_f1 = key == Some(azul::dom::VirtualKeyCode::F1)
+        && !(modifiers.shift || modifiers.ctrl || modifiers.alt || modifiers.meta)
+        && !kit::settings_open(&kit_ref)
+        && data
+            .downcast_ref::<AppState>()
+            .is_some_and(|st| st.keymap.lookup(&[], "F1") != keymap::Lookup::Unbound);
+    if !own_f1 {
+        if let Some(update) = kit::handle_key(&kit_ref, &mut info) {
+            return update;
+        }
     }
     if kit::settings_open(&kit_ref) {
         return Update::DoNothing;
     }
-    let Some(key) = info.get_current_keyboard_state().current_virtual_keycode.into_option() else {
+    let Some(key) = key else {
         return Update::DoNothing;
     };
-    let modifiers = info.get_key_modifiers();
     let handle = data.clone();
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;

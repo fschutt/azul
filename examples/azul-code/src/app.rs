@@ -19,14 +19,17 @@ use azul_appkit::find::TextMatch;
 use crate::{
     buffer::{Edit, LineEnding, Pos, TextBuffer},
     diagnostics::Diagnostics,
-    git,
+    format, git,
     highlight::{Grammar, Highlighter, TokenKind},
+    keymap::{Keymap, MetaKey, Preset},
     keyrow::{self, KeyAction},
     search::{self, Found},
+    session::{self, Session},
     storage::FileHits,
     tasks::Task,
     terminal::Panel,
-    workspace::{doc_ident, file_name, quick_matches, Root, TabDoc, Tabs, Workspace, QUICK_MAX},
+    textops::{self, TextCommand},
+    workspace::{doc_ident, file_name, quick_matches_recent, touch_recent, Root, TabDoc, Tabs, Workspace, QUICK_MAX},
 };
 
 /// The text of an open file: the CodeView's data (its own `RefAny`, apart
@@ -63,6 +66,8 @@ pub struct Doc {
     pub dirty: bool,
     pub language: String,
     pub ending: LineEnding,
+    /// The mark (Emacs' C-SPC): while it is set, a motion of [`TextCommand`] extends the selection from it.
+    pub mark: Option<Pos>,
 }
 
 impl TabDoc for Doc {
@@ -82,7 +87,7 @@ impl Doc {
         let buffer = TextBuffer::from_text(&text);
         let first_line = buffer.line(0);
         let name = file_name(key).to_string();
-        let highlighter = Highlighter::new(Arc::clone(grammar), &name, &first_line);
+        let highlighter = Highlighter::new(Arc::clone(grammar), key, &first_line);
         let language = highlighter.language().to_string();
         let line_count = u32::try_from(buffer.line_count()).unwrap_or(u32::MAX);
         let ending = buffer.line_ending();
@@ -103,6 +108,7 @@ impl Doc {
             dirty: false,
             language,
             ending,
+            mark: None,
         }
     }
 
@@ -143,6 +149,22 @@ impl Doc {
         self.refresh();
     }
 
+    /// The file's text replaced by `text` (what a formatter made of it): the one edit of the lines that differ,
+    /// one undo step, the caret kept with its line. `false` when the text is the same.
+    pub fn replace_text(&mut self, text: &str) -> bool {
+        let new = format::lines_of(text);
+        let Some(old) = self.with_text(|t| (0..t.buffer.line_count()).map(|i| t.buffer.line(i)).collect::<Vec<String>>()) else {
+            return false;
+        };
+        let Some(change) = format::line_change(&old, &new) else {
+            return false;
+        };
+        let (anchor, head) = self.selection();
+        self.apply_own(std::slice::from_ref(&change.edit(&old)));
+        self.put_selection(change.map(anchor, &new), change.map(head, &new));
+        true
+    }
+
     /// `edits` (the app's own: replace all) applied as one undo step.
     pub fn apply_own(&mut self, edits: &[Edit]) {
         self.with_text(|t| {
@@ -180,6 +202,150 @@ impl Doc {
             self.view.select(position(outcome.anchor), position(outcome.head));
         }
         self.view.reveal_line(position(outcome.head).line);
+        true
+    }
+
+    /// The selection: where it starts (the anchor) and where the caret is.
+    #[must_use]
+    pub fn selection(&self) -> (Pos, Pos) {
+        let cursor = self.view.primary();
+        (
+            Pos::new(cursor.anchor.line as usize, cursor.anchor.column as usize),
+            Pos::new(cursor.head.line as usize, cursor.head.column as usize),
+        )
+    }
+
+    /// The selected text; `None` when nothing is selected.
+    #[must_use]
+    pub fn selected_text(&self) -> Option<String> {
+        let (anchor, head) = self.selection();
+        if anchor == head {
+            return None;
+        }
+        let (start, end) = if anchor <= head { (anchor, head) } else { (head, anchor) };
+        self.with_text(|t| {
+            let text = t.buffer.slice(t.buffer.offset_of(start), t.buffer.offset_of(end));
+            (!text.is_empty()).then_some(text)
+        })
+        .flatten()
+    }
+
+    /// The selection or the caret put where `anchor` and `head` say, and brought in sight.
+    fn put_selection(&mut self, anchor: Pos, head: Pos) {
+        if anchor == head {
+            self.view.set_cursor(position(head));
+        } else {
+            self.view.select(position(anchor), position(head));
+        }
+        self.view.reveal_line(position(head).line);
+    }
+
+    /// The selection let go of (the caret stays where it is) and the mark with it.
+    pub fn collapse_selection(&mut self) {
+        let (_, head) = self.selection();
+        self.mark = None;
+        self.put_selection(head, head);
+    }
+
+    /// The mark set at the caret (the selection is dropped); the caret's place.
+    pub fn set_mark(&mut self) -> Pos {
+        let (_, head) = self.selection();
+        self.mark = Some(head);
+        self.put_selection(head, head);
+        head
+    }
+
+    /// The caret and the mark swapped: the selection is what lay between them. `false` when no mark is set.
+    pub fn exchange_mark(&mut self) -> bool {
+        let Some(mark) = self.mark else {
+            return false;
+        };
+        let (_, head) = self.selection();
+        self.mark = Some(head);
+        self.put_selection(head, mark);
+        true
+    }
+
+    /// The selection cut: the edit applied as one undo step, the caret where it was; the text it took.
+    /// `None` when nothing is selected.
+    pub fn kill_region(&mut self) -> Option<String> {
+        let text = self.selected_text()?;
+        let (anchor, head) = self.selection();
+        let (start, end) = if anchor <= head { (anchor, head) } else { (head, anchor) };
+        self.apply_own(&[Edit::new(start, end, "")]);
+        self.mark = None;
+        self.put_selection(start, start);
+        Some(text)
+    }
+
+    /// A text command run in this file (the tab is `tab` columns, a paragraph is filled to `fill_column`):
+    /// its edits applied as one undo step, the selection and the view where it put them. `None` when it did
+    /// nothing.
+    pub fn run_text(&mut self, command: TextCommand, tab: usize, fill_column: usize) -> Option<textops::Done> {
+        let (mut anchor, head) = self.selection();
+        // A click or typing since the mark was set left the mark behind: it is dropped.
+        if self.mark.is_some_and(|m| anchor != m && anchor == head) {
+            self.mark = None;
+        }
+        let extend = self.mark.is_some() && command.is_motion();
+        if extend {
+            anchor = self.mark.unwrap_or(anchor);
+        }
+        let count = self.line_count as usize;
+        let comment = textops::comment_for(&self.name);
+        let tabs = textops::tabs_for(&self.name);
+        let fill_plain = textops::fill_plain_for(&self.name);
+        let done = self
+            .with_text(|t| {
+                let buffer = &t.buffer;
+                let ctx = textops::Ctx {
+                    lines: &|i| buffer.line(i),
+                    count,
+                    tab,
+                    tabs,
+                    comment,
+                    fill_column,
+                    fill_plain,
+                };
+                textops::run(command, &ctx, anchor, head, extend)
+            })
+            .flatten()?;
+        if !done.edits.is_empty() {
+            self.apply_own(&done.edits);
+        }
+        if !command.is_motion() {
+            self.mark = None;
+        }
+        self.put_selection(done.anchor, done.head);
+        Some(done)
+    }
+
+    /// Every tab of the file turned into spaces (before a save), the caret where its text is now; whether
+    /// anything changed. A file of a language that is indented with tabs is left as it is.
+    pub fn untabify(&mut self, tab: usize) -> bool {
+        if textops::tabs_for(&self.name) {
+            return false;
+        }
+        let count = self.line_count as usize;
+        let edits = self
+            .with_text(|t| {
+                let buffer = &t.buffer;
+                textops::untabify(&|i| buffer.line(i), count, tab).0
+            })
+            .unwrap_or_default();
+        if edits.is_empty() {
+            return false;
+        }
+        let (anchor, head) = self.selection();
+        let moved = |at: Pos| {
+            let line = self.with_text(|t| t.buffer.line(at.line)).unwrap_or_default();
+            let end = at.column.min(line.len());
+            let end = (0..=end).rev().find(|i| line.is_char_boundary(*i)).unwrap_or(0);
+            Pos::new(at.line, textops::untabify_line(&line[..end], tab).len())
+        };
+        let (anchor, head) = (moved(anchor), moved(head));
+        self.apply_own(&edits);
+        self.put_selection(anchor, head);
         true
     }
 
@@ -343,11 +509,12 @@ pub struct TaskState {
     pub loaded: bool,
 }
 
-/// The bottom panel's tabs (Terminal, Problems, Output).
+/// The bottom panel's tabs (Terminal, Compile, Problems, Output).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PanelTab {
     #[default]
     Terminal,
+    Compile,
     Problems,
     Output,
 }
@@ -392,6 +559,8 @@ pub enum PaletteKind {
     /// The command palette (Mod+Shift+P, or `>` typed into quick open):
     /// every command of the window.
     Commands,
+    /// The open files, the one used last first (switch buffer).
+    Buffers,
 }
 
 /// The palette over the window and what was typed into it.
@@ -430,9 +599,27 @@ pub struct FolderSearch {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Files whose matches are folded away in the list.
     pub folded: BTreeSet<String>,
+    /// The match the keys of the list of places are at (`next-error` through a search).
+    pub cursor: Option<usize>,
 }
 
 impl FolderSearch {
+    /// The matches as a list of places the keys step through: the file (a workspace key), the line and the
+    /// column of each, the first [`crate::compile::MAX_ITEMS`] of them.
+    #[must_use]
+    pub fn places(&self) -> crate::compile::Results {
+        let items = self.results.iter().flat_map(|file| {
+            file.hits.iter().map(|hit| crate::compile::Item {
+                file: file.key.clone(),
+                line: hit.line,
+                column: hit.start,
+                level: crate::compile::Level::Info,
+                text: hit.preview.clone(),
+            })
+        });
+        crate::compile::Results::from_items(items, self.cursor)
+    }
+
     /// Every match of every file.
     #[must_use]
     pub fn hit_count(&self) -> usize {
@@ -474,6 +661,81 @@ impl FolderSearch {
             ],
         )
     }
+}
+
+/// The settings value that keeps the keys: `standard` or `emacs`.
+pub const KEYMAP_KEY: &str = "keymap";
+/// The settings value that says what `Meta` is on a Mac: `command` or `option`.
+pub const META_KEY: &str = "meta_key";
+/// The settings value that clears the files of tabs before they are saved: `true` or `false`.
+pub const UNTABIFY_KEY: &str = "untabify_on_save";
+/// The settings value that formats a file with the formatter of its language before it is saved: `true` or
+/// `false` (off unless the user turns it on).
+pub const FORMAT_ON_SAVE_KEY: &str = "format_on_save";
+/// The settings value that says the column a paragraph is filled to.
+pub const FILL_COLUMN_KEY: &str = "fill_column";
+/// The least and the most columns a paragraph is filled to (a number outside is cut to it).
+pub const FILL_COLUMN_MIN: usize = 20;
+pub const FILL_COLUMN_MAX: usize = 400;
+
+/// A formatter running for a file.
+#[derive(Debug, Clone)]
+pub struct FormatJob {
+    pub generation: u64,
+    /// The file (its `ident`) and its name for the words.
+    pub ident: String,
+    pub name: String,
+    /// The depth of the file's undo history when its text was handed over: a file that changed since is not
+    /// given the answer.
+    pub depth: usize,
+    /// The file is written when the formatter is done (format on save).
+    pub then_save: bool,
+}
+
+/// The formatters at work.
+#[derive(Debug, Default)]
+pub struct FormatState {
+    pub next: u64,
+    pub jobs: Vec<FormatJob>,
+    /// Files a format-then-save has just formatted: the save that follows does not format them again.
+    pub done: Vec<String>,
+}
+
+/// What the last kill put on the clipboard (a kill after a kill adds to it).
+#[derive(Debug, Default)]
+pub struct Kill {
+    /// The text of the run of kills so far.
+    pub text: String,
+    /// The last key was a kill.
+    pub chain: bool,
+    /// The key now is the next after a kill: its own kill adds to `text`.
+    pub was_chained: bool,
+}
+
+/// A session being opened again: where each file's caret goes once it is read, and the tab to bring to the
+/// front.
+#[derive(Debug, Default)]
+pub struct Restore {
+    /// The caret of each file not yet open, by its [`Doc::ident`].
+    pub positions: std::collections::HashMap<String, Pos>,
+    /// The tab to bring to the front: a file's ident.
+    pub active: Option<String>,
+    /// The session of the last run, until the window exists and opens it.
+    pub wanted: Option<Session>,
+}
+
+/// How the session is kept: what is in the settings, what the window shows now, and for how long it has stayed
+/// that way (a write waits for the user to stop moving).
+#[derive(Debug, Default)]
+pub struct SessionKeeping {
+    /// Whether the session is kept at all (a phone, the sample and a named folder or file do not keep it).
+    pub on: bool,
+    /// What the settings hold.
+    pub saved: String,
+    /// What the window showed at the last tick.
+    pub seen: String,
+    /// The ticks it has shown that.
+    pub stable: u32,
 }
 
 /// Everything the window shows.
@@ -526,11 +788,33 @@ pub struct AppState {
     pub side_ratio: f32,
     /// The folders opened last, newest first (kept in the settings).
     pub recent: Vec<String>,
+    /// The files of the workspace used lately (their keys), the latest first: quick open lists them first.
+    pub recent_files: Vec<String>,
     /// Quick open (Mod+P) or the command palette (Mod+Shift+P) is showing.
     pub palette: Option<Palette>,
     /// Mod+K was pressed: the second key of a chord is awaited (Mod+K
     /// Mod+O opens a folder).
     pub chord: bool,
+    /// The keys of the keymap in force (the preset the settings name, the user's `keymap.json` over it).
+    pub keymap: Keymap,
+    /// What `Meta` is on a Mac, as the settings say.
+    pub meta_key: MetaKey,
+    /// The user's bindings (`keymap.json`): chord and command id.
+    pub user_keys: Vec<(String, String)>,
+    /// The strokes of a chord pressed so far (`Ctrl+C` of `Ctrl+C Ctrl+B`).
+    pub pending: Vec<String>,
+    /// The kills' run.
+    pub kill: Kill,
+    /// A session being opened again.
+    pub restore: Restore,
+    /// The compile loop: the run in the panel, the places it found.
+    pub compile: crate::compile::State,
+    /// The formatters at work.
+    pub format: FormatState,
+    /// The keys that step through places (F9 to F11) go through the last search, not the last run.
+    pub walk_search: bool,
+    /// The session kept in the settings.
+    pub keeping: SessionKeeping,
     /// The workspace's files (keys) for quick open.
     pub index: Vec<String>,
     pub index_state: IndexState,
@@ -584,8 +868,18 @@ impl AppState {
             side_visible: true,
             side_ratio: 0.22,
             recent: Vec::new(),
+            recent_files: Vec::new(),
             palette: None,
             chord: false,
+            keymap: Keymap::new(Preset::Standard, cfg!(target_os = "macos"), MetaKey::default(), &[]),
+            meta_key: MetaKey::default(),
+            user_keys: Vec::new(),
+            pending: Vec::new(),
+            kill: Kill::default(),
+            restore: Restore::default(),
+            compile: crate::compile::State::default(),
+            walk_search: false,
+            keeping: SessionKeeping::default(),
             index: Vec::new(),
             index_state: IndexState::None,
             panel: Panel::default(),
@@ -598,6 +892,90 @@ impl AppState {
             insets: azul_appkit::insets::Insets::default(),
             next_id: 1,
         }
+    }
+
+    /// The value of the app's setting `key`, `None` when the settings do not name it.
+    #[must_use]
+    pub fn setting(&self, key: &str) -> Option<String> {
+        let mut kit = self.kit.clone();
+        let k = kit.downcast_ref::<azul_appkit::ui::Kit>()?;
+        let value = k.settings.get(key).map(str::to_string);
+        value
+    }
+
+    /// The keys of the settings: which preset, and what `Meta` is on a Mac.
+    #[must_use]
+    pub fn keymap_choice(&self) -> (Preset, MetaKey) {
+        (
+            self.setting(KEYMAP_KEY).map(|v| Preset::from_id(&v)).unwrap_or_default(),
+            self.setting(META_KEY).map(|v| MetaKey::from_id(&v)).unwrap_or_default(),
+        )
+    }
+
+    /// The keymap made again when the settings name another preset or another `Meta`; whether it was.
+    pub fn sync_keymap(&mut self) -> bool {
+        let (preset, meta) = self.keymap_choice();
+        if preset == self.keymap.preset() && meta == self.meta_key {
+            return false;
+        }
+        self.meta_key = meta;
+        self.remake_keymap(preset);
+        true
+    }
+
+    /// The keymap of `preset` made again, the user's bindings over it.
+    pub fn remake_keymap(&mut self, preset: Preset) {
+        self.keymap = Keymap::new(preset, cfg!(target_os = "macos"), self.meta_key, &self.user_keys);
+        self.pending.clear();
+    }
+
+    /// Whether the files are cleared of tabs before they are saved: the setting, else on in the Emacs keys
+    /// (the owner's habit) and off in the standard ones.
+    #[must_use]
+    pub fn untabify_on_save(&self) -> bool {
+        match self.setting(UNTABIFY_KEY).as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => self.keymap.preset() == Preset::Emacs,
+        }
+    }
+
+    /// Whether a file is formatted before it is saved (the setting; off by default).
+    #[must_use]
+    pub fn format_on_save(&self) -> bool {
+        self.setting(FORMAT_ON_SAVE_KEY).as_deref() == Some("true")
+    }
+
+    /// The column a paragraph is filled to: the setting, between [`FILL_COLUMN_MIN`] and [`FILL_COLUMN_MAX`].
+    #[must_use]
+    pub fn fill_column(&self) -> usize {
+        self.setting(FILL_COLUMN_KEY)
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(textops::FILL_COLUMN, |n| n.clamp(FILL_COLUMN_MIN, FILL_COLUMN_MAX))
+    }
+
+    /// What is open now, as the session keeps it: the folder, the files of the user's (not the sample's, which
+    /// is written by the app itself) in the tabs' order with their carets, the tab in front.
+    #[must_use]
+    pub fn session(&self) -> Session {
+        let folder = self.workspace.as_ref().filter(|w| !w.root.data_tree).map(|w| w.root.folder().display().to_string());
+        let mut files = Vec::new();
+        let mut active = 0;
+        for (index, doc) in self.tabs.docs.iter().enumerate() {
+            if doc.root.data_tree || files.len() >= session::MAX_FILES {
+                continue;
+            }
+            if index == self.tabs.active {
+                active = files.len();
+            }
+            let head = doc.view.primary().head;
+            files.push(session::Entry {
+                path: doc.root.folder().join(&doc.key).display().to_string(),
+                line: head.line as usize,
+                column: head.column as usize,
+            });
+        }
+        Session { folder, files, active, recent: self.recent_files.iter().take(session::MAX_RECENT).cloned().collect() }
     }
 
     /// A fresh document id.
@@ -640,7 +1018,28 @@ impl AppState {
             .as_ref()
             .filter(|p| p.kind == PaletteKind::Files)
             .map_or("", |p| p.query.as_str());
-        quick_matches(&self.index, query, QUICK_MAX)
+        quick_matches_recent(&self.index, query, QUICK_MAX, &self.recent_files)
+    }
+
+    /// The file in front noted as the one used last (the workspace's own files only).
+    pub fn note_front_file(&mut self) {
+        let Some(root) = self.workspace.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let Some(key) = self.tabs.active().filter(|d| d.root == root).map(|d| d.key.clone()) else {
+            return;
+        };
+        touch_recent(&mut self.recent_files, &key);
+    }
+
+    /// The open files as the buffer list shows them: indices into the tabs, the file used last first, the
+    /// ones not used since the start in the order of their tabs.
+    #[must_use]
+    pub fn buffers(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.tabs.docs.len()).collect();
+        let rank = |i: &usize| self.recent_files.iter().position(|k| *k == self.tabs.docs[*i].key).unwrap_or(usize::MAX);
+        order.sort_by_key(rank);
+        order
     }
 
     /// The folder on disk the workspace is (the sample's folder in the data
@@ -659,7 +1058,7 @@ impl AppState {
     /// A save is in flight.
     #[must_use]
     pub fn is_saving(&self) -> bool {
-        !self.saving.is_empty()
+        !self.saving.is_empty() || self.format.jobs.iter().any(|j| j.then_save)
     }
 
     /// The find bar's matches computed again for the file in front, the
@@ -766,3 +1165,7 @@ impl AppState {
 #[cfg(test)]
 #[path = "app_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "app_text_test.rs"]
+mod text_tests;

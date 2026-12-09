@@ -36,6 +36,11 @@ fn open_recent(data: &mut RefAny, info: &mut CallbackInfo, index: usize) -> Upda
     ui::with_state(data, info, |st, info, app| commands::open_recent(st, info, app, index))
 }
 
+/// The callback of a command the menu bar has no item for (the palette and the keys run it).
+extern "C" fn on_not_in_menu(_data: RefAny, _info: CallbackInfo) -> Update {
+    Update::DoNothing
+}
+
 /// One callback per command: `fn(app, info)` running it.
 macro_rules! action_callbacks {
     ($($name:ident => $action:ident),* $(,)?) => {
@@ -49,6 +54,7 @@ macro_rules! action_callbacks {
         fn callback_of(action: Action) -> CallbackType {
             match action {
                 $(Action::$action => $name,)*
+                _ => on_not_in_menu,
             }
         }
     };
