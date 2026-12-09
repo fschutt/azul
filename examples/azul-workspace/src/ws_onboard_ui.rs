@@ -21,7 +21,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
     ws_certificate, ws_dns,
-    ws_look::{self, button, code, controls, dot, field, heading, idle_button, muted, plain, pressable, primary, primary_text},
+    ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, pressable, primary, primary_text},
     ws_onboard::{self, Quick},
     ws_servers, ws_sheet, Manager,
 };
@@ -115,6 +115,39 @@ pub(crate) fn quick_line(m: &Manager) -> Option<Dom> {
     }
 }
 
+/// The one question at the foot of a page: two answers to press, and one kind line once one is
+/// pressed. The page goes on whatever the answer is.
+fn question_card(ws: &Ws, app: &RefAny, page: Page) -> Dom {
+    let Some(question) = ws_onboard::question_of(page) else { return pieces::column("", Vec::new()) };
+    let answer = |which: usize| {
+        let on = ws.onboard.picked == Some(which);
+        let ring = if on { "2px solid #3a5aaa" } else { "2px solid rgba(127, 127, 127, 0.7)" };
+        let dot_css = format!("width: 16px; height: 16px; border-radius: 8px; border: {ring}; padding: 3px; flex-shrink: 0;");
+        let inner = if on { "width: 10px; height: 10px; border-radius: 5px; background: #3a5aaa;" } else { "width: 10px; height: 10px;" };
+        let text = t(question.answers[which]);
+        let row = pieces::flex_row(
+            "gap: 10px; align-items: center; padding: 4px 0px;",
+            vec![pieces::block(&dot_css, pieces::column(inner, Vec::new())), plain(&text)],
+        );
+        pressable(app, row, &text, Act::PickAnswer(which)).with_id(format!("workspace-ob-answer-{which}").as_str())
+    };
+    let mut rows = vec![
+        pieces::block("font-size: 12px; font-weight: bold; color: #3a5aaa;", pieces::text(t("azworkspace-ob-question-label"))),
+        pieces::block("font-weight: bold;", pieces::text(t(question.question))),
+        answer(0),
+        answer(1),
+    ];
+    if let Some(which) = ws.onboard.picked {
+        let mark = if which == 0 { dot(Level::Ok) } else { grey_dot() };
+        rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![mark, plain(&t(question.lines[which]))]).with_id("workspace-ob-answer-line"));
+    }
+    pieces::column(
+        "gap: 4px; padding: 12px 16px; border-radius: 9px; border: 1px solid rgba(58, 90, 170, 0.4); background: rgba(58, 90, 170, 0.08); flex-shrink: 0;",
+        rows,
+    )
+    .with_id("workspace-ob-question")
+}
+
 /// The page with its title, its sentence, what it holds and the buttons under it.
 fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
     let ws = &m.ws;
@@ -162,8 +195,18 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                 option(Goal::Look, "azworkspace-ob-goal-look", "azworkspace-ob-goal-look-note", "workspace-ob-goal-look"),
             ]
         }
-        Page::Storage => vec![storage::section(m, app)],
-        Page::WebAddress => crate::ws_picker::content(m, app),
+        Page::Storage => {
+            // the same margin as the fields above it
+            let question = pieces::column("padding: 0px 16px 12px 16px; flex-shrink: 0;", vec![question_card(ws, app, page)]);
+            vec![storage::section(m, app), question]
+        }
+        Page::WebAddress => {
+            let mut rows = crate::ws_picker::content(m, app);
+            if ws.onboard.picker.mode == crate::ws_picker::Mode::List {
+                rows.push(question_card(ws, app, page));
+            }
+            rows
+        }
         Page::Server => vec![
             field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
             field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
@@ -175,6 +218,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         Page::Key => {
             let mut rows = vec![ws_servers::key_part(ws, app)];
             rows.extend(quick_line(m));
+            rows.push(question_card(ws, app, page));
             rows
         }
         Page::Fingerprint => match &ws.sheet {

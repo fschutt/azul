@@ -18,9 +18,52 @@ pub(crate) enum Quick {
     Problem(Words),
 }
 
+/// The one question at the foot of a page (storage, web address, key). It is no quiz and it cannot
+/// fail: the first answer is the right one, and either answer gets one kind line. It is there so
+/// the user stops and reads. All keys are words of the page.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Question {
+    pub(crate) page: Page,
+    pub(crate) question: &'static str,
+    /// The right answer first, the other one second.
+    pub(crate) answers: [&'static str; 2],
+    /// The line for the right answer, and the line for the other one.
+    pub(crate) lines: [&'static str; 2],
+}
+
+/// The three questions.
+pub(crate) static QUESTIONS: [Question; 3] = [
+    Question {
+        page: Page::Storage,
+        question: "azworkspace-ob-question-storage",
+        answers: ["azworkspace-ob-question-storage-a1", "azworkspace-ob-question-storage-a2"],
+        lines: ["azworkspace-ob-question-storage-right", "azworkspace-ob-question-storage-wrong"],
+    },
+    Question {
+        page: Page::WebAddress,
+        question: "azworkspace-ob-question-address",
+        answers: ["azworkspace-ob-question-address-a1", "azworkspace-ob-question-address-a2"],
+        lines: ["azworkspace-ob-question-address-right", "azworkspace-ob-question-address-wrong"],
+    },
+    Question {
+        page: Page::Key,
+        question: "azworkspace-ob-question-key",
+        answers: ["azworkspace-ob-question-key-a1", "azworkspace-ob-question-key-a2"],
+        lines: ["azworkspace-ob-question-key-right", "azworkspace-ob-question-key-wrong"],
+    },
+];
+
+/// The question of `page`, if it has one.
+#[must_use]
+pub(crate) fn question_of(page: Page) -> Option<&'static Question> {
+    QUESTIONS.iter().find(|question| question.page == page)
+}
+
 /// What the window knows of the first setup while it runs.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Transient {
+    /// Which answer of the page's question was pressed (0 the right one, 1 the other), if any.
+    pub(crate) picked: Option<usize>,
     pub(crate) quick: Quick,
     /// "Who looks after your domain?": what page 4 found and which way it is on.
     pub(crate) picker: crate::ws_picker::Picker,

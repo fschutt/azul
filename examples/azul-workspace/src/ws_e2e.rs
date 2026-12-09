@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 62] = [
+pub(crate) static SCENES: [&str; 65] = [
     "overview",
     "servers",
     "server-detail",
@@ -88,13 +88,16 @@ pub(crate) static SCENES: [&str; 62] = [
     "onboarding-1",
     "onboarding-2",
     "onboarding-3",
+    "onboarding-3-answered",
     "onboarding-4",
+    "onboarding-4-answered",
     "onboarding-4-list",
     "onboarding-4-unknown",
     "onboarding-4-name",
     "onboarding-4-waiting",
     "onboarding-5",
     "onboarding-6",
+    "onboarding-6-answered",
     "onboarding-7",
     "onboarding-8",
     "onboarding-9",
@@ -682,6 +685,17 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Bought("my-mail.org".to_string()));
             press(ws, Act::WaitLook);
         }
+        "onboarding-3-answered" | "onboarding-4-answered" | "onboarding-6-answered" => {
+            // the question at the foot of the page, answered: the right answer, and on the key
+            // page the other one (it gets a kind line too)
+            let page = match name {
+                "onboarding-3-answered" => Page::Storage,
+                "onboarding-4-answered" => Page::WebAddress,
+                _ => Page::Key,
+            };
+            onboarding_at(ws, page);
+            press(ws, Act::PickAnswer(usize::from(page == Page::Key)));
+        }
         "onboarding-welcome-back" => {
             onboarding_at(ws, Page::Fingerprint);
             ws.sheet = Sheet::None;
@@ -747,6 +761,11 @@ pub(crate) fn state_json(ws: &Ws) -> String {
             Some(crate::ws_picker::Pick::Advanced) => "advanced",
             None => "none",
         },
+        "answer": match ws.onboard.picked {
+            Some(0) => "right",
+            Some(_) => "other",
+            None => "none",
+        },
         "names_checked": ws.onboard.picker.names.len(),
         "versions_looked": ws.versions.len(),
         "sync_looked": ws.sync.looks.len(),
@@ -781,7 +800,7 @@ static OPS: [Op; 3] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, names_checked, versions_looked, newest_known, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
 ];

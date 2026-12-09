@@ -84,6 +84,14 @@ Page 4 of the first setup on a desktop window (1280 x 800, flora), who looks aft
 4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
 
+## workspace_desktop_quick
+
+The quick check of the first setup on a desktop window (1280 x 800, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
+
+1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
+2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
+3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
+
 ## workspace_desktop_cloudflare
 
 A domain whose names are kept at Cloudflare, on a desktop window (1280 x 800, flora), with no signing service (as a first release has it): the page asks for a key that may change the DNS of this one domain (the field shows bullets), Check the key, Add the lines, and Show me the lines instead. Then the answer: a line of the user's own that is in the way is left alone and named, with Replace them; and the lines written and read back.
@@ -209,6 +217,14 @@ Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who
 3. A company the app does not know: the name servers are shown, nothing is guessed, the lines are copied by hand
 4. I do not have a domain yet: four names checked with the answers, the newest one open with the sellers' buttons
 5. Waiting for the name: what the last look found, Look now, and Back to the list
+
+## workspace_phone_quick
+
+The quick check of the first setup on the phone's layout (Pixel 8, 412 x 915, flora): at the foot of the storage page, the web address page and the key page one question with two answers. It is no quiz and it cannot fail. The right answer gets a green mark and a line that says so, the other one gets a kind line that gives the answer, and the page goes on either way. It is there so the user stops and reads.
+
+1. Storage: if you skip this, where is your mail? The right answer is pressed, and the line says you can add storage later in Settings
+2. Web address: which part of ben@shop.example is the web address? The right answer is pressed
+3. Key: is the public half a secret? The other answer is pressed, and the kind line says what is true
 
 ## workspace_phone_cloudflare
 

@@ -38,3 +38,31 @@ fn the_pages_say_it_in_english_and_in_german_without_a_key_left_over() {
     }
     let _language = set_locale("en-US");
 }
+
+#[test]
+fn the_storage_page_the_address_page_and_the_key_page_ask_one_question_each() {
+    for page in Page::ALL {
+        let asks = question_of(page).is_some();
+        assert_eq!(asks, matches!(page, Page::Storage | Page::WebAddress | Page::Key), "{page:?}");
+    }
+    assert_eq!(QUESTIONS.len(), 3);
+}
+
+#[test]
+fn a_question_has_words_in_english_and_in_german() {
+    use azul_appkit::l10n::{set_locale, t};
+    let _words = crate::l10n::in_english();
+    let keys = |q: &Question| [q.question, q.answers[0], q.answers[1], q.lines[0], q.lines[1]];
+    for question in &QUESTIONS {
+        for key in keys(question) {
+            assert_ne!(t(key), key, "{key} has no English words");
+        }
+    }
+    let _language = set_locale("de-DE");
+    for question in &QUESTIONS {
+        for key in keys(question) {
+            assert_ne!(t(key), key, "{key} has no German words");
+        }
+    }
+    let _language = set_locale("en-US");
+}

@@ -134,3 +134,13 @@ fn the_sync_scenes_show_the_four_states_of_the_copy() {
     scene(&mut ws, "mail-sync").expect("a scene");
     assert_eq!(ws.sync.settings.len(), 1, "the old mail of the first mailbox was decided");
 }
+
+#[test]
+fn the_question_scenes_show_the_answer_that_was_pressed() {
+    for (name, page, answer) in [("onboarding-3-answered", Page::Storage, 0), ("onboarding-4-answered", Page::WebAddress, 0), ("onboarding-6-answered", Page::Key, 1)] {
+        let mut ws = window();
+        scene(&mut ws, name).expect("a scene");
+        assert_eq!(ws.workspace.onboarding.page, page, "{name}");
+        assert_eq!(ws.onboard.picked, Some(answer), "{name}");
+    }
+}

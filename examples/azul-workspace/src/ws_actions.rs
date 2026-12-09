@@ -116,6 +116,8 @@ pub(crate) enum Act {
     Choose(Goal),
     /// "Look it up": who keeps the DNS of the web address, and who sold it.
     QuickAddress,
+    /// An answer of the question at the foot of a page (0 the right one, 1 the other).
+    PickAnswer(usize),
     /// A company of the list, or "I manage my DNS myself".
     Pick(Pick),
     /// "I do not have a domain yet".
@@ -687,6 +689,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 work(ws, "azworkspace-busy-who", WsJob::Identify { typed, services }, &mut out);
             }
         }
+        Act::PickAnswer(which) => ws.onboard.picked = (which < 2).then_some(which),
         Act::Pick(pick) => ws.onboard.picker.pick = Some(pick),
         Act::NoDomain => {
             ws.onboard.picker.mode = Mode::NoDomain;
@@ -816,9 +819,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
     }
-    // what a quick check said belongs to its page: another page starts without it
+    // what a quick check said and the answer to the question belong to their page: another page
+    // starts without them
     if ws.workspace.onboarding.page != page_before {
         ws.onboard.quick = crate::ws_onboard::Quick::Idle;
+        ws.onboard.picked = None;
     }
     out
 }
