@@ -211,6 +211,15 @@ pub(crate) fn to_look_at(lines: &[Line]) -> usize {
     lines.iter().filter(|l| l.level != Level::Ok).count()
 }
 
+/// The line that explains the status of the mail best: the worst of the lines about the mail (the
+/// servers, the names, the mail itself; not the updates), the first of them when several are as
+/// bad. `None` when there is nothing to complain about.
+pub(crate) fn worst_for_mail(lines: &[Line]) -> Option<&Line> {
+    let about_mail = || lines.iter().filter(|l| l.place != Place::Updates && l.level != Level::Ok);
+    let level = about_mail().map(|l| l.level).max()?;
+    about_mail().find(|l| l.level == level)
+}
+
 /// How the mail setup stands, in one word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MailState {

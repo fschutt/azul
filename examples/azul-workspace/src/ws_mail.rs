@@ -26,9 +26,9 @@ use crate::{
 /// The page of the open view.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     match m.ws.view() {
-        View::Setup => setup(m, app),
+        View::Setup => setup(m, app, lines),
         View::Health => health(m, app, lines),
-        _ => mailboxes(m, app),
+        _ => mailboxes(m, app, lines),
     }
 }
 
@@ -51,22 +51,32 @@ fn state_level(state: MailState) -> Level {
     }
 }
 
-/// The card on top: does the mail work.
-fn status_card(m: &Manager) -> Dom {
+/// The card on top: does the mail work, and when it does not, the one thing that explains it with
+/// its fix. The rest is in Health.
+fn status_card(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let state = mail_state(&m.ws.workspace);
-    card(
-        "workspace-mail-state",
-        vec![pieces::flex_row(
-            "gap: 10px;",
-            vec![dot(state_level(state)), pieces::block("font-weight: bold; font-size: 16px;", pieces::text(t(state.words())))],
-        )],
-    )
+    let mut rows = vec![pieces::flex_row(
+        "gap: 10px;",
+        vec![dot(state_level(state)), pieces::block("font-weight: bold; font-size: 16px;", pieces::text(t(state.words())))],
+    )];
+    if state != MailState::Works {
+        if let Some(line) = ws_lines::worst_for_mail(lines) {
+            let words = ws_look::say(&line.words);
+            let text = if line.source.is_empty() { words } else { format!("{}: {words}", line.source) };
+            let mut reason = vec![pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(text)).with_id("workspace-mail-reason")];
+            if let Some(label) = line.fix.and_then(ws_lines::fix_label) {
+                reason.push(button(app, label, "workspace-mail-reason-fix", Act::Fix(line.id.clone())));
+            }
+            rows.push(pieces::flex_row("gap: 10px; flex-wrap: wrap;", reason));
+        }
+    }
+    card("workspace-mail-state", rows)
 }
 
 /// The people and their mailboxes, and the card that adds one.
-fn mailboxes(m: &Manager, app: &RefAny) -> Dom {
+fn mailboxes(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let ws = &m.ws;
-    let mut children = vec![status_card(m)];
+    let mut children = vec![status_card(m, app, lines)];
     if ws.workspace.people.is_empty() {
         children.push(muted(&t("azworkspace-people-none")));
     }
@@ -108,8 +118,8 @@ fn step_section(name: &str) -> Section {
 }
 
 /// The steps to mail that works, in the order they are done.
-fn setup(m: &Manager, app: &RefAny) -> Dom {
-    let mut children = vec![status_card(m)];
+fn setup(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
+    let mut children = vec![status_card(m, app, lines)];
     let mut rows = Vec::new();
     for (i, step) in setup_steps(&m.ws.workspace).iter().enumerate() {
         let mark = match step.state {

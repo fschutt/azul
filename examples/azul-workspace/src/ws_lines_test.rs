@@ -121,3 +121,22 @@ fn a_fix_the_server_company_makes_has_no_button() {
     assert!(fix_label(Fix::RestartService).is_some());
     assert!(fix_label(Fix::AddDnsRecords).is_some());
 }
+
+#[test]
+fn the_status_of_the_mail_is_explained_by_the_worst_line_about_the_mail_and_never_by_an_update() {
+    assert!(worst_for_mail(&[]).is_none());
+    let mut ws = sample();
+    ws.servers[0].checks = vec![
+        Check::new("certificate", Level::Warn, Words::new("azworkspace-check-certificate-expiring")),
+        Check::new("service", Level::Fail, Words::new("azworkspace-check-service-stopped").arg("state", "failed")).fixed_by(Fix::RestartService),
+    ];
+    let found = lines(&ws, 4);
+    assert!(found.iter().any(|l| l.place == Place::Updates), "the updates are a line");
+    let worst = worst_for_mail(&found).expect("a line");
+    assert_eq!(worst.level, Level::Fail);
+    assert_eq!(worst.fix, Some(Fix::RestartService));
+    // when only an update waits there is nothing to explain
+    let only_updates = lines(&sample(), 4);
+    assert!(!only_updates.is_empty());
+    assert!(worst_for_mail(&only_updates).is_none());
+}

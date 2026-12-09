@@ -49,7 +49,7 @@ The page for a domain you manage yourself, on a desktop window (1280 x 800, flor
 
 The Mail section on a desktop window (1280 x 800, flora): the people with their address and whether the mailbox is made (a mailbox that is not made has Make the mailbox, one that is made has New password), the steps to mail that works (the next one marked), and the health of the mail server.
 
-1. Mailboxes: the people, the one whose mailbox is not made yet marked, and Add a person
+1. Mailboxes: the status with the one thing that explains it, the people, the one whose mailbox is not made yet marked, and Add a person
 2. Set up: the steps in order, the finished ones done, the next one marked with its button
 3. Health: what is fine and what needs a change on the mail server
 
@@ -183,7 +183,7 @@ The page for a domain you manage yourself, on the phone's layout (Pixel 8, 412 x
 
 The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people with their address and whether the mailbox is made (a mailbox that is not made has Make the mailbox, one that is made has New password), the steps to mail that works (the next one marked), and the health of the mail server.
 
-1. Mailboxes: the people, the one whose mailbox is not made yet marked, and Add a person
+1. Mailboxes: the status with the one thing that explains it, the people, the one whose mailbox is not made yet marked, and Add a person
 2. Set up: the steps in order, the finished ones done, the next one marked with its button
 3. Health: what is fine and what needs a change on the mail server
 

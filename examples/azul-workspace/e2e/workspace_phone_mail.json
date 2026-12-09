@@ -71,6 +71,10 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-mail-reason"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-person-add"
       },
       {
@@ -91,7 +95,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Mailboxes: the people, the one whose mailbox is not made yet marked, and Add a person"
+        "text": "SHOT Mailboxes: the status with the one thing that explains it, the people, the one whose mailbox is not made yet marked, and Add a person"
       },
       {
         "op": "take_screenshot"
