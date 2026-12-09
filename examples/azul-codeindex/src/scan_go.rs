@@ -639,9 +639,12 @@ impl<'a> G<'a> {
                 }
                 return;
             }
-            // an embedded interface: `io.Reader`; type sets (`~int | ~string`) are not names
-            if self.t[first].kind == T::Ident && toks.iter().all(|k| self.t[*k].kind == T::Ident || self.p(*k, b'.')) {
-                self.embedded(&toks, parent);
+            // an embedded interface: `io.Reader`, `Lister[T]`, `pkg.Queue[T]`, the type element `*T`;
+            // unions and `~T` are not names
+            let star = self.p(first, b'*');
+            let names = if star { &toks[1..] } else { &toks[..] };
+            if self.is_embedded_name(names) {
+                self.embedded(names, parent);
             }
             return;
         }
@@ -693,6 +696,30 @@ impl<'a> G<'a> {
                 self.out.items[idx].sig_end = end;
             }
         }
+    }
+
+    /// `a.b.Type` or `a.b.Type[args]` and nothing else: the tokens of an embedded interface or type element.
+    fn is_embedded_name(&mut self, toks: &[usize]) -> bool {
+        let mut m = 0;
+        while m < toks.len() && self.t[toks[m]].kind == T::Ident {
+            if m + 1 < toks.len() && self.p(toks[m + 1], b'.') {
+                m += 2;
+            } else {
+                m += 1;
+                break;
+            }
+        }
+        if m == 0 || m > toks.len() || self.t[toks[m - 1]].kind != T::Ident {
+            return false;
+        }
+        if m == toks.len() {
+            return true;
+        }
+        if !self.p(toks[m], b'[') {
+            return false;
+        }
+        let close = self.skip_group(toks[m]);
+        toks[m..].iter().all(|k| *k < close)
     }
 
     /// An embedded field: the tokens are `[*] a.b.Type [tag]`; the field is named by the last identifier.

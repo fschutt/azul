@@ -150,3 +150,17 @@ fn line_numbers_and_columns() {
     assert_eq!((find(&f, "S").line, find(&f, "S").line_end), (5, 7));
     assert_eq!((find(&f, "A").line, find(&f, "A").name_col), (6, 1));
 }
+
+#[test]
+fn interfaces_embed_generic_types_and_type_elements() {
+    let src = "package p\n\ntype Informer[T any] interface {\n\tcache.SharedIndexInformer\n\tLister[T]\n\tworkqueue.TypedInterface[T]\n\tString() string\n}\n\ntype objectPtr[T any] interface {\n\t*T\n\truntime.Object\n}\n\ntype Number interface {\n\t~int | ~int64\n\tint | string\n}\n";
+    let f = scan(src);
+    let embedded = |parent: &str| -> Vec<String> {
+        let p = f.items.iter().position(|i| f.strings.text(i.name) == parent).expect("parent");
+        f.items.iter().filter(|i| i.parent == p as u32 && i.has(F_EMBEDDED)).map(|i| f.strings.text(i.name)).collect()
+    };
+    assert_eq!(embedded("Informer"), vec!["SharedIndexInformer", "Lister", "TypedInterface"]);
+    assert_eq!(embedded("objectPtr"), vec!["T", "Object"]);
+    assert!(embedded("Number").is_empty());
+    assert_eq!(kids(&f, "Informer").len(), 4);
+}
