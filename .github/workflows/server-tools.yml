@@ -106,6 +106,13 @@ jobs:
           examples/azlin-deliver/build-server-binaries.sh "${args[@]}"
           file server-tools/* | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l server-tools
+          {
+            echo "#### Size of the azdrive program"
+            for f in server-tools/azdrive-*; do
+              bytes="$(wc -c < "$f" | tr -d ' ')"
+              echo "- $(basename "$f"): $bytes bytes ($((bytes / 1024)) KiB)"
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The two units as systemd reads them: the text the program prints, installed on the runner (not started).
       # `verify` checks the syntax and the paths; `security` scores the sandbox of each unit.

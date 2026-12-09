@@ -33,6 +33,15 @@ for target in "${targets[@]}"; do
   done
 done
 
+# The size of the program, so that a jump (a new database tool, a new crate) shows in the log of every build.
+echo "azdrive binary sizes (stripped, static):"
+for target in "${targets[@]}"; do
+  for program in "${programs[@]}"; do
+    bytes="$(wc -c < "$out/$program-$target" | tr -d ' ')"
+    echo "  $program-$target: $bytes bytes ($((bytes / 1024)) KiB)"
+  done
+done
+
 commit="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 python3 - "$out" "$base" "$commit" <<'PY'
 import hashlib, json, os, sys, re
