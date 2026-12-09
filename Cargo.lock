@@ -1396,6 +1396,7 @@ version = "0.1.0"
 dependencies = [
  "azul-crypto",
  "base64 0.22.1",
+ "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
  "zeroize",
