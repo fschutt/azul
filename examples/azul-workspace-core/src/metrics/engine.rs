@@ -15,7 +15,7 @@ use crate::{
         alerts::{self, AlertLine, AlertState, Event, Rule},
         saved::Monitor,
         source::{Collected, Gap},
-        source_server::{self, Backfill, Sampler},
+        source_server::{self, Backfill, Fetched, Sampler},
     },
     ssh::{SshTransport, Target},
     words::Outcome,
@@ -34,6 +34,8 @@ pub struct Engine {
     pub gaps: Vec<Gap>,
     /// The gaps of the servers' own history timers (by server id).
     pub sampler_gaps: BTreeMap<String, Gap>,
+    /// What each server's history timer is doing, as far as it was asked (by server id).
+    pub samplers: BTreeMap<String, Sampler>,
     /// What the store cut or refused, one of each kind.
     pub notes: Vec<Refusal>,
     /// When the sources were looked at last (0: never).
@@ -55,6 +57,7 @@ impl Engine {
             alerts: monitor.alerts.clone(),
             gaps: Vec::new(),
             sampler_gaps: BTreeMap::new(),
+            samplers: BTreeMap::new(),
             notes: Vec::new(),
             looked_at: 0,
             read_until: BTreeMap::new(),
@@ -109,6 +112,12 @@ impl Engine {
     /// Takes a look at the sources into the history, at `now`. The gaps of the look replace those of
     /// the one before.
     pub fn record(&mut self, collected: Collected, now: Time) {
+        self.record_from(collected, now, &[]);
+    }
+
+    /// The same for a look at some of the sources (`looked`, by id): the gaps of the others stay as
+    /// they were. An empty `looked` is a look at all of them.
+    pub fn record_from(&mut self, collected: Collected, now: Time, looked: &[String]) {
         let Collected { samples, gaps } = collected;
         let refused = match &mut self.journal {
             Some(journal) => journal.record(now, &samples),
@@ -117,7 +126,12 @@ impl Engine {
         for refusal in refused {
             self.note(refusal);
         }
-        self.gaps = gaps;
+        if looked.is_empty() {
+            self.gaps = gaps;
+        } else {
+            self.gaps.retain(|g| !looked.contains(&g.source));
+            self.gaps.extend(gaps);
+        }
         self.looked_at = now;
         self.keep_tidy(now);
     }
@@ -150,20 +164,35 @@ impl Engine {
     ///
     /// The server could not be reached.
     pub fn backfill(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str, now: Time) -> Outcome<Backfill> {
-        let since = self.read_until.get(server).copied().unwrap_or(0);
-        let report = source_server::backfill(ssh, target, server, self.store_mut(), since)?;
+        let fetched = source_server::fetch(ssh, target, server, self.since(server))?;
+        Ok(self.absorb(server, &fetched, now))
+    }
+
+    /// Where the next read of the timer of `server` starts.
+    #[must_use]
+    pub fn since(&self, server: &str) -> Time {
+        self.read_until.get(server).copied().unwrap_or(0)
+    }
+
+    /// Puts what a worker fetched from the timer of `server` into the history, and notes whether the
+    /// timer is alive.
+    pub fn absorb(&mut self, server: &str, fetched: &Fetched, now: Time) -> Backfill {
+        let since = self.since(server);
+        let report = source_server::absorb(self.store_mut(), server, fetched);
         if report.newest > since {
             self.read_until.insert(server.to_string(), report.newest);
         }
         match report.sampler {
             Some(state) => self.set_sampler(server, state),
             None => {
-                // the dump was readable: the timer wrote it. It may have stopped since.
-                let stale = report.newest > 0 && now.saturating_sub(report.newest) > crate::metrics::alerts::STALE_AFTER;
+                // the dump was readable: the timer wrote it. It may have stopped since: the newest line
+                // it ever gave us (now or in an earlier read) is not recent
+                let newest = report.newest.max(since);
+                let stale = newest > 0 && now.saturating_sub(newest) > crate::metrics::alerts::STALE_AFTER;
                 self.set_sampler(server, if stale { Sampler::Stale } else { Sampler::Ok });
             }
         }
-        Ok(report)
+        report
     }
 
     /// Asks the server whether its timer is alive.
@@ -179,6 +208,7 @@ impl Engine {
     }
 
     fn set_sampler(&mut self, server: &str, state: Sampler) {
+        self.samplers.insert(server.to_string(), state);
         match source_server::sampler_gap(server, state) {
             Some(gap) => {
                 self.sampler_gaps.insert(server.to_string(), gap);

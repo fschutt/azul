@@ -202,29 +202,61 @@ pub struct Backfill {
 /// The most pages a backfill reads in one go (a page is [`Limits::dump_lines`] lines).
 pub const BACKFILL_PAGES: usize = 8;
 
-/// Reads what the timer on the server wrote since `since` into `store`, every series with the label
-/// `server`. A long history comes in pages: each page starts at the newest time of the one before.
+/// What the timer on a server said, as the text of its pages, not yet put anywhere. A worker reads
+/// it (it waits on the network); the thread that owns the history puts it in with [`absorb`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// The pages, oldest first. Each is the text of one `azdrive monitor dump`.
+    pub pages: Vec<String>,
+    /// Set when the server has no readable timer: the pages are then empty.
+    pub sampler: Option<Sampler>,
+}
+
+/// Asks the server for what its timer wrote since `since` (seconds since 1970). A long history
+/// comes in pages: each page starts at the newest time of the one before.
 ///
 /// # Errors
 ///
 /// The server could not be reached.
-pub fn backfill(ssh: &dyn SshTransport, target: &Target, server: &str, store: &mut Store, since: Time) -> Outcome<Backfill> {
-    let mut report = Backfill::default();
+pub fn fetch(ssh: &dyn SshTransport, target: &Target, server: &str, since: Time) -> Outcome<Fetched> {
+    let mut fetched = Fetched::default();
     let mut from = since;
+    // the pages are read once to find where the next one starts; the text is kept for `absorb`
+    let mut scratch = Store::standard();
     for _ in 0..BACKFILL_PAGES {
         let output = ssh.run(target, &dump_script(from), LOOK_TIMEOUT)?;
         if !output.stdout.contains("AZ-MONITOR=1") {
-            report.sampler = Some(parse_check(&output.stdout));
-            return Ok(report);
+            fetched.sampler = Some(parse_check(&output.stdout));
+            return Ok(fetched);
         }
-        let got: Ingest = ingest(store, &output.stdout, &[("server", server)]);
-        report.lines += got.points + got.buckets;
-        report.skipped += got.skipped;
-        report.newest = report.newest.max(got.newest);
+        let got: Ingest = ingest(&mut scratch, &output.stdout, &[("server", server)]);
+        fetched.pages.push(output.stdout);
         if !got.truncated || got.newest <= from {
             break;
         }
         from = got.newest;
     }
-    Ok(report)
+    Ok(fetched)
+}
+
+/// Puts what [`fetch`] found into `store`, every series with the label `server`.
+pub fn absorb(store: &mut Store, server: &str, fetched: &Fetched) -> Backfill {
+    let mut report = Backfill { sampler: fetched.sampler, ..Backfill::default() };
+    for page in &fetched.pages {
+        let got: Ingest = ingest(store, page, &[("server", server)]);
+        report.lines += got.points + got.buckets;
+        report.skipped += got.skipped;
+        report.newest = report.newest.max(got.newest);
+    }
+    report
+}
+
+/// Reads what the timer on the server wrote since `since` into `store`: [`fetch`], then [`absorb`].
+///
+/// # Errors
+///
+/// The server could not be reached.
+pub fn backfill(ssh: &dyn SshTransport, target: &Target, server: &str, store: &mut Store, since: Time) -> Outcome<Backfill> {
+    let fetched = fetch(ssh, target, server, since)?;
+    Ok(absorb(store, server, &fetched))
 }

@@ -18,6 +18,7 @@
 //! | [`saved`] | what the workspace file keeps, and the edits of dashboards |
 //! | [`engine`] | what the app holds: the history in its file, the alerts, the gaps; record, backfill, judge |
 //! | [`export`] | CSV of one panel, a dashboard as JSON and back |
+//! | [`gather`] | the sources of a workspace, and which are due |
 //! | [`words`] | the words of the refusals of the store |
 //!
 //! The store, the query and the ring file are `azlin-metrics` (also the code of `azdrive monitor`);
@@ -29,6 +30,7 @@ pub mod dashboard;
 pub mod defaults;
 pub mod engine;
 pub mod export;
+pub mod gather;
 pub mod num;
 pub mod rules;
 pub mod saved;
@@ -50,6 +52,8 @@ mod alerts_test;
 mod dashboard_test;
 #[cfg(test)]
 mod export_test;
+#[cfg(test)]
+mod gather_test;
 #[cfg(test)]
 mod saved_test;
 #[cfg(test)]
