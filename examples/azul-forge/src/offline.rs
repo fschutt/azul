@@ -532,3 +532,7 @@ impl Provider for OfflineProvider {
 #[cfg(test)]
 #[path = "offline_test.rs"]
 mod offline_test;
+
+#[cfg(test)]
+#[path = "offline_git_test.rs"]
+mod offline_git_test;
