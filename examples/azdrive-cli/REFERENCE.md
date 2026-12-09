@@ -153,7 +153,7 @@ The image needs the `azdrive` program and the dump tool of the database. The sni
 - WAL and binlog hooks for PostgreSQL and MySQL.
 - ClickHouse, Elasticsearch and etcd as engines. Use `backup command` for them.
 - `restore db mongodb`. Use the `get | mongorestore` line above.
-- `--restore-test` for MySQL, MongoDB and Redis. `backup verify` works for every engine.
+- `backup verify --restore-test`, which restores into a scratch database and checks it. `backup verify` itself works for every engine: it opens every chunk and compares the SHA-256. A test restore by hand is `azdrive restore db ENGINE SET --to NEWNAME`.
 
 ## Test beds
 

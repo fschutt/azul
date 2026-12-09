@@ -41,7 +41,7 @@ Read these before you trust a green run for more than it says.
 - Cron and systemd jobs are started by hand (`systemctl start`, running the line of cron with an empty environment). The beds do not wait
   for the clock.
 - MongoDB has no `restore db`. The bed restores with `azdrive get - | mongorestore --archive`.
-- `--restore-test` is tested for SQLite and PostgreSQL only.
+- There is no `--restore-test` yet. The beds restore into a new database and count the rows themselves.
 - Windows (Task Scheduler) has no bed yet.
 - A GitHub runner has no GUI session. The launchd bed installs a job in the domain of the user that the runner provides. If that
   domain is not there, the bed says so.
