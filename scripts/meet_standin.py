@@ -14,7 +14,7 @@ Ed25519 where it is installed (`pip install cryptography`), and without it nothi
 page, no sweep and no database, and a proof against it says only what the client does against the
 API as written down.
 
-    python3 scripts/meet_standin.py [--port 8790] [--peer-ttl 120] [--log requests.jsonl]
+    python3 scripts/meet_standin.py [--host 0.0.0.0] [--port 8790] [--peer-ttl 120] [--log requests.jsonl]
 
 `GET /__standin/stats` answers the requests counted per route and whether signatures are checked.
 """
@@ -552,9 +552,9 @@ def make_handler(service):
             origin = "http://%s" % (self.headers.get("Host") or "127.0.0.1")
             started = time.time()
             try:
-                route, (status, body) = service.handle(self.command, self.path, headers, raw, origin)
+                _route, (status, body) = service.handle(self.command, self.path, headers, raw, origin)
             except Refuse as refusal:
-                route, status, body = "refused", refusal.status, refusal.body
+                status, body = refusal.status, refusal.body
             self.reply(status, body)
             service.write_log({"t": round(started, 3), "method": self.command, "path": self.path.split("?")[0],
                                "status": status, "ms": round((time.time() - started) * 1000, 1)})
@@ -567,24 +567,25 @@ def make_handler(service):
     return Handler
 
 
-def start(port=0, peer_ttl_seconds=120, log_path=None):
+def start(port=0, peer_ttl_seconds=120, log_path=None, host="127.0.0.1"):
     """Starts the service on `port` (0: the system picks); returns (server, url). `server.shutdown()` stops it."""
     log = open(log_path, "a", encoding="utf-8") if log_path else None
     service = Service(peer_ttl_seconds, log)
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), make_handler(service))
+    server = http.server.ThreadingHTTPServer((host, port), make_handler(service))
     server.daemon_threads = True
     server.service = service
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, "http://127.0.0.1:%d" % server.server_address[1]
+    return server, "http://%s:%d" % ("127.0.0.1" if host in ("0.0.0.0", "") else host, server.server_address[1])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--host", default="127.0.0.1", help="the address to listen on (0.0.0.0: every network of this computer)")
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--peer-ttl", type=int, default=120, help="seconds a peer stays listed after its last announcement")
     parser.add_argument("--log", help="one JSON line per request")
     args = parser.parse_args()
-    server, url = start(args.port, args.peer_ttl, args.log)
+    server, url = start(args.port, args.peer_ttl, args.log, args.host)
     print("meetings service stand-in at %s (signatures %s)" % (url, "verified" if Ed25519PublicKey else "NOT verified: pip install cryptography"), flush=True)
     try:
         threading.Event().wait()

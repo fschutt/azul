@@ -120,7 +120,14 @@ class Peer:
         self.app.frame()
 
     def report(self):
-        answer = self.app.value("azmeet_call_report")
+        """What the app saw of the call (the op `azmeet_call_report`), {} while it does not answer."""
+        try:
+            answer = self.app.value("azmeet_call_report")
+        except Failure as e:
+            if not getattr(self, "told", False):
+                log("%s: the call report failed: %s" % (self.name, e))
+                self.told = True
+            return {}
         if isinstance(answer, dict) and "result" in answer:
             answer = answer["result"]
         return (answer or {}).get("report") or {}
@@ -339,7 +346,6 @@ def phase_two(args, logs, out, worker, service, relay, procs, label="two"):
     ben_peers, _ = start_peers(args, logs, worker, relay, procs, ["Ben"], link, deadline)
     ben = ben_peers["Ben"]
     results = {}
-    started = time.time()
     times = join_time([ada, ben], ["Ada", "Ben"], deadline, procs)
     metric("%s.connect_seconds_after_process_start" % label, times)
     ra, rb = ada.report(), ben.report()
@@ -531,23 +537,33 @@ def phase_mesh(args, logs, out, worker, service, relay, procs):
 
 
 def phase_relay(args, logs, out, worker, service, procs):
-    import iroh_relay_dev
-    binary = iroh_relay_dev.find_binary(args.relay_bin)
+    """The two-person phase again through a local iroh relay only (`--relay-only`: no UDP socket, so no direct path can
+    form), and the relay's own counters say it carried the call."""
+    relay_mod = m.iroh_relay_dev
+    binary = relay_mod.find_binary(args.relay_bin)
     if not binary:
-        log("relay phase SKIPPED: no iroh-relay binary (%s)" % iroh_relay_dev.BUILD_COMMAND)
+        log("relay phase SKIPPED: no iroh-relay binary (%s)" % relay_mod.BUILD_COMMAND)
         RESULTS["metrics"]["relay.skipped"] = "no iroh-relay binary"
         return False
-    relay = iroh_relay_dev.DevRelay(binary, logs)
-    relay.start(time.time() + 30)
-    procs.append(relay) if hasattr(relay, "alive") else None
+    relay = relay_mod.DevRelay(binary, logs)
+    procs.append(relay)
     try:
-        args.expect_relay = True
+        relay.start(time.time() + 30)
+    except relay_mod.RelayError as e:
+        raise Failure(str(e))
+    log("relay: iroh-relay %s at %s" % (relay.version, relay.url))
+    before = relay.metrics()
+    args.expect_relay = True
+    try:
         phase_two_full(args, logs, out, worker, service, (relay.url, "--relay-only"), procs, label="relay")
-        relayed = relay.metrics()
-        metric("relay.relay_metrics", relayed)
-        check("relay: the relay carried the call (%s)" % json.dumps(relayed), (relayed.get("bytes_recv", 0) > 256 * 1024), "")
+        got, passed_on, accepts = relay.relayed(before)
     finally:
-        relay.stop()
+        args.expect_relay = False
+        m.stop(procs, relay)
+    metric("relay.relayed", {"kib_from_clients": round(got / 1024), "kib_passed_on": round(passed_on / 1024), "connections": int(accepts)})
+    floor = args.min_relayed_kib * 1024
+    check("relay: the relay took the call's bytes (%d KiB in, %d KiB out, at least %d each, %d connections)"
+          % (got / 1024, passed_on / 1024, args.min_relayed_kib, accepts), got >= floor and passed_on >= floor and accepts >= 2, "")
     return True
 
 
@@ -562,7 +578,10 @@ def main():
     parser.add_argument("--width", type=int, default=1100)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--max-delay-ms", type=int, default=400)
+    parser.add_argument("--cap-mb", type=int, default=1000, help="(unused: the apps run uncapped; the shared start helper wants it)")
+    parser.add_argument("--app-seconds", type=int, default=3600)
     parser.add_argument("--relay-bin")
+    parser.add_argument("--min-relayed-kib", type=int, default=256, help="what the relay must carry each way for the relay phase to pass")
     parser.add_argument("--peer-ttl", type=int, default=120)
     parser.add_argument("--keep-logs", action="store_true")
     args = parser.parse_args()

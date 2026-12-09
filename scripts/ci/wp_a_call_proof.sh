@@ -6,6 +6,7 @@
 #
 # PROOF_PHASES=two,mesh,relay   the phases (default two,mesh); relay needs the iroh-relay binary, which this script builds
 # PROOF_RELEASE=1               release builds of the library and the app (the numbers of a shipped build); default is debug
+# PROOF_PACK=1                  also write the app and its library as target/proof/azmeet-<os>-<arch>.tar.gz
 # PROOF_BIN=<AzMeet>            run a binary that is already built (macOS: the library next to it) and build nothing
 #
 # The unit tests of the pieces the proof reads (the audio probe, the call report) run in the gate (wp_a_gate.sh test AzMeet).
@@ -33,9 +34,15 @@ else
   bin="$PWD/target/$dir/AzMeet"
 fi
 [ -x "$bin" ] || { echo "=== no AzMeet binary at $bin"; exit 1; }
+# PROOF_PACK=1: the app and its library as one archive (an artifact), to try a call between two of one's own computers
+if [ -n "${PROOF_PACK:-}" ] && [ -n "${link:-}" ]; then
+  tar -czf "$out/azmeet-$(uname -s)-$(uname -m).tar.gz" -C "$(dirname "$bin")" AzMeet -C "$link" $(cd "$link" && ls libazul.*)
+  ls -la "$out"/azmeet-*.tar.gz
+fi
 
 # the stand-in checks the devices' Ed25519 signatures when this is installed (it says in its answer when it is not)
 python3 -m pip install --quiet --user cryptography 2>&1 | tail -2
+python3 -c "import cryptography" 2>/dev/null || python3 -m pip install --quiet --user --break-system-packages cryptography 2>&1 | tail -2
 python3 -c "import cryptography; print('cryptography', cryptography.__version__)"
 
 case ",$phases," in

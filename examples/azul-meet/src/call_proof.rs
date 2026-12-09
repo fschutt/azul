@@ -138,6 +138,8 @@ pub(crate) fn report(s: &MeetState) -> serde_json::Value {
                     "tone_hz": probe.tone_hz(),
                     "level_db": probe.level_db(),
                     "onsets_wall_ms": probe.onsets(),
+                    "first_sound_wall_ms": probe.sound_span_ms().map(|(first, _)| first),
+                    "last_sound_wall_ms": probe.sound_span_ms().map(|(_, last)| last),
                 }))
             })
             .unwrap_or(serde_json::Value::Null);

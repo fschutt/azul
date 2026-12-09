@@ -96,7 +96,7 @@ pub(crate) fn playout_loop(shared: Weak<Mutex<Playout>>) {
                         inner
                             .probes
                             .entry(*handle)
-                            .or_default()
+                            .or_insert_with(audio_probe::AudioProbe::new)
                             .feed(jitter.sample_rate(), &samples, wall);
                         if jitter.sample_rate() == MIC_RATE {
                             if mix.len() < samples.len() {
