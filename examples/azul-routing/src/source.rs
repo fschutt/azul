@@ -454,7 +454,7 @@ pub(crate) fn http_agent_trusting(pems: &[String]) -> Result<ureq::Agent, String
 fn agent_trusting(roots: ureq::tls::RootCerts) -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider()))
+        .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
         .root_certs(roots)
         .build();
     let config = ureq::Agent::config_builder()
