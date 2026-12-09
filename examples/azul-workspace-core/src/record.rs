@@ -10,53 +10,40 @@
 //! The suite `0` ([`SUITE_PLAIN`]) is the one suite this crate writes: the record is plain text
 //! and no secret is in it. A record under any other suite is read only when the caller lists the
 //! suite in its accepted list ([`Header::accepted`]); an unknown suite is an error with its
-//! number, never skipped and never taken for another one. When `azul-crypto` has its registry the
-//! list comes from there.
+//! number, never skipped and never taken for another one.
+//!
+//! The binary layout, the kinds and the order of the checks are `azul_crypto::header`. This module
+//! keeps the form of the JSON files and says the refusals in the words of the app.
 
+use azul_crypto::{
+    header::{Header as CryptoHeader, HeaderError},
+    ids::{KeyId, SuiteId},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::words::{Outcome, Words};
 
-/// The first three bytes of every record.
-pub const MAGIC: [u8; 3] = *b"AZX";
-/// The size of the binary header in bytes.
-pub const HEADER_BYTES: usize = 24;
+pub use azul_crypto::header::{Kind, HEADER_BYTES, MAGIC, NO_KEY_HEX as NO_KEY};
+
 /// A record with no cryptographic protection: nothing in it is secret.
-pub const SUITE_PLAIN: u16 = 0;
-/// The id of a record that is under no key: 16 zero bytes, as 32 hexadecimal digits.
-pub static NO_KEY: &str = "00000000000000000000000000000000";
+pub const SUITE_PLAIN: u16 = azul_crypto::header::SUITE_PLAIN.0;
 
-/// What a record is. The numbers are the audit's; a number this crate does not know is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[repr(u8)]
-pub enum Kind {
-    Envelope = 1,
-    SignatureSet = 2,
-    File = 3,
-    Pack = 4,
-    Vault = 5,
-    Token = 6,
-    KeyRecord = 7,
-}
-
-impl Kind {
-    /// The kind with this number.
-    #[must_use]
-    pub const fn from_number(number: u8) -> Option<Kind> {
-        match number {
-            1 => Some(Kind::Envelope),
-            2 => Some(Kind::SignatureSet),
-            3 => Some(Kind::File),
-            4 => Some(Kind::Pack),
-            5 => Some(Kind::Vault),
-            6 => Some(Kind::Token),
-            7 => Some(Kind::KeyRecord),
-            _ => None,
-        }
+/// The words of the app for a refusal of `azul-crypto`. `magic` is what the record said.
+fn words_of(error: &HeaderError, magic: &str) -> Words {
+    match error {
+        HeaderError::Short => Words::new("azworkspace-record-short"),
+        HeaderError::BadMagic | HeaderError::BadKind(_) => Words::new("azworkspace-record-magic").arg("magic", magic),
+        HeaderError::WrongKind { found, wanted } => Words::new("azworkspace-record-kind").arg("found", found).arg("wanted", wanted),
+        HeaderError::UnknownSuite(suite) => Words::new("azworkspace-record-unknown-suite").arg("suite", suite),
+        HeaderError::TooNew { found, newest } => Words::new("azworkspace-record-too-new").arg("version", found).arg("newest", newest),
+        HeaderError::BadKeyId => Words::new("azworkspace-record-key-id"),
+        HeaderError::Flags(flags) => Words::new("azworkspace-record-flags").arg("flags", flags),
     }
 }
 
-/// The header of a record.
+/// The header of a record, in the form of the JSON files: the four members. The layout, the order
+/// of the checks and the binary form are those of `azul_crypto::header`; this type only carries
+/// the members as the files of the Workspace write them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Header {
     /// `AZX` and the kind byte, as text (`AZX3`) in the JSON form.
@@ -74,7 +61,13 @@ impl Header {
     /// A header for a plain record of `kind`.
     #[must_use]
     pub fn plain(kind: Kind, fmt_ver: u8) -> Header {
-        Header { magic: format!("AZX{}", kind as u8), fmt_ver, suite: SUITE_PLAIN, key_id: NO_KEY.to_string() }
+        let (magic, fmt_ver, suite, key_id) = CryptoHeader::plain(kind, fmt_ver).json_parts();
+        Header { magic, fmt_ver, suite, key_id }
+    }
+
+    /// The same header as `azul-crypto` reads it.
+    fn crypto(&self) -> Outcome<CryptoHeader> {
+        CryptoHeader::from_json_parts(&self.magic, self.fmt_ver, self.suite, &self.key_id).map_err(|e| words_of(&e, &self.magic))
     }
 
     /// The kind the magic names.
@@ -88,8 +81,8 @@ impl Header {
     }
 
     /// Checks the header against what the reader expects: the kind, the layout it can read, and the
-    /// suites it accepts. The order of the checks is the order of the audit: magic, then suite,
-    /// then layout.
+    /// suites it accepts. The order of the checks is the order of the audit: magic, then kind,
+    /// then suite, then layout, then the key id.
     ///
     /// # Errors
     ///
@@ -98,19 +91,9 @@ impl Header {
     /// layout this version does not know), `azworkspace-record-key-id` (not 32 hexadecimal digits).
     pub fn accepted(&self, kind: Kind, newest_fmt_ver: u8, suites: &[u16]) -> Outcome<()> {
         let found = self.kind()?;
-        if found != kind {
-            return Err(Words::new("azworkspace-record-kind").arg("found", found as u8).arg("wanted", kind as u8));
-        }
-        if !suites.contains(&self.suite) {
-            return Err(Words::new("azworkspace-record-unknown-suite").arg("suite", self.suite));
-        }
-        if self.fmt_ver == 0 || self.fmt_ver > newest_fmt_ver {
-            return Err(Words::new("azworkspace-record-too-new").arg("version", self.fmt_ver).arg("newest", newest_fmt_ver));
-        }
-        if self.key_id.len() != 32 || !self.key_id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Words::new("azworkspace-record-key-id"));
-        }
-        Ok(())
+        let suite_ids: Vec<SuiteId> = suites.iter().map(|s| SuiteId(*s)).collect();
+        CryptoHeader::new(found, self.fmt_ver, SuiteId(self.suite), KeyId::NONE).accepted(kind, newest_fmt_ver, &suite_ids).map_err(|e| words_of(&e, &self.magic))?;
+        KeyId::from_hex(&self.key_id).map(|_| ()).ok_or_else(|| words_of(&HeaderError::BadKeyId, &self.magic))
     }
 
     /// The binary form: the first 24 bytes of a binary record. `flags` is zero: no extension is
@@ -120,18 +103,7 @@ impl Header {
     ///
     /// The magic or the key id is not valid.
     pub fn to_bytes(&self) -> Outcome<[u8; HEADER_BYTES]> {
-        let kind = self.kind()?;
-        let mut out = [0u8; HEADER_BYTES];
-        out[..3].copy_from_slice(&MAGIC);
-        out[3] = kind as u8;
-        out[4] = self.fmt_ver;
-        out[5..7].copy_from_slice(&self.suite.to_be_bytes());
-        for (index, pair) in self.key_id.as_bytes().chunks(2).enumerate() {
-            let text = std::str::from_utf8(pair).map_err(|_| Words::new("azworkspace-record-key-id"))?;
-            let byte = u8::from_str_radix(text, 16).map_err(|_| Words::new("azworkspace-record-key-id"))?;
-            *out.get_mut(7 + index).ok_or_else(|| Words::new("azworkspace-record-key-id"))? = byte;
-        }
-        Ok(out)
+        Ok(self.crypto()?.to_bytes())
     }
 
     /// Reads the binary form.
@@ -141,16 +113,13 @@ impl Header {
     /// Too short, a wrong magic, an unknown kind, or a flag that is set (no flag is defined, and a
     /// reader does not guess what one would mean).
     pub fn from_bytes(bytes: &[u8]) -> Outcome<Header> {
-        let head = bytes.get(..HEADER_BYTES).ok_or_else(|| Words::new("azworkspace-record-short"))?;
-        if head[..3] != MAGIC {
-            return Err(Words::new("azworkspace-record-magic").arg("magic", String::from_utf8_lossy(&head[..3])));
-        }
-        let kind = Kind::from_number(head[3]).ok_or_else(|| Words::new("azworkspace-record-magic").arg("magic", format!("AZX{}", head[3])))?;
-        if head[23] != 0 {
-            return Err(Words::new("azworkspace-record-flags").arg("flags", head[23]));
-        }
-        let suite = u16::from_be_bytes([head[5], head[6]]);
-        let key_id: String = head[7..23].iter().map(|b| format!("{b:02x}")).collect();
-        Ok(Header { magic: format!("AZX{}", kind as u8), fmt_ver: head[4], suite, key_id })
+        let said = || match bytes.get(..4) {
+            Some([a, b, c, kind]) if [*a, *b, *c] == MAGIC => format!("AZX{kind}"),
+            Some(head) => String::from_utf8_lossy(&head[..3]).into_owned(),
+            None => String::new(),
+        };
+        let header = CryptoHeader::from_bytes(bytes).map_err(|e| words_of(&e, &said()))?;
+        let (magic, fmt_ver, suite, key_id) = header.json_parts();
+        Ok(Header { magic, fmt_ver, suite, key_id })
     }
 }

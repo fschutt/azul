@@ -3,7 +3,7 @@
 
 use crate::{
     limits::Limits,
-    policy::{choose_kex, is_strong, negotiated_kex, parse_kex_query, their_offer, KexList, PeerRule, RULE_SECONDS, STRONG_KEX},
+    policy::{choose_kex, is_strong, negotiated_kex, parse_kex_query, their_offer, peer_rule, used_words, KexList, RULE_SECONDS, STRONG_KEX},
 };
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -37,7 +37,7 @@ fn when_ssh_cannot_say_what_it_knows_every_strong_name_is_offered() {
 fn an_ssh_that_knows_no_strong_exchange_is_refused_unless_an_exception_holds() {
     let old = names(&["curve25519-sha256", "diffie-hellman-group14-sha256"]);
     assert_eq!(choose_kex(&old, None, 0).unwrap_err().key, "azworkspace-ssh-local-no-pq-kex");
-    let rule = PeerRule::new(&[], "an old appliance", "anna", 100, &Limits::default()).unwrap();
+    let rule = peer_rule("mail.example.org", &[], "an old appliance", "anna", 100, &Limits::default()).unwrap();
     let list = choose_kex(&old, Some(&rule), 101).unwrap();
     assert!(list.names.is_empty() && list.then_default);
     assert_eq!(list.option(), None, "ssh uses its own default list");
@@ -46,21 +46,21 @@ fn an_ssh_that_knows_no_strong_exchange_is_refused_unless_an_exception_holds() {
 #[test]
 fn an_exception_puts_the_strong_names_first_and_then_what_it_allows() {
     let local = names(&["curve25519-sha256", "mlkem768x25519-sha256"]);
-    let named = PeerRule::new(&names(&["curve25519-sha256"]), "the provider's box", "anna", 0, &Limits::default()).unwrap();
+    let named = peer_rule("mail.example.org", &names(&["curve25519-sha256"]), "the provider's box", "anna", 0, &Limits::default()).unwrap();
     let list = choose_kex(&local, Some(&named), 1).unwrap();
     assert_eq!(list.option().as_deref(), Some("KexAlgorithms=mlkem768x25519-sha256,curve25519-sha256"));
     // a name this ssh does not know is not offered
-    let unknown = PeerRule::new(&names(&["diffie-hellman-group1-sha1"]), "very old", "anna", 0, &Limits::default()).unwrap();
+    let unknown = peer_rule("mail.example.org", &names(&["diffie-hellman-group1-sha1"]), "very old", "anna", 0, &Limits::default()).unwrap();
     assert_eq!(choose_kex(&local, Some(&unknown), 1).unwrap().option().as_deref(), Some("KexAlgorithms=mlkem768x25519-sha256"));
     // with no names the default list follows the strong ones: the `^` form of ssh
-    let open = PeerRule::new(&[], "unknown box", "anna", 0, &Limits::default()).unwrap();
+    let open = peer_rule("mail.example.org", &[], "unknown box", "anna", 0, &Limits::default()).unwrap();
     assert_eq!(choose_kex(&local, Some(&open), 1).unwrap().option().as_deref(), Some("KexAlgorithms=^mlkem768x25519-sha256"));
 }
 
 #[test]
 fn an_exception_ends_after_ninety_days_and_then_the_server_is_refused_again() {
     let old = names(&["curve25519-sha256"]);
-    let rule = PeerRule::new(&[], "old box", "anna", 1_000, &Limits::default()).unwrap();
+    let rule = peer_rule("mail.example.org", &[], "old box", "anna", 1_000, &Limits::default()).unwrap();
     assert_eq!(rule.expires_at, 1_000 + RULE_SECONDS);
     assert_eq!(RULE_SECONDS, 90 * 24 * 3600);
     assert!(rule.active(1_000 + RULE_SECONDS - 1));
@@ -72,17 +72,37 @@ fn an_exception_ends_after_ninety_days_and_then_the_server_is_refused_again() {
 #[test]
 fn an_exception_needs_a_reason_and_real_names() {
     let limits = Limits::default();
-    assert_eq!(PeerRule::new(&[], "   ", "anna", 0, &limits).unwrap_err().key, "azworkspace-rule-reason");
-    let words = PeerRule::new(&names(&["bad name,other"]), "why", "anna", 0, &limits).unwrap_err();
+    assert_eq!(peer_rule("mail.example.org", &[], "   ", "anna", 0, &limits).unwrap_err().key, "azworkspace-rule-reason");
+    let words = peer_rule("mail.example.org", &names(&["bad name,other"]), "why", "anna", 0, &limits).unwrap_err();
     assert_eq!((words.key.as_str(), words.get("name")), ("azworkspace-rule-name", Some("bad name,other")));
-    let rule = PeerRule::new(&[], "  because  ", "  anna ", 5, &limits).unwrap();
+    let rule = peer_rule("mail.example.org", &[], "  because  ", "  anna ", 5, &limits).unwrap();
     assert_eq!((rule.reason.as_str(), rule.set_by.as_str(), rule.set_at), ("because", "anna", 5));
 }
 
 #[test]
+fn an_exception_is_the_rule_of_azul_crypto_for_that_server_and_is_kept_in_the_form_of_the_old_files() {
+    let rule = peer_rule("mail.example.org", &names(&["curve25519-sha256"]), "old box", "anna", 7, &Limits::default()).unwrap();
+    assert_eq!((rule.peer.as_str(), rule.names.as_slice()), ("mail.example.org", names(&["curve25519-sha256"]).as_slice()));
+    let json = serde_json::to_value(&rule).unwrap();
+    assert_eq!(json["allow"], serde_json::json!(["curve25519-sha256"]), "the member is still called allow");
+    // a file written before the rule had a server name reads with an empty one
+    let old = r#"{"allow":[],"reason":"old box","set_by":"anna","set_at":1,"expires_at":2}"#;
+    let read: crate::policy::PeerRule = serde_json::from_str(old).unwrap();
+    assert!(read.peer.is_empty() && read.names.is_empty() && read.active(1) && !read.active(2));
+    assert_eq!(peer_rule("  ", &[], "why", "anna", 0, &Limits::default()).unwrap_err().key, "azworkspace-rule-peer");
+}
+
+#[test]
+fn a_long_reason_in_wide_letters_is_cut_to_what_the_rule_takes() {
+    let reason = "\u{00e4}".repeat(300);
+    let rule = peer_rule("mail.example.org", &[], &reason, "anna", 0, &Limits::default()).unwrap();
+    assert!(rule.reason.len() <= crate::policy::MAX_REASON_BYTES && !rule.reason.is_empty());
+}
+
+#[test]
 fn every_use_of_an_exception_has_a_line_for_the_log_with_who_and_why() {
-    let rule = PeerRule::new(&[], "old box", "anna", 0, &Limits::default()).unwrap();
-    let line = rule.used_words("mail.example.org", "curve25519-sha256").to_string();
+    let rule = peer_rule("mail.example.org", &[], "old box", "anna", 0, &Limits::default()).unwrap();
+    let line = used_words(&rule, "mail.example.org", "curve25519-sha256").to_string();
     assert!(line.contains("azworkspace-ssh-weaker-kex-used") && line.contains("curve25519-sha256") && line.contains("anna") && line.contains("old box"), "{line}");
 }
 

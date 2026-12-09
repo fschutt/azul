@@ -510,7 +510,7 @@ fn a_pinned_host_key_is_kept_with_both_fingerprints_and_an_exception_is_kept_wit
     let (algorithm, blob) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
     let key = crate::ssh::HostKey { line: format!("203.0.113.7 {algorithm} {blob}"), algorithm, fingerprint: pair.fingerprint.clone() };
     workspace.pin_host_key(&id, &key).unwrap();
-    let rule = crate::policy::PeerRule::new(&[], "an old box", "anna", 10, &Limits::default()).unwrap();
+    let rule = crate::policy::peer_rule("203.0.113.7", &[], "an old box", "anna", 10, &Limits::default()).unwrap();
     workspace.set_kex_rule(&id, Some(rule.clone())).unwrap();
     let dir = TempDir::new("model-pin");
     save(dir.path(), &workspace, &Limits::default()).unwrap();

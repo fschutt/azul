@@ -1088,3 +1088,7 @@ azworkspace-deliver-stage-failed = No folder for the programs could be made on {
 
 # The mail settings in the team drive (for AzMail)
 azworkspace-mail-settings-bad = The mail settings for the team drive cannot be written: the field { $field } is not valid.
+
+# The exception for one server (the rule of azul-crypto)
+azworkspace-rule-peer = Name the server the weaker exchange is allowed for.
+azworkspace-rule-refused = The exception could not be made ({ $code }).

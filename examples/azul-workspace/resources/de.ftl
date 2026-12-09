@@ -1088,3 +1088,7 @@ azworkspace-deliver-stage-failed = Auf { $host } konnte kein Ordner für die Pro
 
 # Die Mail-Einstellungen im Team-Laufwerk (für AzMail)
 azworkspace-mail-settings-bad = Die Mail-Einstellungen für das Team-Laufwerk können nicht geschrieben werden: Das Feld { $field } ist nicht gültig.
+
+# Die Ausnahme für einen Server (die Regel von azul-crypto)
+azworkspace-rule-peer = Nennen Sie den Server, für den der schwächere Austausch erlaubt ist.
+azworkspace-rule-refused = Die Ausnahme konnte nicht angelegt werden ({ $code }).

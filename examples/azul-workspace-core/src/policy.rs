@@ -4,24 +4,22 @@
 //! `sntrup761x25519-sha512`), out of the ones this computer's `ssh` knows. A server that offers
 //! none of them is refused with a diagnostic that names what it offers. The user may allow a
 //! weaker exchange for that one server ([`PeerRule`]): the rule has a reason, who set it and when,
-//! it ends after 90 days, it is shown next to the server and it is written to the log on every use.
-//! It is never a silent fallback: without a rule the connection stays refused.
+//! it ends after 90 days, it is shown next to the server and it is written to the log on every
+//! use. It is never a silent fallback: without a rule the connection stays refused. The rule is
+//! the `PeerRule` of `azul-crypto`; [`peer_rule`] makes one from what the user typed.
 //!
 //! The names are a list in data ([`STRONG_KEX`]), not code: a new exchange is a new line.
-
-use serde::{Deserialize, Serialize};
 
 use crate::{
     limits::{cap_text, Limits},
     words::{Outcome, Words},
 };
 
+pub use azul_crypto::policy::{PeerRule, MAX_NAME_BYTES, MAX_REASON_BYTES, RULE_SECONDS};
+
 /// The key exchanges the client offers, the strongest first. `sntrup761x25519-sha512@openssh.com`
 /// is the name OpenSSH 8.5 to 9.8 gives the exchange that 9.9 calls `sntrup761x25519-sha512`.
 pub static STRONG_KEX: [&str; 3] = ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"];
-
-/// How long a rule holds: 90 days.
-pub const RULE_SECONDS: u64 = 90 * 24 * 60 * 60;
 
 /// Whether `kex` is one of [`STRONG_KEX`].
 #[must_use]
@@ -29,56 +27,49 @@ pub fn is_strong(kex: &str) -> bool {
     STRONG_KEX.contains(&kex)
 }
 
-/// The exception for one server: a weaker key exchange is allowed, and why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PeerRule {
-    /// The exchanges allowed besides the strong ones, by name. Empty: whatever this computer's
-    /// `ssh` offers by default.
-    pub allow: Vec<String>,
-    /// Why (the user's words; required).
-    pub reason: String,
-    /// Who set the rule.
-    pub set_by: String,
-    /// When (seconds since 1970).
-    pub set_at: u64,
-    /// When it ends (seconds since 1970).
-    pub expires_at: u64,
-}
-
 fn valid_kex_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'@' | b'.' | b'_'))
 }
 
-impl PeerRule {
-    /// A rule that starts at `now` and holds [`RULE_SECONDS`].
-    ///
-    /// # Errors
-    ///
-    /// `azworkspace-rule-reason` for an empty reason, `azworkspace-rule-name` for an exchange name
-    /// that is not a name.
-    pub fn new(allow: &[String], reason: &str, set_by: &str, now: u64, limits: &Limits) -> Outcome<PeerRule> {
-        let (reason, _) = cap_text(reason.trim(), limits.name_chars * 4, "azworkspace-limit-name");
-        if reason.trim().is_empty() {
-            return Err(Words::new("azworkspace-rule-reason"));
-        }
-        if let Some(bad) = allow.iter().find(|n| !valid_kex_name(n)) {
-            return Err(Words::new("azworkspace-rule-name").arg("name", bad));
-        }
-        let (set_by, _) = cap_text(set_by.trim(), limits.name_chars, "azworkspace-limit-name");
-        Ok(PeerRule { allow: allow.to_vec(), reason, set_by, set_at: now, expires_at: now.saturating_add(RULE_SECONDS) })
+/// `text` cut on a character boundary to at most `max` bytes.
+fn cut_bytes(text: &str, max: usize) -> String {
+    let mut out = text.to_string();
+    while out.len() > max {
+        out.pop();
     }
+    out
+}
 
-    /// Whether the rule still holds at `now`.
-    #[must_use]
-    pub fn active(&self, now: u64) -> bool {
-        now < self.expires_at
+/// A rule for the server `peer` that starts at `now` and holds [`RULE_SECONDS`]. The rule is the
+/// type of `azul-crypto`; this function checks the user's words against the limits of the app and
+/// says the refusals in the words of the app.
+///
+/// # Errors
+///
+/// `azworkspace-rule-reason` for an empty reason, `azworkspace-rule-name` for an exchange name
+/// that is not a name, `azworkspace-rule-peer` for an empty server name.
+pub fn peer_rule(peer: &str, allow: &[String], reason: &str, set_by: &str, now: u64, limits: &Limits) -> Outcome<PeerRule> {
+    let (reason, _) = cap_text(reason.trim(), limits.name_chars * 4, "azworkspace-limit-name");
+    if reason.trim().is_empty() {
+        return Err(Words::new("azworkspace-rule-reason"));
     }
+    if let Some(bad) = allow.iter().find(|n| !valid_kex_name(n)) {
+        return Err(Words::new("azworkspace-rule-name").arg("name", bad));
+    }
+    if peer.trim().is_empty() {
+        return Err(Words::new("azworkspace-rule-peer"));
+    }
+    let (set_by, _) = cap_text(set_by.trim(), limits.name_chars, "azworkspace-limit-name");
+    let reason = cut_bytes(&reason, MAX_REASON_BYTES);
+    let set_by = cut_bytes(&set_by, MAX_NAME_BYTES);
+    let peer = cut_bytes(peer.trim(), MAX_NAME_BYTES);
+    PeerRule::new(&peer, &[], allow, &reason, &set_by, now).map_err(|e| Words::new("azworkspace-rule-refused").arg("code", e))
+}
 
-    /// The line for the log when a connection used the rule.
-    #[must_use]
-    pub fn used_words(&self, host: &str, kex: &str) -> Words {
-        Words::new("azworkspace-ssh-weaker-kex-used").arg("host", host).arg("kex", kex).arg("reason", &self.reason).arg("set_by", &self.set_by)
-    }
+/// The line for the log when a connection used `rule`.
+#[must_use]
+pub fn used_words(rule: &PeerRule, host: &str, kex: &str) -> Words {
+    Words::new("azworkspace-ssh-weaker-kex-used").arg("host", host).arg("kex", kex).arg("reason", &rule.reason).arg("set_by", &rule.set_by)
 }
 
 /// The key exchanges one connection offers, in order.
@@ -115,9 +106,9 @@ pub fn choose_kex(local: &[String], rule: Option<&PeerRule>, now: u64) -> Outcom
     match rule.filter(|r| r.active(now)) {
         None if names.is_empty() => Err(Words::new("azworkspace-ssh-local-no-pq-kex")),
         None => Ok(KexList { names, then_default: false }),
-        Some(rule) if rule.allow.is_empty() => Ok(KexList { names, then_default: true }),
+        Some(rule) if rule.names.is_empty() => Ok(KexList { names, then_default: true }),
         Some(rule) => {
-            names.extend(rule.allow.iter().filter(|n| local.is_empty() || local.contains(n)).cloned());
+            names.extend(rule.names.iter().filter(|n| local.is_empty() || local.contains(n)).cloned());
             Ok(KexList { names, then_default: false })
         }
     }

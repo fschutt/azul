@@ -392,7 +392,7 @@ fn an_ssh_without_a_strong_exchange_is_refused_before_anything_runs_unless_an_ex
     let dir = TempDir::new("ssh-policy-old");
     let old = || fake_ssh_with_kex(&dir, &["curve25519-sha256"], "curve25519-sha256");
     assert_eq!(PolicySsh::new(old(), None, 0).unwrap_err().key, "azworkspace-ssh-local-no-pq-kex");
-    let rule = crate::policy::PeerRule::new(&[], "old box", "anna", 0, &Limits::default()).unwrap();
+    let rule = crate::policy::peer_rule("203.0.113.7", &[], "old box", "anna", 0, &Limits::default()).unwrap();
     let transport = PolicySsh::new(old(), Some(&rule), 1).unwrap();
     let output = transport.run(&target(&dir), "true\n", Duration::from_secs(10)).unwrap();
     assert_eq!(output.kex.as_deref(), Some("curve25519-sha256"), "the weaker exchange is named in the answer so it can be shown and logged");
