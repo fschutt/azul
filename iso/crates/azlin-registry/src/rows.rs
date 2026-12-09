@@ -15,7 +15,9 @@
 //! | [`RevocationRow`] | `reg_revocation` | a revoked family, device, member, credential nonce or key epoch |
 //! | [`LogLine`] | `reg_account_log` | one line of an account's bounded log (the old lockdown log) |
 //! | [`KeyEpochRow`] | `reg_key_epoch` | a metadata group's identity or credential key, sealed to the voters |
-//! | [`GroupRow`] | `reg_group` | a user group (modelled for the schema list; the team-log glue writes it) |
+//! | [`GroupRow`] | `reg_group` | a user group: kind, state, end day, sealed name, key epoch (modelled for the schema list; the team-log glue writes it) |
+//! | [`GroupMemberRow`] | `reg_group_member` | one person or app in one group, with the role in the group and an end day |
+//! | [`GroupPolicyRow`] | `reg_group_policy` | what a group makes stricter, as the opaque bytes of a policy patch |
 //!
 //! "Times are day starts (D37) except where a column says otherwise": every time column is a
 //! `DayStart` except `reg_device.hold_until` (exact, "the enrollment hold", section 5.3) and the
@@ -40,7 +42,7 @@ use azlin_seams::ByteCount;
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::error::CanonError;
-use crate::policy::AccountPolicy;
+use crate::policy::{AccountPolicy, PolicyRest};
 
 /// The longest [`AppScopes`], in bytes.
 pub const APP_SCOPES_MAX_LEN: usize = 512;
@@ -91,6 +93,51 @@ closed_enum! {
         Suspended = 3 => "suspended",
         /// Removed from the account.
         Removed = 4 => "removed",
+    }
+}
+
+closed_enum! {
+    /// What a user group is for (planning/architecture.md section 5.3 `reg_group.kind`).
+    ///
+    /// Caller: `GroupRow::kind`; the team-log glue (S9-int).
+    GroupKind, "group kind", {
+        /// A working group: in a department or a team, or on the top level.
+        Team = 0 => "team",
+        /// A department: on the top level or in a department.
+        Department = 1 => "department",
+        /// A project: holds no group, may take guests, may end.
+        Project = 2 => "project",
+        /// Every active member who is not a guest. One per account.
+        Everyone = 3 => "everyone",
+    }
+}
+
+closed_enum! {
+    /// Whether a user group takes new members (planning/architecture.md section 5.3
+    /// `reg_group.state`).
+    ///
+    /// Caller: `GroupRow::state`; the team-log glue (S9-int).
+    GroupState, "group state", {
+        /// Takes members.
+        Active = 0 => "active",
+        /// Takes no new member, keeps its keys, can be restored.
+        Archived = 1 => "archived",
+    }
+}
+
+closed_enum! {
+    /// The role of a member in one user group (planning/architecture.md section 5.3
+    /// `reg_group_member.role`). It is not the account role: an admin or owner of a group acts on
+    /// the group and every group below it.
+    ///
+    /// Caller: `GroupMemberRow::role`; the team-log glue (S9-int).
+    GroupRole, "group role", {
+        /// Is in the group.
+        Member = 0 => "member",
+        /// Also adds and removes people and makes groups inside.
+        Admin = 1 => "admin",
+        /// Also names admins and owners, archives and deletes.
+        Owner = 2 => "owner",
     }
 }
 
@@ -897,15 +944,61 @@ registry_tables! {
     ///
     /// Caller: the schema list; none yet.
     table "reg_group", pub struct GroupRow {
+        /// `account_id`: the account the group belongs to.
+        pub account: AccountId => ["account_id" NotATime Id],
         /// `group_id`.
         pub group: UserGroupId => ["group_id" NotATime Id],
         /// `parent`: the group this one is nested in.
         pub parent: Option<UserGroupId> => ["parent" NotATime Id],
+        /// `kind`: team, department, project or everyone.
+        pub kind: GroupKind => ["kind" NotATime Word],
+        /// `state`: active or archived.
+        pub state: GroupState => ["state" NotATime Word],
+        /// `ends_at`: the last day of a project; `None`: no end.
+        pub ends_at: Option<DayStart> => ["ends_at" DayStart Time],
         /// `name_sealed`: the group's name, sealed.
         pub name_sealed: SealedBlob => ["name_sealed" NotATime Sealed],
         /// `key_epoch`: the group key's epoch.
         pub key_epoch: azlin_keys::Epoch => ["key_epoch" NotATime Count],
         /// `log_seq`: the team-log position of the group's last entry.
+        pub log_seq: u64 => ["log_seq" NotATime Count],
+    }
+
+    /// A row of `reg_group_member` (planning/architecture.md section 5.3): one person or app that
+    /// a `group_member` entry put into one group. Membership in the groups above is computed.
+    ///
+    /// Caller: the schema list; none yet.
+    table "reg_group_member", pub struct GroupMemberRow {
+        /// `account_id`.
+        pub account: AccountId => ["account_id" NotATime Id],
+        /// `group_id`.
+        pub group: UserGroupId => ["group_id" NotATime Id],
+        /// `member_id`.
+        pub member: MemberId => ["member_id" NotATime Id],
+        /// `role`: the role in this group.
+        pub role: GroupRole => ["role" NotATime Word],
+        /// `added_by`: the member who signed the entry.
+        pub added_by: MemberId => ["added_by" NotATime Id],
+        /// `added_at`: the day the member was put into the group.
+        pub added_at: DayStart => ["added_at" DayStart Time],
+        /// `expires_at`: the day the membership ends; `None`: no end.
+        pub expires_at: Option<DayStart> => ["expires_at" DayStart Time],
+        /// `log_seq`: the team-log position of the entry.
+        pub log_seq: u64 => ["log_seq" NotATime Count],
+    }
+
+    /// A row of `reg_group_policy` (planning/architecture.md section 5.3): what one group makes
+    /// stricter. The registry stores the patch and never reads it.
+    ///
+    /// Caller: the schema list; none yet.
+    table "reg_group_policy", pub struct GroupPolicyRow {
+        /// `account_id`.
+        pub account: AccountId => ["account_id" NotATime Id],
+        /// `group_id`.
+        pub group: UserGroupId => ["group_id" NotATime Id],
+        /// `patch`: the canonical bytes of a policy patch.
+        pub patch: PolicyRest => ["patch" NotATime Policy],
+        /// `log_seq`: the team-log position of the entry.
         pub log_seq: u64 => ["log_seq" NotATime Count],
     }
 }

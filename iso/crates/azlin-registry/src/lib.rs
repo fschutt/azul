@@ -87,9 +87,9 @@ pub use events::{
 };
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
-    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, FamilyRow, Holds,
-    KeyEpochRow, LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason,
-    VoterSet,
+    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, FamilyRow, GroupKind,
+    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LogLine,
+    MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 pub use store::{
     Change, LogSeq, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore, PAGE_MAX,
