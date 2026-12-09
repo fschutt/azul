@@ -10,6 +10,8 @@
 //!   does not know which door answered.
 //! - [`http`]: what every call needs - the rate state, the conditional requests (ETag), the
 //!   pagination caps, and the classification of a failed answer (401, SSO, rate limit, scope).
+//! - [`accounts`]: the account index (no secrets), the pins and probes, and the grants in the
+//!   shared keyring, refreshed under the entry's lock.
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
 //!   run) that keep what GitHub and GitLab each have without loss.
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
@@ -30,6 +32,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+pub mod accounts;
 pub mod algs;
 pub mod caps;
 pub mod cli;

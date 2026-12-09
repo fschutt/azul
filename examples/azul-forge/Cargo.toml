@@ -24,6 +24,8 @@ serde_json = "1"
 [dev-dependencies]
 # `MemoryKeyring` for the tests' keyring.
 azul-storage = { path = "../azul-storage", features = ["testing"] }
+# A private folder per test (the account index is a file); in Cargo.lock already.
+tempfile = "3"
 
 [features]
 default = []

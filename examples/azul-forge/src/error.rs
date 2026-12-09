@@ -77,6 +77,8 @@ pub enum ForgeError {
     DoorClosed(DoorProblem),
     /// The keyring did not help.
     Keyring(String),
+    /// A file of ours (the account index) could not be read or written, or is not ours.
+    Store(String),
     /// The caller cancelled the call.
     Cancelled,
 }
@@ -104,6 +106,7 @@ impl ForgeError {
             ForgeError::DoorClosed(DoorProblem::WantedInput) => "door-wanted-input",
             ForgeError::DoorClosed(DoorProblem::Failed(_)) => "door-failed",
             ForgeError::Keyring(_) => "keyring",
+            ForgeError::Store(_) => "store",
             ForgeError::Cancelled => "cancelled",
         }
     }
@@ -145,6 +148,7 @@ impl fmt::Display for ForgeError {
             ForgeError::Limit(why) => write!(f, "limit: {why}"),
             ForgeError::DoorClosed(problem) => write!(f, "the CLI door is closed: {problem:?}"),
             ForgeError::Keyring(why) => write!(f, "keyring: {why}"),
+            ForgeError::Store(why) => write!(f, "account file: {why}"),
             ForgeError::Cancelled => f.write_str("cancelled"),
         }
     }

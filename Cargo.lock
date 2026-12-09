@@ -1920,6 +1920,7 @@ dependencies = [
  "azul-storage",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
