@@ -338,3 +338,19 @@ azworkspace-mail-no-domain = Der Server kennt die Domain { $domain } nicht.
 azworkspace-mail-failed = Die Adresse { $address } ließ sich nicht anlegen. { $detail }
 azworkspace-check-reachable = Port { $port } ({ $name }) antwortet von diesem Computer aus.
 azworkspace-check-unreachable = Port { $port } ({ $name }) antwortet von diesem Computer aus nicht. Ein Netz kann ihn sperren. Das heißt nicht, dass der Server ausgefallen ist.
+
+## Der Kopf jedes Eintrags, die Regel für einen schwächeren Schlüsselaustausch
+azworkspace-record-magic = Dieser Eintrag ist von einer Art, die diese App nicht kennt: { $magic }.
+azworkspace-record-kind = Dies ist ein Eintrag der Art { $found }, erwartet wurde die Art { $wanted }.
+azworkspace-record-unknown-suite = Dieser Eintrag ist durch das Verfahren Nummer { $suite } geschützt, das diese App nicht kennt. Er wurde nicht geöffnet.
+azworkspace-record-too-new = Dieser Eintrag wurde von einer neueren Version der App geschrieben (Version { $version }, diese liest bis { $newest }). Er wurde nicht geöffnet.
+azworkspace-record-key-id = Die Schlüsselnummer in diesem Eintrag ist nicht gültig.
+azworkspace-record-short = Dieser Eintrag ist zu kurz, um gelesen zu werden.
+azworkspace-record-flags = Dieser Eintrag hat eine Markierung ({ $flags }), die diese App nicht kennt. Er wurde nicht geöffnet.
+azworkspace-rule-reason = Nennen Sie den Grund, warum für diesen Server ein schwächerer Austausch erlaubt ist.
+azworkspace-rule-name = { $name } ist nicht der Name eines Schlüsselaustauschs.
+azworkspace-ssh-weaker-kex-used = { $host } wurde mit dem schwächeren Schlüsselaustausch { $kex } erreicht, erlaubt von { $set_by }: { $reason }
+azworkspace-ssh-kex-refused = { $host } bietet keinen Schlüsselaustausch an, der Quantencomputern standhält. Angeboten wird: { $offer }. Die Verbindung wurde abgelehnt. Sie können für diesen Server bewusst einen schwächeren erlauben.
+azworkspace-ssh-local-no-pq-kex = Das Programm ssh auf diesem Computer kennt keinen Schlüsselaustausch, der Quantencomputern standhält. Aktualisieren Sie es, oder erlauben Sie bewusst einen schwächeren Austausch.
+azworkspace-check-kex-strong = Die Verbindung zum Server nutzt { $kex }, das Quantencomputern standhält.
+azworkspace-check-kex-weak = Die Verbindung zum Server nutzt { $kex }, das Quantencomputern nicht standhält. Eine Regel von Ihnen erlaubt es.

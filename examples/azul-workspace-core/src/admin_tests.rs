@@ -466,3 +466,60 @@ fn the_sample_stays_inside_every_cap_and_every_id_is_unique() {
     assert_eq!(ids.len(), workspace.servers.len());
     assert!(serde_json::to_vec(&workspace).unwrap().len() < 64 * 1024);
 }
+
+#[test]
+fn the_saved_file_starts_with_its_header_and_reads_back() {
+    let dir = TempDir::new("model-header");
+    save(dir.path(), &Workspace::default(), &Limits::default()).unwrap();
+    let text = fs::read_to_string(path_in(dir.path())).unwrap();
+    let first = text.lines().nth(1).unwrap_or_default().trim();
+    assert!(first.starts_with("\"header\""), "the header is the first member: {first}");
+    assert!(text.contains("\"magic\": \"AZX3\"") && text.contains("\"suite\": 0"), "{text}");
+    assert_eq!(load(dir.path(), &Limits::default()).unwrap().workspace, Workspace::default());
+}
+
+#[test]
+fn a_file_under_a_suite_this_version_does_not_know_is_refused_with_its_number_and_left_alone() {
+    let dir = TempDir::new("model-suite");
+    save(dir.path(), &Workspace::default(), &Limits::default()).unwrap();
+    let path = path_in(dir.path());
+    let text = fs::read_to_string(&path).unwrap().replace("\"suite\": 0", "\"suite\": 7");
+    fs::write(&path, text).unwrap();
+    let words = load(dir.path(), &Limits::default()).unwrap_err();
+    assert_eq!((words.key.as_str(), words.get("suite")), ("azworkspace-record-unknown-suite", Some("7")));
+    assert!(path.exists(), "the file is not moved aside: it may be a newer one");
+}
+
+#[test]
+fn a_file_without_a_header_is_an_old_one_and_loads() {
+    let dir = TempDir::new("model-no-header");
+    let mut value = serde_json::to_value(Workspace::default()).unwrap();
+    value.as_object_mut().unwrap().remove("header");
+    fs::write(path_in(dir.path()), serde_json::to_vec(&value).unwrap()).unwrap();
+    let loaded = load(dir.path(), &Limits::default()).unwrap();
+    assert!(loaded.notice.is_none());
+    assert_eq!(loaded.workspace.header.magic, "AZX3");
+}
+
+#[test]
+fn a_pinned_host_key_is_kept_with_both_fingerprints_and_an_exception_is_kept_with_its_reason() {
+    let mut workspace = Workspace::default();
+    let id = workspace.add_server(new_server("203.0.113.7"), &Limits::default()).unwrap().id;
+    let pair = crate::ssh_keys::generate("host").unwrap();
+    let mut parts = pair.public_line.split_whitespace();
+    let (algorithm, blob) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
+    let key = crate::ssh::HostKey { line: format!("203.0.113.7 {algorithm} {blob}"), algorithm, fingerprint: pair.fingerprint.clone() };
+    workspace.pin_host_key(&id, &key).unwrap();
+    let rule = crate::policy::PeerRule::new(&[], "an old box", "anna", 10, &Limits::default()).unwrap();
+    workspace.set_kex_rule(&id, Some(rule.clone())).unwrap();
+    let dir = TempDir::new("model-pin");
+    save(dir.path(), &workspace, &Limits::default()).unwrap();
+    let back = load(dir.path(), &Limits::default()).unwrap().workspace;
+    let server = back.server(&id).unwrap();
+    assert_eq!(server.host_key.as_deref(), Some(pair.fingerprint.as_str()));
+    assert!(server.host_key_record.as_ref().unwrap().matches(&key));
+    assert_eq!(server.kex_rule.as_ref(), Some(&rule));
+    back.clone().set_kex_rule(&id, None).unwrap();
+    assert_eq!(workspace.pin_host_key("nobody", &key).unwrap_err().key, "azworkspace-model-unknown");
+    assert_eq!(workspace.set_kex_rule("nobody", None).unwrap_err().key, "azworkspace-model-unknown");
+}

@@ -491,3 +491,29 @@ fn tcp_reach_tells_an_open_port_from_a_closed_one() {
     assert!(!reach.can_connect("127.0.0.1", open));
     assert!(!reach.can_connect("not a host name", 25));
 }
+
+/// A transport that answers like the health script and says which key exchange it used.
+struct WithKex(&'static str);
+
+impl SshTransport for WithKex {
+    fn scan_host_key(&self, _host: &str, _port: u16) -> Outcome<HostKey> {
+        Err(Words::new("azworkspace-ssh-failed"))
+    }
+
+    fn run(&self, _target: &Target, _script: &str, _timeout: Duration) -> Outcome<Output> {
+        Ok(Output { code: 0, stdout: "SERVICE=inactive\nREADY=000\n".to_string(), kex: Some(self.0.to_string()), ..Output::default() })
+    }
+}
+
+#[test]
+fn the_health_says_which_key_exchange_was_used_and_a_weaker_one_is_a_warning() {
+    let strong = health(&WithKex("mlkem768x25519-sha256"), &target(), &spec(), &Answers(HashSet::new()), &Limits::default()).unwrap();
+    let row = strong.checks.iter().find(|c| c.id == "kex").unwrap();
+    assert_eq!((row.level, row.words.key.as_str()), (Level::Ok, "azworkspace-check-kex-strong"));
+    let weak = health(&WithKex("curve25519-sha256"), &target(), &spec(), &Answers(HashSet::new()), &Limits::default()).unwrap();
+    let row = weak.checks.iter().find(|c| c.id == "kex").unwrap();
+    assert_eq!((row.level, row.words.key.as_str(), row.words.get("kex")), (Level::Warn, "azworkspace-check-kex-weak", Some("curve25519-sha256")));
+    // a transport that cannot tell adds no row
+    let unknown = Fake::new(|_| ok("SERVICE=inactive\nREADY=000\n"));
+    assert!(health(&unknown, &target(), &spec(), &Answers(HashSet::new()), &Limits::default()).unwrap().checks.iter().all(|c| c.id != "kex"));
+}

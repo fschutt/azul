@@ -11,6 +11,8 @@
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
+//! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
+//! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
@@ -26,6 +28,8 @@ pub mod dns;
 pub mod dns_records;
 pub mod domain_connect;
 pub mod limits;
+pub mod policy;
+pub mod record;
 pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
@@ -42,6 +46,10 @@ mod dns_tests;
 mod domain_connect_tests;
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod ssh_keys_tests;
 #[cfg(test)]

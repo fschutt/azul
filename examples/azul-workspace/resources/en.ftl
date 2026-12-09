@@ -338,3 +338,19 @@ azworkspace-mail-no-domain = The server does not know the domain { $domain }.
 azworkspace-mail-failed = The address { $address } could not be made. { $detail }
 azworkspace-check-reachable = Port { $port } ({ $name }) answers from this computer.
 azworkspace-check-unreachable = Port { $port } ({ $name }) does not answer from this computer. A network can block it. This does not mean the server is down.
+
+## The header of every record, the rule for a weaker key exchange
+azworkspace-record-magic = This record is of a kind this app does not know: { $magic }.
+azworkspace-record-kind = This is a record of kind { $found }, and kind { $wanted } was expected.
+azworkspace-record-unknown-suite = This record is protected by method number { $suite }, which this app does not know. It was not opened.
+azworkspace-record-too-new = This record was written by a newer version of the app (version { $version }, this one reads up to { $newest }). It was not opened.
+azworkspace-record-key-id = The key number in this record is not valid.
+azworkspace-record-short = This record is too short to be read.
+azworkspace-record-flags = This record has a mark ({ $flags }) that this app does not know. It was not opened.
+azworkspace-rule-reason = Say why a weaker exchange is allowed for this server.
+azworkspace-rule-name = { $name } is not the name of a key exchange.
+azworkspace-ssh-weaker-kex-used = { $host } was reached with the weaker key exchange { $kex }, allowed by { $set_by }: { $reason }
+azworkspace-ssh-kex-refused = { $host } offers no key exchange that resists quantum computers. It offers: { $offer }. The connection was refused. You can allow a weaker one for this server on purpose.
+azworkspace-ssh-local-no-pq-kex = The ssh program on this computer knows no key exchange that resists quantum computers. Update it, or allow a weaker exchange on purpose.
+azworkspace-check-kex-strong = The connection to the server uses { $kex }, which resists quantum computers.
+azworkspace-check-kex-weak = The connection to the server uses { $kex }, which does not resist quantum computers. A rule you made allows it.

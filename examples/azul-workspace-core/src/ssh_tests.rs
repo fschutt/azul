@@ -10,7 +10,7 @@ use crate::{
     limits::Limits,
     ssh::{
         check_host_key, classify_ssh_failure, known_host_name, pin, pinned_fingerprints, valid_host, valid_user, validate,
-        HostKey, HostTrust, OpenSsh, Output, SshTransport, Target,
+        HostKey, HostKeyRecord, HostTrust, OpenSsh, Output, PolicySsh, SshTransport, Target,
     },
     ssh_keys::generate,
     words::{Outcome, Words},
@@ -329,4 +329,89 @@ fn a_host_with_an_option_for_a_name_is_not_scanned() {
     let transport = with_programs("unused".to_string(), keyscan);
     assert_eq!(transport.scan_host_key("-f/etc/passwd", 22).unwrap_err().key, "azworkspace-ssh-host-invalid");
     assert!(!marker.exists());
+}
+
+#[test]
+fn a_server_that_offers_no_strong_exchange_is_a_refusal_that_says_what_it_offers() {
+    let dir = TempDir::new("ssh-kex-words");
+    let stderr = "Unable to negotiate with 203.0.113.7 port 22: no matching key exchange method found. Their offer: diffie-hellman-group14-sha1,curve25519-sha256\n";
+    let words = classify_ssh_failure(stderr, &target(&dir));
+    assert_eq!(words.key, "azworkspace-ssh-kex-refused");
+    assert_eq!(words.get("offer"), Some("diffie-hellman-group14-sha1, curve25519-sha256"));
+    assert_eq!(classify_ssh_failure("command-line line 0: Bad SSH2 KexAlgorithms 'x'.", &target(&dir)).key, "azworkspace-ssh-local-no-pq-kex");
+}
+
+#[test]
+fn the_arguments_carry_the_exchange_list_and_a_log_file_only_when_asked() {
+    let dir = TempDir::new("ssh-kex-args");
+    let target = target(&dir);
+    let plain = OpenSsh::default().arguments(&target).join(" ");
+    assert!(!plain.contains("KexAlgorithms") && !plain.contains("-E "), "{plain}");
+    assert!(plain.contains("LogLevel=ERROR"));
+    let list = crate::policy::KexList { names: vec!["mlkem768x25519-sha256".to_string()], then_default: false };
+    let log = dir.path().join("ssh.log");
+    let args = OpenSsh::default().arguments_with(&target, Some(&list), Some(log.as_path()));
+    let joined = args.join(" ");
+    assert!(joined.contains("-o KexAlgorithms=mlkem768x25519-sha256"), "{joined}");
+    assert!(joined.contains(&format!("-E {}", log.display())) && joined.contains("LogLevel=DEBUG1"), "{joined}");
+    assert_eq!(args.last().map(String::as_str), Some("sh -s"), "the command stays last");
+}
+
+/// A stand-in `ssh` that knows two exchanges, writes the arguments it got to a file and the exchange
+/// it "used" to the log file it was given.
+#[cfg(unix)]
+fn fake_ssh_with_kex(dir: &TempDir, known: &[&str], used: &str) -> OpenSsh {
+    let listing: String = known.iter().map(|k| format!("echo {k}\n")).collect();
+    let body = format!(
+        "if [ \"$1\" = \"-Q\" ]; then\n{listing}exit 0\nfi\necho \"$@\" > '{args}'\nLOG=''\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-E\" ]; then LOG=\"$2\"; fi; shift; done\n[ -n \"$LOG\" ] && echo 'debug1: kex: algorithm: {used}' > \"$LOG\"\ncat >/dev/null\necho AZ-STATE=unchanged",
+        args = dir.path().join("args.txt").display()
+    );
+    let ssh = program(dir, "ssh", &body);
+    with_programs(ssh, "unused".to_string())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_policy_transport_offers_the_strong_exchanges_this_ssh_knows_and_reports_the_one_used() {
+    let dir = TempDir::new("ssh-policy");
+    let ssh = fake_ssh_with_kex(&dir, &["curve25519-sha256", "mlkem768x25519-sha256"], "mlkem768x25519-sha256");
+    let transport = PolicySsh::new(ssh, None, 0).unwrap();
+    let output = transport.run(&target(&dir), "true\n", Duration::from_secs(10)).unwrap();
+    assert_eq!(output.kex.as_deref(), Some("mlkem768x25519-sha256"));
+    assert_eq!(output.stdout.trim(), "AZ-STATE=unchanged");
+    let args = fs::read_to_string(dir.path().join("args.txt")).unwrap();
+    assert!(args.contains("KexAlgorithms=mlkem768x25519-sha256") && !args.contains("curve25519-sha256"), "{args}");
+    // ssh's log is not kept
+    let left: Vec<String> = fs::read_dir(dir.path()).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("ssh-") && n.ends_with(".log")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ssh_without_a_strong_exchange_is_refused_before_anything_runs_unless_an_exception_holds() {
+    let dir = TempDir::new("ssh-policy-old");
+    let old = || fake_ssh_with_kex(&dir, &["curve25519-sha256"], "curve25519-sha256");
+    assert_eq!(PolicySsh::new(old(), None, 0).unwrap_err().key, "azworkspace-ssh-local-no-pq-kex");
+    let rule = crate::policy::PeerRule::new(&[], "old box", "anna", 0, &Limits::default()).unwrap();
+    let transport = PolicySsh::new(old(), Some(&rule), 1).unwrap();
+    let output = transport.run(&target(&dir), "true\n", Duration::from_secs(10)).unwrap();
+    assert_eq!(output.kex.as_deref(), Some("curve25519-sha256"), "the weaker exchange is named in the answer so it can be shown and logged");
+}
+
+#[test]
+fn a_host_key_record_holds_both_fingerprints_and_a_key_matches_only_when_both_do() {
+    let key = host_key("mail.example.org");
+    let record = HostKeyRecord::from_host_key(&key).unwrap();
+    assert_eq!(record.sha256, key.fingerprint);
+    assert!(record.sha384.starts_with("SHA384:") && record.sha384.len() > 60);
+    assert_eq!((record.header.magic.as_str(), record.header.fmt_ver), ("AZX7", 1));
+    assert_eq!(record.header.key_id.len(), 32);
+    assert!(record.matches(&key));
+    let other = host_key("mail.example.org");
+    assert!(!record.matches(&other));
+    let mut half = record.clone();
+    half.sha384 = "SHA384:AAAA".to_string();
+    assert!(!half.matches(&key), "the second fingerprint counts as much as the first");
+    let wrong_algorithm = HostKey { algorithm: "ssh-rsa".to_string(), ..key };
+    assert!(!record.matches(&wrong_algorithm));
 }

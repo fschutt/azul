@@ -18,7 +18,7 @@ use base64::{
 };
 use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 use crate::{
     limits::Limits,
@@ -38,6 +38,10 @@ pub struct KeyRef {
     pub public_line: Option<String>,
     /// `SHA256:...` of the public key, as `ssh-keygen -l` shows it.
     pub fingerprint: Option<String>,
+    /// The id of the key in every record that names it: the first 16 bytes of the SHA-384 of the
+    /// public key, in hexadecimal (see [`key_id`]).
+    #[serde(default)]
+    pub key_id: Option<String>,
     /// The app made this key (and the user has to put its public half on the server).
     pub generated: bool,
 }
@@ -71,6 +75,33 @@ pub fn fingerprint(blob: &[u8]) -> String {
     format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(blob)))
 }
 
+/// `SHA384:` and the base64 (no padding) of the SHA-384 of the public key blob. The second
+/// fingerprint of a host key; the first one stays what `ssh-keygen -l` and a provider show.
+#[must_use]
+pub fn fingerprint_sha384(blob: &[u8]) -> String {
+    format!("SHA384:{}", STANDARD_NO_PAD.encode(Sha384::digest(blob)))
+}
+
+/// The id of a public key in the header of every record that names it: the first 16 bytes of the
+/// SHA-384 of the key blob, as 32 hexadecimal digits.
+#[must_use]
+pub fn key_id(blob: &[u8]) -> String {
+    Sha384::digest(blob)[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The public key blob in a line of `authorized_keys` or `known_hosts`.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-invalid` when the line holds no key.
+pub fn blob_of_line(line: &str) -> Outcome<Vec<u8>> {
+    let mut parts = line.split_whitespace().skip_while(|t| !(t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-")));
+    let (Some(_algorithm), Some(encoded)) = (parts.next(), parts.next()) else {
+        return Err(Words::new("azworkspace-ssh-key-invalid"));
+    };
+    STANDARD.decode(encoded).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))
+}
+
 /// The fingerprint of the public key in a line of `authorized_keys` or `known_hosts`
 /// (`[host] ssh-ed25519 AAAA... [comment]`).
 ///
@@ -78,12 +109,7 @@ pub fn fingerprint(blob: &[u8]) -> String {
 ///
 /// `azworkspace-ssh-key-invalid` when the line holds no key.
 pub fn fingerprint_of_line(line: &str) -> Outcome<String> {
-    let mut parts = line.split_whitespace().skip_while(|t| !(t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-")));
-    let (Some(_algorithm), Some(encoded)) = (parts.next(), parts.next()) else {
-        return Err(Words::new("azworkspace-ssh-key-invalid"));
-    };
-    let blob = STANDARD.decode(encoded).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
-    Ok(fingerprint(&blob))
+    Ok(fingerprint(&blob_of_line(line)?))
 }
 
 fn push_string(out: &mut Vec<u8>, bytes: &[u8]) {
@@ -307,6 +333,7 @@ pub fn generate_and_store(keys_dir: &Path, label: &str) -> Outcome<KeyRef> {
         label,
         path: path.to_string_lossy().into_owned(),
         algorithm: "ssh-ed25519".to_string(),
+        key_id: blob_of_line(&pair.public_line).ok().map(|blob| key_id(&blob)),
         public_line: Some(pair.public_line),
         fingerprint: Some(pair.fingerprint),
         generated: true,
@@ -365,6 +392,7 @@ pub fn import(keys_dir: &Path, label: &str, given: Given<'_>, limits: &Limits) -
         label,
         path: path.to_string_lossy().into_owned(),
         algorithm: parsed.algorithm,
+        key_id: parsed.public_line.as_deref().and_then(|line| blob_of_line(line).ok()).map(|blob| key_id(&blob)),
         public_line: parsed.public_line,
         fingerprint: parsed.fingerprint,
         generated: false,

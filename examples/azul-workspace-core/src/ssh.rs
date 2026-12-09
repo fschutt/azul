@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     limits::Limits,
-    ssh_keys::{fingerprint_of_line, write_private_file},
+    policy::{choose_kex, negotiated_kex, parse_kex_query, their_offer, KexList, PeerRule},
+    record::{Header, Kind},
+    ssh_keys::{blob_of_line, fingerprint_of_line, fingerprint_sha384, key_id, write_private_file},
     words::{Outcome, Words},
 };
 
@@ -51,6 +53,45 @@ pub struct HostKey {
     pub fingerprint: String,
 }
 
+/// What the workspace keeps of a host key: the key's algorithm and both fingerprints, under the
+/// header every record has. A connection may continue only when BOTH fingerprints match
+/// ([`HostKeyRecord::matches`]); the second one stays checkable when the first one is retired.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKeyRecord {
+    pub header: Header,
+    pub algorithm: String,
+    /// `SHA256:...`, as OpenSSH and the provider show it.
+    pub sha256: String,
+    /// `SHA384:...`.
+    pub sha384: String,
+}
+
+/// The layout of [`HostKeyRecord`].
+pub const HOST_KEY_RECORD_VERSION: u8 = 1;
+
+impl HostKeyRecord {
+    /// The record of a key the server showed.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-key-invalid` when the line holds no key.
+    pub fn from_host_key(key: &HostKey) -> Outcome<HostKeyRecord> {
+        let blob = blob_of_line(&key.line)?;
+        let mut header = Header::plain(Kind::KeyRecord, HOST_KEY_RECORD_VERSION);
+        header.key_id = key_id(&blob);
+        Ok(HostKeyRecord { header, algorithm: key.algorithm.clone(), sha256: crate::ssh_keys::fingerprint(&blob), sha384: fingerprint_sha384(&blob) })
+    }
+
+    /// Whether `key` is the key this record is of: the algorithm and both fingerprints are equal.
+    #[must_use]
+    pub fn matches(&self, key: &HostKey) -> bool {
+        match blob_of_line(&key.line) {
+            Ok(blob) => key.algorithm == self.algorithm && crate::ssh_keys::fingerprint(&blob) == self.sha256 && fingerprint_sha384(&blob) == self.sha384,
+            Err(_) => false,
+        }
+    }
+}
+
 /// What a command printed. Both texts are cut at the cap of [`Limits::command_output_bytes`].
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Output {
@@ -60,6 +101,9 @@ pub struct Output {
     pub stderr: String,
     /// Something was cut.
     pub truncated: bool,
+    /// The key exchange the connection used, when the transport could tell (OpenSSH says it in
+    /// its own log). `None`: not known.
+    pub kex: Option<String>,
 }
 
 /// Runs commands on a server and reads its host key.
@@ -124,6 +168,12 @@ pub fn validate(target: &Target, limits: &Limits) -> Outcome<()> {
 pub fn classify_ssh_failure(stderr: &str, target: &Target) -> Words {
     let text = stderr.to_ascii_lowercase();
     let host = target.host.as_str();
+    if text.contains("no matching key exchange method found") {
+        return Words::new("azworkspace-ssh-kex-refused").arg("host", host).arg("offer", their_offer(stderr).join(", "));
+    }
+    if text.contains("bad ssh2 kexalgorithms") || text.contains("bad key exchange") {
+        return Words::new("azworkspace-ssh-local-no-pq-kex");
+    }
     let key = if text.contains("permission denied") || text.contains("no more authentication methods") {
         "azworkspace-ssh-auth-failed"
     } else if text.contains("host key verification failed") || text.contains("remote host identification has changed") {
@@ -228,10 +278,17 @@ impl OpenSsh {
     /// The arguments of one connection (never the script).
     #[must_use]
     pub fn arguments(&self, target: &Target) -> Vec<String> {
+        self.arguments_with(target, None, None)
+    }
+
+    /// The arguments of one connection with a key exchange list and a file for ssh's own log (the
+    /// log says which exchange was used).
+    #[must_use]
+    pub fn arguments_with(&self, target: &Target, kex: Option<&KexList>, log: Option<&Path>) -> Vec<String> {
         let option = |text: String| ["-o".to_string(), text];
         let no_global_file = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let mut args: Vec<String> = Vec::new();
-        for text in [
+        let mut options = vec![
             "BatchMode=yes".to_string(),
             "StrictHostKeyChecking=yes".to_string(),
             format!("UserKnownHostsFile={}", target.known_hosts.display()),
@@ -242,9 +299,15 @@ impl OpenSsh {
             "ConnectTimeout=15".to_string(),
             "ServerAliveInterval=15".to_string(),
             "ServerAliveCountMax=4".to_string(),
-            "LogLevel=ERROR".to_string(),
-        ] {
+            if log.is_some() { "LogLevel=DEBUG1".to_string() } else { "LogLevel=ERROR".to_string() },
+        ];
+        options.extend(kex.and_then(KexList::option));
+        for text in options {
             args.extend(option(text));
+        }
+        if let Some(log) = log {
+            args.push("-E".to_string());
+            args.push(log.display().to_string());
         }
         args.push("-p".to_string());
         args.push(target.port.to_string());
@@ -253,6 +316,80 @@ impl OpenSsh {
         args.push(format!("{}@{}", target.user, target.host));
         args.push("sh -s".to_string());
         args
+    }
+
+    /// The key exchanges this computer's `ssh` knows (`ssh -Q kex`).
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-no-client` when `ssh` cannot be started.
+    pub fn supported_kex(&self) -> Outcome<Vec<String>> {
+        match run_program(&self.ssh, &["-Q".to_string(), "kex".to_string()], &[], Duration::from_secs(10), 64 * 1024) {
+            Ok(Some(raw)) => Ok(parse_kex_query(&String::from_utf8_lossy(&raw.stdout))),
+            Ok(None) => Ok(Vec::new()),
+            Err(_) => Err(Words::new("azworkspace-ssh-no-client")),
+        }
+    }
+
+    fn run_with(&self, target: &Target, script: &str, timeout: Duration, kex: Option<&KexList>) -> Outcome<Output> {
+        validate(target, &self.limits)?;
+        let log = kex.map(|_| debug_log_path(target));
+        let args = self.arguments_with(target, kex, log.as_deref());
+        let max = self.limits.command_output_bytes;
+        let raw = run_program(&self.ssh, &args, script.as_bytes(), timeout, max);
+        let negotiated = log.as_deref().and_then(|path| fs::read_to_string(path).ok()).and_then(|text| negotiated_kex(&text));
+        if let Some(path) = log.as_deref() {
+            // the log is ours alone; it held nothing secret, and it is not kept
+            let _ = fs::remove_file(path);
+        }
+        let raw = match raw {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return Err(Words::new("azworkspace-ssh-timeout").arg("host", &target.host)),
+            Err(_) => return Err(Words::new("azworkspace-ssh-no-client")),
+        };
+        let stderr = String::from_utf8_lossy(&raw.stderr).into_owned();
+        if raw.code == 255 {
+            return Err(classify_ssh_failure(&stderr, target));
+        }
+        Ok(Output { code: raw.code, stdout: String::from_utf8_lossy(&raw.stdout).into_owned(), stderr, truncated: raw.truncated, kex: negotiated })
+    }
+}
+
+/// A name for ssh's log of one connection, next to the workspace's `known_hosts`.
+fn debug_log_path(target: &Target) -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = target.known_hosts.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    dir.join(format!("ssh-{}-{nanos}.log", std::process::id()))
+}
+
+/// The computer's own OpenSSH, with the post-quantum rule: the key exchanges it offers come from
+/// [`choose_kex`], and what a connection really used is in [`Output::kex`].
+#[derive(Clone, Debug)]
+pub struct PolicySsh {
+    pub ssh: OpenSsh,
+    pub kex: KexList,
+}
+
+impl PolicySsh {
+    /// The transport for one server. `rule` is the server's exception, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-no-client`, or `azworkspace-ssh-local-no-pq-kex` (see [`choose_kex`]).
+    pub fn new(ssh: OpenSsh, rule: Option<&PeerRule>, now: u64) -> Outcome<PolicySsh> {
+        let local = ssh.supported_kex()?;
+        let kex = choose_kex(&local, rule, now)?;
+        Ok(PolicySsh { ssh, kex })
+    }
+}
+
+impl SshTransport for PolicySsh {
+    fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
+        self.ssh.scan_host_key(host, port)
+    }
+
+    fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
+        self.ssh.run_with(target, script, timeout, Some(&self.kex))
     }
 }
 
@@ -297,19 +434,7 @@ impl SshTransport for OpenSsh {
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
-        validate(target, &self.limits)?;
-        let args = self.arguments(target);
-        let max = self.limits.command_output_bytes;
-        let raw = match run_program(&self.ssh, &args, script.as_bytes(), timeout, max) {
-            Ok(Some(raw)) => raw,
-            Ok(None) => return Err(Words::new("azworkspace-ssh-timeout").arg("host", &target.host)),
-            Err(_) => return Err(Words::new("azworkspace-ssh-no-client")),
-        };
-        let stderr = String::from_utf8_lossy(&raw.stderr).into_owned();
-        if raw.code == 255 {
-            return Err(classify_ssh_failure(&stderr, target));
-        }
-        Ok(Output { code: raw.code, stdout: String::from_utf8_lossy(&raw.stdout).into_owned(), stderr, truncated: raw.truncated })
+        self.run_with(target, script, timeout, None)
     }
 }
 

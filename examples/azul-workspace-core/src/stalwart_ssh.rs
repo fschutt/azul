@@ -254,6 +254,13 @@ pub fn health(ssh: &dyn SshTransport, target: &Target, spec: &Spec, reach: &dyn 
     let output = run_step(ssh, target, StepId::Verify, &health_script(spec, false), 120, &[], limits)?;
     let report = parse_health(&output.stdout, limits);
     let mut checks = health_checks(&report);
+    // which key exchange the connection used, when the transport can tell: a weaker one is a warning
+    // for as long as a rule allows it, so that it is never forgotten
+    if let Some(kex) = &output.kex {
+        let strong = crate::policy::is_strong(kex);
+        let key = if strong { "azworkspace-check-kex-strong" } else { "azworkspace-check-kex-weak" };
+        checks.push(Check::new("kex", if strong { Level::Ok } else { Level::Warn }, Words::new(key).arg("kex", kex)));
+    }
     if report.service == "active" {
         for (port, name) in &MAIL_PORTS {
             if matches!(*port, 80) {

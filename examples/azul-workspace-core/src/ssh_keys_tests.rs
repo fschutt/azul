@@ -9,7 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use crate::{
     limits::Limits,
     ssh_keys::{
-        clean_label, fingerprint, fingerprint_of_line, generate, generate_and_store, import, parse_private, Given,
+        blob_of_line, clean_label, fingerprint, fingerprint_of_line, fingerprint_sha384, generate, generate_and_store, import, key_id, parse_private, Given,
     },
 };
 
@@ -221,4 +221,29 @@ fn a_label_becomes_a_file_name() {
     assert_eq!(clean_label(""), "key");
     assert_eq!(clean_label(&"a".repeat(100)).len(), 40);
     assert_eq!(clean_label("../../etc"), "------etc");
+}
+
+#[test]
+fn a_key_has_a_second_fingerprint_and_an_id_from_the_sha_384_of_its_public_part() {
+    let pair = generate("t").unwrap();
+    let blob = blob_of_line(&pair.public_line).unwrap();
+    let second = fingerprint_sha384(&blob);
+    assert!(second.starts_with("SHA384:"));
+    assert_eq!(second.len(), "SHA384:".len() + 64, "48 bytes in base64 without padding");
+    let id = key_id(&blob);
+    assert_eq!(id.len(), 32);
+    assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(key_id(&blob), id, "the same key gives the same id");
+    assert_ne!(key_id(&blob_of_line(&generate("t").unwrap().public_line).unwrap()), id);
+}
+
+#[test]
+fn a_stored_key_keeps_its_id_and_a_given_key_gets_one_too() {
+    let dir = TempDir::new("keys-id");
+    let made = generate_and_store(dir.path(), "mail").unwrap();
+    let expected = key_id(&blob_of_line(made.public_line.as_deref().unwrap()).unwrap());
+    assert_eq!(made.key_id.as_deref(), Some(expected.as_str()));
+    let pair = generate("given").unwrap();
+    let given = import(dir.path(), "given", Given::Pasted(&pair.private_pem), &Limits::default()).unwrap();
+    assert_eq!(given.key_id.as_deref(), Some(key_id(&blob_of_line(&pair.public_line).unwrap()).as_str()));
 }

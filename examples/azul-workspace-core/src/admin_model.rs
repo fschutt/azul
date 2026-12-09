@@ -22,7 +22,9 @@ use crate::{
     dns::normalize_name,
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
     limits::{cap_text, Limits},
-    ssh::valid_host,
+    policy::PeerRule,
+    record::{Header, Kind, SUITE_PLAIN},
+    ssh::{valid_host, HostKey, HostKeyRecord},
     ssh_keys::KeyRef,
     stalwart_plan::{Release, StepId, StepState},
     words::{Outcome, Words},
@@ -124,6 +126,13 @@ pub struct Server {
     pub key: Option<KeyRef>,
     /// The fingerprint the user confirmed (`SHA256:...`); the server is pinned to it.
     pub host_key: Option<String>,
+    /// The same key as a record with both fingerprints (SHA-256 and SHA-384) under the header every
+    /// record has.
+    #[serde(default)]
+    pub host_key_record: Option<HostKeyRecord>,
+    /// The exception for this server's key exchange, if the user made one (see [`crate::policy`]).
+    #[serde(default)]
+    pub kex_rule: Option<PeerRule>,
     pub roles: Vec<ServerRole>,
     /// The server's public IPv4 address, once the host check found it.
     pub ipv4: Option<String>,
@@ -431,6 +440,10 @@ impl Onboarding {
 /// The whole saved workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
+    /// The header every record starts with (kind, version, suite, key id). The first member of the
+    /// saved file.
+    #[serde(default = "workspace_header")]
+    pub header: Header,
     pub format: u32,
     pub name: String,
     pub servers: Vec<Server>,
@@ -441,9 +454,15 @@ pub struct Workspace {
     pub counter: u64,
 }
 
+/// The header of the saved workspace: a plain file, nothing secret in it.
+fn workspace_header() -> Header {
+    // FORMAT is a small number: it always fits
+    Header::plain(Kind::File, u8::try_from(FORMAT).unwrap_or(u8::MAX))
+}
+
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), onboarding: Onboarding::default(), counter: 1 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), onboarding: Onboarding::default(), counter: 1 }
     }
 }
 
@@ -528,6 +547,8 @@ impl Workspace {
             user,
             key: None,
             host_key: None,
+            host_key_record: None,
+            kex_rule: None,
             roles,
             ipv4: None,
             install: Install::default(),
@@ -535,6 +556,30 @@ impl Workspace {
             checked_at: 0,
         });
         Ok(Added { id, notes })
+    }
+
+    /// Pins the host key the user confirmed: the fingerprint and the record with both of them.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-model-unknown` (no such server), or `azworkspace-ssh-key-invalid` when the key line holds no key.
+    pub fn pin_host_key(&mut self, id: &str, key: &HostKey) -> Outcome<()> {
+        let record = HostKeyRecord::from_host_key(key)?;
+        let server = self.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
+        server.host_key = Some(key.fingerprint.clone());
+        server.host_key_record = Some(record);
+        Ok(())
+    }
+
+    /// Sets or takes away the exception for a server's key exchange.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-model-unknown` (no such server).
+    pub fn set_kex_rule(&mut self, id: &str, rule: Option<PeerRule>) -> Outcome<()> {
+        let server = self.servers.iter_mut().find(|s| s.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
+        server.kex_rule = rule;
+        Ok(())
     }
 
     /// Takes a server away. The domains that used it as their mail server lose it.
@@ -721,6 +766,14 @@ pub fn load(dir: &Path, limits: &Limits) -> Outcome<Loaded> {
     };
     if value.get("format").and_then(serde_json::Value::as_u64).is_some_and(|f| f > u64::from(FORMAT)) {
         return Err(Words::new("azworkspace-model-newer").arg("path", path.display()));
+    }
+    // A header of a record this version cannot read is said, never guessed (an unknown suite is an
+    // error with its number). A file without a header was written before the header existed.
+    if let Some(header) = value.get("header") {
+        let Ok(header) = serde_json::from_value::<Header>(header.clone()) else {
+            return aside("azworkspace-model-unreadable");
+        };
+        header.accepted(Kind::File, u8::try_from(FORMAT).unwrap_or(u8::MAX), &[SUITE_PLAIN])?;
     }
     match serde_json::from_value::<Workspace>(value) {
         Ok(workspace) => Ok(Loaded { workspace, notice: None }),
