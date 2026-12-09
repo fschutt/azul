@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_code_compile_loop",
-    "description": "AzCode's compile loop on the sample: Cargo Check from the palette's command ends with exit 0 and no errors; a file with a type error is saved and checked, the error is counted and First Error opens its place. Pictures: 1 the check that passed, 2 the error found.",
+    "description": "AzCode's compile loop on the sample: Cargo Check from the palette's command ends with exit 0 and no errors; a file with a type error is saved and checked, the error is counted, its line is marked in the gutter, and First Error opens its place. Pictures: 1 the check that passed, 2 the error found with the red bar in the gutter.",
     "steps": [
       {
         "op": "set_display_preset",
@@ -91,6 +91,11 @@
         "contains": "cargo check"
       },
       {
+        "op": "assert_response",
+        "path": "result.marked_lines",
+        "equals": 0
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -130,6 +135,16 @@
         "op": "assert_response",
         "path": "result.line",
         "equals": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.marked_lines",
+        "at_least": 1
+      },
+      {
+        "op": "assert_response",
+        "path": "result.line_mark",
+        "equals": "error"
       },
       {
         "op": "wait_settled"

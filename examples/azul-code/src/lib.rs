@@ -82,6 +82,7 @@ pub mod l10n;
 pub mod linereader;
 #[cfg(test)]
 mod l10n_tests;
+pub mod marks;
 pub mod menu;
 pub mod nav;
 pub mod navigate;

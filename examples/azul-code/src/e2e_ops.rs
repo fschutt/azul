@@ -21,7 +21,9 @@ use crate::{
     actions::{self, Action},
     app::{AppState, PaletteKind},
     buffer::Pos,
-    commands, navigate, palette,
+    commands,
+    diagnostics::Severity,
+    navigate, palette,
 };
 
 /// The op that reports what the window holds.
@@ -184,6 +186,23 @@ fn state_json(st: &AppState, info: &CallbackInfo) -> serde_json::Value {
         }
         None => (String::new(), 0, 0, 0, false, String::new(), String::new()),
     };
+    // The gutter marks of the file in front: how many lines are marked, and the mark of the caret's line.
+    let (marked, line_mark) = st
+        .tabs
+        .active()
+        .and_then(|doc| {
+            let (_, head) = doc.selection();
+            doc.with_text(|t| {
+                let mark = match t.marks.at(u32::try_from(head.line).unwrap_or(u32::MAX)) {
+                    None => "",
+                    Some(Severity::Error) => "error",
+                    Some(Severity::Warning) => "warning",
+                    Some(Severity::Info) => "info",
+                };
+                (t.marks.len(), mark)
+            })
+        })
+        .unwrap_or((0, ""));
     let palette = match st.palette.as_ref().map(|p| p.kind) {
         None => "none",
         Some(PaletteKind::Files) => "files",
@@ -231,6 +250,8 @@ fn state_json(st: &AppState, info: &CallbackInfo) -> serde_json::Value {
         "run_warnings": run.map_or(0, |r| r.results.warnings()),
         "run_command": run.map(|r| r.command.clone()).unwrap_or_default(),
         "problems": st.diag.problems().len(),
+        "marked_lines": marked,
+        "line_mark": line_mark,
         "frames": frames.frame_count,
         "frame_work_us": frames.frame_work_us,
         "layout_us": frames.layout_us,

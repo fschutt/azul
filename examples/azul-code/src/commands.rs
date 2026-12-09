@@ -1364,6 +1364,7 @@ pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: Call
                 let root = st.workspace.as_ref().map(|w| w.root.clone());
                 let found = compile::problems_of(run, &|path| root.as_ref().and_then(|r| key_of_path(r, path)));
                 st.diag.replace_run_problems(found);
+                st.refresh_marks();
             }
         }
     }
@@ -1646,6 +1647,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         None => false,
                     };
                     st.tabs.open(doc);
+                    st.refresh_marks();
                     if restoring {
                         if let Some(i) = st.restore.active.as_deref().and_then(|ident| st.tabs.find(ident)) {
                             st.tabs.active = i;

@@ -469,7 +469,10 @@ extern "C" fn on_tab(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 extern "C" fn on_clear(mut data: RefAny, mut info: CallbackInfo) -> Update {
     ui::with_state(&mut data, &mut info, |st, _, _| match st.panel_tab {
-        PanelTab::Problems => st.diag.clear_problems(),
+        PanelTab::Problems => {
+            st.diag.clear_problems();
+            st.refresh_marks();
+        }
         PanelTab::Output => st.diag.clear_output(),
         PanelTab::Terminal | PanelTab::Compile => {}
     })

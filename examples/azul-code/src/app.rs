@@ -12,17 +12,18 @@ use std::{
 use azul::{
     callbacks::RefAny,
     str::String as AzString,
-    widgets::{CodeTokenKind, CodeViewEdit, CodeViewLine, CodeViewPosition, CodeViewSpan, CodeViewView},
+    widgets::{CodeTokenKind, CodeViewEdit, CodeViewLine, CodeViewMark, CodeViewPosition, CodeViewSpan, CodeViewView},
 };
 use azul_appkit::find::TextMatch;
 
 use crate::{
     buffer::{Edit, LineEnding, Pos, TextBuffer},
-    diagnostics::Diagnostics,
+    diagnostics::{Diagnostics, Severity},
     format, git,
     highlight::{Grammar, Highlighter, TokenKind},
     keymap::{Keymap, MetaKey, Preset},
     keyrow::{self, KeyAction},
+    marks::{self, LineMarks},
     search::{self, Found},
     session::{self, Session},
     storage::FileHits,
@@ -42,6 +43,8 @@ pub struct DocText {
     pub walk_to: Option<usize>,
     /// A walk is running.
     pub walking: bool,
+    /// The lines a tool found a problem in (the gutter marks them).
+    pub marks: LineMarks,
 }
 
 /// One open file (a tab).
@@ -102,6 +105,7 @@ impl Doc {
                 highlighter,
                 walk_to: None,
                 walking: false,
+                marks: LineMarks::default(),
             }),
             view: CodeViewView::create(),
             line_count,
@@ -144,6 +148,7 @@ impl Doc {
         self.with_text(|t| {
             for change in t.buffer.apply(&edits) {
                 t.highlighter.edited(change.first, change.removed, change.added);
+                t.marks.edited(change.first, change.removed, change.added);
             }
         });
         self.refresh();
@@ -170,6 +175,7 @@ impl Doc {
         self.with_text(|t| {
             for change in t.buffer.apply(edits) {
                 t.highlighter.edited(change.first, change.removed, change.added);
+                t.marks.edited(change.first, change.removed, change.added);
             }
         });
         self.refresh();
@@ -357,6 +363,7 @@ impl Doc {
                 let done = if redo { t.buffer.redo() } else { t.buffer.undo() }?;
                 for change in &done.changes {
                     t.highlighter.edited(change.first, change.removed, change.added);
+                    t.marks.edited(change.first, change.removed, change.added);
                 }
                 Some(done.caret)
             })
@@ -452,6 +459,7 @@ pub extern "C" fn doc_line(mut data: RefAny, line: u32) -> CodeViewLine {
         return CodeViewLine {
             text: AzString::from(""),
             spans: Vec::<CodeViewSpan>::new().into(),
+            mark: CodeViewMark::None,
         };
     };
     let t: &mut DocText = &mut guard;
@@ -479,6 +487,26 @@ pub extern "C" fn doc_line(mut data: RefAny, line: u32) -> CodeViewLine {
     CodeViewLine {
         text: AzString::from(text),
         spans: spans.into(),
+        mark: mark_of(t.marks.at(line)),
+    }
+}
+
+/// The gutter mark of a problem's severity.
+#[must_use]
+pub const fn mark_of(severity: Option<Severity>) -> CodeViewMark {
+    match severity {
+        None => CodeViewMark::None,
+        Some(Severity::Error) => CodeViewMark::Error,
+        Some(Severity::Warning) => CodeViewMark::Warning,
+        Some(Severity::Info) => CodeViewMark::Info,
+    }
+}
+
+/// The place on disk ([`doc_ident`]) a problem's file names: a path as it is, a workspace key under the workspace.
+fn problem_ident(root: Option<&Root>, file: &str) -> String {
+    match root {
+        Some(root) if !std::path::Path::new(file).is_absolute() => doc_ident(root, file),
+        _ => file.to_string(),
     }
 }
 
@@ -1049,6 +1077,22 @@ impl AppState {
     pub fn fail(&mut self, message: String, file: Option<&str>) {
         self.diag.error(&message, file);
         self.notice = message;
+    }
+
+    /// The gutter marks of every open file read again from the problems list (after a run, after the list was cleared,
+    /// after a file was opened).
+    pub fn refresh_marks(&mut self) {
+        let root = self.workspace.as_ref().map(|w| w.root.clone());
+        let places: Vec<(Option<String>, &crate::diagnostics::Problem)> = self
+            .diag
+            .problems()
+            .iter()
+            .map(|p| (p.file.as_deref().map(|file| problem_ident(root.as_ref(), file)), p))
+            .collect();
+        for doc in &self.tabs.docs {
+            let found = marks::marks_of(places.iter().filter(|(ident, _)| ident.as_deref() == Some(doc.ident.as_str())).map(|(_, p)| *p), |_| true);
+            doc.with_text(|t| t.marks.set(found));
+        }
     }
 
     /// The window's title: the file in front, the workspace, the app.
