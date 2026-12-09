@@ -40,3 +40,5 @@ mod dns_server_tests;
 mod loopback_tests;
 #[cfg(test)]
 mod stack_tests;
+#[cfg(test)]
+mod zone_check_tests;

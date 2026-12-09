@@ -30,12 +30,12 @@ pub(crate) fn spec() -> MailSpec {
     }
 }
 
-fn discovery(lab: &Lab) -> Discovery {
+pub(crate) fn discovery(lab: &Lab) -> Discovery {
     discover(&lab.dns, &lab.net, DOMAIN, Service::MailStalwart, &Limits::default()).unwrap()
 }
 
 /// The link, through the app's real client of the signing service.
-fn link(lab: &Lab, discovery: &Discovery) -> Result<String, Words> {
+pub(crate) fn link(lab: &Lab, discovery: &Discovery) -> Result<String, Words> {
     let variables = mail_variables(&spec())?;
     let signer = lab.http_signer();
     apply_url(
