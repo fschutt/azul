@@ -103,6 +103,20 @@ pub fn make_private_dir(dir: &Path) -> Result<(), Failure> {
     set_mode(dir, 0o700)
 }
 
+/// Makes the folder (and its parents) with this mode where it is new. A folder that is there is not
+/// changed.
+///
+/// # Errors
+///
+/// A failure (74).
+pub fn make_dir(dir: &Path, mode: u32) -> Result<(), Failure> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(dir).map_err(|e| Failure::io(&dir.display().to_string(), &e))?;
+    set_mode(dir, mode)
+}
+
 #[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) -> Result<(), Failure> {
     use std::os::unix::fs::PermissionsExt;

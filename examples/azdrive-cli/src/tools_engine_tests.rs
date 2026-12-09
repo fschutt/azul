@@ -246,7 +246,7 @@ fn record(ok: bool, finished: u64) -> RunRecord {
         kind: "pgdump".to_string(),
         tool: "pg_dump 16".to_string(),
         ok,
-        started: finished - 12,
+        started: finished.saturating_sub(12),
         finished,
         key: ok.then(|| "backups/postgres-shop/x.pgdump.azb".to_string()),
         bytes: 1000,

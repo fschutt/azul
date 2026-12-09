@@ -58,7 +58,7 @@ fn world(name: &str) -> World {
     w
 }
 
-/// The files below a folder, as `a/b/c` paths, sorted.
+/// The files below a folder, as `a/b/c` paths, sorted, without the drive's own `.azlin/` files.
 fn files_under(root: &Path) -> Vec<String> {
     fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -69,7 +69,11 @@ fn files_under(root: &Path) -> Vec<String> {
             if path.is_dir() {
                 walk(&path, root, out);
             } else {
-                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                let name = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                // The drive's own files are not backups.
+                if !name.starts_with(".azlin/") {
+                    out.push(name);
+                }
             }
         }
     }
@@ -356,8 +360,8 @@ fn sqlite_as_sql_text_streams_from_the_tool() {
     let db = w.write("app.db", b"x");
     let out = w.run(&["backup", "db", "sqlite", &text_of(&db), "--method", "dump"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
-    let key = object("app", NOW, "sql");
-    assert_eq!(files_under(&w.bucket), [key.clone()], "the set is named after the file");
+    let key = object("sqlite-app", NOW, "sql");
+    assert_eq!(files_under(&w.bucket), [key.clone()], "the set is named after the engine and the file");
     assert_eq!(w.run(&["get", &key, "-"], b"").stdout, b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n");
     assert_eq!(w.starts()[0].args.last().unwrap(), ".dump");
 
@@ -440,7 +444,7 @@ fn the_arguments_are_checked_before_anything_starts() {
         (&["backup", "db", "postgres", "shop", "--keep-daily", "0"], "--keep-daily takes a whole number"),
         (&["backup", "db", "postgres", "shop", "--keep-last", "many"], "--keep-last takes a whole number"),
         (&["backup", "db", "postgres", "shop", "--port", "0"], "--port"),
-        (&["backup", "db", "postgres", "-rf"], "dash"),
+        (&["backup", "db", "postgres", "-rf"], "unknown flag -rf"),
         (&["backup", "db", "postgres", "shop", "--folder", "/"], "--folder"),
         (&["backup", "prune", "x"], "at least one rule"),
         (&["backup", "list"], "name the set"),
