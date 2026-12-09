@@ -878,13 +878,6 @@ pub struct CodeView {
     pub tab_width: u32,
     /// Widget theme pinned via `with_theme`, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
-    /// Show the line-number gutter (default on).
-    pub show_line_numbers: bool,
-    /// A view that is read, not edited: no edits (moving, selecting,
-    /// copying and scrolling still work).
-    pub read_only: bool,
-    /// Tint the caret's line (default on).
-    pub highlight_current_line: bool,
     /// The chords the view leaves to the app: space-separated, such as `"Ctrl+A Ctrl+D Alt+X"`
     /// (modifiers `Ctrl`, `Alt`, `Shift`, `Cmd`, `Mod` = Cmd on macOS and Ctrl elsewhere; a key
     /// by its name: a letter, `F5`, `Left`, `Tab`, `Return`, `Back`, `PageUp`). A key in the list
@@ -892,6 +885,13 @@ pub struct CodeView {
     /// not know do. An app with a keymap of its own (the keys of another editor) takes the
     /// view's keys this way. Empty by default: the view keeps all its keys.
     pub app_keys: AzString,
+    /// Show the line-number gutter (default on).
+    pub show_line_numbers: bool,
+    /// A view that is read, not edited: no edits (moving, selecting,
+    /// copying and scrolling still work).
+    pub read_only: bool,
+    /// Tint the caret's line (default on).
+    pub highlight_current_line: bool,
     /// Typing an opening bracket (or a double quote, or a backtick) writes the closing one with it.
     /// Typing the closing one steps over it, and Backspace between the two deletes both. With a
     /// selection the pair wraps it. Off by default.
