@@ -234,7 +234,13 @@ impl Session {
     /// As [`Session::send`].
     pub fn get(&mut self, request: &ApiRequest) -> Result<ApiReply, ForgeError> {
         let mut request = request.clone();
-        let key = request.path.clone();
+        // One path can be asked as JSON and as raw bytes: the cache keeps them apart.
+        let accept = request
+            .headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("accept"))
+            .map_or("", |(_, v)| v.as_str());
+        let key = format!("{}\n{accept}", request.path);
         let has_condition = request
             .headers
             .iter()

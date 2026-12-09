@@ -18,6 +18,8 @@
 //!   config lines that make git ask the helper (shown first, written only after a click).
 //! - [`remote_url`] and [`mapping`]: what a git remote names, and which account serves it (one
 //!   function for the app and the git credential helper; never a guess).
+//! - [`provider`] and [`github`]: what the views ask a forge for, one page at a time, and the
+//!   GitHub REST API mapped to the model.
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
 //!   run) that keep what GitHub and GitLab each have without loss.
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
@@ -44,12 +46,14 @@ pub mod caps;
 pub mod cli;
 pub mod credential;
 pub mod error;
+pub mod github;
 pub mod gitconfig;
 pub mod http;
 pub mod limits;
 pub mod link;
 pub mod mapping;
 pub mod model;
+pub mod provider;
 pub mod remote_url;
 pub mod secret;
 pub mod signin;
