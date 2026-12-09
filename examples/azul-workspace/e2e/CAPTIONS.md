@@ -539,3 +539,35 @@ The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen page
 13. Step 13 of 13, You are set up
 14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
 
+
+## workspace_desktop_vm_picker
+
+Get a server, the last tab of the Servers section, on a desktop window (1280 x 800, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as dialogs. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.
+
+1. Get a server for mail: every provider with its two lights (a word, a shape and a question mark each), how it is ordered, and what is in stock
+2. The same list for a Pages server: the lights now look at the web ports, so they can differ
+3. The offers of one provider: place, size, price and tax, the facts of the row, and a Choose button; nothing is ordered by it
+4. The token step: how to make a token at the provider, one field that hides what is typed, and where the token is kept
+5. BuyVM, in five steps: choose the place, copy the public key, order on its page, paste the address, and watch the stock if you like
+6. What the outgoing light of a provider rests on: the word, why, each path with whether it is sure, and where the facts come from
+7. The confirmation: provider, place, size, system, price, currency and period in words of their own, your limits, and one button with the price on it
+8. The provider raised the price after the list was read: nothing was ordered, the confirmation shows the new price, and it needs a new press
+9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
+10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
+11. The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand
+
+## workspace_phone_vm_picker
+
+Get a server, the last tab of the Servers section, on the phone's layout (Pixel 8, 412 x 915, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as bottom sheets. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.
+
+1. Get a server for mail: every provider with its two lights (a word, a shape and a question mark each), how it is ordered, and what is in stock
+2. The same list for a Pages server: the lights now look at the web ports, so they can differ
+3. The offers of one provider: place, size, price and tax, the facts of the row, and a Choose button; nothing is ordered by it
+4. The token step: how to make a token at the provider, one field that hides what is typed, and where the token is kept
+5. BuyVM, in five steps: choose the place, copy the public key, order on its page, paste the address, and watch the stock if you like
+6. What the outgoing light of a provider rests on: the word, why, each path with whether it is sure, and where the facts come from
+7. The confirmation: provider, place, size, system, price, currency and period in words of their own, your limits, and one button with the price on it
+8. The provider raised the price after the list was read: nothing was ordered, the confirmation shows the new price, and it needs a new press
+9. The provider took the order: Azlin only looks, it does not order again, and there is no button that could
+10. The answer was lost: the server is looked for by its name and nothing is ordered again; the order is closed only by you
+11. The server is ready and among your servers with the key Azlin made; its host key is shown and you confirm it, as for a server added by hand
