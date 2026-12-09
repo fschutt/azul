@@ -54,7 +54,7 @@ impl DomainFacts {
     #[must_use]
     pub fn next(&self) -> Next {
         match &self.dns_host {
-            DnsHost::Known(preset) => Next::Provider(*preset),
+            DnsHost::Known(preset) => Next::Provider(preset),
             DnsHost::Unknown(_) | DnsHost::None => Next::Advanced,
         }
     }

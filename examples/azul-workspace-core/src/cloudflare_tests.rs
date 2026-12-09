@@ -200,19 +200,19 @@ fn what_is_there_is_kept_what_is_ours_is_replaced_and_what_is_not_ours_is_a_conf
     // the right MX is there (the priority is its own field)
     let mut right_mx = record("m1", "MX", "example.org", "mail.example.org.", None);
     right_mx.priority = Some(10);
-    assert!(matches!(cf.plan(&[mx.clone()], &[right_mx])[0], Change::Keep(_)));
+    assert!(matches!(cf.plan(std::slice::from_ref(&mx), &[right_mx])[0], Change::Keep(_)));
     // another MX of the user is in the way: it is a conflict and nothing is deleted
     let mut theirs = record("m2", "MX", "example.org", "aspmx.l.google.com", None);
     theirs.priority = Some(1);
-    assert!(matches!(&cf.plan(&[mx.clone()], &[theirs.clone()])[0], Change::Conflict(_, ids) if ids == &["m2"]));
+    assert!(matches!(&cf.plan(std::slice::from_ref(&mx), &[theirs.clone()])[0], Change::Conflict(_, ids) if ids == &["m2"]));
     // the same, but ours: replaced
     theirs.comment = Some(COMMENT.to_string());
     assert!(matches!(&cf.plan(&[mx], &[theirs])[0], Change::Replace(_, ids) if ids == &["m2"]));
     // an SPF record of the user is in the way; another TXT record at the apex is not
     let other_txt = record("t1", "TXT", "example.org", "\"google-site-verification=abc\"", None);
-    assert!(matches!(cf.plan(&[spf.clone()], &[other_txt])[0], Change::Create(_)));
+    assert!(matches!(cf.plan(std::slice::from_ref(&spf), &[other_txt])[0], Change::Create(_)));
     let their_spf = record("t2", "TXT", "example.org", "\"v=spf1 include:_spf.google.com ~all\"", None);
-    assert!(matches!(cf.plan(&[spf.clone()], &[their_spf])[0], Change::Conflict(..)));
+    assert!(matches!(cf.plan(std::slice::from_ref(&spf), &[their_spf])[0], Change::Conflict(..)));
     // the same SPF text, quoted and cut, is kept
     let ours = record("t3", "TXT", "example.org", "\"v=spf1 mx\" \" ~all\"", None);
     assert!(matches!(cf.plan(&[spf], &[ours])[0], Change::Keep(_)));
@@ -294,7 +294,7 @@ fn a_conflict_is_left_alone_unless_the_user_says_replace_and_then_it_is_one_batc
     let mx = wanted_of(Role::MailExchanger);
     let theirs = json!([{ "id": "m2", "type": "MX", "name": "example.org", "content": "aspmx.l.google.com", "priority": 1, "ttl": 3600 }]);
     let stub = Stub::new(move |call| if call.method == Method::Get { ok(&theirs) } else { ok(&json!({})) });
-    let left = client(&stub).apply("z1", &[mx.clone()], false).unwrap();
+    let left = client(&stub).apply("z1", std::slice::from_ref(&mx), false).unwrap();
     assert_eq!(left.conflicts, vec!["MX example.org"]);
     assert!(stub.calls().iter().all(|c| c.method == Method::Get), "nothing was written, nothing was deleted");
     let replaced = client(&stub).apply("z1", &[mx], true).unwrap();

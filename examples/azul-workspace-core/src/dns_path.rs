@@ -95,7 +95,7 @@ pub fn choose(input: &PathInput<'_>) -> PathChoice {
     }
     if let DnsHost::Known(preset) = &host {
         if preset.api == Api::Native && input.cloudflare_token {
-            return PathChoice { path: Path::Native(*preset), provider, sentence: Words::new("azworkspace-path-native").arg("provider", preset.name) };
+            return PathChoice { path: Path::Native(preset), provider, sentence: Words::new("azworkspace-path-native").arg("provider", preset.name) };
         }
     }
     match input.discovery.route(input.can_sign) {

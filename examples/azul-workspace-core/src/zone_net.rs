@@ -95,7 +95,7 @@ impl ZoneNet for MicroNet {
                     addresses: server.addresses.iter().map(|ip| SocketAddr::new(*ip, self.port.unwrap_or(53))).collect(),
                 })
                 .collect()),
-            Err(error) if matches!(error, microdns::Error::NoServers) => Err(Words::new("azworkspace-zone-no-servers").arg("zone", zone)),
+            Err(microdns::Error::NoServers) => Err(Words::new("azworkspace-zone-no-servers").arg("zone", zone)),
             Err(error) if error.is_missing() => Err(Words::new("azworkspace-zone-not-delegated").arg("zone", zone)),
             Err(error) => Err(error_words(&error, &zone, &self.resolver.servers.join(", "))),
         }

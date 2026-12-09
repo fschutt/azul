@@ -22,9 +22,11 @@ fn v(major: u32, minor: u32, patch: u32) -> Version {
     Version { major, minor, patch }
 }
 
+type Answer = Box<dyn Fn(&HttpCall) -> Result<HttpReply, String> + Send + Sync>;
+
 struct Stub {
     calls: Mutex<Vec<HttpCall>>,
-    answer: Box<dyn Fn(&HttpCall) -> Result<HttpReply, String> + Send + Sync>,
+    answer: Answer,
 }
 
 impl Stub {
