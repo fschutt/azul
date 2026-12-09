@@ -998,7 +998,7 @@ impl MeetState {
             let root = handle
                 .downcast_ref::<azul_appkit::ui::Kit>()
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
-            azul_appkit::ai_page::AiPanel::new(&kit, root)
+            azul_appkit::ai_page::AiPanel::create(&kit, root)
         };
         MeetState {
             ai,

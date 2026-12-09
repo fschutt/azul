@@ -34,13 +34,8 @@ pub fn seal(
     if plaintext.len() > MAX_PLAINTEXT {
         return Err(DropError::TooLarge { max: MAX_PLAINTEXT });
     }
-    let suite_row = suite::suite(to.suite())?;
-    let header = Header::envelope(suite_row.id, to.key_id()).encode();
-    let payload = suite::seal_payload(to.bundle(), &header, ctx, plaintext, ent)?;
-    let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
-    out.extend_from_slice(&header);
-    out.extend_from_slice(&payload);
-    Ok(out)
+    suite::suite(to.suite())?;
+    suite::seal(to.bundle(), ctx, plaintext, ent)
 }
 
 /// The header of a sealed file, without opening it: which suite and which key it is sealed to.
@@ -80,7 +75,5 @@ pub fn open(
     if header.key_id != secret.public()?.key_id() {
         return Err(DropError::WrongKey);
     }
-    let head = sealed.get(..HEADER_LEN).ok_or(DropError::Truncated)?;
-    let payload = sealed.get(HEADER_LEN..).ok_or(DropError::Truncated)?;
-    suite::open_payload(secret.expose(), head, ctx, payload)
+    suite::open(secret.expose(), ctx, sealed)
 }

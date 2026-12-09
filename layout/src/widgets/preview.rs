@@ -347,7 +347,8 @@ pub struct Preview {
     pub banner: OptionPreviewBanner,
     /// What sits behind the (?) buttons of the header (held to `MAX_DETAILS`); none, no button.
     pub details: PreviewDetailVec,
-    /// The pane's title ("Preview", the item's name): its header and its accessible name.
+    /// The pane's title (the item's name; empty: the engine's word for "Preview", in the window's language): its header and its
+    /// accessible name.
     pub title: AzString,
     /// The DOM id of the Preview's root (`#id` in a selector, an e2e script finds it by it); empty
     /// for none.
@@ -389,7 +390,7 @@ impl Preview {
             on_event: OptionPreviewOnEvent::None,
             banner: OptionPreviewBanner::None,
             details: PreviewDetailVec::from_const_slice(&[]),
-            title: AzString::from_const_str("Preview"),
+            title: AzString::from_const_str(""),
             dom_id: AzString::from_const_str(""),
             theme: OptionUiTheme::None,
             dock: PreviewDock::Auto,
@@ -1117,6 +1118,8 @@ fn build(i: Preview) -> Dom {
         open,
         ..
     } = i;
+    // no title: the engine's word for "Preview", in the window's language
+    let title = if title.as_str().is_empty() { AzString::tr("azul-preview-title") } else { title };
     let bottom = dock == PreviewDock::Bottom;
     // the edge a right dock stands at (the one place that decides it, `preview_edge`)
     let edge = preview_edge(BUILT_FOR);
@@ -1201,7 +1204,9 @@ fn build(i: Preview) -> Dom {
     .with_ids_and_classes(classes(&[PREVIEW_GRIP_CLASS]))
     .with_accessibility_info(AccessibilityInfo {
         role: AccessibilityRole::Grip,
-        accessibility_name: azul_css::OptionString::Some(AzString::from(format!("Resize {}", title.as_str()))),
+        // "Resize" (the engine's word, in the window's language) and what is resized as the description
+        accessibility_name: azul_css::OptionString::Some(AzString::tr("azul-preview-resize")),
+        description: azul_css::OptionString::Some(title.clone()),
         accessibility_value: azul_css::OptionString::Some(AzString::from(format!("{}", size.round()))),
         ..Default::default()
     })

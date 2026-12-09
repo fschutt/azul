@@ -182,7 +182,7 @@ fn the_pen_is_a_named_button_that_starts_the_edit() {
     let pen = first(&dom, LOCATION_PEN_CLASS).expect("a pen");
     let a11y = pen.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::PushButton);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("Edit the location"));
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-locbar-edit"));
     assert_eq!(click_report(pen), Some((LocationEventKind::EditStarted, 0)));
 }
 
@@ -194,7 +194,7 @@ fn a_more_button_beside_the_pen_holds_file_s_old_items_and_only_reports_the_clic
     let more = first(&dom, LOCATION_MORE_CLASS).expect("a more button");
     let a11y = more.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::PushButton);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("More"));
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-locbar-more"));
     assert_eq!(click_report(more), Some((LocationEventKind::MoreClicked, 0)));
     // it stands after the pen, in the name's line
     let line = first(&dom, LOCATION_NAME_ROW_CLASS).expect("the name's line");
@@ -415,4 +415,36 @@ fn the_root_has_the_dom_id_the_app_gave_and_none_otherwise() {
     // the field of an editing block is a block's own, whatever the id
     let editing = bar().with_dom_id(AzString::from("location")).with_editing(true, AzString::from("Fonts")).dom();
     assert!(has_id(&editing, "location"));
+}
+
+// ---- compact height ----
+
+/// The `flex-direction` the root of `dom` declares (parsed).
+fn root_direction(dom: &Dom) -> Option<azul_css::props::layout::LayoutFlexDirection> {
+    dom.root.style.iter_inline_properties().find_map(|(property, conditions)| match property {
+        azul_css::props::property::CssProperty::FlexDirection(v) if conditions.as_ref().is_empty() => v.get_property().copied(),
+        _ => None,
+    })
+}
+
+#[test]
+fn at_compact_height_the_block_is_one_row_that_keeps_the_name_and_the_pen_and_otherwise_the_trail_is_over_the_name() {
+    use azul_core::{callbacks::WindowSizeScope, geom::LogicalSize};
+    use azul_css::props::layout::LayoutFlexDirection;
+    let build = |w: f32, h: f32, simulated_phone: bool| {
+        let _scope = WindowSizeScope::enter_for_window(LogicalSize::new(w, h), false, simulated_phone);
+        bar().with_editable(true).dom()
+    };
+    // a landscape phone (here a simulated one: 865 x 411 dp is wider than tall, so the desktop forms stay): the second axis of the phone rule
+    let compact = build(865.0, 411.0, true);
+    assert_eq!(root_direction(&compact), Some(LayoutFlexDirection::Row), "the trail, the name and the pen stand on one line");
+    assert!(first(&compact, LOCATION_NAME_CLASS).is_some(), "the name is still there: the folder you are in");
+    assert!(first(&compact, LOCATION_PEN_CLASS).is_some(), "so is the pen");
+    assert!(text_of(&compact).contains("Fonts"));
+    assert_eq!(crumb_labels(&compact), vec!["azul".to_string(), "assets".to_string()], "and the trail");
+    // the same width on a desktop, a desktop window of any height, a phone upright: the block as it was
+    for (w, h, simulated_phone) in [(865.0, 411.0, false), (1280.0, 800.0, false), (1280.0, 800.0, true), (411.0, 914.0, true)] {
+        let dom = build(w, h, simulated_phone);
+        assert_eq!(root_direction(&dom), Some(LayoutFlexDirection::Column), "{w} x {h} (phone {simulated_phone}): the trail over the name");
+    }
 }

@@ -660,8 +660,8 @@ fn the_collaboration_icon_asks_for_the_other_state() {
 fn the_collaboration_icon_says_what_it_is_for_a_screen_reader() {
     let dom = documents().with_state(SidebarState::Expanded).dom();
     let icons = all(&dom, SIDEBAR_COLLAB_CLASS);
-    assert_eq!(name_of(icons[0]), "Activate collaboration");
-    assert_eq!(name_of(icons[1]), "Collaboration is on, turn it off");
+    assert_eq!(name_of(icons[0]), "azul-sidebar-collaboration-off");
+    assert_eq!(name_of(icons[1]), "azul-sidebar-collaboration-on");
     let states = |d: &Dom| d.root.get_accessibility_info().expect("a11y").states.as_ref().to_vec();
     assert!(states(icons[0]).contains(&AccessibilityState::CheckedFalse));
     assert!(states(icons[1]).contains(&AccessibilityState::CheckedTrue));

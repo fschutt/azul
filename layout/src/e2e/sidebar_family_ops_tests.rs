@@ -867,3 +867,60 @@ fn a_rail_with_many_tools_keeps_room_for_two_navigation_buttons() {
     assert!(list_h >= 79.5, "the navigation keeps two slots: {list_h}");
     assert!(toggle_y + toggle_h <= 411.5, "the foot's toggle is in the window: y {toggle_y} + {toggle_h}");
 }
+
+// ---- the location block at compact height ----
+
+/// The location block alone in a column of 600 px with no height of its own, built for a window of `w` x `h` dp that is, or is not,
+/// a simulated phone (the build asks the size: `compact_height_build`).
+fn compact_block_page(w: f32, h: f32, simulated_phone: bool) -> StyledDom {
+    use crate::widgets::location_bar::{LocationBar, LocationCrumb};
+    let _scope = azul_core::callbacks::WindowSizeScope::enter_for_window(
+        azul_core::geom::LogicalSize::new(w, h),
+        false,
+        simulated_phone,
+    );
+    let bar = LocationBar::create(AzString::from("Fonts"))
+        .with_parent(LocationCrumb::create(AzString::from("azul"), 1))
+        .with_parent(LocationCrumb::create(AzString::from("assets"), 2))
+        .with_editable(true)
+        .with_form(FormFactor::Desktop);
+    let root = Dom::create_div().with_css("position: relative; width: 600px;").with_child(bar.dom());
+    let mut dom = Dom::create_body().with_child(root);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 600px; }");
+    StyledDom::create(&mut dom, css)
+}
+
+#[test]
+fn the_location_block_is_one_short_line_at_compact_height_and_two_lines_on_a_desktop() {
+    use crate::widgets::location_bar::{LOCATION_CLASS, LOCATION_CRUMBS_CLASS, LOCATION_NAME_ROW_CLASS};
+    let steps = [
+        frame(),
+        frame(),
+        serde_json::json!({ "op": "get_node_layout", "selector": format!(".{LOCATION_CLASS}") }),
+        serde_json::json!({ "op": "get_node_layout", "selector": format!(".{LOCATION_CRUMBS_CLASS}") }),
+        serde_json::json!({ "op": "get_node_layout", "selector": format!(".{LOCATION_NAME_ROW_CLASS}") }),
+    ];
+    // 865 x 411 on a simulated phone: the trail and the name row side by side, the block under 72 dp
+    let (result, told) = run_page("location_compact", (865, 411), &steps, |_| compact_block_page(865.0, 411.0, true));
+    assert_passes(&result, &told);
+    let (_, _, _, block_height) = laid_out_rect(&result, 2);
+    let (_, trail_top, trail_width, trail_height) = laid_out_rect(&result, 3);
+    let (name_left, name_top, _, name_height) = laid_out_rect(&result, 4);
+    assert!(block_height < 72.0, "the block is under 72 dp: {block_height}");
+    assert!(
+        name_top < trail_top + trail_height,
+        "the name row stands on the trail's line: trail {trail_top}..{}, name {name_top}",
+        trail_top + trail_height
+    );
+    assert!(name_left > 0.0 && trail_width > 0.0 && name_height > 0.0, "both have a box");
+    // 1280 x 800: the trail over the name, as before
+    let (result, told) = run_page("location_desktop", (1280, 800), &steps, |_| compact_block_page(1280.0, 800.0, false));
+    assert_passes(&result, &told);
+    let (_, trail_top, _, trail_height) = laid_out_rect(&result, 3);
+    let (_, name_top, _, _) = laid_out_rect(&result, 4);
+    assert!(
+        name_top >= trail_top + trail_height - 0.5,
+        "the name stands under the trail: trail {trail_top}..{}, name {name_top}",
+        trail_top + trail_height
+    );
+}

@@ -1,0 +1,55 @@
+[package]
+name = "azul-crypto"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The one crypto crate of the Azul and Azlin code base: suites (numbered bundles of algorithms),
+    the self-describing AZX header, hybrid sealing (seal_to / open), signature sets (sign / verify),
+    AEAD, KDF, hashes, password hashing, a policy object with per-peer exceptions, and the
+    known-answer tests. Callers name a role and a policy, never a primitive. No libazul, no I/O.
+"""
+publish = false
+
+[features]
+default = ["os-rng"]
+# The operating system's random source behind the `Rng` seam (`OsRng`).
+os-rng = ["dep:getrandom"]
+# serde derives for the wire-visible records (PeerRule, Header parts).
+serde = ["dep:serde"]
+
+[dependencies]
+zeroize = { version = "1.8", features = ["alloc"] }
+subtle = "2"
+# Hashes and KDFs. The 0.10 / 0.12 generation: the one azlin-keys and azul-storage already build.
+sha2 = "0.10"
+sha3 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+blake3 = "1.8"
+# AEAD: XChaCha20-Poly1305 (default) and AES-256-GCM.
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
+# Classical halves of the hybrids: X25519, P-384 ECDH, Ed25519.
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+p384 = { version = "0.14", default-features = false, features = ["alloc", "arithmetic", "ecdh"] }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
+# Post-quantum: ML-KEM (FIPS 203), ML-DSA (FIPS 204), SLH-DSA (FIPS 205). RustCrypto, pure Rust.
+# ml-kem stays on the 0.2 line while azlin-keys does: 0.2.3 pins `kem =0.3.0-pre.0`, which a 0.3 release
+# cannot share a workspace with. `deterministic` gives the encapsulation and the key generation from
+# fixed bytes that the seam and the known-answer tests need.
+ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
+# FrodoKEM-1344-SHAKE, the third KEM of suite 4: RustCrypto/KEMs `frodo-kem`. It has no `kem` trait
+# crate behind it (frodo-kem-rs needs kem 0.3, which ml-kem 0.2 cannot share a workspace with).
+frodo-kem = { version = "0.1", default-features = false, features = ["frodo1344shake"] }
+rand_core = { version = "0.10", default-features = false }
+ml-dsa = { version = "0.1", features = ["zeroize"] }
+slh-dsa = { version = "0.2", features = ["zeroize"] }
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = { version = "0.2", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[lib]
+name = "azul_crypto"
+path = "src/lib.rs"

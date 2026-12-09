@@ -81,7 +81,7 @@ fn every_key_a_source_names_is_in_the_list() {
     for (file, source) in SOURCES {
         // The tests of a module live in their own file, so the whole source is code.
         for key in literals(source) {
-            assert!(all.contains(&key), "{file} names {key}, which is not in words::keys()");
+            assert!(all.contains(&key.as_str()), "{file} names {key}, which is not in words::keys()");
         }
     }
 }

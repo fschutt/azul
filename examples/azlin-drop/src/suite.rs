@@ -1,11 +1,12 @@
-//! The suite table, and the ONE file of this crate that names a primitive crate. Every other file
-//! and every caller names a role (`seal`, `open`) and a suite id.
+//! The suite table, and the ONE file of this crate that calls the crypto crate. No primitive crate
+//! is named anywhere in `azlin-drop`: `azul-crypto` does the sealing, the hashes and the random
+//! source. Every other file and every caller names a role (`seal`, `open`) and a suite id.
 //!
-//! Suite 5, `hybrid-x25519-mlkem1024`: X25519 and ML-KEM-1024 together, a key from HKDF-SHA-512
-//! over both shared secrets and every public value they were made over, XChaCha20-Poly1305. A
-//! break of one half does not give the key. The audit's suite 3 (P-384 instead of X25519) is not
-//! built here: the numbers 1 to 4 are the audit's, and 5 is this lane's until `azul-crypto`
-//! adopts it. A suite is never changed once it was written: a new suite is a new id.
+//! Suite 5, `hybrid-x25519-mlkem1024` (`azul_crypto::registry::SUITE_DROP`): X25519 and ML-KEM-1024
+//! together, a key from HKDF-SHA-512 over both shared secrets and every public value they were
+//! made over, XChaCha20-Poly1305. A break of one half does not give the key. A suite is never
+//! changed once it was written: a new suite is a new id. The bytes of a sealed file are the ones
+//! this crate wrote before it moved to `azul-crypto`: `vectors/suite5.kat` pins them.
 //!
 //! ```text
 //! bundle    = X25519 public key (32) || ML-KEM-1024 encapsulation key (1568)           1600 bytes
@@ -18,22 +19,26 @@
 //! draws     = 32 (the ephemeral X25519 secret), 32 (the ML-KEM message), 24 (the nonce), in this order
 //! ```
 
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
+use azul_crypto::{
+    aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
+    error::{CryptoError, RngError},
+    hash::{hash, HashAlg, Hasher},
+    ids::{KeyId, SuiteId},
+    kem::{KemPublic, KemSecret},
+    policy::Policy,
+    registry::SUITE_DROP,
+    rng::Rng,
+    seal as crypto_seal,
 };
-use hkdf::Hkdf;
-use ml_kem::{
-    kem::Decapsulate, EncapsulateDeterministic, EncodedSizeUser, KemCore, MlKem1024, B32,
-};
-use sha2::{Digest, Sha256, Sha384, Sha512};
-use x25519_dalek::{PublicKey, StaticSecret};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
-use crate::{entropy::Entropy, error::DropError};
+use crate::{
+    entropy::{Entropy, EntropyError},
+    error::DropError,
+};
 
 /// The suite of this crate: X25519 and ML-KEM-1024, HKDF-SHA-512, XChaCha20-Poly1305.
-pub const SUITE_HYBRID_1024: u16 = 5;
+pub const SUITE_HYBRID_1024: u16 = SUITE_DROP.0;
 
 /// How good a suite is, and what it may be used for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,35 +101,70 @@ pub const TAG_LEN: usize = 16;
 /// Bytes between the header and the ciphertext: epk, kem_ct, nonce, the length.
 pub const PAYLOAD_FIXED: usize = X25519_LEN + MLKEM_CT_LEN + NONCE_LEN + 4;
 
-const SALT: &[u8] = b"azlin-drop/1 salt";
-const INFO: &[u8] = b"azlin-drop/1 suite=5 aead-key";
+/// The random source of this crate as the one of `azul-crypto`.
+struct EntropyRng<'a>(&'a mut dyn Entropy);
 
-type EncapsulationKey = <MlKem1024 as KemCore>::EncapsulationKey;
+impl Rng for EntropyRng<'_> {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), RngError> {
+        self.0.fill(out).map_err(|EntropyError| RngError)
+    }
+}
+
+/// What an error of the crypto crate is in the words of this crate.
+fn drop_error(error: CryptoError) -> DropError {
+    match error {
+        CryptoError::UnknownSuite(id) => DropError::UnknownSuite(id),
+        CryptoError::Unsupported { suite, .. } => DropError::UnknownSuite(suite.0),
+        CryptoError::Refused(diagnostic) => {
+            DropError::Refused(diagnostic.offered.first().map_or(0, |s| s.0))
+        }
+        CryptoError::AuthFailed => DropError::Auth,
+        CryptoError::WrongKey => DropError::WrongKey,
+        CryptoError::Malformed(_) => DropError::Truncated,
+        CryptoError::TooLarge { max, .. } => DropError::TooLarge { max },
+        CryptoError::Rng => DropError::Entropy,
+        CryptoError::BadKey(what) => {
+            if what.contains("non-contributory") {
+                DropError::NonContributory
+            } else if what == "mlkem-encaps" {
+                DropError::Kem
+            } else if what.contains("secret") || what.contains("seed") {
+                DropError::BadSecretKey
+            } else {
+                DropError::BadPublicKey
+            }
+        }
+        CryptoError::UnknownAlg(_) | CryptoError::CostOutOfRange { .. } => DropError::Kdf,
+    }
+}
 
 /// SHA-256 of `bytes`.
 #[must_use]
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    out.copy_from_slice(&Sha256::digest(bytes));
+    out.copy_from_slice(hash(HashAlg::Sha256, bytes).bytes.get(..32).unwrap_or(&[0u8; 32]));
     out
 }
 
 /// SHA-384 of `bytes`.
 #[must_use]
 pub fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let mut out = [0u8; 48];
-    out.copy_from_slice(&Sha384::digest(bytes));
-    out
+    azul_crypto::hash::sha384(bytes)
 }
 
 /// A streaming SHA-256, for a file that is read in pieces.
-#[derive(Clone, Default)]
-pub struct Sha256Stream(Sha256);
+pub struct Sha256Stream(Hasher);
+
+impl Default for Sha256Stream {
+    fn default() -> Self {
+        Sha256Stream::new()
+    }
+}
 
 impl Sha256Stream {
     #[must_use]
     pub fn new() -> Sha256Stream {
-        Sha256Stream(Sha256::new())
+        Sha256Stream(Hasher::new(HashAlg::Sha256))
     }
 
     pub fn update(&mut self, bytes: &[u8]) {
@@ -134,7 +174,7 @@ impl Sha256Stream {
     #[must_use]
     pub fn finish(self) -> [u8; 32] {
         let mut out = [0u8; 32];
-        out.copy_from_slice(&self.0.finalize());
+        out.copy_from_slice(self.0.finalize().bytes.get(..32).unwrap_or(&[0u8; 32]));
         out
     }
 }
@@ -143,25 +183,7 @@ impl Sha256Stream {
 /// (two bytes, big endian) and the bundle.
 #[must_use]
 pub fn key_id(suite: u16, bundle: &[u8]) -> [u8; 16] {
-    let mut input = Vec::with_capacity(2 + bundle.len());
-    input.extend_from_slice(&suite.to_be_bytes());
-    input.extend_from_slice(bundle);
-    let digest = sha384(&input);
-    let mut out = [0u8; 16];
-    out.copy_from_slice(digest.get(..16).unwrap_or(&[0u8; 16]));
-    out
-}
-
-fn parse_encapsulation_key(bytes: &[u8]) -> Option<EncapsulationKey> {
-    let encoded = <&ml_kem::Encoded<EncapsulationKey>>::try_from(bytes).ok()?;
-    let key = EncapsulationKey::from_bytes(encoded);
-    // FIPS 203 section 7.2: decoding and encoding again must give the same bytes; the library
-    // reduces a non-canonical key silently.
-    if key.as_bytes().as_slice() == bytes {
-        Some(key)
-    } else {
-        None
-    }
+    KeyId::of_bundle(SuiteId(suite), bundle).0
 }
 
 /// Whether `bundle` is a valid public bundle of suite 5 (length, canonical ML-KEM key).
@@ -173,10 +195,12 @@ pub fn check_bundle(bundle: &[u8]) -> Result<(), DropError> {
     if bundle.len() != BUNDLE_LEN {
         return Err(DropError::BadPublicKey);
     }
-    let ek = bundle.get(X25519_LEN..).ok_or(DropError::BadPublicKey)?;
-    parse_encapsulation_key(ek)
-        .map(|_| ())
-        .ok_or(DropError::BadPublicKey)
+    KemPublic {
+        suite: SUITE_DROP,
+        bytes: bundle.to_vec(),
+    }
+    .validate()
+    .map_err(|_| DropError::BadPublicKey)
 }
 
 /// A new key pair: the secret bytes and the public bundle.
@@ -191,12 +215,6 @@ pub fn keygen(ent: &mut dyn Entropy) -> Result<(Zeroizing<Vec<u8>>, Vec<u8>), Dr
     Ok((secret, bundle))
 }
 
-fn split_seed(seed: &[u8]) -> Option<(B32, B32)> {
-    let d: [u8; 32] = seed.get(..32)?.try_into().ok()?;
-    let z: [u8; 32] = seed.get(32..64)?.try_into().ok()?;
-    Some((B32::from(d), B32::from(z)))
-}
-
 /// The public bundle of a secret.
 ///
 /// # Errors
@@ -206,204 +224,57 @@ pub fn public_of(secret: &[u8]) -> Result<Vec<u8>, DropError> {
     if secret.len() != SECRET_LEN {
         return Err(DropError::BadSecretKey);
     }
-    let x: [u8; 32] = secret
-        .get(..32)
-        .and_then(|s| s.try_into().ok())
-        .ok_or(DropError::BadSecretKey)?;
-    let x_secret = StaticSecret::from(x);
-    let x_public = PublicKey::from(&x_secret).to_bytes();
-    let (mut d, mut z) = split_seed(secret.get(32..).ok_or(DropError::BadSecretKey)?)
-        .ok_or(DropError::BadSecretKey)?;
-    let (_dk, ek) = MlKem1024::generate_deterministic(&d, &z);
-    d.as_mut_slice().zeroize();
-    z.as_mut_slice().zeroize();
-    let mut bundle = Vec::with_capacity(BUNDLE_LEN);
-    bundle.extend_from_slice(&x_public);
-    bundle.extend_from_slice(ek.as_bytes().as_slice());
-    Ok(bundle)
+    let secret = KemSecret::from_bytes(SUITE_DROP, secret).map_err(|_| DropError::BadSecretKey)?;
+    secret
+        .public()
+        .map(|public| public.bytes)
+        .map_err(|_| DropError::BadSecretKey)
 }
 
-fn derive_key(
-    ss_mlkem: &[u8],
-    ss_x25519: &[u8],
-    epk: &[u8],
-    kem_ct: &[u8],
-    rcpt_x25519: &[u8],
-    rcpt_ek: &[u8],
-) -> Result<Zeroizing<[u8; 32]>, DropError> {
-    let mut ikm = Zeroizing::new(Vec::with_capacity(32 + 32 + 32 + MLKEM_CT_LEN + 32 + 48));
-    ikm.extend_from_slice(ss_mlkem);
-    ikm.extend_from_slice(ss_x25519);
-    ikm.extend_from_slice(epk);
-    ikm.extend_from_slice(kem_ct);
-    ikm.extend_from_slice(rcpt_x25519);
-    ikm.extend_from_slice(&sha384(rcpt_ek));
-    let hk = Hkdf::<Sha512>::new(Some(SALT), &ikm);
-    let mut okm = Zeroizing::new([0u8; 32]);
-    hk.expand(INFO, okm.as_mut_slice())
-        .map_err(|_| DropError::Kdf)?;
-    Ok(okm)
+/// The policy this crate seals and opens under: the strongest, with no clock. Suite 5 has no
+/// date and no peer rule, so the clock (`now` 0, "unknown") changes nothing.
+fn policy() -> Policy {
+    Policy::strongest()
 }
 
-fn aad(header: &[u8], epk: &[u8], kem_ct: &[u8], ctx: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(header.len() + epk.len() + kem_ct.len() + 4 + ctx.len());
-    out.extend_from_slice(header);
-    out.extend_from_slice(epk);
-    out.extend_from_slice(kem_ct);
-    out.extend_from_slice(&u32::try_from(ctx.len()).unwrap_or(u32::MAX).to_be_bytes());
-    out.extend_from_slice(ctx);
-    out
-}
-
-/// The payload (everything after the header) of `plaintext` sealed to `bundle`.
+/// The whole sealed file (the header and the payload) of `plaintext` sealed to `bundle`, bound to
+/// `ctx`.
 ///
 /// # Errors
 ///
 /// [`DropError::BadPublicKey`], [`DropError::NonContributory`], [`DropError::Entropy`],
-/// [`DropError::Kem`], [`DropError::Kdf`], [`DropError::Auth`] (the cipher refused).
-pub fn seal_payload(
+/// [`DropError::Kem`], [`DropError::Kdf`], [`DropError::Auth`] (the cipher refused),
+/// [`DropError::TooLarge`].
+pub fn seal(
     bundle: &[u8],
-    header: &[u8],
     ctx: &[u8],
     plaintext: &[u8],
     ent: &mut dyn Entropy,
 ) -> Result<Vec<u8>, DropError> {
     check_bundle(bundle)?;
-    let rcpt_x: [u8; 32] = bundle
-        .get(..32)
-        .and_then(|s| s.try_into().ok())
-        .ok_or(DropError::BadPublicKey)?;
-    let rcpt_ek = bundle.get(32..).ok_or(DropError::BadPublicKey)?;
-    let key = parse_encapsulation_key(rcpt_ek).ok_or(DropError::BadPublicKey)?;
-    let mut eph_bytes = Zeroizing::new([0u8; 32]);
-    ent.fill(eph_bytes.as_mut_slice())
-        .map_err(|_| DropError::Entropy)?;
-    let mut message = Zeroizing::new([0u8; 32]);
-    ent.fill(message.as_mut_slice())
-        .map_err(|_| DropError::Entropy)?;
-    let mut nonce = [0u8; NONCE_LEN];
-    ent.fill(&mut nonce).map_err(|_| DropError::Entropy)?;
-    let eph = StaticSecret::from(*eph_bytes);
-    let epk = PublicKey::from(&eph).to_bytes();
-    let shared_x = eph.diffie_hellman(&PublicKey::from(rcpt_x));
-    if !shared_x.was_contributory() {
-        return Err(DropError::NonContributory);
-    }
-    let mut m = B32::from(*message);
-    let outcome = key.encapsulate_deterministic(&m);
-    m.as_mut_slice().zeroize();
-    let (kem_ct, mut shared_k) = outcome.map_err(|_| DropError::Kem)?;
-    let kem_ct = kem_ct.as_slice().to_vec();
-    let aead_key = derive_key(
-        shared_k.as_slice(),
-        shared_x.as_bytes(),
-        &epk,
-        &kem_ct,
-        &rcpt_x,
-        rcpt_ek,
-    );
-    shared_k.as_mut_slice().zeroize();
-    let aead_key = aead_key?;
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(aead_key.as_slice()));
-    let ct = cipher
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad: &aad(header, &epk, &kem_ct, ctx),
-            },
-        )
-        .map_err(|_| DropError::Auth)?;
-    let mut payload = Vec::with_capacity(PAYLOAD_FIXED + ct.len());
-    payload.extend_from_slice(&epk);
-    payload.extend_from_slice(&kem_ct);
-    payload.extend_from_slice(&nonce);
-    payload.extend_from_slice(
-        &u32::try_from(ct.len())
-            .map_err(|_| DropError::TooLarge {
-                max: u32::MAX as usize,
-            })?
-            .to_be_bytes(),
-    );
-    payload.extend_from_slice(&ct);
-    Ok(payload)
+    let to = KemPublic {
+        suite: SUITE_DROP,
+        bytes: bundle.to_vec(),
+    };
+    crypto_seal::seal_to(&policy(), &to, ctx, plaintext, &mut EntropyRng(ent)).map_err(drop_error)
 }
 
-/// The plaintext of `payload` for the secret `secret`.
+/// The plaintext of the whole sealed file `sealed` for the secret `secret`.
 ///
 /// # Errors
 ///
-/// [`DropError::BadSecretKey`], [`DropError::Truncated`], [`DropError::NonContributory`],
-/// [`DropError::Kem`], [`DropError::Kdf`], [`DropError::Auth`].
-pub fn open_payload(
+/// [`DropError::BadSecretKey`], [`DropError::Truncated`], [`DropError::WrongKey`],
+/// [`DropError::NonContributory`], [`DropError::Kem`], [`DropError::Kdf`], [`DropError::Auth`].
+pub fn open(
     secret: &[u8],
-    header: &[u8],
     ctx: &[u8],
-    payload: &[u8],
+    sealed: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, DropError> {
     if secret.len() != SECRET_LEN {
         return Err(DropError::BadSecretKey);
     }
-    let epk: [u8; 32] = payload
-        .get(..32)
-        .and_then(|s| s.try_into().ok())
-        .ok_or(DropError::Truncated)?;
-    let kem_ct = payload
-        .get(32..32 + MLKEM_CT_LEN)
-        .ok_or(DropError::Truncated)?;
-    let nonce_at = 32 + MLKEM_CT_LEN;
-    let nonce = payload
-        .get(nonce_at..nonce_at + NONCE_LEN)
-        .ok_or(DropError::Truncated)?;
-    let len_at = nonce_at + NONCE_LEN;
-    let len_bytes: [u8; 4] = payload
-        .get(len_at..len_at + 4)
-        .and_then(|s| s.try_into().ok())
-        .ok_or(DropError::Truncated)?;
-    let ct_len = u32::from_be_bytes(len_bytes) as usize;
-    let ct = payload.get(len_at + 4..).ok_or(DropError::Truncated)?;
-    if ct.len() != ct_len || ct_len < TAG_LEN {
-        return Err(DropError::Truncated);
-    }
-    let x: [u8; 32] = secret
-        .get(..32)
-        .and_then(|s| s.try_into().ok())
-        .ok_or(DropError::BadSecretKey)?;
-    let x_secret = StaticSecret::from(x);
-    let rcpt_x = PublicKey::from(&x_secret).to_bytes();
-    let (mut d, mut z) = split_seed(secret.get(32..).ok_or(DropError::BadSecretKey)?)
-        .ok_or(DropError::BadSecretKey)?;
-    let (dk, ek) = MlKem1024::generate_deterministic(&d, &z);
-    d.as_mut_slice().zeroize();
-    z.as_mut_slice().zeroize();
-    let shared_x = x_secret.diffie_hellman(&PublicKey::from(epk));
-    if !shared_x.was_contributory() {
-        return Err(DropError::NonContributory);
-    }
-    let ciphertext =
-        <&ml_kem::Ciphertext<MlKem1024>>::try_from(kem_ct).map_err(|_| DropError::Truncated)?;
-    let mut shared_k = dk.decapsulate(ciphertext).map_err(|_| DropError::Kem)?;
-    let aead_key = derive_key(
-        shared_k.as_slice(),
-        shared_x.as_bytes(),
-        &epk,
-        kem_ct,
-        &rcpt_x,
-        ek.as_bytes().as_slice(),
-    );
-    shared_k.as_mut_slice().zeroize();
-    let aead_key = aead_key?;
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(aead_key.as_slice()));
-    cipher
-        .decrypt(
-            XNonce::from_slice(nonce),
-            Payload {
-                msg: ct,
-                aad: &aad(header, &epk, kem_ct, ctx),
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| DropError::Auth)
+    let secret = KemSecret::from_bytes(SUITE_DROP, secret).map_err(|_| DropError::BadSecretKey)?;
+    crypto_seal::open(&policy(), &secret, ctx, sealed).map_err(drop_error)
 }
 
 /// Bytes of the key a key file is sealed under.
@@ -423,15 +294,7 @@ pub fn wrap(
 ) -> Result<([u8; NONCE_LEN], Vec<u8>), DropError> {
     let mut nonce = [0u8; NONCE_LEN];
     ent.fill(&mut nonce).map_err(|_| DropError::Entropy)?;
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.as_slice()));
-    let sealed = cipher
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: plaintext,
-                aad,
-            },
-        )
+    let sealed = aead_seal_with_nonce(AeadAlg::XChaCha20Poly1305, key, &nonce, aad, plaintext)
         .map_err(|_| DropError::Auth)?;
     Ok((nonce, sealed))
 }
@@ -451,9 +314,6 @@ pub fn unwrap(
     if nonce.len() != NONCE_LEN {
         return Err(DropError::Truncated);
     }
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.as_slice()));
-    cipher
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad })
-        .map(Zeroizing::new)
+    aead_open_with_nonce(AeadAlg::XChaCha20Poly1305, key, nonce, aad, sealed)
         .map_err(|_| DropError::Auth)
 }

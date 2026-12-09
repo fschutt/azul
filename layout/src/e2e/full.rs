@@ -8133,7 +8133,7 @@ impl AssertionResult {
 /// | `assert_exists`      | `selector` or `accessible_name`, `index?`    |
 /// | `assert_not_exists`  | `selector` or `accessible_name`              |
 /// | `assert_node_count`  | `selector`, `expected` (number)              |
-/// | `assert_layout`      | `selector`, `property`, `expected`, `tolerance?`, `within?` |
+/// | `assert_layout`      | `selector`, `property` + `expected` / `min` / `max` (px, `{em}`, `{of, property, scale?}`) or `below` / `above` / `left_of` / `right_of`, `tolerance?`, `within?` |
 /// | `assert_css`         | `selector`, `property`, `expected`           |
 /// | `assert_app_state`   | `path`, `expected`                           |
 /// | `assert_scroll`      | `selector`, `x?`, `y?`, `tolerance?`         |
@@ -8999,17 +8999,19 @@ fn resolve_click_position(
     None
 }
 
-/// The laid-out box of the first node matching `selector`: `(x, y, width, height)`.
+/// The first node matching `selector` in the DOM the step names, with its laid-out box in window coordinates (`what` says which selector
+/// of the step it was, for the answer when nothing matches).
 #[cfg(feature = "std")]
-fn layout_box_of(
+fn layout_target(
     params: &serde_json::Value,
     callback_info: &azul_layout::callbacks::CallbackInfo,
     selector: &str,
     what: &str,
-) -> Result<(f64, f64, f64, f64), String> {
+) -> Result<(azul_core::dom::DomNodeId, azul_core::id::NodeId, super::layout_assert::Bounds), String> {
+    let dom = params_dom(params);
     let Some(node_id) = resolve_node_target(
         callback_info,
-        params_dom(params),
+        dom,
         Some(selector),
         None,
         None,
@@ -9018,28 +9020,59 @@ fn layout_box_of(
         return Err(format!("assert_layout: no node matches {what}'{selector}'"));
     };
     let dom_node_id = azul_core::dom::DomNodeId {
-        dom: ROOT_DOM_ID,
+        dom,
         node: Some(node_id).into(),
     };
-    let Some(rect) = callback_info.get_node_rect(dom_node_id) else {
+    let Some(bounds) = layout_bounds(callback_info, dom_node_id) else {
         return Err(format!("assert_layout: node '{selector}' has no layout rect"));
     };
-    Ok((
-        f64::from(rect.origin.x),
-        f64::from(rect.origin.y),
-        f64::from(rect.size.width),
-        f64::from(rect.size.height),
-    ))
+    Ok((dom_node_id, node_id, bounds))
 }
 
-/// `assert_layout`: assert a layout property of the first node matching
-/// `selector`: `x`, `y`, `width`, `height`, or `center_x`, `center_y` (the middle
-/// of its box). Optional `tolerance` (default 0.5).
+/// The box of a node in window coordinates, in the f64 `assert_layout` measures with; `None` when the layout has no box for it.
+#[cfg(feature = "std")]
+fn layout_bounds(
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    node: azul_core::dom::DomNodeId,
+) -> Option<super::layout_assert::Bounds> {
+    let rect = callback_info.get_node_rect(node)?;
+    Some(super::layout_assert::Bounds {
+        x: f64::from(rect.origin.x),
+        y: f64::from(rect.origin.y),
+        width: f64::from(rect.size.width),
+        height: f64::from(rect.size.height),
+    })
+}
+
+/// The font size a node is drawn at, in px (the text size of the system included): what an `em` of `assert_layout` is.
+#[cfg(feature = "std")]
+fn node_font_px(
+    callback_info: &azul_layout::callbacks::CallbackInfo,
+    dom: azul_core::dom::DomId,
+    node: azul_core::id::NodeId,
+) -> Option<f64> {
+    let styled_dom = &callback_info.get_layout_window().layout_results.get(&dom)?.styled_dom;
+    let state = styled_dom.styled_nodes.as_container().get(node)?.styled_node_state;
+    Some(f64::from(azul_layout::solver3::getters::get_element_font_size(
+        styled_dom, node, &state,
+    )))
+}
+
+/// `assert_layout`: assert the layout of the first node matching `selector`: a `property` (`x`, `y`, `width`, `height`, the far edges `right`
+/// and `bottom` and the middle `center_x` and `center_y`, in logical px) that is `expected` (within `tolerance`, default 0.5), at least `min`
+/// or at most `max`, where each value is a number, a multiple of the node's font size (`{"em": 2.5}`) or of a property of the window or the
+/// parent (`{"of": "window", "property": "width", "scale": 0.5}`); and the node's place beside another node: `below`, `above`, `left_of`,
+/// `right_of` (a selector). Every constraint given must hold. The arithmetic is in `layout_assert`.
 ///
-/// Optional `within` is the selector of a container. Then `x` and `y` are the
-/// distance from the container's top left corner, and `center_x` and `center_y`
-/// are the distance of the node's middle from the container's middle: `0` says
-/// the node is centred in the container, whatever the page around them does.
+/// Optional `within` is the selector of a container. Then `x`, `y`, `right` and `bottom` are the distance from the container's top left
+/// corner, and `center_x` and `center_y` are the distance of the node's middle from the container's middle: `0` says the node is centred in
+/// the container, whatever the page around them does.
+///
+/// ```json
+/// { "op": "assert_layout", "selector": ".icon", "within": ".pill", "property": "center_x", "expected": 0 }
+/// { "op": "assert_layout", "selector": "#list", "property": "width", "max": { "of": "window", "property": "width", "scale": 0.5 } }
+/// { "op": "assert_layout", "selector": "#preview", "below": "#list" }
+/// ```
 #[cfg(feature = "std")]
 fn eval_assert_layout(
     params: &serde_json::Value,
@@ -9048,7 +9081,9 @@ fn eval_assert_layout(
     if let Some(bad) = reject_unknown_params(
         "assert_layout",
         params,
-        &["selector", "property", "expected", "tolerance", "within"],
+        &[
+            "selector", "property", "expected", "tolerance", "within", "min", "max", "below", "above", "left_of", "right_of",
+        ],
     ) {
         return bad;
     }
@@ -9056,63 +9091,48 @@ fn eval_assert_layout(
         Some(s) if !s.is_empty() => s,
         _ => return AssertionResult::fail("assert_layout: missing 'selector' parameter"),
     };
-    let Some(property) = params.get("property").and_then(|v| v.as_str()) else {
-        return AssertionResult::fail("assert_layout: missing 'property' parameter");
+    let ask = match super::layout_assert::Ask::read(params) {
+        Ok(ask) => ask,
+        Err(why) => return AssertionResult::fail(why),
     };
-    let expected: f64 = match params.get("expected").and_then(serde_json::Value::as_f64) {
-        Some(n) => n,
-        None => return AssertionResult::fail("assert_layout: missing or non-numeric 'expected'"),
-    };
-    let tolerance: f64 = params
-        .get("tolerance")
-        .and_then(serde_json::Value::as_f64)
-        .unwrap_or(0.5);
-
-    let (x, y, width, height) = match layout_box_of(params, callback_info, selector, "selector ") {
-        Ok(rect) => rect,
+    let (subject_id, node_id, subject) = match layout_target(params, callback_info, selector, "selector ") {
+        Ok(found) => found,
         Err(message) => return AssertionResult::fail(message),
     };
-    let container = params
-        .get("within")
-        .and_then(|v| v.as_str())
-        .filter(|container| !container.is_empty());
-    let within = match container {
-        Some(container) => match layout_box_of(params, callback_info, container, "the 'within' selector ") {
-            Ok(rect) => Some(rect),
+    let within = match ask.container() {
+        Some(container) => match layout_target(params, callback_info, container, "the 'within' selector ") {
+            Ok((_, _, bounds)) => Some(bounds),
             Err(message) => return AssertionResult::fail(message),
         },
         None => None,
     };
-    let (origin_x, origin_y, middle_x, middle_y) = within.map_or((0.0, 0.0, 0.0, 0.0), |(cx, cy, cw, ch)| {
-        (cx, cy, cx + cw / 2.0, cy + ch / 2.0)
-    });
-
-    let actual = match property {
-        "x" => x - origin_x,
-        "y" => y - origin_y,
-        "width" => width,
-        "height" => height,
-        "center_x" => x + width / 2.0 - middle_x,
-        "center_y" => y + height / 2.0 - middle_y,
-        other => {
-            return AssertionResult::fail(format!(
-                "assert_layout: unknown property '{other}' (use x, y, width, height, center_x, center_y)"
-            ))
+    // The nodes the step puts the node beside: each must be there, with a box.
+    let mut others = Vec::new();
+    for (_, other_selector) in ask.relations() {
+        match layout_target(params, callback_info, other_selector, "the selector of the other node ") {
+            Ok((_, _, bounds)) => others.push(bounds),
+            Err(message) => return AssertionResult::fail(message),
         }
-    };
-
-    let in_container = container.map_or_else(String::new, |container| format!(" within '{container}'"));
-    if (actual - expected).abs() <= tolerance {
-        AssertionResult::pass(format!(
-            "assert_layout: '{selector}'{in_container} {property} = {actual:.1} (expected {expected:.1} ± {tolerance:.1})"
-        ))
-    } else {
-        AssertionResult::fail_with(
-            format!("assert_layout: '{selector}'{in_container} {property} mismatch"),
-            format!("{expected:.1} (± {tolerance:.1})"),
-            format!("{actual:.1}"),
-        )
     }
+    let Some(font_px) = node_font_px(callback_info, params_dom(params), node_id) else {
+        return AssertionResult::fail(format!("assert_layout: node '{selector}' has no font size"));
+    };
+    let window = callback_info.get_current_window_state().size.dimensions;
+    let around = super::layout_assert::Around {
+        subject,
+        parent: callback_info
+            .get_parent(subject_id)
+            .and_then(|parent| layout_bounds(callback_info, parent)),
+        window: super::layout_assert::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(window.width),
+            height: f64::from(window.height),
+        },
+        font_px,
+        within,
+    };
+    ask.judge(selector, &around, &others)
 }
 
 /// `assert_css`: assert a computed CSS property value on the first node
@@ -9906,10 +9926,14 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       exactly that in the accessibility tree"),
     ("assert_node_count", "selector, expected",
      "exactly `expected` (a number) nodes match `selector`"),
-    ("assert_layout", "selector, property, expected, tolerance?, within?",
-     "the laid-out `property` (`x`, `y`, `width`, `height`, `center_x` or `center_y`, logical \
-      px) of the first node matching `selector` is `expected` (number), within `tolerance` \
-      (default 0.5). With `within`, the selector of a container, `x` and `y` count from the \
+    ("assert_layout", "selector, property?, expected?, min?, max?, below?, above?, left_of?, right_of?, tolerance?, within?",
+     "the laid-out `property` (`x`, `y`, `width`, `height`, `right`, `bottom`, `center_x` or \
+      `center_y`, logical px) of the first node matching `selector` is `expected` (within \
+      `tolerance`, default 0.5), at least `min` or at most `max`; a value is a number, \
+      `{\"em\": n}` (n times the node's font size) or `{\"of\": \"window\" | \"parent\", \
+      \"property\": ..., \"scale\": n}`. `below`, `above`, `left_of` and `right_of` (the selector \
+      of another node) say where the node lies; every constraint given must hold. With \
+      `within`, the selector of a container, `x`, `y`, `right` and `bottom` count from the \
       container's corner and `center_x` and `center_y` from its middle: 0 says centred"),
     ("assert_css", "selector, property, expected",
      "the computed value of the CSS `property` on the first node matching `selector` is the \

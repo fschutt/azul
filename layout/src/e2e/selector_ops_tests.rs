@@ -375,7 +375,7 @@ fn a_child_inserted_after_the_only_child_was_deleted_is_laid_out() {
     // walk ended at the tombstone, and had no box (`get_node_rect` answered null, `mouse_move` said "no box").
     let steps = vec![
         serde_json::json!({ "op": "mount", "html": [
-            "<div id=\"root\"><div id=\"tabs\"></div><div id=\"panel\"><div id=\"pane-a\" class=\"pane\"></div></div></div>"
+            "<body><div id=\"root\"><div id=\"tabs\"></div><div id=\"panel\"><div id=\"pane-a\" class=\"pane\"></div></div></div></body>"
         ], "css": ["html, body { margin: 0; padding: 0; }", "#root { width: 400px; height: 300px; }",
                    "#tabs { width: 400px; height: 40px; }", "#panel { width: 400px; height: 260px; }",
                    ".pane { width: 400px; height: 260px; }"] }),

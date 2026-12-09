@@ -377,7 +377,11 @@ fn missing_words(key: &str, language_set: bool) {
             "it is no callback and no layout pass, and no guard says words here"
         },
     );
-    assert!(!cfg!(debug_assertions), "{line}");
+    // A bug of the app says so where it is looked at: a debug build and a test stop here. (An `assert!` of a constant is the lint
+    // `assertions_on_constants`: the condition is the build profile.)
+    if cfg!(debug_assertions) {
+        panic!("{line}");
+    }
     let _ = FluentLocalizerHandle::report_once(key, line.as_str());
 }
 

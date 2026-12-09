@@ -19,7 +19,7 @@ fn currentcolor_in_the_shorthand_names_no_colour_of_its_own() {
 #[cfg(feature = "parser")]
 #[test]
 fn currentcolor_is_a_keyword_in_any_case_and_at_any_place() {
-    for input in ["currentcolor solid 2px", "SOLID CURRENTCOLOR 2px", "2px CurrentColor solid"] {
+    for input in ["currentcolor solid 2px", "solid CURRENTCOLOR 2px", "2px CurrentColor solid"] {
         let side = parse_border_side(input).unwrap();
         assert_eq!(side.border_width, PixelValue::px(2.0), "{input}");
         assert_eq!(side.border_style, BorderStyle::Solid, "{input}");

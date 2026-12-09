@@ -1,0 +1,126 @@
+# azul-crypto
+
+The one crypto crate of the Azul and Azlin code base.
+
+A caller names a role and passes a policy. It never names a primitive and never imports a
+primitive crate. The source gate `examples/azul-srcgate/tests/crypto_gate.rs` fails the build if
+it does. Its allow-list (`tests/crypto_gate/allow.rs`) holds the old sites, each with the ledger
+row of the crypto audit (2026-12-09) that moves it here.
+
+Plain Rust. No libazul, no I/O, no clock, no threads, no global state. Randomness comes through
+the `Rng` trait, time through `Policy::now`. `#![forbid(unsafe_code)]`. Every input is capped and
+checked; a bad input is an error with a machine code, never a panic.
+
+## Roles
+
+| Role | Call |
+|---|---|
+| seal to a recipient | `seal::seal_to`, `seal::seal_to_peer`, `seal::open`, `seal::rewrap` |
+| sign and verify | `sig::sign`, `sig::verify`, `sig::verify_any`, `sig::countersign` |
+| symmetric | `aead::aead_seal`, `aead::aead_open` |
+| derive and MAC | `kdf::kdf`, `kdf::mac` |
+| hash | `hash::hash_role`, `hash::hash` |
+| password | `pwhash::password_hash`, `pwhash::password_cost_for` |
+| keys | `kem::kem_keygen`, `sig::sig_keygen` |
+| compare | `ct::ct_eq` |
+
+Every stored or sent blob starts with the 24-byte AZX header: magic `AZX`, kind, layout
+version, suite id (u16, big endian), key id (16 bytes), flags (must be zero). The JSON form
+has `magic` (`AZX1` for an envelope), `fmt_ver`, `suite` and `key_id`. The check order is
+magic, kind, suite, layout version, key id. An unknown suite is the error `UnknownSuite(n)`.
+It is never guessed and never skipped.
+
+## Suites
+
+The default is always the strongest suite. A weaker suite is used only for a named peer that
+cannot do better, through a `PeerRule`: per peer, visible, logged on every use and expiring
+(90 days). Cost, size or battery is never a reason.
+
+| Id | Name | Key exchange | Signatures | Status |
+|---|---|---|---|---|
+| 1 | classic-v2 | X25519 | Ed25519 | deprecated from day 0: opens and verifies, never written |
+| 2 | hybrid-768 | X25519 + ML-KEM-768 | Ed25519 + ML-DSA-65 | accepted, per-peer rule only |
+| 3 | strong-1024 | P-384 + ML-KEM-1024 | Ed25519 + ML-DSA-87 | recommended, the default |
+| 4 | root-1024 | suite 3 + FrodoKEM-1344 | suite 3 + SLH-DSA-SHAKE-256s | for roots; seals and signs (FrodoKEM-1344 is the third KEM) |
+| 5 | drop-x25519-1024 | X25519 + ML-KEM-1024 | none | recommended, the sealed mail drop |
+| 0x8001 to 0x8005 | compat-* | named for rules and logs | | not run by this crate |
+
+Reserved ids, not run: KEM 21 (Classic McEliece), 22 (HQC). The BSI advice of 2026-10 is
+against new Classic McEliece deployments. FrodoKEM-1344-SHAKE (id 20) is the third KEM of
+suite 4. It runs.
+
+Suite 5 is byte-compatible with what `azlin-drop` 0.1 wrote first. Its labels and its layout are
+the specification of the mail-to-drive lane. A second implementation of that specification
+(written out step by step with the crates directly) is a test in `src/seal_test.rs`.
+
+A signature set carries one record per component of the suite. Every component must verify.
+The signed bytes name the suite, the domain, and the algorithm, version and key id of every
+component, so a component cannot be stripped and replayed under a weaker suite. The bytes are
+the ones `azul-forge` wrote first.
+
+## Backends
+
+| Role | Crate | Version | Maturity |
+|---|---|---|---|
+| X25519, Ed25519 | `x25519-dalek`, `ed25519-dalek` | 2.0.1, 2.2 | widely used; the curve25519 core had audits in 2019 |
+| P-384 ECDH | `p384` (RustCrypto) | 0.14 | not audited |
+| ML-KEM (FIPS 203) | `ml-kem` (RustCrypto) | 0.2.3 | not audited, young; stays on the 0.2 line while `azlin-keys` does (see below) |
+| ML-DSA (FIPS 204) | `ml-dsa` (RustCrypto) | 0.1 | not audited, young |
+| SLH-DSA (FIPS 205) | `slh-dsa` (RustCrypto) | 0.2 | not audited, young |
+| FrodoKEM-1344-SHAKE | `frodo-kem` (RustCrypto/KEMs) | 0.1 | not audited, young; the salted form of ISO/IEC 18033-2 Amd 2; tested against the team's reference vector |
+| AEAD | `chacha20poly1305`, `aes-gcm` (RustCrypto) | 0.10 | the AEAD crates had an NCC Group audit in 2020 |
+| hash, KDF, MAC | `sha2`, `sha3`, `hkdf`, `hmac`, `blake3` | 0.10, 0.12, 1.8 | widely used |
+| password hash | `argon2` (RustCrypto) | 0.5.3 | widely used |
+| zeroize, compare | `zeroize`, `subtle` | | widely used |
+
+The classical crates stay on the generation that `azlin-keys` and `azul-storage` already build.
+The post-quantum crates and P-384 use the new generation. None of the post-quantum crates is
+audited. The crate buys assurance with known-answer tests (below), not with an audit. cargo-vet
+shows every one of them as an exemption.
+
+`ml-kem` 0.2.3 pins `kem =0.3.0-pre.0`. A 0.3 release of `ml-kem` needs `kem` 0.3, and a workspace
+holds one `kem`. So the whole workspace stays on 0.2.3 until `azlin-keys` (CRYPTO-30 and
+CRYPTO-31) no longer names `ml-kem`. The ML-KEM calls sit in one macro in `src/kem.rs`; the move to
+0.3 changes only that macro. The TLS fork `rustls-rustcrypto-azul` is its own graph and already
+uses 0.3.
+
+Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dalek crates and
+`subtle`; CC0-1.0 OR Apache-2.0 for `blake3`. Checked by `cargo deny`, not here.
+
+## Known-answer vectors
+
+`vectors/kat.txt` holds 37 blocks. Each block names its source. `src/vectors.rs` documents them.
+
+* X25519: RFC 7748 section 6.1. Ed25519: RFC 8032 section 7.1, tests 1 to 3.
+* SHA-256, SHA-384, SHA-512, SHA3-512: the "abc" and empty digests (FIPS 180-4, FIPS 202).
+* HKDF-SHA-512, HMAC-SHA-256, HMAC-SHA-512: inputs of RFC 5869 and RFC 4231. The SHA-512 outputs come from an independent
+  implementation (Python `hmac`).
+* XChaCha20-Poly1305: draft-irtf-cfrg-xchacha-03, appendix A.3.1. AES-256-GCM: test case 16 of
+  the GCM specification.
+* P-384 ECDH: Wycheproof, one valid case and two invalid points.
+* ML-KEM-1024 and ML-KEM-768: NIST ACVP-Server FIPS 203, key generation and encapsulation.
+* ML-DSA-87 and ML-DSA-65: NIST ACVP-Server FIPS 204, key generation. ML-DSA-87 verification
+  with a context, one valid and one invalid.
+* SLH-DSA-SHAKE-256s: NIST ACVP-Server FIPS 205, key generation and verification.
+* FrodoKEM-1344-SHAKE: the FrodoKEM team's reference vector, count 0 of
+  `KAT/PQCkemKAT_43088_shake.rsp` (microsoft/PQCrypto-LWEKE, commit 7a4e7219), the salted form.
+  Decapsulation of the vector's ciphertext, and the public key inside the vector's secret key.
+* PKCE: RFC 7636 appendix B. Argon2id: RFC 9106 section 5.3 (inline in `src/pwhash_test.rs`).
+
+Signing with ML-DSA and SLH-DSA is hedged (32 fresh random bytes), so the signing output has no
+fixed answer. Those are tested by verification, by size and by round trip.
+
+## Tests
+
+SLH-DSA signing is slow without optimisation. Run the tests with `--release`:
+
+```
+cargo test --release -p azul-crypto
+```
+
+Tests live in `src/*_test.rs`, next to the file they test.
+
+## Not yet
+
+* An interop test against OpenSSL 3.5 for ML-KEM, ML-DSA and SLH-DSA, and the bench binary of
+  the audit (test 23).

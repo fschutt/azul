@@ -14,16 +14,11 @@ description = """
 publish = false
 
 [dependencies]
-# One crypto module (`suite`) calls these; no other file of the crate and no caller names a primitive.
-# XChaCha20-Poly1305, X25519 and the OS random source: the versions azlin-keys and azul-storage build.
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
-x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
-# ML-KEM-1024 (FIPS 203), the crate azlin-keys builds for its ML-KEM-768 wrap.
-ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"] }
-hkdf = "0.12"
-sha2 = "0.10"
+# The one crypto crate: sealing, hashes and the random source. No primitive crate is named in this
+# crate (the crypto gate of azul-srcgate checks it). `suite.rs` calls it for the sealing and the
+# hashes, `entropy.rs` for the random source.
+azul-crypto = { path = "../azul-crypto" }
 zeroize = { version = "1.8", features = ["alloc"] }
-getrandom = "0.2"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
