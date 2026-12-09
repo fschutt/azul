@@ -89,5 +89,23 @@ class Clocks(unittest.TestCase):
         self.assertAlmostEqual(proof.parse_cputime("1-00:00:30"), 86430.0)
 
 
+class Keys(unittest.TestCase):
+    @staticmethod
+    def peer(printed):
+        import types
+        return types.SimpleNamespace(app=types.SimpleNamespace(printed=lambda key: printed.get(key, [])))
+
+    def test_a_key_of_the_calls_room_for_two_members_counts_and_another_room_or_one_member_does_not(self):
+        room = ["r1"]
+        other_room = {"AZMEET_ROOM": room, "AZMEET_KEY": ["r0 epoch=1 key=aa members=2 by=Ada"]}
+        one_member = {"AZMEET_ROOM": room, "AZMEET_KEY": ["r1 epoch=1 key=aa members=1 by=me"]}
+        two_members = {"AZMEET_ROOM": room, "AZMEET_KEY": ["r1 epoch=1 key=aa members=1 by=me", "r1 epoch=2 key=bb members=2 by=me"]}
+        self.assertFalse(proof.holds_room_key(self.peer({}), 2))
+        self.assertFalse(proof.holds_room_key(self.peer(other_room), 2))
+        self.assertFalse(proof.holds_room_key(self.peer(one_member), 2))
+        self.assertTrue(proof.holds_room_key(self.peer(two_members), 2))
+        self.assertFalse(proof.holds_room_key(self.peer({"AZMEET_ROOM": room, "AZMEET_KEY": ["r1 epoch=1 key=aa members=22 by=me"]}), 2))
+
+
 if __name__ == "__main__":
     unittest.main()
