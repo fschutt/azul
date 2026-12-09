@@ -134,6 +134,9 @@ pub static KEV_0_6B: ModelSpec = ModelSpec {
 /// `.invalid` domain, so no download can start by mistake. When the file is published, the `url` is filled, the entry joins
 /// [`CATALOG`] and replaces [`KEV_0_6B`]; its name key is the same, so the settings page needs no new word. The `commit` is the start of
 /// the pin of the file, because there is no repository yet: the folder name changes when the bytes change.
+///
+/// `ram_mb` is the measured peak of the candle runtime, 849 MB, on mails of about 205 tokens with five questions. Not verified on a request
+/// of the largest size the limits allow (1,024 tokens, 32 questions).
 pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
     id: "kev-0.6b-gguf",
     name_key: "ai-model-kev-0-6b",
@@ -165,6 +168,8 @@ pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
 };
 
 /// Qwen3-0.6B (post-trained), 4-bit k-quant GGUF: the small writer, also answers yes or no when asked in words. 100+ languages.
+///
+/// `ram_mb` is measured: the peak resident memory of the candle runtime on a prompt of 3,000 tokens (1,580 MB; 909 MB at 365 tokens).
 pub static QWEN3_0_6B: ModelSpec = ModelSpec {
     id: "qwen3-0.6b",
     name_key: "ai-model-qwen3-0-6b",
@@ -176,7 +181,7 @@ pub static QWEN3_0_6B: ModelSpec = ModelSpec {
     repo: "unsloth/Qwen3-0.6B-GGUF",
     commit: "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 800,
+    ram_mb: 1600,
     files: &[
         FileSpec {
             name: "Qwen3-0.6B-Q4_K_M.gguf",
@@ -196,6 +201,8 @@ pub static QWEN3_0_6B: ModelSpec = ModelSpec {
 };
 
 /// Qwen3-1.7B, 4-bit k-quant GGUF: the optional larger writer.
+///
+/// `ram_mb` is measured: the peak resident memory of the candle runtime on a prompt of 3,000 tokens (3,059 MB; 2,388 MB at 365 tokens).
 pub static QWEN3_1_7B: ModelSpec = ModelSpec {
     id: "qwen3-1.7b",
     name_key: "ai-model-qwen3-1-7b",
@@ -207,7 +214,7 @@ pub static QWEN3_1_7B: ModelSpec = ModelSpec {
     repo: "unsloth/Qwen3-1.7B-GGUF",
     commit: "d7f544eead698dbd1f15126ef60b45a1e1933222",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 1700,
+    ram_mb: 3100,
     files: &[
         FileSpec {
             name: "Qwen3-1.7B-Q4_K_M.gguf",

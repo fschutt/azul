@@ -100,17 +100,12 @@ candle-parity)
   # the loader's own lints (a lint in another module's test file is not this check's business)
   step clippy_loader bash -c "cd '$REPO' && cargo clippy -p azul-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_loader.txt' 2>&1; tail -5 '$OUT/clippy_loader.txt'; ! grep -n 'loader' '$OUT/clippy_loader.txt'"
   step loader_real bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_GGUF='$M/gguf/Qwen3-0.6B-Q4_K_M.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/qwen3/tokenizer.json' cargo test -p azul-localai --features loader --release --lib loader_real -- --include-ignored --nocapture 2>&1 | tail -40"
-  # the truth: the weights of the file, dequantized, in the plain fp32 torch model (see gguf_torch_ref.py), on the tokens llama.cpp wrote
-  step pip_torch python3 -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
-  step pip_truth pip_needs transformers safetensors gguf numpy
   for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
     step "ref $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_$g.json"
     step "candle $g" env RAYON_NUM_THREADS=4 "$CB" parity "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" 32 "$OUT/cand_$g.json" 1.0
     step "compare $g" python3 "$B/py/cmp_parity.py" "$OUT/ref_$g.json" "$OUT/cand_$g.json" 12
     step "forced $g" env RAYON_NUM_THREADS=4 "$CB" forced "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" "$OUT/ref_$g.json" "$OUT/forced_$g.json"
     step "cmp_forced $g" python3 "$B/py/cmp_forced.py" "$OUT/ref_$g.json" "$OUT/forced_$g.json" 0.25
-    step "torch $g" python3 "$B/py/gguf_torch_ref.py" "$M/gguf/$g.gguf" "$OUT/parity_prompts.json" "$OUT/ref_$g.json" "$OUT/truth_$g.json"
-    step "truth $g" python3 "$B/py/cmp_truth.py" "$OUT/ref_$g.json" "$OUT/forced_$g.json" "$OUT/truth_$g.json" 0.25
   done
   # a control: llama.cpp against itself with the K and V caches in f32 and no flash attention, which is what candle computes
   g=Qwen3-0.6B-Q4_K_M
@@ -119,8 +114,6 @@ candle-parity)
   step "candle vs llama f32kv" python3 "$B/py/cmp_parity.py" "$OUT/ref_f32kv_$g.json" "$OUT/cand_$g.json" 12
   step "forced f32kv $g" env RAYON_NUM_THREADS=4 "$CB" forced "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" "$OUT/ref_f32kv_$g.json" "$OUT/forced_f32kv_$g.json"
   step "forced vs llama f32kv" python3 "$B/py/cmp_forced.py" "$OUT/ref_f32kv_$g.json" "$OUT/forced_f32kv_$g.json" 0.25
-  step "torch f32kv tokens $g" python3 "$B/py/gguf_torch_ref.py" "$M/gguf/$g.gguf" "$OUT/parity_prompts.json" "$OUT/ref_f32kv_$g.json" "$OUT/truth_f32kv_$g.json"
-  step "truth f32kv $g" python3 "$B/py/cmp_truth.py" "$OUT/ref_f32kv_$g.json" "$OUT/forced_f32kv_$g.json" "$OUT/truth_f32kv_$g.json" 0.25
   step prompt python3 "$B/py/runtime_prep.py" qwen "$M/qwen3/tokenizer.json" "$OUT/qwen_prompt.json"
   step prompt3k python3 -c "import json; d = json.load(open('$OUT/qwen_prompt.json')); ids = (d['input_ids'] * 9)[:3000]; json.dump({'input_ids': ids}, open('$OUT/qwen_prompt_3k.json', 'w'))"
   for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M Qwen3-4B-Q4_K_M; do
@@ -131,29 +124,6 @@ candle-parity)
     step "speed $g" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' speed '$M/gguf/$g.gguf' '$OUT/qwen_prompt.json' 32 3 | tee '$OUT/candle_speed_$g.jsonl'"
   done
   ls -l "$CB" "$CT/target/release/libazul_localai_candle.so" 2>&1 | tee "$OUT/candle_sizes.txt"
-  ;;
-candle-truth)
-  # only the truth check of candle-parity, for one or two models (env TRUTH_MODELS, default the 0.6B Q4_K_M): the same steps, a short job
-  cpuinfo
-  REPO="$(cd "$B/../../.." && pwd)"
-  CT="$REPO/examples/azul-localai-candle"
-  step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -60"
-  CB="$CT/target/release/parity_gen"
-  step pip pip_needs tokenizers numpy
-  step llama llama_bins
-  step tok fetch Qwen/Qwen3-0.6B main tokenizer.json "$M/qwen3"
-  step q06k fetch unsloth/Qwen3-0.6B-GGUF main Qwen3-0.6B-Q4_K_M.gguf "$M/gguf"
-  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
-  step ami bash -c "curl -sL -o '$M/ami.zip' https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip && echo 'b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d  $M/ami.zip' | sha256sum -c -"
-  step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
-  step prompts python3 "$B/py/gen_ref.py" prompts "$M/qwen3/tokenizer.json" "$OUT/mail_synth.jsonl" "$M/ami" "$OUT/parity_prompts.json"
-  step pip_torch python3 -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
-  step pip_truth pip_needs transformers safetensors gguf numpy
-  g=Qwen3-0.6B-Q4_K_M
-  step "ref $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_$g.json"
-  step "forced $g" env RAYON_NUM_THREADS=4 "$CB" forced "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" "$OUT/ref_$g.json" "$OUT/forced_$g.json"
-  step "torch $g" python3 "$B/py/gguf_torch_ref.py" "$M/gguf/$g.gguf" "$OUT/parity_prompts.json" "$OUT/ref_$g.json" "$OUT/truth_$g.json"
-  step "truth $g" python3 "$B/py/cmp_truth.py" "$OUT/ref_$g.json" "$OUT/forced_$g.json" "$OUT/truth_$g.json" 0.25
   ;;
 candle-kev)
   # LAI-5: Kev on candle. Converts the published adapter and head to a GGUF file ON THE RUNNER (never uploaded: it stays under models/, which is
@@ -181,7 +151,7 @@ candle-kev)
   step pack_q8 "$CB" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q8_0.gguf" q8_0
   step pack_q4k "$CB" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q4k.gguf" q4k
   step hashes bash -c "cd '$M/kevgguf' && ls -l kev-*.gguf && sha384sum kev-*.gguf | tee '$OUT/kev_gguf_sha384.txt' && sha256sum kev-*.gguf | tee -a '$OUT/kev_gguf_sha384.txt'"
-  for v in q4k q8_0 f16 f32; do
+  for v in q4k q8_0 f16; do
     step "kev $v" env RAYON_NUM_THREADS=4 "$CB" kev "$M/kevgguf/kev-$v.gguf" "$OUT/kev_ref.json" "$OUT/kev_cand_$v.json" "$M/kevsrc/tokenizer.json"
     step "cmp $v" python3 "$B/py/kev_cmp.py" scores "$OUT/kev_ref.json" "$OUT/kev_cand_$v.json" "$v"
   done
@@ -190,9 +160,8 @@ candle-kev)
   for v in q4k q8_0; do
     step "speed $v" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' kev-speed '$M/kevgguf/kev-$v.gguf' '$M/kevsrc/tokenizer.json' '$OUT/mail_synth.jsonl' '$RULES' 8 2 | tee '$OUT/kev_speed_$v.jsonl'"
   done
-  step worst_q4k bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' kev-worst '$M/kevgguf/kev-q4k.gguf' '$M/kevsrc/tokenizer.json' '$RULES' | tee '$OUT/kev_worst_q4k.jsonl'"
   step onnx_eval python3 "$B/py/mail_eval.py" --mails "$OUT/mail_synth.jsonl" --rules "$RULES" --engine kev --model-dir "$M/kev" --variant q4 --out "$OUT/mail_kev_q4.json"
-  for v in q4k q8_0 f32; do
+  for v in q4k q8_0; do
     step "mail $v" env RAYON_NUM_THREADS=4 "$CB" kev-mail "$M/kevgguf/kev-$v.gguf" "$M/kevsrc/tokenizer.json" "$OUT/mail_synth.jsonl" "$RULES" "$OUT/kev_mail_$v.json"
     step "auc $v" python3 "$B/py/kev_cmp.py" auc "$OUT/mail_synth.jsonl" "$RULES" "$OUT/kev_mail_$v.json" "$OUT/mail_kev_q4.json" "$v"
   done

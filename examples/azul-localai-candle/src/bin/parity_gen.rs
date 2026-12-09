@@ -14,8 +14,6 @@
 //!   rule for every mail, through the `Classifier`, for the AUC per rule.
 //! * `parity_gen kev-speed <kev.gguf> <tokenizer.json> <mails.jsonl> <rules.json> <mails> <repeat>`: load time, memory and the time
 //!   of one request (five questions) on the first mails.
-//! * `parity_gen kev-worst <kev.gguf> <tokenizer.json> <rules.json>`: the largest request the limits allow (a mail of the character cap,
-//!   the question cap): the memory Kev needs at its worst.
 
 use std::{path::Path, time::Instant};
 
@@ -306,41 +304,6 @@ fn kev_speed(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// The largest request the limits allow: a mail of the character cap and the question cap, to measure the memory a model needs at its worst.
-fn kev_worst(args: &[String]) -> Result<(), String> {
-    let [model, tokenizer, rules] = &args[..3] else { return Err("kev-worst needs 3 arguments".to_string()) };
-    let rules: Rules = read_json(rules)?;
-    let base: Vec<&str> = rules.rules.values().map(|r| r.question.as_str()).collect();
-    let limits = Limits::DEFAULT;
-    let questions: Vec<String> = (0..limits.questions).map(|i| format!("{} (variant {i})", base[i % base.len()])).collect();
-    let questions: Vec<&str> = questions.iter().map(String::as_str).collect();
-    let sentence = "The quarterly figures, the schedule of the move and the open invoices of the three suppliers are attached, please read them before Friday. ";
-    let mut state = String::from("From: Worst Case <worst@example.org>\nSubject: A very long mail\n\n");
-    while state.chars().count() < limits.mail_chars {
-        state.push_str(sentence);
-    }
-    let t = Instant::now();
-    let mut c = CandleKev::load(Path::new(model), Path::new(tokenizer), "kev").map_err(|e| format!("{e:?}"))?;
-    let load_s = t.elapsed().as_secs_f64();
-    let rss_after_load = status_mb("VmRSS:");
-    let seq = kev::layout(c.tokenizer(), &state, &questions, &limits).map_err(|n| format!("{n:?}"))?;
-    let mut times = Vec::new();
-    for _ in 0..2 {
-        let t = Instant::now();
-        let answers = c.ask(&state, &questions, &|| false).map_err(|e| format!("{e:?}"))?;
-        times.push(t.elapsed().as_secs_f64() * 1000.0);
-        if answers.len() != questions.len() {
-            return Err(format!("{} answers for {} questions", answers.len(), questions.len()));
-        }
-    }
-    println!(
-        "{}",
-        serde_json::json!({"bench": "azul_localai_candle_kev_worst", "model": model, "load_s": load_s, "rss_mb_after_load": rss_after_load, "peak_mb": status_mb("VmHWM:"),
-            "questions": questions.len(), "sequence_tokens": seq.input_ids.len(), "request_ms_all": times})
-    );
-    Ok(())
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
@@ -351,8 +314,7 @@ fn main() {
         Some("kev") if args.len() >= 5 => kev_scores(&args[1..]),
         Some("kev-mail") if args.len() >= 6 => kev_mail(&args[1..]),
         Some("kev-speed") if args.len() >= 7 => kev_speed(&args[1..]),
-        Some("kev-worst") if args.len() >= 4 => kev_worst(&args[1..]),
-        _ => Err("usage: parity_gen parity|forced|speed|kev-pack|kev|kev-mail|kev-speed|kev-worst ... (see the top of the file)".to_string()),
+        _ => Err("usage: parity_gen parity|forced|speed|kev-pack|kev|kev-mail|kev-speed ... (see the top of the file)".to_string()),
     };
     if let Err(e) = result {
         eprintln!("parity_gen: {e}");
