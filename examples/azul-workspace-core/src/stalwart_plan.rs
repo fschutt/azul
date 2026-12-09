@@ -294,7 +294,7 @@ pub(crate) const PRELUDE: &str = "set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''
 
 /// The tool, run on the server with the administrator's secret from its file (never from an
 /// argument).
-const CLI_FUNCTION: &str = r#"cli() {
+pub const CLI_FUNCTION: &str = r#"cli() {
   $SUDO sh -c '. /etc/stalwart/cli.env && export STALWART_URL STALWART_USER STALWART_PASSWORD && exec /opt/stalwart/bin/stalwart-cli --no-color "$@"' cli "$@" </dev/null
 }
 "#;
