@@ -7,7 +7,7 @@
 
 use azul::prelude::*;
 use azul_appkit::{
-    command_bar::{BarHost, BarState, Command, Reply, SearchStatus},
+    command_bar::{BarHost, BarState, Command, Reply, ResultRow, Results, SearchStatus},
     l10n::Text,
 };
 
@@ -107,6 +107,10 @@ impl BarHost for DriveState {
 
     fn live_status(&self) -> Option<SearchStatus> {
         self.find.as_ref()?;
+        if self.search_popover {
+            // the rows in view are the folder's: the popover counts the results
+            return None;
+        }
         let keys = self.visible_keys();
         let current = self
             .selection
@@ -118,6 +122,54 @@ impl BarHost for DriveState {
 
     fn unknown_hint(&self, typed: &str) -> Option<String> {
         looks_like_path(typed).then(|| String::from("azdrive-bar-path-hint"))
+    }
+
+    fn results(&self, limit: usize) -> Option<Results> {
+        if !self.search_popover {
+            return None;
+        }
+        let find = self.find.as_ref();
+        let rows = find
+            .map(|find| {
+                find.shown()
+                    .into_iter()
+                    .take(limit)
+                    .map(|entry| ResultRow {
+                        icon: crate::ui_view::icon_for(entry).to_string(),
+                        name: entry.name.clone(),
+                        detail: result_folder(&entry.key),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Results {
+            rows,
+            total: find.map_or(0, |find| find.rows.len()),
+            searching: find.is_none_or(|find| find.end.is_none()),
+        })
+    }
+
+    fn open_result(&mut self, info: &mut CallbackInfo, app: &RefAny, row: usize) {
+        actions::open_result(info, app, self, row);
+    }
+
+    fn show_all(&mut self, _info: &mut CallbackInfo, _app: &RefAny) {
+        actions::show_all_results(self);
+    }
+}
+
+/// Where a result is, as the popover says it: its folder, or `/` at the root of its drive.
+fn result_folder(key: &str) -> String {
+    let item = match crate::find::split_pc_key(key) {
+        Some((_, rest)) => rest,
+        None => key,
+    };
+    let folder = crate::fileops::parent_of(item.trim_end_matches('/'));
+    let folder = folder.trim_matches('/');
+    if folder.is_empty() {
+        String::from("/")
+    } else {
+        folder.to_string()
     }
 }
 
@@ -138,6 +190,11 @@ impl DriveState {
 /// takes the folder's place until the text is empty.
 fn apply_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, query: String) {
     println!("AZDRIVE_CLI_SEARCH {query}");
+    // A word typed in the bar shows its results as a popover under the bar and the folder stays in the leaf. A search view that is open
+    // already (the Search tab, a recent search, "Show all") keeps the results in the leaf while the word is refined.
+    if !s.search_in_leaf() {
+        s.search_popover = true;
+    }
     s.search = query;
     crate::start_find(info, app, s);
     let keys = s.visible_keys();

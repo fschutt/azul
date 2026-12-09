@@ -799,6 +799,8 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::SearchFor(text) => {
             s.search = text;
             s.search_open = true;
+            // a recent or saved search opens the search view itself
+            s.search_popover = false;
             let query = s.search.clone();
             crate::ui_command_bar::show_search(info, s, &query);
             crate::start_find(info, app, s);
@@ -925,6 +927,35 @@ fn open_file_location(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState)
     s.select_when_listed = Some(item);
 }
 
+/// A result of the bar's popover was chosen (Enter, a tap): a folder opens, a file's folder opens with the file selected once it is
+/// listed. The search ends, as Explorer's does when a result's location opens.
+pub(crate) fn open_result(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, row: usize) {
+    let Some((key, is_folder)) = s
+        .find
+        .as_ref()
+        .and_then(|find| find.shown().get(row).map(|e| (e.key.clone(), e.is_folder)))
+    else {
+        return;
+    };
+    let Some((drive, item)) = result_place(s, &key) else {
+        return;
+    };
+    println!("AZDRIVE_SEARCH_RESULT_OPENED {item}");
+    if is_folder {
+        go(info, app, s, Place::folder(&drive, &item), true);
+    } else {
+        let folder = fileops::parent_of(&item);
+        go(info, app, s, Place::folder(&drive, &folder), true);
+        s.select_when_listed = Some(item);
+    }
+}
+
+/// The popover's last row, or Shift and Enter: the search view takes the leaf with all the results.
+pub(crate) fn show_all_results(s: &mut DriveState) {
+    println!("AZDRIVE_SEARCH_SHOW_ALL");
+    s.search_popover = false;
+}
+
 /// The search view closes: the search box empties, the search stops (its text joins the
 /// recent searches when it found something) and the folder's own rows show again.
 pub(crate) fn close_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
@@ -938,13 +969,14 @@ pub(crate) fn close_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
     }
     s.search.clear();
     s.search_open = false;
+    s.search_popover = false;
     s.refines = crate::find::Refines::default();
 }
 
 /// Escape in the search view: a search with text loses its text (the view stays on the recent
 /// and saved searches), an empty one closes.
 fn escape_search(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    if s.search.is_empty() {
+    if s.search.is_empty() || s.search_popover {
         close_search(info, app, s);
     } else {
         s.search.clear();

@@ -6,6 +6,9 @@
 //! - A `/` as the first character switches to command mode. A `/` later in the text is plain text.
 //! - `//` at the start searches for text that begins with a slash.
 //!
+//! In search mode an app that offers it shows what the search found as a popover under the bar ([`Results`]): the best rows, the
+//! page below still in view, and a last row that opens the whole list in the app's own view.
+//!
 //! In command mode the bar lists the commands that match what is typed. An app registers its commands as a static table of
 //! [`Command`]. The kit adds `/help` and, when the app has a keys page, `/shortcuts`.
 //!
@@ -84,6 +87,31 @@ pub fn popup_room(window_height: f32, below_bar: f32) -> f32 {
         below_bar
     };
     room.max(ROW_PX_PHONE)
+}
+
+/// The most rows of the results popover. The rest is behind the last row, "Show all".
+pub const RESULT_ROWS: usize = 30;
+
+/// One row of the results popover: an icon of the icon font, a name and where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultRow {
+    /// The icon's name in the icon font.
+    pub icon: String,
+    /// What the row is called.
+    pub name: String,
+    /// Where it is (a folder, a page): a line of dim text after the name.
+    pub detail: String,
+}
+
+/// What a search found, as the app lists it for the popover.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Results {
+    /// The best rows, best first, at most [`RESULT_ROWS`].
+    pub rows: Vec<ResultRow>,
+    /// How many the search found so far.
+    pub total: usize,
+    /// The search still runs: more may come.
+    pub searching: bool,
 }
 
 /// The most characters of one line of the bar. A longer line is cut and the cut is reported.
@@ -748,6 +776,13 @@ pub enum Effect {
     },
     /// The keyboard goes back to the view.
     Blur,
+    /// The row of the results popover was chosen: the app goes to it.
+    OpenResult {
+        /// The row, from 0.
+        row: usize,
+    },
+    /// The whole list of results opens in the app's own view.
+    ShowAll,
 }
 
 /// What the popup's window does after a key of its list.
@@ -781,6 +816,11 @@ pub struct BarState {
     deferred: Option<Effect>,
     reopen: bool,
     room_px: Option<f32>,
+    results_offered: bool,
+    results_listed: usize,
+    results_total: usize,
+    results_closed: bool,
+    result_row: usize,
 }
 
 impl Default for BarState {
@@ -810,6 +850,11 @@ impl BarState {
             deferred: None,
             reopen: false,
             room_px: None,
+            results_offered: false,
+            results_listed: 0,
+            results_total: 0,
+            results_closed: false,
+            result_row: 0,
         }
     }
 
@@ -856,6 +901,49 @@ impl BarState {
     #[must_use]
     pub fn popup_open(&self) -> bool {
         self.mode() == Mode::Command && !self.closed
+    }
+
+    /// Whether the results popover shows: the app offers one for this search, the bar is in search mode with a word in it, and a press
+    /// outside has not closed it since the last change of the text.
+    #[must_use]
+    pub fn results_open(&self) -> bool {
+        self.results_offered && self.results_wanted()
+    }
+
+    /// Whether a results popover would show if the app offers one: the bar is in search mode with a word in it and a press outside has
+    /// not closed it since the last change of the text.
+    #[must_use]
+    pub fn results_wanted(&self) -> bool {
+        self.mode() == Mode::Search && !self.needle().is_empty() && !self.results_closed
+    }
+
+    /// The app lists what its search found: `listed` rows of `total`, and whether it offers the popover at all (`offered`: not while its
+    /// own view shows the results). The highlight stays on its row as far as the rows reach.
+    pub fn set_results(&mut self, listed: usize, total: usize, offered: bool) {
+        self.results_offered = offered;
+        self.results_listed = listed;
+        self.results_total = total.max(listed);
+        self.result_row = self.result_row.min(self.result_rows().saturating_sub(1));
+    }
+
+    /// The rows of the popover that can be chosen: the listed ones, and after them the row that opens the app's own view of the
+    /// results (its columns, its filters). That row is there whenever something was found, so the view is one key away.
+    #[must_use]
+    pub fn result_rows(&self) -> usize {
+        self.results_listed + usize::from(self.results_listed > 0)
+    }
+
+    /// The row of the results popover that is highlighted. The last row is "Show all".
+    #[must_use]
+    pub fn result_row(&self) -> usize {
+        self.result_row
+    }
+
+    /// A row of the results popover was highlighted by the pointer.
+    pub fn highlight_result(&mut self, row: usize) {
+        if row < self.result_rows() {
+            self.result_row = row;
+        }
     }
 
     /// The text typed after the slash, or an empty string.
@@ -1048,6 +1136,7 @@ impl BarState {
         self.text = kept.to_string();
         if changed {
             self.closed = false;
+            self.results_closed = false;
             self.message = None;
             self.history.reset_walk();
         }
@@ -1061,6 +1150,7 @@ impl BarState {
     /// Ranks the commands again for the text. The highlight goes back to the first row.
     fn refresh(&mut self, ctx: &Ctx<'_>, hit: &mut Vec<Capped>) {
         self.highlight = 0;
+        self.result_row = 0;
         self.navigated = false;
         if self.mode() == Mode::Command {
             let typed = self.typed().to_string();
@@ -1080,6 +1170,7 @@ impl BarState {
     pub fn reset(&mut self, ctx: &Ctx<'_>) {
         self.text.clear();
         self.closed = false;
+        self.results_closed = false;
         self.message = None;
         self.history.reset_walk();
         let mut ignored = Vec::new();
@@ -1089,6 +1180,7 @@ impl BarState {
     /// The popup closes (a press outside it) and the text stays.
     pub fn close_popup(&mut self) {
         self.closed = true;
+        self.results_closed = true;
     }
 
     /// A row of the popup was highlighted by the pointer.
@@ -1147,6 +1239,7 @@ impl BarState {
         }
         match (self.mode(), key) {
             (Mode::Command, _) => self.press_in_commands(key, ctx),
+            (Mode::Search, _) if self.results_open() => self.press_in_results(key, ctx),
             (Mode::Search, Key::Enter) => {
                 if self.needle().is_empty() {
                     Effect::Nothing
@@ -1191,6 +1284,7 @@ impl BarState {
     fn put_text(&mut self, text: String, ctx: &Ctx<'_>) {
         self.text = text;
         self.closed = false;
+        self.results_closed = false;
         self.message = None;
         let mut ignored = Vec::new();
         self.refresh(ctx, &mut ignored);
@@ -1220,6 +1314,43 @@ impl BarState {
             Key::Tab => self.complete(ctx),
             Key::Enter | Key::ShiftEnter => self.enter(ctx),
         }
+    }
+
+    /// Keys while the results popover shows. The arrows move in it, Enter goes to the highlighted row (or opens the whole list when
+    /// that row says so, or when nothing was found), Shift and Enter open the whole list, Escape ends the search like a console that
+    /// is put away: the text goes and the next Escape gives the keyboard back to the page.
+    fn press_in_results(&mut self, key: Key, ctx: &Ctx<'_>) -> Effect {
+        let rows = self.result_rows();
+        let last = rows.saturating_sub(1);
+        match key {
+            Key::Escape => {
+                self.reset(ctx);
+                Effect::Clear
+            }
+            Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown | Key::Tab if rows == 0 => Effect::Pass,
+            Key::Up => self.move_result(if self.result_row == 0 { last } else { self.result_row - 1 }),
+            Key::Down => self.move_result(if self.result_row >= last { 0 } else { self.result_row + 1 }),
+            Key::PageUp => self.move_result(self.result_row.saturating_sub(PAGE_ROWS)),
+            Key::PageDown => self.move_result((self.result_row + PAGE_ROWS).min(last)),
+            Key::Home => self.move_result(0),
+            Key::End => self.move_result(last),
+            Key::Tab => Effect::Pass,
+            Key::ShiftEnter => Effect::ShowAll,
+            Key::Enter => {
+                if self.result_row < self.results_listed {
+                    self.history.reset_walk();
+                    Effect::OpenResult { row: self.result_row }
+                } else {
+                    Effect::ShowAll
+                }
+            }
+        }
+    }
+
+    /// The highlight of the results popover moves to a row.
+    fn move_result(&mut self, row: usize) -> Effect {
+        self.result_row = row;
+        Effect::Redraw
     }
 
     /// The highlight moves to a row. The pointer or the arrows chose it, so Enter runs it.

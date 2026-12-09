@@ -246,7 +246,7 @@ pub(crate) fn content(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
     }
     let grid = uses_icon_grid(s);
     // The search view (of This PC and Quick access too) is a folder's view of rows.
-    let searching = s.search_open || s.find.is_some();
+    let searching = s.search_in_leaf();
     let folder = matches!(s.place, Place::Folder { .. }) || searching;
     // A closed drive in view shows when and why it was closed, and nothing else.
     let closed = crate::ban::closed_view(s);
@@ -1825,7 +1825,7 @@ pub(crate) fn reveal_item(info: &mut CallbackInfo, s: &mut DriveState, key: &str
 /// The open folder in its layout, grouped or not: the Details header over a virtual view of
 /// the lines (only the lines in view and a screen either side are ever built).
 fn folder_view(s: &DriveState, app: &RefAny) -> Dom {
-    if s.search_open || s.find.is_some() {
+    if s.search_in_leaf() {
         return search_view(s, app);
     }
     if s.visible_entries().is_empty() {
@@ -1979,7 +1979,7 @@ fn icon_grid(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
         .iter()
         .enumerate()
         .filter(|(_, e)| show_hidden || !e.is_hidden())
-        .filter(|(_, e)| browse::matches_search(e, &s.search))
+        .filter(|(_, e)| s.search_popover || browse::matches_search(e, &s.search))
         .map(|(i, _)| i)
         .collect();
     let keys: Vec<&str> = order.iter().map(|&i| s.entries[i].key.as_str()).collect();

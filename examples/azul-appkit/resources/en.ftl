@@ -437,6 +437,16 @@ kit-bar-announce-commands = { $count ->
     [one] 1 command
    *[other] { $count } commands
  }
+kit-bar-results = Results
+kit-bar-searching = Searching...
+kit-bar-show-all = { $count ->
+    [one] Show the result in the list
+   *[other] Show all { $count } results in the list
+ }
+kit-bar-announce-results = { $count ->
+    [one] 1 result
+   *[other] { $count } results
+ }
 kit-bar-help-title = List the commands
 kit-bar-shortcuts-title = Show the keyboard shortcuts
 kit-arrive-too-large = { $name } is too large ({ $size } MiB; the limit is { $limit } MiB)
