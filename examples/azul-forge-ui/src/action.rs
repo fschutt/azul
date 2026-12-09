@@ -121,6 +121,8 @@ pub enum Action {
     RemovePin(String),
     /// Show all repositories of the Git page, or only the first ones.
     ToggleAllRepos,
+    /// Several accounts fit the repository and the person picked this one (its id).
+    PickAccount(AccountId),
     /// Look again at what failed.
     Retry,
     /// Open the sign-in of the account the source strip names.

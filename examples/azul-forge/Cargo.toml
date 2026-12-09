@@ -36,7 +36,7 @@ tempfile = "3"
 [features]
 default = []
 # The stand-ins of `testkit` (a scripted transport, spawner and HTTP) for the tests of crates above this one.
-testing = []
+testing = ["azul-storage/testing"]
 # The git credential helper's keyring is the OS keyring through libazul (azul-storage's
 # `AzulKeyring`). Without it the helper refuses to run: it never keeps a secret in a file of its own.
 os-keyring = ["azul-storage/azul"]

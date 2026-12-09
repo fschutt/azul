@@ -1,0 +1,811 @@
+//! The place: the state of one repository's views and what a click does to it.
+//!
+//! The views are plain functions of view states. An app that embeds them needs one more thing: the
+//! controller. This is it, and it knows nothing about windows or threads.
+//!
+//! - [`Place`] holds the state of every tab of one repository.
+//! - [`Place::act`] takes an [`Action`], changes the state and says what the app has to do next
+//!   in a [`Step`]: draw again, copy a text, hand an action to the app's own pages, or run a
+//!   [`Job`].
+//! - [`Job::run`] blocks. The app runs it on a thread of its own (any kind) and hands the
+//!   [`Done`] it returns to [`Place::finish`] on the UI thread.
+//!
+//! A job connects first, through [`azul_forge::connect`]: the account the mapping chose and its
+//! first door that works. The connection is kept between jobs ([`Done`] carries it back), so a
+//! click costs one request, not a new sign-in check. Several accounts that fit are a question
+//! ([`Place::ask`]) the app answers with [`Action::PickAccount`]. A rejected sign-in and a host
+//! that does not answer end in the source strip's words, not in a crash.
+//!
+//! A job that is outrun by a newer click is dropped when it comes back; its connection is kept.
+
+use std::sync::Arc;
+
+use azul_forge::{
+    accounts::{AccountId, GrantStore, IndexFile, Refresher},
+    connect::{Connector, DoorMaker, Outcome, Reach},
+    error::ForgeError,
+    mapping::{choose_for_repo, Choice},
+    model::ItemKind,
+    provider::{ItemFilter, Provider, RepoPath, StateFilter},
+    remote_url::RemoteRef,
+};
+
+use crate::{
+    action::{Action, Field},
+    actions::{load_actions, ActionsRequest, ActionsView, LogState},
+    change::{ChangeParts, PrTab},
+    code::{parent_of, CodeView},
+    commit::{load_commit, CommitRequest, CommitView},
+    commits::{load_commits, CommitsRequest, CommitsView, Since},
+    items::{load_items, ItemsRequest, ItemsView},
+    loader::{load_code, CodeRequest},
+    page::{load_page, PageRequest, PageView},
+    strip::Source,
+    tabs::RepoTab,
+};
+
+/// What the app owns so that a job can open a repository: the account index, the grants, the doors.
+/// Cheap to clone; every job gets its own copy.
+#[derive(Clone)]
+pub struct ForgeEnv {
+    pub index: IndexFile,
+    pub grants: GrantStore,
+    pub doors: Arc<dyn DoorMaker>,
+    /// Renews a token near its end; `None` when no sign-in of this build can.
+    pub refresher: Option<Arc<dyn Refresher>>,
+}
+
+impl std::fmt::Debug for ForgeEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ForgeEnv").finish_non_exhaustive()
+    }
+}
+
+/// Which screen of the repository is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Code,
+    /// The commits of the branch shown.
+    Commits,
+    /// One commit ([`Place::commit_sha`]).
+    Commit,
+    Issues,
+    Pulls,
+    /// One issue (its number).
+    Issue(u64),
+    /// One pull request (its number).
+    Pull(u64),
+    Actions,
+}
+
+impl Screen {
+    /// The tab the screen belongs to.
+    #[must_use]
+    pub fn tab(self) -> RepoTab {
+        match self {
+            Screen::Code | Screen::Commits | Screen::Commit => RepoTab::Code,
+            Screen::Issues | Screen::Issue(_) => RepoTab::Issues,
+            Screen::Pulls | Screen::Pull(_) => RepoTab::Pulls,
+            Screen::Actions => RepoTab::Actions,
+        }
+    }
+}
+
+/// What a job asks the provider for. The source is filled in by the job once it is connected.
+#[derive(Debug, Clone)]
+enum Request {
+    Code(CodeRequest),
+    Commits(CommitsRequest),
+    MoreCommits(CommitsRequest),
+    Commit(CommitRequest),
+    Items(ItemsRequest),
+    MoreItems(ItemsRequest),
+    Page(PageRequest),
+    Actions(ActionsRequest),
+}
+
+/// What a job found.
+#[derive(Debug, Clone)]
+enum Loaded {
+    Code(CodeView),
+    Commits(CommitsView),
+    MoreCommits(CommitsView),
+    Commit(CommitView),
+    Items(ItemsView),
+    MoreItems(ItemsView),
+    Page(PageView),
+    Actions(ActionsView),
+}
+
+/// Work for a thread: connect, ask, give the connection back. Made by [`Place::act`].
+pub struct Job {
+    serial: u64,
+    request: Request,
+    remote: RemoteRef,
+    /// The account the person picked from a question; `None` lets the mapping choose.
+    chosen: Option<AccountId>,
+    env: ForgeEnv,
+    link: Option<Reach>,
+    now_ms: i64,
+}
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Job")
+            .field("serial", &self.serial)
+            .field("request", &self.request)
+            .field("connected", &self.link.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a job found nothing.
+#[derive(Debug)]
+enum Blocked {
+    /// Several accounts fit.
+    Ask(Vec<AccountId>),
+    /// The repository could not be opened.
+    Failed {
+        error: ForgeError,
+        account: Option<AccountId>,
+    },
+}
+
+/// What a job brings back. Hand it to [`Place::finish`].
+pub struct Done {
+    serial: u64,
+    result: Result<Loaded, Blocked>,
+    source: Option<Source>,
+    link: Option<Reach>,
+}
+
+impl std::fmt::Debug for Done {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Done")
+            .field("serial", &self.serial)
+            .field("ok", &self.result.is_ok())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The source strip's words for what the connection is.
+fn source_of(reach: &Reach, now_ms: i64) -> Source {
+    Source::live(
+        &reach.host,
+        reach.login.as_deref(),
+        reach.door,
+        &reach.provider.rate(),
+        now_ms,
+    )
+}
+
+fn fetch(provider: &mut dyn Provider, request: &Request) -> Loaded {
+    match request {
+        Request::Code(r) => Loaded::Code(load_code(provider, r)),
+        Request::Commits(r) => Loaded::Commits(load_commits(provider, r)),
+        Request::MoreCommits(r) => Loaded::MoreCommits(load_commits(provider, r)),
+        Request::Commit(r) => Loaded::Commit(load_commit(provider, r)),
+        Request::Items(r) => Loaded::Items(load_items(provider, r)),
+        Request::MoreItems(r) => Loaded::MoreItems(load_items(provider, r)),
+        Request::Page(r) => Loaded::Page(load_page(provider, r)),
+        Request::Actions(r) => Loaded::Actions(load_actions(provider, r)),
+    }
+}
+
+fn with_source(request: &mut Request, source: &Source) {
+    let slot = match request {
+        Request::Code(r) => &mut r.source,
+        Request::Commits(r) | Request::MoreCommits(r) => &mut r.source,
+        Request::Commit(r) => &mut r.source,
+        Request::Items(r) | Request::MoreItems(r) => &mut r.source,
+        Request::Page(r) => &mut r.source,
+        Request::Actions(r) => &mut r.source,
+    };
+    *slot = source.clone();
+}
+
+impl ForgeEnv {
+    /// Opens `remote`. The account that fails is named, so the strip can say whose sign-in it is.
+    fn connect(
+        &self,
+        remote: &RemoteRef,
+        chosen: Option<&AccountId>,
+        now_ms: i64,
+    ) -> Result<Outcome, Blocked> {
+        let index = self.index.read().map_err(|error| Blocked::Failed {
+            error,
+            account: None,
+        })?;
+        let connector = Connector {
+            index: &index,
+            grants: &self.grants,
+            doors: self.doors.as_ref(),
+            refresher: self.refresher.as_deref(),
+        };
+        let account = match chosen {
+            Some(id) => Some(id.clone()),
+            None => match choose_for_repo(&index, remote) {
+                Choice::Account { id, .. } => Some(id),
+                _ => None,
+            },
+        };
+        let result = match chosen {
+            Some(id) => connector.reach_account(id, now_ms).map(Outcome::Reached),
+            None => connector.reach(remote, now_ms),
+        };
+        result.map_err(|error| Blocked::Failed { error, account })
+    }
+}
+
+impl Job {
+    /// Connects when there is no connection yet, asks, and gives the connection back. Blocks: run
+    /// it on a worker, never in a callback of the window.
+    #[must_use]
+    pub fn run(mut self) -> Done {
+        let serial = self.serial;
+        let mut reach = match self.link.take() {
+            Some(reach) => reach,
+            None => match self
+                .env
+                .connect(&self.remote, self.chosen.as_ref(), self.now_ms)
+            {
+                Ok(Outcome::Reached(reach)) => reach,
+                Ok(Outcome::Ambiguous(ids)) => {
+                    return Done {
+                        serial,
+                        result: Err(Blocked::Ask(ids)),
+                        source: None,
+                        link: None,
+                    }
+                }
+                Err(blocked) => {
+                    return Done {
+                        serial,
+                        result: Err(blocked),
+                        source: None,
+                        link: None,
+                    }
+                }
+            },
+        };
+        let source = source_of(&reach, self.now_ms);
+        with_source(&mut self.request, &source);
+        let loaded = fetch(reach.provider.as_mut(), &self.request);
+        // A repository that answered is remembered with its account. The index being unwritable
+        // must not take the page away, so a failure here is let go.
+        if self.chosen.is_none() && reach.account.is_some() {
+            let _ = reach.remember(&self.env.index, &self.remote, self.now_ms);
+        }
+        Done {
+            serial,
+            result: Ok(loaded),
+            source: Some(source),
+            link: Some(reach),
+        }
+    }
+}
+
+/// What the app does after an action.
+#[derive(Debug, Default)]
+pub struct Step {
+    /// The window is built again.
+    pub redraw: bool,
+    /// Work for a thread; its [`Done`] comes back through [`Place::finish`].
+    pub job: Option<Job>,
+    /// A text for the clipboard (a commit id).
+    pub copy: Option<String>,
+    /// An action of the app's own pages (accounts, mapping, the migration, a release, the clone
+    /// dialog). The place leaves it alone.
+    pub outward: Option<Action>,
+}
+
+impl Step {
+    fn draw() -> Step {
+        Step {
+            redraw: true,
+            ..Step::default()
+        }
+    }
+}
+
+/// The state of one repository's views.
+#[derive(Debug)]
+pub struct Place {
+    pub remote: RemoteRef,
+    pub repo: RepoPath,
+    /// What the strip says; set by the jobs.
+    pub source: Source,
+    pub screen: Screen,
+    /// The branch, tag or commit the person picked; `None` is the default branch.
+    pub rev: Option<String>,
+    /// The folder of the file table.
+    pub path: String,
+    pub code: CodeView,
+    pub commits: CommitsView,
+    pub commit: CommitView,
+    /// The commit of the Commit screen, and what was typed in the commits search field.
+    pub commit_sha: String,
+    pub commit_search: String,
+    pub items: ItemsView,
+    pub page: PageView,
+    pub actions: ActionsView,
+    pub pr_tab: PrTab,
+    pub file: Option<String>,
+    pub viewed: Vec<String>,
+    pub run: Option<String>,
+    pub job: Option<String>,
+    /// Several accounts fit this repository: the app asks which one, once.
+    pub ask: Option<Vec<AccountId>>,
+    /// The account the person picked for this repository.
+    pub chosen: Option<AccountId>,
+    /// The repository could not be opened. The strip says why; the views are as they were.
+    pub problem: Option<ForgeError>,
+    link: Option<Reach>,
+    serial: u64,
+}
+
+fn empty_code(source: &Source) -> CodeView {
+    CodeView {
+        source: source.clone(),
+        repo: azul_forge::model::Repo::default(),
+        rev: String::new(),
+        branches: Vec::new(),
+        tags: Vec::new(),
+        path: String::new(),
+        rows: Vec::new(),
+        latest: None,
+        commit_total: None,
+        readme: None,
+        readme_open: false,
+        languages: Vec::new(),
+        release: None,
+        release_total: None,
+        loading: true,
+        error: None,
+    }
+}
+
+impl Place {
+    /// A place for `remote`, on the Code screen, with nothing loaded. Call [`Place::reload`] to
+    /// start the first load.
+    #[must_use]
+    pub fn new(remote: RemoteRef) -> Place {
+        let repo = RepoPath::new(&remote.owner(), remote.name());
+        let source = Source::Offline {
+            host: remote.host.clone(),
+            drained_ms: None,
+        };
+        Place {
+            repo,
+            code: empty_code(&source),
+            commits: CommitsView {
+                source: source.clone(),
+                rev: String::new(),
+                branches: Vec::new(),
+                tags: Vec::new(),
+                commits: Vec::new(),
+                checks: std::collections::BTreeMap::new(),
+                next_page: None,
+                user: None,
+                since: Since::Any,
+                search: String::new(),
+                loading: true,
+                error: None,
+            },
+            commit: CommitView {
+                source: source.clone(),
+                sha: String::new(),
+                detail: None,
+                checks: Vec::new(),
+                loading: true,
+                error: None,
+            },
+            commit_sha: String::new(),
+            commit_search: String::new(),
+            items: ItemsView {
+                source: source.clone(),
+                kind: ItemKind::Issue,
+                filter: ItemFilter::default(),
+                items: Vec::new(),
+                next_page: None,
+                loading: true,
+                error: None,
+            },
+            page: PageView {
+                source: source.clone(),
+                kind: ItemKind::Issue,
+                number: 0,
+                item: None,
+                comments: Vec::new(),
+                reviews: Vec::new(),
+                checks: Vec::new(),
+                comments_cut: false,
+                tab: PrTab::Conversation,
+                parts: ChangeParts::default(),
+                file: None,
+                viewed: Vec::new(),
+                loading: true,
+                error: None,
+            },
+            actions: ActionsView {
+                source: source.clone(),
+                runs: Vec::new(),
+                next_page: None,
+                run: None,
+                jobs: Vec::new(),
+                job: None,
+                log: LogState::None,
+                toggled: Vec::new(),
+                loading: true,
+                error: None,
+            },
+            source,
+            remote,
+            screen: Screen::Code,
+            rev: None,
+            path: String::new(),
+            pr_tab: PrTab::Conversation,
+            file: None,
+            viewed: Vec::new(),
+            run: None,
+            job: None,
+            ask: None,
+            chosen: None,
+            problem: None,
+            link: None,
+            serial: 0,
+        }
+    }
+
+    /// The request that fills the screen shown.
+    fn request_for_screen(&self, now_ms: i64) -> Request {
+        let repo = self.repo.clone();
+        let source = self.source.clone();
+        match self.screen {
+            Screen::Code => Request::Code(CodeRequest {
+                repo,
+                rev: self.rev.clone(),
+                path: self.path.clone(),
+                source,
+                now_ms,
+            }),
+            Screen::Commits => Request::Commits(CommitsRequest {
+                repo,
+                rev: self.rev.clone(),
+                page: 1,
+                source,
+                now_ms,
+            }),
+            Screen::Commit => Request::Commit(CommitRequest {
+                repo,
+                sha: self.commit_sha.clone(),
+                source,
+                now_ms,
+            }),
+            Screen::Issues | Screen::Pulls => Request::Items(ItemsRequest {
+                repo,
+                kind: if self.screen == Screen::Issues {
+                    ItemKind::Issue
+                } else {
+                    ItemKind::Change
+                },
+                filter: ItemFilter {
+                    state: self.items.filter.state,
+                    ..ItemFilter::default()
+                },
+                page: 1,
+                source,
+                now_ms,
+            }),
+            Screen::Issue(number) | Screen::Pull(number) => Request::Page(PageRequest {
+                repo,
+                kind: if matches!(self.screen, Screen::Issue(_)) {
+                    ItemKind::Issue
+                } else {
+                    ItemKind::Change
+                },
+                number,
+                tab: self.pr_tab,
+                file: self.file.clone(),
+                viewed: self.viewed.clone(),
+                source,
+                now_ms,
+            }),
+            Screen::Actions => Request::Actions(ActionsRequest {
+                repo,
+                branch: None,
+                run: self.run.clone(),
+                job: self.job.clone(),
+                source,
+                now_ms,
+            }),
+        }
+    }
+
+    /// Makes the job for `request`. The newest job is the only one whose answer counts.
+    fn job_for(&mut self, request: Request, env: &ForgeEnv, now_ms: i64) -> Job {
+        self.serial += 1;
+        Job {
+            serial: self.serial,
+            request,
+            remote: self.remote.clone(),
+            chosen: self.chosen.clone(),
+            env: env.clone(),
+            link: self.link.take(),
+            now_ms,
+        }
+    }
+
+    /// Asks again for what the screen shows. The old content stays until the answer comes.
+    pub fn reload(&mut self, env: &ForgeEnv, now_ms: i64) -> Step {
+        match self.screen {
+            Screen::Code => self.code.loading = true,
+            Screen::Commits => self.commits.loading = true,
+            Screen::Commit => self.commit.loading = true,
+            Screen::Issues | Screen::Pulls => self.items.loading = true,
+            Screen::Issue(_) | Screen::Pull(_) => self.page.loading = true,
+            Screen::Actions => self.actions.loading = true,
+        }
+        let request = self.request_for_screen(now_ms);
+        let job = self.job_for(request, env, now_ms);
+        Step {
+            redraw: true,
+            job: Some(job),
+            ..Step::default()
+        }
+    }
+
+    /// What a click does. The app calls this on the UI thread and acts on the [`Step`]:
+    /// builds the window again when `redraw`, runs `job` on a thread, copies `copy`, and handles
+    /// `outward` itself.
+    pub fn act(&mut self, action: Action, env: &ForgeEnv, now_ms: i64) -> Step {
+        // Typing keeps the text and builds nothing: a new window would empty the field.
+        if let Action::Typed(field, text) = &action {
+            if *field == Field::CommitSearch {
+                self.commit_search = text.expose().to_string();
+                return Step::default();
+            }
+            return Step {
+                outward: Some(action),
+                ..Step::default()
+            };
+        }
+        // What only changes what is shown from what is loaded.
+        match &action {
+            Action::SetCommitUser(user) => {
+                self.commits.user = user.clone();
+                return Step::draw();
+            }
+            Action::SetCommitSince(since) => {
+                self.commits.since = *since;
+                return Step::draw();
+            }
+            Action::ApplyCommitSearch => {
+                self.commits.search = self.commit_search.clone();
+                return Step::draw();
+            }
+            Action::ToggleGroup(group) => {
+                self.actions.toggle(*group);
+                return Step::draw();
+            }
+            Action::CopySha(sha) => {
+                return Step {
+                    copy: Some(sha.clone()),
+                    ..Step::default()
+                }
+            }
+            Action::MoreCommits => {
+                let Some(page) = self.commits.next_page else {
+                    return Step::default();
+                };
+                let request = Request::MoreCommits(CommitsRequest {
+                    repo: self.repo.clone(),
+                    rev: Some(self.commits.rev.clone()),
+                    page,
+                    source: self.commits.source.clone(),
+                    now_ms,
+                });
+                self.commits.loading = true;
+                return Step {
+                    redraw: true,
+                    job: Some(self.job_for(request, env, now_ms)),
+                    ..Step::default()
+                };
+            }
+            Action::MoreItems => {
+                let Some(page) = self.items.next_page else {
+                    return Step::default();
+                };
+                let request = Request::MoreItems(ItemsRequest {
+                    repo: self.repo.clone(),
+                    kind: self.items.kind,
+                    filter: self.items.filter.clone(),
+                    page,
+                    source: self.items.source.clone(),
+                    now_ms,
+                });
+                self.items.loading = true;
+                return Step {
+                    redraw: true,
+                    job: Some(self.job_for(request, env, now_ms)),
+                    ..Step::default()
+                };
+            }
+            _ => {}
+        }
+        // What changes the screen or what it is asked.
+        match action {
+            Action::Tab(RepoTab::Code) => self.screen = Screen::Code,
+            Action::Tab(RepoTab::Issues) => self.screen = Screen::Issues,
+            Action::Tab(RepoTab::Pulls) => self.screen = Screen::Pulls,
+            Action::Tab(RepoTab::Actions) => self.screen = Screen::Actions,
+            Action::Tab(RepoTab::Insights) => return Step::default(),
+            Action::OpenCommits => self.screen = Screen::Commits,
+            Action::OpenCommit(sha) => {
+                self.commit_sha = sha;
+                self.screen = Screen::Commit;
+            }
+            Action::BrowseAt(sha) => {
+                self.rev = Some(sha);
+                self.path = String::new();
+                self.screen = Screen::Code;
+            }
+            Action::OpenFolder(path) => self.path = path,
+            Action::GoUp => self.path = parent_of(&self.path).to_string(),
+            Action::Switch(rev) => self.rev = Some(rev),
+            Action::SetState(state) => self.items.filter.state = state,
+            Action::OpenItem(number) => {
+                self.screen = if self.screen == Screen::Pulls {
+                    Screen::Pull(number)
+                } else {
+                    Screen::Issue(number)
+                };
+                self.pr_tab = PrTab::Conversation;
+                self.file = None;
+            }
+            Action::CloseItem => {
+                self.screen = if matches!(self.screen, Screen::Pull(_)) {
+                    Screen::Pulls
+                } else {
+                    Screen::Issues
+                };
+                self.items.filter.state = StateFilter::Open;
+            }
+            Action::SetPrTab(tab) => self.pr_tab = tab,
+            Action::SelectFile(path) => self.file = Some(path),
+            Action::ToggleViewed(path) => {
+                if let Some(at) = self.viewed.iter().position(|p| *p == path) {
+                    self.viewed.remove(at);
+                } else {
+                    self.viewed.push(path);
+                }
+            }
+            Action::SelectRun(id) => {
+                self.run = Some(id);
+                self.job = None;
+                self.actions.toggled.clear();
+            }
+            Action::SelectJob(id) => {
+                self.job = Some(id);
+                self.actions.toggled.clear();
+            }
+            Action::PickAccount(id) => {
+                self.chosen = Some(id);
+                self.ask = None;
+                self.problem = None;
+                self.link = None;
+            }
+            Action::Retry => {
+                self.problem = None;
+                self.link = None;
+            }
+            other => {
+                return Step {
+                    outward: Some(other),
+                    ..Step::default()
+                }
+            }
+        }
+        self.reload(env, now_ms)
+    }
+
+    /// Takes what a job brought back. Returns whether the window is built again. A job that a newer
+    /// click outran changes nothing but keeps its connection.
+    pub fn finish(&mut self, done: Done) -> bool {
+        let current = done.serial == self.serial;
+        if let Some(link) = done.link {
+            if self.link.is_none() {
+                self.link = Some(link);
+            }
+        }
+        if !current {
+            return false;
+        }
+        match done.result {
+            Ok(loaded) => {
+                self.ask = None;
+                self.problem = None;
+                if let Some(source) = done.source {
+                    self.source = source;
+                }
+                self.apply(loaded);
+            }
+            Err(Blocked::Ask(ids)) => {
+                self.ask = Some(ids);
+                self.stop_loading();
+            }
+            Err(Blocked::Failed { error, account }) => {
+                self.source =
+                    source_after_failure(&self.remote.host, &error, account.as_ref(), &self.source);
+                self.problem = Some(error);
+                self.stop_loading();
+            }
+        }
+        true
+    }
+
+    fn stop_loading(&mut self) {
+        self.code.loading = false;
+        self.commits.loading = false;
+        self.commit.loading = false;
+        self.items.loading = false;
+        self.page.loading = false;
+        self.actions.loading = false;
+    }
+
+    fn apply(&mut self, loaded: Loaded) {
+        match loaded {
+            Loaded::Code(view) => self.code = view,
+            Loaded::Commits(mut view) => {
+                // The filters the person set stay while the list is read again.
+                view.user = self.commits.user.take();
+                view.since = self.commits.since;
+                view.search = std::mem::take(&mut self.commits.search);
+                self.commits = view;
+            }
+            Loaded::MoreCommits(more) => self.commits.append(more),
+            Loaded::Commit(view) => self.commit = view,
+            Loaded::Items(view) => self.items = view,
+            Loaded::MoreItems(more) => self.items.append(more),
+            Loaded::Page(view) => self.page = view,
+            Loaded::Actions(mut view) => {
+                // The folds the person flipped stay while the same job is shown.
+                view.toggled = std::mem::take(&mut self.actions.toggled);
+                self.actions = view;
+            }
+        }
+    }
+}
+
+/// The strip after a repository could not be opened: whose sign-in is rejected, the limit that is
+/// reached, a host that does not answer. Anything else leaves the strip as it was.
+fn source_after_failure(
+    host: &str,
+    error: &ForgeError,
+    account: Option<&AccountId>,
+    before: &Source,
+) -> Source {
+    match error {
+        ForgeError::Unauthorized | ForgeError::SsoRequired { .. } => Source::NeedsAttention {
+            host: host.to_string(),
+            login: account
+                .and_then(|id| id.as_str().split_once(':'))
+                .map_or_else(String::new, |(_, login)| login.to_string()),
+        },
+        ForgeError::RateLimited {
+            retry_after_secs, ..
+        } => Source::Limited {
+            host: host.to_string(),
+            resets_in_secs: *retry_after_secs,
+        },
+        ForgeError::Transport(_) => Source::Unreachable {
+            host: host.to_string(),
+            loaded_ms: None,
+        },
+        _ => before.clone(),
+    }
+}
+
+#[cfg(test)]
+#[path = "place_test.rs"]
+mod place_test;

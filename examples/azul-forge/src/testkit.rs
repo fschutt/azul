@@ -18,6 +18,12 @@ use crate::{
     transport::{ApiReply, ApiRequest, ApiTransport, TransportKind},
 };
 
+/// Grants in a keyring that lives in memory, for the tests of the crates above this one.
+#[must_use]
+pub fn memory_grants() -> crate::accounts::GrantStore {
+    crate::accounts::GrantStore::new(Arc::new(azul_storage::keyring::MemoryKeyring::new()))
+}
+
 fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
