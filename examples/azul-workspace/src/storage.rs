@@ -149,10 +149,24 @@ fn keep(app: &RefAny, info: &mut CallbackInfo, which: Field, text: &str) -> Upda
         };
     }
     m.storage = answer.clone();
+    // the first setup keeps the same answer in the workspace
+    m.ws.workspace.onboarding.storage = azul_workspace_core::admin_model::StorageAnswer {
+        skipped: false,
+        server: answer.server.clone().unwrap_or_default(),
+        drive: answer.team_drive.clone().unwrap_or_default(),
+    };
+    let workspace_save = m
+        .ws
+        .unreadable
+        .is_none()
+        .then(|| (m.ws.dir.clone(), m.ws.workspace.clone(), m.ws.limits.clone()));
     let fetching = m.fetching();
     drop(m);
     println!("{}", describe(&answer));
     jobs::spawn(info, app, Job::SaveStorage(answer), fetching);
+    if let Some((dir, workspace, limits)) = workspace_save {
+        crate::ws_jobs::spawn(info, app, crate::ws_jobs::WsJob::Save { dir, workspace: Box::new(workspace) }, limits);
+    }
     Update::RefreshDom
 }
 

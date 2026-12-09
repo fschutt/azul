@@ -703,6 +703,7 @@ azworkspace-ob-back = Back
 azworkspace-ob-next = Next
 azworkspace-ob-begin = Let's start
 azworkspace-ob-finish = Open the overview
+azworkspace-ob-skip-storage = Skip storage
 azworkspace-ob-stop = Stop for now
 azworkspace-ob-continue = Continue
 azworkspace-ob-again = Start again

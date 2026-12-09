@@ -35,6 +35,7 @@ mod ws;
 mod ws_actions;
 mod ws_dns;
 mod ws_domains;
+mod ws_e2e;
 mod ws_fakes;
 mod ws_frame;
 mod ws_jobs;
@@ -619,6 +620,7 @@ pub fn start() {
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args.clone());
     let mut config = kit::app_config(&kit_ref);
     let _words = l10n::register(&mut config);
+    ws_e2e::register_ops(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
     let _language = language
@@ -674,10 +676,18 @@ pub fn start() {
     let any_app = apps.iter().any(|a| !a.entry.is_runtime());
     // The workspace: read now, before a window exists. Its file is in the Azlin folder.
     let sample = args.sample;
-    let mut ws = ws::Ws::open(
-        places.azlin_dir.clone(),
-        if sample { ws::Services::sample() } else { ws::Services::real() },
-    );
+    // `--sample`: the invented workspace of the core crate, in a folder of its own, nothing real asked.
+    let mut ws = if sample {
+        ws::Ws::with(
+            ws_e2e::scratch(),
+            azul_workspace_core::admin_model::sample(),
+            azul_workspace_core::limits::Limits::default(),
+            ws::Services::sample(),
+            None,
+        )
+    } else {
+        ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
+    };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
     let started_before = azul_workspace_core::admin_model::path_in(&places.azlin_dir).exists();
     let screen = match args.screen.as_deref() {

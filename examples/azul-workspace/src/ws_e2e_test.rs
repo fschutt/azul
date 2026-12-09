@@ -1,0 +1,80 @@
+use azul_workspace_core::admin_model::{Page, Workspace};
+
+use super::*;
+
+fn window() -> Ws {
+    Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), Workspace::default(), Limits::default(), Services::sample(), None)
+}
+
+#[test]
+fn every_scene_of_the_list_can_be_shown_and_a_made_up_one_cannot() {
+    for name in SCENES {
+        let mut ws = window();
+        assert_eq!(scene(&mut ws, name), Ok(()), "{name}");
+    }
+    assert!(scene(&mut window(), "no-such-scene").is_err());
+    assert!(scene(&mut window(), "onboarding-14").is_err());
+}
+
+#[test]
+fn a_scene_never_writes_to_the_folder_of_the_user() {
+    let mut ws = window();
+    scene(&mut ws, "overview").expect("a scene");
+    assert!(ws.dir.to_string_lossy().contains("azworkspace-scene-"));
+}
+
+#[test]
+fn the_five_cases_of_the_names_page_are_the_five_scenes() {
+    let mut ws = window();
+    scene(&mut ws, "names-connect").expect("a scene");
+    assert!(ws.domain_view_of(CASE_CONNECT).expect("a view").connect_offered());
+    for (name, domain) in [("names-checklist", CASE_NO_TEMPLATE), ("names-checklist-unknown", CASE_UNKNOWN), ("names-own-servers", CASE_OWN_NS)] {
+        scene(&mut ws, name).expect("a scene");
+        assert!(!ws.domain_view_of(domain).expect("a view").connect_offered(), "{name}");
+        assert_eq!(ws.domain_open.as_deref(), Some(domain));
+    }
+    assert!(ws.domain_view(CASE_OWN_NS).advanced);
+}
+
+#[test]
+fn every_page_of_the_first_setup_has_its_scene() {
+    for (i, page) in Page::ALL.iter().enumerate() {
+        let mut ws = window();
+        scene(&mut ws, &format!("onboarding-{}", i + 1)).expect("a scene");
+        assert!(ws.onboarding_open);
+        assert_eq!(ws.workspace.onboarding.page, *page);
+    }
+    let mut ws = window();
+    scene(&mut ws, "onboarding-welcome-back").expect("a scene");
+    assert!(ws.workspace.onboarding.stopped);
+    assert!(ws.workspace.onboarding.resume_page().is_some());
+}
+
+#[test]
+fn the_overview_scene_has_things_to_look_at_and_the_empty_one_has_none() {
+    let mut ws = window();
+    scene(&mut ws, "overview").expect("a scene");
+    assert!(crate::ws_lines::to_look_at(&ws.lines()) >= 3);
+    scene(&mut ws, "empty").expect("a scene");
+    assert_eq!(crate::ws_lines::to_look_at(&ws.lines()), 0);
+    assert!(!ws.onboarding_open);
+}
+
+#[test]
+fn the_state_op_answers_json_with_the_keys_a_scenario_reads() {
+    let mut ws = window();
+    scene(&mut ws, "sheet-host-key-changed").expect("a scene");
+    let state: serde_json::Value = serde_json::from_str(&state_json(&ws)).expect("the state is JSON");
+    assert_eq!(state["section"], "servers");
+    assert_eq!(state["sheet"], "host-key-changed");
+    assert_eq!(state["onboarding_open"], false);
+    assert_eq!(state["phone"], false);
+    assert!(state["domains"].is_array());
+}
+
+#[test]
+fn the_pictures_have_every_server_page_and_every_sheet() {
+    for needed in ["servers", "server-detail", "keys", "activity", "sheet-add-server", "sheet-key", "sheet-host-key", "sheet-password"] {
+        assert!(SCENES.contains(&needed), "{needed}");
+    }
+}

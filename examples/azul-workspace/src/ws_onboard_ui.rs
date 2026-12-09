@@ -238,6 +238,9 @@ fn nav(ws: &Ws, app: &RefAny, page: Page) -> Dom {
     }
     let last = page == Page::Done;
     let next_label = if last { "azworkspace-ob-finish" } else if page == Page::Welcome { "azworkspace-ob-begin" } else { "azworkspace-ob-next" };
+    if page == Page::Storage {
+        row.push(button(app, "azworkspace-ob-skip-storage", "workspace-ob-skip-storage", Act::SkipStorage));
+    }
     let blocked = blocked(ws, page);
     row.push(match blocked {
         Some(reason) => idle_button(app, next_label, "workspace-ob-next", Act::Next, reason),

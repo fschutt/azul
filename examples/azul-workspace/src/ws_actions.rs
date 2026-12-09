@@ -95,6 +95,8 @@ pub(crate) enum Act {
     QuickAddress,
     /// Sets up the mail server now.
     InstallNow,
+    /// "Skip storage": the question is left for later in Settings.
+    SkipStorage,
 }
 
 /// What has to happen outside the state.
@@ -473,6 +475,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 let services = ws.services.clone();
                 work(ws, "azworkspace-busy-who", WsJob::Discover { domain: typed, services }, &mut out);
             }
+        }
+        Act::SkipStorage => {
+            ws.workspace.onboarding.storage.skipped = true;
+            next_page(ws, &mut out);
         }
         Act::InstallNow => {
             ws.notice = Some(Words::new("azworkspace-ob-install-later"));

@@ -1,0 +1,172 @@
+# AzWorkspace's scenario pictures
+
+One line per picture, in the order a file takes them. The pictures are made from invented data (the scenes of `azworkspace_scene`, the sample of the core crate): no real server, domain or key. A file whose name holds `_phone_` runs on the phone's layout (a Pixel 8 preset, 412 x 915).
+
+## workspace_desktop_overview
+
+AzWorkspace on a desktop window (1280 x 800, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the tabs of the open section, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.
+
+1. The overview: the status line with Check now, the tiles of Servers, Domains, Mail and Updates, and the things to look at
+2. A workspace with nothing in it: nothing to look at, the tiles say what is not there yet
+
+## workspace_desktop_servers
+
+The Servers section on a desktop window (1280 x 800, flora): the list with each server's standing, one server with what is set up and how it is, the keys the app keeps (only the public half and the code), and what was done.
+
+1. Servers: the mail server with its standing, and Add a server
+2. One server: what is set up on it and how it is, with Check now and Remove from the list
+3. Keys: the key of the server with its code and the public half to copy
+4. Activity: what was done, the newest first
+
+## workspace_desktop_domains
+
+The Domains section on a desktop window (1280 x 800, flora) and the way each domain takes. The button that has the provider add the lines is there ONLY when the provider knows our template and the signing service answers; every other case shows the checklist as the normal page, with the plain sentence and no error styling, and the way to manage the DNS yourself is always there.
+
+1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
+2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
+3. A provider that does not know our lines yet: the checklist is the page, with the plain sentence, the lines to add, and no Connect button
+4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
+5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
+6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
+
+## workspace_desktop_advanced
+
+The page for a domain you manage yourself, on a desktop window (1280 x 800, flora): the lines as a table or as a zone file, who the Check now asks (the zone's own name servers, a public resolver, or one name server typed), Copy all, Copy the zone file and Save as a file.
+
+1. I manage my DNS myself, as a table: one row per line with its type, what it should be and its state
+2. The same lines as a zone file, to import where your names are kept
+3. Copy all: the lines as text, copied, in a dialog
+4. Copy the zone file: the text of the file, with Save as a file
+
+## workspace_desktop_mail
+
+The Mail section on a desktop window (1280 x 800, flora): the people with their address and whether the mailbox is made, the steps to mail that works (the next one marked), and the health of the mail server.
+
+1. Mailboxes: the people, the one whose mailbox is not made yet marked, and Add a person
+2. Set up: the steps in order, the finished ones done, the next one marked with its button
+3. Health: what is fine and what needs a change on the mail server
+
+## workspace_desktop_updates_and_settings
+
+Updates and Settings on a desktop window (1280 x 800, flora): the apps and their versions as the old manager shows them, the channel choice, the storage question, what the app talks to, and the language.
+
+1. Updates: the installed apps and their versions
+2. Updates, Channel: stable or beta, and automatic updates
+3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
+4. Settings, Services: what the app talks to, and why
+5. Settings, Language
+
+## workspace_desktop_sheets
+
+What lies over the page on a desktop window (1280 x 800, flora), as dialogs: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+
+1. Add a server: its name, its address, the user and port, and the key
+2. Paste your own key: it stays on this computer and is never saved in the workspace file
+3. Is this your server? The code it shows, to compare with the code at the server company
+4. The code of the server is not the one confirmed: a warning and no way to go on
+5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
+6. A mailbox password, shown once, with Copy the password
+
+## workspace_desktop_first_setup
+
+The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
+
+1. Step 1 of 13, Welcome
+2. Step 2 of 13, What do you want to do
+3. Step 3 of 13, Where should your mail be kept safe
+4. Step 4 of 13, Which web address
+5. Step 5 of 13, Your server
+6. Step 6 of 13, The key
+7. Step 7 of 13, Is this your server
+8. Step 8 of 13, Looking at your server
+9. Step 9 of 13, Setting up the mail program
+10. Step 10 of 13, Add the lines to your web address
+11. Step 11 of 13, Waiting for the internet
+12. Step 12 of 13, Your first address
+13. Step 13 of 13, You are set up
+14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
+
+## workspace_phone_overview
+
+AzWorkspace on the phone's layout (Pixel 8, 412 x 915, flora) with the invented workspace of the sample, a few things in need of a look: the sidebar with the sections and the mark on the ones that need a look, the tabs of the open section, the one line that says how the whole stands, a tile per section, and the list of things to look at with the fix next to each.
+
+1. The overview: the status line with Check now, the tiles of Servers, Domains, Mail and Updates, and the things to look at
+2. A workspace with nothing in it: nothing to look at, the tiles say what is not there yet
+
+## workspace_phone_servers
+
+The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list with each server's standing, one server with what is set up and how it is, the keys the app keeps (only the public half and the code), and what was done.
+
+1. Servers: the mail server with its standing, and Add a server
+2. One server: what is set up on it and how it is, with Check now and Remove from the list
+3. Keys: the key of the server with its code and the public half to copy
+4. Activity: what was done, the newest first
+
+## workspace_phone_domains
+
+The Domains section on the phone's layout (Pixel 8, 412 x 915, flora) and the way each domain takes. The button that has the provider add the lines is there ONLY when the provider knows our template and the signing service answers; every other case shows the checklist as the normal page, with the plain sentence and no error styling, and the way to manage the DNS yourself is always there.
+
+1. Domains: each domain with who keeps its names and how many lines need a look, and Add a domain
+2. A domain at a provider that knows our lines: the card names the provider and offers Continue to it; the table shows the lines found and not yet found
+3. A provider that does not know our lines yet: the checklist is the page, with the plain sentence, the lines to add, and no Connect button
+4. Nobody could be named as the provider: the same checklist, the same way to manage the DNS yourself
+5. The company's own name servers: the Advanced page, the lines are read back from each name server of the zone, and the last look says which answered
+6. A line at the provider that is not the one we need: the card shows what is there now, what it must be after, and Copy the new line
+
+## workspace_phone_advanced
+
+The page for a domain you manage yourself, on the phone's layout (Pixel 8, 412 x 915, flora): the lines as a table or as a zone file, who the Check now asks (the zone's own name servers, a public resolver, or one name server typed), Copy all, Copy the zone file and Save as a file; on the phone the texts to copy come up in a bottom sheet.
+
+1. I manage my DNS myself, as a table: one row per line with its type, what it should be and its state
+2. The same lines as a zone file, to import where your names are kept
+3. Copy all: the lines as text, copied, in the bottom sheet
+4. Copy the zone file: the text of the file, with Save as a file
+
+## workspace_phone_mail
+
+The Mail section on the phone's layout (Pixel 8, 412 x 915, flora): the people with their address and whether the mailbox is made, the steps to mail that works (the next one marked), and the health of the mail server.
+
+1. Mailboxes: the people, the one whose mailbox is not made yet marked, and Add a person
+2. Set up: the steps in order, the finished ones done, the next one marked with its button
+3. Health: what is fine and what needs a change on the mail server
+
+## workspace_phone_updates_and_settings
+
+Updates and Settings on the phone's layout (Pixel 8, 412 x 915, flora): the apps and their versions as the old manager shows them, the channel choice, the storage question, what the app talks to, and the language.
+
+1. Updates: the installed apps and their versions
+2. Updates, Channel: stable or beta, and automatic updates
+3. Settings, Storage: where the mail is kept safe, the answer saved on this computer only
+4. Settings, Services: what the app talks to, and why
+5. Settings, Language
+
+## workspace_phone_sheets
+
+What lies over the page on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: the form of a server, the key to paste, the code a server shows to be confirmed, the same code when it changed, the provider's own page with the lines, and a mailbox password shown once.
+
+1. Add a server: its name, its address, the user and port, and the key
+2. Paste your own key: it stays on this computer and is never saved in the workspace file
+3. Is this your server? The code it shows, to compare with the code at the server company
+4. The code of the server is not the one confirmed: a warning and no way to go on
+5. The provider's page that adds the lines, in a sheet, with I added them and Open in my browser instead
+6. A mailbox password, shown once, with Copy the password
+
+## workspace_phone_first_setup
+
+The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen pages in plain words, one idea each, the same pages in one column with no rail on the left, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
+
+1. Step 1 of 13, Welcome
+2. Step 2 of 13, What do you want to do
+3. Step 3 of 13, Where should your mail be kept safe
+4. Step 4 of 13, Which web address
+5. Step 5 of 13, Your server
+6. Step 6 of 13, The key
+7. Step 7 of 13, Is this your server
+8. Step 8 of 13, Looking at your server
+9. Step 9 of 13, Setting up the mail program
+10. Step 10 of 13, Add the lines to your web address
+11. Step 11 of 13, Waiting for the internet
+12. Step 12 of 13, Your first address
+13. Step 13 of 13, You are set up
+14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
+

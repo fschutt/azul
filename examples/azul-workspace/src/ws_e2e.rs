@@ -1,0 +1,638 @@
+//! The debug server's ops of the workspace window: a scenario cannot fill a workspace by clicking
+//! (it would need a real server and a real domain), so these put the window into a NAMED scene with
+//! invented data, the same data the core crate's `sample()` has. They exist only where the debug
+//! server does: a shipped build has no server to call them.
+//!
+//! - `azworkspace_scene` (`name`): the window shows the scene (see [`SCENES`]); the form (desktop or
+//!   phone) is the window's, the scenario asks for it with `AZWORKSPACE_FORM=phone`;
+//! - `azworkspace_found` (`count`): the sample DNS holds the first `count` lines of a domain, so
+//!   the next "Check now" finds exactly those (the lines turn green one after another);
+//! - `azworkspace_state`: what the window holds, as JSON: the section, the tab, the view, the first
+//!   setup, the sheet, the domains with the way each one takes, the notice.
+//!
+//! A scene never writes to the user's folder: it works in a folder of its own.
+
+use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
+use azul_workspace_core::{
+    admin_model::{self, Goal, Mailbox, Onboarding, Page, StepStatus, Workspace},
+    checks::{Check, Fix, Level},
+    dns_records::{self, State},
+    domain_connect::Route,
+    ssh::HostKey,
+    ssh_keys::KeyRef,
+    stalwart_plan::{StepId, StepState},
+    words::Words,
+};
+
+use crate::{
+    ws::{Drafts, Lines, Services, Sheet, Ws},
+    ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT},
+    ws_jobs::{self, WsJob},
+    ws_nav::Section,
+    ws_onboard::Transient,
+    Manager,
+};
+
+/// The op that puts the window into a scene.
+pub const SCENE: &str = "azworkspace_scene";
+/// The op that sets how many lines the sample DNS holds.
+pub const FOUND: &str = "azworkspace_found";
+/// The op that reports the window's state.
+pub const STATE: &str = "azworkspace_state";
+
+/// The scenes: one per page of the window, one per page of the first setup, and the sheets.
+pub(crate) static SCENES: [&str; 45] = [
+    "overview",
+    "servers",
+    "server-detail",
+    "keys",
+    "activity",
+    "domains",
+    "names-connect",
+    "names-checklist",
+    "names-checklist-unknown",
+    "names-own-servers",
+    "names-wrong-line",
+    "advanced-table",
+    "advanced-zone",
+    "mail-people",
+    "mail-setup",
+    "mail-health",
+    "updates-apps",
+    "updates-channel",
+    "settings-storage",
+    "settings-services",
+    "settings-language",
+    "sheet-add-server",
+    "sheet-key",
+    "sheet-host-key",
+    "sheet-host-key-changed",
+    "sheet-connect",
+    "sheet-lines",
+    "sheet-zone",
+    "sheet-password",
+    "onboarding-1",
+    "onboarding-2",
+    "onboarding-3",
+    "onboarding-4",
+    "onboarding-5",
+    "onboarding-6",
+    "onboarding-7",
+    "onboarding-8",
+    "onboarding-9",
+    "onboarding-10",
+    "onboarding-11",
+    "onboarding-12",
+    "onboarding-13",
+    "onboarding-welcome-back",
+    "empty",
+    "empty-domains",
+];
+
+/// What the state op answers for the `view` and the `sheet`.
+fn sheet_name(sheet: &Sheet) -> &'static str {
+    match sheet {
+        Sheet::None => "none",
+        Sheet::AddServer => "add-server",
+        Sheet::HostKey { changed: false, .. } => "host-key",
+        Sheet::HostKey { changed: true, .. } => "host-key-changed",
+        Sheet::Key => "key",
+        Sheet::Connect { .. } => "connect",
+        Sheet::Text { .. } => "text",
+        Sheet::Password { .. } => "password",
+    }
+}
+
+/// A folder of the scenes' own: nothing of a scene is written to the user's folder.
+pub(crate) fn scratch() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("azworkspace-scene-{}", std::process::id()))
+}
+
+/// The window starts over with `workspace`: everything that was typed, opened or running is gone;
+/// the form of the window (phone or desktop) stays.
+fn reset(ws: &mut Ws, workspace: Workspace) {
+    let found = ws.services.sample_dns;
+    ws.services = Services::sample();
+    ws.services.sample_dns = found.or(Some(0));
+    ws.dir = scratch();
+    ws.domains = workspace.domains.iter().map(|d| crate::ws::DomainView::new(&d.name)).collect();
+    ws.workspace = workspace;
+    ws.section = Section::Overview;
+    ws.tab = 0;
+    ws.sheet = Sheet::None;
+    ws.drafts = Drafts::default();
+    ws.pending_key = None;
+    ws.domain_open = None;
+    ws.server_open = None;
+    ws.activity.clear();
+    ws.busy = None;
+    ws.running = 0;
+    ws.notice = None;
+    ws.updates_ready = 0;
+    ws.onboard = Transient::default();
+    ws.onboarding_open = false;
+    ws.unreadable = None;
+}
+
+/// Asks who looks after the names of `domain`, as a worker does, and keeps the answer.
+fn discover(ws: &mut Ws, domain: &str) {
+    let services = ws.services.clone();
+    let answer = ws_jobs::run(WsJob::Discover { domain: domain.to_string(), services }, &ws.limits);
+    ws_jobs::apply(ws, answer);
+}
+
+/// Discovers every domain of the workspace.
+fn discover_all(ws: &mut Ws) {
+    let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
+    for name in names {
+        discover(ws, &name);
+    }
+}
+
+/// The lines of `domain` after the sample DNS held the first `found` of them.
+fn read_back(ws: &mut Ws, domain: &str, found: usize) {
+    if let Some(entry) = ws.workspace.domain_mut(domain) {
+        let wanted = entry.records.clone();
+        let dns = ws_fakes::dns_answering(&wanted, found);
+        dns_records::verify(&dns, &mut entry.records);
+    }
+}
+
+/// Adds `domain` with the mail lines for the first server, `found` of them seen.
+fn add_case(ws: &mut Ws, domain: &str, found: usize) {
+    let limits = ws.limits.clone();
+    let server = ws.workspace.servers.first().map(|s| s.id.clone()).unwrap_or_default();
+    let _added = ws.workspace.add_domain(domain, &limits);
+    let _planned = ws.workspace.plan_mail_records(domain, &server);
+    read_back(ws, domain, found);
+    ws.domain_view(domain);
+    discover(ws, domain);
+}
+
+/// A key the app made, for the pages that show one.
+fn made_key() -> KeyRef {
+    KeyRef {
+        label: "mail-server".to_string(),
+        path: "keys/mail-server.key".to_string(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo azlin-workspace".to_string()),
+        fingerprint: Some("SHA256:Gk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo".to_string()),
+        generated: true,
+    }
+}
+
+/// The key a server shows, as the sample server shows it.
+fn host_key() -> HostKey {
+    HostKey {
+        line: "[203.0.113.7]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK3Fq9vL2mN8xP1rT5wZ7cB4hJ6dY0sA9Xc2uE1vW5nM".to_string(),
+        algorithm: "ssh-ed25519".to_string(),
+        fingerprint: SAMPLE_FINGERPRINT.to_string(),
+    }
+}
+
+/// The sample workspace with a few things that need a look: a certificate that ends soon and a
+/// service that is stopped, a domain whose lines are partly seen, a mailbox not made.
+fn with_trouble(ws: &mut Ws) {
+    reset(ws, admin_model::sample());
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.checks = vec![
+            Check::new("certificate", Level::Warn, Words::new("azworkspace-check-certificate-expiring")),
+            Check::new("service", Level::Fail, Words::new("azworkspace-check-service-stopped").arg("state", "failed")).fixed_by(Fix::RestartService),
+            Check::new("ready", Level::Ok, Words::new("azworkspace-check-ready")),
+        ];
+    }
+    add_case(ws, CASE_NO_TEMPLATE, 3);
+    if let Some(person) = ws.workspace.people.last_mut() {
+        person.mailbox = Mailbox::No;
+    }
+    ws.updates_ready = 1;
+}
+
+/// The first setup on `page`, with what the pages before it would have kept.
+#[allow(clippy::too_many_lines)] // one match: a page, its state
+fn onboarding_at(ws: &mut Ws, page: Page) {
+    let mut start = Workspace::default();
+    start.onboarding = Onboarding { page, furthest: page, goal: Some(Goal::Mail), ..Onboarding::default() };
+    if page <= Page::Goal {
+        start.onboarding.goal = None;
+    }
+    reset(ws, start);
+    ws.onboarding_open = true;
+    ws.drafts.domain = if page > Page::Storage { "example.org".to_string() } else { String::new() };
+    ws.drafts.server_port = "22".to_string();
+    ws.drafts.server_user = "azlin".to_string();
+    if page >= Page::Server {
+        ws.drafts.server_name = "Mail server".to_string();
+        ws.drafts.server_host = "203.0.113.7".to_string();
+    }
+    if page == Page::Key {
+        ws.pending_key = Some(made_key());
+    }
+    if page >= Page::Fingerprint {
+        // the server of the setup, made from the sample's: its key not confirmed before the page after
+        let mut full = admin_model::sample();
+        if let Some(server) = full.servers.first_mut() {
+            server.key = Some(made_key());
+            server.checks = vec![
+                Check::new("reach", Level::Ok, Words::new("azworkspace-check-reachable").arg("port", 22).arg("name", "ssh")),
+                Check::new("disk", Level::Ok, Words::new("azworkspace-check-disk").arg("free", 38)),
+                Check::new("certificate", Level::Warn, Words::new("azworkspace-check-certificate-none")),
+            ];
+            if page == Page::Fingerprint {
+                server.host_key = None;
+                server.checks.clear();
+                server.checked_at = 0;
+            }
+            if page < Page::Install {
+                server.install = admin_model::Install::default();
+            }
+            if page == Page::Install {
+                server.install = admin_model::Install::default();
+                for step in StepId::ALL.iter().take(3) {
+                    server.install.set(*step, StepStatus::Done(StepState::Changed));
+                }
+                if let Some(step) = StepId::ALL.get(3) {
+                    server.install.set(*step, StepStatus::Running);
+                }
+            }
+        }
+        let server = full.servers.first().map(|s| s.id.clone());
+        let domain = full.domains.first().cloned();
+        ws.workspace.servers = full.servers;
+        ws.workspace.onboarding.server = server.clone();
+        ws.workspace.onboarding.domain = "example.org".to_string();
+        if let (Some(mut domain), Some(server)) = (domain, server) {
+            domain.records.clear();
+            ws.workspace.domains = vec![domain];
+            let _planned = ws.workspace.plan_mail_records("example.org", &server);
+            ws.domains = vec![crate::ws::DomainView::new("example.org")];
+        }
+        if page >= Page::DnsLines {
+            let found = match page {
+                Page::DnsLines => 0,
+                Page::Waiting => 4,
+                _ => usize::MAX,
+            };
+            read_back(ws, "example.org", found);
+            discover(ws, "example.org");
+        }
+        if page == Page::Fingerprint {
+            ws.sheet = Sheet::HostKey { host: "203.0.113.7".to_string(), port: 22, key: host_key(), changed: false };
+        }
+    } else if page >= Page::WebAddress {
+        ws.workspace.onboarding.domain = String::new();
+    }
+    if page == Page::WebAddress {
+        ws.onboard.quick = crate::ws_onboard::Quick::Good(Words::new("azworkspace-ob-quick-address-provider").arg("provider", "Cloudflare"));
+    }
+    if page == Page::FirstAddress {
+        ws.drafts.first_address = "anna".to_string();
+    }
+    if page == Page::Done {
+        ws.workspace.onboarding.first_address = "anna".to_string();
+    }
+}
+
+/// Puts the window into the scene `name`. Gives the reason when there is no such scene.
+#[allow(clippy::too_many_lines)] // one match: a scene, its state
+pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
+    match name {
+        "overview" => {
+            with_trouble(ws);
+        }
+        "servers" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Servers);
+        }
+        "server-detail" => {
+            with_trouble(ws);
+            ws.open_section(Section::Servers);
+            ws.server_open = ws.workspace.servers.first().map(|s| s.id.clone());
+        }
+        "keys" => {
+            reset(ws, admin_model::sample());
+            if let Some(server) = ws.workspace.servers.first_mut() {
+                server.key = Some(made_key());
+            }
+            ws.open_section(Section::Servers);
+            ws.tab = 1;
+        }
+        "activity" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Servers);
+            ws.tab = 2;
+            ws.log(1_800_000_000, Words::new("azworkspace-check-ready"));
+            ws.log(1_800_000_090, Words::new("azworkspace-adv-copied"));
+        }
+        "domains" => {
+            with_trouble(ws);
+            add_case(ws, CASE_UNKNOWN, 0);
+            discover_all(ws);
+            ws.open_section(Section::Domains);
+        }
+        "names-connect" => {
+            reset(ws, admin_model::sample());
+            read_back(ws, CASE_CONNECT, 2);
+            discover_all(ws);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_CONNECT.to_string());
+        }
+        "names-checklist" => {
+            reset(ws, admin_model::sample());
+            add_case(ws, CASE_NO_TEMPLATE, 3);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
+        }
+        "names-checklist-unknown" => {
+            reset(ws, admin_model::sample());
+            add_case(ws, CASE_UNKNOWN, 0);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_UNKNOWN.to_string());
+        }
+        "names-own-servers" => {
+            reset(ws, admin_model::sample());
+            add_case(ws, CASE_OWN_NS, 5);
+            ws.domain_view(CASE_OWN_NS).advanced = true;
+            ws.domain_view(CASE_OWN_NS).looked_at = 1_800_000_120;
+            ws.domain_view(CASE_OWN_NS).answered = vec![("ns1.ownns.example".to_string(), true), ("ns2.ownns.example".to_string(), true)];
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_OWN_NS.to_string());
+        }
+        "names-wrong-line" => {
+            reset(ws, admin_model::sample());
+            add_case(ws, CASE_NO_TEMPLATE, 4);
+            if let Some(entry) = ws.workspace.domain_mut(CASE_NO_TEMPLATE) {
+                if let Some(record) = entry.records.get_mut(1) {
+                    record.state = State::Wrong("v=spf1 include:_spf.old-provider.example -all".to_string());
+                }
+            }
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
+        }
+        "advanced-table" | "advanced-zone" => {
+            reset(ws, admin_model::sample());
+            add_case(ws, CASE_NO_TEMPLATE, 3);
+            let zone = name == "advanced-zone";
+            let view = ws.domain_view(CASE_NO_TEMPLATE);
+            view.advanced = true;
+            view.lines = if zone { Lines::Zone } else { Lines::Table };
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
+        }
+        "mail-people" => {
+            with_trouble(ws);
+            ws.open_section(Section::Mail);
+        }
+        "mail-setup" => {
+            reset(ws, Workspace::default());
+            let mut partly = admin_model::sample();
+            if let Some(server) = partly.servers.first_mut() {
+                server.install = admin_model::Install::default();
+                for step in StepId::ALL.iter().take(4) {
+                    server.install.set(*step, StepStatus::Done(StepState::Changed));
+                }
+            }
+            ws.workspace = partly;
+            ws.open_section(Section::Mail);
+            ws.tab = 1;
+        }
+        "mail-health" => {
+            with_trouble(ws);
+            ws.open_section(Section::Mail);
+            ws.tab = 2;
+        }
+        "updates-apps" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Updates);
+        }
+        "updates-channel" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Updates);
+            ws.tab = 1;
+        }
+        "settings-storage" | "settings-services" | "settings-language" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Settings);
+            ws.tab = match name {
+                "settings-storage" => 0,
+                "settings-services" => 1,
+                _ => 2,
+            };
+        }
+        "sheet-add-server" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Servers);
+            ws.drafts.server_name = "Second server".to_string();
+            ws.drafts.server_host = "203.0.113.20".to_string();
+            ws.drafts.server_port = "22".to_string();
+            ws.drafts.server_user = "root".to_string();
+            ws.pending_key = Some(made_key());
+            ws.sheet = Sheet::AddServer;
+        }
+        "sheet-key" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Servers);
+            ws.sheet = Sheet::Key;
+        }
+        "sheet-host-key" | "sheet-host-key-changed" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Servers);
+            ws.sheet = Sheet::HostKey { host: "203.0.113.7".to_string(), port: 22, key: host_key(), changed: name.ends_with("changed") };
+        }
+        "sheet-connect" => {
+            reset(ws, admin_model::sample());
+            read_back(ws, CASE_CONNECT, 2);
+            discover_all(ws);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_CONNECT.to_string());
+            ws.sheet = Sheet::Connect { domain: CASE_CONNECT.to_string(), url: "https://dash.cloudflare.com/domainconnect/v2/domainTemplates/providers/azlin.io/services/mail-stalwart/apply?domain=example.org&host=&RANDOMTEXT=x".to_string() };
+        }
+        "sheet-lines" | "sheet-zone" => {
+            reset(ws, admin_model::sample());
+            add_case(ws, CASE_NO_TEMPLATE, 3);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_NO_TEMPLATE.to_string());
+            ws.domain_view(CASE_NO_TEMPLATE).advanced = true;
+            let records = ws.workspace.domain(CASE_NO_TEMPLATE).map(|d| d.records.clone()).unwrap_or_default();
+            ws.sheet = if name == "sheet-lines" {
+                Sheet::Text { title: "azworkspace-adv-sheet-lines", text: crate::ws_dns::table_text(&records), name: CASE_NO_TEMPLATE.to_string() }
+            } else {
+                Sheet::Text { title: "azworkspace-adv-sheet-zone", text: crate::ws_dns::zone_file(CASE_NO_TEMPLATE, &records), name: CASE_NO_TEMPLATE.to_string() }
+            };
+        }
+        "sheet-password" => {
+            reset(ws, admin_model::sample());
+            ws.open_section(Section::Mail);
+            ws.sheet = Sheet::Password { address: "ben@example.org".to_string(), password: "valve-ocean-31-quiet".to_string() };
+        }
+        "onboarding-welcome-back" => {
+            onboarding_at(ws, Page::Fingerprint);
+            ws.sheet = Sheet::None;
+            ws.workspace.onboarding.stopped = true;
+        }
+        "empty" => {
+            reset(ws, Workspace::default());
+            ws.workspace.onboarding.finished = true;
+        }
+        "empty-domains" => {
+            reset(ws, Workspace::default());
+            ws.workspace.onboarding.finished = true;
+            ws.open_section(Section::Domains);
+        }
+        other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
+            _ => return Err(format!("no scene named {other}")),
+        },
+    }
+    Ok(())
+}
+
+/// What the state op answers.
+pub(crate) fn state_json(ws: &Ws) -> String {
+    let domains: Vec<serde_json::Value> = ws
+        .domains
+        .iter()
+        .map(|view| {
+            let route = match view.route() {
+                Route::Automatic => "connect".to_string(),
+                Route::Checklist { why } => format!("checklist:{}", why.key),
+            };
+            serde_json::json!({
+                "name": view.name,
+                "route": route,
+                "connect_offered": view.connect_offered(),
+                "advanced": view.advanced,
+                "provider": view.discovery.as_ref().and_then(|d| d.provider_name()),
+                "looked_at": view.looked_at,
+            })
+        })
+        .collect();
+    let onboarding = &ws.workspace.onboarding;
+    serde_json::json!({
+        "phone": ws.phone,
+        "section": ws.section.name(),
+        "tab": ws.tab,
+        "view": format!("{:?}", ws.view()).to_ascii_lowercase(),
+        "sheet": sheet_name(&ws.sheet),
+        "onboarding_open": ws.onboarding_open,
+        "page": onboarding.page.number(),
+        "stopped": onboarding.stopped,
+        "finished": onboarding.finished,
+        "servers": ws.workspace.servers.len(),
+        "domains": domains,
+        "people": ws.workspace.people.len(),
+        "to_look_at": crate::ws_lines::to_look_at(&ws.lines()),
+        "running": ws.running,
+        "notice": ws.notice.as_ref().map(|w| w.key.clone()),
+        "sample_dns": ws.services.sample_dns,
+    })
+    .to_string()
+}
+
+/// What the server lists of an op.
+struct Op {
+    name: &'static str,
+    summary: &'static str,
+    description: &'static str,
+    args: &'static str,
+}
+
+static OPS: [Op; 3] = [
+    Op {
+        name: SCENE,
+        summary: "put the window into a named scene with invented data",
+        description: "name: a scene (overview, servers, names-connect, names-checklist, advanced-table, mail-people, onboarding-7 and so on). The window starts over with that scene's workspace; the form (phone or desktop) stays. Nothing is written to the user's folder.",
+        args: r#"[{"name":"name","type":"string"}]"#,
+    },
+    Op {
+        name: FOUND,
+        summary: "set how many lines the sample DNS holds",
+        description: "count: the first count lines of a domain are found by the next Check now.",
+        args: r#"[{"name":"count","type":"number"}]"#,
+    },
+    Op {
+        name: STATE,
+        summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
+        args: "[]",
+    },
+];
+
+/// The definition the server lists for an op.
+fn definition(op: &Op) -> Json {
+    let text = format!(
+        "{{\"name\":\"{}\",\"summary\":\"{}\",\"description\":\"{}\",\"args\":{},\"examples\":[]}}",
+        op.name, op.summary, op.description, op.args
+    );
+    Json::parse(AzString::from(text.as_str())).into_result().unwrap_or_else(|_| Json::null())
+}
+
+/// Adds the debug server's ops to `config`.
+pub fn register_ops(config: &mut AppConfig) {
+    for op in &OPS {
+        config.add_e2e_command(AzString::from(op.name), definition(op), on_op);
+    }
+}
+
+fn argument(args: &str, key: &str) -> Option<Json> {
+    Json::parse(AzString::from(args)).into_result().ok()?.get_key(key).into_option()
+}
+
+fn text_of(args: &str, key: &str) -> String {
+    argument(args, key).and_then(|value| value.as_string().into_option()).map(|text| text.as_str().to_string()).unwrap_or_default()
+}
+
+fn number_of(args: &str, key: &str) -> usize {
+    argument(args, key).and_then(|value| value.as_int().into_option()).and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
+}
+
+fn failure(why: &str) -> String {
+    serde_json::json!({ "success": false, "error": why }).to_string()
+}
+
+extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
+    let reply = |json: &str| CustomE2eOpResult { handled: true, json: AzString::from(json) };
+    let app = data.clone();
+    let answer = {
+        let Some(mut guard) = data.downcast_mut::<Manager>() else {
+            return reply(&failure("no app state"));
+        };
+        let m = &mut *guard;
+        match name.as_str() {
+            STATE => return reply(&state_json(&m.ws)),
+            SCENE => {
+                let wanted = text_of(args.as_str(), "name");
+                m.screen = crate::Screen::Workspace;
+                match scene(&mut m.ws, &wanted) {
+                    Ok(()) => serde_json::json!({ "success": true, "scene": wanted }).to_string(),
+                    Err(why) => failure(&why),
+                }
+            }
+            FOUND => {
+                m.ws.services.sample_dns = Some(number_of(args.as_str(), "count"));
+                "{\"success\":true}".to_string()
+            }
+            _ => return CustomE2eOpResult { handled: false, json: AzString::from("") },
+        }
+    };
+    let timer = Timer::create(app, on_rebuild, info.get_system_time_fn())
+        .with_delay(Duration::System(SystemTimeDiff::from_millis(1)));
+    info.add_timer(TimerId::unique(), timer);
+    reply(&answer)
+}
+
+extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+    TimerCallbackReturn::terminate_and_refresh_dom()
+}
+
+#[cfg(test)]
+#[path = "ws_e2e_test.rs"]
+mod ws_e2e_test;

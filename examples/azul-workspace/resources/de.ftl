@@ -703,6 +703,7 @@ azworkspace-ob-back = Zurück
 azworkspace-ob-next = Weiter
 azworkspace-ob-begin = Los geht's
 azworkspace-ob-finish = Übersicht öffnen
+azworkspace-ob-skip-storage = Speicher überspringen
 azworkspace-ob-stop = Jetzt pausieren
 azworkspace-ob-continue = Weitermachen
 azworkspace-ob-again = Neu beginnen
