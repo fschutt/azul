@@ -261,13 +261,16 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
 
 /// The part of the form about the key: made and ready (with its public half to copy), or the two
 /// ways to get one.
-pub(crate) fn key_part(ws: &Ws, app: &RefAny) -> Dom {
+pub(crate) fn key_part(ws: &Ws, app: &RefAny, said_above: bool) -> Dom {
     match &ws.pending_key {
         Some(key) => {
             let mut rows = vec![heading(&t("azworkspace-server-key-ready"))];
             match &key.public_line {
                 Some(line) if key.generated => {
-                    rows.push(muted(&t("azworkspace-server-key-share")));
+                    // the page of the first setup says it in its own sentence already
+                    if !said_above {
+                        rows.push(muted(&t("azworkspace-server-key-share")));
+                    }
                     rows.push(code(line));
                     rows.push(controls(vec![button(app, "azworkspace-key-copy", "workspace-key-copy", Act::CopyText(line.clone()))]));
                     rows.push(muted(&t("azworkspace-server-key-put")));
@@ -305,7 +308,7 @@ fn add_form(ws: &Ws, app: &RefAny) -> Dom {
             field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
         ]),
     ];
-    let key_part = key_part(ws, app);
+    let key_part = key_part(ws, app, false);
     let connect = if ws.pending_key.is_some() {
         primary(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer)
     } else {

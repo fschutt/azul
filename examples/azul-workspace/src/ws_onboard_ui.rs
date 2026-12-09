@@ -216,7 +216,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
             ]),
         ],
         Page::Key => {
-            let mut rows = vec![ws_servers::key_part(ws, app)];
+            let mut rows = vec![ws_servers::key_part(ws, app, true)];
             rows.extend(quick_line(m));
             rows.push(question_card(ws, app, page));
             rows
