@@ -148801,6 +148801,17 @@
                                     "doc": [
                                         "Tint the caret's line (default on)."
                                     ]
+                                },
+                                "app_keys": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The chords the view leaves to the app: space-separated, such as `\"Ctrl+A Ctrl+D Alt+X\"`",
+                                        "(modifiers `Ctrl`, `Alt`, `Shift`, `Cmd`, `Mod` = Cmd on macOS and Ctrl elsewhere; a key",
+                                        "by its name: a letter, `F5`, `Left`, `Tab`, `Return`, `Back`, `PageUp`). A key in the list",
+                                        "is not handled by the view, it bubbles to the window's handlers as the keys the view does",
+                                        "not know do. An app with a keymap of its own (the keys of another editor) takes the",
+                                        "view's keys this way. Empty by default: the view keeps all its keys."
+                                    ]
                                 }
                             }
                         ],
@@ -148860,6 +148871,20 @@
                                     }
                                 ],
                                 "fn_body": "object.set_accessibility_name(name)"
+                            },
+                            "set_app_keys": {
+                                "doc": [
+                                    "The chords the view leaves to the app (see the field `app_keys`)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "keys": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_app_keys(keys)"
                             },
                             "set_data_source": {
                                 "doc": [
@@ -149099,6 +149124,23 @@
                                     "type": "CodeView"
                                 },
                                 "fn_body": "object.with_accessibility_name(name)"
+                            },
+                            "with_app_keys": {
+                                "doc": [
+                                    "Builder method for `set_app_keys`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "keys": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "CodeView"
+                                },
+                                "fn_body": "object.with_app_keys(keys)"
                             },
                             "with_data_source": {
                                 "doc": [

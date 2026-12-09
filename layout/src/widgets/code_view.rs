@@ -60,7 +60,10 @@
 //! when the clipboard has as many lines as there are cursors), +Z / +Shift+Z
 //! / +Y undo / redo, +D selects the word, then adds its next occurrence as
 //! a cursor; Escape drops the extra cursors. Keys the view does not take
-//! (Ctrl/Cmd+F, +S, +G, F-keys) bubble to the app.
+//! (Ctrl/Cmd+F, +S, +G, F-keys) bubble to the app. The app can take more
+//! of them: the chords named in [`CodeView::app_keys`] are left to the
+//! window's handlers, so an app with a keymap of its own (Ctrl+A to the
+//! line's start) is not fought by the view's.
 //!
 //! POINTER: a press places the caret (Shift extends, Alt adds a cursor), a
 //! drag selects (scrolling at the edges), a double-click selects a word, a
@@ -824,6 +827,13 @@ pub struct CodeView {
     pub read_only: bool,
     /// Tint the caret's line (default on).
     pub highlight_current_line: bool,
+    /// The chords the view leaves to the app: space-separated, such as `"Ctrl+A Ctrl+D Alt+X"`
+    /// (modifiers `Ctrl`, `Alt`, `Shift`, `Cmd`, `Mod` = Cmd on macOS and Ctrl elsewhere; a key
+    /// by its name: a letter, `F5`, `Left`, `Tab`, `Return`, `Back`, `PageUp`). A key in the list
+    /// is not handled by the view, it bubbles to the window's handlers as the keys the view does
+    /// not know do. An app with a keymap of its own (the keys of another editor) takes the
+    /// view's keys this way. Empty by default: the view keeps all its keys.
+    pub app_keys: AzString,
 }
 
 impl Default for CodeView {
@@ -861,6 +871,7 @@ impl CodeView {
             show_line_numbers: true,
             read_only: false,
             highlight_current_line: true,
+            app_keys: AzString::from_const_str(""),
         }
     }
 
@@ -1055,6 +1066,18 @@ impl CodeView {
     #[must_use]
     pub const fn with_highlight_current_line(mut self, highlight: bool) -> Self {
         self.set_highlight_current_line(highlight);
+        self
+    }
+
+    /// The chords the view leaves to the app (see the field `app_keys`).
+    pub fn set_app_keys(&mut self, keys: AzString) {
+        self.app_keys = keys;
+    }
+
+    /// Builder method for `set_app_keys`.
+    #[must_use]
+    pub fn with_app_keys(mut self, keys: AzString) -> Self {
+        self.set_app_keys(keys);
         self
     }
 
@@ -3530,6 +3553,69 @@ fn to_clipboard(info: &mut CallbackInfo, text: &str) {
     });
 }
 
+/// The modifiers held while a key goes down, to match against the chords of [`CodeView::app_keys`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    /// Cmd on macOS, the Windows key elsewhere.
+    pub logo: bool,
+}
+
+/// Whether the chord `key` with `held` is in `spec` (the field `app_keys`). The modifiers must be
+/// exactly the chord's; `mac` says what `Mod` stands for.
+pub(crate) fn app_key_taken(spec: &str, key: VirtualKeyCode, held: Held, mac: bool) -> bool {
+    if spec.is_empty() {
+        return false;
+    }
+    let name = alloc::format!("{key:?}");
+    spec.split_whitespace().any(|chord| chord_matches(chord, &name, held, mac))
+}
+
+/// One chord of the list (`Ctrl+Shift+A`) against the held modifiers and the key's name.
+fn chord_matches(chord: &str, key_name: &str, held: Held, mac: bool) -> bool {
+    let mut want = Held::default();
+    let mut token: Option<&str> = None;
+    for part in chord.split('+').filter(|p| !p.is_empty()) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => want.ctrl = true,
+            "alt" | "option" | "opt" => want.alt = true,
+            "shift" => want.shift = true,
+            "cmd" | "command" | "super" | "win" => want.logo = true,
+            "mod" if mac => want.logo = true,
+            "mod" => want.ctrl = true,
+            _ => token = Some(part),
+        }
+    }
+    match token {
+        Some(token) => want == held && key_matches(token, key_name),
+        None => false,
+    }
+}
+
+/// Whether the key token of a chord (`A`, `F5`, `Esc`, `PgUp`, `1`) names the key `key_name`
+/// (`VirtualKeyCode`'s own name: `A`, `F5`, `Escape`, `PageUp`, `Key1`).
+fn key_matches(token: &str, key_name: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    let canon: String = match lower.as_str() {
+        "esc" => "escape".into(),
+        "enter" => "return".into(),
+        "backspace" => "back".into(),
+        "pgup" => "pageup".into(),
+        "pgdn" | "pagedn" => "pagedown".into(),
+        "del" => "delete".into(),
+        "backtick" | "`" => "grave".into(),
+        digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => alloc::format!("key{digit}"),
+        other => other.into(),
+    };
+    key_name.eq_ignore_ascii_case(&canon)
+}
+
+#[cfg(test)]
+#[path = "code_view_app_keys_test.rs"]
+mod app_keys_tests;
+
 /// The keys (see the module's KEYBOARD).
 extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut cv, mut geo)) = shared_of(&mut data) else {
@@ -3551,6 +3637,16 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     // Ctrl/Cmd+V: the Paste event brings the clipboard's text.
     if primary && key == VirtualKeyCode::V {
+        return Update::DoNothing;
+    }
+    // A chord the app took (`CodeView::app_keys`): not the view's, the window's handlers hear it.
+    let held = Held {
+        shift: ks.shift_down(),
+        ctrl: ks.ctrl_down(),
+        alt,
+        logo: ks.super_down(),
+    };
+    if app_key_taken(cv.app_keys.as_str(), key, held, mac) {
         return Update::DoNothing;
     }
     measure(&mut cv, &mut geo, &info);
