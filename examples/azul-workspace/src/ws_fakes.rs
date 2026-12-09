@@ -287,8 +287,9 @@ pub(crate) enum SyncSample {
     Missing,
 }
 
-/// What `azlin-deliver status --json` and `journal` print on the sample server, as the read script
-/// has them: the status of the program (two mailboxes) and the last lines of its log, oldest first.
+/// What `azdrive deliver status --json`, `azdrive sync status --json` and `azdrive deliver journal`
+/// print on the sample server, as the read script has them: the status of the deliver side (two
+/// mailboxes), the status of the upload side and the last lines of the log, oldest first.
 /// `held` are the addresses whose deleting was stopped.
 fn sample_sync(now: u64, held: &[String]) -> String {
     use azlin_deliver::{
@@ -334,8 +335,15 @@ fn sample_sync(now: u64, held: &[String]) -> String {
         Event::new(now.saturating_sub(120), &anna, Step::Verified).email("e1").hash("b07e55d2"),
     ];
     let mut text = String::from("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n");
-    text.push_str(&serde_json::json!({ "deliver": status, "azdrive": null }).to_string());
-    text.push_str("\nAZ-STATUS-END\nAZ-JOURNAL-BEGIN\n");
+    text.push_str(&serde_json::to_string(&status).unwrap_or_default());
+    text.push_str("\nAZ-STATUS-END\nAZ-UPLOAD-BEGIN\n");
+    let upload = serde_json::json!({
+        "version": 1, "updated": now, "started": now.saturating_sub(7_200), "pid": 4243, "state": "running", "waiting": null,
+        "drive": "team-drive", "pending_files": 2, "pending_bytes": 180_000, "oldest_pending_age": 40, "uploaded": 310, "acked": 308,
+        "failed_files": 0, "unreachable_since": null, "credentials_expire": now + 40_000, "last_error": null
+    });
+    text.push_str(&upload.to_string());
+    text.push_str("\nAZ-UPLOAD-END\nAZ-JOURNAL-BEGIN\n");
     for event in &events {
         text.push_str(&serde_json::to_string(event).unwrap_or_default());
         text.push('\n');

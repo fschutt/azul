@@ -1,5 +1,6 @@
-//! Mail to the storage: the Sync tab of Mail. The copy program on the server (`azlin-deliver`)
-//! reads each new message, seals it to the drive's public key and hands it to the storage. This
+//! Mail to the storage: the Sync tab of Mail. The copy program on the server (`azdrive`, its side
+//! `deliver`) reads each new message, seals it to the drive's public key and hands it to the
+//! other side (`sync`), which uploads it to the storage. This
 //! tab shows what it did and lets the user say two things per mailbox: whether the copy on the
 //! server is deleted once the storage has it, and how long the server waits first. It also asks
 //! once what to do with the mail that was on the server before.
@@ -47,6 +48,12 @@ use crate::{
     ws_nav::Section,
     Manager,
 };
+
+/// The one program on the server, and the two users its two sides run as (see CONTRACT.md of the
+/// program). The state of each side is private to its user, so the script runs the program as it.
+const PROGRAM: &str = "azdrive";
+const DELIVER_USER: &str = "azlin-deliver";
+const SYNC_USER: &str = "azlin-sync";
 
 /// The file of the saved settings, in the workspace folder.
 pub(crate) const SETTINGS_FILE: &str = "mail_sync.json";
@@ -101,10 +108,29 @@ pub(crate) enum Program {
     Running(Box<Status>),
 }
 
+/// What the upload side of the program says (`azdrive sync status --json`): only the parts the
+/// page shows. The side may run without the first one having written a status, and the other way
+/// round, so every field has a default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct UploadSide {
+    /// `running`, or `waiting` when the link or the credentials are not usable.
+    pub(crate) state: String,
+    pub(crate) waiting: Option<String>,
+    /// Sealed files that the storage has not acknowledged yet.
+    pub(crate) pending_files: u64,
+    pub(crate) failed_files: u64,
+    /// Since when nothing reaches the storage (seconds since 1970).
+    pub(crate) unreachable_since: Option<u64>,
+    pub(crate) last_error: Option<String>,
+}
+
 /// What one look at the server found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Look {
     pub(crate) program: Program,
+    /// The upload side, when it has written a status.
+    pub(crate) upload: Option<UploadSide>,
     /// The last lines of the log about messages, newest first.
     pub(crate) journal: Vec<Event>,
 }
@@ -204,12 +230,14 @@ pub(crate) fn look_of<'a>(ws: &'a Ws, server: &str) -> Option<&'a SyncLook> {
 
 // ---- the server ----
 
-/// The script that reads the status of the copy program and the last lines of its log. It changes
-/// nothing. The program is run as the user `azlin`, which owns its state.
+/// The script that reads the status of both sides of the copy program and the last lines of the
+/// log of the first. It changes nothing. Each side is run as its own user, which owns its state.
 pub(crate) fn read_script() -> String {
-    let bin = format!("{BIN_DIR}/azlin-deliver");
+    let bin = format!("{BIN_DIR}/{PROGRAM}");
+    let run = |user: &str| format!("$SUDO runuser -u {user} -- {bin}");
+    let (deliver, sync) = (run(DELIVER_USER), run(SYNC_USER));
     format!(
-        "set -u\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nif [ ! -x {bin} ]; then echo AZ-SYNC=missing; exit 0; fi\necho AZ-SYNC=ok\necho AZ-STATUS-BEGIN\n$SUDO runuser -u azlin -- {bin} status --json 2>/dev/null || true\necho AZ-STATUS-END\necho AZ-JOURNAL-BEGIN\n$SUDO runuser -u azlin -- {bin} journal --tail {LOG_SHOWN} 2>/dev/null || true\necho AZ-JOURNAL-END\n"
+        "set -u\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\nif [ ! -x {bin} ]; then echo AZ-SYNC=missing; exit 0; fi\necho AZ-SYNC=ok\necho AZ-STATUS-BEGIN\n{deliver} deliver status --json 2>/dev/null || true\necho AZ-STATUS-END\necho AZ-UPLOAD-BEGIN\n{sync} sync status --json 2>/dev/null || true\necho AZ-UPLOAD-END\necho AZ-JOURNAL-BEGIN\n{deliver} deliver journal --tail {LOG_SHOWN} 2>/dev/null || true\necho AZ-JOURNAL-END\n"
     )
 }
 
@@ -218,9 +246,9 @@ pub(crate) fn hold_script(address: &str, on: bool) -> Option<String> {
     if !plain_address(address) {
         return None;
     }
-    let bin = format!("{BIN_DIR}/azlin-deliver");
+    let bin = format!("{BIN_DIR}/{PROGRAM}");
     let verb = if on { "hold" } else { "release" };
-    Some(format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO runuser -u azlin -- {bin} {verb} --mailbox '{address}'\n"))
+    Some(format!("set -eu\nif [ \"$(id -u)\" = 0 ]; then SUDO=''; else SUDO='sudo -n'; fi\n$SUDO runuser -u {DELIVER_USER} -- {bin} deliver {verb} --mailbox '{address}'\n"))
 }
 
 /// The text between two marker lines.
@@ -243,14 +271,13 @@ fn capped(text: &str) -> &str {
 /// has not written one yet.
 pub(crate) fn parse(stdout: &str) -> Look {
     if stdout.lines().any(|l| l.trim() == "AZ-SYNC=missing") {
-        return Look { program: Program::Missing, journal: Vec::new() };
+        return Look { program: Program::Missing, upload: None, journal: Vec::new() };
     }
     let status_text = capped(between(stdout, "AZ-STATUS-BEGIN", "AZ-STATUS-END")).trim();
-    let status: Option<Status> = serde_json::from_str::<serde_json::Value>(status_text)
-        .ok()
-        .and_then(|v| v.get("deliver").cloned())
-        .and_then(|v| serde_json::from_value(v).ok());
+    // `null` is what a side prints before its first pass
+    let status: Option<Status> = serde_json::from_str(status_text).ok();
     let program = status.map_or(Program::Idle, |s| Program::Running(Box::new(s)));
+    let upload: Option<UploadSide> = serde_json::from_str(capped(between(stdout, "AZ-UPLOAD-BEGIN", "AZ-UPLOAD-END")).trim()).ok();
     let mut journal: Vec<Event> = capped(between(stdout, "AZ-JOURNAL-BEGIN", "AZ-JOURNAL-END"))
         .lines()
         .filter_map(|line| serde_json::from_str::<Event>(line.trim()).ok())
@@ -258,7 +285,7 @@ pub(crate) fn parse(stdout: &str) -> Look {
         .collect();
     journal.reverse();
     journal.truncate(LOG_SHOWN);
-    Look { program, journal }
+    Look { program, upload, journal }
 }
 
 // ---- jobs ----
@@ -444,6 +471,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
     }
 }
 
+/// Adds a problem code once.
+fn note<'a>(codes: &mut Vec<&'a str>, code: &'a str) {
+    if !codes.contains(&code) {
+        codes.push(code);
+    }
+}
+
 /// The lines of the copy program that need a look: its own problem, a mailbox it cannot read, or a
 /// wait for its rules. They stand among the other lines of the window (the Overview, the mark of
 /// Mail), and only once the program has told what it is doing.
@@ -453,12 +487,20 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     }
     let Some(server) = crate::ws_lines::mail_server(&ws.workspace) else { return Vec::new() };
     let Some(Ok(found)) = look_of(ws, &server.id).map(|l| &l.result) else { return Vec::new() };
-    let Program::Running(status) = &found.program else { return Vec::new() };
     let mut codes: Vec<&str> = Vec::new();
-    let waiting = if status.state == "running" { None } else { status.waiting.as_deref() };
-    for code in waiting.into_iter().chain(status.last_error.as_deref()).chain(status.mailboxes.iter().filter_map(|m| m.last_error.as_deref())) {
-        if !codes.contains(&code) {
-            codes.push(code);
+    if let Program::Running(status) = &found.program {
+        let waiting = if status.state == "running" { None } else { status.waiting.as_deref() };
+        for code in waiting.into_iter().chain(status.last_error.as_deref()).chain(status.mailboxes.iter().filter_map(|m| m.last_error.as_deref())) {
+            note(&mut codes, code);
+        }
+    }
+    if let Some(upload) = &found.upload {
+        let waiting = if upload.state == "running" { None } else { upload.waiting.as_deref() };
+        for code in waiting.into_iter().chain(upload.last_error.as_deref()) {
+            note(&mut codes, code);
+        }
+        if upload.unreachable_since.is_some() {
+            note(&mut codes, "storage-down");
         }
     }
     codes

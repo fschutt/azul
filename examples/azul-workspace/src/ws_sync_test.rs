@@ -79,8 +79,8 @@ fn look(ws: &Ws) -> &Look {
 #[test]
 fn the_read_script_only_reads_and_runs_the_program_as_its_own_user() {
     let script = read_script();
-    assert!(script.contains("status --json") && script.contains("journal --tail 50"));
-    assert!(script.contains("runuser -u azlin"));
+    assert!(script.contains("deliver status --json") && script.contains("sync status --json") && script.contains("deliver journal --tail 50"));
+    assert!(script.contains("runuser -u azlin-deliver -- /usr/local/bin/azdrive deliver") && script.contains("runuser -u azlin-sync -- /usr/local/bin/azdrive sync"));
     for change in ["hold", "release", "systemctl", " rm ", "rules.json", "once", "backlog"] {
         assert!(!script.contains(change), "{change}");
     }
@@ -110,7 +110,9 @@ fn a_server_without_the_program_says_so() {
 
 #[test]
 fn a_program_that_wrote_no_status_yet_is_idle_and_a_damaged_status_is_no_status() {
-    assert_eq!(parse("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{\"deliver\":null,\"azdrive\":null}\nAZ-STATUS-END\nAZ-JOURNAL-BEGIN\nAZ-JOURNAL-END\n").program, Program::Idle);
+    let idle = parse("AZ-SYNC=ok\nAZ-STATUS-BEGIN\nnull\nAZ-STATUS-END\nAZ-UPLOAD-BEGIN\nnull\nAZ-UPLOAD-END\nAZ-JOURNAL-BEGIN\nAZ-JOURNAL-END\n");
+    assert_eq!(idle.program, Program::Idle);
+    assert_eq!(idle.upload, None);
     assert_eq!(parse("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n{not json\nAZ-STATUS-END\n").program, Program::Idle);
     assert_eq!(parse("").program, Program::Idle);
 }
@@ -319,7 +321,7 @@ fn a_problem_of_the_copy_program_is_a_line_among_the_others() {
     let server = ws.workspace.servers[0].id.clone();
     let mut status = azlin_deliver::status::Status::new(0, 0, 1);
     status.last_error = Some("storage-down".to_string());
-    ws.sync.looks = vec![SyncLook { server, at: 1, result: Ok(Look { program: Program::Running(Box::new(status)), journal: Vec::new() }) }];
+    ws.sync.looks = vec![SyncLook { server, at: 1, result: Ok(Look { program: Program::Running(Box::new(status)), upload: None, journal: Vec::new() }) }];
     let found = lines(&ws);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].words.key, "azworkspace-sync-code-storage-down");
@@ -327,4 +329,22 @@ fn a_problem_of_the_copy_program_is_a_line_among_the_others() {
     assert!(ws.lines().iter().any(|line| line.id.starts_with("sync:")), "the window's own list has it");
     ws.workspace.onboarding.storage = StorageAnswer::default();
     assert!(lines(&ws).is_empty(), "no storage, no line");
+}
+
+#[test]
+fn the_upload_side_is_read_and_its_trouble_with_the_storage_is_a_line() {
+    let mut ws = window();
+    press(&mut ws, SyncAct::Look);
+    let upload = look(&ws).upload.clone().expect("the sample upload side");
+    assert_eq!(upload.state, "running");
+    assert_eq!(upload.pending_files, 2);
+    let text = "AZ-SYNC=ok\nAZ-UPLOAD-BEGIN\n{\"state\":\"waiting\",\"waiting\":\"credentials-expired\",\"unreachable_since\":100,\"unknown_field\":1}\nAZ-UPLOAD-END\n";
+    let found = parse(text);
+    assert_eq!(found.program, Program::Idle, "the deliver side wrote nothing");
+    let side = found.upload.clone().expect("the upload side");
+    assert_eq!(side.waiting.as_deref(), Some("credentials-expired"));
+    let server = ws.workspace.servers[0].id.clone();
+    ws.sync.looks = vec![SyncLook { server, at: 1, result: Ok(found) }];
+    let keys: Vec<String> = lines(&ws).into_iter().map(|line| line.words.key).collect();
+    assert_eq!(keys, vec!["azworkspace-sync-code-credentials", "azworkspace-sync-code-storage-down"]);
 }
