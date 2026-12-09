@@ -104,6 +104,7 @@ pub mod error;
 pub mod failover;
 pub mod hello;
 pub mod lock;
+pub mod ops;
 pub mod outbox;
 pub mod pending;
 pub mod period;

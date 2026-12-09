@@ -14,7 +14,7 @@ use crate::{
     verbs::{
         self, Control, GetOptions, OpsError, OpsErrorKind, PutOptions, KEY_BYTES_MAX,
     },
-    ByteRange, Drive, DriveError, LocalDrive, ServiceError,
+    ByteRange, DriveError, LocalDrive, ServiceError,
 };
 
 fn drive() -> (TempDir, LocalDrive) {

@@ -327,6 +327,15 @@ impl Entry {
     }
 }
 
+/// Checks a key a link is made for, as the verbs check theirs.
+///
+/// # Errors
+///
+/// `Usage` for a key a drive refuses, `Limit` for one over [`KEY_BYTES_MAX`].
+pub fn check_key_for_link(key: &str) -> Result<(), OpsError> {
+    check_key(key)
+}
+
 /// Checks a key the verbs take: its shape, and its length against [`KEY_BYTES_MAX`].
 pub(crate) fn check_key(key: &str) -> Result<(), OpsError> {
     if key.len() > KEY_BYTES_MAX {
