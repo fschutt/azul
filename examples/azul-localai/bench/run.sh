@@ -78,6 +78,45 @@ runtime-qwen-onnx)
   step tract_q4 "$CARGO_TARGET_DIR/release/qwen_tract" "$M/qonnx/model_q4.onnx" "$OUT/qwen_prompt.json" 32 4 8 128 f32 "$OUT/tract_q4.json"
   ls -l "$CARGO_TARGET_DIR/release/qwen_tract" | tee "$OUT/qwen_tract_size.txt"
   ;;
+mail-kev)
+  cpuinfo
+  step pip pip_needs onnxruntime tokenizers numpy
+  K=onnx-community/kev-0.6b-ONNX
+  step f1 fetch $K main onnx/model_q4.onnx "$M/kev/onnx"
+  step f2 fetch $K main onnx/model_q4.onnx_data "$M/kev/onnx"
+  step f3 fetch $K main tokenizer.json "$M/kev"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step eval_q4 python3 "$B/py/mail_eval.py" --mails "$OUT/mail_synth.jsonl" --rules "$B/data/mail_rules.json" --engine kev --model-dir "$M/kev" --variant q4 --out "$OUT/mail_kev_q4.json"
+  ;;
+mail-qwen-*)
+  size="${1#mail-qwen-}"
+  cpuinfo
+  step llama llama_bins
+  case "$size" in
+    0.6b) R=unsloth/Qwen3-0.6B-GGUF; F=Qwen3-0.6B-Q4_K_M.gguf; LIM=0;;
+    1.7b) R=unsloth/Qwen3-1.7B-GGUF; F=Qwen3-1.7B-Q4_K_M.gguf; LIM=0;;
+    4b) R=Qwen/Qwen3-4B-GGUF; F=Qwen3-4B-Q4_K_M.gguf; LIM=200;;
+  esac
+  step fetch fetch $R main $F "$M/gguf"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step eval timeout 100m python3 "$B/py/mail_eval.py" --mails "$OUT/mail_synth.jsonl" --rules "$B/data/mail_rules.json" --engine llama --server "$M/llama/llama-server" --gguf "$M/gguf/$F" --limit $LIM --out "$OUT/mail_qwen_$size.json"
+  ;;
+meet-*)
+  size="${1#meet-}"
+  cpuinfo
+  step llama llama_bins
+  case "$size" in
+    0.6b) R=unsloth/Qwen3-0.6B-GGUF; F=Qwen3-0.6B-Q4_K_M.gguf; N=12;;
+    1.7b) R=unsloth/Qwen3-1.7B-GGUF; F=Qwen3-1.7B-Q4_K_M.gguf; N=12;;
+    4b) R=Qwen/Qwen3-4B-GGUF; F=Qwen3-4B-Q4_K_M.gguf; N=6;;
+    none) R=""; F=none; N=12;;
+  esac
+  [ -n "$R" ] && step fetch fetch $R main $F "$M/gguf"
+  step ami bash -c "curl -sL -o '$M/ami.zip' https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip && echo 'b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d  $M/ami.zip' | sha256sum -c -"
+  step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
+  G="$M/gguf/$F"; [ "$F" = none ] && G=none
+  step eval timeout 105m python3 "$B/py/meet_eval.py" --meetings "$M/ami" --server "$M/llama/llama-server" --gguf "$G" --count $N --out "$OUT/meet_$size.json"
+  ;;
 *)
   echo "unknown mode ${1:-}"; exit 2;;
 esac
