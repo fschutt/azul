@@ -608,7 +608,8 @@ steps = [
   { op = "text_input", text = "/sh cat seed-order.txt" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
-  { op = "wait", ms = 1500 },
+  # The command is a process of the machine: it needs real time, not frames, to print its output.
+  { op = "wait", ms = 2500, real = true },
 ]
 
 # ---------------------------------------------------------------------------------------------------

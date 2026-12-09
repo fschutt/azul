@@ -22,3 +22,16 @@ fn the_output_view_sits_in_a_positioned_box_of_the_panes_height() {
     assert!(css.contains("position: relative;"), "{css}");
     assert!(css.contains(&format!("height: {OUTPUT_PX}px;")), "{css}");
 }
+
+/// A window with its own `--home` calls that folder `~` in the prompt of the output, not the user's home folder.
+#[test]
+fn the_home_drive_folder_is_what_the_prompt_calls_tilde() {
+    let drive = Some(PathBuf::from("/data/Azlin/drive-home"));
+    let user = Some(PathBuf::from("/home/runner"));
+    let home = home_of(drive, user.clone());
+    assert_eq!(home.as_deref(), Some(std::path::Path::new("/data/Azlin/drive-home")));
+    let prompt = pane::tilde_folder(std::path::Path::new("/data/Azlin/drive-home/Garden"), home.as_deref());
+    assert_eq!(prompt, "~/Garden");
+    // A bucket has no folder: the user's home folder is the fallback.
+    assert_eq!(home_of(None, user), Some(PathBuf::from("/home/runner")));
+}
