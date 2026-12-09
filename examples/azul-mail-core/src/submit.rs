@@ -163,7 +163,7 @@ fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // Another part of the process may have installed one first: that one is used.
-        let _ = rustls_rustcrypto::provider().install_default();
+        let _ = rustls_rustcrypto::provider_hybrid().install_default();
     });
 }
 

@@ -74,7 +74,7 @@ pub fn client_config(
 ) -> Result<Arc<rustls::ClientConfig>, String> {
     let store = root_store(roots, extra_ca)?;
     let config =
-        rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
             .with_root_certificates(store)
