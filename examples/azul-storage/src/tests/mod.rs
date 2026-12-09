@@ -80,6 +80,8 @@ mod transfer;
 /// What Windows tells that std does not: a file's identity and change time, what a reparse point
 /// is, the cap of FAT, the errors that say a file is busy (the model on every host).
 mod win;
+/// The verbs of a drive (put, get, list, remove, head) on a folder on disk: their errors and their caps.
+mod verbs;
 /// Names a Windows disk cannot hold, refused before a key becomes a path there.
 mod windows_names;
 /// Extended attributes carried with a copy on this computer.

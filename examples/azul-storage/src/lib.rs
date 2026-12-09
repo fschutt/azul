@@ -118,6 +118,8 @@ pub mod transport;
 pub mod trust;
 /// The app's UI thread never waits for a network answer (debug builds assert it).
 pub mod ui_thread;
+/// The verbs of a drive (put, get, list, remove, head): the one library `azdrive` and the Sync SDK share.
+pub mod verbs;
 /// What std does not tell on Windows - a file's identity and change time, the free space and the file
 /// system of a disk, a rename written through -; its model is built and tested on every host.
 pub(crate) mod win;
