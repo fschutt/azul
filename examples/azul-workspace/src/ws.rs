@@ -245,6 +245,16 @@ pub(crate) enum Sheet {
     Password { address: String, password: String },
 }
 
+/// What the last look at the install of one server found: the rows of the drift view.
+#[derive(Clone, Debug)]
+pub(crate) struct DriftLook {
+    pub(crate) server: String,
+    pub(crate) at: u64,
+    pub(crate) rows: Vec<azul_workspace_core::drift::Row>,
+    /// Why the look could not be made.
+    pub(crate) failed: Option<Words>,
+}
+
 /// What a worker is doing, for the line at the foot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Busy {
@@ -292,6 +302,8 @@ pub(crate) struct Ws {
     /// The server the Servers page shows.
     pub(crate) server_open: Option<String>,
     pub(crate) activity: Vec<Activity>,
+    /// The looks at the install, one per server.
+    pub(crate) drift: Vec<DriftLook>,
     pub(crate) busy: Option<Busy>,
     /// How many jobs the window waits for.
     pub(crate) running: usize,
@@ -343,6 +355,7 @@ impl Ws {
             domain_open: None,
             server_open: None,
             activity: Vec::new(),
+            drift: Vec::new(),
             busy: None,
             running: 0,
             notice: None,

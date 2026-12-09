@@ -188,6 +188,16 @@ pub(crate) fn primary_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom 
         .with_id(s(id))
 }
 
+/// A button with words that are already made (a label the core crate gives).
+#[must_use]
+pub(crate) fn button_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
+    Button::create(s(text))
+        .with_button_type(ButtonType::Default)
+        .with_on_click(act_ref(app, act), on_act as ButtonOnClickCallbackType)
+        .dom()
+        .with_id(s(id))
+}
+
 /// A button that cannot be pressed now: `reason` (a key) says why.
 #[must_use]
 pub(crate) fn idle_button(app: &RefAny, label: &str, id: &str, act: Act, reason: &str) -> Dom {

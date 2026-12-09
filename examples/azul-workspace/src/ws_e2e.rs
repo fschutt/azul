@@ -20,12 +20,12 @@ use azul_workspace_core::{
     domain_connect::Route,
     ssh::HostKey,
     ssh_keys::KeyRef,
-    stalwart_plan::{StepId, StepState},
+    stalwart_plan::{CheckReport, CheckState, StepId, StepState},
     words::Words,
 };
 
 use crate::{
-    ws::{Drafts, Lines, Services, Sheet, Ws},
+    ws::{Drafts, DriftLook, Lines, Services, Sheet, Ws},
     ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT},
     ws_jobs::{self, WsJob},
     ws_nav::Section,
@@ -125,6 +125,7 @@ fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.domain_open = None;
     ws.server_open = None;
     ws.activity.clear();
+    ws.drift.clear();
     ws.busy = None;
     ws.running = 0;
     ws.notice = None;
@@ -404,6 +405,15 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "mail-health" => {
             with_trouble(ws);
+            let server = ws.workspace.servers.first().map(|s| s.id.clone()).unwrap_or_default();
+            let reports = vec![
+                (StepId::Download, Ok(CheckReport { state: Some(CheckState::Unchanged), drift: Vec::new(), missing: Vec::new() })),
+                (StepId::Service, Ok(CheckReport { state: Some(CheckState::Drift), drift: vec!["unit:/etc/systemd/system/stalwart.service".to_string()], missing: Vec::new() })),
+                (StepId::Configure, Ok(CheckReport { state: Some(CheckState::Needed), drift: Vec::new(), missing: vec!["port:465".to_string()] })),
+                (StepId::Firewall, Err(Words::new("azworkspace-ssh-timeout").arg("host", "203.0.113.7"))),
+            ];
+            let install = ws.workspace.servers.first().map(|s| s.install.clone()).unwrap_or_default();
+            ws.drift.push(DriftLook { server, at: azul_appkit::update::unix_now(), rows: azul_workspace_core::drift::drift_view(&reports, &install), failed: None });
             ws.open_section(Section::Mail);
             ws.tab = 2;
         }

@@ -27,7 +27,7 @@ use crate::{
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     match m.ws.view() {
         View::Setup => setup(m, app),
-        View::Health => health(app, lines),
+        View::Health => health(m, app, lines),
         _ => mailboxes(m, app),
     }
 }
@@ -140,7 +140,7 @@ fn setup(m: &Manager, app: &RefAny) -> Dom {
 }
 
 /// Every line of the mail server and of the names.
-fn health(app: &RefAny, lines: &[Line]) -> Dom {
+fn health(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let mut rows = Vec::new();
     for line in lines.iter().filter(|l| !matches!(l.place, Place::Updates)) {
         let id = format!("workspace-health-{}", line.id.replace(':', "-"));
@@ -151,5 +151,82 @@ fn health(app: &RefAny, lines: &[Line]) -> Dom {
     if rows.is_empty() {
         rows.push(card("workspace-health-fine", vec![plain(&t("azworkspace-overview-nothing")), code(&t("azworkspace-health-note"))]));
     }
-    page("workspace-page-health", vec![pieces::column("gap: 8px;", rows)])
+    let mut children = vec![pieces::column("gap: 8px;", rows)];
+    children.extend(on_the_server(m, app));
+    page("workspace-page-health", children)
+}
+
+/// How long ago a look at a server was, in words.
+fn ago(at: u64) -> String {
+    crate::ws_domains::ago(at)
+}
+
+/// What the look at the install of each server found: one row per step, with what differs and the
+/// buttons that go with it. The server is the truth, the saved progress only a hint; nothing is
+/// changed without a press.
+fn on_the_server(m: &Manager, app: &RefAny) -> Vec<Dom> {
+    let ws = &m.ws;
+    let mut out = Vec::new();
+    for server in ws.workspace.servers.iter().filter(|s| s.host_key.is_some()) {
+        let look = ws.drift.iter().find(|l| l.server == server.id);
+        let mut head = vec![pieces::block("font-weight: bold; font-size: 15px; flex-grow: 1;", pieces::text(server.name.as_str()))];
+        head.push(if ws.running > 0 {
+            ws_look::idle_button(app, "azworkspace-drift-action-check-again", &format!("workspace-look-install-{}", server.id), Act::LookInstall(server.id.clone()), "azworkspace-busy")
+        } else {
+            button(app, "azworkspace-drift-action-check-again", &format!("workspace-look-install-{}", server.id), Act::LookInstall(server.id.clone()))
+        });
+        let mut rows = vec![pieces::flex_row("gap: 10px;", head)];
+        match look {
+            None => rows.push(muted(&t("azworkspace-health-not-looked"))),
+            Some(look) => {
+                rows.push(muted(&t_args("azworkspace-health-looked", &[("ago", Arg::from(ago(look.at)))])));
+                if let Some(words) = &look.failed {
+                    rows.push(line_row(&format!("workspace-health-failed-{}", server.id), Level::Warn, "", &ws_look::say(words), Vec::new()));
+                }
+                for (i, row) in look.rows.iter().enumerate() {
+                    rows.push(drift_row(app, &server.id, i, row));
+                }
+            }
+        }
+        out.push(card(&format!("workspace-health-server-{}", server.id), rows));
+    }
+    out
+}
+
+/// One step of the install as the server shows it.
+fn drift_row(app: &RefAny, server: &str, i: usize, row: &azul_workspace_core::drift::Row) -> Dom {
+    use azul_workspace_core::drift::{Action, RowState};
+    let (level, state) = match &row.state {
+        RowState::Done => (Level::Ok, t("azworkspace-health-state-done")),
+        RowState::Kept => (Level::Ok, t("azworkspace-health-state-kept")),
+        RowState::Needed => (Level::Warn, t("azworkspace-health-state-needed")),
+        RowState::Differs => (Level::Warn, t("azworkspace-health-state-differs")),
+        RowState::Unknown(words) => (Level::Warn, ws_look::say(words)),
+    };
+    let mut lines: Vec<Dom> = row.lines.iter().map(|words| muted(&ws_look::say(words))).collect();
+    let buttons: Vec<Dom> = row
+        .actions
+        .iter()
+        .map(|action| {
+            let label = crate::ws_look::say(&action.words());
+            let id = format!("workspace-drift-{server}-{i}-{action:?}").to_ascii_lowercase();
+            let act = match action {
+                Action::Apply | Action::PutBack => Act::ApplyStep(server.to_string(), row.step),
+                Action::Keep => Act::KeepStep(server.to_string(), row.step),
+                Action::CheckAgain => Act::LookInstall(server.to_string()),
+            };
+            ws_look::button_text(app, &label, &id, act)
+        })
+        .collect();
+    let mut children = vec![
+        pieces::flex_row(
+            "gap: 10px; align-items: center;",
+            vec![dot(level), pieces::block("flex-grow: 1; font-size: 14px;", pieces::text(ws_look::say(&row.title))), muted(&state)],
+        ),
+    ];
+    children.append(&mut lines);
+    if !buttons.is_empty() {
+        children.push(controls(buttons));
+    }
+    pieces::column("gap: 4px; padding: 6px 4px;", children).with_id(format!("workspace-drift-{server}-{i}").as_str().into())
 }

@@ -16,20 +16,22 @@ use azul::{
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
 use azul_workspace_core::{
-    admin_model::{self, ConnectPath, Workspace},
+    admin_model::{self, ConnectPath, Install, StepStatus, Workspace},
     checks::{Check, Level},
     dns::Kind,
     dns_records::{self, Expected, MailSpec, State},
     domain_connect::{self, ApplyRequest, Discovery, Route, Service},
+    drift,
     limits::Limits,
     ssh::{self, HostKey, HostTrust, Target},
     ssh_keys::{self, Given, KeyRef},
-    stalwart_ssh::{self, HostCheck},
+    stalwart_plan::{self, CheckReport, Spec, StepId},
+    stalwart_ssh::{self, Event, HostCheck, Resume, Resumed},
     words::Words,
 };
 
 use crate::{
-    ws::{Services, Sheet, Ws},
+    ws::{DriftLook, Services, Sheet, Ws},
     ws_onboard::Quick,
 };
 
@@ -56,6 +58,12 @@ pub(crate) enum WsJob {
     PinHostKey { server: String, known_hosts: PathBuf, key: HostKey },
     /// Look at the server: system, space, ports.
     HostCheck { server: String, target: Target, services: Services },
+    /// Put the mail program on the server: what is not there yet is done, what is there is left.
+    Install { server: String, target: Target, domain: String, install: Box<Install>, services: Services },
+    /// Look at the steps of the install on the server, change nothing.
+    LookInstall { server: String, target: Target, domain: String, services: Services },
+    /// Do one step of the install again (a press of "Apply this step" or "Put it back").
+    ApplyStep { server: String, target: Target, domain: String, step: StepId, services: Services },
 }
 
 impl WsJob {
@@ -72,6 +80,9 @@ impl WsJob {
             WsJob::ScanHostKey { .. } => "scan-host-key",
             WsJob::PinHostKey { .. } => "pin-host-key",
             WsJob::HostCheck { .. } => "host-check",
+            WsJob::Install { .. } => "install",
+            WsJob::LookInstall { .. } => "look-install",
+            WsJob::ApplyStep { .. } => "apply-step",
         }
     }
 }
@@ -100,6 +111,14 @@ pub(crate) enum WsResult {
     HostScanned { server: String, result: Result<HostTrust, Words> },
     HostPinned { server: String, fingerprint: String, result: Result<(), Words> },
     HostChecked { server: String, result: Result<HostCheck, Words>, at: u64 },
+    /// One step of the install began, ended or stopped (sent while the job still runs).
+    InstallStep { server: String, step: StepId, status: StepStatus },
+    /// The install ended; `install` is what the steps came to.
+    Installed { server: String, domain: String, install: Box<Install>, result: Result<Box<(HostCheck, Resumed)>, Words> },
+    /// The look at the install ended.
+    InstallLooked { server: String, domain: String, result: Result<Vec<(StepId, Result<CheckReport, Words>)>, Words>, at: u64 },
+    /// One step was done again.
+    StepApplied { server: String, step: StepId, result: Result<StepStatus, Words> },
 }
 
 /// What the window does after an answer was put in.
@@ -208,6 +227,85 @@ fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result
 
 /// Runs `job`. Blocking.
 pub(crate) fn run(job: WsJob, limits: &Limits) -> WsResult {
+    run_with(job, limits, &mut |_| {})
+}
+
+/// The target a server is reached at: its address, its user, its key and the workspace's own
+/// `known_hosts`. `None` while the server has no key.
+pub(crate) fn target_of(ws: &Ws, server: &str) -> Option<Target> {
+    let entry = ws.workspace.server(server)?;
+    let key = entry.key.as_ref()?;
+    Some(Target {
+        host: entry.host.clone(),
+        port: entry.port,
+        user: entry.user.clone(),
+        key_path: PathBuf::from(&key.path),
+        known_hosts: ws.known_hosts(),
+    })
+}
+
+/// The domain the mail of `server` is for: the one of the first setup, else the first domain that
+/// has this server for its mail, else the first domain.
+pub(crate) fn mail_domain_of(ws: &Ws, server: &str) -> Option<String> {
+    let setup = &ws.workspace.onboarding;
+    if setup.server.as_deref() == Some(server) && !setup.domain.is_empty() {
+        return Some(setup.domain.clone());
+    }
+    ws.workspace
+        .domains
+        .iter()
+        .find(|d| d.mail_server.as_deref() == Some(server))
+        .or_else(|| ws.workspace.domains.first())
+        .map(|d| d.name.clone())
+}
+
+/// The job that sets up the mail program on `server`, once it has a key and its code was confirmed.
+pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    let entry = ws.workspace.server(server)?;
+    entry.host_key.as_ref()?;
+    Some(WsJob::Install {
+        server: server.to_string(),
+        target: target_of(ws, server)?,
+        domain: mail_domain_of(ws, server)?,
+        install: Box::new(entry.install.clone()),
+        services: ws.services.clone(),
+    })
+}
+
+/// The job that looks at the install of `server`.
+pub(crate) fn look_install_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    ws.workspace.server(server)?.host_key.as_ref()?;
+    Some(WsJob::LookInstall {
+        server: server.to_string(),
+        target: target_of(ws, server)?,
+        domain: mail_domain_of(ws, server)?,
+        services: ws.services.clone(),
+    })
+}
+
+/// The job that does `step` of the install on `server` again.
+pub(crate) fn apply_step_job(ws: &Ws, server: &str, step: StepId) -> Option<WsJob> {
+    ws.workspace.server(server)?.host_key.as_ref()?;
+    Some(WsJob::ApplyStep {
+        server: server.to_string(),
+        target: target_of(ws, server)?,
+        domain: mail_domain_of(ws, server)?,
+        step,
+        services: ws.services.clone(),
+    })
+}
+
+/// The server's triple and the spec of the install: what the steps are looked at and done with.
+fn install_facts(services: &Services, target: &Target, domain: &str, release: &stalwart_plan::Release, limits: &Limits) -> Result<(HostCheck, Spec, &'static str), Words> {
+    let host = stalwart_ssh::check_host(services.ssh.as_ref(), target, limits)?;
+    let spec = Spec::new(domain, release.clone(), limits)?;
+    let triple = stalwart_plan::triple_for(&host.report.arch)?;
+    Ok((host, spec, triple))
+}
+
+/// Runs `job`, handing `emit` what the job has to say before it ends.
+#[allow(clippy::too_many_lines)] // one match: a job, its work
+pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> WsResult {
     match job {
         WsJob::Save { dir, workspace } => WsResult::Saved(admin_model::save(&dir, &workspace, limits)),
         WsJob::Discover { domain, services } => {
@@ -243,6 +341,37 @@ pub(crate) fn run(job: WsJob, limits: &Limits) -> WsResult {
         WsJob::HostCheck { server, target, services } => {
             let result = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits);
             WsResult::HostChecked { server, result, at: now() }
+        }
+        WsJob::Install { server, target, domain, mut install, services } => {
+            let result: Result<Box<(HostCheck, Resumed)>, Words> = (|| {
+                let host = stalwart_ssh::check_host(services.ssh.as_ref(), &target, limits)?;
+                let spec = Spec::new(&domain, install.release.clone(), limits)?;
+                let resume = Resume { ssh: services.ssh.as_ref(), target: &target, spec: &spec, host: &host, put_back: false, limits };
+                let resumed = resume.run(&mut install, &mut |step, event| {
+                    let status = match event {
+                        Event::Started => StepStatus::Running,
+                        Event::Done(state) => StepStatus::Done(*state),
+                        Event::Failed(words) => StepStatus::Failed(words.clone()),
+                    };
+                    emit(WsResult::InstallStep { server: server.clone(), step, status });
+                })?;
+                Ok(Box::new((host, resumed)))
+            })();
+            WsResult::Installed { server, domain, install, result }
+        }
+        WsJob::LookInstall { server, target, domain, services } => {
+            let release = stalwart_plan::Release::default();
+            let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
+                stalwart_ssh::check_install(services.ssh.as_ref(), &target, &spec, triple, limits)
+            });
+            WsResult::InstallLooked { server, domain, result, at: now() }
+        }
+        WsJob::ApplyStep { server, target, domain, step, services } => {
+            let release = stalwart_plan::Release::default();
+            let result = install_facts(&services, &target, &domain, &release, limits)
+                .and_then(|(_host, spec, triple)| stalwart_ssh::apply_step(services.ssh.as_ref(), &target, &spec, step, triple, limits))
+                .map(StepStatus::Done);
+            WsResult::StepApplied { server, step, result }
         }
     }
 }
@@ -345,6 +474,39 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 Next::nothing()
             }
         },
+        WsResult::InstallStep { server, step, status } => {
+            let finished = !matches!(status, StepStatus::Running);
+            if let Some(entry) = ws.workspace.server_mut(&server) {
+                entry.install.set(step, status);
+            }
+            if finished {
+                Next::save()
+            } else {
+                Next::nothing()
+            }
+        }
+        WsResult::Installed { server, domain, install, result } => installed(ws, &server, &domain, *install, result),
+        WsResult::InstallLooked { server, result, at, .. } => {
+            install_looked(ws, &server, result, at);
+            Next::nothing()
+        }
+        WsResult::StepApplied { server, step, result } => match result {
+            Ok(status) => {
+                if let Some(entry) = ws.workspace.server_mut(&server) {
+                    entry.install.set(step, status);
+                }
+                let mut next = Next::save();
+                next.jobs.extend(look_install_job(ws, &server));
+                next
+            }
+            Err(words) => {
+                if let Some(entry) = ws.workspace.server_mut(&server) {
+                    entry.install.set(step, StepStatus::Failed(words.clone()));
+                }
+                ws.notice = Some(words);
+                Next::save()
+            }
+        },
         WsResult::HostChecked { server, result, at } => {
             let Some(entry) = ws.workspace.server_mut(&server) else {
                 return Next::nothing();
@@ -362,6 +524,53 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             Next::save()
         }
     }
+}
+
+/// The install ended: what the steps came to, the keys the server made, the lines to add.
+fn installed(ws: &mut Ws, server: &str, domain: &str, install: Install, result: Result<Box<(HostCheck, Resumed)>, Words>) -> Next {
+    let Some(entry) = ws.workspace.server_mut(server) else {
+        return Next::nothing();
+    };
+    entry.install = install;
+    match result {
+        Ok(done) => {
+            let (host, resumed) = *done;
+            entry.checks = resumed.installed.checks.clone();
+            entry.checked_at = now();
+            entry.install.version = Some(resumed.installed.version.clone());
+            if !host.report.ipv4.is_empty() {
+                entry.ipv4 = Some(host.report.ipv4.clone());
+            }
+            if let Some(found) = ws.workspace.domain_mut(domain) {
+                found.dkim = resumed.installed.keys.clone();
+            }
+            let _planned = ws.workspace.plan_mail_records(domain, server);
+            // the steps that are done but differ from what this version writes stay as they are
+            ws.drift.retain(|look| look.server != server);
+            if !resumed.drift.is_empty() {
+                let reports: Vec<(StepId, Result<CheckReport, Words>)> = resumed.drift.iter().map(|(step, report)| (*step, Ok(report.clone()))).collect();
+                install_looked(ws, server, Ok(reports), now());
+            }
+            if ws.onboarding_open && ws.workspace.onboarding.page == admin_model::Page::Install {
+                ws.workspace.onboarding.next();
+            }
+        }
+        Err(words) => ws.notice = Some(words),
+    }
+    Next::save()
+}
+
+/// Keeps what a look at the install found, as the rows of the drift view.
+fn install_looked(ws: &mut Ws, server: &str, result: Result<Vec<(StepId, Result<CheckReport, Words>)>, Words>, at: u64) {
+    ws.drift.retain(|look| look.server != server);
+    let Some(entry) = ws.workspace.server(server) else {
+        return;
+    };
+    let look = match result {
+        Ok(reports) => DriftLook { server: server.to_string(), at, rows: drift::drift_view(&reports, &entry.install), failed: None },
+        Err(words) => DriftLook { server: server.to_string(), at, rows: Vec::new(), failed: Some(words) },
+    };
+    ws.drift.push(look);
 }
 
 /// The quick check of the web address page: what the one look at the name found, in a sentence.
@@ -445,7 +654,9 @@ extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: Thre
     let Some((job, limits)) = init.downcast_mut::<JobInit>().and_then(|mut i| Some((i.job.take()?, i.limits.clone()))) else {
         return;
     };
-    let result = run(job, &limits);
+    let result = run_with(job, &limits, &mut |said| {
+        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(said))));
+    });
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(result))));
 }
 
@@ -460,7 +671,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     };
     let m = &mut *guard;
     // a save is no work the window shows: only the other answers end a "running"
-    if !matches!(result, WsResult::Saved(_)) {
+    if !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. }) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let next = apply(&mut m.ws, result);

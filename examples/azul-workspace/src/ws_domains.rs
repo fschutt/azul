@@ -97,7 +97,7 @@ fn add_card(ws: &Ws, app: &RefAny) -> Dom {
 // ---- the names of one domain ----
 
 /// How long ago a look was, in words.
-fn ago(at: u64) -> String {
+pub(crate) fn ago(at: u64) -> String {
     let seconds = azul_appkit::update::unix_now().saturating_sub(at);
     if seconds < 90 {
         t_args("azworkspace-ago-seconds", &[("count", Arg::from(seconds))])

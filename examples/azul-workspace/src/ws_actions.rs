@@ -8,6 +8,7 @@ use azul_workspace_core::{
     admin_model::{Goal, Page},
     checks::Fix,
     dns_records::MailSpec,
+    stalwart_plan::StepId,
     words::Words,
 };
 
@@ -97,6 +98,13 @@ pub(crate) enum Act {
     InstallNow,
     /// "Skip storage": the question is left for later in Settings.
     SkipStorage,
+    // ---- the install on a server ----
+    /// Looks at the steps of the install on the server (nothing is changed).
+    LookInstall(String),
+    /// Does one step of the install again ("Apply this step", "Put it back").
+    ApplyStep(String, StepId),
+    /// "Keep it": the difference the look found is the wanted state from now on.
+    KeepStep(String, StepId),
 }
 
 /// What has to happen outside the state.
@@ -481,7 +489,37 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             next_page(ws, &mut out);
         }
         Act::InstallNow => {
-            ws.notice = Some(Words::new("azworkspace-ob-install-later"));
+            let server = ws.workspace.onboarding.server.clone().or_else(|| ws.server_open.clone());
+            match server.as_deref().and_then(|id| ws_jobs::install_job(ws, id)) {
+                Some(job) => {
+                    // the steps start again from what the server says
+                    work(ws, "azworkspace-busy-install", job, &mut out);
+                }
+                None => ws.notice = Some(Words::new("azworkspace-ob-install-needs-server")),
+            }
+        }
+        Act::LookInstall(id) => {
+            if let Some(job) = ws_jobs::look_install_job(ws, &id) {
+                work(ws, "azworkspace-busy-health", job, &mut out);
+            }
+        }
+        Act::ApplyStep(id, step) => {
+            if let Some(job) = ws_jobs::apply_step_job(ws, &id, step) {
+                work(ws, "azworkspace-busy-install", job, &mut out);
+            }
+        }
+        Act::KeepStep(id, step) => {
+            let row = ws.drift.iter().find(|l| l.server == id).and_then(|l| l.rows.iter().find(|r| r.step == step).cloned());
+            if let (Some(row), Some(server)) = (row, ws.workspace.server_mut(&id)) {
+                azul_workspace_core::drift::keep(&mut server.install, &row);
+                out.push(Effect::Save);
+            }
+            if let Some(look) = ws.drift.iter_mut().find(|l| l.server == id) {
+                if let Some(row) = look.rows.iter_mut().find(|r| r.step == step) {
+                    row.state = azul_workspace_core::drift::RowState::Kept;
+                    row.actions = vec![azul_workspace_core::drift::Action::CheckAgain];
+                }
+            }
         }
         Act::AddPerson => {
             let domain = ws
@@ -602,19 +640,39 @@ pub(crate) fn look_due(ws: &Ws, now: u64) -> Option<String> {
     (!entry.records.is_empty() && now.saturating_sub(looked) >= LOOK_EVERY_SECS).then_some(domain)
 }
 
+/// How long the open health page waits before it looks at the servers again by itself.
+pub(crate) const HEALTH_EVERY_SECS: u64 = 15 * 60;
+
+/// The server whose install is to be looked at now: the health page is open (it looks when it
+/// opens and every 15 minutes while it stays), the server has its key confirmed, and nothing runs.
+pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+        return None;
+    }
+    if ws.section != Section::Mail || ws.view() != crate::ws_nav::View::Health {
+        return None;
+    }
+    ws.workspace.servers.iter().filter(|s| s.host_key.is_some() && s.key.is_some()).find_map(|server| {
+        let last = ws.drift.iter().find(|l| l.server == server.id).map_or(0, |l| l.at);
+        (now.saturating_sub(last) >= HEALTH_EVERY_SECS).then(|| server.id.clone())
+    })
+}
+
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    let due = match app.downcast_ref::<Manager>() {
-        Some(m) => look_due(&m.ws, now()),
+    let (due, health) = match app.downcast_ref::<Manager>() {
+        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now())),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
-    match due {
-        Some(domain) => {
-            let _updated = run(app, &mut info.callback_info, Act::LookNow(domain));
-            TimerCallbackReturn::continue_and_refresh_dom()
-        }
-        None => TimerCallbackReturn::continue_unchanged(),
+    if let Some(domain) = due {
+        let _updated = run(app, &mut info.callback_info, Act::LookNow(domain));
+        return TimerCallbackReturn::continue_and_refresh_dom();
     }
+    if let Some(server) = health {
+        let _updated = run(app, &mut info.callback_info, Act::LookInstall(server));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    TimerCallbackReturn::continue_unchanged()
 }
 
 #[cfg(test)]

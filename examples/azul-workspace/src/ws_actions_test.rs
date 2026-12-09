@@ -378,3 +378,73 @@ fn the_open_names_page_looks_again_after_half_a_minute_and_a_sample_run_never_do
     ws.tab = 1;
     assert_eq!(look_due(&ws, 1_000_000), None, "a sample run has nothing to ask");
 }
+
+// ---- the install and the health of a server ----
+
+fn with_confirmed_server() -> Ws {
+    let mut ws = finished();
+    ws.workspace.servers[0].key = Some(azul_workspace_core::ssh_keys::KeyRef {
+        label: "mail".to_string(),
+        path: "/keys/mail.key".to_string(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: None,
+        fingerprint: None,
+        generated: false,
+    });
+    ws
+}
+
+#[test]
+fn set_it_up_now_needs_a_server_with_its_key_and_code_and_then_runs_one_job() {
+    let mut ws = window_on(Workspace::default());
+    assert!(reduce(&mut ws, Act::InstallNow).is_empty());
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-ob-install-needs-server"));
+    let mut ws = with_confirmed_server();
+    ws.workspace.onboarding.server = Some(ws.workspace.servers[0].id.clone());
+    assert_eq!(jobs(&reduce(&mut ws, Act::InstallNow)), vec!["install"]);
+    assert_eq!(ws.running, 1);
+}
+
+#[test]
+fn the_health_page_looks_by_itself_when_it_opens_and_every_fifteen_minutes() {
+    let mut ws = with_confirmed_server();
+    ws.services = Services { sample_dns: None, ..Services::sample() };
+    ws.open_section(Section::Mail);
+    ws.tab = 2;
+    let id = ws.workspace.servers[0].id.clone();
+    assert_eq!(health_due(&ws, 1_000_000), Some(id.clone()), "it never looked");
+    ws.drift.push(crate::ws::DriftLook { server: id.clone(), at: 1_000_000, rows: Vec::new(), failed: None });
+    assert_eq!(health_due(&ws, 1_000_000 + HEALTH_EVERY_SECS - 1), None);
+    assert_eq!(health_due(&ws, 1_000_000 + HEALTH_EVERY_SECS), Some(id));
+    ws.tab = 0;
+    assert_eq!(health_due(&ws, 9_000_000), None, "not on another tab");
+}
+
+#[test]
+fn keep_it_takes_the_difference_as_the_wanted_state_and_saves() {
+    let mut ws = with_confirmed_server();
+    let id = ws.workspace.servers[0].id.clone();
+    let reports = vec![(
+        StepId::Service,
+        Ok(azul_workspace_core::stalwart_plan::CheckReport {
+            state: Some(azul_workspace_core::stalwart_plan::CheckState::Drift),
+            drift: vec!["unit:/etc/systemd/system/stalwart.service".to_string()],
+            missing: Vec::new(),
+        }),
+    )];
+    let rows = azul_workspace_core::drift::drift_view(&reports, &ws.workspace.servers[0].install);
+    assert_eq!(rows[0].state, azul_workspace_core::drift::RowState::Differs);
+    ws.drift.push(crate::ws::DriftLook { server: id.clone(), at: 1, rows, failed: None });
+    let effects = reduce(&mut ws, Act::KeepStep(id.clone(), StepId::Service));
+    assert!(effects.contains(&Effect::Save));
+    assert_eq!(ws.drift[0].rows[0].state, azul_workspace_core::drift::RowState::Kept);
+    assert!(!ws.workspace.servers[0].install.accepted_for(StepId::Service).is_empty());
+}
+
+#[test]
+fn apply_this_step_runs_one_job_and_check_again_runs_a_look() {
+    let mut ws = with_confirmed_server();
+    let id = ws.workspace.servers[0].id.clone();
+    assert_eq!(jobs(&reduce(&mut ws, Act::ApplyStep(id.clone(), StepId::Firewall))), vec!["apply-step"]);
+    assert_eq!(jobs(&reduce(&mut ws, Act::LookInstall(id))), vec!["look-install"]);
+}

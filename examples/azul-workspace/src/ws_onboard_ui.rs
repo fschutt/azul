@@ -257,6 +257,16 @@ fn blocked(ws: &Ws, page: Page) -> Option<&'static str> {
     match page {
         Page::Goal if ws.workspace.onboarding.goal.is_none() => Some("azworkspace-ob-goal-needed"),
         Page::Key if ws.pending_key.is_none() && ws.workspace.onboarding.server.is_none() => Some("azworkspace-server-needs-key"),
+        Page::Install => {
+            let done = ws
+                .workspace
+                .onboarding
+                .server
+                .as_deref()
+                .and_then(|id| ws.workspace.server(id))
+                .is_some_and(|s| s.install.finished());
+            (!done).then_some("azworkspace-ob-install-needed")
+        }
         Page::Fingerprint => {
             let pinned = ws
                 .workspace
