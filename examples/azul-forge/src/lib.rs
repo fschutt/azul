@@ -12,6 +12,8 @@
 //!   pagination caps, and the classification of a failed answer (401, SSO, rate limit, scope).
 //! - [`accounts`]: the account index (no secrets), the pins and probes, and the grants in the
 //!   shared keyring, refreshed under the entry's lock.
+//! - [`remote_url`] and [`mapping`]: what a git remote names, and which account serves it (one
+//!   function for the app and the git credential helper; never a guess).
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
 //!   run) that keep what GitHub and GitLab each have without loss.
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
@@ -40,7 +42,9 @@ pub mod error;
 pub mod http;
 pub mod limits;
 pub mod link;
+pub mod mapping;
 pub mod model;
+pub mod remote_url;
 pub mod secret;
 #[cfg(any(test, feature = "testing"))]
 pub mod testkit;
