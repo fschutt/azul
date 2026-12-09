@@ -33,7 +33,7 @@ impl Site for HandlerSite {
             headers.push(("content-type".to_string(), call.content_type.clone()));
         }
         let request = Request {
-            method: format!("{:?}", call.method).to_ascii_uppercase(),
+            method: call.method.as_str().to_string(),
             path: path.to_string(),
             query: query.to_string(),
             headers,

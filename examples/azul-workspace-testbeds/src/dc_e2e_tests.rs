@@ -18,7 +18,7 @@ use crate::{
     lab::{Lab, DOMAIN, SERVER_IP},
 };
 
-fn spec() -> MailSpec {
+pub(crate) fn spec() -> MailSpec {
     MailSpec {
         domain: DOMAIN.to_string(),
         server_ip: Some(SERVER_IP.to_string()),

@@ -11,6 +11,9 @@
 //! | [`handler_site`] | a handler of the signer crate's HTTP server (the signing service) behind a host of the virtual network |
 //! | [`browser`] | the user's browser for the provider's page: open, read the forms, press a button |
 //! | [`lab`] | all of the above in one value: DNS server, zones, provider, signing service, network |
+//! | [`loopback`] | an HTTP client over a real socket to the loopback, with names routed to ports |
+//! | [`socket_site`] | a simulator (or the signing service) on a real port of the loopback |
+//! | [`stack`] | the lab with real sockets, and the dev-only file that says where it is |
 
 pub mod browser;
 pub mod cloudflare_sim;
@@ -18,7 +21,10 @@ pub mod dc_sim;
 pub mod dns_server;
 pub mod handler_site;
 pub mod lab;
+pub mod loopback;
 pub mod net;
+pub mod socket_site;
+pub mod stack;
 
 #[cfg(test)]
 mod cloudflare_sim_tests;
@@ -30,3 +36,7 @@ mod dc_sim_tests;
 mod dns_adapter_tests;
 #[cfg(test)]
 mod dns_server_tests;
+#[cfg(test)]
+mod loopback_tests;
+#[cfg(test)]
+mod stack_tests;
