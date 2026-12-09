@@ -2346,13 +2346,12 @@ dependencies = [
 name = "azul-workspace-signer"
 version = "0.1.0"
 dependencies = [
+ "azul-crypto",
  "azul-storage",
  "azul-workspace-core",
  "base64 0.22.1",
- "getrandom 0.2.17",
- "rsa 0.9.10",
  "serde_json",
- "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]

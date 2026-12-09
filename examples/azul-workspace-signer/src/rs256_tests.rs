@@ -63,16 +63,6 @@ fn a_key_size_outside_the_range_is_refused_with_the_numbers() {
 }
 
 #[test]
-fn a_small_key_signs_and_verifies_but_is_not_read_back() {
-    let small = PrivateKey::generate_any(1024).unwrap();
-    assert_eq!(small.bits(), 1024);
-    let signature = small.sign(b"message").unwrap();
-    assert!(small.public().verify(b"message", &signature));
-    assert_eq!(PrivateKey::from_text(&small.to_base64().unwrap()).unwrap_err(), KeyError::TooSmall { bits: 1024 });
-    assert_eq!(PublicKey::from_spki_der(&small.public().to_spki_der().unwrap()).unwrap_err(), KeyError::TooSmall { bits: 1024 });
-}
-
-#[test]
 fn a_key_is_read_from_base64_with_or_without_line_breaks_and_from_pem() {
     let compact = key_one().to_base64().unwrap();
     assert!(!compact.contains("-----") && !compact.contains('\n'));

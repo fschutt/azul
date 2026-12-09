@@ -3,7 +3,7 @@
 
 use crate::{
     dnskey::{parse, records, DnsKeyError, CHUNK, MAX_PARTS},
-    rs256::{base64_encode, Algorithm, KeyError, PrivateKey},
+    rs256::{base64_encode, Algorithm, KeyError},
     throwaway::{key_one, key_two},
 };
 
@@ -91,13 +91,6 @@ fn records_that_are_not_a_whole_key_are_refused_with_the_reason() {
     assert_eq!(parse(&not_base64).unwrap_err(), DnsKeyError::Key(KeyError::Unreadable));
     let not_a_key = vec!["p=1,a=RS256,d=AAAA".to_string()];
     assert_eq!(parse(&not_a_key).unwrap_err(), DnsKeyError::Key(KeyError::Unreadable));
-}
-
-#[test]
-fn a_key_of_fewer_than_2048_bits_in_dns_is_refused() {
-    let small = PrivateKey::generate_any(1024).unwrap();
-    let records = records(&small.public(), Algorithm::RsaSha256).unwrap();
-    assert_eq!(parse(&records).unwrap_err(), DnsKeyError::Key(KeyError::TooSmall { bits: 1024 }));
 }
 
 #[test]

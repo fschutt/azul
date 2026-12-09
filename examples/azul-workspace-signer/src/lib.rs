@@ -8,7 +8,7 @@
 //!
 //! | module | what |
 //! |---|---|
-//! | [`rs256`] | RSA PKCS#1 v1.5 with SHA-256: the one module that touches the RSA crate |
+//! | [`rs256`] | RSA PKCS#1 v1.5 with SHA-256 (`azul_crypto::compat::Rs256Key`): the text forms of a key and its errors |
 //! | [`dnskey`] | the public key as TXT records `p=1,a=RS256,d=...`, and reading them back like a provider does |
 //! | [`policy`] | the allow-list: the form of the query, our three templates, the fixed return address |
 //! | [`limiter`] | a rate limit per client |
@@ -34,6 +34,8 @@ mod dnskey_tests;
 mod http_tests;
 #[cfg(test)]
 mod policy_tests;
+#[cfg(test)]
+mod rs256_fixed_keys_tests;
 #[cfg(test)]
 mod rs256_tests;
 #[cfg(test)]
