@@ -440,7 +440,7 @@ impl<'a> View<'a> {
                         if f.is_empty() {
                             return Some(ty.clone());
                         }
-                        return self.field_or_method_type(ty, f, true).or_else(|| Some(ty.clone()).filter(|_| matches!(f.as_str(), "new" | "default" | "from" | "with" | "build")));
+                        return self.field_or_method_type(ty, f, true).or_else(|| if matches!(f.as_str(), "new" | "default" | "from" | "with" | "build") { Some(ty.clone()) } else { None });
                     }
                     return None;
                 }

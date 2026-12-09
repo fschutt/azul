@@ -190,7 +190,7 @@ pub fn parse_prefix(text: &str) -> Result<(Json, usize), JsonError> {
 /// `{` (after spaces). Empty lines and other lines are skipped, but they count in the index.
 pub fn parse_lines(text: &str) -> impl Iterator<Item = (usize, Result<Json, JsonError>)> + '_ {
     text.split('\n').enumerate().filter_map(|(index, line)| {
-        let line = line.trim_start_matches(|c| c == ' ' || c == '\t' || c == '\r');
+        let line = line.trim_start_matches([' ', '\t', '\r']);
         if line.starts_with('{') {
             Some((index, parse(line)))
         } else {

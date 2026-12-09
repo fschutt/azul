@@ -169,8 +169,8 @@ fn update_file_adds_a_new_file_and_removes_a_deleted_one() {
     assert_eq!(names(&ix, 0), vec!["a.rs:a"]);
     // the name map follows the files
     let key = name_key(b"b");
-    assert!(ix.roots[0].by_name.get(&key).is_none());
-    assert!(ix.roots[0].by_name.get(&name_key(b"a")).is_some());
+    assert!(!ix.roots[0].by_name.contains_key(&key));
+    assert!(ix.roots[0].by_name.contains_key(&name_key(b"a")));
 }
 
 #[test]

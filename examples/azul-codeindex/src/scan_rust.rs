@@ -96,7 +96,7 @@ struct P<'a> {
     item_cap_hit: bool,
 }
 
-const ITEM_KW: &[&[u8]] = &[
+static ITEM_KW: &[&[u8]] = &[
     b"fn", b"pub", b"impl", b"struct", b"enum", b"trait", b"mod", b"use", b"const", b"static", b"type", b"extern",
     b"unsafe", b"macro_rules",
 ];
@@ -141,7 +141,7 @@ impl<'a> P<'a> {
         match t.kind {
             T::Ident => {
                 let w = self.text(i);
-                ITEM_KW.iter().any(|k| *k == w)
+                ITEM_KW.contains(&w)
             }
             T::Punct => t.ch == b'#' && self.p(i + 1, b'['),
             _ => false,
@@ -390,6 +390,7 @@ impl<'a> P<'a> {
 
     /// Pushes an item whose first token is `first_tok` (the visibility or the keyword) and whose
     /// name token is `name_tok`. `end` and `sig_end` are set later by `finish`.
+    #[allow(clippy::too_many_arguments)]
     fn push(&mut self, kind: Kind, pre: &Pre, vis: u8, flags: u16, name_tok: Option<usize>, first_tok: usize, parent: u32) -> Option<usize> {
         if !self.can_push() {
             return None;
@@ -624,7 +625,7 @@ impl<'a> P<'a> {
         match t.kind {
             T::Ident => {
                 let w = self.text(i);
-                ITEM_KW.iter().any(|k| *k == w)
+                ITEM_KW.contains(&w)
             }
             T::Punct => t.ch == b'#' && self.p(i + 1, b'['),
             _ => false,
@@ -696,7 +697,7 @@ impl<'a> P<'a> {
 
     /// Reads the tokens from `k` to the first token at the top level that is one of the
     /// terminators `;` `{` `}` or a recovery point, skipping groups and generics. Returns its index.
-    fn to_body_or_end(&mut self, mut k: usize) -> usize {
+    fn find_body_or_end(&mut self, mut k: usize) -> usize {
         while k < self.n {
             if self.p(k, b'{') || self.p(k, b';') || self.p(k, b'}') {
                 return k;
@@ -846,12 +847,12 @@ impl<'a> P<'a> {
         }
         if k < self.n && self.t[k].kind == T::Arrow {
             let a = k + 1;
-            let z = self.to_ret_end(a);
+            let z = self.find_ret_end(a);
             let ret = self.base_name(a, z);
             self.out.items[idx].extra = ret;
             k = z;
         }
-        let k = self.to_body_or_end(k);
+        let k = self.find_body_or_end(k);
         let start_in_body = self.in_body;
         if self.p(k, b'{') {
             self.out.items[idx].flags |= F_HAS_BODY;
@@ -873,7 +874,7 @@ impl<'a> P<'a> {
     }
 
     /// The end of a return type: `{`, `;`, `where`, or a recovery point at the top level.
-    fn to_ret_end(&mut self, mut k: usize) -> usize {
+    fn find_ret_end(&mut self, mut k: usize) -> usize {
         while k < self.n {
             if self.p(k, b'{') || self.p(k, b';') || self.p(k, b'}') || self.kw(k, b"where") {
                 return k;
@@ -991,6 +992,7 @@ impl<'a> P<'a> {
         result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn parse_struct(&mut self, pre: &Pre, vis: u8, flags: u16, first_tok: usize, kwi: usize, parent: u32, kind: Kind) -> usize {
         let name_i = kwi + 1;
         if name_i >= self.n || self.t[name_i].kind != T::Ident {
@@ -1009,7 +1011,7 @@ impl<'a> P<'a> {
             let (after, closed) = self.group_inner(k);
             self.fields(k + 1, if closed { after - 1 } else { after }, idx as u32, true, vis);
             let mut z = after;
-            let w = self.to_body_or_end(z);
+            let w = self.find_body_or_end(z);
             if self.p(w, b';') {
                 z = w + 1;
             } else {
@@ -1022,7 +1024,7 @@ impl<'a> P<'a> {
             self.finish(idx, z.saturating_sub(1).max(kwi), sig);
             return z;
         }
-        let k = self.to_body_or_end(k);
+        let k = self.find_body_or_end(k);
         if self.p(k, b'{') {
             let (after, closed) = self.group_inner(k);
             self.fields(k + 1, if closed { after - 1 } else { after }, idx as u32, false, vis);
@@ -1115,7 +1117,7 @@ impl<'a> P<'a> {
         if self.p(k, b'<') {
             k = self.skip_angle(k);
         }
-        let k = self.to_body_or_end(k);
+        let k = self.find_body_or_end(k);
         if !self.p(k, b'{') {
             let after = if self.p(k, b';') { k + 1 } else { k };
             self.finish(idx, after.saturating_sub(1).max(kwi), k);
@@ -1192,7 +1194,7 @@ impl<'a> P<'a> {
         if self.p(k, b'<') {
             k = self.skip_angle(k);
         }
-        let k = self.to_body_or_end(k);
+        let k = self.find_body_or_end(k);
         if self.p(k, b'{') {
             let after = self.items_until(k + 1, true, idx as u32);
             self.out.items[idx].flags |= F_HAS_BODY;
@@ -1267,7 +1269,7 @@ impl<'a> P<'a> {
         self.out.items[idx].extra = ty;
         self.out.items[idx].extra2 = tr;
         self.out.items[idx].name = ty;
-        let k = self.to_body_or_end(m);
+        let k = self.find_body_or_end(m);
         if self.p(k, b'{') {
             let after = self.items_until(k + 1, true, idx as u32);
             self.out.items[idx].flags |= F_HAS_BODY;
@@ -1345,7 +1347,7 @@ impl<'a> P<'a> {
             k += 1;
         }
         if let Some(e) = eq {
-            let z = self.to_ret_end(e + 1);
+            let z = self.find_ret_end(e + 1);
             let ty = self.base_name(e + 1, z);
             self.out.items[idx].extra = ty;
         }
@@ -1457,7 +1459,7 @@ impl<'a> P<'a> {
             };
             let crate_name = self.name_id(name_i);
             self.out.items[idx].extra = crate_name;
-            let k = self.to_body_or_end(k);
+            let k = self.find_body_or_end(k);
             let after = if self.p(k, b';') { k + 1 } else { k };
             self.finish(idx, after.saturating_sub(1).max(kwi), k);
             return after;

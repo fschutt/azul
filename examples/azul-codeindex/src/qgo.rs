@@ -33,10 +33,8 @@ impl<'a> View<'a> {
         let o = off as u32;
         let mut fn_item = None;
         for (i, it) in s.items.iter().enumerate() {
-            if it.start <= o && o <= it.end {
-                if matches!(it.kind, Kind::Fn | Kind::Method) {
-                    fn_item = Some(i as u32);
-                }
+            if it.start <= o && o <= it.end && matches!(it.kind, Kind::Fn | Kind::Method) {
+                fn_item = Some(i as u32);
             }
         }
         let root = self.cur_root.unwrap_or(0) as u32;

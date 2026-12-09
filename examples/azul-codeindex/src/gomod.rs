@@ -272,7 +272,7 @@ pub fn build(manifests: &[FileEntry], files: &[FileRec]) -> GoMeta {
         }
     }
     for m in meta.modules.iter_mut() {
-        m.in_work = work_dirs.iter().any(|d| *d == m.dir);
+        m.in_work = work_dirs.contains(&m.dir);
     }
     meta.work_uses = work;
     // deepest module first, so a file finds its own module

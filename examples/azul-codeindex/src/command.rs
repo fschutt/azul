@@ -338,7 +338,7 @@ fn go_run_pattern(name: &str) -> String {
 
 /// The package pattern of the folder of a file: `pkg/a_test.go` gives `./pkg`.
 fn go_dir_pattern(path: &str) -> String {
-    match path.rfind(|c| c == '/' || c == '\\') {
+    match path.rfind(['/', '\\']) {
         None => ".".to_owned(),
         Some(0) => "/".to_owned(),
         Some(i) => {

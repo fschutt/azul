@@ -256,7 +256,7 @@ pub fn targets_from_metadata(text: &str, root: &Path) -> JsonTargets {
             let Ok(srel) = Path::new(src).strip_prefix(root) else { continue };
             let Some(srel) = srel.to_str() else { continue };
             let kinds: Vec<&str> = t.get_arr("kind").unwrap_or(&[]).iter().filter_map(|k| k.as_str()).collect();
-            let has = |k: &str| kinds.iter().any(|x| *x == k);
+            let has = |k: &str| kinds.contains(&k);
             let kind = if has("bin") {
                 TargetKind::Bin
             } else if has("example") {

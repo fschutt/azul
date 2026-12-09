@@ -169,9 +169,9 @@ impl Index {
                         // the matching close of the call
                         let mut depth = 0i32;
                         let mut close = None;
-                        for j in k + 1..b {
-                            if cx.toks[j].kind == T::Punct {
-                                match cx.toks[j].ch {
+                        for (j, tj) in cx.toks.iter().enumerate().take(b).skip(k + 1) {
+                            if tj.kind == T::Punct {
+                                match tj.ch {
                                     b'(' | b'[' | b'{' => depth += 1,
                                     b')' | b']' | b'}' => {
                                         depth -= 1;

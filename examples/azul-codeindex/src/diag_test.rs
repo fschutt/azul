@@ -706,7 +706,7 @@ fn garbage_lines_never_panic() {
             let len = (rng.next() % 120) as usize;
             let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
             let line = String::from_utf8_lossy(&bytes);
-            let _ = p.push_line(&line, rng.next() % 2 == 0);
+            let _ = p.push_line(&line, rng.next() & 1 == 0);
         }
         assert!(matches!(p.finish(Some(1)).last(), Some(Event::Done { .. })));
     }
@@ -1140,7 +1140,7 @@ fn cargo_test_garbage_never_panics() {
             let len = (rng.next() % 120) as usize;
             let bytes: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
             let line = String::from_utf8_lossy(&bytes);
-            let _ = p.push_line(&line, rng.next() % 2 == 0);
+            let _ = p.push_line(&line, rng.next() & 1 == 0);
         }
         assert!(matches!(p.finish(Some(1)).last(), Some(Event::Done { .. })));
     }
@@ -1159,7 +1159,7 @@ fn cargo_test_lines_made_of_the_right_pieces_never_panic() {
         for _ in 0..1500 {
             let n = (rng.next() % 9) as usize;
             let line: String = (0..n).map(|_| pieces[(rng.next() % pieces.len() as u64) as usize]).collect();
-            let _ = p.push_line(&line, rng.next() % 2 == 0);
+            let _ = p.push_line(&line, rng.next() & 1 == 0);
         }
         assert!(matches!(p.finish(None).last(), Some(Event::Done { .. })));
     }

@@ -31,8 +31,8 @@ fn is_upper(s: &str) -> bool {
     s.as_bytes().first().map(|b| b.is_ascii_uppercase()).unwrap_or(false)
 }
 
-const WRAPPERS: [&str; 9] = ["Box", "Rc", "Arc", "RefCell", "Cell", "Mutex", "RwLock", "Cow", "Pin"];
-const RUST_KW: [&str; 12] = ["mut", "ref", "box", "dyn", "impl", "as", "in", "if", "let", "self", "Self", "crate"];
+static WRAPPERS: [&str; 9] = ["Box", "Rc", "Arc", "RefCell", "Cell", "Mutex", "RwLock", "Cow", "Pin"];
+static RUST_KW: [&str; 12] = ["mut", "ref", "box", "dyn", "impl", "as", "in", "if", "let", "self", "Self", "crate"];
 
 /// The base name of the type that starts at token `i` (up to `stop`): references, `mut`, lifetimes
 /// and the wrappers are skipped, a path gives its last segment. Empty when nothing is said.
@@ -367,8 +367,7 @@ fn param_of(src: &[u8], toks: &[Tok], a: usize, b: usize, self_ty: &str, out: &m
     // pattern ':' type
     let mut colon = None;
     let mut depth = 0i32;
-    for k in a..b {
-        let tk = &toks[k];
+    for (k, tk) in toks.iter().enumerate().take(b).skip(a) {
         if tk.kind == T::Punct {
             let (o, c) = open_close(tk.ch);
             if o {

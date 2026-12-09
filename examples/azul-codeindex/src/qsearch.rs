@@ -5,7 +5,7 @@ pub fn fuzzy_score(name: &[u8], query: &[u8]) -> u32 {
     if query.is_empty() || name.is_empty() || query.len() > name.len() {
         return 0;
     }
-    let eq = |a: u8, b: u8| a.to_ascii_lowercase() == b.to_ascii_lowercase();
+    let eq = |a: u8, b: u8| a.eq_ignore_ascii_case(&b);
     if name.len() == query.len() && name.iter().zip(query).all(|(a, b)| eq(*a, *b)) {
         return if name == query { 405 } else { 400 };
     }

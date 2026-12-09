@@ -69,7 +69,7 @@ fn check_file(path: &str, src: &[u8], f: &FileScan) {
     }
     for u in &f.uses {
         assert!(u.start <= u.end && u.end as usize <= src.len(), "{}: use span", path);
-        assert!(f.strings.get(u.path).len() > 0, "{}: empty use path", path);
+        assert!(!f.strings.get(u.path).is_empty(), "{}: empty use path", path);
     }
 }
 

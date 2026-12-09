@@ -1110,17 +1110,8 @@ fn split_old_panic(text: &str) -> Option<(&str, &str, u32, u32)> {
 
 /// The header of a plain rustc diagnostic: `error[E0308]: message`, `warning: message`.
 fn parse_rustc_header(line: &str) -> Option<(Severity, &str, &str)> {
-    let (severity, rest) = if let Some(r) = line.strip_prefix("error") {
-        (Severity::Error, r)
-    } else if let Some(r) = line.strip_prefix("warning") {
-        (Severity::Warning, r)
-    } else if let Some(r) = line.strip_prefix("note") {
-        (Severity::Note, r)
-    } else if let Some(r) = line.strip_prefix("help") {
-        (Severity::Help, r)
-    } else {
-        return None;
-    };
+    static HEADERS: [(&str, Severity); 4] = [("error", Severity::Error), ("warning", Severity::Warning), ("note", Severity::Note), ("help", Severity::Help)];
+    let (severity, rest) = HEADERS.iter().find_map(|(word, sev)| line.strip_prefix(word).map(|r| (*sev, r)))?;
     let (code, rest) = match rest.strip_prefix('[') {
         Some(r) => {
             let end = r.find(']')?;

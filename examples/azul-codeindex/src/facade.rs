@@ -13,6 +13,9 @@ use crate::query::*;
 use crate::tok::T;
 
 /// What a text file read for a query looks like: the bytes of files other than the buffer.
+/// The hits of one file: root, file, and (line, column) of each token.
+type FileHits = (u32, u32, Vec<(u32, u32)>);
+
 struct Texts<'a> {
     cur: &'a str,
     max: u64,
@@ -189,7 +192,7 @@ impl Index {
                         let sc = if it.has(F_CFG_TEST) || test_file { sc.saturating_sub(30) } else { sc };
                         local.push((sc, *ri, *fi, ii));
                         if local.len() > limit * 16 {
-                            local.sort_by(|a, b| b.0.cmp(&a.0));
+                            local.sort_by_key(|x| std::cmp::Reverse(x.0));
                             local.truncate(limit * 4);
                         }
                     }
@@ -362,10 +365,10 @@ impl Index {
         // in batches: stop when the limit is reached; the nearest files come first
         let threads = self.opts.thread_count().clamp(1, 8);
         let batch = if inputs.len() > 24 { (threads * 8).max(8) } else { inputs.len().max(1) };
-        let mut results: Vec<(u32, u32, Vec<(u32, u32)>)> = Vec::new();
+        let mut results: Vec<FileHits> = Vec::new();
         let mut counted = 0usize;
         for part in inputs.chunks(batch) {
-            let mut got: Vec<(u32, u32, Vec<(u32, u32)>)> = if part.len() > 8 && threads > 1 {
+            let mut got: Vec<FileHits> = if part.len() > 8 && threads > 1 {
                 let chunk = part.len().div_ceil(threads).max(1);
                 std::thread::scope(|sc| {
                     let hs: Vec<_> = part
