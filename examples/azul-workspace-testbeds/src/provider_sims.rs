@@ -957,8 +957,8 @@ impl ProviderSim {
 
     // ---- Hostinger -----------------------------------------------------------------------------
 
-    /// The sets of a `PUT` or `validate` body as `(name, type, ttl, values)`, or the reason it is refused.
-    fn hostinger_body(body: &Value) -> Result<Vec<(String, String, u32, Vec<String>)>, String> {
+    /// The sets of a `PUT` or `validate` body, or the reason it is refused.
+    fn hostinger_body(body: &Value) -> Result<Vec<Set>, String> {
         let zone = body.get("zone").and_then(Value::as_array).ok_or_else(|| "The zone field is required.".to_string())?;
         let mut out = Vec::new();
         for item in zone {
@@ -972,7 +972,7 @@ impl ProviderSim {
             if let Some(problem) = set_problem(60, &kind, ttl, &values) {
                 return Err(problem);
             }
-            out.push((name, kind, ttl_of(ttl), values));
+            out.push(Set { name, kind, ttl: ttl_of(ttl), values });
         }
         Ok(out)
     }
@@ -1013,7 +1013,7 @@ impl ProviderSim {
                     return reply;
                 }
                 let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(true);
-                for (name, kind, ttl, values) in sets {
+                for Set { name, kind, ttl, values } in sets {
                     if overwrite {
                         s.rows.retain(|r| !(r.zone == *zone && r.name == name && r.kind == kind));
                     } else {
