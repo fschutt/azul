@@ -49,8 +49,8 @@ Cards (Stripe's documented test cards, https://docs.stripe.com/testing, read 202
 `4242 4242 4242 4242`, `5555 5555 5555 4444`, `3782 822463 10005` and the country cards pay;
 `4000 0000 0000 0002` (declined), `...9995` (insufficient funds), `...0069` (expired), `...0127`
 (wrong CVC), `...0119` (processing error), `4242 4242 4242 4241` (incorrect number) are declined
-with Stripe's messages; `4000 0025 0000 3155`, `4000 0027 6000 3184` ask for 3-D Secure;
-`4000 0000 0000 0259` is paid and then disputed.
+with Stripe's messages; the cards of "Strong customer authentication" below ask for 3-D Secure
+or decline in the ways Stripe documents; `4000 0000 0000 0259` is paid and then disputed.
 
 IBANs: `DE89 3704 0044 0532 0130 00`, `AT61 1904 3002 3457 3201` are collected;
 `AT86 1904 3002 3547 3202`, `DE91 1000 0000 0123 4567 89` are returned; `AT59 1904 3002 3547 3203`
@@ -118,7 +118,10 @@ every body (default `ebanx_sandbox_key`) and answers with HTTP 200 and its own
 `POST /_dev/switch {"name": ...}` makes the next card decline (`decline_next`), ask for 3-D
 Secure (`three_ds_next`), the next debit come back (`return_next_debit`), the next payment be
 charged back (`chargeback_next`), the next webhook be dropped (`drop_next_webhook`) or sent twice
-(`duplicate_next_webhook`). `POST /_dev/hang {"prefix": "/stripe/v1/", "secs": 60}` leaves the next request under the prefix
+(`duplicate_next_webhook`), the next recurring charge ask its payer (`auth_required_next_renewal`)
+or the next webhook leave with a wrong signature (`bad_signature_next`). `POST /_dev/replay
+{"times": N}` sends the last correctly signed webhook again, byte for byte, with its first
+signature (a recorded message sent again; at most 10 wait for a tick). `POST /_dev/hang {"prefix": "/stripe/v1/", "secs": 60}` leaves the next request under the prefix
 unanswered for that long (a provider that hangs: the token server gives it up after its own timeout).
 `POST /_dev/drop {"count": N}` loses the next N webhooks, `POST /_dev/drop {"id": "cs_..."}` every
 webhook that names the id (a payment's, a checkout session's, a mandate's) until `/_dev/reset`:
@@ -128,6 +131,78 @@ all of a payment's events lost, which only a reconcile against the provider find
 `GET /_dev/state` shows the objects' outcomes and the webhook log, `GET /_dev/keys` each
 provider's API address and test keys (what a backend is configured with). A webhook the backend does
 not answer with 2xx is sent again, at most five times.
+
+### Strong customer authentication (3-D Secure)
+
+The Stripe-shaped checkout takes `payment_method_options[card][request_three_d_secure]`. The
+values are `automatic`, `any` and `challenge`. It is a card option. Any other value is refused
+with `parameter_invalid`. So is the option on a debit. The session keeps the value and shows it
+back.
+
+A one-off payment asks the payer on the 3-D Secure page in two cases. The card needs it. Or the
+card supports 3-D Secure and the option is `any` or `challenge`.
+
+A plan is subscription mode with a free first month. It saves the card. A card that needs
+authentication shows a step with a SetupIntent (`seti_...`). No payment is made and no
+`payment_intent.*` event is sent. When the payer completes the step, the plan starts. When the
+payer fails it, nothing starts and the session stays open.
+
+A renewal is made without the payer. When the issuer wants the payer anyway, the sandbox does
+what Stripe documents: the PaymentIntent is `requires_action`, the invoice stays `open` with a
+`hosted_invoice_url`, the subscription is `past_due`, and three webhooks follow:
+`payment_intent.requires_action`, `invoice.payment_action_required` and `invoice.payment_failed`.
+The invoice's page (`/stripe/i/in_...`) is the hosted invoice page: Complete pays the invoice (the
+charge, `payment_intent.succeeded` and `invoice.paid` of the same invoice, the plan active again),
+Fail sends `payment_intent.payment_failed` with `last_payment_error.code` =
+`authentication_required` and leaves the invoice open. A second Complete changes nothing. A plan
+that waits is not charged again. `GET /v1/invoices/{id}` still gives the page.
+
+A backend that asks follows the links Stripe documents. `GET /v1/subscriptions/{id}` gives the
+`status` and the id of the `latest_invoice`. The invoice carries its `payments`, and each payment
+names its PaymentIntent. The PaymentIntent gives its `status` and its `last_payment_error`.
+
+The cards (https://docs.stripe.com/testing, read 2026-12-09):
+
+| Card | What the sandbox does (what the page says) |
+|---|---|
+| `4000 0025 0000 3155` | Asks the payer present. Once set up by a plan's checkout it renews without the payer ("authentication only if not set up"). |
+| `4000 0027 6000 3184` | Asks the payer present, and every renewal asks the payer again ("always authenticate"). |
+| `4000 0038 0000 0446` | Asks the payer present; renewals succeed ("already set up"). |
+| `4000 0082 6000 3178` | A one-off payment asks, then is declined with `insufficient_funds`; a plan's renewals are declined with it ("insufficient funds"). |
+| `4000 0000 0000 3220`, `4000 0084 0000 0027` | Authentication must be completed ("3DS required, OK"). |
+| `4000 0084 0000 1629` | Authentication is required, then the payment is declined with `card_declined`. |
+| `4000 0084 0000 1280` | The 3-D Secure lookup fails: declined with `card_declined`, no step. |
+| `4000 0000 0000 3055` | Supported, not required: the payer is asked only when the option is `any` or `challenge`. |
+| `4000 0000 3220 0000` | Required and frictionless: succeeds without a prompt. |
+| `4000 0000 0000 0341` | Attaching works, charging fails: a plan with a free month starts, its renewals are declined (`card_declined`, `generic_decline`). |
+
+The renewal events and the hosted invoice page follow Stripe's pages on subscription webhooks
+(https://docs.stripe.com/billing/subscriptions/webhooks) and on the hosted invoice page
+(https://docs.stripe.com/invoicing/hosted-invoice-page), read 2026-12-09. The webhook signature,
+its five-minute tolerance and the dedupe by event id follow https://docs.stripe.com/webhooks,
+read 2026-12-09.
+
+Known deviations from the real service (the real one wins when they differ):
+
+- The sandbox decides by the card number alone. Stripe also lets Radar rules, the issuer's
+  frictionless flow and the customer's history decide.
+- Which events a real renewal sends, and in which order, can differ from the sandbox's three. A
+  backend must work with any subset in any order.
+- The sandbox never retries a failed renewal and never cancels a plan that stays unpaid.
+  Stripe's retry schedule and what it does at its end are settings of the merchant's account.
+- A SetupIntent that fails sends no `setup_intent.*` event. The sandbox's plan step does not
+  show one.
+- The hosted invoice page is a test page (the real one is Stripe's, at `invoice.stripe.com`, and
+  its URL is not on the sandbox). A backend must treat the URL as given and never build it.
+- `4000 0084 0000 1629` is declined after the step for a plan's renewal too, and `4000 0000 0000
+  0341` is declined also in a one-off payment. The pages speak of payments and of charging a
+  Customer; the decline code of these two is the sandbox's choice (`generic_decline`).
+- The page of `4000 0082 6000 3178` declines a one-off payment after the step. Whether a real
+  SetupIntent with this card succeeds is not on the page; the sandbox lets it succeed.
+- The 3-D Secure step is one page with two buttons, not an issuer's page.
+- `latest_invoice` is always the invoice's id. Stripe expands it only when `expand[]` asks. An
+  invoice always carries its `payments`. Stripe adds them only for `expand[]=payments`. A backend
+  that sends the expand parameter works in both.
 
 ### The pages in a browser
 
