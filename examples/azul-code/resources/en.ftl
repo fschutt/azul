@@ -370,6 +370,7 @@ azcode-nav-complete-word = Complete Word
 azcode-nav-item-start = Go to Start of Item
 azcode-nav-item-end = Go to End of Item
 azcode-nav-test-at-caret = Test: Function at Caret
+azcode-nav-test-package = Test: Package of this File
 azcode-nav-definitions = Definitions: pick one to go to
 azcode-nav-outline = Go to a symbol of this file
 azcode-nav-usages = Usages: pick one to go to

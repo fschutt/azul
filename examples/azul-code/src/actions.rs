@@ -255,7 +255,7 @@ impl Action {
             Action::KeyboardShortcuts | Action::About => "azcode-menu-help",
             Action::Text(command) if command.is_motion() => "azcode-menu-go",
             Action::Nav(NavCommand::CompleteWord) => "azcode-menu-edit",
-            Action::Nav(NavCommand::TestAtCaret) => "azcode-category-compile",
+            Action::Nav(NavCommand::TestAtCaret | NavCommand::TestPackage) => "azcode-category-compile",
             Action::Nav(_) => "azcode-menu-go",
             Action::Text(_)
             | Action::SetMark
@@ -310,7 +310,7 @@ impl Action {
             Action::Nav(NavCommand::NavigateBack) => "Ctrl+-",
             Action::Nav(NavCommand::CompleteWord) => "Alt+/",
             Action::Nav(NavCommand::ShowHover) => "Mod+K Mod+I",
-            Action::Nav(NavCommand::ItemStart | NavCommand::ItemEnd | NavCommand::TestAtCaret) => "",
+            Action::Nav(NavCommand::ItemStart | NavCommand::ItemEnd | NavCommand::TestAtCaret | NavCommand::TestPackage) => "",
             Action::Pane(PaneCommand::SplitRight) => "Mod+\\",
             Action::Pane(_) => "",
             Action::OpenFile

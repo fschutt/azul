@@ -273,6 +273,7 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Ctrl+C Ctrl+T", "cargo-test"),
     ("Ctrl+C Ctrl+M", "cargo-fmt"),
     ("Ctrl+C Ctrl+F", "test-at-caret"),
+    ("Ctrl+C Ctrl+P", "test-package"),
     ("Ctrl+C Ctrl+Shift+F", "format-file"),
     ("Ctrl+C Ctrl+E", "cargo-bench"),
     ("Ctrl+C Ctrl+D", "cargo-doc"),
