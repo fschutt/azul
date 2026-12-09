@@ -141,6 +141,7 @@ dependencies = [
  "azcloud-kit",
  "azul-appkit",
  "azul-dll",
+ "azul-localai",
  "azul-mail-core",
  "azul-pim",
  "azul-storage",

@@ -79,6 +79,7 @@ pub use azmail_core::{
     message, mutf7, oauth, pending_code, pop3, relay, rules, search, send, spam, store, submit, thread,
 };
 
+pub mod ai_run;
 pub mod azlin_sync;
 pub mod categorize;
 pub mod compose;
