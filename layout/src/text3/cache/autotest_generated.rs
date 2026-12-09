@@ -3953,7 +3953,6 @@
             assert!(m.get_font_chain_cache().is_empty());
             assert!(m.get_loaded_fonts().is_empty());
             assert!(m.get_loaded_font_ids().is_empty());
-            assert!(m.registry.is_none());
             assert_eq!(m.last_resolved_font_stacks_sig, None);
             assert!(m.get_font_by_hash(0).is_none());
             assert!(m.get_embedded_font_by_hash(u64::MAX).is_none());
@@ -4125,7 +4124,6 @@
         assert!(ctx.font_chain_cache.is_empty());
         assert!(ctx.embedded_fonts.is_empty());
         assert!(ctx.font_hash_to_families.is_empty());
-        assert!(ctx.registry.is_none());
         assert!(ctx.parsed_fonts.lock().unwrap().is_empty());
 
         // Warming an empty chain set must be a no-op (and must not hit the disk).
@@ -4134,7 +4132,6 @@
 
         let mgr = ctx.to_font_manager();
         assert!(mgr.get_font_chain_cache().is_empty());
-        assert!(mgr.registry.is_none());
         assert_eq!(mgr.last_resolved_font_stacks_sig, None);
         assert!(
             Arc::ptr_eq(&mgr.parsed_fonts, &ctx.parsed_fonts),

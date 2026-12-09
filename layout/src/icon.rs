@@ -1252,11 +1252,16 @@ pub fn register_embedded_material_icons(
     use crate::{font::parsed::ParsedFont, parsed_font_to_font_ref};
 
     let mut warnings = Vec::new();
-    let Some(parsed_font) = ParsedFont::from_bytes(font_bytes, 0, &mut warnings) else {
+    let parsed_font = {
+        let _span = crate::probe::Probe::span("icons_font_parse");
+        ParsedFont::from_bytes(font_bytes, 0, &mut warnings)
+    };
+    let Some(parsed_font) = parsed_font else {
         return false;
     };
 
     let font_ref = parsed_font_to_font_ref(parsed_font);
+    let _span = crate::probe::Probe::span("icons_register");
     register_material_icons(provider, &font_ref);
 
     true

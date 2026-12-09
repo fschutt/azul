@@ -99,6 +99,28 @@ fn managers_share_registered_fonts_only_when_they_are_given_the_same_ones() {
     assert!(taker.memory_families.contains_key(&norm), "given the registry afterwards");
 }
 
+/// The coverage a face is registered with is kept sorted and disjoint, whatever order the caller listed it in: the chains ask a
+/// face's ranges with a binary search (`prune_chain_to_used_chars`, `faces_covering`), which an unsorted list would answer wrongly.
+#[test]
+fn the_coverage_of_a_registered_face_is_sorted_and_disjoint_however_it_was_given() {
+    let bytes = &crate::text3::ui_fonts::bundled_ui_fonts()[0].bytes;
+    let mut fonts = Manager::new(FcFontCache::default()).expect("a manager");
+    let range = |start, end| UnicodeRange { start, end };
+    // Out of order, overlapping and touching.
+    let given = vec![range(0x4E00, 0x4E10), range(0x41, 0x5A), range(0x4E08, 0x4E20), range(0x5B, 0x5B), range(0x61, 0x7A)];
+    fonts.register_named_font("Azul Unsorted Coverage", bytes, given);
+    let norm = rust_fontconfig::utils::normalize_family_name("Azul Unsorted Coverage");
+    let faces = fonts.memory_families.get(&norm).expect("the family is registered");
+    assert_eq!(
+        faces[0].font_match.unicode_ranges,
+        vec![range(0x41, 0x5B), range(0x61, 0x7A), range(0x4E00, 0x4E20)],
+        "sorted, the touching ones joined, the overlapping ones one"
+    );
+    for (cp, drawn) in [(0x41, true), (0x5B, true), (0x5C, false), (0x61, true), (0x7B, false), (0x4E15, true), (0x4E21, false)] {
+        assert_eq!(rust_fontconfig::fallback::covers(&faces[0].font_match.unicode_ranges, cp), drawn, "U+{cp:04X}");
+    }
+}
+
 /// A8-12: asking again for the stack asked last builds no chain key, a
 /// change of stack builds the new one's, and the key handed out is always
 /// `FontChainKey::from_selectors` of the selectors asked. The memo is the manager's own: a

@@ -745,17 +745,14 @@ pub fn run(
         }
 
         if let Some(tray) = tray {
-            // Share the app-level `font_manager` pools via `clone_shared()` and wait on `wait_for_fonts`
-            // so tray/icon shaping has a warm `fc_cache` even before any window lays out.
+            // Share the app-level `font_manager` pools via `clone_shared()`. The tray's picture waits for
+            // the scan only where it needs a face from the system (its manager's gate), not before the
+            // event loop.
             let own = font_manager.as_ref().map(|fm| {
                 let mut fm = fm.clone_shared();
                 if let Some(reg) = font_registry.as_ref() {
-                    let stacks = rust_fontconfig::config::tokenize_common_families(
-                        rust_fontconfig::OperatingSystem::current(),
-                    );
-                    // Loaded, not resolved: the tray's layout resolves its own chains.
-                    reg.wait_for_fonts(&stacks);
                     fm.replace_fc_cache(reg.shared_cache());
+                    fm.system_fonts_gate = Some(crate::desktop::shell2::common::layout::registry_gate(reg));
                 }
                 fm
             });
@@ -2161,11 +2158,8 @@ fn run_linux_windows(
         let own = resources.font_manager.as_ref().map(|fm| {
             let mut fm = fm.clone_shared();
             if let Some(reg) = resources.font_registry.as_ref() {
-                let stacks = rust_fontconfig::config::tokenize_common_families(
-                    rust_fontconfig::OperatingSystem::current(),
-                );
-                reg.request_fonts(&stacks);
                 fm.replace_fc_cache(reg.shared_cache());
+                fm.system_fonts_gate = Some(crate::desktop::shell2::common::layout::registry_gate(reg));
             }
             fm
         });
@@ -2677,17 +2671,14 @@ pub fn run_tray_only(
         headless.share_registered_fonts(&font_manager.registered_fonts);
     }
 
-    // Same warm-then-install as the windowed path: the registry scans on
-    // background threads, so block on the fonts this icon needs rather than
-    // shaping against a half-built cache and drawing a tofu box.
+    // Same as the windowed path: the registry scans on background threads, and the icon's picture waits
+    // for it where it needs a face from the system, through its manager's gate, rather than shaping
+    // against a half-built cache and drawing a tofu box.
     let own = font_manager.as_ref().map(|fm| {
         let mut fm = fm.clone_shared();
         if let Some(reg) = font_registry.as_ref() {
-            let stacks = rust_fontconfig::config::tokenize_common_families(
-                rust_fontconfig::OperatingSystem::current(),
-            );
-            reg.request_fonts(&stacks);
             fm.replace_fc_cache(reg.shared_cache());
+            fm.system_fonts_gate = Some(crate::desktop::shell2::common::layout::registry_gate(reg));
         }
         fm
     });

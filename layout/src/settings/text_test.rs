@@ -24,7 +24,6 @@ fn the_default_is_the_shipped_behaviour() {
     assert!(d.subpixel, "glyphs are placed at sub-pixel positions");
     assert!(!d.trace_paginate);
     assert!(!d.trace_text);
-    assert!(!d.trace_font_resolve);
     assert!(!d.trace_font_gc);
     assert!(!d.trace_font_fallback);
     assert!(!d.skip_restamp);
@@ -48,14 +47,6 @@ fn a_trace_or_the_negative_control_is_on_when_its_variable_is_set_to_anything() 
                 ..TextSettings::default()
             },
             "TEXTDBG={value:?}"
-        );
-        assert_eq!(
-            with("AZ_FAST_RESOLVE_DEBUG", value),
-            TextSettings {
-                trace_font_resolve: true,
-                ..TextSettings::default()
-            },
-            "AZ_FAST_RESOLVE_DEBUG={value:?}"
         );
         assert_eq!(
             with("AZ_FONT_GC_TRACE", value),

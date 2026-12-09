@@ -20,6 +20,7 @@ use std::{
 use azul_core::{dom::Dom, styled_dom::StyledDom};
 use azul_css::props::basic::PhysicalSize;
 use azul_layout::{
+    cpurender::{render_component_preview, ComponentPreviewOptions},
     solver3::getters::collect_and_resolve_font_chains_covering,
     text3::cache::{
         missing_coverage_faces, FontChainKey, FontChainKeyOrRef, FontSelector, FontStack, InlineContent,
@@ -258,6 +259,40 @@ fn a_gate_that_is_not_pending_is_never_asked() {
 }
 
 #[test]
+fn a_private_use_character_is_the_icon_fonts_and_is_not_asked_of_the_faces_in_memory() {
+    // An icon is a glyph of an embedded face at U+E145 or the like, in a DOM whose text is drawn by the faces in memory:
+    // no face in memory has it and no system face draws it, so the stacks of the text are not made to wait for it.
+    let asked = primary_asks(&[("Mem", latin())], &page("Mem", "", "", "Add \u{e145} item"));
+    assert!(asked.is_empty(), "asked {asked:?}");
+    // The same character does not hide a character that IS owed to the system.
+    let asked = primary_asks(&[("Mem", latin())], &page("Mem", "", "", "Add \u{e145} 漢"));
+    assert_eq!(asked.len(), 1, "asked {asked:?}");
+    assert!(asked[0].1.contains("U+6F22"), "the reason is {:?}", asked[0].1);
+}
+
+#[test]
+fn a_picture_for_the_tray_asks_the_gate_of_the_manager_it_is_made_for() {
+    // The picture of a tray icon or an app icon is made by `render_component_preview` on a font manager of its own:
+    // it takes the gate of the manager it is made for, so that an icon set in faces in memory (an icon font) does not
+    // wait for the scan of the system's fonts and one set in a system family does.
+    let gate = Recorder::new(true);
+    let manager = manager_with(&[("Mem", latin())], MemoryFontTier::Primary, &gate);
+    let render = |family: &str| {
+        let options = ComponentPreviewOptions {
+            width: Some(64.0),
+            height: Some(64.0),
+            dpi_factor: 1.0,
+            ..ComponentPreviewOptions::default()
+        };
+        render_component_preview(&page(family, "", "", "Hi"), &manager, options, None).expect("a picture")
+    };
+    let _ = render("Mem");
+    assert!(gate.asked().is_empty(), "set in a face in memory: asked {:?}", gate.asked());
+    let _ = render("Some Installed Family");
+    assert_eq!(gate.asked().len(), 1, "set in a system family: {:?}", gate.asked());
+}
+
+#[test]
 fn a_manager_without_a_gate_never_waits() {
     let file = std::fs::read(static_face_path()).expect("the face is checked in");
     let mut manager = Manager::new(FcFontCache::default()).expect("font manager");
@@ -337,7 +372,6 @@ fn a_run_of_typed_text_no_face_of_its_chain_draws_asks_before_its_face_is_looked
             content,
             &mut |k| (k == &key).then(|| chain.clone()),
             &manager.fc_cache,
-            None,
             &*loaded,
             manager.system_fonts_gate.as_deref(),
         )
