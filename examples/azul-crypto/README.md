@@ -21,7 +21,7 @@ checked; a bad input is an error with a machine code, never a panic.
 | derive and MAC | `kdf::kdf`, `kdf::mac` |
 | hash | `hash::hash_role`, `hash::hash` |
 | password | `pwhash::password_hash`, `pwhash::password_cost_for` |
-| keys | `kem::kem_keygen`, `sig::sig_keygen` |
+| keys | `kem::kem_keygen`, `kem::kem_keygen_from_seed`, `sig::sig_keygen` |
 | compare | `ct::ct_eq` |
 
 Every stored or sent blob starts with the 24-byte AZX header: magic `AZX`, kind, layout
@@ -48,6 +48,13 @@ cannot do better, through a `PeerRule`: per peer, visible, logged on every use a
 Reserved ids, not run: KEM 21 (Classic McEliece), 22 (HQC). The BSI advice of 2026-10 is
 against new Classic McEliece deployments. FrodoKEM-1344-SHAKE (id 20) is the third KEM of
 suite 4. It runs.
+
+`kem::kem_keygen_from_seed` makes the key pair a 32-byte seed names (a join code carries the seed).
+A key that stays in a keyring is made with `kem_keygen` and the random source. The sizes of a key
+come from `kem::kem_public_len` and `kem::kem_secret_len`, never from a number at a call site.
+
+`compat` holds the one reader of the Azlin member wrap, file version 1 (X25519 and XChaCha20-Poly1305).
+The format is fixed by files that exist. It is read, and it is never written again by a program.
 
 Suite 5 is byte-compatible with what `azlin-drop` 0.1 wrote first. Its labels and its layout are
 the specification of the mail-to-drive lane. A second implementation of that specification
@@ -106,6 +113,9 @@ Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dale
   `KAT/PQCkemKAT_43088_shake.rsp` (microsoft/PQCrypto-LWEKE, commit 7a4e7219), the salted form.
   Decapsulation of the vector's ciphertext, and the public key inside the vector's secret key.
 * PKCE: RFC 7636 appendix B. Argon2id: RFC 9106 section 5.3 (inline in `src/pwhash_test.rs`).
+* The Azlin member wrap, file version 1: two files made by the program that wrote the format, kept
+  as constants in `src/compat_member_wrap_test.rs`. They are test keys, thrown away. The reader
+  `compat::open_azlin_member_wrap_v1` has to open them for as long as a bucket holds such a file.
 
 Signing with ML-DSA and SLH-DSA is hedged (32 fresh random bytes), so the signing output has no
 fixed answer. Those are tested by verification, by size and by round trip.
