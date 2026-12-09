@@ -1011,7 +1011,7 @@ List prices for a German merchant, EUR per payment [stripe-pricing-de] [stripe-l
 | EEA card (Adyen, estimate) | 0.11 + 0.60 % + interchange (0.2-0.3 % IFR cap) + scheme fees [ifr] |
 | card + Stripe Billing | 2.2 % + 0.25 |
 | card + Stripe Managed Payments (MoR) | 5.0 % + 0.25 (+0.7 % for subscriptions) |
-| SEPA DD (GoCardless Standard) | 1 % + 0.20, cap 1.00 |
+| SEPA DD (GoCardless Standard) | 1 % + 0.20, cap 1.00 (German page; the English EU page of 2026-12-09 says cap 2.00) |
 | Bacs, Autogiro, Betalingsservice, BECS, PAD, ACH (GoCardless, international) | 2 % + 0.20 |
 | SEPA DD (Stripe, Mollie) | 0.35 |
 | SEPA DD (Adyen) | 0.11 + 0.27 |
