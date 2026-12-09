@@ -6,11 +6,11 @@ empty think block (Qwen3 non-thinking mode), sent to /completion so that no chat
 import json, math, os, subprocess, time, urllib.request
 
 class Llama:
-    def __init__(self, server_bin, gguf, threads=4, ctx=8192, port=8081):
+    def __init__(self, server_bin, gguf, threads=4, ctx=8192, port=8081, extra=()):
         env = dict(os.environ)
         env["LD_LIBRARY_PATH"] = os.path.dirname(server_bin) + ":" + env.get("LD_LIBRARY_PATH", "")
         self.port = port
-        self.proc = subprocess.Popen([server_bin, "-m", gguf, "-c", str(ctx), "-t", str(threads), "--port", str(port), "--parallel", "1", "--no-webui"],
+        self.proc = subprocess.Popen([server_bin, "-m", gguf, "-c", str(ctx), "-t", str(threads), "--port", str(port), "--parallel", "1", "--no-webui", *extra],
                                      stdout=subprocess.DEVNULL, stderr=open(f"llama-server-{port}.log", "w"), env=env)
         for _ in range(600):
             try:

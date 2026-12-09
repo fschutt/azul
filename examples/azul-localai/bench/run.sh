@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run.sh <mode>: the measurements of the on-device AI design, on a GitHub runner (scripts/remote.sh run <ref> ubuntu-22.04 'bash examples/azul-localai/bench/run.sh <mode>').
-# Modes: tokenizer | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
+# Modes: tokenizer | candle-parity | candle-kev | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
 # Each STEP prints "STEP <name> exit <code>"; read those, not the workflow conclusion. Results are in examples/azul-localai/bench/out.
 set -u
 B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -74,6 +74,97 @@ tokenizer)
   step ref_qwen python3 "$B/py/tok_ref.py" "$M/qwen3/tokenizer.json" "$OUT/tok_ref_qwen.json" --mails "$OUT/mail_synth.jsonl" --ami "$M/ami"
   step parity_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/kevtok/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_kev.json' cargo test -p azul-localai --release --lib tokenizer_parity -- --ignored --nocapture 2>&1 | tail -60"
   step parity_qwen bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/qwen3/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_qwen.json' cargo test -p azul-localai --release --lib tokenizer_parity -- --ignored --nocapture 2>&1 | tail -60"
+  ;;
+candle-parity)
+  # LAI-4: the candle Generator (examples/azul-localai-candle) against llama.cpp on 20 prompts, then its speed and memory.
+  cpuinfo
+  REPO="$(cd "$B/../../.." && pwd)"
+  CT="$REPO/examples/azul-localai-candle"
+  step unit bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo test --release 2>&1 | tail -80"
+  step clippy bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo clippy --release --all-targets -- -D warnings 2>&1 | tail -80"
+  step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -60"
+  step pip pip_needs tokenizers numpy
+  step llama llama_bins
+  step tok fetch Qwen/Qwen3-0.6B main tokenizer.json "$M/qwen3"
+  step q06k fetch unsloth/Qwen3-0.6B-GGUF main Qwen3-0.6B-Q4_K_M.gguf "$M/gguf"
+  step q06q8 fetch Qwen/Qwen3-0.6B-GGUF main Qwen3-0.6B-Q8_0.gguf "$M/gguf"
+  step q17k fetch unsloth/Qwen3-1.7B-GGUF main Qwen3-1.7B-Q4_K_M.gguf "$M/gguf"
+  step q4bk fetch Qwen/Qwen3-4B-GGUF main Qwen3-4B-Q4_K_M.gguf "$M/gguf"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step ami bash -c "curl -sL -o '$M/ami.zip' https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip && echo 'b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d  $M/ami.zip' | sha256sum -c -"
+  step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
+  step prompts python3 "$B/py/gen_ref.py" prompts "$M/qwen3/tokenizer.json" "$OUT/mail_synth.jsonl" "$M/ami" "$OUT/parity_prompts.json"
+  CB="$CT/target/release/parity_gen"
+  step lib bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --lib 2>&1 | tail -20; ls -l '$CT/target/release/libazul_localai_candle.so'"
+  step unit_loader bash -c "set -o pipefail; cd '$REPO' && cargo test -p azul-localai --features loader --release --lib loader 2>&1 | tail -30"
+  # the loader's own lints (a lint in another module's test file is not this check's business)
+  step clippy_loader bash -c "cd '$REPO' && cargo clippy -p azul-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_loader.txt' 2>&1; tail -5 '$OUT/clippy_loader.txt'; ! grep -n 'loader' '$OUT/clippy_loader.txt'"
+  step loader_real bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_GGUF='$M/gguf/Qwen3-0.6B-Q4_K_M.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/qwen3/tokenizer.json' cargo test -p azul-localai --features loader --release --lib loader_real -- --include-ignored --nocapture 2>&1 | tail -40"
+  for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
+    step "ref $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_$g.json"
+    step "candle $g" env RAYON_NUM_THREADS=4 "$CB" parity "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" 32 "$OUT/cand_$g.json" 1.0
+    step "compare $g" python3 "$B/py/cmp_parity.py" "$OUT/ref_$g.json" "$OUT/cand_$g.json" 12
+    step "forced $g" env RAYON_NUM_THREADS=4 "$CB" forced "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" "$OUT/ref_$g.json" "$OUT/forced_$g.json"
+    step "cmp_forced $g" python3 "$B/py/cmp_forced.py" "$OUT/ref_$g.json" "$OUT/forced_$g.json" 0.25
+  done
+  # a control: llama.cpp against itself with the K and V caches in f32 and no flash attention, which is what candle computes
+  g=Qwen3-0.6B-Q4_K_M
+  step "ref f32kv $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_f32kv_$g.json" -fa off -ctk f32 -ctv f32
+  step "control llama default vs f32kv" python3 "$B/py/cmp_parity.py" "$OUT/ref_$g.json" "$OUT/ref_f32kv_$g.json" 12
+  step "candle vs llama f32kv" python3 "$B/py/cmp_parity.py" "$OUT/ref_f32kv_$g.json" "$OUT/cand_$g.json" 12
+  step "forced f32kv $g" env RAYON_NUM_THREADS=4 "$CB" forced "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" "$OUT/ref_f32kv_$g.json" "$OUT/forced_f32kv_$g.json"
+  step "forced vs llama f32kv" python3 "$B/py/cmp_forced.py" "$OUT/ref_f32kv_$g.json" "$OUT/forced_f32kv_$g.json" 0.25
+  step prompt python3 "$B/py/runtime_prep.py" qwen "$M/qwen3/tokenizer.json" "$OUT/qwen_prompt.json"
+  step prompt3k python3 -c "import json; d = json.load(open('$OUT/qwen_prompt.json')); ids = (d['input_ids'] * 9)[:3000]; json.dump({'input_ids': ids}, open('$OUT/qwen_prompt_3k.json', 'w'))"
+  for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M Qwen3-4B-Q4_K_M; do
+    step "llama-bench $g" bash -c "set -o pipefail; LD_LIBRARY_PATH='$M/llama' '$M/llama/llama-bench' -m '$M/gguf/$g.gguf' -p 300 -n 64 -t 4 -r 3 -o json | tee '$OUT/llama_bench_$g.json'"
+    step "speed3k $g" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' speed '$M/gguf/$g.gguf' '$OUT/qwen_prompt_3k.json' 32 1 | tee '$OUT/candle_speed3k_$g.jsonl'"
+  done
+  for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M Qwen3-4B-Q4_K_M; do
+    step "speed $g" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' speed '$M/gguf/$g.gguf' '$OUT/qwen_prompt.json' 32 3 | tee '$OUT/candle_speed_$g.jsonl'"
+  done
+  ls -l "$CB" "$CT/target/release/libazul_localai_candle.so" 2>&1 | tee "$OUT/candle_sizes.txt"
+  ;;
+candle-kev)
+  # LAI-5: Kev on candle. Converts the published adapter and head to a GGUF file ON THE RUNNER (never uploaded: it stays under models/, which is
+  # not in the artifacts), packs it to 8 and 4 bits, checks the logits against onnxruntime and against a plain fp32 torch forward, logs the
+  # size and SHA-384 of the files, measures the speed, then the AUC per rule on the 360 mails against the onnxruntime numbers.
+  cpuinfo
+  REPO="$(cd "$B/../../.." && pwd)"
+  CT="$REPO/examples/azul-localai-candle"
+  RULES="$B/data/mail_rules.json"
+  step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -60"
+  CB="$CT/target/release/parity_gen"
+  step pip_torch python3 -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
+  step pip pip_needs transformers safetensors gguf onnxruntime tokenizers numpy
+  K=jaredpalmer/kev-0.6b; KREV=dece6dba8d43f0f7ded45e9f5b9df12474d90843
+  for f in adapter_model.safetensors adapter_config.json head.pt tokenizer.json; do step "fetch $f" fetch $K $KREV $f "$M/kevsrc"; done
+  step fetch_base fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd model.safetensors "$M/qwen3base"
+  step fetch_base_cfg fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd config.json "$M/qwen3base"
+  O=onnx-community/kev-0.6b-ONNX
+  step f1 fetch $O main onnx/model_q4.onnx "$M/kev/onnx"
+  step f2 fetch $O main onnx/model_q4.onnx_data "$M/kev/onnx"
+  step f3 fetch $O main tokenizer.json "$M/kev"
+  step convert python3 "$B/py/kev_convert.py" "$M/kevsrc" "$M/qwen3base" "$M/kevgguf"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step ref python3 "$B/py/kev_ref.py" "$OUT/mail_synth.jsonl" "$RULES" "$M/kev" "$M/kevgguf/merged" 50 "$OUT/kev_ref.json"
+  step pack_q8 "$CB" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q8_0.gguf" q8_0
+  step pack_q4k "$CB" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q4k.gguf" q4k
+  step hashes bash -c "cd '$M/kevgguf' && ls -l kev-*.gguf && sha384sum kev-*.gguf | tee '$OUT/kev_gguf_sha384.txt' && sha256sum kev-*.gguf | tee -a '$OUT/kev_gguf_sha384.txt'"
+  for v in q4k q8_0 f16; do
+    step "kev $v" env RAYON_NUM_THREADS=4 "$CB" kev "$M/kevgguf/kev-$v.gguf" "$OUT/kev_ref.json" "$OUT/kev_cand_$v.json" "$M/kevsrc/tokenizer.json"
+    step "cmp $v" python3 "$B/py/kev_cmp.py" scores "$OUT/kev_ref.json" "$OUT/kev_cand_$v.json" "$v"
+  done
+  step lib bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --lib 2>&1 | tail -20"
+  step loader_real_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_KEV='$M/kevgguf/kev-q4k.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/kevsrc/tokenizer.json' cargo test -p azul-localai --features loader --release --lib loader_real -- --include-ignored --nocapture 2>&1 | tail -40"
+  for v in q4k q8_0; do
+    step "speed $v" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' kev-speed '$M/kevgguf/kev-$v.gguf' '$M/kevsrc/tokenizer.json' '$OUT/mail_synth.jsonl' '$RULES' 8 2 | tee '$OUT/kev_speed_$v.jsonl'"
+  done
+  step onnx_eval python3 "$B/py/mail_eval.py" --mails "$OUT/mail_synth.jsonl" --rules "$RULES" --engine kev --model-dir "$M/kev" --variant q4 --out "$OUT/mail_kev_q4.json"
+  for v in q4k q8_0; do
+    step "mail $v" env RAYON_NUM_THREADS=4 "$CB" kev-mail "$M/kevgguf/kev-$v.gguf" "$M/kevsrc/tokenizer.json" "$OUT/mail_synth.jsonl" "$RULES" "$OUT/kev_mail_$v.json"
+    step "auc $v" python3 "$B/py/kev_cmp.py" auc "$OUT/mail_synth.jsonl" "$RULES" "$OUT/kev_mail_$v.json" "$OUT/mail_kev_q4.json" "$v"
+  done
   ;;
 pins)
   cpuinfo
