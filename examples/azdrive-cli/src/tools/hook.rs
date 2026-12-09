@@ -26,7 +26,7 @@ use super::{
     platform::Os,
     proc::ProcSpec,
     schedule::{self, Schedule},
-    timefmt,
+    snippets, timefmt,
     units::{self, Change, Scope, UnitInput},
     Ctx,
 };
@@ -35,6 +35,8 @@ use super::{
 pub static SYSTEMD_SYSTEM_DIR: &str = "/etc/systemd/system";
 /// The folder of the cron files of the system.
 pub static CRON_D_DIR: &str = "/etc/cron.d";
+/// The folder of the launchd jobs of the system.
+pub static LAUNCHD_SYSTEM_DIR: &str = "/Library/LaunchDaemons";
 /// The most bytes of a file that is read to see whether azdrive wrote it.
 pub const READ_MAX: u64 = 256 * 1024;
 
@@ -43,6 +45,7 @@ pub const READ_MAX: u64 = 256 * 1024;
 pub enum Scheduler {
     Systemd,
     Cron,
+    Launchd,
 }
 
 impl Scheduler {
@@ -51,6 +54,21 @@ impl Scheduler {
         match self {
             Scheduler::Systemd => "systemd",
             Scheduler::Cron => "cron",
+            Scheduler::Launchd => "launchd",
+        }
+    }
+
+    /// The scheduler a `--scheduler` word names.
+    ///
+    /// # Errors
+    ///
+    /// A usage failure (64) for any other word.
+    pub fn named(word: &str) -> Result<Scheduler, Failure> {
+        match word {
+            "systemd" => Ok(Scheduler::Systemd),
+            "cron" => Ok(Scheduler::Cron),
+            "launchd" => Ok(Scheduler::Launchd),
+            other => Err(Failure::usage(format!("--scheduler takes systemd, cron or launchd, not \"{other}\""))),
         }
     }
 }
@@ -67,10 +85,14 @@ pub struct Facts {
     /// `/etc/cron.d` is there.
     pub cron_d: bool,
     pub crontab: bool,
+    /// `launchctl` is installed.
+    pub launchctl: bool,
 }
 
 fn none_found(scope: Scope, facts: &Facts) -> Failure {
     let what = match scope {
+        Scope::System if facts.os == Os::Macos => "launchd (launchctl) or cron (/etc/cron.d)",
+        Scope::User if facts.os == Os::Macos => "launchd (launchctl) or crontab",
         Scope::System => "systemd (/run/systemd/system and systemctl) or cron (/etc/cron.d)",
         Scope::User => "a systemd user manager (systemctl --user) or crontab",
     };
@@ -96,7 +118,7 @@ pub fn choose(want: Option<Scheduler>, scope: Scope, facts: &Facts) -> Result<(S
         return Err(Failure::new(
             exit::REFUSED,
             "no-scheduler",
-            "this version writes hooks for systemd and cron. On Windows call `azdrive backup run JOB` from a scheduled task of your own".to_string(),
+            "this version writes hooks for systemd, launchd and cron. On Windows call `azdrive backup run JOB` from a scheduled task of your own".to_string(),
         ));
     }
     let systemd = match scope {
@@ -109,15 +131,20 @@ pub fn choose(want: Option<Scheduler>, scope: Scope, facts: &Facts) -> Result<(S
         Scope::User if facts.crontab => Some("cron: crontab is installed".to_string()),
         _ => None,
     };
+    let launchd = (facts.os == Os::Macos && facts.launchctl).then(|| "launchd: launchctl is installed".to_string());
     match want {
+        Some(Scheduler::Launchd) => launchd
+            .map(|why| (Scheduler::Launchd, why))
+            .ok_or_else(|| none_found(scope, facts)),
         Some(Scheduler::Systemd) => systemd
             .map(|why| (Scheduler::Systemd, why))
             .ok_or_else(|| none_found(scope, facts)),
         Some(Scheduler::Cron) => cron.map(|why| (Scheduler::Cron, why)).ok_or_else(|| none_found(scope, facts)),
-        None => match (systemd, cron) {
-            (Some(why), _) => Ok((Scheduler::Systemd, why)),
-            (None, Some(why)) => Ok((Scheduler::Cron, why)),
-            (None, None) => Err(none_found(scope, facts)),
+        None => match (launchd, systemd, cron) {
+            (Some(why), _, _) => Ok((Scheduler::Launchd, why)),
+            (None, Some(why), _) => Ok((Scheduler::Systemd, why)),
+            (None, None, Some(why)) => Ok((Scheduler::Cron, why)),
+            (None, None, None) => Err(none_found(scope, facts)),
         },
     }
 }
@@ -133,16 +160,19 @@ fn is_root(cx: &Ctx<'_, '_>) -> bool {
 fn gather(cx: &Ctx<'_, '_>, scope: Scope) -> Facts {
     let platform = &cx.parts.platform;
     let runner = &cx.parts.runner;
+    let systemctl = runner.find("systemctl").is_some();
     Facts {
         os: platform.os,
         systemd_dir: platform.physical(Path::new("/run/systemd/system")).is_dir(),
-        systemctl: runner.find("systemctl").is_some(),
-        systemd_user: scope == Scope::User
+        systemctl,
+        systemd_user: systemctl
+            && scope == Scope::User
             && runner
                 .capture(&ProcSpec::new("systemctl", &["--user", "show-environment"]))
                 .is_ok_and(|c| c.exit.success()),
         cron_d: platform.physical(Path::new(CRON_D_DIR)).is_dir(),
         crontab: runner.find("crontab").is_some(),
+        launchctl: runner.find("launchctl").is_some(),
     }
 }
 
@@ -188,8 +218,10 @@ pub struct Target {
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
     pub path_var: Option<String>,
-    /// The folder of the unit files (systemd) or `None`.
+    /// The folder of the unit files (systemd) or property lists (launchd); `None` for cron.
     pub unit_dir: Option<PathBuf>,
+    /// The launchd domain: `system` or `gui/<uid>`.
+    pub domain: Option<String>,
 }
 
 fn user_config_home(vars: &config::Vars) -> Result<PathBuf, Failure> {
@@ -202,6 +234,24 @@ fn user_config_home(vars: &config::Vars) -> Result<PathBuf, Failure> {
         .ok_or_else(|| Failure::config("no-home", "neither XDG_CONFIG_HOME nor HOME is set, so the unit files of a user have no place. Use --system as root"))
 }
 
+/// The folder of the unit files (systemd) or property lists (launchd) of a scheduler and scope.
+fn unit_dir_of(vars: &config::Vars, scheduler: Scheduler, scope: Scope) -> Result<Option<PathBuf>, Failure> {
+    Ok(match (scheduler, scope) {
+        (Scheduler::Systemd, Scope::System) => Some(PathBuf::from(SYSTEMD_SYSTEM_DIR)),
+        (Scheduler::Systemd, Scope::User) => Some(user_config_home(vars)?.join("systemd").join("user")),
+        (Scheduler::Launchd, Scope::System) => Some(PathBuf::from(LAUNCHD_SYSTEM_DIR)),
+        (Scheduler::Launchd, Scope::User) => Some(home_of(vars)?.join("Library").join("LaunchAgents")),
+        (Scheduler::Cron, _) => None,
+    })
+}
+
+fn home_of(vars: &config::Vars) -> Result<PathBuf, Failure> {
+    vars.get("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| Failure::config("no-home", "HOME is not set, so the files of a user have no place. Use --system as root"))
+}
+
 fn config_and_state(vars: &config::Vars, scope: Scope, job: &str) -> (PathBuf, PathBuf) {
     match scope {
         Scope::System => (config::system_config_dir(vars), config::state_dir(vars, true).join(job)),
@@ -211,14 +261,7 @@ fn config_and_state(vars: &config::Vars, scope: Scope, job: &str) -> (PathBuf, P
 
 fn target(cx: &Ctx<'_, '_>, job: &str, scope: Scope) -> Result<Target, Failure> {
     let schedule = schedule::parse(cx.parsed.value("every"), cx.parsed.value("at"), cx.parsed.value("on"))?;
-    let want = match cx.parsed.value("scheduler") {
-        None => None,
-        Some("systemd") => Some(Scheduler::Systemd),
-        Some("cron") => Some(Scheduler::Cron),
-        Some(other) => {
-            return Err(Failure::usage(format!("--scheduler takes systemd or cron, not \"{other}\"")));
-        }
-    };
+    let want = cx.parsed.value("scheduler").map(Scheduler::named).transpose()?;
     let run_as = cx.parsed.value("run-as").map(str::to_string);
     if run_as.is_some() && scope == Scope::User {
         return Err(Failure::usage("--run-as is for the system scope: a user hook runs as that user"));
@@ -235,10 +278,10 @@ fn target(cx: &Ctx<'_, '_>, job: &str, scope: Scope) -> Result<Target, Failure> 
         None => cx.parts.platform.exe.clone(),
     };
     let (config_dir, state_dir) = config_and_state(&cx.parts.vars, scope, job);
-    let unit_dir = match (scheduler, scope) {
-        (Scheduler::Systemd, Scope::System) => Some(PathBuf::from(SYSTEMD_SYSTEM_DIR)),
-        (Scheduler::Systemd, Scope::User) => Some(user_config_home(&cx.parts.vars)?.join("systemd").join("user")),
-        (Scheduler::Cron, _) => None,
+    let unit_dir = unit_dir_of(&cx.parts.vars, scheduler, scope)?;
+    let domain = match scheduler {
+        Scheduler::Launchd => Some(launchd_domain(cx, scope)?),
+        _ => None,
     };
     Ok(Target {
         job: job.to_string(),
@@ -252,7 +295,26 @@ fn target(cx: &Ctx<'_, '_>, job: &str, scope: Scope) -> Result<Target, Failure> 
         state_dir,
         path_var: cx.parts.vars.get("PATH").cloned(),
         unit_dir,
+        domain,
     })
+}
+
+/// `system`, or `gui/<uid>` for the user that runs this.
+fn launchd_domain(cx: &Ctx<'_, '_>, scope: Scope) -> Result<String, Failure> {
+    if scope == Scope::System {
+        return Ok("system".to_string());
+    }
+    let captured = cx
+        .parts
+        .runner
+        .capture(&ProcSpec::new("id", &["-u"]))
+        .map_err(|e| missing_program("id", &e))?;
+    let uid = String::from_utf8_lossy(&captured.stdout).trim().to_string();
+    if captured.exit.success() && !uid.is_empty() && uid.chars().all(|c| c.is_ascii_digit()) {
+        Ok(format!("gui/{uid}"))
+    } else {
+        Err(Failure::new(exit::TOOL_FAILED, "step-failed", "id -u did not print the number of this user".to_string()))
+    }
 }
 
 fn input(t: &Target) -> UnitInput<'_> {
@@ -273,7 +335,11 @@ fn input(t: &Target) -> UnitInput<'_> {
 pub enum Step {
     /// A file, as a path of the computer.
     Write { path: PathBuf, content: String, mode: u32 },
+    /// A folder, made when it is not there.
+    Dir { path: PathBuf, mode: u32 },
     Run { spec: ProcSpec },
+    /// A command whose failure is no failure: stopping a job that is not loaded.
+    Try { spec: ProcSpec },
     /// The block of the job in the crontab of the user.
     Crontab { block: String },
 }
@@ -324,6 +390,28 @@ pub fn install_steps(t: &Target, job_args: Option<&[String]>) -> Result<Vec<Step
             });
             steps.push(systemctl(t, &["daemon-reload"]));
             steps.push(systemctl(t, &["enable", "--now", &format!("azdrive-{}.timer", t.job)]));
+        }
+        Scheduler::Launchd => {
+            let dir = t.unit_dir.clone().unwrap_or_default();
+            let label = units::launchd_label(&t.job);
+            let plist = dir.join(format!("{label}.plist"));
+            let domain = t.domain.clone().unwrap_or_else(|| "system".to_string());
+            let log = t.state_dir.join(format!("azdrive-{}.log", t.job));
+            steps.push(Step::Dir {
+                path: t.state_dir.clone(),
+                mode: if t.scope == Scope::System { 0o755 } else { 0o700 },
+            });
+            steps.push(Step::Write {
+                path: plist.clone(),
+                content: units::launchd_plist(&unit, &log)?,
+                mode: 0o644,
+            });
+            steps.push(Step::Try {
+                spec: ProcSpec::new("launchctl", &["bootout", &format!("{domain}/{label}")]),
+            });
+            steps.push(Step::Run {
+                spec: ProcSpec::new("launchctl", &["bootstrap", &domain, &plist.display().to_string()]),
+            });
         }
         Scheduler::Cron => match t.scope {
             Scope::System => steps.push(Step::Write {
@@ -483,7 +571,18 @@ fn execute(cx: &mut Ctx<'_, '_>, t: &Target, steps: &[Step], dry: bool) -> Resul
                     mode: Some(*mode),
                 });
             }
-            Step::Run { spec } => done.push(Done {
+            Step::Dir { path, mode } => {
+                let there = cx.parts.platform.physical(path).is_dir();
+                done.push(Done {
+                    kind: "dir",
+                    path: Some(path.clone()),
+                    command: None,
+                    state: if there { "exists" } else { "new" },
+                    content: None,
+                    mode: Some(*mode),
+                });
+            }
+            Step::Run { spec } | Step::Try { spec } => done.push(Done {
                 kind: "run",
                 path: None,
                 command: Some(argv(spec)),
@@ -521,7 +620,12 @@ fn execute(cx: &mut Ctx<'_, '_>, t: &Target, steps: &[Step], dry: bool) -> Resul
                     write_file_step(cx, path, content, *mode)?;
                 }
             }
+            Step::Dir { path, mode } => perm::make_dir(&cx.parts.platform.physical(path), *mode)?,
             Step::Run { spec } => run_program(cx, spec)?,
+            Step::Try { spec } => {
+                // A job that is not loaded cannot be stopped: that is what the step is for.
+                let _ = run_program(cx, spec);
+            }
             Step::Crontab { .. } => {
                 if let Some((text, change)) = &crontab_text {
                     if *change != Change::Unchanged {
@@ -561,6 +665,11 @@ fn render_dry(title: &str, t: &Target, command: &str, done: &[Done], warnings: &
                         out.push_str(&format!("{state:<10} {} (mode {mode})\n", path.display()));
                         out.push_str(&indent(item.content.as_deref().unwrap_or("")));
                     }
+                }
+            }
+            ("dir", Some(path)) => {
+                if item.state == "new" {
+                    out.push_str(&format!("new        {} (a folder, mode {})\n", path.display(), item.mode.map(mode_text).unwrap_or_default()));
                 }
             }
             ("crontab", _) => match item.state {
@@ -773,6 +882,8 @@ pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     for item in &done {
         let line = match (item.kind, item.path.as_deref(), item.state) {
+            ("dir", _, "exists") => continue,
+            ("dir", Some(path), _) => format!("made the folder {}", path.display()),
             ("write", Some(path), "unchanged") => format!("unchanged {}", path.display()),
             ("write", Some(path), _) => format!("wrote {}", path.display()),
             ("crontab", _, "unchanged") => "unchanged the crontab".to_string(),
@@ -795,31 +906,82 @@ pub fn install(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `azdrive hook print <job> [-- backup ...]`: the files of an install, and nothing else. It reads
-/// nothing of this computer and starts nothing.
+/// The container snippet the flags ask for, if any.
+fn snippet_kind(cx: &Ctx<'_, '_>) -> Result<Option<&'static str>, Failure> {
+    let asked: Vec<&'static str> = ["kubernetes-cronjob", "compose-sidecar", "docker-run"]
+        .into_iter()
+        .filter(|flag| cx.parsed.has(flag))
+        .collect();
+    match asked.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some(one)),
+        _ => Err(Failure::usage("--kubernetes-cronjob, --compose-sidecar and --docker-run exclude each other")),
+    }
+}
+
+fn print_snippet(cx: &mut Ctx<'_, '_>, kind: &str, job: &str) -> Result<(), Failure> {
+    if ["scheduler", "user", "system", "run-as", "exe"].iter().any(|flag| cx.parsed.has(flag)) {
+        return Err(Failure::usage(format!(
+            "--{kind} prints a snippet for a container: --scheduler, --system, --user, --run-as and --exe do not apply"
+        )));
+    }
+    if cx.parsed.rest.is_empty() {
+        return Err(Failure::usage(format!(
+            "--{kind} needs the backup after --, for example: azdrive hook print {job} --{kind} -- backup db postgres shop"
+        )));
+    }
+    check_job_args(&cx.parsed.rest)?;
+    let schedule = schedule::parse(cx.parsed.value("every"), cx.parsed.value("at"), cx.parsed.value("on"))?;
+    let input = snippets::SnippetInput {
+        job,
+        args: &cx.parsed.rest,
+        schedule: &schedule,
+        image: cx.parsed.value("image").unwrap_or("azdrive:latest"),
+        secret_name: cx.parsed.value("secret-name").unwrap_or("azdrive-login"),
+    };
+    let text = match kind {
+        "kubernetes-cronjob" => snippets::kubernetes_cronjob(&input)?,
+        "compose-sidecar" => snippets::compose_sidecar(&input)?,
+        _ => snippets::docker_run(&input)?,
+    };
+    if cx.settings.json {
+        return cx.print_json(&json!({ "ok": true, "command": "hook print", "job": job, "kind": kind, "content": text }));
+    }
+    cx.print(&text)
+}
+
+/// `azdrive hook print <job> [-- backup ...]`: the files of an install, or a snippet for a
+/// container, and nothing else. It reads nothing of this computer and starts nothing.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for arguments that are not a job.
 pub fn print(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let job = job_name(cx, "hook print")?;
+    if let Some(kind) = snippet_kind(cx)? {
+        return print_snippet(cx, kind, &job);
+    }
+    for flag in ["image", "secret-name"] {
+        if cx.parsed.has(flag) {
+            return Err(Failure::usage(format!(
+                "--{flag} goes with --kubernetes-cronjob, --compose-sidecar or --docker-run"
+            )));
+        }
+    }
     let scope = if cx.parsed.has("user") { Scope::User } else { Scope::System };
     let schedule = schedule::parse(cx.parsed.value("every"), cx.parsed.value("at"), cx.parsed.value("on"))?;
-    let scheduler = match cx.parsed.value("scheduler").unwrap_or("systemd") {
-        "systemd" => Scheduler::Systemd,
-        "cron" => Scheduler::Cron,
-        other => return Err(Failure::usage(format!("--scheduler takes systemd or cron, not \"{other}\""))),
-    };
+    let scheduler = Scheduler::named(cx.parsed.value("scheduler").unwrap_or("systemd"))?;
     let exe = match cx.parsed.value("exe") {
         Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
         Some(path) => return Err(Failure::usage(format!("--exe takes an absolute path, not \"{path}\""))),
         None => cx.parts.platform.exe.clone(),
     };
     let (config_dir, state_dir) = config_and_state(&cx.parts.vars, scope, &job);
-    let unit_dir = match (scheduler, scope) {
-        (Scheduler::Systemd, Scope::System) => Some(PathBuf::from(SYSTEMD_SYSTEM_DIR)),
-        (Scheduler::Systemd, Scope::User) => Some(user_config_home(&cx.parts.vars)?.join("systemd").join("user")),
-        (Scheduler::Cron, _) => None,
+    let unit_dir = unit_dir_of(&cx.parts.vars, scheduler, scope)?;
+    let domain = match (scheduler, scope) {
+        (Scheduler::Launchd, Scope::System) => Some("system".to_string()),
+        (Scheduler::Launchd, Scope::User) => Some("gui/$(id -u)".to_string()),
+        _ => None,
     };
     let t = Target {
         job,
@@ -833,6 +995,7 @@ pub fn print(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         state_dir,
         path_var: cx.parts.vars.get("PATH").cloned(),
         unit_dir,
+        domain,
     };
     let job_args = (!cx.parsed.rest.is_empty()).then(|| cx.parsed.rest.clone());
     if let Some(args) = &job_args {
@@ -844,7 +1007,8 @@ pub fn print(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             .iter()
             .map(|s| match s {
                 Step::Write { path, content, mode } => json!({ "kind": "write", "path": path.display().to_string(), "mode": mode, "content": content }),
-                Step::Run { spec } => json!({ "kind": "run", "command": argv(spec) }),
+                Step::Dir { path, mode } => json!({ "kind": "dir", "path": path.display().to_string(), "mode": mode }),
+                Step::Run { spec } | Step::Try { spec } => json!({ "kind": "run", "command": argv(spec) }),
                 Step::Crontab { block } => json!({ "kind": "crontab", "content": block }),
             })
             .collect();
@@ -854,7 +1018,8 @@ pub fn print(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     for step in &steps {
         match step {
             Step::Write { path, content, .. } => text.push_str(&format!("### {}\n{content}\n", path.display())),
-            Step::Run { spec } => text.push_str(&format!("### run: {}\n\n", argv(spec).join(" "))),
+            Step::Dir { path, mode } => text.push_str(&format!("### make the folder {} (mode {})\n\n", path.display(), mode_text(*mode))),
+            Step::Run { spec } | Step::Try { spec } => text.push_str(&format!("### run: {}\n\n", argv(spec).join(" "))),
             Step::Crontab { block } => text.push_str(&format!("### add to the crontab (crontab -e)\n{block}\n")),
         }
     }
@@ -866,7 +1031,10 @@ pub fn print(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
 struct Found {
     files: Vec<PathBuf>,
     job_file: Option<PathBuf>,
-    timer: bool,
+    /// The command that stops the job before its files go.
+    stop: Option<ProcSpec>,
+    /// systemd must read its units again.
+    reload: bool,
     crontab_after: Option<String>,
     left_alone: Vec<PathBuf>,
 }
@@ -884,19 +1052,41 @@ fn look(cx: &Ctx<'_, '_>, path: &Path, job: &str, found: &mut Found) -> Result<b
 
 fn discover(cx: &Ctx<'_, '_>, t: &Target, job: &str) -> Result<Found, Failure> {
     let mut found = Found::default();
-    let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
-    if let Some(dir) = &t.unit_dir {
-        candidates.push((dir.join(format!("azdrive-{job}.service")), false));
-        candidates.push((dir.join(format!("azdrive-{job}.timer")), true));
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+    if let Ok(Some(dir)) = unit_dir_of(&cx.parts.vars, Scheduler::Systemd, t.scope) {
+        candidates.push((dir.join(format!("azdrive-{job}.service")), "unit"));
+        candidates.push((dir.join(format!("azdrive-{job}.timer")), "timer"));
+    }
+    if let Ok(Some(dir)) = unit_dir_of(&cx.parts.vars, Scheduler::Launchd, t.scope) {
+        candidates.push((dir.join(format!("{}.plist", units::launchd_label(job))), "plist"));
     }
     if t.scope == Scope::System {
-        candidates.push((Path::new(CRON_D_DIR).join(format!("azdrive-{job}")), false));
+        candidates.push((Path::new(CRON_D_DIR).join(format!("azdrive-{job}")), "cron"));
     }
-    for (path, is_timer) in candidates {
-        if look(cx, &path, job, &mut found)? {
-            found.timer |= is_timer;
-            found.files.push(path);
+    for (path, kind) in candidates {
+        if !look(cx, &path, job, &mut found)? {
+            continue;
         }
+        match kind {
+            "timer" => {
+                let unit = format!("azdrive-{job}.timer");
+                let mut args = Vec::new();
+                if t.scope == Scope::User {
+                    args.push("--user");
+                }
+                args.extend(["disable", "--now"]);
+                args.push(&unit);
+                found.stop = Some(ProcSpec::new("systemctl", &args));
+                found.reload = true;
+            }
+            "unit" => found.reload = true,
+            "plist" => {
+                let domain = launchd_domain(cx, t.scope)?;
+                found.stop = Some(ProcSpec::new("launchctl", &["bootout", &format!("{domain}/{}", units::launchd_label(job))]));
+            }
+            _ => {}
+        }
+        found.files.push(path);
     }
     if t.scope == Scope::User && cx.parts.runner.find("crontab").is_some() {
         let existing = read_crontab(cx)?;
@@ -933,10 +1123,8 @@ pub fn uninstall(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         config_dir: config_and_state(&cx.parts.vars, scope, &job).0,
         state_dir: config_and_state(&cx.parts.vars, scope, &job).1,
         path_var: None,
-        unit_dir: match scope {
-            Scope::System => Some(PathBuf::from(SYSTEMD_SYSTEM_DIR)),
-            Scope::User => user_config_home(&cx.parts.vars).ok().map(|d| d.join("systemd").join("user")),
-        },
+        unit_dir: None,
+        domain: None,
     };
     let found = discover(cx, &t, &job)?;
     let dry = !cx.parsed.has("yes");
@@ -952,15 +1140,8 @@ pub fn uninstall(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     let mut lines: Vec<(String, String)> = Vec::new();
     let mut steps: Vec<ProcSpec> = Vec::new();
-    if found.timer {
-        let unit = format!("azdrive-{job}.timer");
-        let mut args = Vec::new();
-        if scope == Scope::User {
-            args.push("--user");
-        }
-        args.extend(["disable", "--now"]);
-        args.push(&unit);
-        steps.push(ProcSpec::new("systemctl", &args));
+    if let Some(spec) = &found.stop {
+        steps.push(spec.clone());
     }
     for path in &found.files {
         lines.push(("remove".to_string(), path.display().to_string()));
@@ -976,7 +1157,7 @@ pub fn uninstall(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         }
     }
     let mut after: Vec<ProcSpec> = Vec::new();
-    if found.files.iter().any(|p| p.extension().is_some_and(|e| e == "timer" || e == "service")) {
+    if found.reload {
         after.push(ProcSpec::new("systemctl", if scope == Scope::User { &["--user", "daemon-reload"][..] } else { &["daemon-reload"][..] }));
     }
     let mut notes: Vec<String> = found
@@ -1071,14 +1252,14 @@ struct Entry {
     details: Vec<(String, String)>,
 }
 
-fn names_in(cx: &Ctx<'_, '_>, dir: &Path, suffix: &str) -> Vec<String> {
+fn names_in(cx: &Ctx<'_, '_>, dir: &Path, prefix: &str, suffix: &str) -> Vec<String> {
     let Ok(entries) = fs::read_dir(cx.parts.platform.physical(dir)) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .flatten()
         .filter_map(|e| e.file_name().to_str().map(str::to_string))
-        .filter(|n| n.starts_with("azdrive-") && n.ends_with(suffix))
+        .filter(|n| n.starts_with(prefix) && n.ends_with(suffix))
         .collect();
     names.sort();
     names
@@ -1119,6 +1300,47 @@ fn systemd_details(cx: &Ctx<'_, '_>, scope: Scope, job: &str) -> Vec<(String, St
     details
 }
 
+/// The calendar of a property list as `Hour=3 Minute=15`.
+fn plist_schedule(text: &str) -> String {
+    let mut in_calendar = false;
+    let mut key: Option<String> = None;
+    let mut parts: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line == "<key>StartCalendarInterval</key>" {
+            in_calendar = true;
+        } else if in_calendar && line == "</dict>" {
+            break;
+        } else if in_calendar {
+            if let Some(k) = line.strip_prefix("<key>").and_then(|l| l.strip_suffix("</key>")) {
+                key = Some(k.to_string());
+            } else if let (Some(k), Some(v)) = (&key, line.strip_prefix("<integer>").and_then(|l| l.strip_suffix("</integer>"))) {
+                parts.push(format!("{k}={v}"));
+            }
+        }
+    }
+    parts.join(" ")
+}
+
+/// What `launchctl print` says about a loaded job: `state`, `runs`, `last exit code`.
+fn launchd_details(cx: &Ctx<'_, '_>, scope: Scope, job: &str) -> Vec<(String, String)> {
+    let Ok(domain) = launchd_domain(cx, scope) else {
+        return Vec::new();
+    };
+    let spec = ProcSpec::new("launchctl", &["print", &format!("{domain}/{}", units::launchd_label(job))]);
+    let mut details = Vec::new();
+    if let Ok(captured) = cx.parts.runner.capture(&spec) {
+        for line in String::from_utf8_lossy(&captured.stdout).lines() {
+            let Some((key, value)) = line.trim().split_once(" = ") else {
+                continue;
+            };
+            if matches!(key, "state" | "runs" | "last exit code") {
+                details.push((key.to_string(), value.trim().to_string()));
+            }
+        }
+    }
+    details
+}
+
 fn timer_schedule(text: &str) -> String {
     text.lines()
         .find_map(|l| l.strip_prefix("OnCalendar="))
@@ -1134,7 +1356,7 @@ fn collect(cx: &Ctx<'_, '_>, filter: Option<&str>) -> Result<Vec<Entry>, Failure
         systemd_dirs.push((Scope::User, home.join("systemd").join("user")));
     }
     for (scope, dir) in systemd_dirs {
-        for name in names_in(cx, &dir, ".timer") {
+        for name in names_in(cx, &dir, "azdrive-", ".timer") {
             let path = dir.join(&name);
             let Some(text) = read_existing(&cx.parts.platform.physical(&path))? else {
                 continue;
@@ -1155,7 +1377,33 @@ fn collect(cx: &Ctx<'_, '_>, filter: Option<&str>) -> Result<Vec<Entry>, Failure
             });
         }
     }
-    for name in names_in(cx, Path::new(CRON_D_DIR), "") {
+    let mut launchd_dirs = vec![(Scope::System, PathBuf::from(LAUNCHD_SYSTEM_DIR))];
+    if let Ok(home) = home_of(&cx.parts.vars) {
+        launchd_dirs.push((Scope::User, home.join("Library").join("LaunchAgents")));
+    }
+    for (scope, dir) in launchd_dirs {
+        for name in names_in(cx, &dir, units::LAUNCHD_PREFIX, ".plist") {
+            let path = dir.join(&name);
+            let Some(text) = read_existing(&cx.parts.platform.physical(&path))? else {
+                continue;
+            };
+            let Some(job) = units::marked_job(&text) else {
+                continue;
+            };
+            if filter.is_some_and(|f| f != job) || name != format!("{}.plist", units::launchd_label(&job)) {
+                continue;
+            }
+            entries.push(Entry {
+                scheduler: Scheduler::Launchd,
+                scope,
+                schedule: plist_schedule(&text),
+                details: launchd_details(cx, scope, &job),
+                files: vec![path],
+                job,
+            });
+        }
+    }
+    for name in names_in(cx, Path::new(CRON_D_DIR), "azdrive-", "") {
         let path = Path::new(CRON_D_DIR).join(&name);
         let Some(text) = read_existing(&cx.parts.platform.physical(&path))? else {
             continue;
@@ -1273,8 +1521,9 @@ pub fn status(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let mut text = String::new();
     for entry in &entries {
         let get = |key: &str| entry.details.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        let state = match (get("UnitFileState"), get("ActiveState")) {
-            (Some(file), Some(active)) => format!("{file}, {active}"),
+        let state = match (get("UnitFileState"), get("ActiveState"), get("state")) {
+            (Some(file), Some(active), _) => format!("{file}, {active}"),
+            (_, _, Some(launchd)) => format!("loaded, {launchd}"),
             _ => "installed".to_string(),
         };
         text.push_str(&format!("{}: {} ({} scope), {state}\n", entry.job, entry.scheduler.word(), entry.scope.word()));
@@ -1285,6 +1534,10 @@ pub fn status(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         if let Some(last) = get("LastTriggerUSec") {
             let result = get("Result").map(|r| format!(", result {r}")).unwrap_or_default();
             text.push_str(&format!("  last run: {last}{result}\n"));
+        }
+        if let Some(code) = get("last exit code") {
+            let runs = get("runs").map(|n| format!(", {n} runs since it was loaded")).unwrap_or_default();
+            text.push_str(&format!("  last exit code: {code}{runs}\n"));
         }
         for file in &entry.files {
             text.push_str(&format!("  file: {}\n", file.display()));

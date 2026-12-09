@@ -58,6 +58,8 @@ mod tools_harness;
 #[cfg(test)]
 mod tools_hook_tests;
 #[cfg(test)]
+mod tools_snippet_tests;
+#[cfg(test)]
 mod tools_login_tests;
 #[cfg(test)]
 mod tools_spec_tests;

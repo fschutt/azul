@@ -55,6 +55,7 @@ pub mod platform;
 pub mod proc;
 pub mod schedule;
 pub mod session;
+pub mod snippets;
 pub mod spec;
 pub mod status;
 pub mod timefmt;

@@ -352,6 +352,7 @@ fn facts() -> Facts {
         systemd_user: true,
         cron_d: true,
         crontab: true,
+        launchctl: false,
     }
 }
 
@@ -705,7 +706,7 @@ fn the_arguments_of_an_install_are_checked() {
         (&["hook", "install"], "name the job"),
         (&["hook", "install", "a b"], "not a name for a job"),
         (&["hook", "install", "x", "--every", "year"], "--every"),
-        (&["hook", "install", "x", "--scheduler", "launchd", "--", "backup", "db", "sqlite", "/x.db"], "systemd or cron"),
+        (&["hook", "install", "x", "--scheduler", "windows", "--", "backup", "db", "sqlite", "/x.db"], "systemd, cron or launchd"),
         (&["hook", "install", "x", "--run-as", "-root", "--", "backup", "db", "sqlite", "/x.db"], "not a user name"),
         (&["hook", "install", "x", "--user", "--run-as", "postgres", "--", "backup", "db", "sqlite", "/x.db"], "system scope"),
         (&["hook", "install", "x", "--exe", "azdrive", "--", "backup", "db", "sqlite", "/x.db"], "absolute path"),
@@ -716,7 +717,7 @@ fn the_arguments_of_an_install_are_checked() {
         (&["hook", "install", "x", "--", "backup", "db", "sqlite", "app.db"], "sqlite file takes an absolute path"),
         (&["hook", "status", "a", "b"], "name one job"),
         (&["hook", "uninstall"], "name the job"),
-        (&["hook", "print", "x", "--scheduler", "launchd"], "systemd or cron"),
+        (&["hook", "print", "x", "--scheduler", "windows"], "systemd, cron or launchd"),
     ];
     for (args, word) in cases {
         let out = w.run(args, b"");
@@ -957,4 +958,253 @@ fn the_json_of_status_and_the_plan_are_values_not_text() {
     let v: Value = out.json();
     assert_eq!(v["run_as"], "postgres");
     assert!(v["steps"][1]["content"].as_str().unwrap().contains("User=postgres\n"));
+}
+
+/// The calendar of a launchd job, as the keys of `StartCalendarInterval`.
+#[test]
+fn a_schedule_has_the_same_meaning_in_launchd() {
+    type Row<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>, &'a [(&'a str, u8)]);
+    let rows: &[Row] = &[
+        (None, None, None, &[("Hour", 3), ("Minute", 15)]),
+        (Some("hour"), Some(":05"), None, &[("Minute", 5)]),
+        (Some("week"), Some("04:30"), Some("mon"), &[("Weekday", 1), ("Hour", 4), ("Minute", 30)]),
+        (Some("week"), None, Some("sat"), &[("Weekday", 6), ("Hour", 3), ("Minute", 15)]),
+        (Some("week"), None, None, &[("Weekday", 0), ("Hour", 3), ("Minute", 15)]),
+        (Some("month"), Some("01:00"), Some("5"), &[("Day", 5), ("Hour", 1), ("Minute", 0)]),
+    ];
+    for (every, at, on, want) in rows {
+        let s = schedule::parse(*every, *at, *on).unwrap();
+        assert_eq!(&s.launchd_interval(), want, "{every:?} {at:?} {on:?}");
+    }
+}
+
+#[test]
+fn the_launchd_property_list_is_written_as_documented() {
+    let s = schedule_default();
+    let (exe, config, state) = (Path::new("/usr/local/bin/azdrive"), Path::new("/etc/azdrive"), Path::new("/var/lib/azdrive/nightly"));
+    let log = Path::new("/var/lib/azdrive/nightly/azdrive-nightly.log");
+    let mut i = input(&s, exe, config, state, Scope::System);
+    assert_eq!(
+        units::launchd_plist(&i, log).unwrap(),
+        "\
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!-- azdrive-hook v1 job=nightly scope=system -->
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+\t<key>Label</key>
+\t<string>io.azul.azdrive.nightly</string>
+\t<key>ProgramArguments</key>
+\t<array>
+\t\t<string>/usr/local/bin/azdrive</string>
+\t\t<string>backup</string>
+\t\t<string>run</string>
+\t\t<string>nightly</string>
+\t</array>
+\t<key>StartCalendarInterval</key>
+\t<dict>
+\t\t<key>Hour</key>
+\t\t<integer>3</integer>
+\t\t<key>Minute</key>
+\t\t<integer>15</integer>
+\t</dict>
+\t<key>EnvironmentVariables</key>
+\t<dict>
+\t\t<key>AZDRIVE_CONFIG_DIR</key>
+\t\t<string>/etc/azdrive</string>
+\t\t<key>AZDRIVE_STATE_DIR</key>
+\t\t<string>/var/lib/azdrive/nightly</string>
+\t\t<key>PATH</key>
+\t\t<string>/usr/local/bin:/usr/bin:/bin</string>
+\t</dict>
+\t<key>StandardErrorPath</key>
+\t<string>/var/lib/azdrive/nightly/azdrive-nightly.log</string>
+\t<key>StandardOutPath</key>
+\t<string>/var/lib/azdrive/nightly/azdrive-nightly.log</string>
+\t<key>ProcessType</key>
+\t<string>Background</string>
+\t<key>LowPriorityIO</key>
+\t<true/>
+</dict>
+</plist>
+"
+    );
+    i.run_as = Some("_postgres");
+    assert!(units::launchd_plist(&i, log).unwrap().contains("\t</dict>\n\t<key>UserName</key>\n\t<string>_postgres</string>\n\t<key>StandardErrorPath</key>"));
+
+    let tricky = Path::new("/Users/a&b/<x>/azdrive");
+    let i = input(&s, tricky, config, state, Scope::User);
+    let text = units::launchd_plist(&i, log).unwrap();
+    assert!(text.contains("<string>/Users/a&amp;b/&lt;x&gt;/azdrive</string>"), "{text}");
+
+    let mut i = input(&s, exe, config, state, Scope::System);
+    i.job = "a--b";
+    let failure = units::launchd_plist(&i, log).unwrap_err();
+    assert_eq!(failure.exit, 64, "a comment of XML cannot hold two hyphens in a row");
+    assert!(failure.message.contains("two hyphens"), "{}", failure.message);
+}
+
+/// A Mac: `launchctl` is there, a user is 501, and there is no systemd.
+fn mac(name: &str) -> World {
+    let mut w = computer(name, "501");
+    w.parts.platform.os = Os::Macos;
+    w.set("HOME", "/Users/tester");
+    fs::remove_dir_all(at(&w, "/run/systemd/system")).unwrap();
+    fs::create_dir_all(at(&w, "/Users/tester")).unwrap();
+    fs::create_dir_all(at(&w, "/Library/LaunchDaemons")).unwrap();
+    w.runner.table.lock().unwrap().remove("systemctl");
+    w.program("launchctl", Program::default());
+    w
+}
+
+const AGENT: &str = "/Users/tester/Library/LaunchAgents/io.azul.azdrive.nightly.plist";
+
+#[test]
+fn launchd_is_chosen_on_a_mac_and_nowhere_else() {
+    let f = Facts { os: Os::Macos, launchctl: true, ..facts() };
+    let pick = |want, scope, f: &Facts| hook::choose(want, scope, f);
+    for scope in [Scope::System, Scope::User] {
+        assert_eq!(pick(None, scope, &f).unwrap().0, Scheduler::Launchd, "launchd comes first on a Mac");
+        assert_eq!(pick(Some(Scheduler::Cron), scope, &f).unwrap().0, Scheduler::Cron, "cron can still be asked for");
+    }
+    assert!(pick(None, Scope::System, &f).unwrap().1.contains("launchctl"));
+    let linux = Facts { launchctl: true, ..facts() };
+    assert_eq!(pick(None, Scope::System, &linux).unwrap().0, Scheduler::Systemd, "a launchctl on a Linux computer is not launchd");
+    assert_eq!(pick(Some(Scheduler::Launchd), Scope::System, &linux).unwrap_err().code, "no-scheduler");
+    let none = Facts { os: Os::Macos, launchctl: false, systemd_dir: false, systemd_user: false, cron_d: false, crontab: false, ..facts() };
+    let failure = pick(None, Scope::User, &none).unwrap_err();
+    assert!(failure.message.contains("launchd (launchctl) or crontab"), "{}", failure.message);
+}
+
+#[test]
+fn a_dry_run_on_a_mac_prints_the_plist_and_the_launchctl_lines() {
+    let mut w = mac("hook-mac-dry");
+    let out = install(&mut w, &["--at", "02:30"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let text = out.out();
+    assert!(text.contains("scheduler  launchd (user scope): launchd: launchctl is installed\n"), "{text}");
+    assert!(text.contains(&format!("new        {AGENT} (mode 644)\n")), "{text}");
+    assert!(text.contains("| \t\t<key>Hour</key>\n| \t\t<integer>2</integer>\n| \t\t<key>Minute</key>\n| \t\t<integer>30</integer>\n"), "{text}");
+    assert!(text.contains("run        launchctl bootout gui/501/io.azul.azdrive.nightly\n"), "{text}");
+    assert!(text.contains(&format!("run        launchctl bootstrap gui/501 {AGENT}\n")), "{text}");
+    assert!(!at(&w, AGENT).exists(), "a dry run writes nothing");
+    assert!(runs(&w).is_empty(), "a dry run starts only `id`: {:?}", runs(&w));
+}
+
+#[test]
+fn yes_on_a_mac_writes_the_agent_and_loads_it() {
+    let mut w = mac("hook-mac");
+    let out = install(&mut w, &["--yes"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let plist = read(&w, AGENT);
+    assert!(plist.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- azdrive-hook v1 job=nightly scope=user -->\n"), "{plist}");
+    assert!(plist.contains("<key>AZDRIVE_STATE_DIR</key>\n\t\t<string>/Users/tester/.local/state/azdrive</string>"), "{plist}");
+    assert!(plist.contains("<string>/Users/tester/.local/state/azdrive/azdrive-nightly.log</string>"), "{plist}");
+    assert_eq!(mode_of(&at(&w, AGENT)), 0o644);
+    assert!(at(&w, "/Users/tester/.local/state/azdrive").is_dir(), "the folder of the log is made before launchd needs it");
+    assert!(at(&w, "/Users/tester/.config/azdrive/jobs/nightly.job").is_file());
+    assert_eq!(
+        runs(&w),
+        [
+            "launchctl bootout gui/501/io.azul.azdrive.nightly".to_string(),
+            format!("launchctl bootstrap gui/501 {AGENT}"),
+        ]
+    );
+
+    // A job that is not loaded yet cannot be stopped, and that is no failure.
+    let mut fresh = mac("hook-mac-fresh");
+    fresh.program(
+        "launchctl",
+        Program {
+            code: 1,
+            stderr: "Boot-out failed: 5: Input/output error".to_string(),
+            code_when: Some(Arc::new(|spec: &ProcSpec| i32::from(spec.args.first().map(String::as_str) == Some("bootout")))),
+            ..Program::default()
+        },
+    );
+    let out = install(&mut fresh, &["--yes"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(runs(&fresh).len(), 2);
+}
+
+#[test]
+fn the_system_scope_on_a_mac_uses_the_daemons_folder_and_the_system_domain() {
+    let mut w = computer("hook-mac-system", "0");
+    w.parts.platform.os = Os::Macos;
+    fs::remove_dir_all(at(&w, "/run/systemd/system")).unwrap();
+    fs::create_dir_all(at(&w, "/Library/LaunchDaemons")).unwrap();
+    w.runner.table.lock().unwrap().remove("systemctl");
+    w.program("launchctl", Program::default());
+    let out = install(&mut w, &["--yes", "--run-as", "_postgres"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let plist = read(&w, "/Library/LaunchDaemons/io.azul.azdrive.nightly.plist");
+    assert!(plist.contains("<!-- azdrive-hook v1 job=nightly scope=system -->"), "{plist}");
+    assert!(plist.contains("<key>UserName</key>\n\t<string>_postgres</string>"), "{plist}");
+    assert_eq!(
+        runs(&w),
+        [
+            "launchctl bootout system/io.azul.azdrive.nightly",
+            "launchctl bootstrap system /Library/LaunchDaemons/io.azul.azdrive.nightly.plist"
+        ]
+    );
+    assert_eq!(mode_of(&at(&w, "/var/lib/azdrive/nightly")), 0o755);
+}
+
+#[test]
+fn a_plist_that_azdrive_did_not_write_is_left_alone_on_a_mac() {
+    let mut w = mac("hook-mac-foreign");
+    fs::create_dir_all(at(&w, "/Users/tester/Library/LaunchAgents")).unwrap();
+    fs::write(at(&w, AGENT), "<plist>mine</plist>\n").unwrap();
+    let out = install(&mut w, &["--yes"]);
+    assert_eq!(out.code, 73, "{}", out.stderr);
+    assert_eq!(read(&w, AGENT), "<plist>mine</plist>\n");
+    assert!(runs(&w).is_empty(), "nothing is loaded when a file is somebody else's: {:?}", runs(&w));
+}
+
+#[test]
+fn status_and_uninstall_know_the_launchd_hooks() {
+    let mut w = mac("hook-mac-status");
+    assert_eq!(install(&mut w, &["--yes", "--at", "02:30"]).code, 0);
+    w.program(
+        "launchctl",
+        status_text("io.azul.azdrive.nightly = {\n\tstate = not running\n\truns = 3\n\tlast exit code = 0\n\tpath = x\n}\n"),
+    );
+    let out = w.run(&["hook", "status"], b"");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let text = out.out();
+    assert!(
+        text.contains("nightly: launchd (user scope), loaded, not running\n  schedule: Hour=2 Minute=30\n  last exit code: 0, 3 runs since it was loaded\n"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("  file: {AGENT}\n")), "{text}");
+    let json = w.run(&["hook", "status", "nightly", "--json"], b"").json_lines();
+    assert_eq!((json[0]["scheduler"].as_str(), json[0]["details"]["state"].as_str()), (Some("launchd"), Some("not running")));
+
+    let before = runs(&w).len();
+    let dry = w.run(&["hook", "uninstall", "nightly"], b"");
+    assert_eq!(dry.code, 0, "{}", dry.stderr);
+    let text = dry.out();
+    assert!(text.contains("run        launchctl bootout gui/501/io.azul.azdrive.nightly\n"), "{text}");
+    assert!(text.contains(&format!("remove     {AGENT}\n")), "{text}");
+    assert!(!text.contains("daemon-reload"), "{text}");
+    assert!(at(&w, AGENT).is_file());
+
+    let out = w.run(&["hook", "uninstall", "nightly", "--yes"], b"");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(!at(&w, AGENT).exists());
+    assert!(!at(&w, "/Users/tester/.config/azdrive/jobs/nightly.job").exists());
+    assert_eq!(&runs(&w)[before..], ["launchctl bootout gui/501/io.azul.azdrive.nightly"]);
+    let again = w.run(&["hook", "status"], b"");
+    assert!(again.out().contains("no hook is installed here"), "{}", again.out());
+}
+
+#[test]
+fn print_shows_the_plist_for_launchd_with_a_domain_that_is_a_shell_word() {
+    let mut w = mac("hook-mac-print");
+    let out = w.run(&["hook", "print", "nightly", "--scheduler", "launchd", "--user", "--", "backup", "db", "sqlite", "/x.db"], b"");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let text = out.out();
+    assert!(text.contains("### /Users/tester/Library/LaunchAgents/io.azul.azdrive.nightly.plist\n<?xml"), "{text}");
+    assert!(text.contains("### run: launchctl bootstrap gui/$(id -u) /Users/tester/Library/LaunchAgents/io.azul.azdrive.nightly.plist"), "{text}");
+    assert!(runs(&w).is_empty(), "print starts nothing: {:?}", runs(&w));
 }

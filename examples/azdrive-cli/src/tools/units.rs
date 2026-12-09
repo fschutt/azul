@@ -46,6 +46,12 @@ pub fn valid_job(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
+/// `azdrive-hook v1 job=nightly`
+#[must_use]
+pub fn job_marker(job: &str) -> String {
+    format!("{MARKER} job={job}")
+}
+
 /// `azdrive-hook v1 job=nightly scope=system`
 #[must_use]
 pub fn marker(job: &str, scope: Scope) -> String {
@@ -380,5 +386,77 @@ pub fn job_file(job: &str, args: &[String]) -> Result<String, Failure> {
         out.push_str(arg);
         out.push('\n');
     }
+    Ok(out)
+}
+
+/// What the label of every launchd job of azdrive starts with.
+pub static LAUNCHD_PREFIX: &str = "io.azul.azdrive.";
+
+/// The label of the launchd job of a job.
+#[must_use]
+pub fn launchd_label(job: &str) -> String {
+    format!("{LAUNCHD_PREFIX}{job}")
+}
+
+fn xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// The property list of a launchd job: a `LaunchAgents` file for a user, a `LaunchDaemons` file
+/// for the system.
+///
+/// # Errors
+///
+/// A usage failure (64) for a value with a control character in it.
+pub fn launchd_plist(input: &UnitInput<'_>, log: &Path) -> Result<String, Failure> {
+    for (what, text) in [
+        ("the program path", path_text(input.exe)),
+        ("the config folder", path_text(input.config_dir)),
+        ("the state folder", path_text(input.state_dir)),
+    ] {
+        control_free(what, &text)?;
+    }
+    if input.job.contains("--") {
+        // The marker is an XML comment, and a comment cannot hold two hyphens in a row.
+        return Err(Failure::usage(format!(
+            "\"{}\" has two hyphens in a row, which a launchd property list cannot carry. Use one hyphen or an underscore",
+            input.job
+        )));
+    }
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    out.push_str(&format!("<!-- {} -->\n", marker(input.job, input.scope)));
+    out.push_str("<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n");
+    out.push_str("<plist version=\"1.0\">\n<dict>\n");
+    out.push_str(&format!("\t<key>Label</key>\n\t<string>{}</string>\n", xml(&launchd_label(input.job))));
+    out.push_str("\t<key>ProgramArguments</key>\n\t<array>\n");
+    for word in [path_text(input.exe), "backup".to_string(), "run".to_string(), input.job.to_string()] {
+        out.push_str(&format!("\t\t<string>{}</string>\n", xml(&word)));
+    }
+    out.push_str("\t</array>\n");
+    out.push_str("\t<key>StartCalendarInterval</key>\n\t<dict>\n");
+    for (key, value) in input.schedule.launchd_interval() {
+        out.push_str(&format!("\t\t<key>{key}</key>\n\t\t<integer>{value}</integer>\n"));
+    }
+    out.push_str("\t</dict>\n");
+    out.push_str("\t<key>EnvironmentVariables</key>\n\t<dict>\n");
+    out.push_str(&format!("\t\t<key>AZDRIVE_CONFIG_DIR</key>\n\t\t<string>{}</string>\n", xml(&path_text(input.config_dir))));
+    out.push_str(&format!("\t\t<key>AZDRIVE_STATE_DIR</key>\n\t\t<string>{}</string>\n", xml(&path_text(input.state_dir))));
+    if let Some(path) = input.path_var.and_then(usable_path) {
+        out.push_str(&format!("\t\t<key>PATH</key>\n\t\t<string>{}</string>\n", xml(&path)));
+    }
+    out.push_str("\t</dict>\n");
+    if let Some(user) = input.run_as {
+        out.push_str(&format!("\t<key>UserName</key>\n\t<string>{}</string>\n", xml(user)));
+    }
+    out.push_str(&format!("\t<key>StandardErrorPath</key>\n\t<string>{}</string>\n", xml(&path_text(log))));
+    out.push_str(&format!("\t<key>StandardOutPath</key>\n\t<string>{}</string>\n", xml(&path_text(log))));
+    out.push_str("\t<key>ProcessType</key>\n\t<string>Background</string>\n");
+    out.push_str("\t<key>LowPriorityIO</key>\n\t<true/>\n");
+    out.push_str("</dict>\n</plist>\n");
     Ok(out)
 }

@@ -133,8 +133,8 @@ macro_rules! hook_flags {
             FlagSpec {
                 long: "scheduler",
                 short: None,
-                value: Some("systemd|cron"),
-                help: "use this scheduler; default: systemd if it is there, else cron",
+                value: Some("systemd|cron|launchd"),
+                help: "use this scheduler; default: launchd on macOS, else systemd if it is there, else cron",
             },
             FlagSpec {
                 long: "system",
@@ -521,11 +521,12 @@ says what runs. This is what the scheduler entries of azdrive hook run.",
     },
     CommandSpec {
         name: "hook install",
-        summary: "run a backup job on a schedule: a systemd timer, or cron",
+        summary: "run a backup job on a schedule: a systemd timer, launchd or cron",
         usage: "hook install <job> [--every hour|day|week|month] [--at HH:MM] [--yes] [-- backup db ...]",
-        details: "Puts azdrive backup run <job> on the scheduler of this computer. It uses systemd \
-(a service and a timer) when it is there, else cron: a file of /etc/cron.d for the system, a marked \
-block in the crontab of a user. Everything after -- is the backup and is saved as the job file; \
+        details: "Puts azdrive backup run <job> on the scheduler of this computer. It uses launchd on a \
+Mac (a property list of /Library/LaunchDaemons for the system, of ~/Library/LaunchAgents for a \
+user), else systemd (a service and a timer) when it is there, else cron: a file of /etc/cron.d for \
+the system, a marked block in the crontab of a user. Everything after -- is the backup and is saved as the job file; \
 without it the job file must be there already.\n\n\
 Nothing is changed without --yes. A dry run prints the files and the commands, and ends with the \
 status the real run would end with, a refusal included.\n\n\
@@ -564,7 +565,8 @@ needed.",
         summary: "take a hook off the scheduler and remove its files",
         usage: "hook uninstall <job> [--system|--user] [--keep-job] [--yes]",
         details: "Stops and removes what azdrive hook install made for the job: the timer and the \
-service, the file of /etc/cron.d or the block of the crontab, and the job file. A file or block \
+service, the property list of launchd, the file of /etc/cron.d or the block of the crontab, and the \
+job file. A file or block \
 without the azdrive marker is left alone and said. Nothing is changed without --yes. A job that is \
 not installed is not an error: the command says so and ends well.",
         flags: &[
@@ -598,12 +600,52 @@ not installed is not an error: the command says so and ends well.",
     CommandSpec {
         name: "hook print",
         summary: "print the files of a hook without looking at this computer",
-        usage: "hook print <job> [--scheduler systemd|cron] [--user] [-- backup db ...]",
+        usage: "hook print <job> [--scheduler systemd|cron|launchd] [--user] [-- backup db ...]",
         details: "Prints the text azdrive hook install would write, for a computer you are not on or \
 to keep in a configuration tool. It reads nothing of this computer, starts nothing and writes \
-nothing. The scheduler is systemd unless --scheduler cron.",
-        flags: hook_flags![],
-        examples: &["azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db"],
+nothing. The scheduler is systemd unless --scheduler names another.\n\n\
+With --kubernetes-cronjob, --compose-sidecar or --docker-run it prints a snippet for a container \
+instead: the backup after -- runs inside the container, which holds azdrive and the dump tool of \
+the database. The snippet mounts the login (link.json, the public key and the credentials file) \
+read-only and never holds a secret itself. A compose sidecar runs every period, not at a time of \
+day; for a time of day use --kubernetes-cronjob, or cron on the host with --docker-run.",
+        flags: hook_flags![
+            FlagSpec {
+                long: "kubernetes-cronjob",
+                short: None,
+                value: None,
+                help: "print a Kubernetes CronJob and the command that makes its Secret",
+            },
+            FlagSpec {
+                long: "compose-sidecar",
+                short: None,
+                value: None,
+                help: "print a Docker Compose service that runs the backup every period",
+            },
+            FlagSpec {
+                long: "docker-run",
+                short: None,
+                value: None,
+                help: "print a docker run line, for the cron of a host",
+            },
+            FlagSpec {
+                long: "image",
+                short: None,
+                value: Some("IMAGE"),
+                help: "the image of the container; default azdrive:latest",
+            },
+            FlagSpec {
+                long: "secret-name",
+                short: None,
+                value: Some("NAME"),
+                help: "the Kubernetes Secret that holds the login; default azdrive-login",
+            },
+        ],
+        examples: &[
+            "azdrive hook print nightly --scheduler cron -- backup db sqlite /var/lib/app/app.db",
+            "azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db",
+            "azdrive hook print nightly --compose-sidecar --every day -- backup db mysql shop --host db",
+        ],
     },
     CommandSpec {
         name: "login",

@@ -138,6 +138,18 @@ impl Schedule {
         }
     }
 
+    /// The keys of a launchd `StartCalendarInterval`, with their numbers, in the order of the plist.
+    #[must_use]
+    pub fn launchd_interval(&self) -> Vec<(&'static str, u8)> {
+        match self.every {
+            Every::Hour => vec![("Minute", self.minute)],
+            Every::Day => vec![("Hour", self.hour), ("Minute", self.minute)],
+            // launchd counts Sunday as 0 (and 7), Monday as 1.
+            Every::Week => vec![("Weekday", (self.weekday + 1) % 7), ("Hour", self.hour), ("Minute", self.minute)],
+            Every::Month => vec![("Day", self.day), ("Hour", self.hour), ("Minute", self.minute)],
+        }
+    }
+
     /// The five time fields of a cron line.
     #[must_use]
     pub fn cron_fields(&self) -> String {
