@@ -5,6 +5,8 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+use super::feed::FeedSet;
+
 /// Which recognizer. The order of the chain is the order of this list for a platform:
 /// native first, then the built-in one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -254,6 +256,8 @@ pub struct Event {
     pub answer: Answer,
     /// Who gave it.
     pub by: Option<Kind>,
+    /// Who was speaking: the label of the feed the sound came from (empty for a microphone).
+    pub source: String,
 }
 
 /// Default silence duration (ms) that ends an utterance in a stream.
@@ -364,6 +368,32 @@ pub trait Recognizer: Send {
             }
         }
         Answer::none(if finals > 0 { Outcome::Heard } else { Outcome::NothingHeard }, "")
+    }
+
+    /// Whether it can take sound that an app pushes ([`Self::listen_feeds`]) instead of listening to
+    /// the microphone.
+    fn takes_feeds(&self) -> bool {
+        false
+    }
+
+    /// Recognizes the sound of `feeds`, one speaker after the other, until `stop`, `call.cancel`,
+    /// the limits or a failure: `emit` gets the label of the feed with each event. A feed that was
+    /// closed has its last utterance finished and is let go; feeds may be added while it runs.
+    ///
+    /// The default answers `Unavailable`: the recognizer listens to the device's microphone and
+    /// has no way to be handed sound (a recognizer that can says so in [`Self::takes_feeds`]).
+    fn listen_feeds(
+        &mut self,
+        _call: &Listen<'_>,
+        _feeds: &FeedSet,
+        _options: &StreamOptions,
+        _stop: &dyn Fn() -> bool,
+        _emit: &dyn Fn(EventKind, &str, Answer),
+    ) -> Answer {
+        Answer::none(
+            Outcome::Unavailable,
+            "this recognizer listens to the device's microphone and cannot take sound that is pushed to it",
+        )
     }
 
     /// Whether it is initialised: its model is loaded, its recognizer made; what a first call

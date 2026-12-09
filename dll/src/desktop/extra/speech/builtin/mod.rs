@@ -11,6 +11,7 @@
 
 mod audio;
 mod engine;
+mod feeds;
 pub(crate) mod model;
 mod model_http;
 
@@ -26,6 +27,7 @@ pub use self::{
 #[cfg(feature = "speech-engine-static")]
 pub use self::engine::LinkedEngine;
 use super::{
+    feed::FeedSet,
     keeper::{MicKeeper, PREROLL_MS},
     recognizer::{Answer, EventKind, Kind, Listen, Outcome, Readiness, Recognizer, StreamOptions, STREAM_ENDPOINT_MS},
     vocabulary::Vocabulary,
@@ -605,6 +607,21 @@ impl Recognizer for Builtin {
         emit: &dyn Fn(EventKind, Answer),
     ) -> Answer {
         self.run_stream(call, options, stop, emit, true)
+    }
+
+    fn takes_feeds(&self) -> bool {
+        true
+    }
+
+    fn listen_feeds(
+        &mut self,
+        call: &Listen<'_>,
+        feeds: &FeedSet,
+        options: &StreamOptions,
+        stop: &dyn Fn() -> bool,
+        emit: &dyn Fn(EventKind, &str, Answer),
+    ) -> Answer {
+        self.run_feeds(call, feeds, options, stop, emit)
     }
 }
 

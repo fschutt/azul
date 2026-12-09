@@ -294755,6 +294755,43 @@
                                 },
                                 "fn_body": "object.start_stream(language, options)"
                             },
+                            "start_feed_stream": {
+                                "doc": [
+                                    "Starts continuous speech recognition on sound that the app pushes, and returns a stream handle immediately.",
+                                    "",
+                                    "- The stream listens to no microphone. Give it a `SpeechFeed` per speaker with `SpeechStream::add_feed` (also while it runs). The events of a speaker carry the feed's label in `SpeechEvent::source`.",
+                                    "- One thread and one engine serve all speakers. Two who talk at once are two utterances, finals come before partials, and no `Quiet` events are sent.",
+                                    "- Only the built-in recognizer takes pushed sound. The platform recognizers listen to the device's microphone: they are passed over (not marked refused). When the built-in one is not set up either, the stream ends with `Unavailable` and says why.",
+                                    "- The system recognizers of Apple, Android and Windows may accept buffers. This was not verified, so they are not asked.",
+                                    "- Later listen calls and streams of this session wait until this stream finishes: use a session of its own for it."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "language": "String"
+                                    },
+                                    {
+                                        "options": "SpeechStreamOptions"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "language": [
+                                        "BCP 47 language tag (for example `\"en-US\"` or `\"de\"`), or an empty string to let the model detect it."
+                                    ],
+                                    "options": [
+                                        "Stream options controlling partial results, endpointing and the time limit. `pre_roll_ms` does not apply: there is no microphone."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "SpeechStream",
+                                    "doc": [
+                                        "A `SpeechStream` handle for polling or waiting on recognition events."
+                                    ]
+                                },
+                                "fn_body": "object.start_feed_stream(language, options)"
+                            },
                             "state": {
                                 "doc": [
                                     "What the session is ready for (`SpeechState`)."
@@ -295115,6 +295152,35 @@
                                 ],
                                 "fn_body": "object.cancel()"
                             },
+                            "add_feed": {
+                                "doc": [
+                                    "Gives the stream a speaker's sound to recognize (also while it runs).",
+                                    "",
+                                    "- Only a stream started with `SpeechSession::start_feed_stream` takes feeds, up to 64 at once.",
+                                    "- A feed is in one stream. When it is closed and its last utterance is finished, its place is free.",
+                                    "- Pass a clone of the feed and keep one handle to push to."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "feed": "SpeechFeed"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "feed": [
+                                        "The speaker's feed."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "String",
+                                    "doc": [
+                                        "An empty string when the feed is taken, otherwise why it is not."
+                                    ]
+                                },
+                                "fn_body": "object.add_feed(&feed)"
+                            },
                             "is_running": {
                                 "doc": [
                                     "Whether the stream is still listening (events may still be waiting to be collected)."
@@ -295131,6 +295197,191 @@
                                     ]
                                 },
                                 "fn_body": "object.is_running()"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "SpeechFeed": {
+                        "doc": [
+                            "One speaker's sound, pushed to a speech stream started by `SpeechSession::start_feed_stream`.",
+                            "",
+                            "- Push mono samples at the rate the sound has, as it comes. The recognizer resamples it.",
+                            "- The feed keeps 10 s for a stream that does not take it: past that the oldest samples go and `dropped_samples` counts them.",
+                            "- Give the feed to a stream with `SpeechStream::add_feed` (pass a clone and keep one handle to push to). When the last handle goes, the feed is closed.",
+                            "",
+                            "```text",
+                            "let stream = session.start_feed_stream(language, SpeechStreamOptions::default());",
+                            "let feed = SpeechFeed::create(\"Ana\", 48_000);",
+                            "stream.add_feed(feed.clone());",
+                            "feed.push(samples);   // mono, -1 to 1, as the sound comes",
+                            "feed.close();         // the speaker left: the utterance that goes on is finished",
+                            "```"
+                        ],
+                        "external": "azul_dll::unified::speech::SpeechFeed",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "Default",
+                            "Drop",
+                            "Send",
+                            "Sync"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "c_void",
+                                    "ref_kind": "mutptr",
+                                    "doc": [
+                                        "Opaque pointer to the shared feed (null on a default handle)."
+                                    ]
+                                },
+                                "run_destructor": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether this handle owns one reference of the feed (every `clone` does)."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "create": {
+                                "doc": [
+                                    "A feed for the sound of one speaker.",
+                                    "",
+                                    "- `sample_rate` is the rate of the samples pushed, in Hz (8000 to 192000). A rate outside is kept to it, and `note` says so.",
+                                    "- The recognizer resamples the sound itself: push what the call delivers (48000 Hz from a call, 16000 Hz from a file)."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "label": "String"
+                                    },
+                                    {
+                                        "sample_rate": "u32"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "label": [
+                                        "Who is speaking (at most 64 characters). Every event of this speaker carries it in `source`."
+                                    ],
+                                    "sample_rate": [
+                                        "The rate of the samples that will be pushed, Hz."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "SpeechFeed",
+                                    "doc": [
+                                        "The feed. Add it to a stream with `SpeechStream::add_feed`."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::speech::SpeechFeed::create(label, sample_rate)"
+                            }
+                        },
+                        "functions": {
+                            "push": {
+                                "doc": [
+                                    "Pushes mono samples (-1 to 1) at the feed's rate.",
+                                    "",
+                                    "- Never waits. The feed keeps 10 s of sound for a stream that does not take it: past that the oldest samples go and `dropped_samples` counts them.",
+                                    "- A sample that is not a number is taken as silence. One beyond -1 to 1 is cut to it.",
+                                    "- Samples pushed after `close` are dropped and counted."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "samples": "F32Vec"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "samples": [
+                                        "Mono samples, as the sound comes."
+                                    ]
+                                },
+                                "fn_body": "object.push(samples)"
+                            },
+                            "close": {
+                                "doc": [
+                                    "The speaker is gone: no more sound comes.",
+                                    "",
+                                    "- The utterance that goes on is finished and its text delivered."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "fn_body": "object.close()"
+                            },
+                            "is_closed": {
+                                "doc": [
+                                    "Whether `close` was called."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`true` if the feed is closed."
+                                    ]
+                                },
+                                "fn_body": "object.is_closed()"
+                            },
+                            "dropped_samples": {
+                                "doc": [
+                                    "How many samples were dropped: the stream was behind by more than 10 s, or they came after `close`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The count, since the feed was made."
+                                    ]
+                                },
+                                "fn_body": "object.dropped_samples()"
+                            },
+                            "silence_ms": {
+                                "doc": [
+                                    "How many milliseconds of silence the stream put into this speaker's sound.",
+                                    "",
+                                    "- A gap of 300 ms or more without samples (the speaker muted, the network stalled) is filled, so that an utterance can end."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The milliseconds, since the feed was made."
+                                    ]
+                                },
+                                "fn_body": "object.silence_ms()"
+                            },
+                            "note": {
+                                "doc": [
+                                    "What was kept to a limit when the feed was made (the rate, the label); empty when nothing was."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String",
+                                    "doc": [
+                                        "A sentence, or an empty string."
+                                    ]
+                                },
+                                "fn_body": "object.note()"
                             }
                         },
                         "repr": "C"
@@ -295164,6 +295415,13 @@
                                     "doc": [
                                         "What was heard: for a partial or a final the text, the words with their times and who gave",
                                         "them; for an end how it ended (the status) and why (the message)."
+                                    ]
+                                },
+                                "source": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Who was speaking: the label of the `SpeechFeed` the sound came from.",
+                                        "Empty for a microphone stream and for the events that belong to the whole stream."
                                     ]
                                 }
                             }
