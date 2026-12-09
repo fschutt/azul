@@ -1,0 +1,906 @@
+//! `azdrive backup`: a database or a command's output, sealed on this computer to a public key and
+//! uploaded as it is made.
+//!
+//! * `backup db <engine>` starts the dump tool of the engine (see [`super::engines`]).
+//! * `backup command -- <command>` starts any command and takes its standard output.
+//! * `backup list`, `backup prune`, `backup verify` look after the backups of a set.
+//! * `backup run <job>` runs a saved job, which is what the scheduler entries do.
+//!
+//! A backup is the object `<folder>/<set>/<UTC time>.<kind>.azb`. A run
+//!
+//! 1. pings `/start` when a monitoring URL is set, and runs the `--pre` hook,
+//! 2. starts the dump tool and streams its output into the sealed upload,
+//! 3. applies the keep rules to the set when there are any,
+//! 4. writes the status file and the Prometheus textfile, pings the result, runs the `--post` hook.
+//!
+//! A dump tool that ends with an error, or prints nothing, leaves no object and ends with code 10.
+//! Everything that is not part of the backup itself (status, ping, post hook) can fail and only
+//! says so: a backup that is on the drive stays a good backup.
+
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+use azlin_drop::stream::StreamMeta;
+use azul_storage::verbs::{
+    self,
+    retention::{self, KeepPolicy, PruneReport},
+    stream::{put_stream, StreamOptions, StreamPutReport},
+    verify::verify as verify_backup,
+    Control,
+};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use super::{
+    args::Parsed,
+    config::{self, Settings},
+    engines::{self, DbOptions, DumpPlan, Method},
+    exit::{self, from_ops, Failure},
+    files::LS_MAX,
+    keys, perm,
+    ping::{self, Kind},
+    proc::{ChildReader, ExitInfo, ProcSpec},
+    session,
+    status::{self, RunRecord},
+    timefmt, Ctx,
+};
+
+/// The folder of all backups on the drive.
+pub static FOLDER_DEFAULT: &str = "backups";
+/// The largest number a keep rule takes.
+pub const KEEP_MAX: u32 = 100_000;
+/// The most bytes of a password file.
+pub const PASSWORD_FILE_MAX: u64 = 4096;
+/// The most bytes of a job file.
+pub const JOB_FILE_MAX: u64 = 64 * 1024;
+/// A folder of a crashed run is removed after this many seconds.
+pub const STALE_WORK_SECONDS: u64 = 86_400;
+
+fn warn(cx: &mut Ctx<'_, '_>, text: &str) {
+    let _ = writeln!(cx.io.stderr, "azdrive: warning: {text}");
+}
+
+fn usage_number(flag: &str) -> Failure {
+    Failure::usage(format!("--{flag} takes a whole number from 1 to {KEEP_MAX}"))
+}
+
+/// The keep rules of the flags.
+///
+/// # Errors
+///
+/// A usage failure (64) for a rule that is not a number from 1 to [`KEEP_MAX`].
+pub fn keep_policy(parsed: &Parsed) -> Result<KeepPolicy, Failure> {
+    let get = |flag: &str| -> Result<u32, Failure> {
+        match parsed.value(flag) {
+            None => Ok(0),
+            Some(text) => text
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=KEEP_MAX).contains(n))
+                .ok_or_else(|| usage_number(flag)),
+        }
+    };
+    Ok(KeepPolicy {
+        last: get("keep-last")?,
+        daily: get("keep-daily")?,
+        weekly: get("keep-weekly")?,
+        monthly: get("keep-monthly")?,
+        yearly: get("keep-yearly")?,
+    })
+}
+
+/// What the commands that make a backup share.
+struct Common {
+    name: &'static str,
+    set: String,
+    folder: String,
+    keep: KeepPolicy,
+    pre: Option<String>,
+    post: Option<String>,
+}
+
+fn folder_of(parsed: &Parsed) -> Result<String, Failure> {
+    let folder = parsed.value("folder").unwrap_or(FOLDER_DEFAULT).trim_matches('/').to_string();
+    if folder.is_empty() {
+        return Err(Failure::usage("--folder is not empty"));
+    }
+    Ok(folder)
+}
+
+fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Result<Common, Failure> {
+    if !status::valid_set(&set) {
+        return Err(Failure::usage(format!(
+            "\"{set}\" is not a name for a set. Use letters, digits, . _ - (at most 64, no leading dot). Give --set NAME"
+        )));
+    }
+    Ok(Common {
+        name,
+        set,
+        folder: folder_of(cx.parsed)?,
+        keep: keep_policy(cx.parsed)?,
+        pre: cx.parsed.value("pre").map(str::to_string),
+        post: cx.parsed.value("post").map(str::to_string),
+    })
+}
+
+/// `<prefix><folder>/<set>`: where the backups of a set are.
+fn set_base(settings: &Settings, folder: &str, set: &str) -> Result<String, Failure> {
+    session::remote_key(settings, &format!("{folder}/{set}"))
+}
+
+fn tool_missing(program: &str, error: &io::Error) -> Failure {
+    if error.kind() == io::ErrorKind::NotFound {
+        Failure::new(
+            exit::REFUSED,
+            "tool-missing",
+            format!("{program} is not installed or not on PATH. Install the client package of the database, or set PATH"),
+        )
+    } else {
+        Failure::io(program, error)
+    }
+}
+
+fn tool_failed(program: &str, exit_info: &ExitInfo) -> Failure {
+    Failure::new(
+        exit::TOOL_FAILED,
+        "tool-failed",
+        format!("{}. Nothing was uploaded", ChildReader::failure_message(program, exit_info)),
+    )
+}
+
+fn shell_spec(command: &str, env: &[(&str, &str)]) -> ProcSpec {
+    let (program, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("/bin/sh", "-c") };
+    ProcSpec {
+        program: program.to_string(),
+        args: vec![flag.to_string(), command.to_string()],
+        env: env.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect(),
+    }
+}
+
+/// Runs a hook through the shell. Its command is never printed, only that it failed.
+fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[(&str, &str)]) -> Result<(), Failure> {
+    let captured = cx
+        .parts
+        .runner
+        .capture(&shell_spec(command, env))
+        .map_err(|e| tool_missing("the shell", &e))?;
+    if captured.exit.success() {
+        return Ok(());
+    }
+    let tail = captured.exit.stderr_tail.trim();
+    Err(Failure::new(
+        exit::TOOL_FAILED,
+        "hook-failed",
+        format!(
+            "the {which} hook ended with {}{}",
+            captured.exit.describe(),
+            if tail.is_empty() { String::new() } else { format!(": {tail}") }
+        ),
+    ))
+}
+
+fn tool_version(cx: &Ctx<'_, '_>, probe: &ProcSpec) -> Result<String, Failure> {
+    let captured = cx.parts.runner.capture(probe).map_err(|e| tool_missing(&probe.program, &e))?;
+    let out = String::from_utf8_lossy(&captured.stdout).to_string();
+    let first = out
+        .lines()
+        .chain(captured.exit.stderr_tail.lines())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let cleaned: String = first.chars().filter(|c| !c.is_control()).take(100).collect();
+    Ok(if cleaned.is_empty() { probe.program.clone() } else { cleaned })
+}
+
+/// A private folder for the files of one run: the password files of the tool and the file a tool
+/// writes first (sqlite, redis). It is removed when the run ends, and one that a crash left is
+/// removed by the next run after a day.
+struct WorkDir {
+    path: PathBuf,
+    made: bool,
+}
+
+impl WorkDir {
+    fn new(state_dir: &Path, now: u64) -> WorkDir {
+        WorkDir {
+            path: state_dir.join("tmp").join(format!("run-{}-{now}", std::process::id())),
+            made: false,
+        }
+    }
+
+    fn make(&mut self, now: u64) -> Result<(), Failure> {
+        if self.made {
+            return Ok(());
+        }
+        if let Some(parent) = self.path.parent() {
+            sweep(parent, now);
+        }
+        perm::make_private_dir(&self.path)?;
+        self.made = true;
+        Ok(())
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        if self.made {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn sweep(tmp: &Path, now: u64) {
+    let Ok(entries) = fs::read_dir(tmp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("run-") {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| now.saturating_sub(d.as_secs()));
+        if age.is_some_and(|seconds| seconds > STALE_WORK_SECONDS) && entry.path().is_dir() {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The dump, as a reader.
+enum Source {
+    Child(ChildReader),
+    File(fs::File),
+}
+
+impl Read for Source {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Source::Child(child) => child.read(buf),
+            Source::File(file) => file.read(buf),
+        }
+    }
+}
+
+/// What a run learned, for the status file when it fails half way.
+#[derive(Default)]
+struct Track {
+    engine: String,
+    kind: String,
+    tool: String,
+}
+
+struct Outcome {
+    report: StreamPutReport,
+    key: String,
+    prune: Option<PruneReport>,
+    prune_error: Option<String>,
+}
+
+fn pipeline(
+    cx: &mut Ctx<'_, '_>,
+    common: &Common,
+    started: u64,
+    track: &mut Track,
+    build: impl FnOnce(&mut Ctx<'_, '_>, &Path) -> Result<DumpPlan, Failure>,
+) -> Result<Outcome, Failure> {
+    if let Some(pre) = &common.pre {
+        run_hook(cx, "pre", pre, &[])?;
+    }
+    let (_, public) = keys::recipient(cx.settings)?;
+    let session = session::open(cx.settings, cx.parts)?;
+    let mut work = WorkDir::new(&cx.settings.state_dir, started);
+    let plan = build(cx, &work.path)?;
+    track.engine.clone_from(&plan.engine);
+    track.kind.clone_from(&plan.kind);
+    track.tool = match &plan.probe {
+        Some(probe) => tool_version(cx, probe)?,
+        None => plan.spec.program.clone(),
+    };
+    if !plan.secret_files.is_empty() || plan.output_file.is_some() {
+        work.make(started)?;
+    }
+    for file in &plan.secret_files {
+        perm::write_file(&file.path, &file.bytes, 0o600, true)?;
+    }
+    let program = plan.spec.program.clone();
+    let key = session::remote_key(
+        cx.settings,
+        &retention::object_key(&format!("{}/{}", common.folder, common.set), started, &plan.kind),
+    )?;
+    let meta = StreamMeta::new(&common.set, started, &plan.engine, &plan.kind, &track.tool, &cx.parts.host);
+    let mut options = StreamOptions::new(meta);
+    options.create_only = true;
+    let mut source = match &plan.output_file {
+        Some(out) => {
+            let captured = cx.parts.runner.capture(&plan.spec).map_err(|e| tool_missing(&program, &e))?;
+            if !captured.exit.success() {
+                return Err(tool_failed(&program, &captured.exit));
+            }
+            Source::File(fs::File::open(out).map_err(|e| Failure::io(&out.display().to_string(), &e))?)
+        }
+        None => {
+            let child = cx.parts.runner.start(&plan.spec).map_err(|e| tool_missing(&program, &e))?;
+            Source::Child(ChildReader::new(&program, child))
+        }
+    };
+    let result = put_stream(
+        session.handle.drive(),
+        &mut source,
+        &key,
+        Some(&public),
+        &options,
+        &mut *cx.parts.entropy,
+        &Control::none(),
+    );
+    if let Source::Child(child) = &source {
+        if let Some(exit_info) = child.failure() {
+            return Err(tool_failed(&program, exit_info));
+        }
+    }
+    let report = result.map_err(|e| from_ops(&e, common.name))?;
+    if report.bytes == 0 {
+        let _ = session.handle.drive().delete(&key);
+        return Err(Failure::new(
+            exit::TOOL_FAILED,
+            "empty-dump",
+            format!("{program} ended well and printed nothing. A backup of nothing is not kept"),
+        ));
+    }
+    let (prune, prune_error) = if common.keep.is_empty() {
+        (None, None)
+    } else {
+        let base = set_base(cx.settings, &common.folder, &common.set)?;
+        match retention::prune(session.handle.drive(), &base, &common.keep, false, &Control::none()) {
+            Ok(done) if done.failed.is_empty() => (Some(done), None),
+            Ok(done) => {
+                let text = format!("{} old backup(s) could not be removed", done.failed.len());
+                (Some(done), Some(text))
+            }
+            Err(e) => (None, Some(e.message)),
+        }
+    };
+    Ok(Outcome {
+        report,
+        key,
+        prune,
+        prune_error,
+    })
+}
+
+fn record_of(common: &Common, track: &Track, started: u64, finished: u64, result: &Result<Outcome, Failure>) -> RunRecord {
+    let mut record = RunRecord {
+        set: common.set.clone(),
+        engine: track.engine.clone(),
+        kind: track.kind.clone(),
+        tool: track.tool.clone(),
+        started,
+        finished,
+        ..RunRecord::default()
+    };
+    match result {
+        Ok(outcome) => {
+            record.ok = outcome.prune_error.is_none();
+            record.key = Some(outcome.key.clone());
+            record.bytes = outcome.report.bytes;
+            record.stored = outcome.report.stored;
+            record.sha256 = Some(outcome.report.sha256.clone());
+            record.key_id = outcome.report.key_id.clone();
+            record.pruned = outcome.prune.as_ref().map_or(0, |p| p.pruned.len() as u64);
+            record.kept = outcome.prune.as_ref().map_or(0, |p| p.kept.len() as u64);
+            if let Some(text) = &outcome.prune_error {
+                record.code = Some("retention-failed".to_string());
+                record.error = Some(text.clone());
+            }
+        }
+        Err(failure) => {
+            record.code = Some(failure.code.clone());
+            record.error = Some(failure.message.clone());
+        }
+    }
+    record
+}
+
+fn ping_base(cx: &mut Ctx<'_, '_>) -> Option<String> {
+    let url = cx.settings.ping_url.clone()?;
+    if ping::valid_url(&url) {
+        Some(url)
+    } else {
+        warn(cx, "AZDRIVE_PING_URL is not an https URL, so nothing is pinged");
+        None
+    }
+}
+
+fn send_ping(cx: &mut Ctx<'_, '_>, base: Option<&str>, kind: Kind, body: &str) {
+    let Some(base) = base else {
+        return;
+    };
+    let url = ping::url_for(base, kind);
+    if let Err(message) = cx.parts.pinger.ping(&url, body) {
+        let clean = ping::without(&message, base);
+        warn(cx, &format!("the ping did not go through: {clean}"));
+    }
+}
+
+fn finish(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, base: Option<&str>) {
+    let status_dir = cx.settings.state_dir.join("status");
+    let last = match status::write_status(&status_dir, record) {
+        Ok(last) => last,
+        Err(failure) => {
+            warn(cx, &format!("the status file was not written: {}", failure.message));
+            None
+        }
+    };
+    if let Some(dir) = cx.settings.prom_dir.clone() {
+        if let Err(failure) = status::write_prometheus(&dir, record, last) {
+            warn(cx, &format!("the Prometheus file was not written: {}", failure.message));
+        }
+    }
+    if record.ok {
+        send_ping(cx, base, Kind::Success, "");
+    } else {
+        let body = format!("{}: {}", record.set, record.code.as_deref().unwrap_or("failed"));
+        send_ping(cx, base, Kind::Fail, &body);
+    }
+    if let Some(post) = &common.post {
+        let key = record.key.clone().unwrap_or_default();
+        let env = [
+            ("AZDRIVE_BACKUP_STATUS", if record.ok { "ok" } else { "failed" }),
+            ("AZDRIVE_BACKUP_SET", record.set.as_str()),
+            ("AZDRIVE_BACKUP_KEY", key.as_str()),
+        ];
+        if let Err(failure) = run_hook(cx, "post", post, &env) {
+            warn(cx, &failure.message);
+        }
+    }
+}
+
+fn run_backup(
+    cx: &mut Ctx<'_, '_>,
+    common: &Common,
+    engine: &str,
+    build: impl FnOnce(&mut Ctx<'_, '_>, &Path) -> Result<DumpPlan, Failure>,
+) -> Result<(), Failure> {
+    let started = cx.parts.clock.now();
+    let base = ping_base(cx);
+    send_ping(cx, base.as_deref(), Kind::Start, "");
+    let mut track = Track {
+        engine: engine.to_string(),
+        ..Track::default()
+    };
+    let result = pipeline(cx, common, started, &mut track, build);
+    let finished = cx.parts.clock.now();
+    let record = record_of(common, &track, started, finished, &result);
+    finish(cx, common, &record, base.as_deref());
+    let outcome = result?;
+    report_done(cx, common, &track, &record, &outcome)
+}
+
+fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &RunRecord, outcome: &Outcome) -> Result<(), Failure> {
+    let report = &outcome.report;
+    if cx.settings.json {
+        cx.print_json(&json!({
+            "ok": record.ok,
+            "command": common.name,
+            "engine": track.engine,
+            "set": common.set,
+            "kind": track.kind,
+            "tool": track.tool,
+            "key": outcome.key,
+            "bytes": report.bytes,
+            "stored": report.stored,
+            "sha256": report.sha256,
+            "key_id": report.key_id,
+            "started": record.started,
+            "finished": record.finished,
+            "pruned": outcome.prune.as_ref().map(|p| p.pruned.iter().map(|d| d.key.clone()).collect::<Vec<_>>()),
+            "kept": outcome.prune.as_ref().map(|p| p.kept.len()),
+            "retention_error": outcome.prune_error,
+        }))?;
+    } else {
+        let id = report.key_id.as_deref().unwrap_or("");
+        cx.note(&format!(
+            "{} {}: {}  {} read, {} stored, sealed to key {}, {}",
+            common.name,
+            common.set,
+            session::shown(cx.settings, &outcome.key),
+            timefmt::size(report.bytes),
+            timefmt::size(report.stored),
+            id.get(..8).unwrap_or(id),
+            timefmt::duration(record.finished.saturating_sub(record.started) as f64),
+        ));
+        if let Some(prune) = &outcome.prune {
+            cx.note(&format!(
+                "retention: kept {}, removed {}",
+                prune.kept.len(),
+                prune.pruned.len()
+            ));
+        }
+    }
+    match &outcome.prune_error {
+        None => Ok(()),
+        Some(text) => {
+            if !cx.settings.json {
+                let _ = writeln!(
+                    cx.io.stderr,
+                    "azdrive: {}: the backup is stored as {}. The retention failed: {text}",
+                    common.name,
+                    session::shown(cx.settings, &outcome.key)
+                );
+            }
+            Err(Failure::new(exit::FAILED, exit::REPORTED, ""))
+        }
+    }
+}
+
+fn read_password(path: &Path) -> Result<Zeroizing<String>, Failure> {
+    perm::check_private(path, "it holds the password")?;
+    let bytes = Zeroizing::new(perm::read_capped(path, PASSWORD_FILE_MAX)?);
+    let text = Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(|_| {
+        Failure::config("password-file-bad", format!("{} is not text", path.display()))
+    })?);
+    let trimmed = text
+        .strip_suffix('\n')
+        .map(|t| t.strip_suffix('\r').unwrap_or(t))
+        .unwrap_or(text.as_str());
+    if trimmed.is_empty() || trimmed.contains(['\n', '\r', '\0']) {
+        return Err(Failure::config(
+            "password-file-bad",
+            format!("{} holds the password and nothing else, on one line", path.display()),
+        ));
+    }
+    Ok(Zeroizing::new(trimmed.to_string()))
+}
+
+fn port_of(parsed: &Parsed) -> Result<Option<u16>, Failure> {
+    match parsed.value("port") {
+        None => Ok(None),
+        Some(text) => text
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+            .map(Some)
+            .ok_or_else(|| Failure::usage("--port takes a port number from 1 to 65535")),
+    }
+}
+
+fn default_set(engine: &str, database: Option<&str>, all: bool) -> String {
+    let part = if all {
+        "all".to_string()
+    } else {
+        database.map_or_else(
+            || "server".to_string(),
+            |d| {
+                Path::new(d)
+                    .file_stem()
+                    .map_or_else(|| d.to_string(), |s| s.to_string_lossy().to_string())
+            },
+        )
+    };
+    let clean: String = format!("{engine}-{part}")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .take(64)
+        .collect();
+    clean
+}
+
+/// `azdrive backup db <engine> [<database>]`
+///
+/// # Errors
+///
+/// A failure with the exit status of its cause: 64 for the arguments, 78 for the login and the keys,
+/// 2 for a tool that is not installed, 10 for a tool that failed, and the rest of the table.
+pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+    let (word, database) = match cx.parsed.positionals.as_slice() {
+        [engine] => (engine.clone(), None),
+        [engine, database] => (engine.clone(), Some(database.clone())),
+        _ => {
+            return Err(Failure::usage(format!(
+                "backup db: name the engine ({}) and, if the engine has one, the database",
+                engines::engine_list()
+            )));
+        }
+    };
+    let engine = engines::engine_of(&word).ok_or_else(|| {
+        Failure::usage(format!(
+            "backup db: \"{word}\" is not an engine this version knows. The engines are {}",
+            engines::engine_list()
+        ))
+    })?;
+    let all = cx.parsed.has("all");
+    let set = cx
+        .parsed
+        .value("set")
+        .map_or_else(|| default_set(engine, database.as_deref(), all), str::to_string);
+    let common = common(cx, "backup db", set)?;
+    let method = match cx.parsed.value("method") {
+        None | Some("backup") => Method::Backup,
+        Some("dump") => Method::Dump,
+        Some(other) => {
+            return Err(Failure::usage(format!("backup db: --method takes backup or dump, not \"{other}\"")));
+        }
+    };
+    let host = cx.parsed.value("host").map(str::to_string);
+    let user = cx.parsed.value("user").map(str::to_string);
+    let port = port_of(cx.parsed)?;
+    let password_file = cx.parsed.value("password-file").map(PathBuf::from);
+    let extra = cx.parsed.rest.clone();
+    run_backup(cx, &common, engine, move |cx, work_dir| {
+        let password = match &password_file {
+            Some(path) => Some(read_password(path)?),
+            None => None,
+        };
+        let options = DbOptions {
+            engine: engine.to_string(),
+            database,
+            all,
+            host,
+            port,
+            user,
+            password,
+            method,
+            extra,
+            work_dir: work_dir.to_path_buf(),
+        };
+        engines::plan(&options, &*cx.parts.runner)
+    })
+}
+
+fn valid_kind(kind: &str) -> bool {
+    !kind.is_empty()
+        && kind.len() <= retention::KIND_CHARS_MAX
+        && kind.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// `azdrive backup command --set NAME -- <command> [args]`
+///
+/// # Errors
+///
+/// As [`db`].
+pub fn command(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+    if !cx.parsed.positionals.is_empty() {
+        return Err(Failure::usage("backup command: the command comes after --, for example: azdrive backup command --set www -- tar -c ."));
+    }
+    let Some((program, args)) = cx.parsed.rest.split_first() else {
+        return Err(Failure::usage("backup command: give the command after --"));
+    };
+    let Some(set) = cx.parsed.value("set").map(str::to_string) else {
+        return Err(Failure::usage("backup command: --set NAME is needed. It names the backups"));
+    };
+    let kind = cx.parsed.value("kind").unwrap_or("raw").to_string();
+    if !valid_kind(&kind) {
+        return Err(Failure::usage(format!(
+            "backup command: --kind is lowercase letters and digits, at most {}",
+            retention::KIND_CHARS_MAX
+        )));
+    }
+    let common = common(cx, "backup command", set)?;
+    let spec = ProcSpec {
+        program: program.clone(),
+        args: args.to_vec(),
+        env: Vec::new(),
+    };
+    run_backup(cx, &common, "command", move |_, _| {
+        Ok(DumpPlan {
+            engine: "command".to_string(),
+            kind,
+            spec,
+            secret_files: Vec::new(),
+            output_file: None,
+            probe: None,
+        })
+    })
+}
+
+fn set_arg(cx: &Ctx<'_, '_>, what: &str) -> Result<String, Failure> {
+    match cx.parsed.positionals.as_slice() {
+        [set] => Ok(set.clone()),
+        _ => Err(Failure::usage(format!("{what}: name the set"))),
+    }
+}
+
+/// `azdrive backup list <set>`
+///
+/// # Errors
+///
+/// A failure with the exit status of its cause.
+pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+    let set = set_arg(cx, "backup list")?;
+    if !status::valid_set(&set) {
+        return Err(Failure::usage(format!("\"{set}\" is not a name for a set")));
+    }
+    let base = set_base(cx.settings, &folder_of(cx.parsed)?, &set)?;
+    let session = session::open(cx.settings, cx.parts)?;
+    let drive = session.handle.drive();
+    let mut found = retention::list_backups(drive, &base).map_err(|e| from_ops(&e, "backup list"))?;
+    found.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.key.cmp(&a.key)));
+    let sizes = verbs::list(drive, &format!("{base}/"), false, LS_MAX).map_err(|e| from_ops(&e, "backup list"))?;
+    let size_of = |key: &str| sizes.entries.iter().find(|e| e.path == key).map_or(0, |e| e.size);
+    let mut text = String::new();
+    for item in &found {
+        let kind = retention::parse_name(&item.key).map(|n| n.kind).unwrap_or_default();
+        let size = size_of(&item.key);
+        let shown = session::shown(cx.settings, &item.key);
+        if cx.settings.json {
+            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind });
+            text.push_str(&format!("{line}\n"));
+        } else {
+            text.push_str(&format!("{:>10}  {}  {shown}\n", timefmt::size(size), timefmt::utc(item.created)));
+        }
+    }
+    cx.print(&text)
+}
+
+/// `azdrive backup prune <set>`
+///
+/// # Errors
+///
+/// A failure with the exit status of its cause: 64 when no keep rule is given.
+pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+    let set = set_arg(cx, "backup prune")?;
+    if !status::valid_set(&set) {
+        return Err(Failure::usage(format!("\"{set}\" is not a name for a set")));
+    }
+    let policy = keep_policy(cx.parsed)?;
+    if policy.is_empty() {
+        return Err(Failure::usage(
+            "backup prune: give at least one rule: --keep-last, --keep-daily, --keep-weekly, --keep-monthly or --keep-yearly",
+        ));
+    }
+    let dry = cx.parsed.has("dry-run");
+    let base = set_base(cx.settings, &folder_of(cx.parsed)?, &set)?;
+    let session = session::open(cx.settings, cx.parts)?;
+    let report = retention::prune(session.handle.drive(), &base, &policy, dry, &Control::none())
+        .map_err(|e| from_ops(&e, "backup prune"))?;
+    if cx.settings.json {
+        return cx.print_json(&json!({ "ok": report.failed.is_empty(), "command": "backup prune", "report": report }));
+    }
+    let verb = if dry { "would remove" } else { "removed" };
+    for decision in &report.pruned {
+        cx.note(&format!("{verb} {}", session::shown(cx.settings, &decision.key)));
+    }
+    for key in &report.skipped_not_ours {
+        cx.note(&format!("left {}: it is not a backup this program made", session::shown(cx.settings, key)));
+    }
+    cx.note(&format!("kept {}, {verb} {}", report.kept.len(), report.pruned.len()));
+    if let Some(first) = report.failed.first() {
+        return Err(Failure::new(
+            exit::FAILED,
+            "partial",
+            format!("backup prune: {} backup(s) could not be removed. The first: {}: {}", report.failed.len(), first.path, first.message),
+        ));
+    }
+    Ok(())
+}
+
+/// `azdrive backup verify <set|object>`
+///
+/// # Errors
+///
+/// A failure with the exit status of its cause: 65 when the backup does not check out, 77 for a
+/// secret key that does not open it, 78 without a secret key.
+pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+    let target = set_arg(cx, "backup verify")?;
+    let secret_path = cx.settings.secret_file.clone().ok_or_else(|| {
+        Failure::config("no-secret", "backup verify opens the backup, so it needs the secret key. Give --secret-file FILE")
+    })?;
+    let secret = keys::load_secret(&secret_path)?;
+    let session = session::open(cx.settings, cx.parts)?;
+    let drive = session.handle.drive();
+    let key = if target.ends_with(".azb") {
+        session::remote_key(cx.settings, &target)?
+    } else {
+        if !status::valid_set(&target) {
+            return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
+        }
+        let base = set_base(cx.settings, &folder_of(cx.parsed)?, &target)?;
+        retention::list_backups(drive, &base)
+            .map_err(|e| from_ops(&e, "backup verify"))?
+            .into_iter()
+            .max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)))
+            .map(|c| c.key)
+            .ok_or_else(|| Failure::new(exit::NOT_FOUND, "not-found", format!("backup verify: there is no backup of {target}")))?
+    };
+    let report = verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "backup verify"))?;
+    if cx.settings.json {
+        cx.print_json(&json!({ "ok": report.ok, "command": "backup verify", "report": report }))?;
+    } else {
+        cx.note(&format!(
+            "backup verify {}: {} read, sha256 {}, sealed to key {}, made {} UTC by {}",
+            session::shown(cx.settings, &report.path),
+            timefmt::size(report.bytes),
+            report.sha256,
+            report.key_id.get(..8).unwrap_or(&report.key_id),
+            timefmt::utc(report.meta.created),
+            report.meta.tool,
+        ));
+    }
+    if report.ok {
+        return Ok(());
+    }
+    if !cx.settings.json {
+        for problem in &report.problems {
+            let _ = writeln!(cx.io.stderr, "azdrive: backup verify: {problem}");
+        }
+    }
+    Err(Failure::new(exit::INTEGRITY, exit::REPORTED, ""))
+}
+
+/// The lines of a job file as arguments: one argument per line, empty lines and `#` lines left out.
+///
+/// # Errors
+///
+/// A failure (78) for a job that does not start with `backup db`, `backup command`, `backup prune`
+/// or `backup verify`. A job that runs a job is refused.
+pub fn job_args(text: &str, path: &Path) -> Result<Vec<String>, Failure> {
+    let args: Vec<String> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let ok = args.first().map(String::as_str) == Some("backup")
+        && matches!(args.get(1).map(String::as_str), Some("db" | "command" | "prune" | "verify"));
+    if !ok {
+        return Err(Failure::config(
+            "job-bad",
+            format!("the job {} starts with backup db, backup command, backup prune or backup verify, one argument per line", path.display()),
+        ));
+    }
+    Ok(args)
+}
+
+/// `azdrive backup run <job>`
+///
+/// # Errors
+///
+/// A failure (66) for a job that is not there, (78) for one that is writable by others or is not a
+/// job, and what the job's own command ends with.
+pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
+    let job = set_arg(cx, "backup run")?;
+    if !status::valid_set(&job) {
+        return Err(Failure::usage(format!("\"{job}\" is not a name for a job")));
+    }
+    let user_jobs = cx.settings.config_dir.join("jobs");
+    let candidates = [user_jobs.clone(), config::system_config_dir(&cx.settings.vars).join("jobs")];
+    let Some(path) = candidates.iter().map(|d| d.join(format!("{job}.job"))).find(|p| p.is_file()) else {
+        return Err(Failure::new(
+            exit::NOT_FOUND,
+            "job-missing",
+            format!("backup run: there is no job file {job}.job in {}", user_jobs.display()),
+        ));
+    };
+    perm::check_not_writable(&path, "it says what runs")?;
+    let text = String::from_utf8_lossy(&perm::read_capped(&path, JOB_FILE_MAX)?).to_string();
+    let mut args = job_args(&text, &path)?;
+    // The flags of this run go in front of whatever the job says, right after `backup <command>`:
+    // behind a `--` they would be arguments of the command the job runs.
+    let mut inherited: Vec<String> = Vec::new();
+    if cx.settings.json {
+        inherited.push("--json".to_string());
+    }
+    if cx.settings.quiet {
+        inherited.push("--quiet".to_string());
+    }
+    for flag in ["config", "link"] {
+        if let Some(value) = cx.parsed.value(flag) {
+            inherited.push(format!("--{flag}"));
+            inherited.push(value.to_string());
+        }
+    }
+    let at = args.len().min(2);
+    args.splice(at..at, inherited);
+    let code = super::run(&args, &mut *cx.parts, &mut *cx.io);
+    if code == exit::OK {
+        Ok(())
+    } else {
+        Err(Failure::new(code, exit::REPORTED, ""))
+    }
+}
