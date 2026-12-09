@@ -12,7 +12,7 @@ use azul::{
 };
 use azul_appkit::pieces::clickable_as;
 
-use azul_forge::{provider::StateFilter, secret::Secret};
+use azul_forge::{accounts::AccountId, provider::StateFilter, secret::Secret};
 
 use crate::{add::Choice, change::PrTab, commits::Since, migrate::MigrateStep, tabs::RepoTab};
 
@@ -113,6 +113,14 @@ pub enum Action {
     SetMigrateStep(MigrateStep),
     /// Run the copy (again).
     StartCopy,
+    /// The Git page of the options: which account serves which repository.
+    OpenMapping,
+    /// A rule for the repositories its pattern covers: they use this account.
+    PinRule(String, AccountId),
+    /// Take a rule back (its pattern).
+    RemovePin(String),
+    /// Show all repositories of the Git page, or only the first ones.
+    ToggleAllRepos,
     /// Look again at what failed.
     Retry,
     /// Open the sign-in of the account the source strip names.
