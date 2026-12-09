@@ -71,6 +71,10 @@ fn record(id: &str, kind: &str, name: &str, content: &str, comment: Option<&str>
     CfRecord { id: id.to_string(), kind: kind.to_string(), name: name.to_string(), content: content.to_string(), ttl: 3600, priority: None, proxied: false, comment: comment.map(str::to_string) }
 }
 
+fn wanted_of_name(name: &str) -> Expected {
+    mail_records(&spec()).into_iter().find(|r| r.name == name).unwrap()
+}
+
 fn wanted_of(role: Role) -> Expected {
     mail_records(&spec()).into_iter().find(|r| r.role == role).unwrap()
 }
@@ -261,6 +265,37 @@ fn everything_new_goes_in_one_batch_with_the_shapes_cloudflare_documents() {
     assert_eq!(dkim["content"], "v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkq");
     assert!(created.iter().all(|r| r["comment"] == COMMENT && r["ttl"].as_u64().is_some()), "every record of ours carries the comment");
     assert!(!String::from_utf8_lossy(&posts[0].body).contains(TOKEN));
+    // the names for mail programs: an alias with its target, a service record with its fields in `data`
+    let alias = find("CNAME", "autoconfig.example.org");
+    assert_eq!(alias["content"], "mail.example.org");
+    let imaps = find("SRV", "_imaps._tcp.example.org");
+    assert_eq!(imaps["data"], json!({ "priority": 0, "weight": 1, "port": 993, "target": "mail.example.org" }));
+    assert!(imaps.get("content").is_none(), "{imaps}");
+}
+
+#[test]
+fn a_service_record_is_kept_when_its_fields_match_in_either_shape_cloudflare_may_answer_with() {
+    let stub = Stub::new(|_| ok(&json!([])));
+    let cf = client(&stub);
+    let imaps = wanted_of_name("_imaps._tcp");
+    // all four fields in the content
+    let whole = record("s1", "SRV", "_imaps._tcp.example.org", "0 1 993 mail.example.org", None);
+    assert!(matches!(cf.plan(std::slice::from_ref(&imaps), &[whole])[0], Change::Keep(_)));
+    // the priority apart, as an MX record has it
+    let mut apart = record("s2", "SRV", "_imaps._tcp.example.org", "1 993 mail.example.org.", None);
+    apart.priority = Some(0);
+    assert!(matches!(cf.plan(std::slice::from_ref(&imaps), &[apart])[0], Change::Keep(_)));
+    // another port is another record: not ours, so a conflict
+    let other = record("s3", "SRV", "_imaps._tcp.example.org", "0 1 143 mail.example.org", Some("someone"));
+    assert!(matches!(&cf.plan(std::slice::from_ref(&imaps), &[other])[0], Change::Conflict(_, ids) if ids == &["s3"]));
+}
+
+#[test]
+fn a_service_record_that_comes_with_its_fields_in_data_is_read_as_one_line() {
+    let stub = Stub::new(|_| ok(&json!([{ "id": "s9", "type": "SRV", "name": "_imaps._tcp.example.org", "ttl": 3600, "priority": 0,
+        "data": { "priority": 0, "weight": 1, "port": 993, "target": "mail.example.org" } }])));
+    let records = client(&stub).records("z1").unwrap();
+    assert_eq!(records[0].content, "0 1 993 mail.example.org");
 }
 
 #[test]

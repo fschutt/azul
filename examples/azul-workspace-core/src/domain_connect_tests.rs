@@ -481,7 +481,7 @@ fn the_template_files_match_the_variables_the_code_sends() {
 fn the_mail_template_has_the_records_the_checks_expect() {
     let template: serde_json::Value = serde_json::from_str(Service::MailStalwart.template()).unwrap();
     let types: Vec<&str> = template["records"].as_array().unwrap().iter().map(|r| r["type"].as_str().unwrap()).collect();
-    assert_eq!(types, vec!["A", "MX", "SPFM", "TXT", "TXT", "TXT", "TXT"]);
+    assert_eq!(types, vec!["A", "MX", "SPFM", "TXT", "TXT", "TXT", "TXT", "CNAME", "CNAME", "SRV", "SRV"]);
     assert_eq!(types.len(), mail_records(&full_spec()).len());
     for record in template["records"].as_array().unwrap() {
         assert_ne!(record["type"], "APEXCNAME", "Cloudflare fails the onboarding on it");

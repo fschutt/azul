@@ -130,7 +130,7 @@ fn a_signing_service_that_does_not_answer_gives_the_rows_with_a_calm_sentence() 
     assert!(matches!(&chosen.path, Path::Rows { why } if why.key == "azworkspace-dc-why-no-signer"));
     assert_eq!(chosen.sentence.key, "azworkspace-path-calm");
     assert_eq!(chosen.sentence.get("provider"), Some("GoDaddy"));
-    assert_eq!(chosen.sentence.get("count"), Some("7"));
+    assert_eq!(chosen.sentence.get("count"), Some("11"));
 }
 
 #[test]
@@ -157,6 +157,13 @@ fn a_provider_that_cannot_be_asked_gives_the_rows_and_the_user_can_still_finish_
         match row.role {
             Role::Address => lab.zone.add(&row.fqdn, crate::dns_server::Rdata::A(SERVER_IP.parse().unwrap())),
             Role::MailExchanger => lab.zone.add(&row.fqdn, crate::dns_server::Rdata::Mx(10, "mail.example.org".to_string())),
+            Role::Alias => lab.zone.add(&row.fqdn, crate::dns_server::Rdata::Cname(row.value.clone())),
+            Role::Service => {
+                // `priority weight port target`, as the row shows it
+                let parts: Vec<&str> = row.value.split_whitespace().collect();
+                let [priority, weight, port, target] = parts.as_slice() else { panic!("a service row is four words: {}", row.value) };
+                lab.zone.add(&row.fqdn, crate::dns_server::Rdata::Srv(priority.parse().unwrap(), weight.parse().unwrap(), port.parse().unwrap(), (*target).to_string()));
+            }
             _ => lab.zone.add_txt(&row.fqdn, &row.value),
         }
     }

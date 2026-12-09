@@ -122,6 +122,30 @@ fn a_txt_value_over_255_bytes_is_sent_as_several_strings() {
 }
 
 #[test]
+fn a_service_record_is_sent_with_its_priority_weight_port_and_target() {
+    let (server, zone) = started();
+    zone.add("_imaps._tcp.example.org", Rdata::Srv(0, 1, 993, "mail.example.org".to_string()));
+    assert_eq!(zone.texts("_imaps._tcp.example.org", 33), vec!["0 1 993 mail.example.org".to_string()]);
+    let reply = udp(server.address(), &query(7, "_imaps._tcp.example.org", 33, None), WAIT).unwrap();
+    assert_eq!((rcode(&reply), answers(&reply)), (0, 1));
+    assert!(authoritative(&reply));
+    // the data ends the packet: priority, weight, port, then the target as labels
+    let mut expected = vec![0, 0, 0, 1, 0x03, 0xE1];
+    for label in ["mail", "example", "org"] {
+        expected.push(u8::try_from(label.len()).unwrap());
+        expected.extend_from_slice(label.as_bytes());
+    }
+    expected.push(0);
+    assert!(reply.ends_with(&expected), "{reply:?}");
+    // the same record over TCP
+    let over_tcp = tcp(server.address(), &query(8, "_imaps._tcp.example.org", 33, None));
+    assert!(over_tcp.ends_with(&expected));
+    // a name that has an address and no service record is NODATA for the service question
+    let nodata = udp(server.address(), &query(9, "mail.example.org", 33, None), WAIT).unwrap();
+    assert_eq!((rcode(&nodata), answers(&nodata)), (0, 0));
+}
+
+#[test]
 fn edns_is_answered_with_an_opt_record_and_a_cut_answer_asks_for_tcp() {
     let (server, zone) = started();
     let reply = udp(server.address(), &query(6, "mail.example.org", 1, Some(1232)), WAIT).unwrap();

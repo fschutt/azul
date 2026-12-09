@@ -31,8 +31,8 @@ fn a_zone_with_every_line_is_all_green_and_ready() {
     assert!(view.ready);
     assert_eq!(view.counts.found, records.len());
     assert_eq!(view.summary.key, "azworkspace-adv-summary");
-    assert_eq!(view.summary.get("found"), Some("7"));
-    assert_eq!(view.summary.get("total"), Some("7"));
+    assert_eq!(view.summary.get("found"), Some("11"));
+    assert_eq!(view.summary.get("total"), Some("11"));
     assert_eq!(view.checked_at, 1_000);
     assert_eq!(view.next_check_secs, AUTO_CHECK_SECS);
     assert_eq!(view.servers.len(), 1);
@@ -73,7 +73,7 @@ fn a_missing_required_line_is_red_a_missing_advised_line_is_yellow_and_the_page_
     assert_eq!(by(Role::Dmarc).dot, Dot::Yellow);
     assert_eq!(by(Role::Address).dot, Dot::Green);
     assert!(!view.ready);
-    assert_eq!(view.counts.found, 5);
+    assert_eq!(view.counts.found, 9);
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn when_the_zone_cannot_be_asked_every_row_is_grey_and_the_problem_is_said() {
     assert!(!view.ready);
     // the texts to copy are there all the same: the user can paste them into the zone
     assert!(view.zone_text.starts_with("$ORIGIN example.org."));
-    assert_eq!(view.copy_all.lines().count(), 7);
+    assert_eq!(view.copy_all.lines().count(), 11);
 }
 
 #[test]
@@ -142,6 +142,22 @@ fn the_zone_text_has_the_origin_trailing_dots_and_quoted_text() {
     assert!(text.contains("\nmail 3600 IN A 203.0.113.7\n"));
     assert!(text.contains("\n@ 3600 IN TXT \"v=spf1 mx ~all\"\n"));
     assert!(text.contains("\n_dmarc 3600 IN TXT \"v=DMARC1; p=none; rua=mailto:postmaster@example.org\"\n"));
+    // the names for mail programs: an alias and the two service records, with the dot after the target
+    assert!(text.contains("\nautoconfig 3600 IN CNAME mail.example.org.\n"), "{text}");
+    assert!(text.contains("\nautodiscover 3600 IN CNAME mail.example.org.\n"), "{text}");
+    assert!(text.contains("\n_imaps._tcp 3600 IN SRV 0 1 993 mail.example.org.\n"), "{text}");
+    assert!(text.contains("\n_submissions._tcp 3600 IN SRV 0 1 465 mail.example.org.\n"), "{text}");
+}
+
+#[test]
+fn a_service_row_has_its_priority_apart_and_the_rest_to_copy() {
+    let records = mail_records(&spec());
+    let view = advanced(&net_with(zone_with(&records)), &request(CheckSource::ZoneServers), 0);
+    let row = view.rows.iter().find(|r| r.type_label == "SRV" && r.name == "_imaps._tcp").unwrap();
+    assert_eq!((row.priority, row.copy_value.as_str(), row.fqdn.as_str()), (Some(0), "1 993 mail.example.org", "_imaps._tcp.example.org"));
+    assert_eq!(row.need, Need::Advised);
+    let alias = view.rows.iter().find(|r| r.type_label == "CNAME" && r.name == "autoconfig").unwrap();
+    assert_eq!((alias.priority, alias.copy_value.as_str()), (None, "mail.example.org"));
 }
 
 #[test]

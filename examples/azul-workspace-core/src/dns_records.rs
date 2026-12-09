@@ -10,7 +10,7 @@ use std::{collections::HashMap, net::IpAddr};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    dns::{DnsLookup, Kind},
+    dns::{DnsLookup, Kind, SRV_PRESENT},
     words::{Outcome, Words},
 };
 
@@ -29,6 +29,12 @@ pub enum Role {
     Dmarc,
     /// The TLS reports address: a `v=TLSRPTv1` record must exist.
     TlsReport,
+    /// A name that points to the mail host (`autoconfig`, `autodiscover`: a mail program asks it for its settings).
+    /// The target must be the mail host.
+    Alias,
+    /// A service record that tells a mail program where the server is (RFC 6186). The record must exist,
+    /// and when DNS gives its data it must name the mail host and the port.
+    Service,
 }
 
 /// Whether the service works without the record.
@@ -202,7 +208,40 @@ pub fn mail_records(spec: &MailSpec) -> Vec<Expected> {
         Need::Advised,
         3600,
     ));
+    // the records that let a mail program find its settings: Thunderbird asks `autoconfig`, Outlook
+    // asks `autodiscover`, and the programs that follow RFC 6186 ask the two service names
+    let host = mail_host(&domain);
+    for name in CLIENT_ALIASES {
+        out.push(expected(Role::Alias, name, &domain, Kind::Cname, host.clone(), Need::Advised, 3600));
+    }
+    for (name, port) in CLIENT_SERVICES {
+        out.push(expected(Role::Service, name, &domain, Kind::Srv, format!("0 1 {port} {host}"), Need::Advised, 3600));
+    }
     out
+}
+
+/// The names under which a mail program looks for the settings of a domain: Thunderbird, then Outlook.
+pub static CLIENT_ALIASES: [&str; 2] = ["autoconfig", "autodiscover"];
+
+/// The service names of RFC 6186 and the port of each: the secure IMAP and the secure submission.
+pub static CLIENT_SERVICES: [(&str, u16); 2] = [("_imaps._tcp", 993), ("_submissions._tcp", 465)];
+
+/// The priority and the rest of an SRV value (`0 1 993 mail.example.org` gives `Some(0)` and
+/// `1 993 mail.example.org`). A value that does not start with a number has no priority.
+#[must_use]
+pub fn split_srv(value: &str) -> (Option<u16>, String) {
+    let mut parts = value.split_whitespace();
+    match parts.next().and_then(|p| p.parse::<u16>().ok()) {
+        Some(priority) => (Some(priority), parts.collect::<Vec<_>>().join(" ")),
+        None => (None, value.to_string()),
+    }
+}
+
+/// The weight, the port and the target of an SRV value without its priority, or of a whole one.
+fn srv_fields(value: &str) -> Option<(u16, u16, String)> {
+    let parts: Vec<&str> = value.split_whitespace().collect();
+    let [.., weight, port, target] = parts.as_slice() else { return None };
+    Some((weight.parse().ok()?, port.parse().ok()?, target.trim_end_matches('.').to_ascii_lowercase()))
 }
 
 /// The records that put the address `address` (`docs.example.org`) on the servers `ips`: one
@@ -310,6 +349,31 @@ fn judge(record: &Expected, found: &[String], siblings: &[String]) -> State {
         // goes for the TLS reports record (RFC 8460).
         Role::Dmarc => one_policy_record(found, "v=DMARC1", "DMARC"),
         Role::TlsReport => one_policy_record(found, "v=TLSRPTv1", "TLS report"),
+        Role::Alias => {
+            let wanted = record.value.trim_end_matches('.');
+            if found.iter().any(|f| f.trim_end_matches('.').eq_ignore_ascii_case(wanted)) {
+                State::Found
+            } else if found.is_empty() {
+                State::Missing
+            } else {
+                State::Wrong(found.join(", "))
+            }
+        }
+        Role::Service => {
+            if found.is_empty() {
+                return State::Missing;
+            }
+            // a lookup that cannot read the data of an SRV record only says that there is one
+            if found.iter().any(|f| f == SRV_PRESENT) {
+                return State::Found;
+            }
+            let wanted = srv_fields(&record.value);
+            if found.iter().any(|f| srv_fields(f) == wanted && wanted.is_some()) {
+                State::Found
+            } else {
+                State::Wrong(found.join(", "))
+            }
+        }
     }
 }
 
@@ -372,6 +436,8 @@ impl Conflict {
             Role::Address => "azworkspace-conflict-address",
             Role::Dkim => "azworkspace-conflict-dkim",
             Role::Spf => "azworkspace-conflict-spf",
+            Role::Alias => "azworkspace-conflict-alias",
+            Role::Service => "azworkspace-conflict-service",
         };
         Words::new(key).arg("name", &self.fqdn).arg("found", self.existing.join(" | ")).arg("wanted", &self.wanted)
     }
@@ -428,6 +494,8 @@ pub fn conflicts(dns: &dyn DnsLookup, records: &[Expected]) -> Conflicts {
             ours.iter().any(|r| match record.role {
                 Role::Address => same_address(value, &r.value),
                 Role::Dkim => dkim_public_key(value) == dkim_public_key(&r.value),
+                // a lookup that cannot read the data says only that a record is there: it is taken as ours
+                Role::Service => value == SRV_PRESENT || srv_fields(value) == srv_fields(&r.value),
                 _ => same_text(value, &r.value),
             })
         };
@@ -493,6 +561,9 @@ pub fn checklist(records: &[Expected]) -> Vec<ChecklistRow> {
                 let mut parts = r.value.split_whitespace();
                 let priority = parts.next().and_then(|p| p.parse::<u16>().ok());
                 (parts.next().unwrap_or_default().to_string(), priority)
+            } else if r.kind == Kind::Srv {
+                let (priority, rest) = split_srv(&r.value);
+                (rest, priority)
             } else {
                 (r.value.clone(), None)
             };

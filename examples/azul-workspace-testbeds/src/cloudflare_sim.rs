@@ -263,6 +263,17 @@ fn record_json(rec: &Rec, style: TxtStyle) -> Value {
     if let Some(priority) = rec.priority {
         value["priority"] = json!(priority);
     }
+    if rec.kind == "SRV" {
+        let parts: Vec<&str> = rec.content.split_whitespace().collect();
+        if let [weight, port, target] = parts.as_slice() {
+            value["data"] = json!({
+                "priority": rec.priority,
+                "weight": weight.parse::<u64>().unwrap_or(0),
+                "port": port.parse::<u64>().unwrap_or(0),
+                "target": target,
+            });
+        }
+    }
     value
 }
 
@@ -297,11 +308,21 @@ fn validate_new(zone: &ZoneEntry, body: &Value, existing: &[Rec], next_id: &mut 
     if name.is_empty() || !(name == zone.name || name.ends_with(&format!(".{}", zone.name))) {
         return Err((400, 9007, "The record name is not in the zone.".to_string()));
     }
-    let content = body.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut content = body.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+    let mut priority = body.get("priority").and_then(Value::as_u64);
+    // a service record comes with its fields in `data`; the answer keeps `weight port target` as the content
+    if kind == "SRV" && content.is_empty() {
+        if let Some(data) = body.get("data") {
+            let number = |name: &str| data.get(name).and_then(Value::as_u64);
+            if let (Some(p), Some(weight), Some(port), Some(target)) = (number("priority"), number("weight"), number("port"), data.get("target").and_then(Value::as_str)) {
+                priority = Some(p);
+                content = format!("{weight} {port} {target}");
+            }
+        }
+    }
     if content.is_empty() {
         return Err((400, 9004, "Content for the record is missing.".to_string()));
     }
-    let priority = body.get("priority").and_then(Value::as_u64);
     if kind == "MX" && priority.is_none() {
         return Err((400, 9004, "Priority is required for MX records.".to_string()));
     }
@@ -342,6 +363,7 @@ fn sync_mirror(s: &State, name: &str, kind: &str) {
         "MX" => 15,
         "TXT" => 16,
         "AAAA" => 28,
+        "SRV" => 33,
         _ => return,
     };
     zone.remove(&name, code);
@@ -354,6 +376,13 @@ fn sync_mirror(s: &State, name: &str, kind: &str) {
             "CNAME" => Some(Rdata::Cname(rec.content.clone())),
             "NS" => Some(Rdata::Ns(rec.content.clone())),
             "PTR" => Some(Rdata::Ptr(rec.content.clone())),
+            "SRV" => {
+                let parts: Vec<&str> = rec.content.split_whitespace().collect();
+                match (parts.as_slice(), rec.priority.and_then(|p| u16::try_from(p).ok())) {
+                    ([weight, port, target], Some(priority)) => weight.parse().ok().zip(port.parse().ok()).map(|(w, p)| Rdata::Srv(priority, w, p, (*target).to_string())),
+                    _ => None,
+                }
+            }
             _ => None,
         };
         if let Some(data) = data {

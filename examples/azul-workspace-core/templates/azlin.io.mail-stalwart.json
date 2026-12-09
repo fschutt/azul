@@ -3,9 +3,9 @@
   "providerName": "Azlin",
   "serviceId": "mail-stalwart",
   "serviceName": "Azlin Workspace: your own mail server",
-  "version": 1,
+  "version": 2,
   "logoUrl": "https://workspace.azlin.io/logo.svg",
-  "description": "Sets up a domain for the mail server that Azlin Workspace installed on your own server: the mail host, MX, SPF, DKIM, DMARC and TLS reports.",
+  "description": "Sets up a domain for the mail server that Azlin Workspace installed on your own server: the mail host, MX, SPF, DKIM, DMARC, TLS reports, and the names that mail programs use to find the server (autoconfig, autodiscover and the service records of RFC 6186).",
   "variableDescription": "ip: the public IPv4 address of your mail server. dkimselector, dkimrsakey: the selector and the base64 public key of the RSA DKIM key that your mail server made. dkimedselector, dkimedkey: the same for the Ed25519 key. dmarcpolicy: none, quarantine or reject.",
   "syncBlock": false,
   "syncPubKeyDomain": "azlin.io",
@@ -67,6 +67,44 @@
       "txtConflictMatchingMode": "Prefix",
       "txtConflictMatchingPrefix": "v=TLSRPTv1",
       "essential": "OnApply"
+    },
+    {
+      "groupId": "clients",
+      "type": "CNAME",
+      "host": "autoconfig",
+      "pointsTo": "mail.%fqdn%",
+      "ttl": 3600
+    },
+    {
+      "groupId": "clients",
+      "type": "CNAME",
+      "host": "autodiscover",
+      "pointsTo": "mail.%fqdn%",
+      "ttl": 3600
+    },
+    {
+      "groupId": "clients",
+      "type": "SRV",
+      "name": "@",
+      "service": "_imaps",
+      "protocol": "_tcp",
+      "target": "mail.%fqdn%",
+      "priority": 0,
+      "weight": 1,
+      "port": 993,
+      "ttl": 3600
+    },
+    {
+      "groupId": "clients",
+      "type": "SRV",
+      "name": "@",
+      "service": "_submissions",
+      "protocol": "_tcp",
+      "target": "mail.%fqdn%",
+      "priority": 0,
+      "weight": 1,
+      "port": 465,
+      "ttl": 3600
     }
   ]
 }

@@ -35,6 +35,8 @@ pub enum Rdata {
     Mx(u16, String),
     Ns(String),
     Ptr(String),
+    /// Priority, weight, port and target of a service record (RFC 2782).
+    Srv(u16, u16, u16, String),
 }
 
 impl Rdata {
@@ -49,6 +51,7 @@ impl Rdata {
             Rdata::Mx(..) => 15,
             Rdata::Txt(_) => 16,
             Rdata::Aaaa(_) => 28,
+            Rdata::Srv(..) => 33,
         }
     }
 
@@ -210,6 +213,7 @@ pub fn text_of(data: &Rdata) -> String {
         Rdata::Txt(strings) => strings.concat(),
         Rdata::Cname(n) | Rdata::Ns(n) | Rdata::Ptr(n) => n.clone(),
         Rdata::Mx(preference, host) => format!("{preference} {host}"),
+        Rdata::Srv(priority, weight, port, target) => format!("{priority} {weight} {port} {target}"),
     }
 }
 
@@ -305,6 +309,13 @@ fn rdata_bytes(data: &Rdata) -> Vec<u8> {
         Rdata::Mx(preference, host) => {
             let mut out = preference.to_be_bytes().to_vec();
             out.extend(wire_name(host));
+            out
+        }
+        Rdata::Srv(priority, weight, port, target) => {
+            let mut out = priority.to_be_bytes().to_vec();
+            out.extend_from_slice(&weight.to_be_bytes());
+            out.extend_from_slice(&port.to_be_bytes());
+            out.extend(wire_name(target));
             out
         }
     }

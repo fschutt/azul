@@ -294,6 +294,11 @@ struct TplRecord {
     points_to: Option<String>,
     data: Option<String>,
     priority: Option<u16>,
+    /// A service record: the service (`_imaps`), the protocol (`_tcp`), the weight and the port.
+    service: Option<String>,
+    protocol: Option<String>,
+    weight: Option<u16>,
+    port: Option<u16>,
     spf_rules: Option<String>,
     conflict_mode: Option<String>,
     conflict_prefix: Option<String>,
@@ -335,10 +340,15 @@ fn read_template(service: Service) -> Option<Template> {
         records.push(TplRecord {
             group: text(record, "groupId"),
             kind: text(record, "type")?,
-            host: text(record, "host").unwrap_or_else(|| "@".to_string()),
-            points_to: text(record, "pointsTo"),
+            // a service record names its host part `name`, the others `host`
+            host: text(record, "host").or_else(|| text(record, "name")).unwrap_or_else(|| "@".to_string()),
+            points_to: text(record, "pointsTo").or_else(|| text(record, "target")),
             data: text(record, "data"),
             priority: record.get("priority").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+            service: text(record, "service"),
+            protocol: text(record, "protocol"),
+            weight: record.get("weight").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
+            port: record.get("port").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
             spf_rules: text(record, "spfRules"),
             conflict_mode: text(record, "txtConflictMatchingMode"),
             conflict_prefix: text(record, "txtConflictMatchingPrefix"),
@@ -759,6 +769,16 @@ impl DcProvider {
                     clear(zone, &name, "address", &[1, 28, 5], &mut changes);
                     zone.add(&name, Rdata::Cname(to.clone()));
                     changes.push(format!("add CNAME {name} {to}"));
+                }
+                "SRV" => {
+                    let to = target.ok_or_else(|| format!("SRV {name}: no target"))?;
+                    let (Some(service), Some(protocol), Some(port)) = (record.service.as_deref(), record.protocol.as_deref(), record.port) else {
+                        return Err(format!("SRV {name}: service, protocol or port is missing"));
+                    };
+                    let owner = format!("{service}.{protocol}.{name}");
+                    clear(zone, &owner, "SRV", &[33], &mut changes);
+                    zone.add(&owner, Rdata::Srv(record.priority.unwrap_or(0), record.weight.unwrap_or(0), port, to.clone()));
+                    changes.push(format!("add SRV {owner} {port} {to}"));
                 }
                 "MX" => {
                     let to = target.ok_or_else(|| format!("MX {name}: no target"))?;

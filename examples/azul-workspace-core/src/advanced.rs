@@ -23,7 +23,7 @@ use std::net::IpAddr;
 
 use crate::{
     dns::{DnsLookup, Kind},
-    dns_records::{conflicts, counts, quote_txt, required_ready, Conflict, Counts, Expected, Need, Role, State},
+    dns_records::{conflicts, counts, quote_txt, required_ready, split_srv, Conflict, Counts, Expected, Need, Role, State},
     dns_writer::Wanted,
     words::Words,
     zone_net::{check_zone, CheckSource, ServerResult, ZoneNet},
@@ -251,6 +251,18 @@ pub fn bind_zone(zone: &str, records: &[Expected]) -> String {
                     None => trailing_dot(&host),
                 }
             }
+            Kind::Srv => {
+                // priority weight port target.
+                let (priority, rest) = split_srv(&r.value);
+                let mut words: Vec<String> = rest.split_whitespace().map(str::to_string).collect();
+                if let Some(target) = words.last_mut() {
+                    *target = trailing_dot(target);
+                }
+                match priority {
+                    Some(priority) => format!("{priority} {}", words.join(" ")),
+                    None => words.join(" "),
+                }
+            }
             Kind::Cname | Kind::Ns | Kind::Ptr => trailing_dot(&r.value),
             Kind::A | Kind::Aaaa => r.value.clone(),
         };
@@ -301,7 +313,11 @@ fn state_words(record: &Expected, in_the_way: bool) -> Words {
 
 fn row_of(zone: &str, record: &Expected, conflict: Option<&Conflict>) -> AdvancedRow {
     let in_the_way = conflict.is_some();
-    let (priority, copy_value) = if record.kind == Kind::Mx { split_mx(&record.value) } else { (None, record.value.clone()) };
+    let (priority, copy_value) = match record.kind {
+        Kind::Mx => split_mx(&record.value),
+        Kind::Srv => split_srv(&record.value),
+        _ => (None, record.value.clone()),
+    };
     let name = relative_name(zone, &record.fqdn);
     AdvancedRow {
         kind: RowKind::Record,

@@ -29,6 +29,8 @@ pub enum Kind {
     Ptr,
     Mx,
     Txt,
+    /// A service record (RFC 2782). The data is `priority weight port target`.
+    Srv,
 }
 
 impl Kind {
@@ -43,6 +45,7 @@ impl Kind {
             Kind::Mx => 15,
             Kind::Txt => 16,
             Kind::Aaaa => 28,
+            Kind::Srv => 33,
         }
     }
 
@@ -57,6 +60,7 @@ impl Kind {
             Kind::Ptr => "PTR",
             Kind::Mx => "MX",
             Kind::Txt => "TXT",
+            Kind::Srv => "SRV",
         }
     }
 }
@@ -106,8 +110,15 @@ pub(crate) const fn record_type(kind: Kind) -> RecordType {
         Kind::Ptr => RecordType::PTR,
         Kind::Mx => RecordType::MX,
         Kind::Txt => RecordType::TXT,
+        Kind::Srv => RecordType::Other(33),
     }
 }
+
+/// What a lookup of [`Kind::Srv`] gives for each record that is there. microdns 0.2 does not
+/// decode the data of an SRV record, so a lookup says that a record is there and not what it
+/// holds. [`crate::dns_records::verify`] takes a record with this text as found; a lookup that
+/// gives the real text (`0 1 993 mail.example.org`) is compared with the wanted one.
+pub const SRV_PRESENT: &str = "(present)";
 
 /// `text` cut to at most `cap` bytes, at a character boundary.
 pub(crate) fn cut_text(text: &str, cap: usize) -> String {
@@ -149,6 +160,7 @@ fn values_of(found: &microdns::Lookup, kind: Kind, limits: &Limits) -> Vec<Strin
             .into_iter()
             .map(|mx| format!("{} {}", mx.priority, mx.server.trim_end_matches('.').to_ascii_lowercase()))
             .collect(),
+        Kind::Srv => found.values().into_iter().map(|_| SRV_PRESENT.to_string()).collect(),
         Kind::Ns | Kind::Cname | Kind::Ptr => found
             .values()
             .into_iter()

@@ -14,7 +14,7 @@ An authoritative DNS server on `127.0.0.1`. It answers over UDP and TCP on one p
 ## What it does
 
 - Holds one or more zones. The zone object is shared, so a provider simulator writes into it while the server runs.
-- Answers A, AAAA, TXT, CNAME, MX, NS and PTR. A TXT value is cut into strings of 255 bytes.
+- Answers A, AAAA, TXT, CNAME, MX, NS, PTR and SRV. A TXT value is cut into strings of 255 bytes. An SRV value is priority, weight, port and target.
 - Answers NXDOMAIN for a name that does not exist and NODATA for a name that has no record of the asked type.
 - Hides a record on purpose for a number of questions, or for some time. This is how propagation looks to a client.
 - Changes how it behaves on request: silent, SERVFAIL, wrong transaction id, slow, or always truncating the UDP answer so that the client must ask again over TCP.
@@ -23,6 +23,7 @@ An authoritative DNS server on `127.0.0.1`. It answers over UDP and TCP on one p
 
 - No DNSSEC.
 - No wildcard records and no zone transfer.
+- The DNS client of the app (`microdns` 0.2) does not decode an SRV answer. The app asks for an SRV record and reads that one is there. `dns_server_tests.rs` reads the priority, the weight, the port and the target of an answer byte by byte.
 - Names inside answers are compressed only as a pointer to the question.
 - One made-up SOA record per zone.
 - It never sends a referral. A real resolver would follow one.

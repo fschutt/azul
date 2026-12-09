@@ -4,7 +4,8 @@
 use std::sync::Mutex;
 
 use crate::{
-    dns::{DnsLookup, Kind, StaticDns},
+    dns::{DnsLookup, Kind, StaticDns, SRV_PRESENT},
+    domain_connect::Service,
     dns_records::{
         checklist, conflicts, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, verify,
         zone_text, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Need, Role, State,
@@ -39,7 +40,7 @@ fn state_of(records: &[Expected], role: Role) -> State {
 }
 
 #[test]
-fn the_mail_of_a_domain_needs_seven_records_with_the_required_ones_first() {
+fn the_mail_of_a_domain_needs_eleven_records_with_the_required_ones_first() {
     let records = mail_records(&spec());
     let shown: Vec<(Role, &str, Kind, Need)> = records.iter().map(|r| (r.role, r.name.as_str(), r.kind, r.need)).collect();
     assert_eq!(
@@ -52,6 +53,10 @@ fn the_mail_of_a_domain_needs_seven_records_with_the_required_ones_first() {
             (Role::Dkim, "ed1._domainkey", Kind::Txt, Need::Advised),
             (Role::Dmarc, "_dmarc", Kind::Txt, Need::Advised),
             (Role::TlsReport, "_smtp._tls", Kind::Txt, Need::Advised),
+            (Role::Alias, "autoconfig", Kind::Cname, Need::Advised),
+            (Role::Alias, "autodiscover", Kind::Cname, Need::Advised),
+            (Role::Service, "_imaps._tcp", Kind::Srv, Need::Advised),
+            (Role::Service, "_submissions._tcp", Kind::Srv, Need::Advised),
         ]
     );
     assert_eq!(records[0].value, "203.0.113.7");
@@ -61,6 +66,11 @@ fn the_mail_of_a_domain_needs_seven_records_with_the_required_ones_first() {
     assert_eq!(records[4].value, "v=DKIM1; k=ed25519; h=sha256; p=11qYAYKxCrfV");
     assert_eq!(records[5].value, "v=DMARC1; p=quarantine; rua=mailto:postmaster@example.org");
     assert_eq!(records[6].fqdn, "_smtp._tls.example.org");
+    // what a mail program looks for: Thunderbird, Outlook, and the service names of RFC 6186
+    assert_eq!((records[7].fqdn.as_str(), records[7].value.as_str()), ("autoconfig.example.org", "mail.example.org"));
+    assert_eq!((records[8].fqdn.as_str(), records[8].value.as_str()), ("autodiscover.example.org", "mail.example.org"));
+    assert_eq!((records[9].fqdn.as_str(), records[9].value.as_str()), ("_imaps._tcp.example.org", "0 1 993 mail.example.org"));
+    assert_eq!((records[10].fqdn.as_str(), records[10].value.as_str()), ("_submissions._tcp.example.org", "0 1 465 mail.example.org"));
     assert!(records.iter().all(|r| r.state == State::Waiting));
 }
 
@@ -81,7 +91,7 @@ fn a_domain_with_everything_in_place_is_ready() {
     verify(&dns_with_everything(&records), &mut records);
     assert!(records.iter().all(|r| r.state == State::Found), "{records:#?}");
     let c = counts(&records);
-    assert_eq!((c.found, c.total, c.required_found, c.required_total), (7, 7, 3, 3));
+    assert_eq!((c.found, c.total, c.required_found, c.required_total), (11, 11, 3, 3));
     assert!(required_ready(&records));
 }
 
@@ -103,7 +113,7 @@ fn only_the_advised_records_missing_still_lets_the_step_go_on() {
     assert_eq!(state_of(&records, Role::Dmarc), State::Missing);
     assert!(required_ready(&records));
     let c = counts(&records);
-    assert_eq!((c.found, c.total), (5, 7));
+    assert_eq!((c.found, c.total), (9, 11));
 }
 
 #[test]
@@ -257,6 +267,11 @@ fn the_checklist_gives_the_mx_priority_and_host_apart() {
     assert_eq!((mx.priority, mx.value.as_str(), mx.name.as_str()), (Some(10), "mail.example.org", "@"));
     let a = &rows[0];
     assert_eq!((a.kind, a.priority, a.value.as_str()), ("A", None, "203.0.113.7"));
+    // a service record has its priority apart too, and the weight, the port and the target together
+    let imaps = rows.iter().find(|r| r.name == "_imaps._tcp").unwrap();
+    assert_eq!((imaps.kind, imaps.priority, imaps.value.as_str()), ("SRV", Some(0), "1 993 mail.example.org"));
+    let alias = rows.iter().find(|r| r.name == "autoconfig").unwrap();
+    assert_eq!((alias.kind, alias.priority, alias.value.as_str()), ("CNAME", None, "mail.example.org"));
 }
 
 #[test]
@@ -274,7 +289,7 @@ fn a_long_txt_value_is_written_as_strings_of_at_most_255_bytes() {
 fn the_zone_text_has_one_line_per_record() {
     let text = zone_text(&mail_records(&spec()));
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 7);
+    assert_eq!(lines.len(), 11);
     assert_eq!(lines[0], "mail 3600 IN A 203.0.113.7");
     assert_eq!(lines[1], "@ 3600 IN MX 10 mail.example.org");
     assert_eq!(lines[2], "@ 3600 IN TXT \"v=spf1 mx ~all\"");
@@ -369,4 +384,97 @@ fn a_name_dns_cannot_be_asked_about_is_said_so_once_and_is_no_conflict() {
     names.sort();
     names.dedup();
     assert_eq!(names.len(), scan.could_not_ask.len(), "{:?}", scan.could_not_ask);
+}
+
+fn clients(records: &[Expected]) -> Vec<&Expected> {
+    records.iter().filter(|r| matches!(r.role, Role::Alias | Role::Service)).collect()
+}
+
+#[test]
+fn the_names_a_mail_program_asks_are_found_when_they_point_to_the_mail_host() {
+    let mut records = mail_records(&spec());
+    verify(&dns_with_everything(&records), &mut records);
+    assert!(clients(&records).iter().all(|r| r.state == State::Found), "{:?}", clients(&records));
+    // the names are advised: a domain without them is still ready
+    let mut dns = dns_with_everything(&records);
+    for name in ["autoconfig", "autodiscover"] {
+        dns.set(&format!("{name}.example.org"), Kind::Cname, &[]);
+    }
+    for name in ["_imaps._tcp", "_submissions._tcp"] {
+        dns.set(&format!("{name}.example.org"), Kind::Srv, &[]);
+    }
+    let mut records = mail_records(&spec());
+    verify(&dns, &mut records);
+    assert!(clients(&records).iter().all(|r| r.state == State::Missing));
+    assert!(clients(&records).iter().all(|r| r.need == Need::Advised));
+    assert!(required_ready(&records), "the three required rows decide, not these");
+    assert_eq!(counts(&records).required_total, 3);
+}
+
+#[test]
+fn an_alias_that_points_somewhere_else_is_wrong_and_names_what_it_points_to() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("autoconfig.example.org", Kind::Cname, &["other.example.net"]);
+    verify(&dns, &mut records);
+    let alias = records.iter().find(|r| r.name == "autoconfig").unwrap();
+    assert_eq!(alias.state, State::Wrong("other.example.net".to_string()));
+    let ok = records.iter().find(|r| r.name == "autodiscover").unwrap();
+    assert_eq!(ok.state, State::Found);
+}
+
+#[test]
+fn a_service_record_whose_data_cannot_be_read_counts_as_found_and_one_with_data_is_compared() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    // microdns 0.2 says only that an SRV record is there
+    dns.set("_imaps._tcp.example.org", Kind::Srv, &[SRV_PRESENT]);
+    // a lookup that gives the data: the port and the target must be ours
+    dns.set("_submissions._tcp.example.org", Kind::Srv, &["0 1 587 mail.example.org"]);
+    verify(&dns, &mut records);
+    let state = |name: &str| records.iter().find(|r| r.name == name).unwrap().state.clone();
+    assert_eq!(state("_imaps._tcp"), State::Found);
+    assert_eq!(state("_submissions._tcp"), State::Wrong("0 1 587 mail.example.org".to_string()));
+    // the same data with the target written with a trailing dot and in capitals is ours
+    let mut again = mail_records(&spec());
+    let mut dns = dns_with_everything(&again);
+    dns.set("_submissions._tcp.example.org", Kind::Srv, &["0 1 465 MAIL.example.org."]);
+    verify(&dns, &mut again);
+    assert_eq!(again.iter().find(|r| r.name == "_submissions._tcp").unwrap().state, State::Found);
+}
+
+#[test]
+fn a_service_record_that_is_there_is_no_conflict_and_an_alias_to_another_host_is() {
+    let records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("_imaps._tcp.example.org", Kind::Srv, &[SRV_PRESENT]);
+    assert!(conflicts(&dns, &records).found.is_empty(), "{:?}", conflicts(&dns, &records).found);
+    dns.set("autodiscover.example.org", Kind::Cname, &["autodiscover.outlook.com"]);
+    let scan = conflicts(&dns, &records);
+    assert_eq!(scan.found.len(), 1);
+    assert_eq!(scan.found[0].role, Role::Alias);
+    assert_eq!(scan.found[0].words().key, "azworkspace-conflict-alias");
+    assert_eq!(scan.found[0].existing, vec!["autodiscover.outlook.com".to_string()]);
+}
+
+#[test]
+fn the_template_of_the_mail_writes_every_name_a_mail_program_asks() {
+    let json: serde_json::Value = serde_json::from_str(Service::MailStalwart.template()).unwrap();
+    let records = json["records"].as_array().unwrap();
+    for name in ["autoconfig", "autodiscover"] {
+        let found = records.iter().any(|r| r["type"] == "CNAME" && r["host"] == name && r["pointsTo"] == "mail.%fqdn%");
+        assert!(found, "no CNAME for {name} in the template");
+    }
+    for (service, port) in [("_imaps", 993), ("_submissions", 465)] {
+        let found = records.iter().any(|r| {
+            r["type"] == "SRV" && r["service"] == service && r["protocol"] == "_tcp" && r["name"] == "@" && r["target"] == "mail.%fqdn%" && r["port"] == port && r["priority"] == 0 && r["weight"] == 1
+        });
+        assert!(found, "no SRV for {service} in the template");
+    }
+    // and the rows of the app agree with the template about the ports
+    let rows = mail_records(&spec());
+    for row in rows.iter().filter(|r| r.role == Role::Service) {
+        let port: u64 = row.value.split_whitespace().nth(2).unwrap().parse().unwrap();
+        assert!(records.iter().any(|r| r["type"] == "SRV" && r["port"] == port), "{}", row.value);
+    }
 }

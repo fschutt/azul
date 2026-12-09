@@ -393,12 +393,25 @@ fn zone_of(value: &Value) -> Option<Zone> {
     })
 }
 
+/// The text of a service record from its `data` object: `priority weight port target`.
+fn srv_content(value: &Value) -> Option<String> {
+    let data = value.get("data")?;
+    let number = |name: &str| data.get(name).and_then(Value::as_u64);
+    let target = data.get("target").and_then(Value::as_str)?;
+    Some(format!("{} {} {} {}", number("priority")?, number("weight")?, number("port")?, target))
+}
+
 fn record_of(value: &Value) -> Option<CfRecord> {
+    let mut content = value.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+    // a service record may come with its fields in `data` and no `content`
+    if content.is_empty() && value.get("type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("SRV")) {
+        content = srv_content(value).unwrap_or_default();
+    }
     Some(CfRecord {
         id: value.get("id")?.as_str()?.to_string(),
         kind: value.get("type")?.as_str()?.to_ascii_uppercase(),
         name: value.get("name")?.as_str()?.trim_end_matches('.').to_ascii_lowercase(),
-        content: value.get("content").and_then(Value::as_str).unwrap_or_default().to_string(),
+        content,
         ttl: value.get("ttl").and_then(Value::as_u64).and_then(|t| u32::try_from(t).ok()).unwrap_or(1),
         priority: value.get("priority").and_then(Value::as_u64).and_then(|p| u16::try_from(p).ok()),
         proxied: value.get("proxied").and_then(Value::as_bool).unwrap_or(false),
@@ -448,6 +461,18 @@ fn same_value(wanted: &Expected, existing: &CfRecord) -> bool {
             existing.priority == priority && existing.content.trim_end_matches('.').to_ascii_lowercase() == host
         }
         Kind::A | Kind::Aaaa => existing.content.trim().eq_ignore_ascii_case(wanted.value.trim()),
+        Kind::Srv => {
+            // `priority weight port target` or `weight port target` with the priority apart
+            let fields = |text: &str| -> Option<[String; 4]> {
+                let parts: Vec<&str> = text.split_whitespace().collect();
+                match parts.as_slice() {
+                    [p, w, port, target] => Some([(*p).to_string(), (*w).to_string(), (*port).to_string(), target.trim_end_matches('.').to_ascii_lowercase()]),
+                    [w, port, target] => Some([existing.priority.map_or_else(String::new, |p| p.to_string()), (*w).to_string(), (*port).to_string(), target.trim_end_matches('.').to_ascii_lowercase()]),
+                    _ => None,
+                }
+            };
+            fields(&existing.content).is_some() && fields(&existing.content) == fields(&wanted.value)
+        }
         _ => existing.content.trim_end_matches('.').eq_ignore_ascii_case(wanted.value.trim_end_matches('.')),
     }
 }
@@ -467,7 +492,7 @@ fn plan_one(wanted: &Expected, existing: &[CfRecord], all: &[Expected]) -> Chang
         Role::Dmarc => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_uppercase().starts_with("V=DMARC1")).collect(),
         Role::TlsReport => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_uppercase().starts_with("V=TLSRPTV1")).collect(),
         Role::Dkim => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_uppercase().starts_with("V=DKIM1")).collect(),
-        Role::MailExchanger => here.clone(),
+        Role::MailExchanger | Role::Alias | Role::Service => here.clone(),
         // the address of the mail host is one record, and another address there is in the way; the
         // addresses of a page on two servers are a set, and each one is added next to the other
         Role::Address if all.iter().filter(|w| w.role == Role::Address && w.fqdn == wanted.fqdn && w.kind == wanted.kind).count() > 1 => Vec::new(),
@@ -498,6 +523,20 @@ fn post_body(record: &Expected) -> Value {
             let priority = parts.next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(10);
             body["priority"] = json!(priority);
             body["content"] = json!(parts.next().unwrap_or_default());
+        }
+        Kind::Srv => {
+            // the name is the whole `_service._proto.name`; the fields go in `data`
+            let parts: Vec<&str> = record.value.split_whitespace().collect();
+            if let [priority, weight, port, target] = parts.as_slice() {
+                body["data"] = json!({
+                    "priority": priority.parse::<u16>().unwrap_or(0),
+                    "weight": weight.parse::<u16>().unwrap_or(0),
+                    "port": port.parse::<u16>().unwrap_or(0),
+                    "target": target,
+                });
+            } else {
+                body["content"] = json!(record.value);
+            }
         }
         Kind::A | Kind::Aaaa => {
             // the mail host must answer with the server's own address, never through the proxy

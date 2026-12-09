@@ -34,7 +34,7 @@ use azworkspace_core::{
     admin_model::Install,
     checks::Level,
     dns::Kind,
-    dns_records::{mail_records, DkimKey, DmarcPolicy, MailSpec},
+    dns_records::{mail_records, DkimKey, DmarcPolicy, MailSpec, Role},
     limits::Limits,
     server_files::{chosen_binaries, ServerBinary, BIN_DIR, PROGRAMS},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
@@ -315,6 +315,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Ptr => "PTR",
         Kind::Mx => "MX",
         Kind::Txt => "TXT",
+        Kind::Srv => "SRV",
     }
 }
 
@@ -346,6 +347,10 @@ fn zone_comparison(ssh: &dyn SshTransport, target: &Target, options: &Options, r
         let kind = kind_name(row.kind);
         let same_name: Vec<&ZoneRecord> = theirs.iter().filter(|(name, t, _)| *name == row.fqdn && t == kind).collect();
         let equal = same_name.iter().any(|(_, _, value)| squash(value.trim_end_matches('.')) == squash(row.value.trim_end_matches('.')));
+        // the names a mail program asks must be the ones Stalwart itself lists
+        if matches!(row.role, Role::Alias | Role::Service) {
+            v.say(equal, format!("the server lists {kind} {} = {} as the app does", row.fqdn, row.value));
+        }
         if equal {
             println!("NOTE both lists have {kind} {}", row.fqdn);
         } else if same_name.is_empty() {

@@ -36,7 +36,7 @@ The simulator can also misbehave: the settings call answers a given status, the 
 ## Known deviations from the real providers
 
 - The page is a plain HTML list with two forms. It is not the provider's design, and it has no sign-in.
-- A record type that the templates of this project do not use (`SRV`, `NS`, `REDIR301`) is refused.
+- A record type that the templates of this project do not use (`NS`, `REDIR301`) is refused. `SRV` is written: the template of the mail service has the two service records of RFC 6186 (`_imaps._tcp`, `_submissions._tcp`) with `service`, `protocol`, `priority`, `weight`, `port` and `target`.
 - Which parameter name Cloudflare reads for the signature is not known. The specification says `sig`. The Cloudflare page says `signature`. The simulator reads `sig` and `key`.
 - Whether Cloudflare or GoDaddy accept an RSA key of 3072 or 4096 bits is not known. The simulator accepts 2048 to 4096.
 - What Cloudflare does for `A`, `MX` and `CNAME` at a name that has a record is not on its page. The simulator replaces the old record in every flavour.
