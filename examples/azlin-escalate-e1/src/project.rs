@@ -431,7 +431,8 @@ fn enrolled_of(e: tl::EnrolledBy) -> Enrolled {
     }
 }
 
-/// The model's kind of op of a production op name; `None` for an op the model has no row for.
+/// The model's kind of op of a production op name; `None` for the four group ops that sit next to the
+/// table v0 (`group_kind`, `group_rename`, `group_state`, `group_role`): the model has no row for them.
 pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
     let kind = match n {
         tl::OpName::Genesis => OpKind::Genesis,
@@ -454,6 +455,10 @@ pub fn opkind_of(n: tl::OpName) -> Option<OpKind> {
         tl::OpName::Delegate => OpKind::Delegate,
         tl::OpName::Entitlement => OpKind::Entitlement,
         tl::OpName::App => OpKind::App,
+        tl::OpName::GroupKind
+        | tl::OpName::GroupRename
+        | tl::OpName::GroupState
+        | tl::OpName::GroupRole => return None,
     };
     Some(kind)
 }

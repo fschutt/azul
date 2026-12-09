@@ -345,6 +345,42 @@ const ENTITLEMENT: Row = Row {
     quorum: QuorumRule::Never,
 };
 
+/// The four group ops that sit next to the table v0 are signed as `group_member` is: an owner and an
+/// admin on the whole account, a group admin in its scope, and (by `admit.rs`, `gate`, which reads the
+/// roles in groups, not this table) a member who is an admin or an owner of the group or of one above
+/// it.
+const GROUP_KIND: Row = Row {
+    op: OpName::GroupKind,
+    signers: ADMINS_AND_GROUP_ADMINS,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+const GROUP_RENAME: Row = Row {
+    op: OpName::GroupRename,
+    signers: ADMINS_AND_GROUP_ADMINS,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+const GROUP_STATE: Row = Row {
+    op: OpName::GroupState,
+    signers: ADMINS_AND_GROUP_ADMINS,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
+const GROUP_ROLE: Row = Row {
+    op: OpName::GroupRole,
+    signers: ADMINS_AND_GROUP_ADMINS,
+    own_member: false,
+    delegable: false,
+    quorum: QuorumRule::Never,
+};
+
 const APP: Row = Row {
     op: OpName::App,
     signers: EVERY_MEMBER,
@@ -382,6 +418,14 @@ pub const TABLE: [Row; 20] = [
     APP,
 ];
 
+/// The rows of the four group ops that sit next to the table v0, in the order of
+/// `OpName::GROUPS_NEXT_TO_V0`.
+///
+/// Implements planning/architecture.md section 5.9 (the group ops).
+///
+/// Caller: `row`, the tests.
+pub const TABLE_GROUPS_NEXT_TO_V0: [Row; 4] = [GROUP_KIND, GROUP_RENAME, GROUP_STATE, GROUP_ROLE];
+
 /// The row of an op. Total: every `OpName` has one (the `match` names them all).
 ///
 /// Implements planning/architecture.md section 5.9.
@@ -409,6 +453,10 @@ pub fn row(op: OpName) -> &'static Row {
         OpName::Delegate => &DELEGATE,
         OpName::Entitlement => &ENTITLEMENT,
         OpName::App => &APP,
+        OpName::GroupKind => &GROUP_KIND,
+        OpName::GroupRename => &GROUP_RENAME,
+        OpName::GroupState => &GROUP_STATE,
+        OpName::GroupRole => &GROUP_ROLE,
     }
 }
 

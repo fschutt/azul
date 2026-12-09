@@ -10,12 +10,14 @@
 //! glue needs no knowledge of the state it came from.
 
 use azlin_policy::{Policy, PolicyPatch};
-use azlin_seams::{AccountKind, DeviceId, GroupId, Hash32, KeyId, MemberId, PolicyEpoch, Stamp};
+use azlin_seams::{
+    AccountKind, ChainSeq, DeviceId, GroupId, Hash32, KeyId, MemberId, PolicyEpoch, Stamp,
+};
 
 use crate::devices::Device;
 use crate::groups::Group;
 use crate::members::Member;
-use crate::ops::{AppName, Op, OpName, PolicyScope};
+use crate::ops::{AppName, GroupKind, GroupRole, GroupState, Op, OpName, PolicyScope};
 use crate::state::{Delegation, EntitlementFacts, PendingOpen};
 
 /// Whom a notice goes to: "every admin and the subject's devices" (planning/architecture.md section
@@ -93,7 +95,11 @@ pub fn subject_of(op: &Op) -> (Subject, Audience) {
         | Op::EscrowOpen { member, .. } => Subject::Member(*member),
         Op::GroupCreate { group, .. }
         | Op::GroupMember { group, .. }
-        | Op::GroupMove { group, .. } => Subject::Group(*group),
+        | Op::GroupMove { group, .. }
+        | Op::GroupKind { group, .. }
+        | Op::GroupRename { group }
+        | Op::GroupState { group, .. }
+        | Op::GroupRole { group, .. } => Subject::Group(*group),
         Op::PolicySet { scope, .. } => match scope {
             PolicyScope::Account => Subject::None,
             PolicyScope::Group(group) => Subject::Group(*group),
@@ -194,6 +200,32 @@ pub enum RegistryDelta {
     Device(Device),
     /// A `reg_group` row, whole.
     Group(Group),
+    /// `reg_group.kind`, `state` and `ends_at` of a group, and the position of the entry in `log_seq`:
+    /// the facts of one group after a `group_kind` or `group_state` entry. The row itself (`Group`) is
+    /// not sent again: the glue changes these columns of the row it holds.
+    GroupFacts {
+        /// The group.
+        group: GroupId,
+        /// What the group is for.
+        kind: GroupKind,
+        /// Whether it takes members.
+        state: GroupState,
+        /// The leader's stamp from which a project is over; `None`: no end.
+        ends: Option<Stamp>,
+        /// The position of the entry.
+        log_seq: ChainSeq,
+    },
+    /// `reg_group_member.role` and `expires_at` of a membership that exists, after a `group_role` entry.
+    GroupRole {
+        /// The group.
+        group: GroupId,
+        /// The member.
+        member: MemberId,
+        /// The role in the group.
+        role: GroupRole,
+        /// The leader's stamp from which the membership is over; `None`: no end.
+        ends: Option<Stamp>,
+    },
     /// A `reg_group_member` row that exists (`present`) or no longer does.
     GroupMember {
         /// The group.
@@ -223,6 +255,41 @@ pub enum RegistryDelta {
     EscrowOpen(PendingOpen),
 }
 
+/// What happened to a person in a group: the notice that goes to the devices of that person, so that a
+/// product that shows the person's groups (a chat, a drive) learns of it from the log head and does not
+/// have to read every group.
+///
+/// Implements planning/architecture.md section 5.9 (`log_appended` carries the op and the subject; here
+/// the member is the second subject).
+///
+/// Caller: `Effects::persons`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonChange {
+    /// The person was put into the group.
+    Added,
+    /// The person was taken out of the group.
+    Removed,
+    /// The person's role in the group, or the end of the membership, changed.
+    RoleChanged(GroupRole),
+}
+
+/// A notice to the devices of one person: what happened to the person in one group.
+///
+/// Implements planning/architecture.md section 5.9 (notices go to the subject's devices).
+///
+/// Caller: `Effects::persons`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonNotice {
+    /// The op of the entry.
+    pub op: OpName,
+    /// The group.
+    pub group: GroupId,
+    /// The person, whose devices get the notice.
+    pub member: MemberId,
+    /// What happened.
+    pub change: PersonChange,
+}
+
 /// What `apply` produced for one entry.
 ///
 /// `applied` is `false` only when the `Admitted` witness was made against another state of the chain
@@ -245,6 +312,10 @@ pub struct Effects {
     pub credentials_invalidated: bool,
     /// Whether the entry was applied.
     pub applied: bool,
+    /// The notices to the devices of a person who was put into a group, taken out of it, or got
+    /// another role in it. Empty for every other entry. It sits next to `notices`, which holds exactly
+    /// one notice for each applied entry.
+    pub persons: Vec<PersonNotice>,
 }
 
 impl Effects {
@@ -259,6 +330,7 @@ impl Effects {
             notices: Vec::new(),
             credentials_invalidated: false,
             applied: false,
+            persons: Vec::new(),
         }
     }
 }
