@@ -1329,14 +1329,23 @@ impl ChatRoom {
         // A key for more members than the service allows, or one that would not fit its body
         // limit, is not made: it would be refused after the work of sealing it.
         let copy_chars = strong::base64_chars(1800);
-        if members.len() > self.limits.members
-            || limits::key_body_bytes(members.len(), copy_chars) > self.limits.key_body_bytes
-        {
+        let estimate = limits::key_body_bytes(members.len(), copy_chars);
+        if members.len() > self.limits.members {
             self.key_blocked = true;
             self.pending_problem = Some(
                 Phrase::new("azmeet-room-too-many-members")
                     .arg("members", members.len().to_string())
                     .arg("limit", self.limits.members.to_string())
+                    .into(),
+            );
+            return None;
+        }
+        if estimate > self.limits.key_body_bytes {
+            self.key_blocked = true;
+            self.pending_problem = Some(
+                Phrase::new("azmeet-request-too-large")
+                    .arg("size", estimate.to_string())
+                    .arg("limit", self.limits.key_body_bytes.to_string())
                     .into(),
             );
             return None;
@@ -1546,7 +1555,10 @@ impl ChatRoom {
                         self.outbox.retain(|o| &o.id != id);
                         self.release_sealed(id);
                         self.messages.retain(|m| &m.id != id);
-                        changes.problem = Some(Text::key("azmeet-message-too-long"));
+                        changes.problem = Some(match error.limit {
+                            Some(_) => refused_error(status, &error),
+                            None => Text::key("azmeet-message-too-long"),
+                        });
                         changes.shown = true;
                     }
                     // The service carries no messages any more: the peers do.
@@ -2232,6 +2244,10 @@ fn refused(status: u16, code: &str) -> Text {
 #[cfg(test)]
 #[path = "chatroom_sample_test.rs"]
 mod chatroom_sample_test;
+
+#[cfg(test)]
+#[path = "chatroom_v2_test.rs"]
+mod chatroom_v2_test;
 
 #[cfg(test)]
 mod tests {

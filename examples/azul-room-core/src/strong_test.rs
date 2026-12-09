@@ -228,3 +228,22 @@ fn the_texts_of_version_2_carry_their_label_and_both_key_bundles() {
     assert_eq!(peer_input("r", "n", "t"), "azmeet/v2/peer\nr\nn\nt");
     assert_eq!(seal_context("r", "k", 3, "s", "d"), "azmeet/v2/seal\nr\nk\n3\ns\nd");
 }
+
+#[test]
+fn an_identity_of_version_2_is_kept_as_the_94_byte_seed_file_of_version_1_and_comes_back_whole() {
+    let a = ada();
+    let json = a.to_secret_json();
+    assert_eq!(json.len(), 94, "the keyring secret did not grow: {}", &*json);
+    assert!(json.contains("\"version\":1"), "an older program reads it too");
+    let back = Identity::from_secret_json(&json).unwrap();
+    assert!(back.is_v2());
+    assert_eq!((back.device(), back.kem(), back.sig_pk()), (a.device(), a.kem(), a.sig_pk()));
+    assert_eq!(back.safety_code(), a.safety_code());
+    // The file an older program wrote gives the same device and now the keys of version 2.
+    let old = Identity::from_seed(seed(32));
+    let read = Identity::from_secret_json(&old.to_secret_json()).unwrap();
+    assert_eq!(read.device(), old.device());
+    assert_eq!(read.dh(), old.dh());
+    assert!(read.is_v2() && !old.is_v2());
+    assert_eq!(read.sig_pk(), ben().sig_pk(), "the seed alone gives the keys");
+}

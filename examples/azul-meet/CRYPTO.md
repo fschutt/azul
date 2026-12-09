@@ -7,6 +7,10 @@ holds a key that opens any of it. The iroh relay forwards QUIC packets it cannot
 the design; `src/crypto.rs` implements the primitives, `src/chatroom.rs` the rules, and the Worker
 checks the signatures it can check (`cf-workers/meet/src/auth.js`).
 
+Sections 1 to 11 describe version 1, which a device still reads. Section 12 describes version 2,
+which a device writes: keys of suite 3 (`azul-crypto`), signature sets and 256-bit safety codes.
+Where the two differ, section 12 says so.
+
 ## 1. Threat model
 
 | Party | Trusted with | Not trusted with |
@@ -271,7 +275,143 @@ listed member admits, posts keys, posts messages or announces itself in a call. 
 when it is older than the device's last join (a replayed leave cannot remove a member who came
 back).
 
-## 12. Limits and what is not done
+## 12. Version 2: keys of suite 3
+
+Version 2 moves every key and every signature that a device checks to suite 3 of `azul-crypto`
+(`examples/azul-crypto`, the one crypto crate). `src/strong.rs` has the constructions and
+`src/limits.rs` the sizes. A device of version 1 is refused with a clear answer. It is not
+downgraded to.
+
+### Keys
+
+The seed is the one of version 1, kept in the keyring as the same 94-byte JSON. An older program
+reads that file as before. Nothing else is stored.
+
+```text
+sign_sk = Ed25519 key from HKDF(seed, "azmeet/v1/identity", "ed25519")     (as version 1: the device id stays)
+pq_seed = kdf("azmeet/v2/identity/ml-dsa-87-seed", seed)                   (32 bytes)
+kem_seed = kdf("azmeet/v2/identity/kem-seed", seed)                        (32 bytes)
+sig keys = sign_sk with the ML-DSA-87 key of pq_seed                       (signature suite 3)
+kem keys = P-384 with ML-KEM-1024 from kem_seed                            (KEM suite 3)
+device   = hex(sign_pk)                                                    (unchanged)
+```
+
+`kdf` is `azul_crypto::kdf::kdf`, HKDF-SHA-512 with a context label. The X25519 key and the
+`local` key of version 1 are still derived, because a device reads old records and old files.
+
+### The roster
+
+A member record has `kem` and `sig_pk` in place of `dh`.
+
+| Field | What it is | Size |
+|---|---|---|
+| `kem` | the KEM bundle: P-384 point (97) and ML-KEM-1024 key (1,568) | 1,665 bytes, 2,220 base64 characters |
+| `sig_pk` | the signature key bundle: Ed25519 (32) and ML-DSA-87 (2,592) | 2,624 bytes, 3,500 base64 characters |
+| `sig` | the composite signature, `<Ed25519 in hex>.<signature set in base64>` | 128 + 1 + about 6,400 characters |
+
+The Ed25519 part of `sig_pk` must be the `device`. A device keeps the keys it first showed: a
+record of the same device with another `kem` or `sig_pk`, or one that drops them, is refused. A
+record of version 1 for that device is refused too.
+
+### Signatures
+
+Every signature a device checks is a signature set of `azul_crypto::sig`: Ed25519 and ML-DSA-87
+over the same text, both of which must verify. The set's domain is the first line of the text, its
+label. The texts are the ones of version 1 with the label `azmeet/v2/...` and with the KEM and
+signature key bundles where version 1 had `dh`:
+
+```text
+azmeet/v2/member   room, device, kem, sig_pk, sealed_name, name, ts
+azmeet/v2/proof    room, device, kem, sig_pk          (signed by the invite key, Ed25519 only)
+azmeet/v2/admit    room, device, kem, sig_pk
+azmeet/v2/key      room, key_id, epoch, members (sorted, comma-joined)
+azmeet/v2/msg      room, id, key_id, SHA-256 hex of the base64 body
+azmeet/v2/peer     room, node_id, ticket
+```
+
+The bare Ed25519 part before the dot is a signature of the same text. **The Worker checks only that
+part**, as access control: Cloudflare's WebCrypto has no ML-DSA. The Worker also checks that the
+Ed25519 part of `sig_pk` is the device. The set after the dot is what the other devices check. A
+device never accepts the bare part from a member that has signature keys of suite 3. So a Worker
+that is broken into can withhold a record, but it cannot forge one that a device reads.
+
+The signed request of section 11 stays as it is: it is access control between a device and the
+Worker, Ed25519 only, and it is not a record any other device reads.
+
+### Sealed copies of a room key
+
+Each member gets its own envelope: `azul_crypto::seal::seal_to` with the policy `strongest`, which
+is P-384 and ML-KEM-1024 followed by XChaCha20-Poly1305. The plaintext is the room key and the
+invite secret, as in version 1. The context is `azmeet/v2/seal`, room, key id, epoch, sender and
+recipient, so a copy cannot be moved to another key, epoch, sender or recipient. An envelope is
+about 1,800 bytes, 2,400 base64 characters. A device of version 2 also opens a copy of version 1
+that an older device sealed to it before.
+
+### The safety code
+
+The code is 256 bits shown as 52 characters of the id alphabet in 13 groups of four:
+`000g 40r4 0m30 e209 185g r38e 1w81 24gk 2gah c5rr 34d1 p70x 3rfg`. It is the first 32 bytes of
+the SHA-384 identifier hash (`HashRole::Id`) of `azmeet/v2/safety\n`, the signature key bundle and
+the KEM bundle. Both bundles are in it, so a change to either key changes the code. People compare
+it as before, by reading it out or side by side. Version 1 showed 20 digits, about 66 bits.
+
+### The invite secret stays at 130 bits
+
+The room id and the invite secret are 26 characters of the id alphabet each, as in version 1. This
+was decided for version 2 and is written down here.
+
+- The secret is in the link. People read it out, type it and put it in a QR code. A longer secret
+  makes that worse for a gain that is small.
+- 130 bits are far beyond a classical search. Against a quantum search the cost is about 2^65
+  sequential steps, which do not parallelise well, for a secret that lives as long as the room.
+- The secret only opens the names (XChaCha20-Poly1305 under a key from HKDF) and signs the proof
+  that a device holds the link. The service never sees it. It sees the public invite key.
+- The proof is an Ed25519 signature of the invite key, so the service can check it. A computer that
+  could break Ed25519 could derive the invite key's private half from the public one the service
+  holds, and pose as a holder of the link. That is the one place where version 2 is not
+  post-quantum. It is access control at the service and at the devices, not confidentiality: the
+  messages stay sealed to suite 3. It ends when the service can check a post-quantum signature. The
+  trigger is a service platform with ML-DSA, or the room service moving off Cloudflare Workers.
+
+### Sizes and limits
+
+| What | Number |
+|---|---|
+| a sealed field (a sealed name, a sealed copy) | 4,096 characters (was 1,024) |
+| members in a room | 100 (was 50), a setting |
+| body of a member record, an admission, an announcement | 32 KiB |
+| body of a message request | 32 KiB |
+| body of a key upload | 1 MiB (was 32 KiB) |
+| the identity secret in the keyring | 94 bytes, unchanged |
+
+A key upload holds one envelope for each member, about 2,570 bytes each with the recipient and the
+member list. 100 members are about 257 KB. A read of the roster for 100 members is about 1.3 MB,
+because every record carries its bundles and its set. A message is a sealed body of at most 8,192
+characters and a signature of about 6,500, so about 15 KB.
+
+The Worker's members are one storage row each. The Worker refuses a request over a limit with the
+status 413 and the number in `limit`, and a join into a full room with 409 `room_full` and the
+number. A room view (`sync`) carries a `limits` object with the numbers, so a device never builds a
+request the service would refuse and names the number in its notice. `src/limits.rs` holds the
+defaults, which are the same as the Worker's defaults. The Worker's settings raise them
+(`cf-workers/meet/README.md`).
+
+### The wire
+
+The chat's wire version is 6 (`chatroom::WIRE_VERSION_V2`), and the iroh protocol name is
+`azmeet/6`. A device of version 2 tells the service its wire version when it registers. The service
+setting `REQUIRE_KEM` makes the service refuse a record that has no `kem` with 426
+`upgrade_required`. A device of version 2 reads records of version 1 as known members that it does
+not seal to, so an old room still opens its history. A device of version 1 does not read version 2.
+
+### What replaced what
+
+Nothing in shipped code makes a version 1 identity or a version 1 copy of a room key, except the
+two places that the source gate `azmeet_v1_gate` lists. The primitive crates (`ed25519-dalek`,
+`x25519-dalek`, `chacha20poly1305`, `hkdf`, `sha2`) are not dependencies of `azul-room-core` any
+more. What it still needs of them comes from `azul_crypto::compat`, the fixed-protocol reader.
+
+## 13. Limits and what is not done
 
 - **Multi-device**: each device is a member of its own, with its own safety code; a person's
   laptop and phone are two members, each verified once. A new device reads from the moment it
@@ -288,8 +428,10 @@ back).
 - **The landing page** (`https://<worker>/rooms/<room>`) does not carry the fragment over into its
   "Open in AzMeet" link yet; opening it there is a knock.
 
-## 13. Versions
+## 14. Versions
 
-Every label is `azmeet/v1/...`. A change to any construction above gets `v2` labels, and the
-iroh protocol name moves with the wire (`azmeet/4` since the chat left the iroh connections for
-the Worker).
+Every label of version 1 is `azmeet/v1/...`. Version 2 labels are `azmeet/v2/...`. A change to any
+construction above gets a new label, and the iroh protocol name moves with the wire. `azmeet/4` is
+the chat leaving the iroh connections for the Worker. `azmeet/5` is the chat's history lists.
+`azmeet/6` is version 2 of the keys and records (section 12). The name `azmeet/5` was already in
+use, and a test pins the chat's wire version 5, so version 2 is 6.

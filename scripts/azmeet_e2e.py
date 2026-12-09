@@ -203,7 +203,7 @@ MEMBER_STATUS = "End-to-end encrypted: only the members read it."
 KNOCK_STATUS = "Waiting for a member to let you in. Compare your safety code with theirs."
 MEMBER_LINE = re.compile(
     r"^(?P<room>\S+) (?P<what>joined|left|knocking) (?P<name>.+) "
-    r"(?P<code>\d{5} \d{5} \d{5} \d{5})$"
+    r"(?P<code>\d{5} \d{5} \d{5} \d{5}|[0-9a-hjkmnp-tv-z]{4}(?: [0-9a-hjkmnp-tv-z]{4}){12})$"
 )
 KEY_LINE = re.compile(
     r"^(?P<room>\S+) epoch=(?P<epoch>\d+) key=(?P<key>\S+) members=(?P<members>\d+) by=(?P<by>.+)$"
@@ -432,6 +432,21 @@ def safety_code(device_hex, dh_hex):
     3): SHA-256 of "azmeet/v1/safety\\n" and both keys, four groups of 5 digits."""
     digest = hashlib.sha256(b"azmeet/v1/safety\n" + bytes.fromhex(device_hex) + bytes.fromhex(dh_hex)).digest()
     return " ".join("%05d" % (int.from_bytes(digest[5 * i:5 * i + 5], "big") % 100000) for i in range(4))
+
+
+# The id alphabet: lower-case Crockford base32 (CRYPTO.md section 2).
+ID_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
+
+
+def safety_code_v2(sig_pk_b64, kem_b64):
+    """A device of version 2's safety code from the two public key bundles the record carries (strong.rs
+    `safety_code`, CRYPTO.md section 12): SHA-384 of "azmeet/v2/safety\\n", the signature key bundle and the KEM bundle,
+    the first 32 bytes (256 bits) as 52 characters of the id alphabet, five bits each (the last carries one bit and
+    four zero bits), in 13 groups of four."""
+    digest = hashlib.sha384(b"azmeet/v2/safety\n" + base64.b64decode(sig_pk_b64) + base64.b64decode(kem_b64)).digest()[:32]
+    bits = int.from_bytes(digest, "big") << 4
+    chars = "".join(ID_ALPHABET[(bits >> (5 * (51 - i))) & 31] for i in range(52))
+    return " ".join(chars[i:i + 4] for i in range(0, 52, 4))
 
 
 # ==== The apps ====
@@ -1244,7 +1259,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
 
         def records():
             found = {r["device"]: r for r in db.query(
-                "SELECT device, dh, name, sealed_name, state FROM member WHERE room_id = ?", (room,))}
+                "SELECT device, dh, kem, sig_pk, name, sealed_name, state FROM member WHERE room_id = ?", (room,))}
             cleo_row = found.get(devices["cleo"]) or {}
             # Cleo's knock named her in clear; once in, her record is sealed like the others'.
             return found if cleo_row.get("name") in (None, "") and cleo_row.get("sealed_name") else None
@@ -1255,7 +1270,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
             row = found.get(devices[tag]) or {}
             if row.get("name"):
                 raise Failure("%s's record keeps a name in clear: %r" % (tag, row.get("name")))
-            computed = safety_code(row["device"], row["dh"])
+            computed = safety_code_v2(row["sig_pk"], row["kem"]) if row.get("kem") else safety_code(row["device"], row["dh"])
             if computed != who[tag]["code"]:
                 raise Failure("%s's safety code from the database's keys is %s, the app printed %s"
                               % (tag, computed, who[tag]["code"]))

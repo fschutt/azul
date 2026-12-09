@@ -160,8 +160,8 @@ fn safety_digest(sig_bundle: &[u8], kem_bundle: &[u8]) -> [u8; 32] {
 }
 
 /// `bytes` (256 bits) as 52 characters of the id alphabet, in groups of four with a space between,
-/// "0f3x 9kqe ...": 13 groups, 64 characters in all. The last character carries four bits and
-/// four zero bits.
+/// "0f3x 9kqe ...": 13 groups, 64 characters in all. The last character carries the last bit of
+/// the digest and four zero bits.
 #[must_use]
 pub fn format_safety(bytes: &[u8; 32]) -> String {
     let mut chars = Vec::with_capacity(SAFETY_CHARS);
