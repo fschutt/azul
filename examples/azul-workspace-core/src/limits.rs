@@ -60,6 +60,12 @@ pub struct Limits {
     pub memberships: usize,
     /// Admins and owners of one group: 16.
     pub group_admins: usize,
+    /// Secret names in the list of the runners (names only, never values): 200.
+    pub secrets: usize,
+    /// Secrets one runner may see: 50.
+    pub secrets_per_runner: usize,
+    /// Agents in the list of the runners: 100.
+    pub agents: usize,
     /// The saved file of the workspace, in bytes: 16 MiB.
     pub saved_file_bytes: usize,
 }
@@ -92,6 +98,9 @@ impl Default for Limits {
             groups_per_person: 32,
             memberships: 50_000,
             group_admins: 16,
+            secrets: 200,
+            secrets_per_runner: 50,
+            agents: 100,
             saved_file_bytes: 16 * 1024 * 1024,
         }
     }

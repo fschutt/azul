@@ -144,3 +144,74 @@ fn the_question_scenes_show_the_answer_that_was_pressed() {
         assert_eq!(ws.onboard.picked, Some(answer), "{name}");
     }
 }
+
+#[test]
+fn the_people_scenes_open_the_tab_and_the_thing_their_names_say() {
+    use crate::ws_nav::{Section, View};
+    let mut ws = window();
+    for (name, view) in [("people", View::People), ("people-role-ask", View::People), ("groups", View::Groups), ("groups-release", View::Groups), ("groups-everyone", View::Groups), ("groups-limited", View::Groups), ("permissions", View::Permissions)] {
+        scene(&mut ws, name).expect("a scene");
+        assert_eq!(ws.section, Section::People, "{name}");
+        assert_eq!(ws.view(), view, "{name}");
+        assert_eq!(ws.workspace.groups.groups.len(), 7, "{name}: everyone and six groups");
+    }
+    scene(&mut ws, "people-role-ask").expect("a scene");
+    assert_eq!(ws.groups_ui.role_ask, Some(azworkspace_core::admin_model::Role::Admin), "Ben is a member: the question is about the next role up");
+    scene(&mut ws, "groups").expect("a scene");
+    let open = ws.groups_ui.group.clone();
+    let owner = ws.allowed(open.as_deref());
+    scene(&mut ws, "groups-limited").expect("a scene");
+    assert_eq!(ws.actor_role(), Some(azworkspace_core::admin_model::Role::Member));
+    assert!(ws.allowed(open.as_deref()).len() < owner.len(), "the buttons the person may not press show as off");
+}
+
+#[test]
+fn the_people_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
+    let mut ws = window();
+    for (scene_name, sheet) in [
+        ("group-detail", "group"),
+        ("person-detail", "person"),
+        ("sheet-group-add", "group-add"),
+        ("sheet-group-new", "group-new"),
+        ("sheet-group-move", "group-move"),
+        ("sheet-group-rules", "group-rules"),
+        ("sheet-group-rules-edit", "group-rules-edit"),
+        ("sheet-offboard", "offboard"),
+    ] {
+        scene(&mut ws, scene_name).expect("a scene");
+        let state: serde_json::Value = serde_json::from_str(&state_json(&ws)).expect("the state is JSON");
+        assert_eq!(state["sheet"], sheet, "{scene_name}");
+        assert_eq!(state["section"], "people", "{scene_name}");
+    }
+}
+
+#[test]
+fn the_people_scenes_show_the_forms_filled_the_way_the_pictures_need_them() {
+    let mut ws = window();
+    scene(&mut ws, "sheet-group-add").expect("a scene");
+    assert_eq!(ws.drafts.group_query, "dora");
+    let dora = ws.workspace.people.iter().find(|p| p.local_part == "dora").map(azworkspace_core::admin_model::Person::address).unwrap_or_default();
+    assert_eq!(ws.groups_ui.pick.as_deref(), Some(dora.as_str()));
+    scene(&mut ws, "sheet-group-new").expect("a scene");
+    assert_eq!(ws.drafts.group_name, "Handbook");
+    scene(&mut ws, "sheet-group-move").expect("a scene");
+    assert!(matches!(&ws.groups_ui.target, Some(Some(_))));
+    scene(&mut ws, "sheet-group-rules-edit").expect("a scene");
+    assert_eq!(ws.groups_ui.rules.max_devices, Some(8));
+}
+
+#[test]
+fn the_people_scenes_fix_the_day_so_that_the_dates_of_the_pictures_stay() {
+    let mut ws = window();
+    scene(&mut ws, "groups-release").expect("a scene");
+    assert_eq!(ws.today(), azworkspace_core::groups::day_of(1_800_000_000));
+}
+
+#[test]
+fn the_empty_people_scene_is_a_finished_workspace_with_nobody_in_it() {
+    let mut ws = window();
+    scene(&mut ws, "people-empty").expect("a scene");
+    assert!(ws.workspace.people.is_empty());
+    assert!(!ws.onboarding_open);
+    assert_eq!(ws.view(), crate::ws_nav::View::People);
+}

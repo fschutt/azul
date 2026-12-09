@@ -26,9 +26,22 @@ serde_json = "1"
 base64 = "0.22"
 getrandom = "0.2"
 # The owner's crate: the DNS queries go through it.
-microdns = "0.2"
+microdns = "0.2.1"
 # The one crypto crate: hashes by role (the pinned program hashes, the fingerprints) and the Ed25519 pair of an SSH key; core names roles and never a primitive crate.
 azul-crypto = { path = "../azul-crypto", features = ["serde"] }
+# A secret (a pasted key, a password) is zeroed when it is dropped.
+zeroize = "1"
+
+# The pure-Rust SSH client for the phones (they have no `ssh` program): `ssh_russh`. Off by default:
+# a computer uses its own OpenSSH. russh needs one crypto backend; `ring` is already in the tree (rustls)
+# and builds on the phones, `aws-lc-rs` needs cmake. The key exchange is sntrup761x25519-sha512.
+# `kex-mlkem` (ML-KEM 768 with X25519) needs ml-kem 0.3, and this workspace holds ml-kem 0.2.3
+# (azul-crypto, azlin-keys: the pin `kem =0.3.0-pre.0`); it is switched on when they move.
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-sntrup"], optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"], optional = true }
+
+[features]
+russh = ["dep:russh", "dep:tokio"]
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).

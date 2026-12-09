@@ -574,13 +574,18 @@ platform = "desktop"
 name = "Search"
 key = "search"
 strip = false
-alt = "The Search tab with results grouped by folder, each with a line of text around the match."
+alt = "A word typed in the bar lists the best results in a panel under it, while the folder stays open."
 data = "scripts/site_screens/samples"
 args = ["--home", "{data}/drive-home", "--open", "Home"]
+# The results are a popover: on a desktop it is a surface of its own that a picture of the window does not hold, on a phone display
+# it shows inside the window (like the Options page of AzMail below).
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
 steps = [
   { op = "click", selector = "#__azbar_input" },
   { op = "text_input", text = "garden" },
-  { op = "wait", ms = 1000 },
+  { op = "wait", ms = 1000, real = true },
 ]
 
 [[app.scene]]
@@ -608,7 +613,8 @@ steps = [
   { op = "text_input", text = "/sh cat seed-order.txt" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
-  { op = "wait", ms = 1500 },
+  # The command is a process of the machine: it needs real time, not frames, to print its output.
+  { op = "wait", ms = 2500, real = true },
 ]
 
 # ---------------------------------------------------------------------------------------------------
@@ -634,6 +640,16 @@ key = "attachment"
 alt = "A message with an attached invoice, open under the list."
 steps = [
   { op = "click", text = "Invoice 2026-11" },
+]
+
+[[app.scene]]
+platform = "mobile"
+name = "On-device AI"
+key = "ai"
+alt = "The Options page On-device AI on a phone, with the models in rows and the warning under the writers that need more memory than the phone has."
+args = ["--screen", "options", "--category", "On-device AI"]
+steps = [
+  { op = "wait", ms = 2000, real = true },
 ]
 
 [[app.scene]]
@@ -709,16 +725,6 @@ steps = [
   { op = "key_up", key = "Return" },
 ]
 
-[[app.scene]]
-platform = "mobile"
-name = "On-device AI"
-key = "ai"
-alt = "The Options page On-device AI on a phone, with the models in rows and the warning under the writers that need more memory than the phone has."
-args = ["--screen", "options", "--category", "On-device AI"]
-steps = [
-  { op = "wait", ms = 2000, real = true },
-]
-
 # The On-device AI page of the Options window: the sample puts fake model files into the models folder (kev-0.6b installed,
 # qwen3-0.6b half way, two not downloaded). A scene never downloads: in a sample run the buttons start no job.
 [[app.scene]]
@@ -772,6 +778,19 @@ env = { AZMEET_FORM = "phone" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
 [[app.scene]]
+platform = "mobile"
+name = "On-device AI"
+key = "ai"
+alt = "The settings page On-device AI on a phone: the models in rows and, under the writers that need more memory than the phone has, the warning that they may be slow or stop."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+# The warning belongs to the writers further down the page (the phone's budget is 3,072 MB): the page scrolls to them.
+steps = [
+  { op = "scroll_into_view", selector = "#appkit-ai-qwen3-4b-ai-button-download", block = "center", behavior = "instant" },
+  { op = "wait", ms = 500, real = true },
+]
+
+[[app.scene]]
 platform = "desktop"
 name = "Start"
 key = "start"
@@ -793,14 +812,6 @@ steps = [
   { op = "azmeet_load_sample" },
   { op = "azmeet_open_room", room = "release-night" },
 ]
-
-[[app.scene]]
-platform = "mobile"
-name = "On-device AI"
-key = "ai"
-alt = "The settings page On-device AI on a phone: the models in rows and, under the writers that need more memory than the phone has, the warning that they may be slow or stop."
-env = { AZMEET_FORM = "phone" }
-args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
 
 # The scenes of the transcript and the notes follow examples/azul-meet/e2e/meet_transcribe.json: a made-up call in the room
 # Release night, no recognizer, no files and no network.
@@ -1042,6 +1053,8 @@ package = "AzWorkspace"
 slug = "workspace"
 name = "Azlin Workspace"
 platforms = ["desktop"]
+# 616400 bytes measured for the first nine scenes (run 48371335703), about 80 KB for each page of the sections since.
+app_bytes = 900000
 
 [[app.scene]]
 platform = "desktop"
@@ -1132,6 +1145,36 @@ key = "first-setup"
 alt = "The first page of the setup of a workspace, titled Your own mail, your own address."
 steps = [
   { op = "azworkspace_scene", name = "onboarding-1" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "People"
+key = "people"
+alt = "The People page with the people of the workspace, each with a role, their groups and the state of the mailbox, and the chosen person on the right."
+steps = [
+  { op = "azworkspace_scene", name = "people" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Groups"
+key = "groups"
+alt = "The tree of groups with departments, teams and projects, the open group on the right with its members and rules."
+steps = [
+  { op = "azworkspace_scene", name = "groups" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Runners"
+key = "runners"
+alt = "The computers that build and test the programs, each with its state, and the open runner with its switches on the right."
+steps = [
+  { op = "azworkspace_scene", name = "runners" },
   { op = "wait_settled" },
 ]
 

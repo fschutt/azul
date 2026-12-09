@@ -52,7 +52,7 @@ impl Services {
         Services {
             ssh: Arc::new(OpenSsh::default()),
             reach: Arc::new(TcpReach::default()),
-            http: Arc::new(azul_storage::azul_transport::AzulTransport::foreign("AzWorkspace")),
+            http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace")),
             signer: None,
             sample_dns: None,
         }
@@ -110,6 +110,14 @@ pub(crate) enum Field {
     FirstAddress,
     PersonName,
     PersonLocal,
+    /// What is typed to find a person in the sheet that puts one into a group.
+    GroupQuery,
+    /// The name of a group being made or renamed.
+    GroupName,
+    /// The name of a secret being put into the list of the runners (never the secret itself).
+    SecretName,
+    /// The name of an agent being put into the list of the runners.
+    AgentName,
 }
 
 /// The drafts, one per field.
@@ -131,6 +139,13 @@ pub(crate) struct Drafts {
     pub(crate) first_address: String,
     pub(crate) person_name: String,
     pub(crate) person_local: String,
+    pub(crate) group_query: String,
+    pub(crate) group_name: String,
+    /// The name of a secret of the runners. A text that looks like a secret is refused and cleared.
+    pub(crate) runner_secret: String,
+    pub(crate) runner_agent: String,
+    /// What the server of the form is for (`None`: the mail server, as the first setup has it).
+    pub(crate) server_role: Option<admin_model::ServerRole>,
 }
 
 impl Drafts {
@@ -151,6 +166,10 @@ impl Drafts {
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
             Field::PersonLocal => &self.person_local,
+            Field::GroupQuery => &self.group_query,
+            Field::GroupName => &self.group_name,
+            Field::SecretName => &self.runner_secret,
+            Field::AgentName => &self.runner_agent,
         }
     }
 
@@ -170,6 +189,10 @@ impl Drafts {
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
             Field::PersonLocal => &mut self.person_local,
+            Field::GroupQuery => &mut self.group_query,
+            Field::GroupName => &mut self.group_name,
+            Field::SecretName => &mut self.runner_secret,
+            Field::AgentName => &mut self.runner_agent,
         };
         *slot = text.to_string();
     }
@@ -266,6 +289,10 @@ pub(crate) enum Sheet {
     Check { domain: String },
     /// A mailbox password shown once.
     Password { address: String, password: String },
+    /// A person or a group, or a form about one (the people sections).
+    Groups(crate::ws_groups::GroupSheet),
+    /// A runner, a secret name or an agent, or a question about one (the Runners section).
+    Runners(crate::ws_runners::RunnerSheet),
 }
 
 /// What the last look at the install of one server found: the rows of the drift view.
@@ -384,6 +411,10 @@ pub(crate) struct Ws {
     /// The onboarding is on its pages (before the frame).
     pub(crate) onboarding_open: bool,
     pub(crate) onboard: crate::ws_onboard::Transient,
+    /// What the people sections have open and what their forms hold.
+    pub(crate) groups_ui: crate::ws_groups::GroupsUi,
+    /// What the Runners section has open.
+    pub(crate) runners_ui: crate::ws_runners::RunnersUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
 }
@@ -439,6 +470,8 @@ impl Ws {
             notice: None,
             updates_ready: 0,
             onboard: crate::ws_onboard::Transient::default(),
+            groups_ui: crate::ws_groups::GroupsUi::default(),
+            runners_ui: crate::ws_runners::RunnersUi::default(),
             unreadable,
         }
     }

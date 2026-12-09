@@ -27,10 +27,8 @@ use azul::{
     vec::U8VecRef,
 };
 use azul_appkit::phrase::Text;
-use azul_storage::{
-    azul_transport::AzulTransport, CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout,
-    Transport,
-};
+use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
+use azul_storage_azul::{azul_transport::AzulTransport};
 
 use crate::fetch::{self, Candidate, Fetched};
 

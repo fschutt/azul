@@ -718,15 +718,15 @@ fn setting_card(ws: &Ws, app: &RefAny, index: usize, address: &str, own: Option<
     let setting = setting_of(ws, address);
     // the id holds the place of the mailbox in the list: an address has characters an id cannot take
     let id = format!("workspace-sync-{index}");
-    let mut rows = vec![
-        pieces::block("font-size: 12px; opacity: 0.75;", pieces::text(address)),
-        heading(&t("azworkspace-sync-setting-title")),
-        plain(&t("azworkspace-sync-setting-lead")),
-        controls(vec![
-            choice(app, "azworkspace-sync-on", &format!("{id}-on"), SyncAct::Delete(address.to_string(), true), setting.delete_after_sync),
-            choice(app, "azworkspace-sync-off", &format!("{id}-off"), SyncAct::Delete(address.to_string(), false), !setting.delete_after_sync),
-        ]),
-    ];
+    let mut rows = vec![pieces::block("font-size: 12px; opacity: 0.75;", pieces::text(address)), heading(&t("azworkspace-sync-setting-title"))];
+    // the same words once: the cards of the other mailboxes hold only their own choice
+    if index == 0 {
+        rows.push(plain(&t("azworkspace-sync-setting-lead")));
+    }
+    rows.push(controls(vec![
+        choice(app, "azworkspace-sync-on", &format!("{id}-on"), SyncAct::Delete(address.to_string(), true), setting.delete_after_sync),
+        choice(app, "azworkspace-sync-off", &format!("{id}-off"), SyncAct::Delete(address.to_string(), false), !setting.delete_after_sync),
+    ]));
     if setting.delete_after_sync {
         rows.push(muted(&t("azworkspace-sync-wait-label")));
         let waits = DELAYS

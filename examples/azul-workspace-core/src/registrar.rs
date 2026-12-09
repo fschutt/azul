@@ -919,26 +919,7 @@ impl<'a> Registrar<'a> {
 
     /// The cap that stops this order, as words, or `None`.
     fn over_cap(&self, order: &Order, file: &JournalFile, now: i64) -> Option<Words> {
-        let price = order.price.registration;
-        if order.price.currency != self.settings.currency {
-            return Some(Words::new("azworkspace-reg-currency").arg("currency", &order.price.currency).arg("cap_currency", &self.settings.currency));
-        }
-        if price > self.settings.per_purchase {
-            return Some(Words::new("azworkspace-reg-over-cap").arg("price", price).arg("currency", &self.settings.currency).arg("cap", self.settings.per_purchase));
-        }
-        let spent: u64 = file
-            .intents
-            .iter()
-            .filter(|i| i.state.counts_as_spent() && i.currency == self.settings.currency && now.saturating_sub(i.at) < 86_400)
-            .map(|i| i.price.micros())
-            .sum();
-        let total = spent.saturating_add(price.micros());
-        let cap = self.settings.per_day.micros();
-        if total > cap {
-            let spent = Money { micros: spent };
-            return Some(Words::new("azworkspace-reg-over-day").arg("spent", spent).arg("price", price).arg("currency", &self.settings.currency).arg("cap", self.settings.per_day));
-        }
-        None
+        cap_refusal(&self.settings, order, file, now)
     }
 
     /// Buys the name of a confirmed order. See the rules at the top of this module.
@@ -961,7 +942,7 @@ impl<'a> Registrar<'a> {
             return Buy::Refused(words);
         }
         // the price, asked again just before the call
-        let fresh = match self.check(&[order.name.clone()]) {
+        let fresh = match self.check(std::slice::from_ref(&order.name)) {
             Ok(mut quotes) => quotes.pop(),
             Err(words) => return Buy::Refused(words),
         };
@@ -1098,29 +1079,7 @@ impl<'a> Registrar<'a> {
 
     /// Writes what a state means into the journal; `Some` when the polling can stop.
     fn settle(&self, name: &str, state: &RegState, journal: &Journal<'_>, now: i64) -> Option<Followed> {
-        let open = journal.read().ok().and_then(|f| f.intents.into_iter().rev().find(|i| i.name == name && i.state.open()));
-        match state {
-            RegState::Succeeded(registration) => {
-                let receipt = open.and_then(|i| journal.finish(i.seq, registration, now).ok());
-                match receipt {
-                    Some(receipt) => Some(Followed::Registered(receipt)),
-                    None => journal.read().ok().and_then(|f| f.receipts.into_iter().find(|r| r.name == name)).map(Followed::Registered),
-                }
-            }
-            RegState::Failed { .. } => {
-                if let Some(intent) = open {
-                    let _ = journal.set_state(intent.seq, IntentState::Failed);
-                }
-                Some(Followed::Failed(state.words(name)))
-            }
-            RegState::ActionRequired | RegState::Blocked => {
-                if let Some(intent) = open {
-                    let _ = journal.set_state(intent.seq, IntentState::Pending);
-                }
-                Some(Followed::NeedsYou(state.clone()))
-            }
-            RegState::InProgress | RegState::NotFound => None,
-        }
+        settle_state(name, state, journal, now)
     }
 
     /// Looks at every open intent of the journal (after a crash, at every start) and writes what
@@ -1158,10 +1117,68 @@ impl<'a> Registrar<'a> {
     }
 
     fn record_success(&self, journal: &Journal<'_>, intent: &Intent, registration: &Registration, now: i64) -> Looked {
-        match journal.finish(intent.seq, registration, now) {
-            Ok(receipt) => Looked::Registered(receipt),
-            Err(words) => Looked::Unreachable(words),
+        record_success_of(journal, intent, registration, now)
+    }
+}
+
+/// The cap that stops this order, as words, or `None`: the cap of one purchase, the cap of 24 hours
+/// and the currency of the caps. Every registrar of the app answers to the same caps.
+#[must_use]
+pub(crate) fn cap_refusal(settings: &BuySettings, order: &Order, file: &JournalFile, now: i64) -> Option<Words> {
+    let price = order.price.registration;
+    if order.price.currency != settings.currency {
+        return Some(Words::new("azworkspace-reg-currency").arg("currency", &order.price.currency).arg("cap_currency", &settings.currency));
+    }
+    if price > settings.per_purchase {
+        return Some(Words::new("azworkspace-reg-over-cap").arg("price", price).arg("currency", &settings.currency).arg("cap", settings.per_purchase));
+    }
+    let spent: u64 = file
+        .intents
+        .iter()
+        .filter(|i| i.state.counts_as_spent() && i.currency == settings.currency && now.saturating_sub(i.at) < 86_400)
+        .map(|i| i.price.micros())
+        .sum();
+    let total = spent.saturating_add(price.micros());
+    let cap = settings.per_day.micros();
+    if total > cap {
+        let spent = Money { micros: spent };
+        return Some(Words::new("azworkspace-reg-over-day").arg("spent", spent).arg("price", price).arg("currency", &settings.currency).arg("cap", settings.per_day));
+    }
+    None
+}
+
+/// Writes what a state means into the journal; `Some` when the polling can stop.
+pub(crate) fn settle_state(name: &str, state: &RegState, journal: &Journal<'_>, now: i64) -> Option<Followed> {
+    let open = journal.read().ok().and_then(|f| f.intents.into_iter().rev().find(|i| i.name == name && i.state.open()));
+    match state {
+        RegState::Succeeded(registration) => {
+            let receipt = open.and_then(|i| journal.finish(i.seq, registration, now).ok());
+            match receipt {
+                Some(receipt) => Some(Followed::Registered(receipt)),
+                None => journal.read().ok().and_then(|f| f.receipts.into_iter().find(|r| r.name == name)).map(Followed::Registered),
+            }
         }
+        RegState::Failed { .. } => {
+            if let Some(intent) = open {
+                let _ = journal.set_state(intent.seq, IntentState::Failed);
+            }
+            Some(Followed::Failed(state.words(name)))
+        }
+        RegState::ActionRequired | RegState::Blocked => {
+            if let Some(intent) = open {
+                let _ = journal.set_state(intent.seq, IntentState::Pending);
+            }
+            Some(Followed::NeedsYou(state.clone()))
+        }
+        RegState::InProgress | RegState::NotFound => None,
+    }
+}
+
+/// Closes an open intent whose name is registered, and keeps the receipt.
+pub(crate) fn record_success_of(journal: &Journal<'_>, intent: &Intent, registration: &Registration, now: i64) -> Looked {
+    match journal.finish(intent.seq, registration, now) {
+        Ok(receipt) => Looked::Registered(receipt),
+        Err(words) => Looked::Unreachable(words),
     }
 }
 
@@ -1245,7 +1262,7 @@ fn quote_of(value: &Value) -> Option<Quote> {
 }
 
 fn registration_of(value: &Value, fallback_name: &str) -> Registration {
-    let text = |key: &str| value.get(key).and_then(Value::as_str).map(|s| short_date(s)).filter(|s| !s.is_empty());
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(short_date).filter(|s| !s.is_empty());
     Registration { name: value.get("domain_name").and_then(Value::as_str).unwrap_or(fallback_name).to_ascii_lowercase(), created_at: text("created_at"), expires_at: text("expires_at") }
 }
 

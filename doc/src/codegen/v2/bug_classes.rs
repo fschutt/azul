@@ -454,6 +454,11 @@ fn every_user_facing_callback_typedef_has_a_ctx_carrying_wrapper() {
 /// `Az<Kind>_createFromHostHandle`, `AzApp_set<Kind>Invoker`) for.
 fn engine_thunk_kinds() -> BTreeSet<String> {
     let mut engine = BTreeSet::new();
+    // The Sync SDK (the facade `azul-storage-sdk`) has one callback kind, the custom drive's
+    // `StorageDriveCallback`, with a thunk of its own. api.json has no class of the SDK yet
+    // (SDK-8), so this list does not read the facade crate. When api.json gets the class, add
+    // "examples/azul-storage-sdk/src" here: until you do, the check below fails and says that
+    // `StorageDriveCallback` has no `impl_managed_callback!` site.
     for dir in ["core/src", "layout/src", "dll/src"] {
         for entry in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
@@ -602,7 +607,9 @@ fn engine_calls_callback_wrappers_through_invoke() {
         }
     }
     let mut offenders = Vec::new();
-    for dir in ["core/src", "layout/src", "dll/src"] {
+    // The Sync SDK is a crate of its own (the facade `azul-storage-sdk`). It calls the callback of
+    // a custom drive, so the rule holds for it too.
+    for dir in ["core/src", "layout/src", "dll/src", "examples/azul-storage-sdk/src"] {
         for entry in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)

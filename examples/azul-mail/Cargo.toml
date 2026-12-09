@@ -29,7 +29,8 @@ azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # The drive every durable write goes through (LocalDrive today, S3 later) and the id seed; its
 # `azul` feature is AzulTransport, azul's HTTP client under an Azlin account's S3 drive and its
 # token server calls (azlin.rs).
-azul-storage = { path = "../azul-storage", features = ["azul"] }
+azul-storage = { path = "../azul-storage" }
+azul-storage-azul = { path = "../azul-storage-azul" }
 # The Azlin cloud client the apps share: an Azlin account's token server calls, the drive bundle
 # they answer, the address checks and the credentials' margins (azlin.rs).
 azcloud-kit = { path = "../azcloud-kit" }
@@ -80,7 +81,8 @@ ctor = "0.2"
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches
 # (`azlin_keyring()`): a map of the process, never the owner's system keychain (X-TESTFIX-AZUL2-4).
 # Dev only: azul-srcgate's memory_keyring_gate refuses the name in any other table.
-azul-storage = { path = "../azul-storage", features = ["testing", "memory-keyring"] }
+azul-storage = { path = "../azul-storage", features = ["testing"] }
+azul-storage-azul = { path = "../azul-storage-azul", default-features = false, features = ["memory-keyring"] }
 # A keyring whose locks are in a folder of the test's own (SharedKeyring::with_lock_root): the sync thread's job is
 # built by a test (sync_drive_tests.rs), never with the locks in the user's folder.
 azcloud-kit = { path = "../azcloud-kit", features = ["testing"] }

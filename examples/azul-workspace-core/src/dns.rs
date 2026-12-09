@@ -112,14 +112,15 @@ pub(crate) const fn record_type(kind: Kind) -> RecordType {
         Kind::Ptr => RecordType::PTR,
         Kind::Mx => RecordType::MX,
         Kind::Txt => RecordType::TXT,
-        Kind::Srv => RecordType::Other(33),
+        Kind::Srv => RecordType::SRV,
     }
 }
 
-/// What a lookup of [`Kind::Srv`] gives for each record that is there. microdns 0.2 does not
-/// decode the data of an SRV record, so a lookup says that a record is there and not what it
-/// holds. [`crate::dns_records::verify`] takes a record with this text as found; a lookup that
-/// gives the real text (`0 1 993 mail.example.org`) is compared with the wanted one.
+/// What a lookup that cannot read the data of an SRV record gives for each record that is there:
+/// it says that a record is there and not what it holds. The lookup of microdns (0.2.1 and later)
+/// reads the data, so [`MicroDns`] gives the real text (`0 1 993 mail.example.org`); this text is
+/// for stand-ins and for other lookups. [`crate::dns_records::verify`] takes a record with this
+/// text as found; a lookup that gives the real text is compared with the wanted one.
 pub const SRV_PRESENT: &str = "(present)";
 
 /// `text` cut to at most `cap` bytes, at a character boundary.
@@ -150,6 +151,14 @@ pub(crate) fn error_words(error: &microdns::Error, name: &str, servers: &str) ->
     }
 }
 
+/// An SRV record as text: `priority weight port target`, the target in lower case without the
+/// trailing dot. The root target (the domain says that it does not offer the service, RFC 2782)
+/// is a single dot: `0 0 0 .`.
+fn srv_text(record: &microdns::SrvRecord) -> String {
+    let target = if record.is_unavailable() { ".".to_string() } else { record.target.trim_end_matches('.').to_ascii_lowercase() };
+    format!("{} {} {} {}", record.priority, record.weight, record.port, target)
+}
+
 /// The values of one answer as the seam wants them: addresses, lower-case names without the
 /// trailing dot, `10 mail.example.org` for MX, the joined strings of a TXT record.
 fn values_of(found: &microdns::Lookup, kind: Kind, limits: &Limits) -> Vec<String> {
@@ -162,7 +171,8 @@ fn values_of(found: &microdns::Lookup, kind: Kind, limits: &Limits) -> Vec<Strin
             .into_iter()
             .map(|mx| format!("{} {}", mx.priority, mx.server.trim_end_matches('.').to_ascii_lowercase()))
             .collect(),
-        Kind::Srv => found.values().into_iter().map(|_| SRV_PRESENT.to_string()).collect(),
+        // In the order to try them: the lowest priority first, then the highest weight.
+        Kind::Srv => found.srv().iter().map(srv_text).collect(),
         Kind::Ns | Kind::Cname | Kind::Ptr => found
             .values()
             .into_iter()

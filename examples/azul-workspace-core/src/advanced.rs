@@ -17,13 +17,23 @@
 //!   a change" with the old and the new line;
 //! - the reverse name (PTR) as a row with a yellow dot: it is set at the server company.
 //!
+//! - a hint under a row that is not right, when the servers show why. The slips that are made
+//!   most often are named: the provider added the domain to the name (`name.example.org.example.org`),
+//!   the host of a value lacks its final dot (so the zone added its own name), an alias (CNAME)
+//!   sits at the name, Cloudflare's proxy answers instead of the server, and the value was typed
+//!   with quote marks the provider adds by itself;
+//! - the long TXT value (a DKIM key) in pieces of at most 255 bytes, for a form that does not cut it;
+//! - the four fields of a service record, one box each, in the order of the zone file (priority,
+//!   weight, port, target): the forms of providers order them differently.
+//!
 //! A row turns green only from what the servers answer, never from a report of a provider.
 
 use std::net::IpAddr;
 
 use crate::{
+    cloudflare_edge::is_cloudflare_edge,
     dns::{DnsLookup, Kind},
-    dns_records::{conflicts, counts, quote_txt, required_ready, split_srv, Conflict, Counts, Expected, Need, Role, State},
+    dns_records::{conflicts, counts, quote_txt, required_ready, split_srv, srv_fields, Conflict, Counts, Expected, Need, Role, State},
     dns_writer::Wanted,
     words::Words,
     zone_net::{check_zone, CheckSource, ServerResult, ZoneNet},
@@ -87,6 +97,24 @@ pub struct AdvancedRow {
     pub new_line: Option<String>,
     /// The exact line to give the server company (the reverse name).
     pub exact_line: Option<String>,
+    /// A TXT value of more than 255 bytes as quoted pieces of at most 255 bytes (`"aaa" "bbb"`),
+    /// for a form that does not cut it by itself. `copy_value` stays the whole text.
+    pub copy_pieces: Option<String>,
+    /// The fields of a service record, one box each.
+    pub srv: Option<SrvFields>,
+    /// Why the row is not right, when the servers show it.
+    pub hint: Option<Words>,
+}
+
+/// The four fields of a service (SRV) record. The zone file writes them in this order; the form of
+/// a provider may not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SrvFields {
+    pub priority: u16,
+    pub weight: u16,
+    pub port: u16,
+    /// The host, without the final dot.
+    pub target: String,
 }
 
 /// The reverse name of the server's address: a row that cannot be set in the zone.
@@ -311,7 +339,63 @@ fn state_words(record: &Expected, in_the_way: bool) -> Words {
     }
 }
 
-fn row_of(zone: &str, record: &Expected, conflict: Option<&Conflict>) -> AdvancedRow {
+/// The slip that explains a row that is missing or wrong, found by asking `dns` once more. `None`
+/// when the row is right or nothing explains it.
+fn hint_of(dns: &dyn DnsLookup, zone: &str, record: &Expected) -> Option<Words> {
+    let asked = |name: &str, kind: Kind| dns.lookup(name, kind).ok().filter(|found| !found.is_empty());
+    let wrong_value = match &record.state {
+        State::Missing => None,
+        State::Wrong(found) => Some(found.as_str()),
+        _ => return None,
+    };
+    let name = relative_name(zone, &record.fqdn);
+    // the provider put the domain after a name that already had it
+    if wrong_value.is_none() {
+        let doubled = format!("{}.{}", record.fqdn.trim_end_matches('.'), zone.trim_end_matches('.'));
+        if asked(&doubled, record.kind).is_some() {
+            return Some(Words::new("azworkspace-adv-hint-doubled-name").arg("found", doubled).arg("name", &name));
+        }
+    }
+    // an alias shares its name with no other line
+    if record.kind != Kind::Cname {
+        if let Some(target) = asked(&record.fqdn, Kind::Cname).and_then(|found| found.into_iter().next()) {
+            return Some(Words::new("azworkspace-adv-hint-alias-in-the-way").arg("name", &record.fqdn).arg("target", target));
+        }
+    }
+    // a host typed without its final dot: the zone put its own name after it
+    if let Some(found) = wrong_value {
+        let host = match record.kind {
+            Kind::Mx => record.value.split_whitespace().last(),
+            Kind::Cname => Some(record.value.as_str()),
+            _ => None,
+        };
+        if let Some(host) = host.map(|h| h.trim_end_matches('.')) {
+            let doubled = format!("{host}.{}", zone.trim_end_matches('.')).to_ascii_lowercase();
+            if found.to_ascii_lowercase().contains(&doubled) {
+                return Some(Words::new("azworkspace-adv-hint-missing-dot").arg("host", format!("{host}.")));
+            }
+        }
+    }
+    // Cloudflare's proxy answers with an address of its own
+    if matches!(record.kind, Kind::A | Kind::Aaaa) {
+        if let Some(found) = wrong_value {
+            let answers: Vec<&str> = found.split(", ").collect();
+            if !answers.is_empty() && answers.iter().all(|a| is_cloudflare_edge(a)) {
+                return Some(Words::new("azworkspace-adv-hint-proxied").arg("name", &record.fqdn));
+            }
+        }
+    }
+    // a value typed with quote marks, where the provider adds its own
+    if record.kind == Kind::Txt {
+        let quoted = asked(&record.fqdn, Kind::Txt).is_some_and(|found| found.iter().any(|f| f.trim().len() > 1 && f.trim().starts_with('"') && f.trim().ends_with('"')));
+        if quoted {
+            return Some(Words::new("azworkspace-adv-hint-quotes").arg("name", &name));
+        }
+    }
+    None
+}
+
+fn row_of(zone: &str, record: &Expected, conflict: Option<&Conflict>, hint: Option<Words>) -> AdvancedRow {
     let in_the_way = conflict.is_some();
     let (priority, copy_value) = match record.kind {
         Kind::Mx => split_mx(&record.value),
@@ -336,7 +420,20 @@ fn row_of(zone: &str, record: &Expected, conflict: Option<&Conflict>) -> Advance
         old_lines: conflict.map(|c| c.existing.clone()).unwrap_or_default(),
         new_line: conflict.map(|c| c.wanted.clone()),
         exact_line: None,
+        copy_pieces: (record.kind == Kind::Txt && record.value.len() > 255).then(|| quote_txt(&record.value)),
+        srv: srv_of(record),
+        hint,
     }
+}
+
+/// The fields of a service record: the priority, then the weight, the port and the host.
+fn srv_of(record: &Expected) -> Option<SrvFields> {
+    if record.kind != Kind::Srv {
+        return None;
+    }
+    let (priority, rest) = split_srv(&record.value);
+    let (weight, port, target) = srv_fields(&rest)?;
+    Some(SrvFields { priority: priority?, weight, port, target })
 }
 
 fn ptr_row(ptr: &PtrSpec) -> AdvancedRow {
@@ -368,6 +465,9 @@ fn ptr_row(ptr: &PtrSpec) -> AdvancedRow {
         old_lines: Vec::new(),
         new_line: None,
         exact_line: ptr.line(),
+        copy_pieces: None,
+        srv: None,
+        hint: None,
     }
 }
 
@@ -378,12 +478,10 @@ fn ptr_row(ptr: &PtrSpec) -> AdvancedRow {
 pub fn advanced(net: &dyn ZoneNet, request: &AdvancedRequest, now_unix: i64) -> AdvancedView {
     let zone = request.zone.trim().trim_end_matches('.').to_ascii_lowercase();
     let check = check_zone(net, &zone, &request.records, &request.source);
-    // What is in the way is read from the first server that answered.
-    let in_the_way = match check.servers.iter().find(|s| s.answered) {
-        Some(server) => {
-            let dns = net.ask(&server.addresses, request.source.recursion());
-            conflicts(dns.as_ref(), &check.records).found
-        }
+    // What is in the way, and why a row is not right, is read from the first server that answered.
+    let dns = check.servers.iter().find(|s| s.answered).map(|server| net.ask(&server.addresses, request.source.recursion()));
+    let in_the_way = match &dns {
+        Some(dns) => conflicts(dns.as_ref(), &check.records).found,
         None => Vec::new(),
     };
     let mut rows: Vec<AdvancedRow> = check
@@ -391,7 +489,8 @@ pub fn advanced(net: &dyn ZoneNet, request: &AdvancedRequest, now_unix: i64) -> 
         .iter()
         .map(|record| {
             let conflict = in_the_way.iter().find(|c| c.role == record.role && c.fqdn == record.fqdn && c.kind == record.kind);
-            row_of(&zone, record, conflict)
+            let hint = dns.as_ref().and_then(|dns| hint_of(dns.as_ref(), &zone, record));
+            row_of(&zone, record, conflict, hint)
         })
         .collect();
     if let Some(spec) = &request.ptr {

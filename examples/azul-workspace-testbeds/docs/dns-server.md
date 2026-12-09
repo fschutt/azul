@@ -23,7 +23,7 @@ An authoritative DNS server on `127.0.0.1`. It answers over UDP and TCP on one p
 
 - No DNSSEC.
 - No wildcard records and no zone transfer.
-- The DNS client of the app (`microdns` 0.2) does not decode an SRV answer. The app asks for an SRV record and reads that one is there. `dns_server_tests.rs` reads the priority, the weight, the port and the target of an answer byte by byte.
+- The DNS client of the app (`microdns` 0.2.1) decodes an SRV answer into `priority weight port target`, in the order to try them, and a root target as `.`. `dns_srv_tests.rs` asks for SRV records through it; `dns_server_tests.rs` reads the bytes of an answer one by one.
 - Names inside answers are compressed only as a pointer to the question.
 - One made-up SOA record per zone.
 - It never sends a referral. A real resolver would follow one.

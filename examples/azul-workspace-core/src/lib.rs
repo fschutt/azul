@@ -11,6 +11,8 @@
 //! | [`dns_path`] | which way the lines are written (token, provider page, rows) and the calm sentence for the rows |
 //! | [`dns_writer`] | one way to put those records into a zone: Cloudflare, Domain Connect, or rows to copy |
 //! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
+//! | [`cloudflare_signin`] | "Continue with Cloudflare": OAuth with PKCE, the refresh token in the key store, sign-out; dormant until the owner has made the client |
+//! | [`cloudflare_edge`] | the addresses of Cloudflare's own servers, to tell a proxied (orange cloud) answer from a real one |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`presets`] | the table of DNS providers: name servers, sellers, where to click, search pages |
 //! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
@@ -22,23 +24,39 @@
 //! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
 //! | [`drift`] | what a look at the server found, as rows: done, needed, different, and the buttons |
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
+//! | [`key_store`] | where a private key lives: the key store of the system, behind one seam; the key is never in a file |
+//! | [`ssh_agent`] | a key held in memory only, given to the computer's OpenSSH through a private agent of its own |
+//! | `ssh_russh` | the pure-Rust SSH client of the phones (feature `russh`): the key in memory, the post-quantum rule, the host key pinned |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
+//! | [`mail_relay`] | sending the mail of a domain through a relay: eight services with cited facts and "My own relay", the choice per domain, the secret in the key store, the plan for Stalwart, the SPF include as a check |
+//! | [`mail_relay_probe`] | "Test the relay": a look from the server (connect, greeting, protection, login) without sending mail, and what a reply of the relay means |
 //! | [`mail_settings`] | the settings file of the mail server in the team drive, for AzMail: `server.json` |
 //! | [`server_files`] | the programs and files of the mail to the drive: the units, `drive.json`, `rules.json` |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
+//! | [`stalwart_flow`] | the whole set-up as eleven steps: the Stalwart install, then Deliver, Names, Drive, SyncRule |
+//! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
 //! | [`providers`] | other providers' DNS with a pasted key (Porkbun, Gandi, Hetzner, GoDaddy, ...): the one frame, the key in the key store, the writer |
 //! | [`move_dns`] | "Let Cloudflare look after your DNS": make the zone, find and copy the old lines, the DNSSEC block, the wait for the name servers, the check |
 //! | [`zone_file`] | a pasted BIND zone file, read and never run, and written again for Cloudflare's import |
 //! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
+//! | [`port25_probe`] | "Can this server send mail?": a look from the server at port 25 of a few public mail hosts (a greeting is read, no mail is sent), the verdict, and the state of "I filed it" with the re-probe every four hours |
 //! | [`registrar`] | the Cloudflare Registrar: check a name, buy it with the user's own account, the intent journal, the receipt |
+//! | [`registrar_epik`] | Epik as a registrar: the same rules (one confirmation, one call, the journal, the caps, the receipt); Epik charges the balance the user put there, and the app asks it first |
 //! | [`groups`] | groups and subgroups, who is in them, roles per group, the permission table of groups |
 //! | [`groups_ops`] | the commands that change groups: make, move, archive, add and remove people, offboard |
 //! | [`group_policy`] | the rules a group may make stricter, and what holds for a group in the end |
 //! | [`groups_directory`] | the people and groups as the company directory the other apps read |
+//! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
+//! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
+//! | [`rep_dmarc`] | the DMARC aggregate reports: one report read from its XML, the sum by sending address, the findings |
+//! | [`rep_dnsbl`] | the block lists (Spamhaus ZEN and DBL, SpamCop, Barracuda) asked by DNS with each list's test entry first, and what the return codes mean |
+//! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
+//! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
+//! | [`vm`] | "Get a server": order a server at the user's own provider account, billed-action safety, the guided path for BuyVM |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -49,6 +67,8 @@ pub mod admin_model;
 pub mod advanced;
 pub mod checks;
 pub mod cloudflare;
+pub mod cloudflare_edge;
+pub mod cloudflare_signin;
 pub mod dns;
 pub mod dns_path;
 pub mod dns_records;
@@ -60,28 +80,49 @@ pub mod group_policy;
 pub mod groups;
 pub mod groups_directory;
 pub mod groups_ops;
+pub mod key_store;
 pub mod limits;
 pub mod move_dns;
+pub mod provider_epik;
 pub mod provider_godaddy;
 pub mod provider_gandi;
 pub mod provider_hetzner;
+pub mod provider_hostinger;
+pub mod provider_ionos;
+pub mod provider_ovh;
 pub mod provider_porkbun;
 pub mod providers;
 pub mod policy;
+pub mod mail_relay;
+pub mod mail_relay_probe;
 pub mod mail_settings;
+pub mod port25_probe;
 pub mod presets;
 pub mod rdap;
 pub mod record;
 pub mod registrar;
+pub mod registrar_epik;
+pub mod rep_dmarc;
+pub mod rep_dnsbl;
+pub mod reputation;
+pub mod runner_settings;
+pub mod runners;
+pub mod runners_sample;
 pub mod server_files;
 pub mod signer_client;
 pub mod ssh;
+pub mod ssh_agent;
 pub mod ssh_keys;
+#[cfg(feature = "russh")]
+pub mod ssh_russh;
+pub mod stalwart_flow;
 pub mod stalwart_plan;
 pub mod stalwart_ssh;
 pub mod timing;
+pub mod test_mail;
 pub mod upgrade;
 pub mod upgrade_run;
+pub mod vm;
 pub mod words;
 pub mod zone_file;
 pub mod zone_net;
@@ -95,6 +136,8 @@ mod cloudflare_tests;
 #[cfg(test)]
 mod dns_path_tests;
 #[cfg(test)]
+mod dns_path_apply_tests;
+#[cfg(test)]
 mod dns_records_tests;
 #[cfg(test)]
 mod dns_tests;
@@ -106,6 +149,8 @@ mod domain_facts_tests;
 mod drift_tests;
 #[cfg(test)]
 mod groups_tests;
+#[cfg(test)]
+mod key_store_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
@@ -125,6 +170,10 @@ mod server_files_tests;
 #[cfg(test)]
 mod deliver_local_tests;
 #[cfg(test)]
+mod ssh_keys_memory_tests;
+#[cfg(all(test, feature = "russh"))]
+mod ssh_russh_tests;
+#[cfg(test)]
 mod ssh_keys_tests;
 #[cfg(test)]
 mod ssh_tests;
@@ -133,9 +182,13 @@ mod stalwart_check_tests;
 #[cfg(test)]
 mod signer_client_tests;
 #[cfg(test)]
+mod stalwart_flow_tests;
+#[cfg(test)]
 mod stalwart_plan_tests;
 #[cfg(test)]
 mod stalwart_ssh_tests;
+#[cfg(test)]
+mod test_mail_tests;
 #[cfg(test)]
 mod upgrade_tests;
 #[cfg(test)]

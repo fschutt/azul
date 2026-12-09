@@ -33,7 +33,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
 }
 
 /// The words of a role.
-fn role_words(role: Role) -> &'static str {
+pub(crate) fn role_words(role: Role) -> &'static str {
     match role {
         Role::Owner => "azworkspace-role-owner",
         Role::Admin => "azworkspace-role-admin",

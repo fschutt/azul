@@ -868,7 +868,7 @@ the two say the same. Install it with: azdrive man > /usr/local/share/man/man1/a
         name: "help",
         summary: "show the help of a command",
         usage: "help [<command>]",
-        details: "The same as azdrive <command> --help. azdrive help exit-codes lists the exit codes.",
+        details: "The same as azdrive <command> --help. azdrive help exit-codes lists the exit codes and azdrive help environment the environment variables. azdrive help markdown prints the whole reference as Markdown.",
         flags: &[],
         examples: &["azdrive help put", "azdrive help exit-codes"],
     },

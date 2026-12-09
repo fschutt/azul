@@ -49,6 +49,26 @@ impl HttpSigner {
         HttpSigner { http, url: SIGNER_URL.to_string(), endpoints: Endpoints::production() }
     }
 
+    /// The signing service the settings name: `setting` is the address the owner of the workspace
+    /// wrote (a self-hosted signer), or empty for the real service. Only an https address is
+    /// taken: a path of its own is fine, a login in the address, a space or a longer text is not.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-dc-signer-url-refused`.
+    pub fn configured(http: Arc<dyn Transport>, setting: &str) -> Outcome<HttpSigner> {
+        let url = setting.trim();
+        if url.is_empty() {
+            return Ok(HttpSigner::production(http));
+        }
+        let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or_default();
+        let fine = !host.is_empty() && !host.contains('@') && url.len() <= 256 && url.bytes().all(|b| b.is_ascii_graphic());
+        if !fine || !Endpoints::production().allows(url) {
+            return Err(Words::new("azworkspace-dc-signer-url-refused"));
+        }
+        Ok(HttpSigner { http, url: url.to_string(), endpoints: Endpoints::production() })
+    }
+
     /// A signing service at `url` (`http://127.0.0.1:port/domainconnect/sign`). Only for tests and
     /// the local stack of the testbeds.
     #[must_use]

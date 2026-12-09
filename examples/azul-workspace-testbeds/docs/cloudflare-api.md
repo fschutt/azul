@@ -22,7 +22,8 @@ The Cloudflare API on the virtual network or on a port of `127.0.0.1`. The modul
 - The error codes are the ones the documents name for these cases, as far as they name them. The texts are not Cloudflare's.
 - The documents do not say whether the API answers a TXT value with quotes. The simulator does both, and the tests run both.
 - How the real API shows an SRV record in a list answer is not confirmed. The app accepts `data`, and `content` with three or four parts (the priority apart or in front).
-- No plan limits, no record count limit, no proxy setting, no DNSSEC, no zone activation checks.
+- No plan limits, no record count limit, no DNSSEC, no zone activation checks.
+- A proxied record (the orange cloud) is a flag. For A and AAAA records the mirrored zone then answers with an address of Cloudflare's edge, as the real name servers do. A proxied CNAME is not modelled.
 - The most operations in one batch is 200 here. The documents name no number that small for every plan.
 - A real rate limit is not imitated. A 429 happens only when a test asks for it.
 

@@ -15,7 +15,8 @@
 //!   them; the texts are not Cloudflare's;
 //! - a TXT value is stored as the API answers it, with quotes ([`TxtStyle::Quoted`]), or without
 //!   ([`TxtStyle::Plain`]): the documentation does not say which, so a test runs both;
-//! - there is no plan limit (record count, TTL minimum is 60 for every account), no proxying, no
+//! - there is no plan limit (record count, TTL minimum is 60 for every account), proxying only as a flag
+//!   (`put_proxied_record`: the name servers then answer with an address of the edge, for A and AAAA), no
 //!   DNSSEC, no zone activation checks, no real rate limit: a rate limit happens only when a test
 //!   asks for it;
 //! - the propagation to name servers is instant, or after a number of questions when a test asks.
@@ -287,6 +288,35 @@ impl CloudflareSim {
         })
     }
 
+    /// A record that the user made with the orange cloud on (proxied): the API shows the address
+    /// of the record, the name servers answer with an address of Cloudflare's edge. Only A and AAAA
+    /// are proxied here; the real service proxies a CNAME in the same way.
+    pub fn put_proxied_record(&self, zone_id: &str, kind: &str, name: &str, content: &str) -> String {
+        self.with(|s| {
+            let id = format!("{:032x}", s.next_id);
+            s.next_id += 1;
+            s.records.push(Rec {
+                zone_id: zone_id.to_string(),
+                id: id.clone(),
+                kind: kind.to_ascii_uppercase(),
+                name: name.to_ascii_lowercase(),
+                content: content.to_string(),
+                ttl: 1,
+                priority: None,
+                proxied: true,
+                comment: None,
+            });
+            sync_mirror(s, name, kind);
+            id
+        })
+    }
+
+    /// Whether a record of the zone is proxied.
+    #[must_use]
+    pub fn is_proxied(&self, zone_id: &str, record_id: &str) -> bool {
+        self.with(|s| s.records.iter().any(|r| r.zone_id == zone_id && r.id == record_id && r.proxied))
+    }
+
     /// The records of a zone now.
     #[must_use]
     pub fn records(&self, zone_id: &str) -> Vec<SimRecord> {
@@ -440,6 +470,10 @@ fn validate_new(zone: &ZoneEntry, body: &Value, existing: &[Rec], next_id: &mut 
 }
 
 /// Rebuilds the mirror's records of `name` and `kind` from the records of the simulator.
+/// The addresses a proxied record is answered with: inside the ranges Cloudflare publishes.
+const EDGE_V4: std::net::Ipv4Addr = std::net::Ipv4Addr::new(104, 21, 7, 7);
+const EDGE_V6: std::net::Ipv6Addr = std::net::Ipv6Addr::new(0x2606, 0x4700, 0x3030, 0, 0, 0, 0x6815, 0x707);
+
 fn sync_mirror(s: &State, name: &str, kind: &str) {
     let Some(zone) = &s.mirror else { return };
     let name = name.trim_end_matches('.').to_ascii_lowercase();
@@ -458,6 +492,9 @@ fn sync_mirror(s: &State, name: &str, kind: &str) {
     zone.remove(&name, code);
     for rec in s.records.iter().filter(|r| r.name == name && r.kind.eq_ignore_ascii_case(kind)) {
         let data = match rec.kind.as_str() {
+            // behind the proxy the name servers answer with an address of Cloudflare's edge, not the one in the record
+            "A" if rec.proxied => Some(Rdata::A(EDGE_V4)),
+            "AAAA" if rec.proxied => Some(Rdata::Aaaa(EDGE_V6)),
             "A" => rec.content.parse().ok().map(Rdata::A),
             "AAAA" => rec.content.parse().ok().map(Rdata::Aaaa),
             "MX" => rec.priority.and_then(|p| u16::try_from(p).ok()).map(|p| Rdata::Mx(p, rec.content.clone())),

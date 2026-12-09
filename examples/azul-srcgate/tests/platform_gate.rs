@@ -37,6 +37,10 @@ const ROOTS: &[Root] = &[
         min_files: 80,
     },
     Root {
+        dir: "examples/azul-storage-azul/src",
+        min_files: 5,
+    },
+    Root {
         dir: "examples/azcloud-kit/src",
         min_files: 72,
     },
@@ -46,7 +50,11 @@ const ROOTS: &[Root] = &[
     },
     Root {
         dir: "examples/azul-appkit/src",
-        min_files: 26,
+        min_files: 20,
+    },
+    Root {
+        dir: "examples/azul-appkit-config/src",
+        min_files: 7,
     },
 ];
 

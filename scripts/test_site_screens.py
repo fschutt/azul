@@ -1030,5 +1030,23 @@ class LintAppOps(unittest.TestCase):
         self.assertEqual(ss.lint_steps(m, ss.op_schema()), [])
 
 
+class SceneOrder(unittest.TestCase):
+    def test_a_phone_scene_after_a_desktop_scene_is_refused_like_the_deploy_gate_does(self):
+        late = SMALL + """
+    [[app.scene]]
+    platform = "mobile"
+    name = "Late"
+    key = "late"
+    alt = "A phone scene that follows the desktop ones."
+"""
+        with self.assertRaises(ss.DataError) as raised:
+            small(late)
+        self.assertIn("a phone scene after a desktop scene", str(raised.exception))
+
+    def test_the_scenes_of_the_repository_list_the_phone_screens_first(self):
+        # ss.load() raises on the first order problem
+        ss.load()
+
+
 if __name__ == "__main__":
     unittest.main()

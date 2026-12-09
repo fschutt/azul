@@ -1,8 +1,8 @@
 //! S3 over iroh for the apps: a [`Transport`] through azul's iroh endpoint
 //! (`IrohEndpoint::request`) - the same signed request as over HTTPS, as HTTP/1.1 bytes
-//! ([`crate::http1`]) on a bidirectional QUIC stream of ALPN [`S3_OVER_IROH_ALPN`], to an Azlin
+//! ([`azul_storage::http1`]) on a bidirectional QUIC stream of ALPN [`S3_OVER_IROH_ALPN`], to an Azlin
 //! node dialed by its endpoint id at its iroh sockets (the `iroh_addrs` of the token server's
-//! node list: no discovery and no DNS). Feature `azul`.
+//! node list: no discovery and no DNS).
 //!
 //! The engine waits on its own runtime, so no UI pump is needed: a headless app (the bridge)
 //! can send through it too. Blocking: call it from a worker thread,
@@ -22,13 +22,13 @@ use azul::{
     vec::{StringVec, U8Vec},
 };
 
-use crate::{
+use azul_storage::{
     http1::{decode_reply, encode_request, S3_OVER_IROH_ALPN},
     HttpCall, HttpReply, Method, Transport,
 };
 
 /// Seconds one request over iroh may take at least (a relayed first request sets up its
-/// connection too); a call whose limits allow more gets more ([`crate::HttpCall::budget`]).
+/// connection too); a call whose limits allow more gets more ([`azul_storage::HttpCall::budget`]).
 pub const IROH_TIMEOUT_SECS: u32 = 120;
 /// The largest answer the engine takes (a whole object of a GET without ranges): its frame limit.
 /// A call's own, smaller limit is checked on the answer once it is here (see `send`).
@@ -69,9 +69,9 @@ fn endpoint(relay: Option<&str>) -> Result<Arc<Shared>, String> {
     }
     // A client: it dials the nodes and serves nobody, so no incoming connection is accepted (a
     // stranger's frames would only pile up unread). Its relays' TLS trusts Let's Encrypt's
-    // roots only (`crate::trust`).
+    // roots only (`azul_storage::trust`).
     let relay_roots = StringVec::from_vec(
-        crate::trust::AZLIN_RELAY_ROOTS
+        azul_storage::trust::AZLIN_RELAY_ROOTS
             .iter()
             .map(|(_, pem)| AzString::from(*pem))
             .collect(),
@@ -146,8 +146,8 @@ pub fn dial(id: &str, addrs: &[String], relay: Option<&str>) -> Result<Box<dyn T
 
 impl Transport for AzulIrohTransport {
     /// It dials the Azlin nodes of a drive (their iroh ids and sockets), with its signed requests.
-    fn trust_class(&self) -> crate::trust::TrustClass {
-        crate::trust::TrustClass::Azlin
+    fn trust_class(&self) -> azul_storage::trust::TrustClass {
+        azul_storage::trust::TrustClass::Azlin
     }
 
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
@@ -178,7 +178,7 @@ impl Transport for AzulIrohTransport {
         // this call's limit is checked when the answer is here, so it refuses a reply, not the
         // memory the reply took. (A transport that reads the body itself refuses on the way in:
         // `azul_transport`'s `with_max_size`.) A caller that must not take that memory asks by
-        // ranges ([`crate::Drive::get_range`]).
+        // ranges ([`azul_storage::Drive::get_range`]).
         if reply.body.len() as u64 > budget.max_answer {
             return Err(format!(
                 "over iroh: the answer has {} bytes, more than the {} this call takes",

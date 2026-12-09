@@ -24,6 +24,10 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 azul-storage = { path = "../azul-storage" }
+# The azul side of azul-storage (feature `azul`): the HTTP client the AI page sends through.
+azul-storage-azul = { path = "../azul-storage-azul", optional = true }
+# The shared config (anchors, azlin_config, data, phrase, args), re-exported here under the old paths.
+azul-appkit-config = { path = "../azul-appkit-config" }
 # The one table of a currency's decimals (`l10n::money` writes an amount in them): serde only,
 # in the tree already (azcloud-kit, azul-pay).
 azlin-contract = { path = "../azlin-contract" }
@@ -46,15 +50,6 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # The localization checks every app's test runs (`l10n_check`: the resources parse). No new
 # crate: azul-layout's Fluent parser, 0.12.0 in Cargo.lock (no build.rs, no proc-macro).
 fluent-syntax = { version = "0.12", default-features = false, optional = true }
-# The roots the shared config's `trust` section names, as certificates (feature `trust`):
-# azul's own TrustRoots, for a process without libazul (the Azlin Bridge, the command line).
-azul-core = { path = "../../core", default-features = false, features = ["std", "tls-roots"], optional = true }
-# The PEM lists TrustRoots takes (azul-css's StringVec, under azul-core already).
-azul-css = { path = "../../css", default-features = false, optional = true }
-# The update root key (`anchors`): a key is checked as the updater will read it, so a constant or a
-# test config that is no minisign key is an error here and not at the first update. In the tree
-# through azul-layout's `updater`; no dependencies of its own.
-minisign-verify = "0.2"
 
 # The free memory the On-device AI page compares a model with (ai_page.rs, feature `azul`; computers only, a phone gets a fixed
 # budget). In Cargo.lock (AzMonitor); the `system` feature only.
@@ -74,20 +69,20 @@ app = ["dep:azul-office-core", "dep:azul-pim", "dep:csv", "dep:chrono", "dep:flu
 look = ["app", "dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "azul-storage/azul", "dep:sysinfo"]
+azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "dep:azul-storage-azul", "dep:sysinfo"]
 # Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
 # registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
 # Material icons.
 haiku-icons = ["dep:azul-icons-haiku"]
 # `TrustPems::certificates_pem`: the trust section's roots for a TLS client of a process that
 # links no libazul (an app with libazul asks azul's `TrustRoots` itself).
-trust = ["dep:azul-core", "dep:azul-css"]
+trust = ["azul-appkit-config/trust"]
 # The anchors of a TEST build (`anchors`): a shipped build believes the keys and addresses compiled
 # into it and nothing else; with this feature the update root key, the allow-unsigned choice and
 # the endpoints may also come from the shared config, the environment and the switches, as before.
 # The E2E builds and the unit tests of the apps that need a local stack turn it on
 # (`--features azul-appkit/test-hooks`); a build for users never does.
-test-hooks = []
+test-hooks = ["azul-appkit-config/test-hooks"]
 
 [dev-dependencies]
 # The Material icon names azul registers (azul-layout's `icons` feature). The icon sweep checks
@@ -95,8 +90,6 @@ test-hooks = []
 material-icons = "0.3"
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azul-storage = { path = "../azul-storage", features = ["testing"] }
-# Throwaway roots for the trust section's tests (azul-core's tls_testing). Tests only.
-azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }
 
 [lib]
 name = "azul_appkit"

@@ -153,7 +153,7 @@ def not_applicable(scn, platform, reason):
 
 # ---- the platform runs -----------------------------------------------------------------------------------------------------------------
 
-# The variable that names the data root of every Azlin app (examples/azul-appkit/src/data.rs `DATA_VAR`): an app of the kit keeps its library, its
+# The variable that names the data root of every Azlin app (examples/azul-appkit-config/src/data.rs `DATA_VAR`): an app of the kit keeps its library, its
 # settings and its pinned view under it, and without it under the user's own data folder, where the next file of the same app finds them.
 DATA_VAR = "AZLIN_DATA"
 

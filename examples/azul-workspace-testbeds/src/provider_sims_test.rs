@@ -5,17 +5,20 @@ use azworkspace_core::{
     dns_records::{DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
     dns_writer::{DnsWriter, Handoff, Wanted, WriteReport, WriterKind},
     limits::Limits,
-    providers::{connect, ProviderApi, ProviderWriter, SavedKey},
+    providers::{connect, ProviderApi, ProviderRecord, ProviderWriter, SavedKey},
     timing::CountingPace,
     words::{Outcome, Words},
 };
 
-const FOUR: [ProviderId; 4] = [ProviderId::Porkbun, ProviderId::Gandi, ProviderId::Hetzner, ProviderId::GoDaddy];
+const ALL: [ProviderId; 8] = [ProviderId::Porkbun, ProviderId::Gandi, ProviderId::Hetzner, ProviderId::GoDaddy, ProviderId::Epik, ProviderId::Hostinger, ProviderId::Ionos, ProviderId::Ovh];
 const ZONE: &str = "example.org";
 
 fn fields(id: ProviderId) -> Vec<(&'static str, &'static str)> {
     match id {
         ProviderId::Porkbun => vec![("api_key", "pk1_7c1d0e5a9b3f4a62"), ("secret_key", "sk1_41b8f0d2c6e9a375")],
+        ProviderId::Epik => vec![("api_key", "e1p2-k3a4-b5c6-d7e8")],
+        ProviderId::Ionos => vec![("api_key", "ab12cd34.9f8e7d6c5b4a39281706")],
+        ProviderId::Ovh => vec![("app_key", "ak_3f9a1c07d2b8"), ("app_secret", "as_71c0e49b5d3a8f26"), ("consumer_key", "ck_a8d5f2e093b7c614"), ("region", "eu")],
         _ => vec![("token", "tok_5e0a7b13c9d84f2e61a0")],
     }
 }
@@ -72,15 +75,16 @@ impl Bed {
         self.sim.rows(ZONE).into_iter().filter(|r| !matches!(r.kind.as_str(), "NS" | "SOA")).collect()
     }
 
+    /// Every value of the key that is a secret (the region is no secret).
     fn secrets(&self) -> Vec<&'static str> {
-        fields(self.id).iter().map(|(_, v)| *v).collect()
+        fields(self.id).iter().filter(|(name, _)| *name != "region").map(|(_, v)| *v).collect()
     }
 }
 
 /// A TXT value as `id` spells it.
 fn native_txt(id: ProviderId, text: &str) -> String {
     match id {
-        ProviderId::Gandi | ProviderId::Hetzner => format!("\"{text}\""),
+        ProviderId::Gandi | ProviderId::Hetzner | ProviderId::Hostinger => format!("\"{text}\""),
         _ => text.to_string(),
     }
 }
@@ -88,14 +92,16 @@ fn native_txt(id: ProviderId, text: &str) -> String {
 /// An MX value as `id` holds it: `(value, priority)`.
 fn native_mx(id: ProviderId, host: &str, priority: u16) -> (String, Option<u16>) {
     match id {
-        ProviderId::Gandi | ProviderId::Hetzner => (format!("{priority} {host}."), None),
+        ProviderId::Gandi | ProviderId::Hetzner | ProviderId::Hostinger | ProviderId::Ovh => (format!("{priority} {host}."), None),
+        // the service adds the final dot to an MX value
+        ProviderId::Epik => (format!("{host}."), Some(priority)),
         _ => (host.to_string(), Some(priority)),
     }
 }
 
 #[test]
 fn every_provider_checks_the_key_and_the_domain() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         assert!(bed.api().check(ZONE).is_ok(), "{id:?}");
         assert_eq!(bed.api().check("other.example").unwrap_err().key, "azworkspace-prov-no-zone", "{id:?}");
@@ -109,9 +115,9 @@ fn every_provider_checks_the_key_and_the_domain() {
 
 #[test]
 fn a_key_that_is_not_the_users_is_refused() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
-        let wrong: Vec<(&str, &str)> = fields(id).iter().map(|(name, _)| (*name, "zz_not_the_key_000000")).collect();
+        let wrong: Vec<(&str, &str)> = fields(id).iter().map(|(name, _)| (*name, if *name == "region" { "eu" } else { "zz_not_the_key_000000" })).collect();
         let key = SavedKey::new(id, &wrong).unwrap();
         let api = connect(id, &key, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
         assert_eq!(api.check(ZONE).unwrap_err().key, "azworkspace-prov-key-denied", "{id:?}");
@@ -120,7 +126,7 @@ fn a_key_that_is_not_the_users_is_refused() {
 
 #[test]
 fn a_name_that_is_not_a_domain_makes_no_call() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         assert_eq!(bed.api().check("exa mple.org/../x").unwrap_err().key, "azworkspace-prov-name-refused", "{id:?}");
         assert!(bed.sim.requests().is_empty(), "{id:?}");
@@ -129,7 +135,7 @@ fn a_name_that_is_not_a_domain_makes_no_call() {
 
 #[test]
 fn the_mail_records_are_written_once_and_a_second_write_changes_nothing() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         let wanted = wanted();
         let first = bed.write().unwrap();
@@ -152,14 +158,14 @@ fn the_mail_records_are_written_once_and_a_second_write_changes_nothing() {
 
 #[test]
 fn a_value_is_spelled_the_way_each_provider_wants_it() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         bed.write().unwrap();
         let rows = bed.rows();
         let txt = rows.iter().filter(|r| r.kind == "TXT").collect::<Vec<_>>();
         let rsa = txt.iter().find(|r| r.name == "v1-rsa._domainkey").unwrap();
         match id {
-            ProviderId::Gandi | ProviderId::Hetzner => {
+            ProviderId::Gandi | ProviderId::Hetzner | ProviderId::Hostinger => {
                 assert!(txt.iter().all(|r| r.value.starts_with('"') && r.value.ends_with('"')), "{id:?}: quoted");
                 assert_eq!(rsa.value.matches("\" \"").count(), 1, "{id:?}: the long key is cut into two strings");
                 let cname = rows.iter().find(|r| r.kind == "CNAME").unwrap();
@@ -168,6 +174,30 @@ fn a_value_is_spelled_the_way_each_provider_wants_it() {
                 assert_eq!((mx.value.as_str(), mx.priority), ("10 mail.example.org.", None), "{id:?}");
                 let srv = rows.iter().find(|r| r.kind == "SRV" && r.name == "_imaps._tcp").unwrap();
                 assert_eq!(srv.value, "0 1 993 mail.example.org.", "{id:?}");
+            }
+            ProviderId::Ovh => {
+                let short = txt.iter().find(|r| r.name == "@").unwrap();
+                assert_eq!(short.value, "v=spf1 mx ~all", "{id:?}: sent as it is");
+                assert_eq!(rsa.value.matches("\" \"").count(), 1, "{id:?}: the long key is cut into two quoted strings");
+                let mx = rows.iter().find(|r| r.kind == "MX").unwrap();
+                assert_eq!((mx.value.as_str(), mx.priority), ("10 mail.example.org.", None), "{id:?}");
+                let cname = rows.iter().find(|r| r.kind == "CNAME").unwrap();
+                assert_eq!(cname.value, "mail.example.org.", "{id:?}");
+                let srv = rows.iter().find(|r| r.kind == "SRV" && r.name == "_imaps._tcp").unwrap();
+                assert_eq!(srv.value, "0 1 993 mail.example.org.", "{id:?}");
+            }
+            ProviderId::Ionos => {
+                let short = txt.iter().find(|r| r.name == "@").unwrap();
+                assert_eq!(short.value, "v=spf1 mx ~all", "{id:?}: sent as it is");
+                assert_eq!(rsa.value.matches("\" \"").count(), 1, "{id:?}: the long key is cut into two quoted strings");
+                let mx = rows.iter().find(|r| r.kind == "MX").unwrap();
+                assert_eq!((mx.value.as_str(), mx.priority), ("mail.example.org", Some(10)), "{id:?}");
+            }
+            ProviderId::Epik => {
+                assert!(txt.iter().all(|r| !r.value.starts_with('"')), "{id:?}: plain text");
+                assert_eq!(rsa.value.len(), "v=DKIM1; k=rsa; h=sha256; p=".len() + 448, "{id:?}: one string, as it is");
+                let mx = rows.iter().find(|r| r.kind == "MX").unwrap();
+                assert_eq!((mx.value.as_str(), mx.priority), ("mail.example.org.", Some(10)), "{id:?}: the dot is the service's");
             }
             _ => {
                 assert!(txt.iter().all(|r| !r.value.starts_with('"')), "{id:?}: plain text");
@@ -214,7 +244,7 @@ fn godaddy_takes_a_service_record_as_service_protocol_and_name() {
 
 #[test]
 fn a_ttl_below_the_providers_least_is_raised_to_it() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         let mut wanted = wanted();
         for record in &mut wanted.records {
@@ -231,7 +261,7 @@ fn a_ttl_below_the_providers_least_is_raised_to_it() {
 
 #[test]
 fn a_record_of_the_user_in_the_way_stays_unless_the_user_says_replace() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         let (value, priority) = native_mx(id, "mx.old-host.example", 10);
         let mine = bed.sim.put_row(ZONE, "@", "MX", &value, 3600, priority);
@@ -253,7 +283,7 @@ fn a_record_of_the_user_in_the_way_stays_unless_the_user_says_replace() {
 
 #[test]
 fn another_text_record_of_the_apex_is_kept_next_to_ours() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         let proof = native_txt(id, "google-site-verification=abc123");
         bed.sim.put_row(ZONE, "@", "TXT", &proof, 900, None);
@@ -264,7 +294,7 @@ fn another_text_record_of_the_apex_is_kept_next_to_ours() {
         assert!(apex.iter().any(|r| r.value == proof), "{id:?}: the user's text is still there");
         assert!(apex.iter().any(|r| r.value.contains("v=spf1")), "{id:?}");
         // a provider that holds the texts as one set gives both one TTL, the TTL the set had
-        if matches!(id, ProviderId::Gandi | ProviderId::Hetzner) {
+        if matches!(id, ProviderId::Gandi | ProviderId::Hetzner | ProviderId::Hostinger) {
             assert!(apex.iter().all(|r| r.ttl == apex[0].ttl && r.ttl == 900), "{id:?}");
         }
     }
@@ -272,7 +302,7 @@ fn another_text_record_of_the_apex_is_kept_next_to_ours() {
 
 #[test]
 fn a_write_that_stops_halfway_goes_on_where_it_stopped() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         bed.sim.fail_writes_after(4);
         let error = bed.write().unwrap_err();
@@ -288,7 +318,7 @@ fn a_write_that_stops_halfway_goes_on_where_it_stopped() {
 
 #[test]
 fn a_failure_at_the_first_write_is_the_plain_error() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         bed.sim.fail_writes_after(0);
         let error = bed.write().unwrap_err();
@@ -300,7 +330,7 @@ fn a_failure_at_the_first_write_is_the_plain_error() {
 
 #[test]
 fn a_short_rate_limit_is_waited_for_and_a_long_one_is_told() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         bed.sim.rate_limit_next(1, 3);
         assert!(bed.api().check(ZONE).is_ok(), "{id:?}");
@@ -315,7 +345,7 @@ fn a_short_rate_limit_is_waited_for_and_a_long_one_is_told() {
 
 #[test]
 fn a_key_is_never_in_an_address_or_a_body_and_never_in_what_the_app_says() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         bed.write().unwrap();
         bed.sim.leak_keys_in_errors();
@@ -336,7 +366,7 @@ fn a_key_is_never_in_an_address_or_a_body_and_never_in_what_the_app_says() {
 
 #[test]
 fn a_zone_of_hundreds_of_records_is_read_page_by_page() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         for n in 0..230 {
             bed.sim.put_row(ZONE, &format!("host{n}"), "A", "198.51.100.5", 3600, None);
@@ -344,7 +374,7 @@ fn a_zone_of_hundreds_of_records_is_read_page_by_page() {
         let read = bed.api().records(ZONE).unwrap();
         assert_eq!(read.iter().filter(|r| r.name.starts_with("host")).count(), 230, "{id:?}");
         let lists = bed.sim.requests().iter().filter(|r| r.method == Method::Get).count();
-        if id != ProviderId::Porkbun {
+        if matches!(id, ProviderId::Gandi | ProviderId::Hetzner | ProviderId::GoDaddy) {
             assert!(lists >= 3, "{id:?}: {lists} pages");
         }
     }
@@ -363,7 +393,7 @@ fn porkbun_says_once_that_the_name_servers_are_not_its_own() {
 
 #[test]
 fn a_record_that_is_already_there_is_not_made_twice() {
-    for id in [ProviderId::Porkbun, ProviderId::Gandi, ProviderId::Hetzner] {
+    for id in [ProviderId::Porkbun, ProviderId::Gandi, ProviderId::Hetzner, ProviderId::Hostinger] {
         let bed = bed(id);
         let record = wanted().records.into_iter().find(|r| r.name == "@" && r.value.starts_with("v=spf1")).unwrap();
         let api = bed.api();
@@ -404,7 +434,7 @@ fn hetzner_reports_an_action_that_failed() {
 
 #[test]
 fn the_key_goes_through_the_key_store_and_works_from_there() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         let keyring = MemoryKeyring::new();
         bed.key.save(&keyring).unwrap();
@@ -419,7 +449,7 @@ fn the_key_goes_through_the_key_store_and_works_from_there() {
 
 #[test]
 fn the_real_address_is_never_called_by_a_test() {
-    for id in FOUR {
+    for id in ALL {
         let bed = bed(id);
         let api = connect(id, &bed.key, &ProviderSite::Production, &bed.net, &bed.pace, Limits::default()).unwrap();
         let error: Words = api.check(ZONE).unwrap_err();
@@ -427,4 +457,122 @@ fn the_real_address_is_never_called_by_a_test() {
         assert!(bed.net.seen().is_empty(), "{id:?}");
         assert!(bed.sim.requests().is_empty(), "{id:?}");
     }
+}
+
+#[test]
+fn hostinger_asks_for_a_check_before_every_change_and_refuses_what_the_check_refuses() {
+    let bed = bed(ProviderId::Hostinger);
+    bed.write().unwrap();
+    let calls: Vec<(Method, String)> = bed.sim.requests().into_iter().filter(|r| r.method != Method::Get).map(|r| (r.method, r.path)).collect();
+    assert_eq!(calls.len(), 22);
+    for pair in calls.chunks(2) {
+        assert_eq!(pair[0].0, Method::Post);
+        assert!(pair[0].1.ends_with("/validate"), "{pair:?}");
+        assert_eq!(pair[1].0, Method::Put);
+    }
+    // a value the check refuses is not put in
+    let mut bad = wanted().records.into_iter().find(|r| r.name == "mail").unwrap();
+    bad.fqdn = "other.example.org".to_string();
+    bad.name = "other".to_string();
+    bad.value = "not an address".to_string();
+    let writes = bed.sim.writes();
+    let error = bed.api().add(ZONE, &bad).unwrap_err();
+    assert_eq!(error.key, "azworkspace-prov-error");
+    assert!(error.get("message").is_some_and(|m| m.contains("IPv4")), "{error:?}");
+    assert_eq!(bed.sim.writes(), writes);
+}
+
+#[test]
+fn ionos_wants_the_whole_name_and_shows_a_text_in_quotes() {
+    let bed = bed(ProviderId::Ionos);
+    bed.write().unwrap();
+    let posts: Vec<Value> = bed.sim.requests().iter().filter(|r| r.method == Method::Post).map(|r| serde_json::from_str(&r.body).unwrap()).collect();
+    assert_eq!(posts.len(), 11);
+    assert!(posts.iter().all(|b| b.as_array().is_some_and(|a| a.len() == 1)), "a list of one record each");
+    let mx = &posts.iter().find(|b| b[0]["type"] == "MX").unwrap()[0];
+    assert_eq!((mx["name"].as_str(), mx["content"].as_str(), mx["prio"].as_u64()), (Some(ZONE), Some("mail.example.org"), Some(10)));
+    let alias = &posts.iter().find(|b| b[0]["type"] == "CNAME").unwrap()[0];
+    assert_eq!(alias["name"], "autoconfig.example.org");
+    // the zone is looked up once for the whole write
+    let lists = bed.sim.requests().iter().filter(|r| r.method == Method::Get && r.path.ends_with("/zones")).count();
+    assert_eq!(lists, 1);
+    // the service answers a text in quotes; the app reads it as the text
+    let read = bed.api().records(ZONE).unwrap();
+    let spf = read.iter().find(|r| r.kind == "TXT" && r.name == ZONE).unwrap();
+    assert_eq!(spf.content, "v=spf1 mx ~all");
+}
+
+#[test]
+fn epik_never_replaces_the_whole_zone_and_never_puts_the_key_in_an_address() {
+    let bed = bed(ProviderId::Epik);
+    let blog = bed.sim.put_row(ZONE, "blog", "A", "198.51.100.4", 3600, None);
+    bed.write().unwrap();
+    assert!(bed.sim.rows(ZONE).iter().any(|r| r.id == blog), "the record of the user is still there");
+    let calls = bed.sim.requests();
+    assert!(calls.iter().all(|r| r.method != Method::Put), "no call that replaces the zone");
+    assert!(calls.iter().all(|r| !r.query.to_ascii_uppercase().contains("SIGNATURE")), "no key in the address");
+    let read = bed.api().records(ZONE).unwrap();
+    let mx = read.iter().find(|r| r.kind == "MX").unwrap();
+    assert_eq!((mx.content.as_str(), mx.priority), ("mail.example.org", Some(10)), "the dot the service added is read away");
+}
+
+#[test]
+fn epik_says_so_when_the_registry_refuses_inside_a_good_answer() {
+    let bed = bed(ProviderId::Epik);
+    bed.sim.registry_error("the domain is locked by the registry");
+    let error = bed.api().check(ZONE).unwrap_err();
+    assert_eq!(error.key, "azworkspace-prov-error");
+    assert!(error.get("message").is_some_and(|m| m.contains("locked by the registry")), "{error:?}");
+}
+
+#[test]
+fn epik_delete_that_fails_is_an_error_though_its_answer_is_no_json() {
+    let bed = bed(ProviderId::Epik);
+    let record = ProviderRecord { id: "nope".to_string(), kind: "A".to_string(), name: "x.example.org".to_string(), content: "198.51.100.1".to_string(), ttl: 3600, priority: None };
+    let error = bed.api().remove(ZONE, &record).unwrap_err();
+    assert_eq!(error.key, "azworkspace-prov-error");
+    assert_eq!(error.get("message"), Some("Error API"));
+}
+
+#[test]
+fn ovh_signs_with_the_servers_clock_asks_it_once_and_refreshes_once() {
+    let bed = bed(ProviderId::Ovh);
+    // the local clock of the test is 1000; the server's is far from it, and every call was signed with the server's
+    bed.write().unwrap();
+    let times = bed.sim.requests().iter().filter(|r| r.path.ends_with("/auth/time")).count();
+    assert_eq!(times, 1, "the clock is asked once");
+    assert_eq!(bed.sim.refreshes(), 1, "one refresh for the whole write");
+    assert!(!bed.sim.has_unserved_changes());
+    // a second write has nothing to change and so nothing to refresh
+    bed.write().unwrap();
+    assert_eq!(bed.sim.refreshes(), 1);
+}
+
+#[test]
+fn ovh_refreshes_what_was_changed_even_when_a_later_change_failed() {
+    let bed = bed(ProviderId::Ovh);
+    bed.sim.fail_writes_after(3);
+    let error = bed.write().unwrap_err();
+    assert_eq!(error.key, "azworkspace-prov-partial");
+    assert_eq!(bed.sim.refreshes(), 1);
+    assert!(!bed.sim.has_unserved_changes());
+}
+
+#[test]
+fn ovh_refuses_a_wrong_secret_by_its_signature_and_a_region_that_is_no_region() {
+    let bed = bed(ProviderId::Ovh);
+    let wrong = SavedKey::new(ProviderId::Ovh, &[("app_key", "ak_3f9a1c07d2b8"), ("app_secret", "as_not_the_secret_00"), ("consumer_key", "ck_a8d5f2e093b7c614"), ("region", "eu")]).unwrap();
+    let api = connect(ProviderId::Ovh, &wrong, &bed.sim.site(), &bed.net, &bed.pace, Limits::default()).unwrap();
+    assert_eq!(api.check(ZONE).unwrap_err().key, "azworkspace-prov-key-denied");
+    let odd = SavedKey::new(ProviderId::Ovh, &[("app_key", "a"), ("app_secret", "b"), ("consumer_key", "c"), ("region", "evil.example")]);
+    assert_eq!(odd.unwrap_err().key, "azworkspace-prov-key-invalid");
+}
+
+#[test]
+fn ovh_reads_a_zone_one_record_at_a_time_and_refuses_one_that_is_too_big() {
+    let bed = bed(ProviderId::Ovh);
+    for n in 0..501 {
+        bed.sim.put_row(ZONE, &format!("h{n}"), "A", "198.51.100.5", 3600, None);
+    }
+    assert_eq!(bed.api().records(ZONE).unwrap_err().key, "azworkspace-prov-too-many");
 }

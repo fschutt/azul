@@ -173,7 +173,7 @@ fn every_app_words_a_ban_the_same_counting_its_hours_down_then_closed() {
 /// drive with and without its day, and the default reason as a word of its own.
 #[test]
 fn a_bans_words_are_phrases_of_the_kits_messages_in_english_and_german() {
-    use azul_appkit::phrase::Arg;
+    use azul_appkit_config::phrase::Arg;
     let until = parse_iso8601(UNTIL).unwrap();
     let ban = Ban {
         reason: String::from("spam distribution"),

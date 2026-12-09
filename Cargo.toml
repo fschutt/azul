@@ -18,6 +18,7 @@ members = [
     "examples/azul-calendar-core", # azul-calendar-core: AzCalendar's events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's CalDAV
     "examples/azul-office-core", # azul-office-core: the file formats of AzWriter, AzSheets and AzShow without azul types (OOXML package limits, the report of what is not kept, Word documents read and written)
     "examples/azul-storage", # azul-storage: the Drive trait (LocalDrive, S3Drive) AzDrive and AzMail share
+    "examples/azul-storage-azul", # azul-storage-azul: the azul side of azul-storage for the apps (the system keyring, azul's HTTP client, the iroh transport, the granted folders of a phone); links libazul, so it is not a dependency of azul-storage
     "examples/azul-storage-sdk", # azul-storage-sdk: the facade of the Sync SDK (the repr(C) types and handles of libazul's storage module over azul-storage and azcloud-kit); publish = false
     "examples/azul-codeindex", # azul-codeindex: the fast code index inside AzCode (an error-tolerant item scanner for Rust and Go, a persistent parallel index, name-based queries, the parsers of compiler diagnostics); std only
     "examples/azul-forge", # azul-forge: the forge layer of AzDrive and AzCode (GitHub / GitLab accounts, the ApiTransport seam with the token and the gh / glab CLI doors, the neutral model, algorithm ids), no azul types
@@ -72,6 +73,7 @@ members = [
     "examples/azul-mail-core", # azul-mail-core: AzMail's mail logic without azul types (accounts, folders, the store, the Azlin drive's layout, sending, DKIM), shared with the Azlin Bridge
     "examples/azul-bridge", # azul-bridge: the Azlin Bridge, IMAP / SMTP submission / WebDAV on 127.0.0.1 over the drive (headless, no libazul)
     "examples/azul-shells", # AzShells: the eleven app shells (S1..S11) with placeholder content, a picker, the headless E2E
+    "examples/azul-appkit-config", # azul-appkit-config: the part of azul-appkit without a window and without libazul (the shared config file, the anchors, the data layout, the switches, the phrases); azcloud-kit links it, so libazul can contain the storage engine
     "examples/azul-appkit", # azul-appkit: the shared app skeleton (switches, data layout, settings, shortcuts, About, file jobs)
     "examples/azul-icons-haiku", # azul-icons-haiku: Haiku's icons (HVIF, MIT) under Material names, an optional flora icon pack (azul-appkit's `haiku-icons` feature, off by default)
     "examples/azul-fonts-calmet", # azul-fonts-calmet: Calmet UI, AzDrive's typeface, for an app to register at startup (AppConfig::add_font); linked by the app, not libazul

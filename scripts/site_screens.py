@@ -188,6 +188,8 @@ def load(path=SCENES):
             if platform not in shown:
                 errors.append("%s: a %s scene, and the app shows only %s" % (where, platform, " and ".join(shown)))
                 continue
+            if platform == "mobile" and counts["desktop"]:
+                errors.append("%s: a phone scene after a desktop scene (the site lists the phone screens first)" % where)
             counts[platform] += 1
             n = counts[platform]
             sid = "%s-%d" % (platform, n)

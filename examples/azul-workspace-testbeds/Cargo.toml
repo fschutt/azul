@@ -14,21 +14,26 @@ publish = false
 [dependencies]
 # The transport the app's HTTPS calls go through (the trait only): the simulators answer behind it.
 azul-storage = { path = "../azul-storage" }
+# The OVHcloud request signature: the simulator checks the signature with the function the app signs with, over the method, the address, the body and the time it receives.
+azul-crypto = { path = "../azul-crypto" }
 serde_json = "1"
 base64 = "0.22"
-# The templates, the apply link and the DNS client of the app: the simulators read the same templates, and the e2e tests run the app's code against them.
-azul-workspace-core = { path = "../azul-workspace-core" }
+# The templates, the apply link and the DNS client of the app (and the SSH client of the phones, which the vmtest program can use against a real sshd): the simulators read the same templates, and the e2e tests run the app's code against them.
+azul-workspace-core = { path = "../azul-workspace-core", features = ["russh"] }
 # The signing service: the provider simulators read the public key records and verify with the same code as a provider's library would in spirit; the local stack starts the service itself.
 azul-workspace-signer = { path = "../azul-workspace-signer" }
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azul-storage = { path = "../azul-storage", features = ["testing"] }
-microdns = "0.2"
+microdns = "0.2.1"
 # The programs on the server read the files the app writes: the tests read the app's files with the programs' own types.
 azlin-deliver = { path = "../azlin-deliver" }
 azdrive-cli = { path = "../azdrive-cli" }
 azlin-drop = { path = "../azlin-drop" }
+# The server side of the loopback tests of the SSH client of the phones (the same crate and features as the client in the core).
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-sntrup"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"] }
 
 [lib]
 name = "azworkspace_testbeds"

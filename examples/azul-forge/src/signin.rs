@@ -24,7 +24,8 @@ use crate::http::{json, Session};
 use crate::limits::{cap_text, MAX_LOGIN_LEN, MAX_ORGS, MAX_TITLE_LEN};
 use crate::model::ForgeKind;
 use crate::secret::Secret;
-use crate::transport::{valid_host, ApiRequest, ApiRoot, HttpTransport};
+use crate::connect::DoorMaker;
+use crate::transport::{valid_host, ApiRequest, ApiRoot, ApiTransport, HttpTransport};
 
 /// The longest token we accept. Fine-grained GitHub tokens are about 100 characters.
 pub const MAX_TOKEN_LEN: usize = 1024;
@@ -212,6 +213,54 @@ pub fn add_pasted(
     pasted: &str,
     now_ms: i64,
 ) -> Result<Account, ForgeError> {
+    add_pasted_with(
+        &|root: &ApiRoot, token: &Secret| -> Box<dyn ApiTransport> {
+            Box::new(HttpTransport::new(Arc::clone(&http), root.clone(), Some(token.clone())))
+        },
+        index,
+        grants,
+        forge,
+        host,
+        pasted,
+        now_ms,
+    )
+}
+
+/// [`add_pasted`] through the doors of the app (the connector's [`crate::connect::DoorMaker`]),
+/// so the dialog and the repository views open their doors the same way.
+///
+/// # Errors
+///
+/// As [`add_pasted`].
+pub fn add_pasted_through(
+    doors: &dyn DoorMaker,
+    index: &IndexFile,
+    grants: &GrantStore,
+    forge: ForgeKind,
+    host: &str,
+    pasted: &str,
+    now_ms: i64,
+) -> Result<Account, ForgeError> {
+    add_pasted_with(
+        &|root: &ApiRoot, token: &Secret| doors.http(root, Some(token.clone())),
+        index,
+        grants,
+        forge,
+        host,
+        pasted,
+        now_ms,
+    )
+}
+
+fn add_pasted_with(
+    open: &dyn Fn(&ApiRoot, &Secret) -> Box<dyn ApiTransport>,
+    index: &IndexFile,
+    grants: &GrantStore,
+    forge: ForgeKind,
+    host: &str,
+    pasted: &str,
+    now_ms: i64,
+) -> Result<Account, ForgeError> {
     let token = clean_token(pasted)?;
     if !valid_host(host) {
         return Err(ForgeError::Limit(String::from(
@@ -219,8 +268,7 @@ pub fn add_pasted(
         )));
     }
     let root = root_for(forge, host)?;
-    let door = HttpTransport::new(http, root.clone(), Some(token.clone()));
-    let mut session = Session::new(Box::new(door), root);
+    let mut session = Session::new(open(&root, &token), root);
     let who = whoami(&mut session, forge)?;
     let list = orgs(&mut session, forge);
     let account = account_from(forge, host, &who, list, SignIn::Pasted, now_ms);

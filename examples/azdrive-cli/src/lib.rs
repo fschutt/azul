@@ -64,6 +64,8 @@ mod tools_snippet_tests;
 #[cfg(test)]
 mod tools_login_tests;
 #[cfg(test)]
+mod tools_reference_tests;
+#[cfg(test)]
 mod tools_restore_tests;
 #[cfg(test)]
 mod tools_spec_tests;

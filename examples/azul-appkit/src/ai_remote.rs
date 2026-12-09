@@ -23,11 +23,8 @@ use azul_localai::{
     remote::{preset, Remote, RemoteEngine, RemoteError, Secret, CUSTOM_ID, PRESETS},
     remote_settings::{engine_choice, key_saved, key_saved_key, keyring_name, model_key, remote_of, url_key, Use, ENGINE_LOCAL},
 };
-use azul_storage::{
-    azul_keyring::azlin_keyring,
-    azul_transport::AzulTransport,
-    keyring::{Asking, KeyringStore},
-};
+use azul_storage::{keyring::{Asking, KeyringStore}};
+use azul_storage_azul::{azul_keyring::azlin_keyring, azul_transport::AzulTransport};
 
 use crate::{
     ai_page::AiPanel,

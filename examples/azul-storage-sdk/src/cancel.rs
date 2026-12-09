@@ -2,18 +2,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::handle::handle;
+use crate::handles::StorageCancel;
 
 pub(crate) struct CancelInner {
     flag: AtomicBool,
 }
-
-handle!(
-    /// A stop flag. Make one, give it to a call that takes one, and `cancel` it from anywhere to
-    /// stop that call at its next step. A clone is the same flag.
-    StorageCancel,
-    CancelInner
-);
 
 impl StorageCancel {
     /// A new flag, not set.

@@ -25,7 +25,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use azul_appkit::azlin_config::is_synced;
+use azul_appkit_config::azlin_config::is_synced;
 use azul_storage::beneath::{self, BeneathError, FileId, Fingerprint, Kind, Stat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -933,7 +933,7 @@ pub fn json_with_local_keys(blob: &[u8], current: Option<&[u8]>) -> Option<Vec<u
 /// The file of `key` under `root`.
 #[must_use]
 pub fn path_of(root: &Path, key: &str) -> PathBuf {
-    azul_appkit::data::local_path(root, key)
+    azul_appkit_config::data::local_path(root, key)
 }
 
 /// The open files a process that syncs folders may hold: a pass holds a descriptor for each folder on

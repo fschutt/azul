@@ -197,6 +197,12 @@ pub(crate) fn primary(app: &RefAny, label: &str, id: &str, act: Act) -> Dom {
     plain_button(app, label, id, act, ButtonType::Primary, None, None)
 }
 
+/// The button that does what cannot be undone (delete, remove): red.
+#[must_use]
+pub(crate) fn danger(app: &RefAny, label: &str, id: &str, act: Act) -> Dom {
+    plain_button(app, label, id, act, ButtonType::Danger, None, None)
+}
+
 /// The main button with words that are already made (they hold a name: "Add the lines at Cloudflare").
 #[must_use]
 pub(crate) fn primary_text(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {

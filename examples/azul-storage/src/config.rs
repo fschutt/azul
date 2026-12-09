@@ -28,7 +28,6 @@ use std::{
     collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 use serde::{Deserialize, Serialize};
@@ -880,7 +879,6 @@ pub fn keyring_key(drive_id: &str) -> String {
 /// A new drive id: unique, `[0-9a-z-]`, starting with a readable slug of `name`.
 #[must_use]
 pub fn new_drive_id(name: &str) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut slug = String::new();
     for c in name.chars() {
         if c.is_ascii_alphanumeric() {
@@ -900,7 +898,7 @@ pub fn new_drive_id(name: &str) -> String {
     let seed = format!(
         "{name}|{nanos}|{}|{}",
         std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
+        crate::ids::random_seed()
     );
     let hash = sha256_hex(seed.as_bytes());
     if slug.is_empty() {

@@ -23,11 +23,8 @@ use azul::{
 };
 use azcloud_kit::azlin_contract::BucketOp;
 use azul_appkit::l10n::{label, t, Phrase, Text};
-use azul_storage::{
-    azul_transport::AzulTransport,
-    config::{self, DriveEntry, DriveLocation, DrivesFile},
-    key, Drive, DriveError, LocalDrive, S3Drive,
-};
+use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, key, Drive, DriveError, LocalDrive, S3Drive};
+use azul_storage_azul::{azul_transport::AzulTransport};
 
 use crate::{
     browse::{self, Column, Place},

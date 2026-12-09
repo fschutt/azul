@@ -63,7 +63,7 @@ use crate::{
     browse::{self, Place},
     command_line::{self, invocation, needs_terminal, resolve_cd, shell_line, CdTarget, Platform, ShellLine},
     look::themed,
-    ui_git, with_state, DriveState,
+    ui_git, with_state, DriveState, HOME_ID,
 };
 
 /// The bar's root (its window key handler hangs here).
@@ -309,10 +309,24 @@ fn program_of(line: &str) -> String {
         .to_string()
 }
 
+/// The folder `~` means in the command line and in the prompt of the output: the folder the Home drive shows (`--home`, else the user's
+/// home folder), so a window that shows another folder as its home also calls it `~`.
+#[must_use]
+fn tilde_home(s: &DriveState) -> Option<PathBuf> {
+    let drive_root = s.slot_index(HOME_ID).and_then(|index| s.local_root(index));
+    home_of(drive_root, pane::home_dir())
+}
+
+/// The Home drive's folder when it has one, else the user's home folder.
+#[must_use]
+fn home_of(drive_root: Option<PathBuf>, user_home: Option<PathBuf>) -> Option<PathBuf> {
+    drive_root.or(user_home)
+}
+
 /// The folder of this computer a line names by its path - from the root, from `~`, or with a
 /// drive letter - when there is such a folder; `None` for anything else (a command, a file).
 #[must_use]
-pub(crate) fn typed_folder(line: &str) -> Option<PathBuf> {
+pub(crate) fn typed_folder(line: &str, home: Option<&std::path::Path>) -> Option<PathBuf> {
     let line = line.trim();
     let drive_letter = {
         let bytes = line.as_bytes();
@@ -321,8 +335,7 @@ pub(crate) fn typed_folder(line: &str) -> Option<PathBuf> {
     if !(line.starts_with('/') || line.starts_with('~') || drive_letter) {
         return None;
     }
-    let home = pane::home_dir();
-    match resolve_cd(std::path::Path::new("/"), line, home.as_deref())? {
+    match resolve_cd(std::path::Path::new("/"), line, home)? {
         CdTarget::Folder(folder) if folder.is_dir() => Some(folder),
         _ => None,
     }
@@ -336,7 +349,7 @@ pub(crate) fn go_command(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         crate::go(info, app, s, place, true);
         return;
     }
-    if let Some(folder) = typed_folder(path) {
+    if let Some(folder) = typed_folder(path, tilde_home(s).as_deref()) {
         go_to_folder(info, app, s, &folder);
         return;
     }
@@ -396,7 +409,7 @@ fn change_folder(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, targ
         say(s, why);
         return;
     };
-    let home = pane::home_dir();
+    let home = tilde_home(s);
     match resolve_cd(&cwd, target, home.as_deref()) {
         None => say(s, Text::key("azdrive-cli-cd-no-home")),
         Some(CdTarget::Back) => {
@@ -736,7 +749,7 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
     );
     let bar = &s.command_bar;
     if let (true, Some(run)) = (bar.output_open, bar.run.as_ref()) {
-        root.add_child(output_pane(app, run));
+        root.add_child(output_pane(app, run, tilde_home(s).as_deref()));
     }
     if let Some(notice) = &bar.notice {
         root.add_child(notice_row(app, notice));
@@ -790,8 +803,7 @@ fn output_body_css() -> String {
 }
 
 /// The output pane: what ran, where, how it went; the TerminalView of its output.
-fn output_pane(app: &RefAny, run: &Run) -> Dom {
-    let home = pane::home_dir();
+fn output_pane(app: &RefAny, run: &Run, home: Option<&std::path::Path>) -> Dom {
     let status = match run.state {
         RunState::Running => t("azdrive-cli-running"),
         RunState::Ended(Some(0)) => t("azdrive-cli-done"),
@@ -806,7 +818,7 @@ fn output_pane(app: &RefAny, run: &Run) -> Dom {
                 .with_css(format!("font-family: monospace; {}", crate::look::CLIP))
                 .with_child(Dom::create_span_with_text(AzString::from(format!(
                     "{} \u{276F} {}",
-                    pane::tilde_folder(&run.cwd, home.as_deref()),
+                    pane::tilde_folder(&run.cwd, home),
                     run.line
                 )))),
         )

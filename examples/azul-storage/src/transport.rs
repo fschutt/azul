@@ -1,8 +1,8 @@
 //! How a request leaves the process: the one seam between the S3 client (which
 //! builds and signs its requests, and reads the answers) and the network.
 //!
-//! The apps send through `AzulTransport` (azul's `HttpRequestConfig`, feature
-//! `azul`); the tests through a fake that records the calls.
+//! The apps send through `AzulTransport` (azul's `HttpRequestConfig`, in
+//! azul-storage-azul); the tests through a fake that records the calls.
 //!
 //! Every call says what it may take and what its answer may weigh ([`CallLimits`]): the
 //! caller knows its body and what it reads back, a shared transport does not. An upload's time

@@ -18,6 +18,9 @@
 //! |                                       | fields page, a hosted page, the browser); `payer` |
 //! |                                       | only for a method that asks the app for it        |
 //! | `POST /v1/checkout/{id}/surface`      | the same checkout on the next surface             |
+//! | `POST /v1/checkout/{id}/action`       | does a monthly plan wait for its payer (the bank  |
+//! |                                       | asks to confirm a renewal)? The provider's page   |
+//! |                                       | to open; the plan's issue key                     |
 //! | `POST /v1/checkout/{id}/abandon`      | the provider session expires (popover closed);    |
 //! |                                       | 409 checkout_paid for a checkout paid meanwhile   |
 //! | `GET /v1/tokens/keys`                 | the period tokens' issuer keys (tier and year)    |
@@ -67,6 +70,7 @@ use crate::{
 };
 
 // One file per group of routes, so changes to one group do not meet changes to another.
+mod action;
 mod archive;
 mod checkout;
 mod members;
@@ -76,6 +80,7 @@ mod recovery;
 mod refresh;
 mod refusal;
 
+pub use action::MAX_ISSUE_KEY;
 pub use archive::ProofAnswer;
 pub use checkout::{
     Checkout, CheckoutFor, CheckoutStatus, CheckoutVia, OptionsQuery, Paid, Tier, TierNews, Tiers,

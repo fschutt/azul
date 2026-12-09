@@ -3,7 +3,9 @@
 //! AzMail reads `.azlin/mail/settings/` of the drive. Its OAuth app IDs are there. This module adds
 //! the file `server.json`: where the mail server of the team is, which mailboxes it has, and how
 //! to send. The function is pure: it returns the path and the bytes, and the caller puts them
-//! into the drive (the drive layer encrypts every object with the team key). The reader is in the
+//! into the drive (the drive layer encrypts every object with the team key). The caller must PUT
+//! the bytes into the bucket with the drive's credentials: the app that holds the drive's
+//! credentials writes the file, and this module never reaches the bucket. The reader is in the
 //! same type, so the reader and the writer cannot drift.
 //!
 //! No secret is in the file. The password of a mailbox is shown once to the person who makes the

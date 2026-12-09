@@ -535,3 +535,5 @@ azforge-map-terminal = Git im Terminal stellt dieselbe Frage, mit dem Pfad der U
 azforge-place-ask-title = Mit welchem Konto soll dieses Repository geöffnet werden?
 azforge-place-ask-body = Mehrere deiner Konten passen zu { $repo }. Wähle eines. Auf der Git-Seite kannst du daraus eine Regel machen.
 azforge-place-ask-use = { $login } verwenden
+azforge-ap-git = Git
+azforge-ap-migrate-none = Öffne zuerst ein Repository. Von dort werden seine Issues und Pull Requests übernommen.

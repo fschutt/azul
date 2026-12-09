@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 65] = [
+pub(crate) static SCENES: [&str; 96] = [
     "overview",
     "servers",
     "server-detail",
@@ -108,6 +108,37 @@ pub(crate) static SCENES: [&str; 65] = [
     "onboarding-welcome-back",
     "empty",
     "empty-domains",
+    "people",
+    "people-role-ask",
+    "people-empty",
+    "groups",
+    "groups-release",
+    "groups-everyone",
+    "groups-limited",
+    "permissions",
+    "group-detail",
+    "person-detail",
+    "sheet-group-add",
+    "sheet-group-new",
+    "sheet-group-move",
+    "sheet-group-rules",
+    "sheet-group-rules-edit",
+    "sheet-offboard",
+    "runners",
+    "runners-empty",
+    "runners-limited",
+    "runner-detail",
+    "secrets",
+    "agents",
+    "compute",
+    "sheet-secret-new",
+    "sheet-secret-refused",
+    "sheet-secret-remove",
+    "sheet-agent-new",
+    "sheet-agent-remove",
+    "sheet-compute-on",
+    "sheet-compute-understood",
+    "sheet-add-runner",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -122,6 +153,8 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Text { .. } => "text",
         Sheet::Check { .. } => "check",
         Sheet::Password { .. } => "password",
+        Sheet::Groups(sheet) => crate::ws_group_sheets::name(sheet),
+        Sheet::Runners(sheet) => crate::ws_runner_sheets::name(sheet),
     }
 }
 
@@ -132,7 +165,7 @@ pub(crate) fn scratch() -> std::path::PathBuf {
 
 /// The window starts over with `workspace`: everything that was typed, opened or running is gone;
 /// the form of the window (phone or desktop) stays.
-fn reset(ws: &mut Ws, workspace: Workspace) {
+pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     let found = ws.services.sample_dns;
     ws.services = Services::sample();
     ws.services.sample_dns = found.or(Some(0));
@@ -163,6 +196,8 @@ fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.notice = None;
     ws.updates_ready = 0;
     ws.onboard = Transient::default();
+    ws.groups_ui = crate::ws_groups::GroupsUi::default();
+    ws.runners_ui = crate::ws_runners::RunnersUi::default();
     ws.onboarding_open = false;
     ws.unreadable = None;
 }
@@ -175,7 +210,7 @@ fn discover(ws: &mut Ws, domain: &str) {
 }
 
 /// A press of a button as the window handles it, with the work done at once and its answers kept.
-fn press(ws: &mut Ws, act: Act) {
+pub(crate) fn press(ws: &mut Ws, act: Act) {
     let mut queue: Vec<WsJob> = ws_actions::reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).collect();
     // an answer may ask for more work (the lines read back after they were written)
     while let Some(job) = queue.pop() {
@@ -712,6 +747,8 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.workspace.onboarding.finished = true;
             ws.open_section(Section::Domains);
         }
+        other if crate::ws_e2e_groups::is_scene(other) => crate::ws_e2e_groups::scene(ws, other)?,
+        other if crate::ws_e2e_runners::is_scene(other) => crate::ws_e2e_runners::scene(ws, other)?,
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
             _ => return Err(format!("no scene named {other}; the scenes are {}", SCENES.join(", "))),
@@ -774,6 +811,14 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "sync_settings": ws.sync.settings.len(),
         "newest_known": ws.releases.cache.as_ref().and_then(|c| c.newest.as_ref()).map(|n| n.tag.clone()),
         "sample_dns": ws.services.sample_dns,
+        "groups": ws.workspace.groups.groups.len(),
+        "group_open": crate::ws_groups_ui::open_group(ws),
+        "person_open": ws.groups_ui.person,
+        "actor": ws.actor(),
+        "runners": ws.workspace.runner_servers().len(),
+        "runner_open": crate::ws_runners::open_runner(ws),
+        "secrets": ws.workspace.runners.secrets.len(),
+        "agents": ws.workspace.runners.agents.len(),
     })
     .to_string()
 }

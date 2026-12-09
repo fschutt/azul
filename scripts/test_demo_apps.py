@@ -403,6 +403,7 @@ class E2eVariantTest(unittest.TestCase):
                           "AzShow",
                           "AzTasks",
                           "AzWidgets",
+                          "AzWorkspace",
                           "AzWriter"])
         self.assertTrue(self.m["lib"]["mobile-e2e-iroh"]["artifact_only"])
         self.assertEqual([e for e in demo_apps.check(self.m) if "e2e" in e], [])
@@ -2104,6 +2105,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzCode",
                                       "AzCompanion",
                                       "AzContacts",
+                                      "AzDrive",
                                       "AzERP",
                                       "AzMail",
                                       "AzMaps",
@@ -2121,6 +2123,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                                 "AzClock",
                                                 "AzCode",
                                                 "AzContacts",
+                                                "AzDrive",
                                                 "AzERP",
                                                 "AzMail",
                                                 "AzMaps",
@@ -3406,7 +3409,7 @@ class ReleaseUploadTest(unittest.TestCase):
 
 
 class AssembleLimitsTest(unittest.TestCase):
-    """What the publish job holds on its disk and in the release, for the 34 apps of the manifest: 204 files and two small ones."""
+    """What the publish job holds on its disk and in the release, for the apps of the manifest: their files and two small ones."""
 
     def run_dir(self, root, names, size=64):
         d = root / "demo-all"
@@ -3419,12 +3422,10 @@ class AssembleLimitsTest(unittest.TestCase):
         m = demo_apps.load()
         names = {demo_apps.release_name(a, c) for a in m["app"] for c in demo_apps.columns_of(a)}
         self.assertEqual(len(names), sum(len(demo_apps.columns_of(a)) for a in m["app"]))
-        self.assertEqual(len(names), 204)
         uploaded = len(names) + 2                      # companion.json and demo-status.json; release-assets.json is not uploaded
-        self.assertLessEqual(uploaded, 206)
         # GitHub: 1000 assets per release. The release holds the packages and bindings of the other jobs too (342 assets on 2026-12-09)
         self.assertLess(uploaded + 342, 1000)
-        self.assertGreater(1000 - (uploaded + 342), 300, "room left in the release")
+        self.assertGreater(1000 - (uploaded + 342), 300, "room left in the release: the apps of the manifest may grow, the room may not run out")
 
     def test_consume_leaves_no_input_behind_and_makes_the_same_assets(self):
         m = demo_apps.load()
@@ -3532,6 +3533,57 @@ class RemoteWorkflowCacheTest(unittest.TestCase):
     def test_the_command_of_a_run_needs_no_touch_prefix(self):
         text = (demo_apps.ROOT / "scripts" / "remote.sh").read_text(encoding="utf-8")
         self.assertIn("needs no `find ... -exec touch` prefix", text)
+
+
+class WorkflowPipeExitCodeTest(unittest.TestCase):
+    """A `| tee` in a workflow step hides the exit code of the command on its left unless the step runs with pipefail: GitHub's default
+    bash on Linux is `bash -e`, only an explicit `shell: bash` (or `set -o pipefail`) adds it. The coverage analysis step stayed green
+    when analyze_coverage.py failed."""
+
+    @staticmethod
+    def steps_with_tee():
+        """[(workflow file, line number, the text of the step up to the tee line)] for every `| tee` that is not a deliberate `|| true`."""
+        found = []
+        for path in sorted((demo_apps.ROOT / ".github" / "workflows").glob("*.yml")):
+            lines = path.read_text(encoding="utf-8").split("\n")
+            for number, line in enumerate(lines):
+                if not re.search(r"\|\s*tee\b", line) or line.lstrip().startswith("#") or "|| true" in line:
+                    continue
+                start = number
+                while start > 0 and not re.match(r"\s*- (name|uses|run):", lines[start]):
+                    start -= 1
+                found.append((path.name, number + 1, "\n".join(lines[start:number + 1])))
+        return found
+
+    def test_the_scan_finds_the_tee_steps_of_the_workflows(self):
+        found = self.steps_with_tee()
+        self.assertGreater(len(found), 50, "the scan sees the tee pipes of rust.yml")
+        self.assertIn("remote.yml", {name for name, _, _ in found})
+
+    def test_every_tee_step_runs_with_pipefail(self):
+        bad = [f"{name}:{number}" for name, number, block in self.steps_with_tee()
+               if "pipefail" not in block and not re.search(r"shell:\s*bash", block)]
+        self.assertEqual(bad, [], "a failing command on the left of `| tee` stays green here: add `set -o pipefail` to the step")
+
+    def test_the_coverage_analysis_step_sets_pipefail_before_the_pipe(self):
+        text = (demo_apps.ROOT / ".github" / "workflows" / "rust.yml").read_text(encoding="utf-8")
+        step = text.split("- name: Run coverage analysis\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("set -o pipefail", step)
+        self.assertLess(step.index("set -o pipefail"), step.index("python3 scripts/analyze_coverage.py"))
+
+    def test_the_scan_catches_a_step_without_pipefail(self):
+        """The check itself: the old coverage step (no shell, no pipefail) is reported, the fixed one is not."""
+        old = "      - name: Run coverage analysis\n        run: python3 scripts/analyze_coverage.py coverage.txt | tee coverage_analysis.txt"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "a.yml").write_text("steps:\n" + old + "\n", encoding="utf-8")
+            (root / ".github" / "workflows" / "b.yml").write_text(
+                "steps:\n      - name: x\n        run: |\n          set -o pipefail\n          python3 a.py | tee b.txt\n", encoding="utf-8")
+            with mock.patch.object(demo_apps, "ROOT", root):
+                found = {name: block for name, _, block in self.steps_with_tee()}
+        self.assertNotIn("pipefail", found["a.yml"])
+        self.assertIn("pipefail", found["b.yml"])
 
 
 if __name__ == "__main__":

@@ -18,7 +18,8 @@ publish = false
 
 [dependencies]
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
-azul-storage = { path = "../azul-storage", features = ["azul"] }
+azul-storage = { path = "../azul-storage" }
+azul-storage-azul = { path = "../azul-storage-azul" }
 # The Azlin app skeleton: the common switches, the data root, the settings page (Appearance,
 # Data, Shortcuts, About), the --shot timer.
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }

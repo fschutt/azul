@@ -282,6 +282,8 @@ mod periods_tests;
 mod devices_tests;
 #[cfg(test)]
 mod renewals_tests;
+#[cfg(test)]
+mod confirm_tests;
 /// The opening of an Azlin drive over a fake bucket: the gate it comes out as, the notice, the vault, the Lock.
 #[cfg(all(test, feature = "encryption"))]
 mod open_tests;
@@ -420,15 +422,8 @@ use azul::{
     url::Url,
     widgets::{AlertKind, Dialog, IconGridView, ToastKind},
 };
-use azul_storage::{
-    azul_keyring::azul_namespace,
-    azul_transport::AzulTransport,
-    config::{self, DriveEntry, DriveLocation, DrivesFile},
-    keyring::KeyringNamespace,
-    key,
-    scratch::{self, Scratch},
-    Credentials, Drive, DriveError, LocalDrive,
-};
+use azul_storage::{config::{self, DriveEntry, DriveLocation, DrivesFile}, keyring::KeyringNamespace, key, scratch::{self, Scratch}, Credentials, Drive, DriveError, LocalDrive};
+use azul_storage_azul::{azul_keyring::azul_namespace, azul_transport::AzulTransport};
 use azul_appkit::l10n::{Phrase, Text};
 use browse::{Entry, History, Place};
 use l10n::drive_error_text;
@@ -3692,6 +3687,9 @@ pub(crate) extern "C" fn on_job_done(
         Outcome::PlanCancelled { drive_id, result } => {
             renewals::plan_cancelled(s, &drive_id, result);
         }
+        Outcome::PlanAction { drive_id, result } => {
+            renewals::plan_action_seen(&mut info, &handle, s, &drive_id, result);
+        }
         Outcome::ArchiveProven {
             drive_id,
             checkout,
@@ -4049,6 +4047,12 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             EventFilter::Window(WindowEventFilter::Resized),
             app.clone(),
             actions::on_resized,
+        )
+        // The payer comes back from the bank's page: a plan that waits is asked again.
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::WindowFocusReceived),
+            app.clone(),
+            renewals::on_window_focus,
         )
         .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
@@ -4465,14 +4469,14 @@ pub fn start() {
     // The keyring as the worker threads use it (azul's blocking calls); the locks of its
     // entries are the keyring's, shared by every Azlin app and profile of this user.
     let keyring = azcloud_kit::SharedKeyring::new(
-        Arc::new(azul_storage::azul_keyring::azlin_keyring(
+        Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
             azul_storage::keyring::Asking::User,
         )),
         KeyringNamespace::azlin_shared(),
     );
     // The same entries and locks, for background work: never a prompt.
     let quiet_keyring = azcloud_kit::SharedKeyring::new(
-        Arc::new(azul_storage::azul_keyring::azlin_keyring(
+        Arc::new(azul_storage_azul::azul_keyring::azlin_keyring(
             azul_storage::keyring::Asking::Never,
         )),
         KeyringNamespace::azlin_shared(),

@@ -41,12 +41,7 @@ fn a_file_goes_to_a_bucket_over_http_is_read_back_by_range_and_acked() {
         "{report:?}"
     );
     let key = object_key(&name).unwrap();
-    let held = state
-        .lock()
-        .unwrap()
-        .objects
-        .get(&format!("{key}"))
-        .cloned();
+    let held = state.lock().unwrap().objects.get(&key).cloned();
     assert_eq!(held, Some(bytes.clone()), "the bucket holds the file");
     let ack = Ack::parse(&fs::read(paths.spool.join(format!("{name}.ack"))).unwrap()).unwrap();
     assert_eq!((ack.size, ack.sha256), (70_000, sha256_hex(&bytes)));

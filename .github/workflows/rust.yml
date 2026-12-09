@@ -1309,6 +1309,16 @@ jobs:
           cargo test -p azul-pay-sandbox --no-fail-fast 2>&1 | tee azul-pay-sandbox-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-pay-sandbox-tests.txt
 
+      # Strong customer authentication (3-D Secure) in the sandbox. The tests cover the
+      # documented Stripe behaviours, a renewal the issuer holds, and the webhook attacks. The
+      # step above runs them too. This one names them, so a rename that drops them fails here.
+      # A filter that matches nothing is an empty harness, and the guard says so.
+      - name: Run azul-pay-sandbox strong customer authentication tests
+        run: |
+          set -o pipefail
+          cargo test -p azul-pay-sandbox --lib sca_ --no-fail-fast 2>&1 | tee azul-pay-sandbox-sca-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-pay-sandbox-sca-tests.txt
+
       - name: Run azul-search tests
         run: |
           set -o pipefail
@@ -1443,6 +1453,32 @@ jobs:
           set -o pipefail
           cargo test -p azlin-groupkeys --no-fail-fast 2>&1 | tee azlin-groupkeys-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-groupkeys-tests.txt
+
+      - name: Run azul-crypto tests
+        run: |
+          set -o pipefail
+          # The one crypto crate (roles, numbered suites, versioned envelopes): its tests ran in no job. azlin-groupkeys takes it
+          # with the default features off, so that build must compile too.
+          cargo test -p azul-crypto --no-fail-fast 2>&1 | tee azul-crypto-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-crypto-tests.txt
+          cargo check -p azul-crypto --tests --no-default-features
+
+      - name: Run azul-room-core tests
+        # It takes azul-appkit (plain modules only), which the other app tests link against the libazul of this job.
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: |
+          set -o pipefail
+          # The sealed rooms of AzMeet and AzChat in plain Rust: the room state machine, the invite secret, the signed messages.
+          cargo test -p azul-room-core --no-fail-fast 2>&1 | tee azul-room-core-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-room-core-tests.txt
+
+      - name: Run azul-storage-sdk tests
+        run: |
+          set -o pipefail
+          # The facade of the Sync SDK: the repr(C) handles and their layout against a C struct, the conversions from the engine.
+          cargo test -p azul-storage-sdk --no-fail-fast 2>&1 | tee azul-storage-sdk-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-storage-sdk-tests.txt
 
       - name: Run azul-workspace-core tests
         run: |
@@ -1758,6 +1794,31 @@ jobs:
           if ! grep -qx 'VMUPGRADE-RESULT PASS' workspace-vmupgrade.txt; then echo "::error::azworkspace-vmupgrade printed no VMUPGRADE-RESULT PASS line"; exit 1; fi
           if grep -q '^FAIL ' workspace-vmupgrade.txt; then echo "::error::azworkspace-vmupgrade has a FAIL line"; exit 1; fi
 
+      - name: The key kept in memory only, and the pure-Rust client of the phones, against a real sshd (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          # One run: the exit code of the program is the code of the step (a pipe to tee would hide it), the log must
+          # end with the program's own PASS line, and no line of it may say FAIL.
+          vmtest() {
+            log="$1"; shift
+            code=0
+            target/release/azworkspace-vmtest "$USER@127.0.0.1" --work "$RUNNER_TEMP/vmtest-work" --key "$RUNNER_TEMP/vmtest.key" "$@" > "$log" 2>&1 || code=$?
+            cat "$log"
+            if [ "$code" -ne 0 ]; then echo "::error::azworkspace-vmtest ($log) exited with $code"; return 1; fi
+            if ! grep -qx 'VMTEST-RESULT PASS' "$log"; then echo "::error::azworkspace-vmtest ($log) printed no VMTEST-RESULT PASS line"; return 1; fi
+            if grep -q '^FAIL ' "$log"; then echo "::error::azworkspace-vmtest ($log) has a FAIL line"; return 1; fi
+          }
+          # the way the app signs in with a key it keeps in the key store: no key file for ssh, a private ssh-agent holds it
+          vmtest workspace-vmtest-memory-key.txt --key-in-memory --sign-in-only
+          # the client of the phones (no ssh program, the key in memory): the sshd of the runner (OpenSSH 8.9) knows the
+          # post-quantum exchange but does not offer it by default, so it is switched on, as OpenSSH 9 and later have it
+          echo 'KexAlgorithms +sntrup761x25519-sha512@openssh.com' | sudo tee /etc/ssh/sshd_config.d/azlin-kex.conf > /dev/null
+          sudo sshd -t
+          sudo systemctl restart ssh
+          vmtest workspace-vmtest-russh.txt --russh --sign-in-only
+          grep -q '^PASS the key exchange is post-quantum$' workspace-vmtest-russh.txt
+
       - name: Keep the binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -1770,6 +1831,68 @@ jobs:
             workspace-testbeds-tests.txt
             workspace-vmtest.txt
             workspace-vmupgrade.txt
+            workspace-vmtest-memory-key.txt
+            workspace-vmtest-russh.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+  azdrive_testbeds:
+    # The azdrive program against real systems: an S3 server (versitygw), PostgreSQL, MySQL, MariaDB, MongoDB, Redis, SQLite, and the
+    # schedulers of the computer (systemd and cron on Linux, launchd on macOS). The unit tests of azdrive use fakes; these beds do
+    # not. The sources of the stand-ins and their known deviations are in examples/azdrive-cli/testbeds/README.md. The size of the
+    # program is printed in the step "Build the program", so a jump shows in the log.
+    name: azdrive test beds (${{ matrix.name }})
+    needs: [content_state_lint, documentation_paths, clippy, check_crates]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            runner: ubuntu-22.04
+            bed: linux.sh
+          - name: macos
+            runner: macos-15
+            bed: macos.sh
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
+        with:
+          toolchain: 1.100.1
+
+      - name: Build the program
+        run: |
+          set -eu
+          cargo build --release -p azdrive-cli --bin azdrive
+          ls -l target/release/azdrive
+          echo "azdrive binary size: $(wc -c < target/release/azdrive) bytes"
+
+      # The exit code of the bed is the code of the step. Its log must end with its own result line, hold no FAIL line, and hold
+      # PASS lines: a step that cannot fail is worse than none.
+      - name: Run the test bed
+        run: |
+          set -uo pipefail
+          code=0
+          AZDRIVE="$PWD/target/release/azdrive" bash "examples/azdrive-cli/testbeds/${{ matrix.bed }}" > azdrive-testbed.txt 2>&1 || code=$?
+          cat azdrive-testbed.txt
+          if [ "$code" -ne 0 ]; then echo "::error::the test bed exited with $code"; exit 1; fi
+          if ! grep -qx 'TESTBED-RESULT PASS' azdrive-testbed.txt; then echo "::error::the test bed printed no TESTBED-RESULT PASS line"; exit 1; fi
+          if grep -q '^FAIL ' azdrive-testbed.txt; then echo "::error::the test bed has a FAIL line"; exit 1; fi
+          test "$(grep -c '^PASS ' azdrive-testbed.txt)" -ge 8
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: azdrive-testbed-${{ matrix.name }}
+          path: azdrive-testbed.txt
           if-no-files-found: warn
           retention-days: 30
 
@@ -2787,7 +2910,10 @@ jobs:
 
       - name: Run coverage analysis
         if: always()
-        run: python3 scripts/analyze_coverage.py coverage.txt | tee coverage_analysis.txt
+        # pipefail: the exit code of analyze_coverage.py (no coverage.txt, no data) must not be hidden by tee.
+        run: |
+          set -o pipefail
+          python3 scripts/analyze_coverage.py coverage.txt | tee coverage_analysis.txt
 
       - name: Upload coverage HTML report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -5625,6 +5751,7 @@ jobs:
       - app_tests
       - double_drop
       - workspace_testbeds
+      - azdrive_testbeds
       - feature_matrix_check
       - dll_windows_unit_tests
       - windows_storage_check

@@ -1,4 +1,4 @@
-//! The DNS APIs of Porkbun, Gandi, Hetzner and GoDaddy on the virtual network (WS-27). One
+//! The DNS APIs of Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger and IONOS on the virtual network (WS-27). One
 //! simulator per provider, one store of records, each in the provider's own dialect: the paths,
 //! the names of the fields, the way a value is spelled (a TXT value in quotes at Gandi and
 //! Hetzner, a host name with the final dot, `priority` apart at Porkbun and GoDaddy), the smallest
@@ -20,6 +20,23 @@
 //! - GoDaddy: the zone starts with the two `NS` records of GoDaddy, which cannot be changed. The
 //!   real service answers some keys with `403` and a text that names the right the key lacks.
 //!
+//! - Hostinger: a TXT, MX and service value is taken in the zone-file spelling, as the client
+//!   writes it; the OpenAPI text names no spelling (see the client). `validate` refuses what the
+//!   change would refuse. Appending to a set sets the TTL of the whole set, as the text says.
+//! - IONOS: the text of the service is behind a login; the simulator follows the open clients
+//!   (`libdns/ionos`, `acme.sh`, the Go SDK). A TXT value comes back in quotes whether it was sent
+//!   with them or not, as `acme.sh` shows. A zone id that is not the account's answers `401`.
+//! - Epik: the v2 OpenAPI text (`usersapiv2.epik.com/v2/openapi.json`). MX and CNAME values gain a
+//!   trailing dot, a registry error comes inside a `200`, a failed delete answers the bare text
+//!   `Error API`. The deprecated `SIGNATURE` parameter is not accepted. The text names no
+//!   smallest TTL and no rate limit; the simulator has none of the first and answers `429` when told.
+//!
+//! - OVHcloud: a call is signed with the application secret, the consumer key, the method, the
+//!   address, the body and the server's time (`/auth/time`, which answers the clock of the
+//!   simulator, far from the clock of the test: a client that signs with its own clock is refused).
+//!   A change is listed at once but is served only after `POST .../refresh`. The simulator keeps
+//!   the zone in the zone-file spelling and refuses a host without its final dot.
+//!
 //! Knobs: a key that is refused, a rate limit, a failure after a number of writes, a warning that
 //! the domain's name servers are not the provider's, slow or failing actions, and errors that
 //! repeat the key (to see that the client blanks it). Every call is kept, so a test can see that
@@ -27,11 +44,24 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use azul_crypto::compat::ovh_request_signature;
 use azul_storage::transport::{HttpCall, HttpReply, Method};
 use azworkspace_core::providers::{number_of, whole_name, ProviderId, Site as ProviderSite, ALL_PROVIDERS};
 use serde_json::{json, Value};
 
 use crate::net::{json_reply, query_value, Site, VirtualNet};
+
+/// A name that Epik offers, with what its check says about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EpikOffer {
+    pub domain: String,
+    pub available: bool,
+    /// Why it is not available (`in use`).
+    pub reason: String,
+    pub premium: bool,
+    pub price_cents: i64,
+    pub renewal_cents: i64,
+}
 
 /// One record as the provider holds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +117,21 @@ struct State {
     action_polls: u32,
     action_error: Option<String>,
     leaky: bool,
+    registry_error: Option<String>,
+    /// Epik's registrar: the names it offers, the balance of the account (in cents), what it charged,
+    /// the registrations in the queue (name, polls left) and the names that were asked to be created.
+    offers: Vec<EpikOffer>,
+    balance_cents: i64,
+    charged: Vec<(String, i64)>,
+    registering: Vec<(String, u32)>,
+    queue_polls: u32,
+    creates: Vec<String>,
+    create_limited: Option<u64>,
+    /// Why the last change was refused (an alias beside another record); the call answers with it.
+    refused: Option<String>,
+    /// OVHcloud: changes that are not served until the zone is refreshed, and how often it was.
+    dirty: bool,
+    refreshes: u32,
     actions: Vec<Action>,
     requests: Vec<Request>,
 }
@@ -101,7 +146,28 @@ impl State {
         self.next_id
     }
 
+    /// A record that may not be made: an alias (CNAME) shares its name with no other record. Every
+    /// provider refuses it; the texts differ and the simulators say the same thing.
+    fn alias_problem(&self, zone: &str, name: &str, kind: &str) -> Option<String> {
+        let here = self.rows.iter().filter(|r| r.zone == zone && r.name == name);
+        // the apex always holds the name server records, and an alias there is the user's website: the
+        // lines of the apex are made beside it (see the planner)
+        let blocked = if kind == "CNAME" { here.clone().any(|r| r.kind != "CNAME") || name == "@" } else { name != "@" && here.clone().any(|r| r.kind == "CNAME") };
+        blocked.then(|| format!("a CNAME cannot share the name {name} with another record"))
+    }
+
+    /// Adds a record the way a call does: an alias beside another record is refused, and the call
+    /// that made it answers with the refusal (see `refused`).
     fn push(&mut self, zone: &str, name: &str, kind: &str, value: &str, ttl: u32, priority: Option<u16>) -> String {
+        if let Some(why) = self.alias_problem(zone, name, kind) {
+            self.refused.get_or_insert(why);
+            return String::new();
+        }
+        self.push_raw(zone, name, kind, value, ttl, priority)
+    }
+
+    /// Adds a record with no check: what a zone starts with, and what a test says the user made.
+    fn push_raw(&mut self, zone: &str, name: &str, kind: &str, value: &str, ttl: u32, priority: Option<u16>) -> String {
         let id = self.take_id().to_string();
         self.rows.push(Row { id: id.clone(), zone: zone.to_string(), name: name.to_string(), kind: kind.to_string(), value: value.to_string(), ttl, priority });
         id
@@ -187,6 +253,9 @@ fn page_of(query: &str, page_key: &str, per_key: &str, per_default: usize) -> (u
     (page, per)
 }
 
+/// The clock of the simulated OVHcloud server: far from the clock of any test.
+const OVH_CLOCK: i64 = 1_700_000_000;
+
 /// One provider's API.
 pub struct ProviderSim {
     id: ProviderId,
@@ -246,14 +315,14 @@ impl ProviderSim {
             s.zones.push(zone.to_string());
             match self.id {
                 ProviderId::GoDaddy => {
-                    s.push(zone, "@", "NS", "ns01.domaincontrol.com", 3600, None);
-                    s.push(zone, "@", "NS", "ns02.domaincontrol.com", 3600, None);
+                    s.push_raw(zone, "@", "NS", "ns01.domaincontrol.com", 3600, None);
+                    s.push_raw(zone, "@", "NS", "ns02.domaincontrol.com", 3600, None);
                 }
                 ProviderId::Hetzner => {
                     for host in ["hydrogen.ns.hetzner.com.", "oxygen.ns.hetzner.com.", "helium.ns.hetzner.de."] {
-                        s.push(zone, "@", "NS", host, 10_800, None);
+                        s.push_raw(zone, "@", "NS", host, 10_800, None);
                     }
-                    s.push(zone, "@", "SOA", "hydrogen.ns.hetzner.com. dns.hetzner.com. 2024010100 86400 10800 3600000 3600", 3600, None);
+                    s.push_raw(zone, "@", "SOA", "hydrogen.ns.hetzner.com. dns.hetzner.com. 2024010100 86400 10800 3600000 3600", 3600, None);
                 }
                 _ => {}
             }
@@ -263,7 +332,7 @@ impl ProviderSim {
     /// A record that the user made, in the provider's own spelling (`value` as the provider shows
     /// it). The id is returned.
     pub fn put_row(&self, zone: &str, name: &str, kind: &str, value: &str, ttl: u32, priority: Option<u16>) -> String {
-        self.with(|s| s.push(zone, name, kind, value, ttl, priority))
+        self.with(|s| s.push_raw(zone, name, kind, value, ttl, priority))
     }
 
     /// The records of `zone` as the provider holds them.
@@ -328,6 +397,73 @@ impl ProviderSim {
         self.with(|s| s.action_error = Some(message.to_string()));
     }
 
+    /// OVHcloud: how often the zone was refreshed.
+    #[must_use]
+    pub fn refreshes(&self) -> u32 {
+        self.with(|s| s.refreshes)
+    }
+
+    /// OVHcloud: whether there are changes that the zone does not serve yet.
+    #[must_use]
+    pub fn has_unserved_changes(&self) -> bool {
+        self.with(|s| s.dirty)
+    }
+
+    /// Epik's registrar: the name is offered as described.
+    pub fn epik_offer(&self, offer: EpikOffer) {
+        self.with(|s| {
+            s.offers.retain(|o| o.domain != offer.domain);
+            s.offers.push(offer);
+        });
+    }
+
+    /// Epik's registrar: the balance of the account, as Epik writes it (`20.00`).
+    pub fn epik_balance(&self, dollars: &str) {
+        let (whole, cents) = dollars.split_once('.').unwrap_or((dollars, "0"));
+        let cents = format!("{cents:0<2}");
+        self.with(|s| s.balance_cents = whole.parse::<i64>().unwrap_or(0) * 100 + cents[..2].parse::<i64>().unwrap_or(0));
+    }
+
+    /// Epik's registrar: a registration is queued for `polls` asks of the domain's info before it is done.
+    pub fn epik_queue_polls(&self, polls: u32) {
+        self.with(|s| s.queue_polls = polls);
+    }
+
+    /// Epik's registrar: the next create call answers `429` with this `Retry-After`.
+    pub fn epik_limit_next_create(&self, retry_after: u64) {
+        self.with(|s| s.create_limited = Some(retry_after));
+    }
+
+    /// Epik's registrar: what the simulator took from the balance, name and cents. The one place
+    /// where anything "spends".
+    #[must_use]
+    pub fn epik_ledger(&self) -> Vec<(String, i64)> {
+        self.with(|s| s.charged.clone())
+    }
+
+    /// Epik's registrar: the balance in cents.
+    #[must_use]
+    pub fn epik_balance_cents(&self) -> i64 {
+        self.with(|s| s.balance_cents)
+    }
+
+    /// Epik's registrar: the names that create calls were made for, in order (also those that were refused).
+    #[must_use]
+    pub fn epik_create_calls(&self) -> Vec<String> {
+        self.with(|s| s.creates.clone())
+    }
+
+    /// Whether the account holds the domain.
+    #[must_use]
+    pub fn owns(&self, domain: &str) -> bool {
+        self.with(|s| s.has_zone(domain))
+    }
+
+    /// Epik: reading the records answers a registry error inside a good answer.
+    pub fn registry_error(&self, reason: &str) {
+        self.with(|s| s.registry_error = Some(reason.to_string()));
+    }
+
     /// The text of every error repeats the key, as a careless service might.
     pub fn leak_keys_in_errors(&self) {
         self.with(|s| s.leaky = true);
@@ -341,6 +477,21 @@ impl ProviderSim {
         let header = |name: &str| call.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
         match self.id {
             ProviderId::Porkbun => header("x-api-key").is_some() && header("x-api-key") == self.cred("api_key") && header("x-secret-api-key") == self.cred("secret_key"),
+            ProviderId::Ionos => header("x-api-key").is_some() && header("x-api-key") == self.cred("api_key"),
+            ProviderId::Ovh => {
+                let (Some(app), Some(consumer), Some(stamp), Some(signature)) = (header("x-ovh-application"), header("x-ovh-consumer"), header("x-ovh-timestamp"), header("x-ovh-signature")) else { return false };
+                let Ok(stamp_number) = stamp.parse::<i64>() else { return false };
+                let body = String::from_utf8_lossy(&call.body);
+                let method = match call.method {
+                    Method::Get => "GET",
+                    Method::Post => "POST",
+                    Method::Put => "PUT",
+                    _ => "DELETE",
+                };
+                let expected = ovh_request_signature(self.cred("app_secret").unwrap_or_default(), self.cred("consumer_key").unwrap_or_default(), method, &call.url, &body, stamp_number);
+                Some(app) == self.cred("app_key") && Some(consumer) == self.cred("consumer_key") && (stamp_number - OVH_CLOCK).abs() <= 300 && signature == expected
+            }
+            ProviderId::Epik => header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|token| Some(token) == self.cred("api_key")),
             _ => header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|token| Some(token) == self.cred("token")),
         }
     }
@@ -352,6 +503,18 @@ impl ProviderSim {
             ProviderId::Porkbun => json!({ "status": "ERROR", "code": code, "message": message }),
             ProviderId::Gandi => json!({ "cause": code, "code": status, "message": message, "object": "Request" }),
             ProviderId::Hetzner => json!({ "error": { "code": code, "message": message, "details": null } }),
+            ProviderId::Hostinger => json!({ "message": message, "correlation_id": "0000-sim" }),
+            ProviderId::Ionos => json!([{ "code": code, "message": message }]),
+            ProviderId::Ovh => json!({ "class": code, "message": message }),
+            ProviderId::Epik => {
+                let (number, title) = match status {
+                    401 => (1, "Unauthorized"),
+                    400 if code == "4" => (4, "Registry error"),
+                    400 if code == "2" => (2, "Invalid parameter"),
+                    _ => (3, "Unable to perform this operation"),
+                };
+                json!({ "errors": [{ "code": number, "message": title, "description": message }] })
+            }
             _ => json!({ "name": code, "message": message, "correlationId": "0000-sim" }),
         };
         json_reply(status, &body)
@@ -375,6 +538,10 @@ impl ProviderSim {
             ProviderId::Porkbun => self.fail(s, 403, "INVALID_API_KEYS_001", "Invalid API key. (001)"),
             ProviderId::Gandi => self.fail(s, 401, "Unauthorized", "Access to this resource requires a valid token"),
             ProviderId::Hetzner => self.fail(s, 401, "unauthorized", "unable to authenticate"),
+            ProviderId::Hostinger => self.fail(s, 401, "unauthenticated", "Unauthenticated"),
+            ProviderId::Ionos => json_reply(401, &json!({ "message": "Missing or invalid credentials." })),
+            ProviderId::Epik => self.fail(s, 401, "1", "Unauthorized: Signature was not provided or was invalid"),
+            ProviderId::Ovh => json_reply(403, &json!({ "class": "Client::Forbidden", "message": "Invalid signature" })),
             _ => self.fail(s, 401, "UNABLE_TO_AUTHENTICATE", "Authenticated user is not allowed access"),
         }
     }
@@ -389,18 +556,28 @@ impl Site for ProviderSim {
             s.limit_next -= 1;
             return HttpReply { status: 429, headers: vec![("Retry-After".to_string(), s.retry_after.to_string())], body: b"{}".to_vec() };
         }
+        if self.id == ProviderId::Ovh && path.ends_with("/auth/time") {
+            return json_reply(200, &json!(OVH_CLOCK));
+        }
         if s.denied || !self.authorised(call) {
             return self.refuse_key(s);
         }
         let Some(rest) = path.strip_prefix(self.prefix.as_str()) else { return self.not_found(s) };
         let segments: Vec<&str> = rest.trim_matches('/').split('/').collect();
         let body: Value = serde_json::from_slice(&call.body).unwrap_or(Value::Null);
-        match self.id {
+        let reply = match self.id {
             ProviderId::Porkbun => self.porkbun(s, call.method, &segments, &body),
             ProviderId::Gandi => self.gandi(s, call.method, &segments, query, &body),
             ProviderId::Hetzner => self.hetzner(s, call.method, &segments, query, &body),
             ProviderId::GoDaddy => self.godaddy(s, call.method, &segments, query, &body),
-            _ => self.not_found(s),
+            ProviderId::Hostinger => self.hostinger(s, call.method, &segments, &body),
+            ProviderId::Ionos => self.ionos(s, call.method, &segments, &body),
+            ProviderId::Epik => self.epik(s, call.method, &segments, query, &body),
+            ProviderId::Ovh => self.ovh(s, call.method, &segments, query, &body),
+        };
+        match s.refused.take() {
+            Some(why) => self.fail(s, 400, if self.id == ProviderId::Epik { "4" } else { "INVALID_RECORD" }, &why),
+            None => reply,
         }
     }
 }
@@ -615,7 +792,7 @@ impl ProviderSim {
                 let zones: Vec<Value> = s
                     .zones
                     .iter()
-                    .filter(|z| wanted.as_deref().map_or(true, |n| n.eq_ignore_ascii_case(z)))
+                    .filter(|z| wanted.as_deref().is_none_or(|n| n.eq_ignore_ascii_case(z)))
                     .map(|z| json!({ "id": z, "name": z, "ttl": 3600 }))
                     .collect();
                 let total = zones.len();
@@ -777,8 +954,441 @@ impl ProviderSim {
             _ => self.not_found(s),
         }
     }
+
+    // ---- Hostinger -----------------------------------------------------------------------------
+
+    /// The sets of a `PUT` or `validate` body, or the reason it is refused.
+    fn hostinger_body(body: &Value) -> Result<Vec<Set>, String> {
+        let zone = body.get("zone").and_then(Value::as_array).ok_or_else(|| "The zone field is required.".to_string())?;
+        let mut out = Vec::new();
+        for item in zone {
+            let name = text(item, "name").to_ascii_lowercase();
+            let kind = text(item, "type").to_ascii_uppercase();
+            let ttl = item.get("ttl").and_then(number_of).unwrap_or(14_400);
+            let values: Vec<String> = item.get("records").and_then(Value::as_array).map(|a| a.iter().filter_map(|r| r.get("content").and_then(Value::as_str)).map(str::to_string).collect()).unwrap_or_default();
+            if name.is_empty() {
+                return Err("The name field is required.".to_string());
+            }
+            if let Some(problem) = set_problem(60, &kind, ttl, &values) {
+                return Err(problem);
+            }
+            out.push(Set { name, kind, ttl: ttl_of(ttl), values });
+        }
+        Ok(out)
+    }
+
+    fn hostinger(&self, s: &mut State, method: Method, segments: &[&str], body: &Value) -> HttpReply {
+        match (method, segments) {
+            (Method::Get, ["zones", zone]) => {
+                if !s.has_zone(zone) {
+                    return self.fail(s, 404, "not_found", "Domain not found.");
+                }
+                let items: Vec<Value> = sets_of(s, zone)
+                    .iter()
+                    .map(|set| {
+                        let records: Vec<Value> = set.values.iter().map(|v| json!({ "content": v, "is_disabled": false })).collect();
+                        json!({ "name": set.name, "type": set.kind, "ttl": set.ttl, "records": records })
+                    })
+                    .collect();
+                json_reply(200, &Value::Array(items))
+            }
+            (Method::Post, ["zones", zone, "validate"]) => {
+                if !s.has_zone(zone) {
+                    return self.fail(s, 404, "not_found", "Domain not found.");
+                }
+                match Self::hostinger_body(body) {
+                    Ok(_) => json_reply(200, &json!({ "message": "Request accepted" })),
+                    Err(problem) => self.fail(s, 422, "invalid", &problem),
+                }
+            }
+            (Method::Put, ["zones", zone]) => {
+                if !s.has_zone(zone) {
+                    return self.fail(s, 404, "not_found", "Domain not found.");
+                }
+                let sets = match Self::hostinger_body(body) {
+                    Ok(sets) => sets,
+                    Err(problem) => return self.fail(s, 422, "invalid", &problem),
+                };
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                let overwrite = body.get("overwrite").and_then(Value::as_bool).unwrap_or(true);
+                for Set { name, kind, ttl, values } in sets {
+                    if overwrite {
+                        s.rows.retain(|r| !(r.zone == *zone && r.name == name && r.kind == kind));
+                    } else {
+                        // "resource records' ttl's are updated and new records are appended"
+                        for row in s.rows.iter_mut().filter(|r| r.zone == *zone && r.name == name && r.kind == kind) {
+                            row.ttl = ttl;
+                        }
+                    }
+                    for value in values {
+                        if s.rows.iter().any(|r| r.zone == *zone && r.name == name && r.kind == kind && r.value == value) {
+                            continue;
+                        }
+                        s.push(zone, &name, &kind, &value, ttl, None);
+                    }
+                }
+                json_reply(200, &json!({ "message": "Request accepted" }))
+            }
+            (Method::Delete, ["zones", zone]) => {
+                if !s.has_zone(zone) {
+                    return self.fail(s, 404, "not_found", "Domain not found.");
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                for filter in body.get("filters").and_then(Value::as_array).into_iter().flatten() {
+                    let (name, kind) = (text(filter, "name").to_ascii_lowercase(), text(filter, "type").to_ascii_uppercase());
+                    s.rows.retain(|r| !(r.zone == *zone && r.name == name && r.kind == kind));
+                }
+                json_reply(200, &json!({ "message": "Request accepted" }))
+            }
+            _ => self.not_found(s),
+        }
+    }
+
+    // ---- IONOS ---------------------------------------------------------------------------------
+
+    fn ionos_id(s: &State, zone: &str) -> String {
+        let index = s.zones.iter().position(|z| z == zone).unwrap_or(0);
+        format!("0b5e{index:04x}-3c1d-4f6a-9d2e-{index:012x}")
+    }
+
+    fn ionos_record(zone: &str, row: &Row) -> Value {
+        let name = if row.name == "@" { zone.to_string() } else { format!("{}.{zone}", row.name) };
+        // the service shows a TXT value in quotes whether it was sent with them or not
+        let content = if row.kind == "TXT" && !row.value.starts_with('"') { format!("\"{}\"", row.value) } else { row.value.clone() };
+        json!({ "id": row.id, "name": name, "rootName": zone, "type": row.kind, "content": content, "changeDate": "2026-12-09T10:00:00Z", "ttl": row.ttl, "prio": row.priority.unwrap_or(0), "disabled": false })
+    }
+
+    fn ionos(&self, s: &mut State, method: Method, segments: &[&str], body: &Value) -> HttpReply {
+        let unknown = || json_reply(401, &json!({ "message": "Missing or invalid credentials." }));
+        match (method, segments) {
+            (Method::Get, ["zones"]) => {
+                let zones: Vec<Value> = s.zones.iter().map(|z| json!({ "id": Self::ionos_id(s, z), "name": z, "type": "NATIVE" })).collect();
+                json_reply(200, &Value::Array(zones))
+            }
+            (Method::Get, ["zones", id]) => {
+                let Some(zone) = s.zones.iter().find(|z| Self::ionos_id(s, z) == *id).cloned() else { return unknown() };
+                let records: Vec<Value> = s.rows.iter().filter(|r| r.zone == zone).map(|r| Self::ionos_record(&zone, r)).collect();
+                json_reply(200, &json!({ "id": id, "name": zone, "type": "NATIVE", "records": records }))
+            }
+            (Method::Post, ["zones", id, "records"]) => {
+                let Some(zone) = s.zones.iter().find(|z| Self::ionos_id(s, z) == *id).cloned() else { return unknown() };
+                let Some(items) = body.as_array() else { return self.fail(s, 400, "INVALID_BODY", "The body is a list of records.") };
+                let mut staged: Vec<(String, String, String, u32, Option<u16>)> = Vec::new();
+                for item in items {
+                    let kind = text(item, "type").to_ascii_uppercase();
+                    let name = text(item, "name").to_ascii_lowercase();
+                    let content = text(item, "content");
+                    let ttl = item.get("ttl").and_then(number_of).unwrap_or(3600);
+                    let relative = if name == zone {
+                        "@".to_string()
+                    } else if let Some(rest) = name.strip_suffix(&format!(".{zone}")) {
+                        rest.to_string()
+                    } else {
+                        return self.fail(s, 400, "INVALID_NAME", "The name is not in the zone.");
+                    };
+                    if ttl < 60 {
+                        return self.fail(s, 400, "INVALID_TTL", "ttl must be at least 60");
+                    }
+                    if !["A", "AAAA", "MX", "CNAME", "TXT", "NS", "SRV"].contains(&kind.as_str()) || content.is_empty() {
+                        return self.fail(s, 400, "INVALID_RECORD", "Invalid type or content.");
+                    }
+                    if matches!(kind.as_str(), "MX" | "SRV") && item.get("prio").and_then(number_of).is_none() {
+                        return self.fail(s, 400, "INVALID_RECORD", "An MX or SRV record needs prio.");
+                    }
+                    let prio = item.get("prio").and_then(number_of).and_then(|p| u16::try_from(p).ok());
+                    staged.push((relative, kind.clone(), content.to_string(), ttl_of(ttl), if matches!(kind.as_str(), "MX" | "SRV") { prio } else { None }));
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                let mut created = Vec::new();
+                for (name, kind, content, ttl, prio) in staged {
+                    s.push(&zone, &name, &kind, &content, ttl, prio);
+                    if let Some(row) = s.rows.last() {
+                        created.push(Self::ionos_record(&zone, row));
+                    }
+                }
+                json_reply(201, &Value::Array(created))
+            }
+            (Method::Delete, ["zones", id, "records", record]) => {
+                let Some(zone) = s.zones.iter().find(|z| Self::ionos_id(s, z) == *id).cloned() else { return unknown() };
+                if !s.rows.iter().any(|r| r.zone == zone && r.id == *record) {
+                    return self.fail(s, 404, "NOT_FOUND", "The record is not there.");
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                s.rows.retain(|r| !(r.zone == zone && r.id == *record));
+                json_reply(200, &json!({}))
+            }
+            _ => self.not_found(s),
+        }
+    }
+
+    // ---- Epik ----------------------------------------------------------------------------------
+
+    fn epik_record(zone: &str, row: &Row) -> Value {
+        let name = if row.name == "@" { zone.to_string() } else { format!("{}.{zone}", row.name) };
+        json!({ "id": row.id, "name": name, "type": row.kind, "data": row.value, "aux": row.priority.unwrap_or(0), "ttl": row.ttl })
+    }
+
+    fn epik_ok() -> HttpReply {
+        json_reply(200, &json!({ "code": 1000, "message": "Command completed successfully", "description": null }))
+    }
+
+    fn epik(&self, s: &mut State, method: Method, segments: &[&str], query: &str, body: &Value) -> HttpReply {
+        let dollars = |cents: i64| serde_json::Number::from_f64(cents as f64 / 100.0).map_or(Value::Null, Value::Number);
+        match (method, segments) {
+            (Method::Get, ["domains", "check"]) => {
+                let asked = query_value(query, "DOMAINS").unwrap_or_default();
+                let mut data = serde_json::Map::new();
+                for name in asked.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    let item = match s.offers.iter().find(|o| o.domain == name) {
+                        Some(o) => json!({
+                            "domain": name,
+                            "supported": 1,
+                            "available": i32::from(o.available),
+                            "available_reason": if o.available { Value::Null } else { json!(o.reason) },
+                            "premium": i32::from(o.premium),
+                            "price": dollars(o.price_cents),
+                            "renewal_price": dollars(o.renewal_cents),
+                        }),
+                        None => json!({ "domain": name, "supported": 0 }),
+                    };
+                    data.insert(name.to_string(), item);
+                }
+                json_reply(200, &json!({ "code": 1000, "message": "Command completed successfully", "data": data }))
+            }
+            (Method::Get, ["users", "balance"]) => {
+                let text = format!("{}.{:02}", s.balance_cents / 100, s.balance_cents % 100);
+                json_reply(200, &json!({ "code": 1000, "message": "Command completed successfully", "balance": { "in-store": text } }))
+            }
+            (Method::Post, ["domains", name, "create"]) => {
+                s.creates.push((*name).to_string());
+                if let Some(wait) = s.create_limited.take() {
+                    return HttpReply { status: 429, headers: vec![("Retry-After".to_string(), wait.to_string())], body: b"{}".to_vec() };
+                }
+                let Some(offer) = s.offers.iter().find(|o| o.domain == *name).cloned() else { return self.fail(s, 400, "3", "The domain is not in a TLD open for registration") };
+                if !offer.available || s.has_zone(name) {
+                    return self.fail(s, 400, "3", "The domain is not available");
+                }
+                if offer.premium {
+                    return self.fail(s, 400, "3", "Premium domains can't be registered through the API");
+                }
+                let years = body.get("PERIOD").and_then(number_of).unwrap_or(1).clamp(1, 10);
+                let price = offer.price_cents * i64::try_from(years).unwrap_or(1);
+                if s.balance_cents < price {
+                    return self.fail(s, 400, "3", "Error API - Payment error (e.g. not enough money on balance)");
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                s.balance_cents -= price;
+                s.charged.push(((*name).to_string(), price));
+                if s.queue_polls == 0 {
+                    s.zones.push((*name).to_string());
+                } else {
+                    let polls = s.queue_polls;
+                    s.registering.push(((*name).to_string(), polls));
+                }
+                let one = json!({ "paymentStatus": true, "error": 0, "paymentValue": dollars(price), "pricePerPeriod": dollars(offer.price_cents), "period": years });
+                json_reply(
+                    200,
+                    &json!({
+                        "code": 1000,
+                        "message": "Command completed successfully",
+                        "data": { (name.to_string()): { "paymentStatus": true, "error": 0, "paymentValue": dollars(price), "pricePerPeriod": dollars(offer.price_cents), "period": years, "message": "Domain registered", "payment": one } },
+                        "total": { "success": true, "method": "balance", "amount": dollars(price), "message": "Success" },
+                        "period": years,
+                    }),
+                )
+            }
+            (Method::Get, ["domains", name, "info"]) => {
+                if let Some(at) = s.registering.iter().position(|(n, _)| n == name) {
+                    s.registering[at].1 = s.registering[at].1.saturating_sub(1);
+                    if s.registering[at].1 == 0 {
+                        let (done, _) = s.registering.remove(at);
+                        s.zones.push(done);
+                    }
+                }
+                if !s.has_zone(name) {
+                    return self.fail(s, 400, "3", "You are not owner of this domain");
+                }
+                json_reply(
+                    200,
+                    &json!({ "data": { "domain": name, "auto_renew": false, "locked": true, "registration_date": "2026-12-09 10:00:00", "expiration_date": "2027-12-09 10:00:00", "name_servers": "ns1.epik.com,ns2.epik.com" } }),
+                )
+            }
+            (Method::Get, ["domains", zone, "records"]) => {
+                if !s.has_zone(zone) {
+                    return self.fail(s, 400, "3", "You are not owner of this domain");
+                }
+                if let Some(reason) = s.registry_error.clone() {
+                    return json_reply(200, &json!({ "data": { "name": zone, "code": 2400, "description": reason } }));
+                }
+                let records: Vec<Value> = s.rows.iter().filter(|r| r.zone == *zone && r.kind != "NS").map(|r| Self::epik_record(zone, r)).collect();
+                json_reply(200, &json!({ "data": { "name": zone, "code": 1000, "records": records, "description": null } }))
+            }
+            (Method::Post, ["domains", zone, "records"]) => {
+                if !s.has_zone(zone) {
+                    return self.fail(s, 400, "3", "You are not owner of this domain");
+                }
+                let Some(payload) = body.get("create_host_records_payload") else { return self.fail(s, 400, "2", "Wrong param create_host_records_payload") };
+                let host = text(payload, "HOST").to_ascii_lowercase();
+                let kind = text(payload, "TYPE").to_ascii_uppercase();
+                let data = text(payload, "DATA");
+                let aux = payload.get("AUX").and_then(number_of).and_then(|a| u16::try_from(a).ok());
+                let ttl = payload.get("TTL").and_then(number_of).unwrap_or(3600);
+                if !["A", "AAAA", "MX", "CNAME", "TXT", "SRV", "CAA", "ALIAS"].contains(&kind.as_str()) || data.is_empty() {
+                    return self.fail(s, 400, "2", "Wrong param TYPE or DATA");
+                }
+                // "MX and CNAME values gain a trailing dot"
+                let data = if matches!(kind.as_str(), "MX" | "CNAME") && !data.ends_with('.') { format!("{data}.") } else { data.to_string() };
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                let name = if host.is_empty() || host == "@" { "@".to_string() } else { host };
+                s.push(zone, &name, &kind, &data, ttl_of(ttl), if matches!(kind.as_str(), "MX" | "SRV") { aux } else { None });
+                Self::epik_ok()
+            }
+            (Method::Delete, ["domains", zone, "records"]) => {
+                let id = query_value(query, "ID").or_else(|| body.get("ID").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+                if !s.has_zone(zone) || !s.rows.iter().any(|r| r.zone == *zone && r.id == id) {
+                    // any failure, a missing ID included, answers the bare text
+                    return HttpReply { status: 400, headers: Vec::new(), body: b"Error API".to_vec() };
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                s.rows.retain(|r| !(r.zone == *zone && r.id == id));
+                Self::epik_ok()
+            }
+            (Method::Put, ["domains", zone, "records"]) => {
+                // "Replaces the whole zone with the given records": the client must never call this
+                if !s.has_zone(zone) {
+                    return self.fail(s, 400, "3", "You are not owner of this domain");
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                s.rows.retain(|r| !(r.zone == *zone && r.kind != "NS"));
+                for item in body.get("set_host_records_payload").and_then(Value::as_array).into_iter().flatten() {
+                    let host = text(item, "HOST").to_ascii_lowercase();
+                    let name = if host.is_empty() || host == "@" { "@".to_string() } else { host };
+                    let ttl = item.get("TTL").and_then(number_of).unwrap_or(3600);
+                    let aux = item.get("AUX").and_then(number_of).and_then(|a| u16::try_from(a).ok());
+                    s.push(zone, &name, &text(item, "TYPE").to_ascii_uppercase(), text(item, "DATA"), ttl_of(ttl), aux);
+                }
+                json_reply(200, &json!({ "name": zone, "code": 1000, "message": "Command completed successfully" }))
+            }
+            _ => self.not_found(s),
+        }
+    }
+
+    // ---- OVHcloud ------------------------------------------------------------------------------
+
+    fn ovh_record(zone: &str, row: &Row) -> Value {
+        let sub = if row.name == "@" { String::new() } else { row.name.clone() };
+        json!({ "id": row.id.parse::<u64>().unwrap_or(0), "zone": zone, "fieldType": row.kind, "subDomain": sub, "target": row.value, "ttl": row.ttl })
+    }
+
+    fn ovh(&self, s: &mut State, method: Method, segments: &[&str], query: &str, body: &Value) -> HttpReply {
+        let missing = |what: &str| json_reply(404, &json!({ "class": "Client::NotFound", "message": format!("The requested object ({what}) does not exist") }));
+        match (method, segments) {
+            (Method::Get, ["domain", "zone", zone]) => {
+                if !s.has_zone(zone) {
+                    return missing(&format!("zoneName = {zone}"));
+                }
+                json_reply(200, &json!({ "name": zone, "hasDnsAnycast": false, "nameServers": ["dns200.anycast.me", "ns200.anycast.me"] }))
+            }
+            (Method::Get, ["domain", "zone", zone, "record"]) => {
+                if !s.has_zone(zone) {
+                    return missing(&format!("zoneName = {zone}"));
+                }
+                let kind = query_value(query, "fieldType");
+                let sub = query_value(query, "subDomain");
+                let ids: Vec<u64> = s
+                    .rows
+                    .iter()
+                    .filter(|r| r.zone == *zone && kind.as_deref().is_none_or(|k| k == r.kind) && sub.as_deref().is_none_or(|d| d == if r.name == "@" { "" } else { r.name.as_str() }))
+                    .filter_map(|r| r.id.parse().ok())
+                    .collect();
+                json_reply(200, &json!(ids))
+            }
+            (Method::Get, ["domain", "zone", zone, "record", id]) => match s.rows.iter().find(|r| r.zone == *zone && r.id == *id) {
+                Some(row) => json_reply(200, &Self::ovh_record(zone, row)),
+                None => missing(&format!("zoneName = {zone}, id = {id}")),
+            },
+            (Method::Post, ["domain", "zone", zone, "record"]) => {
+                if !s.has_zone(zone) {
+                    return missing(&format!("zoneName = {zone}"));
+                }
+                let kind = text(body, "fieldType").to_ascii_uppercase();
+                let sub = text(body, "subDomain").to_ascii_lowercase();
+                let target = text(body, "target");
+                let ttl = body.get("ttl").and_then(number_of).unwrap_or(3600);
+                if ttl < 60 {
+                    return self.fail(s, 400, "Client::BadRequest", "Invalid parameter: ttl must be at least 60");
+                }
+                if !["A", "AAAA", "CNAME", "MX", "NS", "SRV", "TXT"].contains(&kind.as_str()) {
+                    return self.fail(s, 400, "Client::BadRequest", "Invalid parameter: fieldType");
+                }
+                // a TXT target is the text, or quoted strings; every other type is in the zone-file spelling
+                let problem = if kind == "TXT" {
+                    (target.is_empty()).then(|| "an empty target".to_string())
+                } else {
+                    spelling_problem(&kind, target)
+                };
+                if let Some(problem) = problem {
+                    return self.fail(s, 400, "Client::BadRequest", &format!("Invalid parameter: target: {problem}"));
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                let name = if sub.is_empty() { "@".to_string() } else { sub };
+                s.push(zone, &name, &kind, target, ttl_of(ttl), None);
+                s.dirty = true;
+                match s.rows.last() {
+                    Some(row) => json_reply(200, &Self::ovh_record(zone, row)),
+                    None => self.not_found(s),
+                }
+            }
+            (Method::Delete, ["domain", "zone", zone, "record", id]) => {
+                if !s.rows.iter().any(|r| r.zone == *zone && r.id == *id) {
+                    return missing(&format!("zoneName = {zone}, id = {id}"));
+                }
+                if let Some(reply) = self.gate_write(s) {
+                    return reply;
+                }
+                s.rows.retain(|r| !(r.zone == *zone && r.id == *id));
+                s.dirty = true;
+                json_reply(200, &Value::Null)
+            }
+            (Method::Post, ["domain", "zone", zone, "refresh"]) => {
+                if !s.has_zone(zone) {
+                    return missing(&format!("zoneName = {zone}"));
+                }
+                s.dirty = false;
+                s.refreshes += 1;
+                json_reply(200, &Value::Null)
+            }
+            _ => self.not_found(s),
+        }
+    }
 }
 
 #[cfg(test)]
 #[path = "provider_sims_test.rs"]
 mod provider_sims_test;
+
+#[cfg(test)]
+#[path = "epik_registrar_test.rs"]
+mod epik_registrar_test;
+
+#[cfg(test)]
+#[path = "awkward_dns_test.rs"]
+mod awkward_dns_test;

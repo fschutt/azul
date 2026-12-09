@@ -933,6 +933,11 @@ criteria = "safe-to-deploy"
 version = "1.0.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.delegate]]
+version = "0.13.5"
+criteria = "safe-to-deploy"
+notes = "a proc-macro crate of russh; not read"
+
 [[exemptions.der]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
@@ -948,6 +953,11 @@ criteria = "safe-to-deploy"
 [[exemptions.derive_more-impl]]
 version = "2.1.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.des]]
+version = "0.9.0"
+criteria = "safe-to-deploy"
+notes = "DES for old SSH keys, pulled by ssh-key; not used by the shipped build (no passphrase keys); not read"
 
 [[exemptions.diatomic-waker]]
 version = "0.2.3"
@@ -1049,6 +1059,11 @@ criteria = "safe-to-deploy"
 [[exemptions.enum-assoc]]
 version = "1.4.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.enum_dispatch]]
+version = "0.3.13"
+criteria = "safe-to-deploy"
+notes = "a proc-macro crate of russh; not read"
 
 [[exemptions.enumflags2]]
 version = "0.7.12"
@@ -1646,6 +1661,11 @@ criteria = "safe-to-deploy"
 [[exemptions.hermit-abi]]
 version = "0.5.2"
 criteria = "safe-to-deploy"
+
+[[exemptions.hex-literal]]
+version = "1.1.0"
+criteria = "safe-to-deploy"
+notes = "hex constants, pulled by russh; not read"
 
 [[exemptions.hex-slice]]
 version = "0.1.4"
@@ -2247,6 +2267,11 @@ criteria = "safe-to-deploy"
 [[exemptions.microdns]]
 version = "0.1.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.microdns]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "The owner's own crate, published 2026-12-09 (SRV decoding). Its changelog and the SRV code were read here; the rest is not audited by this entry."
 
 [[exemptions.micromail]]
 version = "0.2.1"
@@ -2866,6 +2891,11 @@ version = "0.10.1"
 criteria = "safe-to-deploy"
 notes = "The derive macro of packed_struct. Not read in full (2026-12-07): 1,850 lines; no unsafe, no build script; a proc macro (build-script-policy.toml); no filesystem, network, process or env use."
 
+[[exemptions.pageant]]
+version = "0.2.5"
+criteria = "safe-to-deploy"
+notes = "the Windows agent protocol of russh; only built on Windows; not read"
+
 [[exemptions.papaya]]
 version = "0.2.5"
 criteria = "safe-to-deploy"
@@ -3183,6 +3213,11 @@ criteria = "safe-to-deploy"
 version = "0.10.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.rand_chacha]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "pulled by sntrup-kem (russh's post-quantum key exchange); the 0.3.1 and 0.9.0 lines are audited by imports; the diff was not read"
+
 [[exemptions.rand_core]]
 version = "0.10.1"
 criteria = "safe-to-deploy"
@@ -3415,6 +3450,21 @@ criteria = "safe-to-deploy"
 [[exemptions.rtoolbox]]
 version = "0.0.6"
 criteria = "safe-to-run"
+
+[[exemptions.russh-util]]
+version = "0.66.0"
+criteria = "safe-to-deploy"
+notes = "runtime helpers of russh; not read. Published 2026-12-04."
+
+[[exemptions.russh-cryptovec]]
+version = "0.66.0"
+criteria = "safe-to-deploy"
+notes = "memory that zeroes itself, of russh; not read. Published 2026-12-04."
+
+[[exemptions.russh]]
+version = "0.66.1"
+criteria = "safe-to-deploy"
+notes = "pure-Rust SSH client for the phones (azul-workspace-core, feature russh, off by default). Not read. Published 2026-12-05, so the publish-age cooldown refuses it until 2026-12-19 on a branch that adds it."
 
 [[exemptions.rust-fontconfig]]
 version = "5.3.0"
@@ -3684,6 +3734,11 @@ version = "0.1.24"
 criteria = "safe-to-deploy"
 notes = "small-string type that acto (swarm-discovery) names its actors with; not read."
 
+[[exemptions.sntrup-kem]]
+version = "0.1.0-rc.0"
+criteria = "safe-to-deploy"
+notes = "Streamlined NTRU Prime 761 for russh's sntrup761x25519-sha512 key exchange (the first post-quantum exchange of the phone client). A release candidate; not read."
+
 [[exemptions.socket2]]
 version = "0.6.5"
 criteria = "safe-to-deploy"
@@ -3752,6 +3807,21 @@ criteria = "safe-to-deploy"
 [[exemptions.sqlx-sqlite]]
 version = "0.8.6"
 criteria = "safe-to-deploy"
+
+[[exemptions.ssh-key]]
+version = "0.7.0-rc.13"
+criteria = "safe-to-deploy"
+notes = "SSH keys (RustCrypto) for russh: the host key and the Ed25519 key of the phone client; a release candidate published 2026-12-04; not read"
+
+[[exemptions.ssh-encoding]]
+version = "0.4.0-rc.2"
+criteria = "safe-to-deploy"
+notes = "the SSH wire encoding of the ssh-key line russh uses; a release candidate published 2026-12-04; not read"
+
+[[exemptions.ssh-cipher]]
+version = "0.4.0-rc.0"
+criteria = "safe-to-deploy"
+notes = "ciphers of the ssh-key line russh uses; a release candidate published 2026-12-03; not read"
 
 [[exemptions.stable_deref_trait]]
 version = "1.2.1"

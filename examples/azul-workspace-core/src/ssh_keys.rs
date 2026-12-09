@@ -1,9 +1,11 @@
 //! SSH keys: the one the app makes, or the one the user gives (a file, or pasted text).
 //!
 //! A key the user points at is used where it lies; it is never copied. A key pasted into the
-//! app is written once to a file of its own, readable by its owner only, in the app's key folder.
-//! Only the path, the algorithm and the fingerprint are saved ([`KeyRef`]): the private key is in
-//! no log line, no problem and no saved data. A key with a passphrase is refused with a reason:
+//! app, and a key the app makes, are kept in memory and in the key store of the system
+//! ([`crate::key_store::KeyStore`]) and in no file: [`import_pasted`] and [`generate_in_store`].
+//! Only the name in the key store, the algorithm and the fingerprint are saved ([`KeyRef`]): the
+//! private key is in no log line, no problem and no saved data, and every copy of it that this
+//! module makes is zeroed when it is dropped. A key with a passphrase is refused with a reason:
 //! the connection runs without a keyboard.
 
 use std::{
@@ -22,9 +24,12 @@ use azul_crypto::{
     rng::{OsRng, Rng},
 };
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::{
+    key_store::{store_name, KeyStore},
     limits::Limits,
+    stalwart_plan::Secret,
     words::{Outcome, Words},
 };
 
@@ -33,7 +38,8 @@ use crate::{
 pub struct KeyRef {
     /// The user's name for the key (letters, digits, hyphens, underscores).
     pub label: String,
-    /// The private key file.
+    /// The private key file of a key the user pointed at. Empty for a key the app keeps in the key
+    /// store ([`KeyRef::store_name`]).
     pub path: String,
     /// The algorithm: `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256` ... or a legacy name.
     pub algorithm: String,
@@ -47,6 +53,16 @@ pub struct KeyRef {
     pub key_id: Option<String>,
     /// The app made this key (and the user has to put its public half on the server).
     pub generated: bool,
+}
+
+impl KeyRef {
+    /// The name of the private key in the key store ([`crate::key_store::KeyStore`]) when the app
+    /// keeps it (it was pasted or made here and has no file): its label and the id of its public
+    /// half. `None` for a key file. Never the key itself.
+    #[must_use]
+    pub fn store_name(&self) -> Option<String> {
+        self.path.is_empty().then(|| store_name(&self.label, self.key_id.as_deref().unwrap_or("none")))
+    }
 }
 
 /// A key as read from text.
@@ -142,29 +158,29 @@ pub fn generate(comment: &str) -> Outcome<KeyPair> {
     push_string(&mut blob, b"ssh-ed25519");
     push_string(&mut blob, &public);
 
-    let mut private = Vec::new();
+    let mut private = Zeroizing::new(Vec::new());
     private.extend_from_slice(&check);
     private.extend_from_slice(&check);
     push_string(&mut private, b"ssh-ed25519");
     push_string(&mut private, &public);
-    let mut secret = [0u8; 64];
+    let mut secret = Zeroizing::new([0u8; 64]);
     secret[..32].copy_from_slice(seed.as_slice());
     secret[32..].copy_from_slice(&public);
-    push_string(&mut private, &secret);
+    push_string(&mut private, secret.as_slice());
     push_string(&mut private, comment.trim().as_bytes());
     // padded to the cipher's block size (8 for "none") with 1, 2, 3 ...
     let missing = (8 - private.len() % 8) % 8;
     private.extend((1u8..).take(missing));
 
-    let mut outer = b"openssh-key-v1\0".to_vec();
+    let mut outer = Zeroizing::new(b"openssh-key-v1\0".to_vec());
     push_string(&mut outer, b"none");
     push_string(&mut outer, b"none");
     push_string(&mut outer, b"");
     outer.extend_from_slice(&1u32.to_be_bytes());
     push_string(&mut outer, &blob);
-    push_string(&mut outer, &private);
+    push_string(&mut outer, private.as_slice());
 
-    let encoded = STANDARD.encode(&outer);
+    let encoded = Zeroizing::new(STANDARD.encode(outer.as_slice()));
     let mut pem = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
     for chunk in encoded.as_bytes().chunks(70) {
         pem.push_str(&String::from_utf8_lossy(chunk));
@@ -234,12 +250,8 @@ pub fn parse_private(text: &str) -> Outcome<ParsedKey> {
     let trimmed = text.trim();
     let first = trimmed.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     if first == "-----BEGIN OPENSSH PRIVATE KEY-----" {
-        let body: String = trimmed
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.starts_with("-----"))
-            .collect();
-        let bytes = STANDARD.decode(body).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
+        let body: Zeroizing<String> = Zeroizing::new(trimmed.lines().map(str::trim).filter(|l| !l.starts_with("-----")).collect());
+        let bytes = Zeroizing::new(STANDARD.decode(body.as_bytes()).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?);
         return parse_openssh(&bytes);
     }
     if first.starts_with("-----BEGIN ") && first.ends_with("PRIVATE KEY-----") {
@@ -322,7 +334,10 @@ pub fn write_private_file(dir: &Path, stem: &str, extension: &str, bytes: &[u8])
     Err(failed())
 }
 
-/// Makes a key pair and keeps it in `keys_dir`.
+/// Makes a key pair and writes the private key to a file in `keys_dir` (mode 0600), with the public
+/// half beside it. For tools that have no key store: the test of a real server on a build runner,
+/// and the fixtures of the tests. The app keeps a key it makes with [`generate_in_store`], which
+/// writes no file.
 ///
 /// # Errors
 ///
@@ -346,54 +361,113 @@ pub fn generate_and_store(keys_dir: &Path, label: &str) -> Outcome<KeyRef> {
     })
 }
 
-/// Where a given key comes from.
-#[derive(Clone, Copy, Debug)]
-pub enum Given<'a> {
-    /// Text the user pasted.
-    Pasted(&'a str),
-    /// A file the user chose: used where it is.
-    File(&'a Path),
-}
-
-/// Takes the key the user gives. A pasted key is written to `keys_dir`; a chosen file stays where
-/// it is. Either way the key is read once to say what it is, and refused if the connection could
-/// not use it.
+/// Makes a key pair and keeps the private key in the key store, in no file. The public half is in
+/// the returned [`KeyRef`] (the user puts it on the server).
 ///
 /// # Errors
 ///
-/// Too big, unreadable, a public key, a PuTTY key, a key with a passphrase, not a key.
-pub fn import(keys_dir: &Path, label: &str, given: Given<'_>, limits: &Limits) -> Outcome<KeyRef> {
+/// No random numbers, or the key store refuses (`azworkspace-key-store-failed`).
+pub fn generate_in_store(store: &dyn KeyStore, label: &str) -> Outcome<KeyRef> {
+    let label = clean_label(label);
+    let pair = generate("azlin-workspace")?;
+    let KeyPair { private_pem, public_line, fingerprint } = pair;
+    let private = Secret::from_string(private_pem);
+    let id = blob_of_line(&public_line).ok().map(|blob| key_id(&blob));
+    let key = KeyRef {
+        label,
+        path: String::new(),
+        algorithm: "ssh-ed25519".to_string(),
+        key_id: id,
+        public_line: Some(public_line),
+        fingerprint: Some(fingerprint),
+        generated: true,
+    };
+    store.put(&key.store_name().unwrap_or_default(), &private)?;
+    Ok(key)
+}
+
+/// A key as the user gives it.
+#[derive(Clone, Copy, Debug)]
+pub enum Given<'a> {
+    /// A file the user chose: used where it is.
+    File(&'a Path),
+    /// Text the user pasted. [`import`] refuses it with `azworkspace-ssh-key-paste-needs-store`: a
+    /// pasted key is kept by [`import_pasted`], which has a key store to keep it in and writes no
+    /// file. The variant stays until every caller has moved to [`import_pasted`].
+    Pasted(&'a str),
+}
+
+/// What a pasted text is as a key text: line ends as in a file, no space around it, and the last
+/// newline OpenSSH wants. Every intermediate copy is zeroed.
+fn normalized(text: &str) -> Secret {
+    let unix = Secret::from_string(text.replace("\r\n", "\n"));
+    Secret::from_string(format!("{}\n", unix.expose().trim()))
+}
+
+/// Takes the private key the user pasted: reads it once to say what it is, refuses it if the
+/// connection could not use it, and keeps it in `store`. The key is in no file; it is in memory
+/// until this function returns, and then only in the key store. `pasted` is zeroed when it drops.
+///
+/// # Errors
+///
+/// Too big, a public key, a PuTTY key, a key with a passphrase, not a key (the words never hold a
+/// part of the key), or the key store refuses (`azworkspace-key-store-failed`).
+pub fn import_pasted(store: &dyn KeyStore, label: &str, pasted: Secret, limits: &Limits) -> Outcome<KeyRef> {
+    let label = clean_label(label);
+    if pasted.expose().len() > limits.key_bytes {
+        return Err(Words::new("azworkspace-ssh-key-too-big").arg("max", limits.key_bytes));
+    }
+    let text = normalized(pasted.expose());
+    drop(pasted);
+    let parsed = parse_private(text.expose())?;
+    let id = parsed.public_line.as_deref().and_then(|line| blob_of_line(line).ok()).map(|blob| key_id(&blob));
+    let mut key = KeyRef {
+        label,
+        path: String::new(),
+        algorithm: parsed.algorithm,
+        key_id: id,
+        public_line: parsed.public_line,
+        fingerprint: parsed.fingerprint,
+        generated: false,
+    };
+    if key.key_id.is_none() {
+        // a key whose public half cannot be told has no id to tell it from another with the same
+        // label: the label gets a number until it is free
+        let base = key.label.clone();
+        let mut number = 1u32;
+        while store.get(&key.store_name().unwrap_or_default())?.is_some() {
+            number += 1;
+            key.label = format!("{base}-{number}");
+        }
+    }
+    store.put(&key.store_name().unwrap_or_default(), &text)?;
+    Ok(key)
+}
+
+/// Takes the key file the user chose. The file stays where it is: it is not copied, and its text
+/// is read once to say what it is and refused if the connection could not use it. A key the user
+/// pastes is [`import_pasted`]; no folder is written.
+///
+/// # Errors
+///
+/// Too big, unreadable, a public key, a PuTTY key, a key with a passphrase, not a key; a pasted
+/// text (`azworkspace-ssh-key-paste-needs-store`).
+pub fn import(_keys_dir: &Path, label: &str, given: Given<'_>, limits: &Limits) -> Outcome<KeyRef> {
     let label = clean_label(label);
     let too_big = || Words::new("azworkspace-ssh-key-too-big").arg("max", limits.key_bytes);
-    let (text, path) = match given {
-        Given::Pasted(text) => {
-            if text.len() > limits.key_bytes {
-                return Err(too_big());
-            }
-            (text.replace("\r\n", "\n"), None)
-        }
-        Given::File(path) => {
-            let unreadable = || Words::new("azworkspace-ssh-key-unreadable").arg("path", path.display());
-            let file = fs::File::open(path).map_err(|_| unreadable())?;
-            let mut bytes = Vec::new();
-            file.take(limits.key_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
-            if bytes.len() > limits.key_bytes {
-                return Err(too_big());
-            }
-            let text = String::from_utf8(bytes).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
-            (text, Some(path.to_path_buf()))
-        }
+    let path = match given {
+        Given::File(path) => path,
+        Given::Pasted(_) => return Err(Words::new("azworkspace-ssh-key-paste-needs-store")),
     };
-    let parsed = parse_private(&text)?;
-    let path = match path {
-        Some(path) => path,
-        None => {
-            // OpenSSH refuses a key file without the last newline
-            let mut normalized = text.trim().to_string();
-            normalized.push('\n');
-            write_private_file(keys_dir, &format!("{label}-pasted"), "key", normalized.as_bytes())?
-        }
-    };
+    let unreadable = || Words::new("azworkspace-ssh-key-unreadable").arg("path", path.display());
+    let file = fs::File::open(path).map_err(|_| unreadable())?;
+    let mut bytes = Zeroizing::new(Vec::new());
+    file.take(limits.key_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+    if bytes.len() > limits.key_bytes {
+        return Err(too_big());
+    }
+    let text = Secret::from_string(String::from_utf8(std::mem::take(&mut *bytes)).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?);
+    let parsed = parse_private(text.expose())?;
     Ok(KeyRef {
         label,
         path: path.to_string_lossy().into_owned(),
