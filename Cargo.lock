@@ -441,6 +441,7 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-storage",
+ "azul-workspace-core",
  "serde",
  "serde_json",
 ]

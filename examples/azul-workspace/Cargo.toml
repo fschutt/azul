@@ -26,6 +26,12 @@ azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # Already in the tree (azul-appkit, azul-storage): the registry and request files.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# What the workspace does for a company, without azul types: DNS, Domain Connect, SSH, the Stalwart
+# install, the saved workspace. This crate is its screens.
+azul-workspace-core = { path = "../azul-workspace-core" }
+# The transport the discovery of a DNS provider sends its HTTPS calls through (azul's client; a worker
+# thread only).
+azul-storage = { path = "../azul-storage", features = ["azul"] }
 
 [features]
 default = []

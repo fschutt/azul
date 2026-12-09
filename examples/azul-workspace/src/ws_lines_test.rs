@@ -1,0 +1,123 @@
+use azul_workspace_core::{
+    admin_model::{sample, Mailbox, StepStatus},
+    checks::{Check, Fix, Level},
+    dns_records::State,
+    stalwart_plan::StepId,
+    words::Words,
+};
+
+use super::*;
+
+#[test]
+fn the_sample_workspace_has_nothing_to_look_at_and_its_mail_works() {
+    let ws = sample();
+    assert!(lines(&ws, 0).is_empty());
+    assert_eq!(mail_state(&ws), MailState::Works);
+    assert!(setup_steps(&ws).iter().all(|s| s.state == StepState::Done));
+}
+
+#[test]
+fn an_empty_workspace_has_no_mail_server() {
+    let ws = Workspace::default();
+    assert_eq!(mail_state(&ws), MailState::NotSet);
+    assert!(lines(&ws, 0).is_empty());
+    let steps = setup_steps(&ws);
+    assert_eq!(steps[0].state, StepState::Next);
+    assert!(steps[1..].iter().all(|s| s.state == StepState::Later));
+}
+
+#[test]
+fn a_failed_check_of_a_server_is_a_line_with_its_fix_and_the_worst_comes_first() {
+    let mut ws = sample();
+    ws.servers[0].checks = vec![
+        Check::new("certificate", Level::Warn, Words::new("azworkspace-check-certificate-expiring")),
+        Check::new("service", Level::Fail, Words::new("azworkspace-check-service-stopped").arg("state", "failed")).fixed_by(Fix::RestartService),
+        Check::new("ready", Level::Ok, Words::new("azworkspace-check-ready")),
+    ];
+    let found = lines(&ws, 0);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].level, Level::Fail);
+    assert_eq!(found[0].fix, Some(Fix::RestartService));
+    assert_eq!(found[0].source, "Mail server");
+    assert_eq!(found[1].level, Level::Warn);
+    assert_eq!(overall(&found), Level::Fail);
+    assert_eq!(to_look_at(&found), 2);
+    assert_eq!(mail_state(&ws), MailState::Trouble);
+}
+
+#[test]
+fn missing_name_lines_are_counted_once_per_domain() {
+    let mut ws = sample();
+    let records = &mut ws.domains[0].records;
+    records[0].state = State::Missing;
+    records[1].state = State::Wrong("other".to_string());
+    let found = lines(&ws, 0);
+    let line = found.iter().find(|l| l.id.ends_with(":required")).expect("a line for the required records");
+    assert_eq!(line.level, Level::Fail);
+    assert_eq!(line.words.get("count"), Some("2"));
+    assert_eq!(line.fix, Some(Fix::AddDnsRecords));
+    assert_eq!(mail_state(&ws), MailState::SettingUp);
+}
+
+#[test]
+fn name_lines_not_asked_yet_only_warn() {
+    let mut ws = sample();
+    for record in &mut ws.domains[0].records {
+        record.state = State::Waiting;
+    }
+    let found = lines(&ws, 0);
+    assert!(found.iter().all(|l| l.level == Level::Warn));
+    assert!(found.iter().any(|l| l.id.ends_with(":waiting")));
+}
+
+#[test]
+fn an_install_that_stopped_is_a_red_line_with_its_reason() {
+    let mut ws = sample();
+    let words = Words::new("azworkspace-install-checksum").arg("file", "stalwart.tar.gz");
+    ws.servers[0].install.set(StepId::Download, StepStatus::Failed(words.clone()));
+    let found = lines(&ws, 0);
+    assert_eq!(found[0].level, Level::Fail);
+    assert_eq!(found[0].words, words);
+    assert_eq!(setup_steps(&ws)[0].state, StepState::Failed);
+    assert_eq!(mail_state(&ws), MailState::SettingUp);
+}
+
+#[test]
+fn a_person_without_a_mailbox_and_updates_waiting_are_lines_of_their_own() {
+    let mut ws = sample();
+    ws.people[1].mailbox = Mailbox::No;
+    let found = lines(&ws, 3);
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().any(|l| l.place == Place::Mail));
+    let updates = found.iter().find(|l| l.place == Place::Updates).expect("the updates line");
+    assert_eq!(updates.words.get("count"), Some("3"));
+}
+
+#[test]
+fn the_levels_of_the_sections_follow_where_the_lines_belong() {
+    let mut ws = sample();
+    ws.domains[0].records[0].state = State::Missing;
+    let found = lines(&ws, 1);
+    let levels = section_levels(&found);
+    // Overview, Servers, Domains, Mail, Updates, Settings
+    assert_eq!(levels, [Level::Ok, Level::Ok, Level::Fail, Level::Ok, Level::Warn, Level::Ok]);
+}
+
+#[test]
+fn the_tiles_name_the_sections_and_count_what_they_hold() {
+    let ws = sample();
+    let found = lines(&ws, 0);
+    let tiles = tiles(&ws, &found, 0);
+    assert_eq!(tiles.len(), 4);
+    assert_eq!(tiles[0].section, Section::Servers);
+    assert_eq!(tiles[0].count, 1);
+    assert_eq!(tiles[2].words, "azworkspace-tile-mail-works");
+    assert_eq!(tiles[3].words, "azworkspace-tile-updates-none");
+}
+
+#[test]
+fn a_fix_the_server_company_makes_has_no_button() {
+    assert_eq!(fix_label(Fix::AtTheHost), None);
+    assert!(fix_label(Fix::RestartService).is_some());
+    assert!(fix_label(Fix::AddDnsRecords).is_some());
+}
