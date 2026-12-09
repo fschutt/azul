@@ -34,7 +34,7 @@ fn state_with_index(name: &str) -> (AppState, PathBuf) {
     std::fs::write(src.join("lib.rs"), text).expect("the source");
     let mut st = state_with(&dir, "src/lib.rs", text);
     let options = Options { cache_dir: dir.join("cache"), ..Options::default() };
-    let index = Index::open(&[dir.clone()], &options, &|_| {});
+    let index = Index::open(std::slice::from_ref(&dir), &options, &|_| {});
     let generation = st.code.begin();
     assert!(st.code.take_index(generation, index));
     (st, dir)

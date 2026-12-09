@@ -402,6 +402,9 @@ pub fn complete_word(st: &mut AppState) {
 
 /// The words that complete `word` at the caret: the open files' (the file in front from the caret outward, the
 /// others in the order of their last use), then the index's.
+/// A way to read line `i` of a buffer as text.
+type LineReader<'a> = Box<dyn Fn(usize) -> String + 'a>;
+
 fn options_for(st: &AppState, word: &str, line: usize, column: usize) -> Vec<String> {
     let mut from_index: Vec<String> = Vec::new();
     if let (Some(index), Some(caret)) = (st.code.ready(), caret_of(st)) {
@@ -413,10 +416,10 @@ fn options_for(st: &AppState, word: &str, line: usize, column: usize) -> Vec<Str
     order.retain(|i| *i != st.tabs.active);
     order.insert(0, st.tabs.active);
     let docs: Vec<(usize, &crate::app::Doc)> = order.iter().filter_map(|i| st.tabs.docs.get(*i).map(|d| (*i, d))).collect();
-    let readers: Vec<(usize, Box<dyn Fn(usize) -> String + '_>)> = docs
+    let readers: Vec<(usize, LineReader<'_>)> = docs
         .iter()
         .map(|(_, d)| {
-            let read: Box<dyn Fn(usize) -> String + '_> = Box::new(move |i| d.with_text(|t| t.buffer.line(i)).unwrap_or_default());
+            let read: LineReader<'_> = Box::new(move |i| d.with_text(|t| t.buffer.line(i)).unwrap_or_default());
             (d.line_count as usize, read)
         })
         .collect();

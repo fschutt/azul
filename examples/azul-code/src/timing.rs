@@ -124,7 +124,7 @@ impl Timing {
     /// A key's edit took `us` microseconds: a line for every [`EDIT_EVERY`] of them.
     pub fn edit(&mut self, us: u64) -> Option<String> {
         self.edits.add(us);
-        (self.edits.count % EDIT_EVERY == 0).then(|| {
+        self.edits.count.is_multiple_of(EDIT_EVERY).then(|| {
             format!("AZCODE_TIMING edit count={} avg_us={} max_us={}", self.edits.count, self.edits.avg_us(), self.edits.max_us)
         })
     }

@@ -31,7 +31,7 @@ use crate::{
     git,
     highlight::{HighlightJob, JobResult},
     search::{preview_of, Hit},
-    tasks::{Source, ALL as TASK_SOURCES},
+    tasks::ALL as TASK_SOURCES,
     workspace::{hidden_entry, skipped_folder, Root, HIDDEN_ENTRIES, SKIPPED_FOLDERS},
 };
 
@@ -62,7 +62,7 @@ pub enum DriveJob {
     Branch { folder: PathBuf },
     /// The source control view: what `git status` says of the folder on disk.
     Status { folder: PathBuf },
-    /// The root files the Run view reads its tasks from, as they are named in [`Source::file`].
+    /// The root files the Run view reads its tasks from, as they are named in [`crate::tasks::Source::file`].
     TaskFiles,
 }
 
