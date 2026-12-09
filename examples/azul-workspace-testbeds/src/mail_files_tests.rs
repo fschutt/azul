@@ -96,6 +96,30 @@ fn the_drive_link_the_app_writes_is_read_by_both_programs() {
     assert!(theirs.credentials.is_none(), "the file the app writes holds no secret");
 }
 
+#[test]
+fn after_a_change_of_the_drive_key_the_new_record_makes_a_new_file_that_both_programs_read() {
+    let old = drop_public();
+    let new = drop_public();
+    assert_ne!(old.key_id_hex(), new.key_id_hex());
+    let limits = Limits::default();
+    let old_text = drive_link(&old).text(&limits).unwrap();
+    let new_text = drive_link(&new).text(&limits).unwrap();
+    assert_ne!(old_text, new_text, "a look at the Drive step sees the file differ");
+    // only the drop member differs: the rest of the link is the same
+    let strip = |text: &str| -> serde_json::Value {
+        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+        value.as_object_mut().unwrap().remove("drop");
+        value
+    };
+    assert_eq!(strip(&old_text), strip(&new_text));
+    assert_eq!(load_drop(new_text.as_bytes()).unwrap().key_id_hex(), new.key_id_hex());
+    assert!(AzdriveLink::parse(new_text.as_bytes()).is_ok());
+    // the check script of the step carries the text it compares with
+    let script = azworkspace_core::server_files::drive_script(&drive_link(&new), None, 1_800_000_000, Mode::Check, &limits).unwrap();
+    assert!(script.script.contains(&new.key_id_hex()));
+    assert!(!script.script.contains(&old.key_id_hex()));
+}
+
 /// The text a script writes to the credential file: between the heredoc lines.
 fn heredoc_text(script: &str, marker: &str) -> String {
     let start = script.find(&format!("<<'{marker}'\n")).unwrap() + marker.len() + 5;
