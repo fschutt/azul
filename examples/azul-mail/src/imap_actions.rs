@@ -363,6 +363,18 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
     if let Some(why) = report.ai_problem.as_deref() {
         sentences.push(t_args("azmail-ai-problem", &[("why", Arg::from(why))]));
     }
+    if let Some(remote) = report.ai_remote.as_ref() {
+        // The badge: the text of mail left this device, and where it went.
+        if remote.sent > 0 {
+            sentences.push(t_args("ai-remote-sent-to", &[("provider", Arg::from(remote.provider.as_str()))]));
+        }
+        if let Some(error) = remote.problem.as_ref() {
+            sentences.push(t_args(
+                "azmail-ai-remote-problem",
+                &[("provider", Arg::from(remote.provider.as_str())), ("why", Arg::from(azul_appkit::ai_remote::said_string(error)))],
+            ));
+        }
+    }
     match report.sieve.as_ref() {
         Some(crate::sieve_run::Outcome::Uploaded(_)) => sentences.push(t("azmail-sieve-uploaded")),
         Some(crate::sieve_run::Outcome::Declined(name)) => {

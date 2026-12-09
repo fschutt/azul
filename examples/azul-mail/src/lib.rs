@@ -1565,6 +1565,8 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         },
         percent: 0.0,
     };
+    // The provider the person allowed for sorting mail, if any: read here, the worker uses it.
+    let ai = azul_appkit::ai_remote::chosen_of(&s.kit, azul_localai::remote_settings::Use::Mail);
     let init = SyncInit {
         thread,
         account,
@@ -1580,7 +1582,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         window: s.window,
         categorize: s.show_chips,
     };
-    info.add_thread(thread, Thread::create(RefAny::new(init), app, sync_thread));
+    info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai }), app, sync_thread));
 }
 
 /// Stops a running Send / Receive: the thread sees TerminateThread between batches, writes what
@@ -1591,6 +1593,12 @@ pub(crate) fn stop_sync(s: &mut MailApp, info: &mut CallbackInfo) {
         info.stop_thread(thread);
         println!("AZMAIL_SYNC_STOPPED");
     }
+}
+
+/// What the sync thread is handed: the job, and the provider the person allowed for sorting mail (`None`: the models on this device).
+struct SyncJob {
+    init: SyncInit,
+    ai: Option<azul_localai::remote::Remote>,
 }
 
 /// What the sync thread starts with.
@@ -1652,9 +1660,9 @@ struct SyncMessage {
 /// account, the outbox first (the copies it files in Sent go into the drive with this
 /// Send/Receive), then the drive's folders. The connections block here, never in a callback.
 extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some(job) = init
-        .downcast_ref::<SyncInit>()
-        .map(|job| SyncInit::clone(&job))
+    let Some((job, ai)) = init
+        .downcast_ref::<SyncJob>()
+        .map(|job| (SyncInit::clone(&job.init), job.ai.clone()))
     else {
         return;
     };
@@ -1677,7 +1685,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
         // An OAuth account's access token that runs out is renewed before the sign-in.
         match renew_oauth(&job, &mut sender) {
             Ok(job) => {
-                let outcome = run_sync(&job, &mut sender, &mut receiver);
+                let outcome = run_sync(&job, ai.as_ref(), &mut sender, &mut receiver);
                 (outcome, retry_outboxes(&job))
             }
             Err(why) => (Err(SyncError::Auth(why)), Vec::new()),
@@ -2032,6 +2040,7 @@ fn run_azlin_sync(
 
 fn run_sync(
     job: &SyncInit,
+    ai: Option<&azul_localai::remote::Remote>,
     sender: &mut ThreadSender,
     receiver: &mut ThreadReceiver,
 ) -> Result<SyncReport, SyncError> {
@@ -2079,21 +2088,57 @@ fn run_sync(
             Err(why) => report.sieve_problem = Some(why),
         }
     }
-    // The on-device sorting (File > Options > On-device AI, `ai-rules.json`): the words decide at once, and a model only for what
-    // the words cannot decide, when one is installed and loaded. None is loaded in this pass yet, so a rule that needs a model
-    // makes no verdict and the mail stays where it is.
+    // The sorting (File > Options > On-device AI, `ai-rules.json`): the words decide at once, and a model only for what the words
+    // cannot decide. The model is the provider the person allowed for sorting mail (their own key; the text of a mail goes there),
+    // else the models on this device, none of which is loaded in this pass yet: a rule that needs a model then makes no verdict and
+    // the mail stays where it is.
     match ai_run::read_rules(&job.azmail_root, &job.account.id) {
         Ok((ai_rules, _notes)) if !ai_rules.is_empty() => {
             let limits = azul_localai::limits::Limits::DEFAULT;
-            match ai_run::after_sync(&store, &ai_rules, None, &limits, &|| false) {
-                Ok(outcome) => report.ai = Some(outcome),
-                Err(why) => report.ai_problem = Some(why.to_string()),
+            if let Some(remote) = ai {
+                sort_with_provider(&mut report, &store, &ai_rules, remote, &limits);
+            } else {
+                match ai_run::after_sync(&store, &ai_rules, None, &limits, &|| false) {
+                    Ok(outcome) => report.ai = Some(outcome),
+                    Err(why) => report.ai_problem = Some(why.to_string()),
+                }
             }
         }
         Ok(_) => {}
         Err(why) => report.ai_problem = Some(why),
     }
     Ok(report)
+}
+
+/// The sorting pass with the provider the person allowed. The key is read from the keyring here, in the background (the system never
+/// asks the person in a sync). What went wrong is kept in `report.ai_remote` as an error, which the window says in its language.
+fn sort_with_provider(
+    report: &mut SyncReport,
+    store: &MailStore,
+    rules: &[azul_localai::sorter::Rule],
+    remote: &azul_localai::remote::Remote,
+    limits: &azul_localai::limits::Limits,
+) {
+    let run = azul_appkit::ai_remote::with_engine(remote, Asking::Never, |mut engine| {
+        let result = ai_run::after_sync(store, rules, Some(&mut engine), limits, &|| false);
+        (result, engine.requests_sent(), engine.last_error())
+    });
+    let mut said = ai_run::AiRemote { provider: remote.name.clone(), ..ai_run::AiRemote::default() };
+    match run {
+        Ok((result, sent, last_error)) => {
+            said.sent = sent;
+            match result {
+                Ok(outcome) => report.ai = Some(outcome),
+                // The provider stopped the pass: its error is said in the person's language; any other reason is the console's.
+                Err(why) => match last_error {
+                    Some(error) => said.problem = Some(error),
+                    None => report.ai_problem = Some(why.to_string()),
+                },
+            }
+        }
+        Err(error) => said.problem = Some(error),
+    }
+    report.ai_remote = Some(said);
 }
 
 fn post(sender: &mut ThreadSender, thread: ThreadId, account: &str, event: SyncEvent) -> bool {

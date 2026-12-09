@@ -281,6 +281,17 @@ pub struct Outcome {
     pub suggested: u64,
 }
 
+/// A provider the person allowed (File > Options > On-device AI > Other providers) did the sorting, or could not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AiRemote {
+    /// The provider's name, for the badge "Sent to <provider>".
+    pub provider: String,
+    /// How many requests left the device. The badge shows when there was one.
+    pub sent: u64,
+    /// Why the provider could not be used, or stopped: no key, a refused key, no network. The next Send / Receive tries again.
+    pub problem: Option<azul_localai::remote::RemoteError>,
+}
+
 /// One change, with what was there before it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {

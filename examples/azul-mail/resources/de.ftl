@@ -800,6 +800,7 @@ azmail-rules-done = Regeln: { $moved } abgelegt, { $marked } markiert, { $delete
 azmail-rules-problem = Die Regeln liefen nicht: { $why }
 azmail-ai-done = Sortierung auf diesem Gerät: { $labelled } beschriftet, { $categorised } in eine Kategorie sortiert, { $suggested } vorgeschlagen.
 azmail-ai-problem = Die Sortierung auf diesem Gerät lief nicht: { $why }
+azmail-ai-remote-problem = Die Sortierung mit { $provider } lief nicht: { $why }
 azmail-ai-sort-title = Sortierregeln
 azmail-ai-sort-intro = Neue Mails im Posteingang werden auf diesem Gerät sortiert. Zuerst entscheiden Wörter und Kopfzeilen. Ein Modell entscheidet nur, was sie nicht können.
 azmail-ai-sort-no-model = Ohne installiertes Modell entscheiden nur die Wörter.

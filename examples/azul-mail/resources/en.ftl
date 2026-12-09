@@ -800,6 +800,7 @@ azmail-rules-done = Rules: { $moved } filed, { $marked } marked, { $deleted } de
 azmail-rules-problem = The rules did not run: { $why }
 azmail-ai-done = On-device sorting: { $labelled } labelled, { $categorised } sorted into a category, { $suggested } suggested.
 azmail-ai-problem = The on-device sorting did not run: { $why }
+azmail-ai-remote-problem = The sorting with { $provider } did not run: { $why }
 azmail-ai-sort-title = Sorting rules
 azmail-ai-sort-intro = New mail in the Inbox is sorted on this device. Words and headers decide first. A model decides only what they cannot.
 azmail-ai-sort-no-model = Without an installed model, only the words decide.
