@@ -311,8 +311,8 @@ pub fn apply_script_step(ssh: &dyn SshTransport, target: &Target, script: &StepS
     Ok(parse_state(&output.stdout))
 }
 
-/// Looks at the `Deliver` step: are both programs there with the pinned hash, and do the units
-/// say what the programs print. A look needs no file, so a list with local files is looked at
+/// Looks at the `Deliver` step: are the users and the folders there, is the program there with
+/// the pinned hash, and do the two units say what the program prints for each side. A look needs no file, so a list with local files is looked at
 /// without copying anything.
 ///
 /// # Errors

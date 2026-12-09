@@ -1,10 +1,16 @@
-//! The files and programs of the mail to the drive on a server: what the steps `Deliver`, `Drive`
-//! and `SyncRule` write, in the shape that `azlin-deliver` and `azdrive` read (their contract is
+//! The files and the program of the mail to the drive on a server: what the steps `Deliver`,
+//! `Drive` and `SyncRule` write, in the shape that `azdrive` reads (its contract is
 //! `examples/azlin-deliver/CONTRACT.md`).
 //!
-//! The core crate writes the two JSON files from the types here and does not depend on the two
-//! programs. A test in `azul-workspace-testbeds` reads the files with the programs' own types, so a
-//! field that drifts fails there. Every script is a look and an apply in one text (see
+//! The program is one file, `azdrive`, with two sides that run as two units under two users: the
+//! deliver side (`azlin-deliver`) sees the plain mail and holds no storage credential, the sync
+//! side (`azlin-sync`) holds the storage credential and sees only sealed files. The files are
+//! split the same way: `drive.json` and the credential file belong to the sync user, `drop.json`
+//! (the public drop key) and `rules.json` and the mailbox secrets to the deliver user.
+//!
+//! The core crate writes the JSON files from the types here and does not depend on the program. A
+//! test in `azul-workspace-testbeds` reads the files with the program's own types, so a field that
+//! drifts fails there. Every script is a look and an apply in one text (see
 //! [`crate::stalwart_plan::Mode`]); a look prints `AZ-STATE=` and the lines of what differs.
 //!
 //! The drive's upload credential lives in its own file that is read again before every pass, so a
@@ -24,19 +30,32 @@ use crate::{
     words::{Outcome, Words},
 };
 
-/// The programs and where they go.
-pub static PROGRAMS: [&str; 2] = ["azlin-deliver", "azdrive"];
-/// Where the programs are installed.
+/// The program and where it goes: one file with two sides.
+pub static PROGRAMS: [&str; 1] = ["azdrive"];
+/// Where the program is installed.
 pub static BIN_DIR: &str = "/usr/local/bin";
-/// The folder of the files the programs read: owner `azlin`, mode 0700.
+/// The folder of the files the program reads: owner root, mode 0755 (each file has its own owner).
 pub static ETC_DIR: &str = "/etc/azlin";
-/// The link to the drive (the `Drive` step).
+/// The user of the deliver side: sees the plain mail, holds the Stalwart passwords.
+pub static DELIVER_USER: &str = "azlin-deliver";
+/// The user of the sync side: holds the storage credential, sees only sealed files.
+pub static SYNC_USER: &str = "azlin-sync";
+/// The group both users are members of: it owns the spool.
+pub static SHARED_GROUP: &str = "azlin";
+/// The unit of the deliver side.
+pub static DELIVER_UNIT: &str = "azlin-deliver";
+/// The unit of the sync side.
+pub static SYNC_UNIT: &str = "azlin-sync";
+/// The link to the drive (the `Drive` step): endpoint, bucket and the way to the credential.
+/// Owner [`SYNC_USER`], mode 0600.
 pub static DRIVE_FILE: &str = "/etc/azlin/drive.json";
-/// The upload credential of the drive (rewritten when it changes).
+/// The public drop key of the drive (the `Drive` step). Owner [`DELIVER_USER`], mode 0600.
+pub static DROP_FILE: &str = "/etc/azlin/drop.json";
+/// The upload credential of the drive (rewritten when it changes). Owner [`SYNC_USER`], 0600.
 pub static CREDENTIALS_FILE: &str = "/etc/azlin/drive.credentials.json";
-/// The rules of the sync (the `SyncRule` step).
+/// The rules of the sync (the `SyncRule` step). Owner [`DELIVER_USER`], mode 0600.
 pub static RULES_FILE: &str = "/etc/azlin/rules.json";
-/// The format version of `drive.json` and `rules.json` this crate writes.
+/// The format version of `drive.json`, `drop.json` and `rules.json` this crate writes.
 pub const FILE_VERSION: u32 = 1;
 /// A delay is cut to 30 days (the contract's cap).
 pub const MAX_DELAY_SECONDS: u64 = 30 * 24 * 3600;
@@ -45,13 +64,13 @@ pub const MAX_PROGRAM_BYTES: u64 = 256 * 1024 * 1024;
 
 use crate::stalwart_plan::{FILE_FUNCTIONS, PRELUDE};
 
-/// One program at a pinned version, for one CPU. The table comes from the release of the two
-/// programs; the checksum is pinned in the app, so a download that differs is refused.
+/// The program at a pinned version, for one CPU. The table comes from the release of the program;
+/// the checksum is pinned in the app, so a download that differs is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerBinary {
-    /// `azlin-deliver` or `azdrive`.
+    /// `azdrive`.
     pub name: String,
-    /// `0.1.0`.
+    /// `0.2.0`.
     pub version: String,
     /// `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`.
     pub target: String,
@@ -98,23 +117,23 @@ impl ServerBinary {
     }
 }
 
-/// The script of the `Deliver` step for the programs of one CPU: the user `azlin`, its folders, the
-/// two programs at their pinned checksums, and the two units (the text each program prints with
-/// `print-unit`). The units are installed and not started.
+/// The script of the `Deliver` step for the program of one CPU: the two users and their group, the
+/// folders, the one program at its pinned checksum, and the two units (the text each side prints
+/// with `print-unit`). The units are installed and not started.
 ///
 /// # Errors
 ///
-/// A binary is not valid (`azworkspace-deliver-binary-bad`), the list has not both programs once
-/// (`azworkspace-deliver-binaries`), or a binary is for another CPU than `triple`.
+/// A binary is not valid (`azworkspace-deliver-binary-bad`), the list has no entry for the program
+/// and that CPU (`azworkspace-deliver-binaries`).
 pub fn deliver_script(binaries: &[ServerBinary], triple: &str, mode: Mode) -> Outcome<StepScript> {
     deliver_script_staged(binaries, triple, mode, &[])
 }
 
-/// The entry of each program for `triple`, in the order of [`PROGRAMS`].
+/// The entry of the program for `triple` (a list in the order of [`PROGRAMS`]).
 ///
 /// # Errors
 ///
-/// `azworkspace-deliver-binaries` when the list has not both programs for that CPU.
+/// `azworkspace-deliver-binaries` when the list has no entry for that CPU.
 pub fn chosen_binaries<'a>(binaries: &'a [ServerBinary], triple: &str) -> Outcome<Vec<&'a ServerBinary>> {
     let chosen: Vec<&ServerBinary> = PROGRAMS.iter().filter_map(|name| binaries.iter().find(|b| b.name == *name && b.target == triple)).collect();
     if chosen.len() == PROGRAMS.len() {
@@ -133,7 +152,53 @@ pub fn stage_path_ok(path: &str) -> bool {
     path.starts_with(STAGE_PREFIX) && path.len() <= 200 && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'-' | b'_'))
 }
 
-/// [`deliver_script`] with the files of the local path mode: `staged` holds, for every program
+/// The users, the group and the folders of the server: the part of the script that does not
+/// depend on the list. Which user owns which folder is the table of the contract (section 1).
+fn users_and_folders() -> String {
+    format!(
+        r#"TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+if ! getent group {group} >/dev/null 2>&1; then
+  if [ "${{MODE:-apply}}" = check ]; then
+    echo 'AZ-MISSING=group:{group}'; MISSING=$((MISSING + 1))
+  else
+    $SUDO groupadd --system {group}
+    CHANGED=1
+  fi
+fi
+want_user() {{
+  # want_user <name>: a system user with no login, a group of its own and the group {group}
+  if ! id -u "$1" >/dev/null 2>&1; then
+    if [ "${{MODE:-apply}}" = check ]; then
+      echo "AZ-MISSING=user:$1"; MISSING=$((MISSING + 1))
+    else
+      NOLOGIN=$(command -v nologin || echo /bin/false)
+      $SUDO useradd --system --user-group --home-dir /var/lib/azlin --shell "$NOLOGIN" --groups {group} "$1"
+      CHANGED=1
+    fi
+  elif ! id -nG "$1" | tr ' ' '\n' | grep -qx {group}; then
+    if [ "${{MODE:-apply}}" = check ]; then
+      echo "AZ-DRIFT=group:$1"; DRIFT=$((DRIFT + 1))
+    else
+      $SUDO usermod --append --groups {group} "$1"
+      CHANGED=1
+    fi
+  fi
+}}
+want_user {deliver}
+want_user {sync}
+want_dir 0755 root root /etc/azlin /var/lib/azlin
+want_dir 0700 {deliver} {deliver} /etc/azlin/mailboxes /var/lib/azlin/state
+want_dir 2770 {deliver} {group} /var/lib/azlin/spool
+want_dir 0700 {sync} {sync} /var/lib/azlin/sync
+"#,
+        group = SHARED_GROUP,
+        deliver = DELIVER_USER,
+        sync = SYNC_USER,
+    )
+}
+
+/// [`deliver_script`] with the files of the local path mode: `staged` holds, for the program
 /// whose entry has a `local_path`, the path of its copy on the server (`(name, path)`). The script
 /// installs that copy where it would download the address. A look needs no copy.
 ///
@@ -152,23 +217,7 @@ pub fn deliver_script_staged(binaries: &[ServerBinary], triple: &str, mode: Mode
     }
     script.push_str("CHANGED=0\nMISSING=0\nDRIFT=0\n");
     script.push_str(FILE_FUNCTIONS);
-    script.push_str(
-        r#"TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-if ! id -u azlin >/dev/null 2>&1; then
-  if [ "${MODE:-apply}" = check ]; then
-    echo 'AZ-MISSING=user:azlin'
-    MISSING=$((MISSING + 1))
-  else
-    NOLOGIN=$(command -v nologin || echo /bin/false)
-    $SUDO useradd --system --home-dir /var/lib/azlin --shell "$NOLOGIN" azlin
-  fi
-  CHANGED=1
-fi
-want_dir 0755 azlin azlin /var/lib/azlin
-want_dir 0700 azlin azlin /etc/azlin /etc/azlin/mailboxes /var/lib/azlin/spool /var/lib/azlin/state
-"#,
-    );
+    script.push_str(&users_and_folders());
     script.push_str(
         r#"fetch_program() {
   # fetch_program <name> <address> <sha256>: copy the staged file (file:<path>) or download the address, compare with the pinned checksum, install
@@ -196,11 +245,11 @@ want_program() {
   fetch_program "$1" "$2" "$3"
 }
 want_unit() {
-  # want_unit <name> <sha256>: the unit is the text the program prints (when the program is the pinned one); it is not started here
-  if ! $SUDO test -x "@@BIN@@/$1" || [ "$($SUDO sha256sum "@@BIN@@/$1" 2>/dev/null | awk '{ print $1 }')" != "$2" ]; then
+  # want_unit <unit> <side> <program> <sha256>: the unit is the text the program prints for that side (when the program is the pinned one); it is not started here
+  if ! $SUDO test -x "@@BIN@@/$3" || [ "$($SUDO sha256sum "@@BIN@@/$3" 2>/dev/null | awk '{ print $1 }')" != "$4" ]; then
     echo "AZ-MISSING=unit:$1"; MISSING=$((MISSING + 1)); return 0
   fi
-  $SUDO "@@BIN@@/$1" print-unit > "$TMP/text"
+  $SUDO "@@BIN@@/$3" "$2" print-unit > "$TMP/text"
   put 0644 root:root "/etc/systemd/system/$1.service" < "$TMP/text"
 }
 "#
@@ -221,7 +270,9 @@ want_unit() {
         script.push_str(&format!("want_program {} {} {}\n", sh_quote(&binary.name), sh_quote(&address), sh_quote(&binary.sha256.to_ascii_lowercase())));
     }
     for binary in &chosen {
-        script.push_str(&format!("want_unit {} {}\n", sh_quote(&binary.name), sh_quote(&binary.sha256.to_ascii_lowercase())));
+        for (unit, side) in [(DELIVER_UNIT, "deliver"), (SYNC_UNIT, "sync")] {
+            script.push_str(&format!("want_unit {unit} {side} {} {}\n", sh_quote(&binary.name), sh_quote(&binary.sha256.to_ascii_lowercase())));
+        }
     }
     script.push_str(&finish(true));
     Ok(StepScript { id: StepId::Deliver, shown: script.clone(), script })
@@ -287,7 +338,8 @@ pub struct DropKey {
     pub public: String,
 }
 
-/// `drive.json`: how the server reaches the drive. It holds no secret.
+/// `drive.json`: how the server reaches the drive. It holds no secret and no drop key. The sync
+/// side reads it ([`SYNC_USER`] owns it).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriveLink {
     pub version: u32,
@@ -300,13 +352,16 @@ pub struct DriveLink {
     pub credentials: Option<serde_json::Value>,
     pub credentials_file: Option<String>,
     pub credentials_expire: Option<u64>,
-    pub drop: DropKey,
+}
+
+fn drive_word(text: &str, limits: &Limits) -> bool {
+    !text.is_empty() && text.len() <= limits.name_chars && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 impl DriveLink {
     /// A link with the credential in its own file.
     #[must_use]
-    pub fn new(drive: &str, endpoint: &str, region: &str, bucket: &str, drop: DropKey) -> DriveLink {
+    pub fn new(drive: &str, endpoint: &str, region: &str, bucket: &str) -> DriveLink {
         DriveLink {
             version: FILE_VERSION,
             drive: drive.to_string(),
@@ -317,7 +372,6 @@ impl DriveLink {
             credentials: None,
             credentials_file: Some(CREDENTIALS_FILE.to_string()),
             credentials_expire: None,
-            drop,
         }
     }
 
@@ -328,21 +382,57 @@ impl DriveLink {
     /// `azworkspace-drive-link-bad` with the field.
     pub fn text(&self, limits: &Limits) -> Outcome<String> {
         let bad = |field: &str| Err(Words::new("azworkspace-drive-link-bad").arg("field", field));
-        let word = |text: &str| !text.is_empty() && text.len() <= limits.name_chars && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.');
         if self.version != FILE_VERSION {
             return bad("version");
         }
-        if !word(&self.drive) {
+        if !drive_word(&self.drive, limits) {
             return bad("drive");
         }
-        if !word(&self.bucket) {
+        if !drive_word(&self.bucket, limits) {
             return bad("bucket");
         }
-        if !word(&self.region) {
+        if !drive_word(&self.region, limits) {
             return bad("region");
         }
         if !self.endpoint.starts_with("https://") || self.endpoint.len() > 256 || !self.endpoint.bytes().all(|b| b.is_ascii_graphic()) {
             return bad("endpoint");
+        }
+        let mut text = serde_json::to_string_pretty(self).map_err(|_| Words::new("azworkspace-drive-link-bad").arg("field", "json"))?;
+        text.push('\n');
+        Ok(text)
+    }
+}
+
+/// `drop.json`: the drive's PUBLIC drop key. The deliver side reads it ([`DELIVER_USER`] owns
+/// it); nothing in it is secret. It is a file of its own so that the deliver side never needs the
+/// storage credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropFile {
+    pub version: u32,
+    pub drive: String,
+    pub drop: DropKey,
+}
+
+impl DropFile {
+    /// The file for the drive `drive` and its drop key.
+    #[must_use]
+    pub fn new(drive: &str, drop: DropKey) -> DropFile {
+        DropFile { version: FILE_VERSION, drive: drive.to_string(), drop }
+    }
+
+    /// Checks every field and writes the file's text.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-drive-link-bad` with the field (`version`, `drive`, `drop.key_id`,
+    /// `drop.public`).
+    pub fn text(&self, limits: &Limits) -> Outcome<String> {
+        let bad = |field: &str| Err(Words::new("azworkspace-drive-link-bad").arg("field", field));
+        if self.version != FILE_VERSION {
+            return bad("version");
+        }
+        if !drive_word(&self.drive, limits) {
+            return bad("drive");
         }
         if self.drop.key_id.len() != 32 || !self.drop.key_id.bytes().all(|b| b.is_ascii_hexdigit()) {
             return bad("drop.key_id");
@@ -397,19 +487,25 @@ fn heredoc(marker: &str, text: &str) -> Outcome<String> {
     Ok(format!("cat > \"$TMP/text\" <<'{marker}'\n{text}{marker}\n"))
 }
 
-/// The script of the `Drive` step: writes `drive.json` (and, when `credentials` are given, their
-/// file) and starts the two units. A look compares the file with what would be written, looks at
-/// the expiry of the credential and at whether the units run.
+/// The script of the `Drive` step: writes `drive.json` and `drop.json` (and, when `credentials`
+/// are given, their file), each for its own user, and starts the two units. A look compares the
+/// files with what would be written, looks at the expiry of the credential and at whether the
+/// units run.
 ///
 /// The shown text has the credential blanked. The credential is never an argument of a command.
 ///
 /// # Errors
 ///
-/// The link is not valid ([`DriveLink::text`]).
-pub fn drive_script(link: &DriveLink, credentials: Option<&DriveCredentials>, now: u64, mode: Mode, limits: &Limits) -> Outcome<StepScript> {
+/// A file is not valid ([`DriveLink::text`], [`DropFile::text`]), or the two name different
+/// drives (`azworkspace-drive-link-bad`, field `drop.drive`).
+pub fn drive_script(link: &DriveLink, drop: &DropFile, credentials: Option<&DriveCredentials>, now: u64, mode: Mode, limits: &Limits) -> Outcome<StepScript> {
     // a look never carries the credential: the file is judged by its expiry only
     let credentials = if mode == Mode::Check { None } else { credentials };
     let link_text = link.text(limits)?;
+    let drop_text = drop.text(limits)?;
+    if link.drive != drop.drive {
+        return Err(Words::new("azworkspace-drive-link-bad").arg("field", "drop.drive"));
+    }
     let build = |credential_text: Option<String>| -> Outcome<String> {
         let mut script = String::from(PRELUDE);
         if mode == Mode::Check {
@@ -419,16 +515,18 @@ pub fn drive_script(link: &DriveLink, credentials: Option<&DriveCredentials>, no
         script.push_str(FILE_FUNCTIONS);
         script.push_str("TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\n");
         script.push_str(&heredoc("AZLIN_DRIVE_LINK", &link_text)?);
-        script.push_str(&format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n", sh_quote(DRIVE_FILE)));
+        script.push_str(&format!("put 0600 {SYNC_USER}:{SYNC_USER} {} < \"$TMP/text\"\n", sh_quote(DRIVE_FILE)));
+        script.push_str(&heredoc("AZLIN_DROP_FILE", &drop_text)?);
+        script.push_str(&format!("put 0600 {DELIVER_USER}:{DELIVER_USER} {} < \"$TMP/text\"\n", sh_quote(DROP_FILE)));
         if let Some(text) = credential_text {
             script.push_str(&heredoc("AZLIN_DRIVE_CREDENTIALS", &text)?);
-            script.push_str(&format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n", sh_quote(CREDENTIALS_FILE)));
+            script.push_str(&format!("put 0600 {SYNC_USER}:{SYNC_USER} {} < \"$TMP/text\"\n", sh_quote(CREDENTIALS_FILE)));
         } else {
             script.push_str(&credential_look(now));
         }
-        script.push_str(
-            "for u in azlin-deliver azdrive; do\n  if [ \"${MODE:-apply}\" = check ]; then\n    if ! $SUDO systemctl is-active --quiet \"$u.service\"; then echo \"AZ-MISSING=running:$u\"; MISSING=$((MISSING + 1)); fi\n  elif [ \"$CHANGED\" = 1 ]; then\n    $SUDO systemctl enable \"$u.service\" >/dev/null 2>&1\n    $SUDO systemctl restart \"$u.service\"\n  else\n    $SUDO systemctl enable --now \"$u.service\" >/dev/null 2>&1\n  fi\ndone\n",
-        );
+        script.push_str(&format!(
+            "for u in {DELIVER_UNIT} {SYNC_UNIT}; do\n  if [ \"${{MODE:-apply}}\" = check ]; then\n    if ! $SUDO systemctl is-active --quiet \"$u.service\"; then echo \"AZ-MISSING=running:$u\"; MISSING=$((MISSING + 1)); fi\n  elif [ \"$CHANGED\" = 1 ]; then\n    $SUDO systemctl enable \"$u.service\" >/dev/null 2>&1\n    $SUDO systemctl restart \"$u.service\"\n  else\n    $SUDO systemctl enable --now \"$u.service\" >/dev/null 2>&1\n  fi\ndone\n"
+        ));
         script.push_str(&finish(false));
         Ok(script)
     };
@@ -460,7 +558,7 @@ pub fn credentials_script(credentials: &DriveCredentials) -> Outcome<StepScript>
     let mut shown = script.clone();
     script.push_str(&heredoc("AZLIN_DRIVE_CREDENTIALS", &credentials.text()?)?);
     shown.push_str("cat > \"$TMP/text\" <<'AZLIN_DRIVE_CREDENTIALS'\n***\nAZLIN_DRIVE_CREDENTIALS\n");
-    let tail = format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n{}", sh_quote(CREDENTIALS_FILE), finish(false));
+    let tail = format!("put 0600 {SYNC_USER}:{SYNC_USER} {} < \"$TMP/text\"\n{}", sh_quote(CREDENTIALS_FILE), finish(false));
     script.push_str(&tail);
     shown.push_str(&tail);
     Ok(StepScript { id: StepId::Drive, script, shown })
@@ -509,9 +607,9 @@ fn safe_address(address: &str) -> bool {
 }
 
 /// The lines that put the mailbox password (the shell variable `PASSWORD`) into its file for
-/// `azlin-deliver`: owner `azlin`, mode 0600, no newline. They do nothing when the user `azlin` is
-/// not there yet (the `Deliver` step has not run: nothing reads the file). `None` when `address` is
-/// not safe to write into a script.
+/// the deliver side: owner `azlin-deliver`, mode 0600, no newline. They do nothing when that user
+/// is not there yet (the `Deliver` step has not run: nothing reads the file). `None` when `address`
+/// is not safe to write into a script.
 #[must_use]
 pub fn mailbox_secret_snippet(address: &str) -> Option<String> {
     if !safe_address(address) {
@@ -519,7 +617,7 @@ pub fn mailbox_secret_snippet(address: &str) -> Option<String> {
     }
     let path = sh_quote(&mailbox_secret_path(address));
     Some(format!(
-        "if id -u azlin >/dev/null 2>&1; then\n  $SUDO install -d -m 0700 -o azlin -g azlin {ETC_DIR} {ETC_DIR}/mailboxes\n  printf '%s' \"$PASSWORD\" | $SUDO install -m 0600 -o azlin -g azlin /dev/stdin {path}\nfi\n"
+        "if id -u {DELIVER_USER} >/dev/null 2>&1; then\n  $SUDO install -d -m 0755 -o root -g root {ETC_DIR}\n  $SUDO install -d -m 0700 -o {DELIVER_USER} -g {DELIVER_USER} {ETC_DIR}/mailboxes\n  printf '%s' \"$PASSWORD\" | $SUDO install -m 0600 -o {DELIVER_USER} -g {DELIVER_USER} /dev/stdin {path}\nfi\n"
     ))
 }
 
@@ -632,31 +730,31 @@ pub fn rules_script(rules: &Rules, mode: Mode, limits: &Limits) -> Outcome<StepS
     script.push_str(FILE_FUNCTIONS);
     script.push_str("TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\n");
     script.push_str(&heredoc("AZLIN_SYNC_RULES", &text)?);
-    script.push_str(&format!("put 0600 azlin:azlin {} < \"$TMP/text\"\n", sh_quote(RULES_FILE)));
+    script.push_str(&format!("put 0600 {DELIVER_USER}:{DELIVER_USER} {} < \"$TMP/text\"\n", sh_quote(RULES_FILE)));
     script.push_str("if [ \"${MODE:-apply}\" != check ] && [ \"$CHANGED\" = 1 ] && $SUDO systemctl is-active --quiet azlin-deliver.service; then\n  $SUDO systemctl restart azlin-deliver.service\nfi\n");
     script.push_str(&finish(false));
     Ok(StepScript { id: StepId::SyncRule, shown: script.clone(), script })
 }
 
-/// The script that reads what `azlin-deliver check` and `azdrive check` say on the server. Both
-/// end with `AZ-STATE=` and one `AZ-DRIFT=<code>` per problem (the codes of the contract); this
-/// script runs them as the user `azlin` and prints every code, the first program's then the
-/// second's, and one `STATE-<program>=` line each. With `online` they also ask Stalwart and the
-/// storage. Exit 2 of a program is a normal answer.
+/// The script that reads what `azdrive deliver check` and `azdrive sync check` say on the server.
+/// Both end with `AZ-STATE=` and one `AZ-DRIFT=<code>` per problem (the codes of the contract);
+/// this script runs the deliver side as its user and the sync side as its own, and prints every
+/// code, the deliver side's then the sync side's, and one `STATE-deliver=` and `STATE-sync=` line.
+/// With `online` they also ask Stalwart and the storage. Exit 2 of a side is a normal answer.
 #[must_use]
 pub fn program_check_script(online: bool) -> String {
     let flag = if online { " --online" } else { "" };
     format!(
-        "{PRELUDE}run_check() {{\n  # run_check <program>: the answer of the program, as the user azlin; exit 2 is a normal answer\n  out=$($SUDO runuser -u azlin -- \"{BIN_DIR}/$1\" check{flag} 2>/dev/null || true)\n  printf '%s\\n' \"$out\" | grep '^AZ-DRIFT=' || true\n  STATE=$(printf '%s\\n' \"$out\" | sed -n 's/^AZ-STATE=//p' | tail -n 1)\n  echo \"STATE-$1=${{STATE:-none}}\"\n}}\nrun_check azlin-deliver\nrun_check azdrive\n"
+        "{PRELUDE}run_check() {{\n  # run_check <side> <user>: the answer of that side of the program, as its user; exit 2 is a normal answer\n  out=$($SUDO runuser -u \"$2\" -- \"{BIN_DIR}/azdrive\" \"$1\" check{flag} 2>/dev/null || true)\n  printf '%s\\n' \"$out\" | grep '^AZ-DRIFT=' || true\n  STATE=$(printf '%s\\n' \"$out\" | sed -n 's/^AZ-STATE=//p' | tail -n 1)\n  echo \"STATE-$1=${{STATE:-none}}\"\n}}\nrun_check deliver {DELIVER_USER}\nrun_check sync {SYNC_USER}\n"
     )
 }
 
-/// What the two programs said about themselves.
+/// What the two sides of the program said about themselves.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramCheck {
-    /// The state each program printed (`unchanged`, `needed`, `drift`), or none.
+    /// The state each side printed (`unchanged`, `needed`, `drift`), or none.
     pub deliver: Option<String>,
-    pub drive: Option<String>,
+    pub sync: Option<String>,
     /// The codes of the problems, in order.
     pub codes: Vec<String>,
 }
@@ -676,5 +774,5 @@ pub fn parse_program_check(stdout: &str, limits: &Limits) -> ProgramCheck {
         .take(limits.dns_records_per_answer)
         .map(crate::words::redact_hex_runs)
         .collect();
-    ProgramCheck { deliver: state("azlin-deliver"), drive: state("azdrive"), codes }
+    ProgramCheck { deliver: state("deliver"), sync: state("sync"), codes }
 }

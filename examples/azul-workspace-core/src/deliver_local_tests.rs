@@ -23,24 +23,20 @@ fn sha_of(bytes: &[u8]) -> String {
     hash(HashAlg::Sha256, bytes).bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A list whose entries are files in `dir`: `(name, bytes)`.
+const PROGRAM: &[u8] = b"drive program, a bit longer";
+
+/// A list whose one entry is the file `azdrive` in `dir`.
 fn local_list(dir: &TempDir) -> Vec<ServerBinary> {
-    let files = [("azlin-deliver", b"deliver program".to_vec()), ("azdrive", b"drive program, a bit longer".to_vec())];
-    files
-        .iter()
-        .map(|(name, bytes)| {
-            fs::write(dir.path().join(name), bytes).unwrap();
-            ServerBinary {
-                name: (*name).to_string(),
-                version: "0.1.0".to_string(),
-                target: TRIPLE.to_string(),
-                url: String::new(),
-                sha256: sha_of(bytes),
-                size: bytes.len() as u64,
-                local_path: Some((*name).to_string()),
-            }
-        })
-        .collect()
+    fs::write(dir.path().join("azdrive"), PROGRAM).unwrap();
+    vec![ServerBinary {
+        name: "azdrive".to_string(),
+        version: "0.2.0".to_string(),
+        target: TRIPLE.to_string(),
+        url: String::new(),
+        sha256: sha_of(PROGRAM),
+        size: PROGRAM.len() as u64,
+        local_path: Some("azdrive".to_string()),
+    }]
 }
 
 fn target() -> Target {
@@ -130,7 +126,7 @@ fn an_entry_needs_an_address_or_a_local_file_and_a_bad_one_names_its_field() {
     assert_eq!(field(&entry).as_deref(), Some("local_path"));
     entry.local_path = Some("a\nb".to_string());
     assert_eq!(field(&entry).as_deref(), Some("local_path"));
-    entry.local_path = Some("azlin-deliver".to_string());
+    entry.local_path = Some("azdrive".to_string());
     entry.url = "http://example.org/x".to_string();
     assert_eq!(field(&entry).as_deref(), Some("url"), "an address that is there is still checked");
     entry.url = "https://example.org/x".to_string();
@@ -142,9 +138,9 @@ fn a_local_file_is_found_from_the_folder_of_the_list_and_must_have_the_size_and_
     let dir = TempDir::new("deliver-local-file");
     let list = local_list(&dir);
     let path = local_file(&list[0], dir.path()).unwrap();
-    assert_eq!(path, dir.path().join("azlin-deliver"));
+    assert_eq!(path, dir.path().join("azdrive"));
     // an absolute path is taken as it is
-    let mut absolute = list[1].clone();
+    let mut absolute = list[0].clone();
     absolute.local_path = Some(dir.path().join("azdrive").to_string_lossy().into_owned());
     assert!(local_file(&absolute, std::path::Path::new("/nowhere")).is_ok());
 
@@ -152,7 +148,7 @@ fn a_local_file_is_found_from_the_folder_of_the_list_and_must_have_the_size_and_
     let mut wrong_hash = list[0].clone();
     wrong_hash.sha256 = "0".repeat(64);
     let words = bad_field(&wrong_hash);
-    assert_eq!((words.key.as_str(), words.get("field"), words.get("name")), ("azworkspace-deliver-binary-bad", Some("local_path"), Some("azlin-deliver")));
+    assert_eq!((words.key.as_str(), words.get("field"), words.get("name")), ("azworkspace-deliver-binary-bad", Some("local_path"), Some("azdrive")));
     let mut wrong_size = list[0].clone();
     wrong_size.size += 1;
     assert_eq!(bad_field(&wrong_size).get("field"), Some("local_path"));
@@ -164,27 +160,29 @@ fn a_local_file_is_found_from_the_folder_of_the_list_and_must_have_the_size_and_
     assert_eq!(bad_field(&none).get("field"), Some("local_path"));
     // one changed byte
     fs::write(dir.path().join("azdrive"), b"drive program, a bit longeR").unwrap();
-    assert_eq!(bad_field(&list[1]).get("field"), Some("local_path"));
+    assert_eq!(bad_field(&list[0]).get("field"), Some("local_path"));
 }
 
 #[test]
 fn the_script_installs_the_staged_copy_and_never_calls_a_download_for_it() {
     let dir = TempDir::new("deliver-local-script");
     let list = local_list(&dir);
-    let staged = vec![("azlin-deliver".to_string(), format!("{STAGE}/azlin-deliver")), ("azdrive".to_string(), format!("{STAGE}/azdrive"))];
+    let staged = vec![("azdrive".to_string(), format!("{STAGE}/azdrive"))];
     let script = deliver_script_staged(&list, TRIPLE, Mode::Apply, &staged).unwrap().script;
     for entry in &list {
         let line = format!("want_program '{}' 'file:{STAGE}/{}' '{}'\n", entry.name, entry.name, entry.sha256);
         assert!(script.contains(&line), "{line}");
     }
+    // both units are written from the installed copy
+    assert!(script.contains("want_unit azlin-deliver deliver 'azdrive'") && script.contains("want_unit azlin-sync sync 'azdrive'"));
     assert!(script.contains("file:*) cp \"${2#file:}\""), "the function copies the staged file");
     assert!(script.contains("file:*) ;;"), "no check for curl when the file is staged");
     // without the copies the script is not made
     assert_eq!(deliver_script_staged(&list, TRIPLE, Mode::Apply, &[]).unwrap_err().get("field"), Some("local_path"));
     // a staged path outside a stage folder is refused: it goes into a script
-    let outside = vec![("azlin-deliver".to_string(), "/etc/passwd".to_string()), ("azdrive".to_string(), format!("{STAGE}/azdrive"))];
+    let outside = vec![("azdrive".to_string(), "/etc/passwd".to_string())];
     assert_eq!(deliver_script_staged(&list, TRIPLE, Mode::Apply, &outside).unwrap_err().get("field"), Some("local_path"));
-    let quote = vec![("azlin-deliver".to_string(), format!("{STAGE}/a'b")), ("azdrive".to_string(), format!("{STAGE}/azdrive"))];
+    let quote = vec![("azdrive".to_string(), format!("{STAGE}/a'b"))];
     assert!(deliver_script_staged(&list, TRIPLE, Mode::Apply, &quote).is_err());
     // a look needs no file
     let look = deliver_script(&list, TRIPLE, Mode::Check).unwrap().script;
@@ -200,16 +198,13 @@ fn only_a_file_in_a_stage_folder_is_a_stage_path() {
 }
 
 #[test]
-fn the_step_copies_both_files_installs_from_the_copies_and_removes_the_folder() {
+fn the_step_copies_the_file_installs_from_the_copy_and_removes_the_folder() {
     let dir = TempDir::new("deliver-local-run");
     let list = local_list(&dir);
     let server = Stager::new();
     let state = apply_deliver(&server, &target(), &list, TRIPLE, dir.path(), &Limits::default()).unwrap();
     assert_eq!(state, StepState::Changed);
-    assert_eq!(
-        server.copies(),
-        vec![(dir.path().join("azlin-deliver"), format!("{STAGE}/azlin-deliver")), (dir.path().join("azdrive"), format!("{STAGE}/azdrive"))]
-    );
+    assert_eq!(server.copies(), vec![(dir.path().join("azdrive"), format!("{STAGE}/azdrive"))]);
     let runs = server.runs();
     assert_eq!(runs.len(), 3, "make the folder, run the step, remove the folder");
     assert!(runs[0].contains("chmod 0700"));
@@ -221,7 +216,7 @@ fn the_step_copies_both_files_installs_from_the_copies_and_removes_the_folder() 
 fn a_file_that_differs_is_refused_before_anything_is_sent() {
     let dir = TempDir::new("deliver-local-differs");
     let mut list = local_list(&dir);
-    list[1].sha256 = "f".repeat(64);
+    list[0].sha256 = "f".repeat(64);
     let server = Stager::new();
     let error = apply_deliver(&server, &target(), &list, TRIPLE, dir.path(), &Limits::default()).unwrap_err();
     assert_eq!((error.key.as_str(), error.get("field"), error.get("name")), ("azworkspace-deliver-binary-bad", Some("local_path"), Some("azdrive")));
@@ -283,7 +278,7 @@ fn when_both_are_set_the_local_file_wins() {
     }
     let server = Stager::new();
     apply_deliver(&server, &target(), &list, TRIPLE, dir.path(), &Limits::default()).unwrap();
-    assert_eq!(server.copies().len(), 2);
+    assert_eq!(server.copies().len(), 1);
     let script = &server.runs()[1];
     assert!(script.contains(&format!("'file:{STAGE}/azdrive'")));
     assert!(!script.contains("want_program 'azdrive' 'https://"));
@@ -313,14 +308,7 @@ fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_c
     let staged_dir = dir.path().join("azlin-stage.test");
     fs::create_dir(&staged_dir).unwrap();
     fs::write(staged_dir.join("azdrive"), b"drive program, a bit longer").unwrap();
-    let script = deliver_script_staged(
-        &list,
-        TRIPLE,
-        Mode::Apply,
-        &[("azlin-deliver".to_string(), format!("{STAGE}/azlin-deliver")), ("azdrive".to_string(), format!("{STAGE}/azdrive"))],
-    )
-    .unwrap()
-    .script;
+    let script = deliver_script_staged(&list, TRIPLE, Mode::Apply, &[("azdrive".to_string(), format!("{STAGE}/azdrive"))]).unwrap().script;
     // only the two functions that fetch and install, with the folders pointed at the test folder
     let start = script.find("fetch_program() {").unwrap();
     let end = script.find("want_unit() {").unwrap();
@@ -330,7 +318,7 @@ fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_c
         let program = format!("set -eu\nSUDO=''\nMODE=apply\nCHANGED=0\nMISSING=0\nDRIFT=0\nTMP=$(mktemp -d)\n{functions}want_program azdrive 'file:{}/azdrive' '{sha}'\necho \"CHANGED=$CHANGED\"\n", staged_dir.display());
         Command::new("sh").arg("-c").arg(program).output().unwrap()
     };
-    let good = run(&list[1].sha256);
+    let good = run(&list[0].sha256);
     assert_eq!(good.status.code(), Some(0), "{}", String::from_utf8_lossy(&good.stderr));
     assert!(String::from_utf8_lossy(&good.stdout).contains("CHANGED=1"));
     assert_eq!(fs::read(dir.path().join("bin/azdrive")).unwrap(), b"drive program, a bit longer");
@@ -343,7 +331,7 @@ fn on_a_real_shell_the_staged_file_is_installed_and_a_wrong_hash_ends_with_the_c
     // a staged file that is not there ends with its own error and not with a download
     let missing = Command::new("sh")
         .arg("-c")
-        .arg(format!("set -eu\nSUDO=''\nMODE=apply\nCHANGED=0\nMISSING=0\nDRIFT=0\nTMP=$(mktemp -d)\n{functions}want_program azdrive 'file:{}/nothing' '{}'\n", staged_dir.display(), list[1].sha256))
+        .arg(format!("set -eu\nSUDO=''\nMODE=apply\nCHANGED=0\nMISSING=0\nDRIFT=0\nTMP=$(mktemp -d)\n{functions}want_program azdrive 'file:{}/nothing' '{}'\n", staged_dir.display(), list[0].sha256))
         .output()
         .unwrap();
     assert_eq!(missing.status.code(), Some(22), "{}", String::from_utf8_lossy(&missing.stderr));
@@ -356,7 +344,8 @@ const CHECKED_IN_LIST: &str = include_str!("../../azlin-deliver/server-binaries.
 fn every_entry_of_the_checked_in_list_passes_the_check_of_the_app_and_installs_for_both_cpus() {
     let file: serde_json::Value = serde_json::from_str(CHECKED_IN_LIST).unwrap();
     let binaries: Vec<ServerBinary> = serde_json::from_value(file["binaries"].clone()).unwrap();
-    assert_eq!(binaries.len(), 4, "two programs, two CPUs");
+    assert_eq!(binaries.len(), 2, "one program, two CPUs");
+    assert!(binaries.iter().all(|b| b.name == "azdrive"), "azdrive is the only name of the program");
     for binary in &binaries {
         binary.check().unwrap_or_else(|e| panic!("{} {}: {e}", binary.name, binary.target));
     }

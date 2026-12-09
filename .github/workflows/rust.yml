@@ -1657,8 +1657,8 @@ jobs:
     # Azlin Workspace without libazul: the signing service for the Domain Connect links, the simulators (a DNS server, the
     # Cloudflare API, Domain Connect providers), the local stack over real sockets. On Linux the install of the mail server
     # runs twice against a real computer, the runner itself over SSH (azworkspace-vmtest), and the second run must change
-    # nothing. The same program then installs the two programs of the mail drive from the published list, from local files and
-    # with a changed file (the local path mode). The binaries of the signing service and of the simulators are kept as artifacts for Linux and macOS arm64.
+    # nothing. The same program then installs the program of the mail drive (azdrive, with its two users and two units) from the
+    # published list, from a local file and with a changed file (the local path mode). The binaries of the signing service and of the simulators are kept as artifacts for Linux and macOS arm64.
     name: AzWorkspace testbeds (${{ matrix.name }})
     needs: [content_state_lint, documentation_paths, clippy, check_crates]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
@@ -1713,7 +1713,7 @@ jobs:
           grep -q '"provider": "godaddy"' "$RUNNER_TEMP/local-stack.json"
           kill "$STACK"
 
-      - name: The install on a real computer, twice, and the programs of the mail drive (Linux)
+      - name: The install on a real computer, twice, and the program of the mail drive (Linux)
         if: runner.os == 'Linux'
         run: |
           set -eu

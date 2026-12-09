@@ -13,8 +13,9 @@
 //! step that changes the server, and the two states must be equal. Any difference is printed and
 //! the program ends with code 1.
 //!
-//! Then it installs the two programs of the mail drive (the `Deliver` step) four ways: from the
-//! published addresses, again after the programs were taken away, from files on this machine (the
+//! Then it installs the program of the mail drive (the `Deliver` step: the one file `azdrive`, the
+//! users `azlin-deliver` and `azlin-sync`, the folders and the two units) four ways: from the
+//! published address, again after the program was taken away, from a file on this machine (the
 //! local path mode: copied with scp to a stage folder that must be gone afterwards), and with a
 //! file that is not the one of its entry (refused before anything is sent). The server needs to
 //! reach the addresses of the list; `--skip-deliver` leaves this part out.
@@ -36,7 +37,7 @@ use azworkspace_core::{
     dns::Kind,
     dns_records::{mail_records, DkimKey, DmarcPolicy, MailSpec, Role},
     limits::Limits,
-    server_files::{chosen_binaries, ServerBinary, BIN_DIR, PROGRAMS},
+    server_files::{chosen_binaries, ServerBinary, BIN_DIR, DELIVER_UNIT, DELIVER_USER, PROGRAMS, SHARED_GROUP, SYNC_UNIT, SYNC_USER},
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_keys::generate_and_store,
     stalwart_plan::{triple_for, CheckState, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
@@ -174,14 +175,31 @@ fn published_list() -> Result<Vec<ServerBinary>, String> {
     serde_json::from_value(file["binaries"].clone()).map_err(|e| format!("the list of server programs: {e}"))
 }
 
-/// What is on the server of the programs: the files, the units and the stage folders in `/tmp`.
+/// What is on the server of the program: the file, the units, the users, the folders and the stage
+/// folders in `/tmp`.
 struct ServerPrograms {
     /// `(name, sha256)` of every program that is installed.
     installed: Vec<(String, String)>,
     /// The names of the units that are there.
     units: Vec<String>,
+    /// The users that are there and members of the shared group.
+    members: Vec<String>,
+    /// `<path> <mode> <owner>:<group>` of the folders of the contract that are there.
+    folders: Vec<String>,
     /// `/tmp/azlin-stage.*` folders.
     stages: Vec<String>,
+}
+
+/// The folders of the contract with their mode and owner (section 1).
+fn expected_folders() -> Vec<String> {
+    vec![
+        "/etc/azlin 755 root:root".to_string(),
+        "/var/lib/azlin 755 root:root".to_string(),
+        format!("/etc/azlin/mailboxes 700 {DELIVER_USER}:{DELIVER_USER}"),
+        format!("/var/lib/azlin/state 700 {DELIVER_USER}:{DELIVER_USER}"),
+        format!("/var/lib/azlin/spool 2770 {DELIVER_USER}:{SHARED_GROUP}"),
+        format!("/var/lib/azlin/sync 700 {SYNC_USER}:{SYNC_USER}"),
+    ]
 }
 
 fn look_at_programs(ssh: &dyn SshTransport, target: &Target) -> Result<ServerPrograms, String> {
@@ -189,15 +207,27 @@ fn look_at_programs(ssh: &dyn SshTransport, target: &Target) -> Result<ServerPro
         r#"SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo -n"
 for p in {names}; do
   if $SUDO test -f "{BIN_DIR}/$p"; then echo "PROGRAM=$p $($SUDO sha256sum "{BIN_DIR}/$p" | awk '{{ print $1 }}')"; fi
-  if test -f "/etc/systemd/system/$p.service"; then echo "UNIT=$p"; fi
+done
+for u in {units}; do
+  if test -f "/etc/systemd/system/$u.service"; then echo "UNIT=$u"; fi
+done
+for u in {users}; do
+  if id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx {group}; then echo "MEMBER=$u"; fi
+done
+for d in {folders}; do
+  if $SUDO test -d "$d"; then echo "FOLDER=$d $($SUDO stat -c '%a %U:%G' "$d")"; fi
 done
 for d in /tmp/azlin-stage.*; do if [ -e "$d" ]; then echo "STAGE=$d"; fi; done
 true
 "#,
-        names = PROGRAMS.join(" ")
+        names = PROGRAMS.join(" "),
+        units = [DELIVER_UNIT, SYNC_UNIT].join(" "),
+        users = [DELIVER_USER, SYNC_USER].join(" "),
+        group = SHARED_GROUP,
+        folders = expected_folders().iter().filter_map(|f| f.split(' ').next()).collect::<Vec<_>>().join(" "),
     );
     let output = ssh.run(target, &script, Duration::from_secs(60)).map_err(|w| format!("look at the programs: {w}"))?;
-    let mut found = ServerPrograms { installed: Vec::new(), units: Vec::new(), stages: Vec::new() };
+    let mut found = ServerPrograms { installed: Vec::new(), units: Vec::new(), members: Vec::new(), folders: Vec::new(), stages: Vec::new() };
     for line in output.stdout.lines() {
         if let Some(rest) = line.strip_prefix("PROGRAM=") {
             if let Some((name, hash)) = rest.split_once(' ') {
@@ -205,6 +235,10 @@ true
             }
         } else if let Some(unit) = line.strip_prefix("UNIT=") {
             found.units.push(unit.trim().to_string());
+        } else if let Some(user) = line.strip_prefix("MEMBER=") {
+            found.members.push(user.trim().to_string());
+        } else if let Some(folder) = line.strip_prefix("FOLDER=") {
+            found.folders.push(folder.trim().to_string());
         } else if let Some(stage) = line.strip_prefix("STAGE=") {
             found.stages.push(stage.trim().to_string());
         }
@@ -379,7 +413,8 @@ fn deliver(ssh: &dyn SshTransport, target: &Target, limits: &Limits, work: &Path
     let triple = triple_for(arch).map_err(|w| format!("deliver: {w}"))?;
     let list = published_list()?;
     let wanted: Vec<(String, String)> = chosen_binaries(&list, triple).map_err(|w| format!("deliver: {w}"))?.iter().map(|b| (b.name.clone(), b.sha256.to_ascii_lowercase())).collect();
-    let programs_ok = |found: &ServerPrograms| wanted.iter().all(|w| found.installed.contains(w)) && PROGRAMS.iter().all(|p| found.units.iter().any(|u| u == p));
+    let programs_ok = |found: &ServerPrograms| wanted.iter().all(|w| found.installed.contains(w)) && [DELIVER_UNIT, SYNC_UNIT].iter().all(|u| found.units.iter().any(|f| f == u));
+    let layout_ok = |found: &ServerPrograms| [DELIVER_USER, SYNC_USER].iter().all(|u| found.members.iter().any(|m| m == u)) && expected_folders().iter().all(|f| found.folders.contains(f));
     let mut v = Verdict { ok: true };
 
     println!("--- the programs of the mail drive, from the addresses of the list ({triple})");
@@ -389,7 +424,8 @@ fn deliver(ssh: &dyn SshTransport, target: &Target, limits: &Limits, work: &Path
     let done = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver from the addresses: {w}"))?;
     v.say(done == StepState::Changed, format!("the install from the addresses: {done:?}"));
     let found = look_at_programs(ssh, target)?;
-    v.say(programs_ok(&found), "both programs are on the server with the pinned hashes and have their units");
+    v.say(programs_ok(&found), "the program is on the server with the pinned hash and both units are there");
+    v.say(layout_ok(&found), format!("the users {DELIVER_USER} and {SYNC_USER} are in the group {SHARED_GROUP} and the folders have the modes and owners of the contract ({:?}, members {:?})", found.folders, found.members));
     v.say(found.stages.is_empty(), format!("no stage folder is made when there is no local file ({:?})", found.stages));
     let look = check_deliver(ssh, target, &list, triple, limits).map_err(|w| format!("deliver, look: {w}"))?;
     v.say(look.is_unchanged(), format!("after the install the look says {:?}", look.state));
@@ -402,7 +438,7 @@ fn deliver(ssh: &dyn SshTransport, target: &Target, limits: &Limits, work: &Path
     v.say(!look.is_unchanged(), format!("with the programs gone the look says {:?} {:?}", look.state, look.missing));
     let done = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver, reinstall: {w}"))?;
     v.say(done == StepState::Changed, format!("the reinstall: {done:?}"));
-    v.say(programs_ok(&look_at_programs(ssh, target)?), "both programs are back with the pinned hashes");
+    v.say(programs_ok(&look_at_programs(ssh, target)?), "the program and both units are back with the pinned hash");
 
     println!("--- the programs from files on this machine (local path mode)");
     let local_dir = work.join("programs");
@@ -411,7 +447,7 @@ fn deliver(ssh: &dyn SshTransport, target: &Target, limits: &Limits, work: &Path
     let first = apply_deliver(ssh, target, &local, triple, &local_dir, limits).map_err(|w| format!("deliver from local files: {w}"))?;
     v.say(first == StepState::Changed, format!("the install from local files: {first:?}"));
     let found = look_at_programs(ssh, target)?;
-    v.say(programs_ok(&found), "both programs are on the server with the pinned hashes");
+    v.say(programs_ok(&found), "the program is on the server with the pinned hash");
     v.say(found.stages.is_empty(), format!("the stage folder is gone ({:?})", found.stages));
     let look = check_deliver(ssh, target, &local, triple, limits).map_err(|w| format!("deliver, look at local files: {w}"))?;
     v.say(look.is_unchanged(), format!("a look at a list of local files needs no file and says {:?}", look.state));
@@ -443,7 +479,13 @@ fn deliver(ssh: &dyn SshTransport, target: &Target, limits: &Limits, work: &Path
     let done = apply_deliver(ssh, target, &both, triple, &local_dir, limits).map_err(|w| format!("deliver with both: {w}"))?;
     v.say(done == StepState::Changed, format!("the install with both set: {done:?}"));
     let found = look_at_programs(ssh, target)?;
-    v.say(programs_ok(&found) && found.stages.is_empty(), "both programs are on the server and the stage folder is gone");
+    v.say(programs_ok(&found) && found.stages.is_empty(), "the program is on the server and the stage folder is gone");
+    println!("--- the two units");
+    let verify = ssh
+        .run(target, &format!("SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n$SUDO systemd-analyze verify /etc/systemd/system/{DELIVER_UNIT}.service /etc/systemd/system/{SYNC_UNIT}.service 2>&1\necho EXIT=$?\n"), Duration::from_secs(60))
+        .map_err(|w| format!("systemd-analyze verify: {w}"))?;
+    let exit = verify.stdout.lines().rev().find_map(|l| l.strip_prefix("EXIT=")).unwrap_or("?").trim().to_string();
+    v.say(exit == "0", format!("both unit files pass systemd-analyze verify (exit {exit}): {}", verify.stdout.lines().filter(|l| !l.starts_with("EXIT=")).collect::<Vec<_>>().join(" | ")));
     Ok(v.ok)
 }
 

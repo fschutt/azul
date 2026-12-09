@@ -155,13 +155,15 @@ pub enum StepId {
     Firewall,
     /// Look whether it all works, and read the DKIM keys the server made.
     Verify,
-    /// Install `azlin-deliver` and `azdrive` (mail to the drive) with pinned checksums. The units are
-    /// installed and not started.
+    /// Install `azdrive` (mail to the drive: one program, two sides) with a pinned checksum, the
+    /// users `azlin-deliver` and `azlin-sync`, and the two units. The units are installed and not
+    /// started.
     Deliver,
     /// Write the DNS records of the domain through a DNS writer (Cloudflare, Domain Connect, or rows to copy). Not a script
     /// on the server: the rows are read back from the zone's own name servers.
     Names,
-    /// Write the link to the drive on the server (`/etc/azlin/drive.json`) and start the two units.
+    /// Write the link to the drive (`/etc/azlin/drive.json`) and the public drop key
+    /// (`/etc/azlin/drop.json`) on the server, and start the two units.
     Drive,
     /// Write the rules of the mail sync (`/etc/azlin/rules.json`).
     SyncRule,
@@ -988,8 +990,8 @@ pub fn mailbox_script(plan: &str) -> Option<String> {
 }
 
 /// The same script, and when the mailbox is accepted it also writes the password into its file for
-/// `azlin-deliver` (`/etc/azlin/mailboxes/<address>.secret`, owner `azlin`, mode 0600), if the user
-/// `azlin` is on the server. `typed` is the password the user typed; without it the server's own
+/// the deliver side of `azdrive` (`/etc/azlin/mailboxes/<address>.secret`, owner `azlin-deliver`,
+/// mode 0600), if that user is on the server. `typed` is the password the user typed; without it the server's own
 /// password is written. `None` when the plan or the address is not safe to write into a script.
 #[must_use]
 pub fn mailbox_script_for(plan: &str, address: &str, typed: Option<&Secret>) -> Option<String> {

@@ -33,7 +33,7 @@ pub const MAIL_SETTINGS_MAX_BYTES: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MailMode {
-    /// `azlin-deliver` puts the mail into the team drive. AzMail reads it there and sends through the server.
+    /// The deliver side of `azdrive` puts the mail into the team drive. AzMail reads it there and sends through the server.
     Drive,
     /// AzMail reads the mail from the server (IMAP) and sends through it.
     Server,

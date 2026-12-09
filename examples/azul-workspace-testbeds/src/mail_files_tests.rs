@@ -1,15 +1,15 @@
-//! The files the app writes for the two programs on the server, read with the programs' own types.
-//! The core crate does not depend on `azlin-deliver` or `azdrive`; a field that drifts between the
-//! writer and the reader fails here, and not on a customer's server.
+//! The files the app writes for the two sides of the program on the server, read with the
+//! program's own types. The core crate does not depend on `azlin-deliver` or `azdrive`; a field
+//! that drifts between the writer and the reader fails here, and not on a customer's server.
 
 use std::{fs, path::PathBuf};
 
 use azdrive_cli::link::DriveLink as AzdriveLink;
-use azlin_deliver::{link::load_drop, rules::Rules as DeliverRules};
+use azlin_deliver::{dropfile::load_drop, rules::Rules as DeliverRules};
 use azlin_drop::{DropPublic, DropPublicRecord, DropSecret, OsEntropy};
 use azworkspace_core::{
     limits::Limits,
-    server_files::{credentials_script, deliver_script, Backlog, DriveCredentials, DriveLink, DropKey, MailboxRule, Rules, ServerBinary, CREDENTIALS_FILE},
+    server_files::{credentials_script, deliver_script, Backlog, DriveCredentials, DriveLink, DropFile, DropKey, MailboxRule, Rules, ServerBinary, CREDENTIALS_FILE},
     stalwart_plan::{Mode, Secret},
 };
 
@@ -18,9 +18,13 @@ fn drop_public() -> DropPublic {
     public
 }
 
-fn drive_link(public: &DropPublic) -> DriveLink {
+fn drive_link() -> DriveLink {
+    DriveLink::new("d_1234", "https://s3.example.org", "auto", "azlin-team")
+}
+
+fn drop_file(public: &DropPublic) -> DropFile {
     let record = DropPublicRecord::of(public);
-    DriveLink::new("d_1234", "https://s3.example.org", "auto", "azlin-team", DropKey { suite: record.suite, key_id: record.key_id, public: record.public })
+    DropFile::new("d_1234", DropKey { suite: record.suite, key_id: record.key_id, public: record.public })
 }
 
 #[test]
@@ -75,18 +79,19 @@ fn a_rule_file_with_no_mailbox_is_read_too() {
 }
 
 #[test]
-fn the_drive_link_the_app_writes_is_read_by_both_programs() {
+fn the_two_files_of_the_drive_are_each_read_by_their_own_side_of_the_program() {
     let public = drop_public();
-    let link = drive_link(&public);
-    let text = link.text(&Limits::default()).unwrap();
+    let link = drive_link();
+    let link_text = link.text(&Limits::default()).unwrap();
+    let drop_text = drop_file(&public).text(&Limits::default()).unwrap();
 
-    // azlin-deliver reads the drop key and finds the key the app wrote
-    let key = load_drop(text.as_bytes()).unwrap();
+    // azdrive deliver reads the drop key out of drop.json and finds the key the app wrote
+    let key = load_drop(drop_text.as_bytes()).unwrap();
     assert_eq!(key.key_id_hex(), public.key_id_hex());
     assert_eq!(key.suite(), public.suite());
 
-    // azdrive reads the rest
-    let theirs = AzdriveLink::parse(text.as_bytes()).unwrap();
+    // azdrive sync reads the rest out of drive.json
+    let theirs = AzdriveLink::parse(link_text.as_bytes()).unwrap();
     assert_eq!(theirs.endpoint, link.endpoint);
     assert_eq!(theirs.bucket, link.bucket);
     assert_eq!(theirs.region, link.region);
@@ -94,28 +99,31 @@ fn the_drive_link_the_app_writes_is_read_by_both_programs() {
     assert_eq!(theirs.path_style, link.path_style);
     assert_eq!(theirs.credentials_file.as_deref(), Some(CREDENTIALS_FILE));
     assert!(theirs.credentials.is_none(), "the file the app writes holds no secret");
+
+    // each side is given only its own file: drive.json has no drop key, drop.json has no endpoint
+    assert!(!link_text.contains("key_id") && !link_text.contains("\"drop\""), "{link_text}");
+    assert!(!drop_text.contains("endpoint") && !drop_text.contains("bucket") && !drop_text.contains("credentials"), "{drop_text}");
+    // a drive.json is no drop file and a drop.json is no drive link
+    let refused = load_drop(link_text.as_bytes()).err().unwrap_or_default();
+    assert!(refused.starts_with("drop-file-bad"), "{refused}");
+    assert!(AzdriveLink::parse(drop_text.as_bytes()).is_err());
 }
 
 #[test]
-fn after_a_change_of_the_drive_key_the_new_record_makes_a_new_file_that_both_programs_read() {
+fn after_a_change_of_the_drive_key_only_the_drop_file_changes_and_both_sides_still_read_theirs() {
     let old = drop_public();
     let new = drop_public();
     assert_ne!(old.key_id_hex(), new.key_id_hex());
     let limits = Limits::default();
-    let old_text = drive_link(&old).text(&limits).unwrap();
-    let new_text = drive_link(&new).text(&limits).unwrap();
+    let old_text = drop_file(&old).text(&limits).unwrap();
+    let new_text = drop_file(&new).text(&limits).unwrap();
     assert_ne!(old_text, new_text, "a look at the Drive step sees the file differ");
-    // only the drop member differs: the rest of the link is the same
-    let strip = |text: &str| -> serde_json::Value {
-        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
-        value.as_object_mut().unwrap().remove("drop");
-        value
-    };
-    assert_eq!(strip(&old_text), strip(&new_text));
     assert_eq!(load_drop(new_text.as_bytes()).unwrap().key_id_hex(), new.key_id_hex());
-    assert!(AzdriveLink::parse(new_text.as_bytes()).is_ok());
+    // drive.json does not name the key, so the sync side's file is the same before and after
+    assert_eq!(drive_link().text(&limits).unwrap(), drive_link().text(&limits).unwrap());
+    assert!(AzdriveLink::parse(drive_link().text(&limits).unwrap().as_bytes()).is_ok());
     // the check script of the step carries the text it compares with
-    let script = azworkspace_core::server_files::drive_script(&drive_link(&new), None, 1_800_000_000, Mode::Check, &limits).unwrap();
+    let script = azworkspace_core::server_files::drive_script(&drive_link(), &drop_file(&new), None, 1_800_000_000, Mode::Check, &limits).unwrap();
     assert!(script.script.contains(&new.key_id_hex()));
     assert!(!script.script.contains(&old.key_id_hex()));
 }
@@ -146,8 +154,7 @@ fn the_credential_file_is_read_by_azdrive_with_its_expiry_and_a_late_clock_is_re
 
     let path = temp_file("credentials.json");
     fs::write(&path, &text).unwrap();
-    let public = drop_public();
-    let drive = drive_link(&public).text(&Limits::default()).unwrap();
+    let drive = drive_link().text(&Limits::default()).unwrap();
     let mut theirs = AzdriveLink::parse(drive.as_bytes()).unwrap();
     theirs.credentials_file = Some(path.to_string_lossy().into_owned());
 
@@ -159,18 +166,16 @@ fn the_credential_file_is_read_by_azdrive_with_its_expiry_and_a_late_clock_is_re
 }
 
 #[test]
-fn the_server_binaries_the_programs_list_are_read_by_the_app_and_installable_once_published() {
+fn the_server_binaries_the_program_lists_are_read_by_the_app_and_installable_once_published() {
     let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../azlin-deliver/server-binaries.json")).unwrap();
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(file["version"], 1);
     let binaries: Vec<ServerBinary> = serde_json::from_value(file["binaries"].clone()).unwrap();
-    assert_eq!(binaries.len(), 4, "two programs, two CPUs");
-    for name in ["azlin-deliver", "azdrive"] {
-        for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
-            let one = binaries.iter().find(|b| b.name == name && b.target == target).unwrap_or_else(|| panic!("{name} {target}"));
-            assert_eq!(one.sha256.len(), 64, "{name} {target}");
-            assert!(one.size > 0);
-        }
+    assert_eq!(binaries.len(), 2, "one program, two CPUs");
+    for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+        let one = binaries.iter().find(|b| b.name == "azdrive" && b.target == target).unwrap_or_else(|| panic!("azdrive {target}"));
+        assert_eq!(one.sha256.len(), 64, "azdrive {target}");
+        assert!(one.size > 0);
     }
     // an unpublished list has no address: the step refuses it by field. A published list has real addresses and both CPUs install.
     for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
@@ -179,9 +184,7 @@ fn the_server_binaries_the_programs_list_are_read_by_the_app_and_installable_onc
             assert!(result.unwrap_err().to_string().contains("url"), "{target}");
         } else {
             let script = result.unwrap_or_else(|e| panic!("{target}: {e}"));
-            for name in ["azlin-deliver", "azdrive"] {
-                assert!(script.script.contains(name), "{target}: {name}");
-            }
+            assert!(script.script.contains("want_unit azlin-deliver deliver 'azdrive'") && script.script.contains("want_unit azlin-sync sync 'azdrive'"), "{target}");
             assert!(binaries.iter().filter(|b| b.target == target).all(|b| b.url.starts_with("https://") && script.script.contains(&b.sha256)), "{target}");
         }
     }
