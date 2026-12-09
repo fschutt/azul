@@ -28,7 +28,7 @@ azul-storage = { path = "../azul-storage" }
 # in the tree already (azcloud-kit, azul-pay).
 azlin-contract = { path = "../azlin-contract" }
 # In Cargo.lock (AzSheets, AzPasswordManager, AzERP): the one CSV reader (`csv` module).
-csv = "1.4"
+csv = { version = "1.4", optional = true }
 # No link mode here: the `azul` feature below adds link-dynamic; `look` alone leaves it to the
 # app's own azul dependency (AzMeet links statically on android / ios).
 azul = { path = "../../dll", package = "azul-dll", default-features = false, optional = true }
@@ -36,16 +36,16 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, opt
 # Then `ui::app_config` registers it and the About rows credit it.
 azul-icons-haiku = { path = "../azul-icons-haiku", optional = true }
 # The facts about an Office file that comes in (a refusal, what the app does not keep); `office` says them in words.
-azul-office-core = { path = "../azul-office-core" }
+azul-office-core = { path = "../azul-office-core", optional = true }
 # What azul-pim knows to say (a repeat rule's words, `l10n::t_said`): in the tree, as chrono
 # (the version and features azul-pim builds it with). No new crates.
-azul-pim = { path = "../azul-pim" }
+azul-pim = { path = "../azul-pim", optional = true }
 # The On-device AI page (ai_page.rs, feature `azul`): the model store and its page model. Plain Rust, no azul types.
 azul-localai = { path = "../azul-localai", optional = true }
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"], optional = true }
 # The localization checks every app's test runs (`l10n_check`: the resources parse). No new
 # crate: azul-layout's Fluent parser, 0.12.0 in Cargo.lock (no build.rs, no proc-macro).
-fluent-syntax = { version = "0.12", default-features = false }
+fluent-syntax = { version = "0.12", default-features = false, optional = true }
 # The roots the shared config's `trust` section names, as certificates (feature `trust`):
 # azul's own TrustRoots, for a process without libazul (the Azlin Bridge, the command line).
 azul-core = { path = "../../core", default-features = false, features = ["std", "tls-roots"], optional = true }
@@ -62,11 +62,16 @@ minisign-verify = "0.2"
 sysinfo = { version = "0.38", default-features = false, features = ["system"], optional = true }
 
 [features]
-default = []
+# `app` is the app skeleton: the file jobs, the CSV reader, the localization checks and the words of
+# the Office and calendar files, with the crates they need. A program that wants only the shared config
+# (`azlin_config`, `anchors`, `data`, `phrase`, `args`) turns it off with `default-features = false`.
+# azcloud-kit and the command line `azdrive` do, and so link none of those crates.
+default = ["app"]
+app = ["dep:azul-office-core", "dep:azul-pim", "dep:csv", "dep:chrono", "dep:fluent-syntax"]
 # The settings page's look (Outlook's Options dialog in pieces) and the small
 # DOM pieces, on azul without a link mode: for an app that draws its settings
 # itself and links azul its own way (AzMeet).
-look = ["dep:azul"]
+look = ["app", "dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
 azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "azul-storage/azul", "dep:sysinfo"]

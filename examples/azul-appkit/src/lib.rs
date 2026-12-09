@@ -123,10 +123,12 @@ pub mod client_health;
 pub mod command_bar_rules;
 pub mod command_line_rules;
 pub mod css;
+#[cfg(feature = "app")]
 pub mod csv;
 pub mod data;
 pub mod docs;
 pub mod edit_line_rules;
+#[cfg(feature = "app")]
 pub mod files;
 pub mod find;
 pub mod flow_rules;
@@ -135,6 +137,7 @@ pub mod history;
 pub mod icons;
 pub mod job;
 pub mod insets;
+#[cfg(feature = "app")]
 pub mod l10n_check;
 pub mod migrate;
 pub mod notice_rules;
@@ -150,11 +153,11 @@ pub mod size_class_rules;
 pub mod tool_groups;
 pub mod update;
 pub mod window_place;
-#[cfg(test)]
+#[cfg(all(test, feature = "app"))]
 mod l10n_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "app"))]
 mod danger_ink_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "app"))]
 mod icon_names_test;
 #[cfg(all(test, feature = "azul"))]
 mod l10n_switch_tests;
@@ -227,6 +230,7 @@ pub mod ui;
 pub use about::AboutInfo;
 pub use args::{AppArgs, AppSpec, ModePref, Theme};
 pub use azlin_config::AzlinConfig;
+#[cfg(feature = "app")]
 pub use files::{FileJob, FileOutcome};
 pub use history::UndoHistory;
 pub use settings::AppSettings;
