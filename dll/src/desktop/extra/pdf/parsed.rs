@@ -433,7 +433,7 @@ impl ParsedPdf {
 
 #[cfg(feature = "pdf")]
 mod engine {
-    use printpdf::{PdfDocument, PdfParseOptions, PdfToSvgOptions, PdfWarnMsg};
+    use printpdf::{PdfDocument, PdfParseErrorSeverity, PdfParseOptions, PdfToSvgOptions, PdfWarnMsg};
 
     use super::{Inner, PdfPageSize};
 
@@ -447,7 +447,13 @@ mod engine {
     pub(super) fn parse(bytes: &[u8]) -> Inner {
         let mut warnings: Vec<PdfWarnMsg> = Vec::new();
         let parsed = PdfDocument::parse(bytes, &PdfParseOptions::default(), &mut warnings);
-        let warnings = warnings.iter().map(warning_line).collect();
+        // `get_warnings` says what the parser skipped or guessed: its progress notes (severity Info, such as "Found font data") are
+        // not part of it. An app that counts them said "2 parts of the file were skipped" about a clean file.
+        let warnings = warnings
+            .iter()
+            .filter(|w| w.severity != PdfParseErrorSeverity::Info)
+            .map(warning_line)
+            .collect();
         match parsed {
             Ok(doc) => Inner {
                 bytes: bytes.to_vec(),
