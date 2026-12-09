@@ -7,13 +7,15 @@
 use core::ffi::c_int;
 use core::mem::{align_of, offset_of, size_of};
 
-use azul_core::json::OptionI64;
+use azul_core::{json::OptionI64, refany::OptionRefAny};
 use azul_css::{
     corety::{OptionString, OptionU64},
     AzString, StringVec, U8Vec,
 };
 
+use crate::callbacks::*;
 use crate::types::*;
+use crate::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
 
 /// The layout C gives a struct whose fields have these (size, alignment), in order: the size, the
 /// alignment and the offset of each field.
@@ -131,6 +133,13 @@ struct_layout!(storage_verify_report, StorageVerifyReport { checked: u64, mismat
 struct_layout!(storage_remove_report, StorageRemoveReport { removed: u64, failed: StringVec });
 struct_layout!(storage_get_report, StorageGetReport { path: AzString, local_path: AzString, bytes: u64 });
 struct_layout!(storage_progress, StorageProgress { path: AzString, done: u64, total: OptionU64 });
+struct_layout!(storage_list_request, StorageListRequest { prefix: AzString, delimiter: OptionString, continuation: OptionString, max_keys: u32, refresh: bool });
+struct_layout!(storage_get_range, StorageGetRange { path: AzString, start: u64, end: OptionU64 });
+struct_layout!(storage_drive_put, StorageDrivePut { path: AzString, data: U8Vec });
+struct_layout!(storage_drive_put_file, StorageDrivePutFile { path: AzString, local_path: AzString });
+struct_layout!(storage_drive_put_if, StorageDrivePutIf { path: AzString, data: U8Vec, create_only: bool, if_match: OptionString });
+struct_layout!(storage_copy, StorageCopy { from: AzString, to: AzString });
+struct_layout!(storage_drive_callback, StorageDriveCallback { cb: StorageDriveCallbackType, ctx: OptionRefAny });
 
 // ---- enums without data ----------------------------------------------------------------------
 
@@ -152,6 +161,29 @@ tagged_layout!(
     StorageSyncEvent,
     [of!(StorageSyncPlan), of!(StorageTransferStart), of!(StorageTransferEnd)]
 );
+tagged_layout!(
+    storage_drive_request,
+    StorageDriveRequest,
+    [
+        of!(StorageListRequest),
+        of!(AzString),
+        of!(StorageGetRange),
+        of!(StorageDrivePut),
+        of!(AzString),
+        of!(AzString),
+        of!(StorageDrivePutFile),
+        of!(StorageDrivePutIf),
+        of!(StorageCopy),
+        of!(StorageCopy),
+        of!(AzString),
+        of!(AzString)
+    ]
+);
+tagged_layout!(
+    storage_drive_reply,
+    StorageDriveReply,
+    [of!(StorageListPage), of!(U8Vec), (0, 1), of!(StorageObjectInfo), of!(SyncError), (0, 1)]
+);
 tagged_layout!(result_void, ResultVoidSyncError, [(0, 1), of!(SyncError)]);
 tagged_layout!(result_object_info, ResultStorageObjectInfoSyncError, [of!(StorageObjectInfo), of!(SyncError)]);
 tagged_layout!(result_bytes, ResultStorageBytesSyncError, [of!(StorageBytes), of!(SyncError)]);
@@ -169,3 +201,11 @@ tagged_layout!(option_pause, OptionStoragePause, [(0, 1), of!(StoragePause)]);
 tagged_layout!(option_mass_delete, OptionStorageMassDelete, [(0, 1), of!(StorageMassDelete)]);
 tagged_layout!(option_sync_report, OptionStorageSyncReport, [(0, 1), of!(StorageSyncReport)]);
 tagged_layout!(option_sync_event_result, OptionStorageSyncEventResult, [(0, 1), of!(StorageSyncEventResult)]);
+
+// The six handles are a pointer and a flag, the same two fields as `Db` and `IrohEndpoint`.
+struct_layout!(client_handle, SyncClient { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(drive_handle, StorageDrive { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(space_handle, StorageSpace { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(log_handle, StorageLog { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(folder_handle, SyncFolder { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(cancel_handle, StorageCancel { ptr: *mut core::ffi::c_void, run_destructor: bool });

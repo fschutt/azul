@@ -10,10 +10,9 @@ use azul_storage::{
 };
 
 use crate::{
-    handle::handle,
     limits,
     seams::Seams,
-    space::StorageSpace,
+    handles::{StorageDrive, StorageSpace},
     types::{StorageRetryPolicy, StorageS3Config, SyncError, SyncErrorKind},
 };
 
@@ -22,15 +21,6 @@ pub(crate) struct DriveInner {
     pub(crate) seams: Seams,
 }
 
-handle!(
-    /// A place bytes live in: a folder (`local`), an S3-compatible bucket (`s3`), a part of
-    /// another drive (`scoped`), or a drive that retries (`with_retries`). A space is made from a
-    /// drive with `space`.
-    StorageDrive,
-    DriveInner
-);
-
-azul_css::impl_result!(StorageDrive, SyncError, ResultStorageDriveSyncError, copy = false, clone = false, [Debug, Clone]);
 
 impl StorageDrive {
     /// A drive over an engine drive. For the host's own glue.

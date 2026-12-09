@@ -1,53 +1,36 @@
-//! The handle: `{ ptr, run_destructor }` over a reference-counted engine value.
+//! What the six handles share: the reference count behind `ptr`, and the helper methods.
 //!
-//! A clone shares the value. The last drop frees it. A default handle holds nothing and every
-//! call on it answers an error, so a handle that was not made is never a crash. This is the
-//! shape of `Db` in libazul.
+//! The handles themselves are in `handles.rs`.
 
-/// Defines a handle type over `$inner`.
-macro_rules! handle {
-    ($(#[$meta:meta])* $name:ident, $inner:ty) => {
-        $(#[$meta])*
-        #[repr(C)]
-        #[derive(Debug)]
-        pub struct $name {
-            /// The engine value, as an `Arc` turned into a pointer. Null for a default handle.
-            pub ptr: *mut core::ffi::c_void,
-            /// Whether dropping this handle gives up its share of the value.
-            pub run_destructor: bool,
-        }
+use std::sync::Arc;
 
-        // The engine value is only used through `&self` and keeps its own locks.
-        unsafe impl Send for $name {}
-        unsafe impl Sync for $name {}
+/// One more share of the `Arc<T>` that `ptr` came from. A null `ptr` does nothing.
+///
+/// # Safety
+///
+/// `ptr` is null, or a live `Arc<T>` made by `Arc::into_raw` that the caller keeps alive.
+pub(crate) unsafe fn clone_share<T>(ptr: *mut core::ffi::c_void) {
+    if !ptr.is_null() {
+        // SAFETY: the caller keeps the `Arc<T>` alive.
+        unsafe { Arc::increment_strong_count(ptr as *const T) };
+    }
+}
 
-        impl Clone for $name {
-            fn clone(&self) -> Self {
-                if !self.ptr.is_null() {
-                    // SAFETY: `ptr` came from `Arc::into_raw` and this handle still owns a share.
-                    unsafe { std::sync::Arc::increment_strong_count(self.ptr as *const $inner) };
-                }
-                $name { ptr: self.ptr, run_destructor: !self.ptr.is_null() }
-            }
-        }
+/// Gives up one share of the `Arc<T>` that `ptr` came from. A null `ptr` does nothing.
+///
+/// # Safety
+///
+/// `ptr` is null, or a live `Arc<T>` of which the caller owns one share.
+pub(crate) unsafe fn drop_share<T>(ptr: *mut core::ffi::c_void) {
+    if !ptr.is_null() {
+        // SAFETY: the caller owns the share that is given up.
+        unsafe { Arc::decrement_strong_count(ptr as *const T) };
+    }
+}
 
-        impl Default for $name {
-            fn default() -> Self {
-                $name { ptr: core::ptr::null_mut(), run_destructor: false }
-            }
-        }
-
-        impl Drop for $name {
-            fn drop(&mut self) {
-                if self.run_destructor && !self.ptr.is_null() {
-                    // SAFETY: balances the `into_raw` or the increment that made this share.
-                    unsafe { std::sync::Arc::decrement_strong_count(self.ptr as *const $inner) };
-                }
-                self.ptr = core::ptr::null_mut();
-                self.run_destructor = false;
-            }
-        }
-
+/// The helper methods of a handle over `$inner`: `wrap`, `inner`, `share`, `is_empty`.
+macro_rules! handle_helpers {
+    ($name:ident, $inner:ty) => {
         impl $name {
             /// A handle that owns `inner`.
             #[allow(dead_code)]
@@ -90,4 +73,4 @@ macro_rules! handle {
     };
 }
 
-pub(crate) use handle;
+pub(crate) use handle_helpers;

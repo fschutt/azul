@@ -579,6 +579,13 @@ const OTHERS: &[(&str, &str)] = &[
          place of its own, and no drive below it",
     ),
     (
+        "CallbackDrive",
+        "the custom drive of the Sync SDK (`azul-storage-sdk`): the files are the host program's, reached by one \
+         callback - a place of its own, and no drive below it. What the host leaves unanswered falls to the \
+         defaults built on the six required calls, except a conditional write, which the host answers or the \
+         call is refused as unsupported",
+    ),
+    (
         "NoDriveBelow",
         "the drive below an Azlin drive's bytes (azcloud-kit's `AzlinDrive`): none - the bucket changes \
          with the credentials - so a method its store did not write is refused, by the six required \

@@ -1,10 +1,7 @@
 //! The one error of the SDK: how the engine's errors become a `SyncError`.
 
-use azcloud_kit::error::CloudError;
 use azul_core::json::OptionI64;
 use azul_css::{AzString, corety::OptionString};
-use azul_storage::verbs::{OpsError, OpsErrorKind};
-use azul_storage::DriveError;
 
 use crate::types::{SyncError, SyncErrorKind};
 
@@ -36,6 +33,15 @@ impl SyncError {
         SyncError::new(SyncErrorKind::Unsupported, format!("{what} is not supported yet"))
     }
 
+    /// The error of a library built without the storage module.
+    #[must_use]
+    pub fn no_engine() -> SyncError {
+        SyncError::new(
+            SyncErrorKind::Unsupported,
+            "this library was built without the storage module",
+        )
+    }
+
     /// A size or a count over its cap. The message names the cap.
     #[must_use]
     pub fn limit(message: impl Into<String>) -> SyncError {
@@ -57,78 +63,89 @@ impl std::fmt::Display for SyncError {
 
 impl std::error::Error for SyncError {}
 
-fn kind_of_ops(kind: OpsErrorKind) -> SyncErrorKind {
-    match kind {
-        OpsErrorKind::Usage => SyncErrorKind::InvalidName,
-        OpsErrorKind::TryLater => SyncErrorKind::Transport,
-        OpsErrorKind::Denied => SyncErrorKind::Denied,
-        OpsErrorKind::NotFound => SyncErrorKind::NotFound,
-        OpsErrorKind::Conflict => SyncErrorKind::Conflict,
-        OpsErrorKind::StorageFull => SyncErrorKind::Service,
-        OpsErrorKind::Unsupported => SyncErrorKind::Unsupported,
-        OpsErrorKind::Io => SyncErrorKind::Io,
-        OpsErrorKind::Cancelled => SyncErrorKind::Cancelled,
-        OpsErrorKind::Integrity => SyncErrorKind::Corrupt,
-        OpsErrorKind::Limit => SyncErrorKind::LimitExceeded,
-        OpsErrorKind::Other => SyncErrorKind::Other,
-    }
-}
+#[cfg(feature = "engine")]
+mod engine {
+    use azcloud_kit::error::CloudError;
+    use azul_css::AzString;
+    use azul_storage::verbs::{OpsError, OpsErrorKind};
+    use azul_storage::DriveError;
 
-impl From<OpsError> for SyncError {
-    fn from(error: OpsError) -> SyncError {
-        SyncError {
-            kind: kind_of_ops(error.kind),
-            message: AzString::from(error.message),
-            status: error.status.unwrap_or(0),
-            code: AzString::from(error.code.unwrap_or_default()),
-            retry_after_seconds: error.retry_after.map_or(0, |s| u32::try_from(s).unwrap_or(u32::MAX)),
+    use crate::types::{SyncError, SyncErrorKind};
+
+    fn kind_of_ops(kind: OpsErrorKind) -> SyncErrorKind {
+        match kind {
+            OpsErrorKind::Usage => SyncErrorKind::InvalidName,
+            OpsErrorKind::TryLater => SyncErrorKind::Transport,
+            OpsErrorKind::Denied => SyncErrorKind::Denied,
+            OpsErrorKind::NotFound => SyncErrorKind::NotFound,
+            OpsErrorKind::Conflict => SyncErrorKind::Conflict,
+            OpsErrorKind::StorageFull => SyncErrorKind::Service,
+            OpsErrorKind::Unsupported => SyncErrorKind::Unsupported,
+            OpsErrorKind::Io => SyncErrorKind::Io,
+            OpsErrorKind::Cancelled => SyncErrorKind::Cancelled,
+            OpsErrorKind::Integrity => SyncErrorKind::Corrupt,
+            OpsErrorKind::Limit => SyncErrorKind::LimitExceeded,
+            OpsErrorKind::Other => SyncErrorKind::Other,
         }
     }
-}
 
-impl From<DriveError> for SyncError {
-    fn from(error: DriveError) -> SyncError {
-        let kind = match &error {
-            DriveError::InvalidKey { .. } => SyncErrorKind::InvalidName,
-            DriveError::NotFound { .. } => SyncErrorKind::NotFound,
-            DriveError::InvalidRange { .. } => SyncErrorKind::InvalidRange,
-            DriveError::Denied { .. } => SyncErrorKind::Denied,
-            DriveError::Locked { .. } => SyncErrorKind::Locked,
-            DriveError::KeyRefused { .. } => SyncErrorKind::KeyRefused,
-            DriveError::Service(_) => SyncErrorKind::Service,
-            DriveError::Transport(_) => SyncErrorKind::Transport,
-            DriveError::Io(_) => SyncErrorKind::Io,
-            DriveError::Protocol(_) => SyncErrorKind::Protocol,
-            DriveError::Unsupported(_) => SyncErrorKind::Unsupported,
-            DriveError::InvalidConfig(_) => SyncErrorKind::InvalidConfig,
-            DriveError::Conflict { .. } => SyncErrorKind::Conflict,
-            DriveError::Corrupt { .. } => SyncErrorKind::Corrupt,
-            DriveError::Cancelled => SyncErrorKind::Cancelled,
-        };
-        let mut out = SyncError::from(OpsError::from(error));
-        out.kind = kind;
-        out
-    }
-}
-
-impl From<CloudError> for SyncError {
-    fn from(error: CloudError) -> SyncError {
-        let sign_in = error.is_sign_in();
-        let mut out = SyncError::from(OpsError::from(error));
-        if sign_in {
-            out.kind = SyncErrorKind::SignInAgain;
+    impl From<OpsError> for SyncError {
+        fn from(error: OpsError) -> SyncError {
+            SyncError {
+                kind: kind_of_ops(error.kind),
+                message: AzString::from(error.message),
+                status: error.status.unwrap_or(0),
+                code: AzString::from(error.code.unwrap_or_default()),
+                retry_after_seconds: error.retry_after.map_or(0, |s| u32::try_from(s).unwrap_or(u32::MAX)),
+            }
         }
-        out
     }
-}
 
-impl From<std::io::Error> for SyncError {
-    fn from(error: std::io::Error) -> SyncError {
-        SyncError::from(OpsError::from(error))
+    impl From<DriveError> for SyncError {
+        fn from(error: DriveError) -> SyncError {
+            let kind = match &error {
+                DriveError::InvalidKey { .. } => SyncErrorKind::InvalidName,
+                DriveError::NotFound { .. } => SyncErrorKind::NotFound,
+                DriveError::InvalidRange { .. } => SyncErrorKind::InvalidRange,
+                DriveError::Denied { .. } => SyncErrorKind::Denied,
+                DriveError::Locked { .. } => SyncErrorKind::Locked,
+                DriveError::KeyRefused { .. } => SyncErrorKind::KeyRefused,
+                DriveError::Service(_) => SyncErrorKind::Service,
+                DriveError::Transport(_) => SyncErrorKind::Transport,
+                DriveError::Io(_) => SyncErrorKind::Io,
+                DriveError::Protocol(_) => SyncErrorKind::Protocol,
+                DriveError::Unsupported(_) => SyncErrorKind::Unsupported,
+                DriveError::InvalidConfig(_) => SyncErrorKind::InvalidConfig,
+                DriveError::Conflict { .. } => SyncErrorKind::Conflict,
+                DriveError::Corrupt { .. } => SyncErrorKind::Corrupt,
+                DriveError::Cancelled => SyncErrorKind::Cancelled,
+            };
+            let mut out = SyncError::from(OpsError::from(error));
+            out.kind = kind;
+            out
+        }
+    }
+
+    impl From<CloudError> for SyncError {
+        fn from(error: CloudError) -> SyncError {
+            let sign_in = error.is_sign_in();
+            let mut out = SyncError::from(OpsError::from(error));
+            if sign_in {
+                out.kind = SyncErrorKind::SignInAgain;
+            }
+            out
+        }
+    }
+
+    impl From<std::io::Error> for SyncError {
+        fn from(error: std::io::Error) -> SyncError {
+            SyncError::from(OpsError::from(error))
+        }
     }
 }
 
 /// A Unix time as the optional time of the types.
+#[allow(dead_code)]
 pub(crate) fn time(seconds: Option<u64>) -> OptionI64 {
     match seconds {
         Some(s) => OptionI64::Some(i64::try_from(s).unwrap_or(i64::MAX)),
@@ -137,6 +154,7 @@ pub(crate) fn time(seconds: Option<u64>) -> OptionI64 {
 }
 
 /// An optional string as the optional string of the types.
+#[allow(dead_code)]
 pub(crate) fn text(value: Option<String>) -> OptionString {
     match value {
         Some(s) => OptionString::Some(AzString::from(s)),
