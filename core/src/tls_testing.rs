@@ -206,7 +206,41 @@ pub fn serve_tls(cert: ServerCert) -> (u16, mpsc::Receiver<Seen>) {
 /// Panics if the test certificate fails to load or no loopback port can be bound.
 #[must_use]
 pub fn serve_tls_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Receiver<Seen>) {
-    let provider = Arc::new(rustls_rustcrypto::provider());
+    serve(cert, protocol, rustls_rustcrypto::provider(), None)
+}
+
+/// A server like [`serve_tls`], on the provider with the hybrid groups first.
+///
+/// It returns the port, what each connection did, and for each connection the code point of the
+/// key exchange group its handshake ended with (0x11ED is `SecP384r1MLKEM1024`, 0x11EC is
+/// `X25519MLKEM768`, 0 if none was recorded).
+///
+/// # Panics
+///
+/// As [`serve_tls_with`].
+#[must_use]
+pub fn serve_tls_hybrid(
+    cert: ServerCert,
+) -> (u16, mpsc::Receiver<Seen>, mpsc::Receiver<u16>) {
+    let (groups, negotiated) = mpsc::channel();
+    let (port, saw) = serve(
+        cert,
+        Protocol::Http,
+        rustls_rustcrypto::provider_hybrid(),
+        Some(groups),
+    );
+    (port, saw, negotiated)
+}
+
+/// The server behind [`serve_tls_with`] and [`serve_tls_hybrid`]: `provider` for the handshake,
+/// and `groups`, when given, told the negotiated key exchange group of every connection.
+fn serve(
+    cert: ServerCert,
+    protocol: Protocol,
+    provider: rustls::crypto::CryptoProvider,
+    groups: Option<mpsc::Sender<u16>>,
+) -> (u16, mpsc::Receiver<Seen>) {
+    let provider = Arc::new(provider);
     let chain = cert
         .chain
         .into_iter()
@@ -228,18 +262,20 @@ pub fn serve_tls_with(cert: ServerCert, protocol: Protocol) -> (u16, mpsc::Recei
             let Ok(stream) = stream else { return };
             let config = config.clone();
             let seen = seen.clone();
-            std::thread::spawn(move || answer(stream, &config, protocol, &seen));
+            let groups = groups.clone();
+            std::thread::spawn(move || answer(stream, &config, protocol, &seen, groups.as_ref()));
         }
     });
     (port, saw)
 }
 
-/// One connection of [`serve_tls_with`].
+/// One connection of [`serve`].
 fn answer(
     mut stream: TcpStream,
     config: &Arc<rustls::ServerConfig>,
     protocol: Protocol,
     seen: &mpsc::Sender<Seen>,
+    groups: Option<&mpsc::Sender<u16>>,
 ) {
     if matches!(protocol, Protocol::SmtpStartTls) && smtp_until_starttls(&mut stream).is_none() {
         drop(seen.send(Err("the client never asked for STARTTLS".to_string())));
@@ -254,6 +290,13 @@ fn answer(
             drop(seen.send(Err(e.to_string())));
             return;
         }
+    }
+    if let Some(groups) = groups {
+        let code = tls
+            .conn
+            .negotiated_key_exchange_group()
+            .map_or(0, |group| u16::from(group.name()));
+        let _ = groups.send(code);
     }
     match protocol {
         Protocol::Http => answer_http(&mut tls, seen),
