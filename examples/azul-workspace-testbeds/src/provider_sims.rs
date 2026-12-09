@@ -792,7 +792,7 @@ impl ProviderSim {
                 let zones: Vec<Value> = s
                     .zones
                     .iter()
-                    .filter(|z| wanted.as_deref().map_or(true, |n| n.eq_ignore_ascii_case(z)))
+                    .filter(|z| wanted.as_deref().is_none_or(|n| n.eq_ignore_ascii_case(z)))
                     .map(|z| json!({ "id": z, "name": z, "ttl": 3600 }))
                     .collect();
                 let total = zones.len();
@@ -1314,7 +1314,7 @@ impl ProviderSim {
                 let ids: Vec<u64> = s
                     .rows
                     .iter()
-                    .filter(|r| r.zone == *zone && kind.as_deref().map_or(true, |k| k == r.kind) && sub.as_deref().map_or(true, |d| d == if r.name == "@" { "" } else { r.name.as_str() }))
+                    .filter(|r| r.zone == *zone && kind.as_deref().is_none_or(|k| k == r.kind) && sub.as_deref().is_none_or(|d| d == if r.name == "@" { "" } else { r.name.as_str() }))
                     .filter_map(|r| r.id.parse().ok())
                     .collect();
                 json_reply(200, &json!(ids))

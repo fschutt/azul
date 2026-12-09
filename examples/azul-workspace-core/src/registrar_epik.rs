@@ -210,7 +210,7 @@ impl<'a> EpikRegistrar<'a> {
             return Buy::Refused(epik_words(words));
         }
         // the price, asked again just before the call
-        let fresh = match self.check(&[name.clone()]) {
+        let fresh = match self.check(std::slice::from_ref(&name)) {
             Ok(mut quotes) => quotes.pop(),
             Err(words) => return Buy::Refused(words),
         };

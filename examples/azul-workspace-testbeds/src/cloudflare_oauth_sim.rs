@@ -178,7 +178,7 @@ impl CloudflareOAuthSim {
         self.with(|s| -> Result<String, String> {
             let client = s.clients.iter().find(|c| c.id == get("client_id")).ok_or("The client is not known.")?;
             let redirect = get("redirect_uri");
-            if !client.redirects.iter().any(|r| *r == redirect) {
+            if !client.redirects.contains(&redirect) {
                 return Err("The return address is not registered for this client.".to_string());
             }
             let state = get("state");

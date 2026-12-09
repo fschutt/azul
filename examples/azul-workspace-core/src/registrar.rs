@@ -942,7 +942,7 @@ impl<'a> Registrar<'a> {
             return Buy::Refused(words);
         }
         // the price, asked again just before the call
-        let fresh = match self.check(&[order.name.clone()]) {
+        let fresh = match self.check(std::slice::from_ref(&order.name)) {
             Ok(mut quotes) => quotes.pop(),
             Err(words) => return Buy::Refused(words),
         };
@@ -1262,7 +1262,7 @@ fn quote_of(value: &Value) -> Option<Quote> {
 }
 
 fn registration_of(value: &Value, fallback_name: &str) -> Registration {
-    let text = |key: &str| value.get(key).and_then(Value::as_str).map(|s| short_date(s)).filter(|s| !s.is_empty());
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(short_date).filter(|s| !s.is_empty());
     Registration { name: value.get("domain_name").and_then(Value::as_str).unwrap_or(fallback_name).to_ascii_lowercase(), created_at: text("created_at"), expires_at: text("expires_at") }
 }
 
