@@ -634,7 +634,7 @@ fn the_wanted_scenes_are_what_the_job_does_not_have_yet() {
         "twice"
     );
     assert!(!bad(&entry("AzNothing", "desktop", "export")).is_empty(), "no such app");
-    assert!(!bad(&entry("AzDrive", "mobile", "export")).is_empty(), "AzDrive has no phone build");
+    assert!(!bad(&entry("AzMonitor", "mobile", "export")).is_empty(), "AzMonitor has no phone build");
     assert!(!bad(&entry("AzWriter", "desktop", "Two Words")).is_empty(), "the key is one lowercase word");
     let broken = |field: &str, value: &str| {
         let entry = entry("AzWriter", "desktop", "export");

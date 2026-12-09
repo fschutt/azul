@@ -325,53 +325,6 @@ fn a_folder_with_another_slug_than_its_manifest_is_named() {
 }
 
 #[test]
-fn publishing_copies_the_images_to_the_apps_folder() {
-    // The real data names the real apps, so the input is built from it: one folder per app of the data.
-    let d = data(DATA_TOML).unwrap();
-    let project = tempfile::tempdir().unwrap();
-    let input = input_dir(project.path());
-    for app in &d.apps {
-        let dir = input.join(&app.slug);
-        fs::create_dir_all(&dir).unwrap();
-        let mut counts: BTreeMap<Platform, usize> = BTreeMap::new();
-        let mut screens = Vec::new();
-        for scene in &app.scenes {
-            let n = counts.entry(scene.platform).or_insert(0);
-            *n += 1;
-            let spec = &d.platform[scene.platform.word()];
-            let id = format!("{}-{}", scene.platform.word(), n);
-            let file = format!("{id}.webp");
-            let (width, height) = (spec.width, spec.picture_height());
-            let (pw, ph) = (width * spec.scale, height * spec.scale);
-            fs::write(dir.join(&file), lossy_file(pw as u16, ph as u16, 400)).unwrap();
-            screens.push(format!(
-                r#"{{"id":"{id}","platform":"{}","name":{:?},"alt":{:?},"key":{:?},"strip":{},"file":"{file}","width":{},"height":{},"scale":{},"pixel_width":{pw},"pixel_height":{ph},"bytes":400}}"#,
-                scene.platform.word(), scene.name, scene.alt, scene.key, scene.strip, width, height, spec.scale
-            ));
-        }
-        fs::write(
-            dir.join("screens.json"),
-            format!(
-                r#"{{"schema":1,"slug":{:?},"name":{:?},"package":{:?},"screens":[{}]}}"#,
-                app.slug, app.name, app.package, screens.join(",")
-            ),
-        )
-        .unwrap();
-    }
-    let site = tempfile::tempdir().unwrap();
-    let copied = publish(project.path(), site.path(), false).expect("publishes");
-    let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
-    assert_eq!(copied, total);
-    for app in &d.apps {
-        // the first scene of the app: its platform's first file (an app may show the desktop only)
-        let first = format!("{}-1.webp", app.scenes[0].platform.word());
-        assert!(site.path().join("apps").join(&app.slug).join(first).is_file());
-        // The pages carry the texts. The manifest is not published.
-        assert!(!site.path().join("apps").join(&app.slug).join("screens.json").exists());
-    }
-}
-
-#[test]
 fn a_folder_of_a_listed_app_that_is_missing_fails_the_load() {
     let root = tempfile::tempdir().unwrap();
     let problems = load(root.path()).expect_err("every app of the data needs its folder");
@@ -551,7 +504,7 @@ fn a_picture_of_the_height_of_its_platform_is_named_when_its_scene_crops_its_own
 
 #[test]
 fn publishing_copies_the_images_of_every_scene_at_the_size_of_the_scene() {
-    // The same as `publishing_copies_the_images_to_the_apps_folder`, with the height each scene declares: a scene may crop
+    // Every scene is published at the height it declares: a scene may crop
     // other bands than its platform (the Print page of AzCalendar, a phone scene that keeps the band at the foot).
     let d = data(DATA_TOML).unwrap();
     let project = tempfile::tempdir().unwrap();
