@@ -31,6 +31,7 @@ import demo_status_now  # noqa: E402
 sys.path.insert(0, str(HERE / "ci"))
 import azbuilder_proof  # noqa: E402
 import png_compare  # noqa: E402
+import release_upload  # noqa: E402
 import smoke_verdict  # noqa: E402
 import ui_find  # noqa: E402
 
@@ -3164,6 +3165,303 @@ class NoPhoneFileTest(unittest.TestCase):
         self.assertIn("AzContacts/android-arm64", data["summary"]["unexplained_failures"])
         self.assertFalse(any(x.startswith("AzWorkspace/") and x.split("/")[1] in demo_apps.MOBILE_TARGETS for x in data["summary"]["unexplained_failures"]))
         self.assertTrue(data["summary"]["unexplained_failures"], "a failed phone cell of an app that has the platform is still reported")
+
+
+class FakeRelease:
+    """The calls of release_upload.Gh on a release kept in memory, with the rules of GitHub that matter here: a name exists once (an upload of
+    a name that is there fails, as `gh release upload` does without --clobber, and so does a rename onto it), a deleted asset is gone, and
+    `log` says in which order things happened."""
+
+    def __init__(self):
+        self.items = {}
+        self.next_id = 1
+        self.log = []
+        self.fail_upload = []        # a callable(name) -> bool: this upload fails
+        self.fail_rename = 0
+        self.truncate = set()        # names that arrive with half their bytes
+
+    def add(self, name, content, state="uploaded", digest=True):
+        import hashlib
+        a = {"id": self.next_id, "name": name, "size": len(content), "state": state, "content": content,
+             "digest": ("sha256:" + hashlib.sha256(content).hexdigest()) if digest else None}
+        self.items[self.next_id] = a
+        self.next_id += 1
+        return a
+
+    def names(self):
+        return sorted(a["name"] for a in self.items.values())
+
+    def content(self, name):
+        return next(a["content"] for a in self.items.values() if a["name"] == name)
+
+    def release_id(self, tag):
+        return 7
+
+    def assets(self, release_id):
+        return [{k: v for k, v in a.items() if k != "content"} for a in self.items.values()]
+
+    def upload(self, tag, paths):
+        for p in paths:
+            name = pathlib.Path(p).name
+            self.log.append(("upload", name))
+            if any(f(name) for f in self.fail_upload):
+                self.add(name, b"x", state="starter")       # what an interrupted upload leaves behind
+                raise RuntimeError("gh release upload failed: connection reset")
+            if name in self.names():
+                raise RuntimeError(f"gh release upload failed: asset under the same name already exists: {name}")
+            data = pathlib.Path(p).read_bytes()
+            self.add(name, data[: len(data) // 2] if name in self.truncate else data)
+
+    def delete(self, asset_id):
+        self.log.append(("delete", self.items[asset_id]["name"]))
+        del self.items[asset_id]
+
+    def rename(self, asset_id, name):
+        self.log.append(("rename", self.items[asset_id]["name"], name))
+        if self.fail_rename > 0:
+            self.fail_rename -= 1
+            raise RuntimeError("gh api failed: 502")
+        if name in self.names():
+            raise RuntimeError("gh api failed: 422 already_exists")
+        self.items[asset_id]["name"] = name
+
+
+class ReleaseUploadTest(unittest.TestCase):
+    """The publish job put 206 assets on the release with `gh release upload --clobber`: delete, then upload, per file. A link is a 404 for
+    the length of each upload, a failed upload leaves the asset gone, and an interrupted one leaves an asset in the state "starter" that holds
+    the name. scripts/ci/release_upload.py uploads under a staging name, swaps the names after and can be run again."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = pathlib.Path(self._tmp.name)
+        self.dir = self.root / "release-assets"
+        self.dir.mkdir()
+        self.rel = FakeRelease()
+
+    def files(self, **contents):
+        for name, data in contents.items():
+            (self.dir / name.replace("__", ".")).write_bytes(data)
+        return {p.name: p for p in sorted(self.dir.iterdir())}
+
+    def publish(self, files, **kw):
+        return release_upload.publish(self.rel, "0.2.0", files, self.root / "staging", pause=lambda s: None, log=lambda *a: None, **kw)
+
+    def test_a_new_asset_is_uploaded_under_a_staging_name_and_renamed(self):
+        files = self.files(AzNew__apk=b"new apk")
+        done = self.publish(files)
+        self.assertEqual(done, {"replaced": [], "new": ["AzNew.apk"], "unchanged": []})
+        self.assertEqual(self.rel.names(), ["AzNew.apk"])
+        self.assertEqual(self.rel.log, [("upload", "AzNew.apk.upload"), ("rename", "AzNew.apk.upload", "AzNew.apk")])
+
+    def test_an_old_asset_is_deleted_only_after_every_replacement_is_on_the_release(self):
+        old_a, old_b = self.rel.add("A.apk", b"old a"), self.rel.add("B.apk", b"old b")
+        files = self.files(A__apk=b"new a", B__apk=b"new b")
+        done = self.publish(files)
+        self.assertEqual(done["replaced"], ["A.apk", "B.apk"])
+        self.assertEqual((self.rel.content("A.apk"), self.rel.content("B.apk")), (b"new a", b"new b"))
+        self.assertEqual(self.rel.names(), ["A.apk", "B.apk"])
+        last_upload = max(i for i, c in enumerate(self.rel.log) if c[0] == "upload")
+        first_swap = min(i for i, c in enumerate(self.rel.log) if c[0] in ("delete", "rename"))
+        self.assertGreater(first_swap, last_upload, "the first old asset went before the last new one was uploaded")
+        # one asset at a time: delete then rename, never two deletes in a row
+        swaps = [c[0] for c in self.rel.log[first_swap:]]
+        self.assertEqual(swaps, ["delete", "rename", "delete", "rename"])
+
+    def test_a_file_that_cannot_be_uploaded_leaves_every_old_asset_as_it_was(self):
+        self.rel.add("A.apk", b"old a")
+        self.rel.add("B.apk", b"old b")
+        self.rel.fail_upload.append(lambda name: name.startswith("B.apk"))
+        files = self.files(A__apk=b"new a", B__apk=b"new b")
+        with self.assertRaises(RuntimeError) as caught:
+            self.publish(files)
+        self.assertIn("B.apk", str(caught.exception))
+        self.assertIn("no asset of the release was changed", str(caught.exception))
+        self.assertEqual((self.rel.content("A.apk"), self.rel.content("B.apk")), (b"old a", b"old b"))
+        self.assertFalse([c for c in self.rel.log if c[0] == "rename" or (c[0] == "delete" and c[1] in ("A.apk", "B.apk"))])
+
+    def test_a_batch_that_fails_once_is_tried_again_and_the_half_uploaded_asset_is_deleted_first(self):
+        fails = [1]
+        self.rel.fail_upload.append(lambda name: fails.pop() if fails and name == "A.apk.upload" else False)
+        files = self.files(A__apk=b"new a")
+        done = self.publish(files)
+        self.assertEqual(done["new"], ["A.apk"])
+        self.assertEqual(self.rel.names(), ["A.apk"])
+        self.assertIn(("delete", "A.apk.upload"), self.rel.log, "the asset in the state starter was deleted before the second try")
+
+    def test_a_run_that_dies_in_the_swap_is_finished_by_running_it_again(self):
+        self.rel.add("A.apk", b"old a")
+        self.rel.fail_rename = 99                 # the first run: the rename never works
+        files = self.files(A__apk=b"new a")
+        with self.assertRaises(RuntimeError):
+            self.publish(files)
+        self.assertEqual(self.rel.names(), ["A.apk.upload"], "the old asset was deleted and the staged one is the only one left")
+        self.rel.fail_rename = 0
+        self.rel.log.clear()
+        done = self.publish(files)               # the second run finds the staged asset, its size is right: renamed, nothing uploaded again
+        self.assertEqual(self.rel.names(), ["A.apk"])
+        self.assertEqual(self.rel.content("A.apk"), b"new a")
+        self.assertEqual(done["new"], ["A.apk"])
+        self.assertNotIn("upload", [c[0] for c in self.rel.log])
+
+    def test_an_asset_that_is_the_file_already_is_not_uploaded_again(self):
+        self.rel.add("A.apk", b"same")
+        files = self.files(A__apk=b"same", B__apk=b"other")
+        done = self.publish(files)
+        self.assertEqual(done["unchanged"], ["A.apk"])
+        self.assertEqual(done["new"], ["B.apk"])
+        self.assertEqual([c for c in self.rel.log if c[0] == "upload"], [("upload", "B.apk.upload")])
+
+    def test_an_asset_without_a_digest_is_not_trusted(self):
+        self.rel.add("A.apk", b"same", digest=False)
+        done = self.publish(self.files(A__apk=b"same"))
+        self.assertEqual((done["unchanged"], done["replaced"]), ([], ["A.apk"]))
+
+    def test_an_interrupted_upload_that_holds_the_name_is_deleted(self):
+        self.rel.add("A.apk", b"x", state="starter")
+        done = self.publish(self.files(A__apk=b"new a"))
+        self.assertEqual(self.rel.names(), ["A.apk"])
+        self.assertEqual(self.rel.content("A.apk"), b"new a")
+        self.assertEqual(done["new"], ["A.apk"])
+
+    def test_a_file_that_arrives_damaged_is_found_before_anything_is_swapped(self):
+        self.rel.add("A.apk", b"old a")
+        self.rel.truncate.add("A.apk.upload")
+        files = self.files(A__apk=b"new a, a longer text")
+        with self.assertRaises(RuntimeError):
+            self.publish(files, retries=2)
+        self.assertEqual(self.rel.content("A.apk"), b"old a")
+
+    def test_other_assets_of_the_release_are_never_touched(self):
+        self.rel.add("libazul.so", b"engine")
+        self.rel.add("AzOldName-linux.tar.gz", b"stale")
+        self.publish(self.files(A__apk=b"new a"))
+        self.assertEqual(self.rel.names(), sorted(["AzOldName-linux.tar.gz", "A.apk", "libazul.so"]))
+        self.assertEqual(self.rel.content("libazul.so"), b"engine")
+
+    def test_the_command_skips_the_listing_and_the_staging_links_are_not_uploaded_as_files(self):
+        (self.dir / "release-assets.json").write_text("[]")
+        (self.dir / "A.apk").write_bytes(b"a")
+        fake = self.rel
+        fake.add("release-assets.json", b"must stay")
+        code = release_upload.main(["--repo", "o/r", "--tag", "0.2.0", "--dir", str(self.dir), "--skip", "release-assets.json",
+                                    "--staging", str(self.root / "stage")], gh=fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.content("release-assets.json"), b"must stay")
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ["A.apk", "release-assets.json"], "the staging links are not in the directory")
+
+    def test_a_directory_without_files_is_an_error(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(release_upload.main(["--repo", "o/r", "--tag", "0.2.0", "--dir", str(self.dir)], gh=self.rel), 1)
+        self.assertIn("no file", err.getvalue())
+
+    def test_a_failure_is_the_exit_status_of_the_command(self):
+        self.rel.fail_upload.append(lambda name: True)
+        (self.dir / "A.apk").write_bytes(b"a")
+        err = io.StringIO()
+        with mock.patch.object(release_upload.time, "sleep", lambda s: None), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(release_upload.main(["--repo", "o/r", "--tag", "0.2.0", "--dir", str(self.dir), "--staging", str(self.root / "s")],
+                                                 gh=self.rel), 1)
+        self.assertIn("could not be uploaded", err.getvalue())
+
+    def test_both_publish_workflows_use_it_and_none_clobbers(self):
+        for name in ("demos.yml", "demos-publish.yml"):
+            text = (demo_apps.ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+            self.assertIn("python3 scripts/ci/release_upload.py", code, name)
+            self.assertIn('--skip release-assets.json', code, name)
+            self.assertNotIn("gh release upload", code, name)
+            self.assertNotIn("--clobber", code, name)
+            self.assertIn("--consume", code, name)
+
+    def test_the_command_line_of_gh_for_the_real_calls(self):
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            out = {"api": '{"id": 1, "name": "A", "size": 1, "state": "uploaded"}\n'}.get(cmd[1], "")
+            return subprocess.CompletedProcess(cmd, 0, stdout=out if "--paginate" in cmd else "7\n", stderr="")
+
+        gh = release_upload.Gh("o/r")
+        with mock.patch.object(release_upload.subprocess, "run", fake_run):
+            self.assertEqual(gh.release_id("0.2.0"), 7)
+            self.assertEqual(gh.assets(7)[0]["name"], "A")
+            gh.upload("0.2.0", [pathlib.Path("x.upload")])
+            gh.delete(5)
+            gh.rename(5, "x")
+        self.assertEqual(calls[0][:3], ["gh", "api", "repos/o/r/releases/tags/0.2.0"])
+        self.assertIn("--paginate", calls[1])
+        self.assertEqual(calls[2], ["gh", "release", "upload", "0.2.0", "x.upload", "--repo", "o/r"])
+        self.assertEqual(calls[3], ["gh", "api", "-X", "DELETE", "repos/o/r/releases/assets/5"])
+        self.assertEqual(calls[4], ["gh", "api", "-X", "PATCH", "repos/o/r/releases/assets/5", "-f", "name=x"])
+        with mock.patch.object(release_upload.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 403")):
+            with self.assertRaises(RuntimeError) as caught:
+                gh.delete(5)
+        self.assertIn("HTTP 403", str(caught.exception))
+
+
+class AssembleLimitsTest(unittest.TestCase):
+    """What the publish job holds on its disk and in the release, for the 34 apps of the manifest: 204 files and two small ones."""
+
+    def run_dir(self, root, names, size=64):
+        d = root / "demo-all"
+        d.mkdir()
+        for n in names:
+            (d / n).write_bytes(b"binary of " + n.encode() + b"." * size)
+        return d
+
+    def test_a_full_publication_has_the_files_of_the_manifest_and_two_more_and_fits_the_limit_of_a_release(self):
+        m = demo_apps.load()
+        names = {demo_apps.release_name(a, c) for a in m["app"] for c in demo_apps.columns_of(a)}
+        self.assertEqual(len(names), sum(len(demo_apps.columns_of(a)) for a in m["app"]))
+        self.assertEqual(len(names), 204)
+        uploaded = len(names) + 2                      # companion.json and demo-status.json; release-assets.json is not uploaded
+        self.assertLessEqual(uploaded, 206)
+        # GitHub: 1000 assets per release. The release holds the packages and bindings of the other jobs too (342 assets on 2026-12-09)
+        self.assertLess(uploaded + 342, 1000)
+        self.assertGreater(1000 - (uploaded + 342), 300, "room left in the release")
+
+    def test_consume_leaves_no_input_behind_and_makes_the_same_assets(self):
+        m = demo_apps.load()
+        names = ["AzWidgets-linux", "AzWidgets-macos", "AzWidgets-android-arm64.apk", "AzCompanion-ios-device.app.zip", "AzCompanion-linux"]
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "a").mkdir()
+            (root / "b").mkdir()
+            plain_in = self.run_dir(root / "a", names)
+            eaten_in = self.run_dir(root / "b", names)
+            plain = demo_publish.assemble(plain_in, root / "out-plain", "0.2.0", "abc")
+            self.assertTrue(all((plain_in / n).exists() for n in names), "without --consume the input stays")
+            eaten = demo_publish.assemble(eaten_in, root / "out-eaten", "0.2.0", "abc", consume=True)
+            self.assertEqual([n for n in names if (eaten_in / n).exists()], [], "with --consume no input is left")
+            self.assertEqual([(x["name"], x["sha256"], x["size"]) for x in plain], [(x["name"], x["sha256"], x["size"]) for x in eaten])
+            self.assertEqual(sorted(p.name for p in (root / "out-plain").iterdir()), sorted(p.name for p in (root / "out-eaten").iterdir()))
+            self.assertEqual(json.loads((root / "out-plain" / "companion.json").read_text())["files"],
+                             json.loads((root / "out-eaten" / "companion.json").read_text())["files"])
+
+    def test_the_same_binary_is_the_same_asset_every_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            a = demo_publish.assemble(self.run_dir(root, ["AzWidgets-linux"]), root / "one", "0.2.0", "abc")
+            demo_publish.assemble(root / "demo-all", root / "two", "0.2.0", "abc")
+            sha256 = demo_publish.sha256_of(root / "one" / "AzWidgets-linux.tar.gz")
+            self.assertEqual(sha256, demo_publish.sha256_of(root / "two" / "AzWidgets-linux.tar.gz"))
+            self.assertEqual(a[0]["sha256"], sha256)
+
+    def test_companion_json_lists_the_phone_files_of_the_companion_and_not_its_desktop_builds(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            names = ["AzCompanion-linux", "AzCompanion-macos", "AzCompanion-windows.exe", "AzCompanion-android-arm64.apk", "AzCompanion-ios-sim.app.zip"]
+            demo_publish.assemble(self.run_dir(root, names), root / "out", "0.2.0", "abc")
+            c = json.loads((root / "out" / "companion.json").read_text())
+            self.assertEqual([f["name"] for f in c["files"]], ["AzCompanion-android-arm64.apk", "AzCompanion-ios-sim.app.zip"])
+            listing = json.loads((root / "out" / "release-assets.json").read_text())
+            self.assertIn("AzCompanion-linux.tar.gz", [x["name"] for x in listing])      # the desktop builds are assets, not companion.json lines
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            demo_publish.assemble(self.run_dir(root, ["AzCompanion-linux"]), root / "out", "0.2.0", "abc")
+            self.assertFalse((root / "out" / "companion.json").exists(), "a run with desktop builds of the companion only has no phone manifest")
 
 
 if __name__ == "__main__":

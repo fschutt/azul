@@ -12,8 +12,8 @@ plus companion.json when AzCompanion's files are there, and release-assets.json 
 sha256 and size. Nothing is uploaded here: the publish job of demos.yml runs `gh release upload` on --out, and
 only when the run was asked to publish.
 
-companion.json is what AzReview's installer reads before it downloads the phone app (it lists every AzCompanion file of the run, the desktop ones too: the
-installer picks the phone platforms by the "platform" of each file): {schema, app, version,
+companion.json is what AzReview's installer reads before it downloads the phone app (it lists the PHONE files of AzCompanion only: the desktop
+builds of the app are release assets like any other app's): {schema, app, version,
 release, git, built, protocol_version, min_protocol_version, min_azreview_version, files: [{name, platform, sha256,
 size}]}. It is UNSIGNED: the release signing key (scripts/sign-release.sh, the minisign chain the updater of
 azul-layout verifies) lives on the owner's machine, not in CI, so signing it is the owner's step
@@ -22,11 +22,13 @@ manifest as unverified. The file says so itself ("signature": null).
 """
 import argparse
 import datetime
+import gzip
 import hashlib
 import io
 import json
 import pathlib
 import re
+import shutil
 import sys
 import tarfile
 
@@ -90,7 +92,10 @@ def add_bytes(tar, name, data, mode):
 def tar_desktop(app, col, src, dst):
     """<Name>-<os>[.exe] -> <same>.tar.gz; a macOS binary travels with the script that clears its quarantine."""
     name = src.name
-    with tarfile.open(dst, "w:gz", format=tarfile.GNU_FORMAT, compresslevel=6) as tar:
+    # the gzip header holds a time stamp: a fixed one makes the same binary the same bytes, so that a publication that is run again (the
+    # publish job re-run, demos-publish.yml) finds its assets on the release unchanged and uploads only what is missing
+    with open(dst, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0) as zipped, \
+            tarfile.open(fileobj=zipped, mode="w", format=tarfile.GNU_FORMAT) as tar:
         info = tar.gettarinfo(str(src), arcname=name)
         info.mode = 0o755
         info.mtime = 0
@@ -126,7 +131,9 @@ def app_version(manifest, package):
 
 def companion_json(files, manifest, version, sha):
     """companion.json for the AzCompanion files among `files` ({name: (app, col, path)}), or None."""
-    mine = {n: v for n, v in files.items() if v[0]["package"] == "AzCompanion"}
+    # the phone files only: it is the manifest AzReview reads before it downloads the PHONE app. The desktop builds of AzCompanion are
+    # release assets like any other app's and are not in it (their asset names end in .tar.gz, the names here are the staged ones)
+    mine = {n: v for n, v in files.items() if v[0]["package"] == "AzCompanion" and v[1] not in demo_apps.DESKTOP}
     if not mine:
         return None
     protocol, min_protocol, min_azreview = protocol_constants()
@@ -150,22 +157,30 @@ def companion_json(files, manifest, version, sha):
     }
 
 
-def assemble(in_dir, out_dir, version, sha):
+def assemble(in_dir, out_dir, version, sha, consume=False):
+    """The release assets of the files of a run, in `out_dir`. `consume`: the input of a file is gone when its asset is made (a desktop
+    binary is deleted after it was packed, a phone file is moved), so the publish job never holds the run twice on its disk: 34 apps are
+    about 8 GB of binaries and 5 GB of assets, on a runner with 14 to 20 GB free."""
     manifest = demo_apps.load()
     files = staged_files(in_dir, manifest)
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    comp = companion_json(files, manifest, version, sha)     # reads the phone files, so before any of them is moved
     listing = []
     for name, (app, col, path) in sorted(files.items()):
         if col in demo_apps.DESKTOP:
             dst = out / demo_apps.release_name(app, col)
             tar_desktop(app, col, path, dst)
+            if consume:
+                path.unlink()
+        elif consume:
+            dst = out / name
+            shutil.move(str(path), str(dst))
         else:
             dst = out / name
             dst.write_bytes(path.read_bytes())
         listing.append({"name": dst.name, "app": app["package"], "column": col,
                         "sha256": sha256_of(dst), "size": dst.stat().st_size})
-    comp = companion_json(files, manifest, version, sha)
     if comp:
         dst = out / "companion.json"
         dst.write_text(json.dumps(comp, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -215,6 +230,7 @@ def main(argv):
     ap.add_argument("--out", required=True)
     ap.add_argument("--version", default=demo_apps.azul_version())
     ap.add_argument("--sha", default="")
+    ap.add_argument("--consume", action="store_true", help="assemble: delete or move every input file once its asset is made (the publish job's disk)")
     args = ap.parse_args(argv)
     if args.command == "list":
         # demo_publish.py list --out <dir that assemble wrote>: what that publication carries and what it does not
@@ -228,7 +244,7 @@ def main(argv):
     if not args.in_dir:
         ap.error(f"{args.command} needs --in")
     if args.command == "assemble":
-        listing = assemble(args.in_dir, args.out, args.version, args.sha)
+        listing = assemble(args.in_dir, args.out, args.version, args.sha, consume=args.consume)
         total = sum(x["size"] for x in listing)
         print(f"{len(listing)} release assets, {total} bytes, in {args.out}")
         for x in listing:
