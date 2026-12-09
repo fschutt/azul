@@ -244,7 +244,7 @@ fn back_row(app: &RefAny, scope: &str, height: f32) -> Dom {
              padding: 0px 12px 0px 12px; font-size: 13px; cursor: pointer; :hover {{ background: rgba(128, 128, 128, 0.15); }}"
         ),
         &t("azcode-git-back"),
-        AccessibilityRole::Button,
+        AccessibilityRole::PushButton,
         RefAny::new(RepoRef { app: app.clone(), path: String::new() }),
         on_repo,
     )
