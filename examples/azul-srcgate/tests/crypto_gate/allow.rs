@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 244] = [
+pub static ALLOWED: [Allow; 234] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("core/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-1: the TLS stack and its test keys; moves with the provider fork's hybrid groups"),
     Allow::exactly("core/src/tls_testing.rs", "ed25519_dalek", 1, "CRYPTO-1: the TLS stack and its test keys; moves with the provider fork's hybrid groups"),
@@ -65,16 +65,6 @@ pub static ALLOWED: [Allow; 244] = [
     Allow::exactly("examples/azlin-content/src/pointer/chunk_list.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:blake3", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-drop/Cargo.toml", "dep:chacha20poly1305", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/Cargo.toml", "dep:hkdf", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/Cargo.toml", "dep:ml_kem", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/Cargo.toml", "dep:sha2", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/Cargo.toml", "dep:x25519_dalek", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/src/suite.rs", "chacha20poly1305", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/src/suite.rs", "hkdf", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/src/suite.rs", "ml_kem", 3, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/src/suite.rs", "sha2", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
-    Allow::exactly("examples/azlin-drop/src/suite.rs", "x25519_dalek", 1, "CRYPTO-19: AZD1 and AZD2 drops; move to seal_to, suite 5"),
     Allow::exactly("examples/azlin-enroll/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:p256", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),

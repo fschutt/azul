@@ -1,6 +1,8 @@
 //! The random source as a seam. The program passes [`OsEntropy`]; a test passes [`Seeded`], which
 //! gives the same bytes for the same seed, so a sealed file can be compared byte for byte.
 
+use azul_crypto::rng::{OsRng, Rng};
+
 use crate::suite::sha256;
 
 /// The random source failed.
@@ -21,7 +23,7 @@ pub struct OsEntropy;
 
 impl Entropy for OsEntropy {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
-        getrandom::getrandom(out).map_err(|_| EntropyError)
+        OsRng.fill(out).map_err(|_| EntropyError)
     }
 }
 
