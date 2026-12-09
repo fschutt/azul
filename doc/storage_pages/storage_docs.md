@@ -233,4 +233,4 @@ These parts are not built yet.
 - **White label.** Offer Azlin's apps under your own name and domain, with the storage behind them.
 - **AzCtl for macOS.** A build for Apple silicon.
 - **A home PC.** One PC with a few disks, set up from a USB stick.
-- **Tape for large, cold data.** The cluster moves the coldest files to tape by itself and copies a file back to disk when someone reads it.
+- **Cheaper storage for cold data.** The cluster moves files that nobody reads to cheaper storage by itself. It copies a file back when someone reads it.

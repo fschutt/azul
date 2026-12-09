@@ -240,7 +240,7 @@ fn the_docs_are_called_documentation_in_the_map_and_in_the_navigation() {
 }
 
 #[test]
-fn the_storage_docs_hold_the_long_material_in_the_words_without_cli() {
+fn the_storage_docs_hold_the_long_material_in_the_words_without_cli_and_without_tape() {
     let html = storage_page();
     let content = content_part(&html);
     for held in [
@@ -250,15 +250,36 @@ fn the_storage_docs_hold_the_long_material_in_the_words_without_cli() {
         "Selling storage",
         "azctl check",
         "tar -xzf AzCtl-linux-x86_64.tar.gz",
-        "Tape for large, cold data.",
+        "Cheaper storage for cold data.",
     ] {
         assert!(content.contains(held), "`{held}` is not on the docs page");
     }
     assert!(!content.contains("--cli"), "AzCtl is one program: a command is written as a subcommand");
     // what a customer does not need is not on the page: preset names, prices, hardware and security numbers,
     // rebuild times, protocol names of the planning
-    for cut in ["stage0", "EUR ", "192 TB", "Gbit", "azlin/1", "5 to 31 hours", "Rented tape", "preliminary"] {
+    for cut in ["stage0", "EUR ", "192 TB", "Gbit", "azlin/1", "5 to 31 hours", "preliminary"] {
         assert!(!content.contains(cut), "`{cut}` is internal and is not on the docs page");
+    }
+}
+
+#[test]
+fn no_page_of_the_storage_product_says_tape() {
+    // The medium is no business of the customer. Not the pages, not the sample output of AzCtl, not the
+    // texts they are made from.
+    let map = SiteMap::embedded();
+    let server = crate::docgen::storage_pages::server_page(map.product(SERVER_PRODUCT).unwrap(), &content(), "/storage/docs");
+    let texts = [
+        ("the storage page", server),
+        ("the storage docs page", storage_page()),
+        ("the sdk docs page", sdk_page()),
+        ("the price box of the sdk page", crate::docgen::storage_pages::sdk_pricing_box_html()),
+        ("the storage docs text", STORAGE_MD.to_string()),
+        ("the sdk docs text", SDK_MD.to_string()),
+        ("the content file of the storage page", server::CONTENT.to_string()),
+    ];
+    for (what, text) in texts {
+        let found = text.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|w| w == "tape" || w == "tapes");
+        assert!(!found, "{what} says tape");
     }
 }
 
