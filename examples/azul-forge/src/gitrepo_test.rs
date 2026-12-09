@@ -300,6 +300,13 @@ fn a_listing_of_refs_asks_for_the_prefix_without_its_slash() {
     let args = args_of(&jobs[0]);
     assert_eq!(args.last(), Some(&"refs/azlin/meta"));
     assert!(has_run(&args, &["for-each-ref"]));
+
+    // The whole namespace is a prefix too; a prefix outside it is not.
+    spawner.push_output(0, "", "");
+    assert!(repo.list_refs("refs/azlin/").unwrap().is_empty());
+    assert_eq!(args_of(&spawner.jobs()[1]).last(), Some(&"refs/azlin"));
+    assert!(repo.list_refs("refs/").is_err());
+    assert!(repo.list_refs("refs/azlin/../heads").is_err());
 }
 
 #[test]

@@ -38,6 +38,9 @@
 //!   files; the merge of two tips is the union of their trees. Git is reached through one seam.
 //! - [`numbers`]: `#412` for an item born here: claims on one linear chain that only a fast-forward
 //!   push can extend, so two clients never hold one number.
+//! - [`records`], [`identities`] and [`sources`]: immutable records under a union ref (named by the
+//!   hash of their bytes, the newest by its own time wins): who an author id is, and where a drain of
+//!   a forge stopped.
 //! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
 //!   through the same spawner as `gh` (a compare-and-swap on every ref, no shell, no prompt).
 //!
@@ -64,10 +67,11 @@ pub mod diff;
 pub mod drain;
 pub mod error;
 pub mod fold;
+pub mod gitconfig;
 pub mod github;
 pub mod gitrepo;
-pub mod gitconfig;
 pub mod http;
+pub mod identities;
 pub mod limits;
 pub mod link;
 pub mod mapping;
@@ -75,9 +79,11 @@ pub mod model;
 pub mod numbers;
 pub mod ops;
 pub mod provider;
+pub mod records;
 pub mod remote_url;
 pub mod secret;
 pub mod signin;
+pub mod sources;
 #[cfg(any(test, feature = "testing"))]
 pub mod standin;
 pub mod store;
