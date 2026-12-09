@@ -64,7 +64,7 @@ the ones `azul-forge` wrote first.
 |---|---|---|---|
 | X25519, Ed25519 | `x25519-dalek`, `ed25519-dalek` | 2.0.1, 2.2 | widely used; the curve25519 core had audits in 2019 |
 | P-384 ECDH | `p384` (RustCrypto) | 0.14 | not audited |
-| ML-KEM (FIPS 203) | `ml-kem` (RustCrypto) | 0.3 | not audited, young |
+| ML-KEM (FIPS 203) | `ml-kem` (RustCrypto) | 0.2.3 | not audited, young; stays on the 0.2 line while `azlin-keys` does (see below) |
 | ML-DSA (FIPS 204) | `ml-dsa` (RustCrypto) | 0.1 | not audited, young |
 | SLH-DSA (FIPS 205) | `slh-dsa` (RustCrypto) | 0.2 | not audited, young |
 | AEAD | `chacha20poly1305`, `aes-gcm` (RustCrypto) | 0.10 | the AEAD crates had an NCC Group audit in 2020 |
@@ -76,6 +76,12 @@ The classical crates stay on the generation that `azlin-keys` and `azul-storage`
 The post-quantum crates and P-384 use the new generation. None of the post-quantum crates is
 audited. The crate buys assurance with known-answer tests (below), not with an audit. cargo-vet
 shows every one of them as an exemption.
+
+`ml-kem` 0.2.3 pins `kem =0.3.0-pre.0`. A 0.3 release of `ml-kem` needs `kem` 0.3, and a workspace
+holds one `kem`. So the whole workspace stays on 0.2.3 until `azlin-keys` (CRYPTO-30 and
+CRYPTO-31) no longer names `ml-kem`. The ML-KEM calls sit in one macro in `src/kem.rs`; the move to
+0.3 changes only that macro. The TLS fork `rustls-rustcrypto-azul` is its own graph and already
+uses 0.3.
 
 Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dalek crates and
 `subtle`; CC0-1.0 OR Apache-2.0 for `blake3`. Checked by `cargo deny`, not here.

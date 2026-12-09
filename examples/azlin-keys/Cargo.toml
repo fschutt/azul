@@ -23,7 +23,7 @@ argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "ze
 subtle = "2"
 zeroize = { version = "1.8", features = ["alloc"] }
 getrandom = { version = "0.2", optional = true }
-ml-kem = { version = "0.3", default-features = false, features = ["alloc", "hazmat", "zeroize"], optional = true }
+ml-kem = { version = "0.2.3", default-features = false, features = ["deterministic", "zeroize"], optional = true }
 p256 = { version = "0.14", default-features = false, features = ["ecdh", "arithmetic"], optional = true }
 
 [features]

@@ -59,24 +59,25 @@ impl RecipientHybrid {
 }
 
 /// The ML-KEM-768 calls, with the feature `pq`.
-///
-/// On the `ml-kem` 0.3 line (the line `azul-crypto` builds on, so one workspace holds one `kem`
-/// crate). The seed is the 64 bytes `d || z` of FIPS 203, as before.
 #[cfg(feature = "pq")]
 pub(crate) mod kem {
-    use ml_kem::{
-        Decapsulate, DecapsulationKey768, EncapsulationKey768, Key, KeyExport, Seed, B32,
-    };
+    use ml_kem::kem::Decapsulate;
+    use ml_kem::{EncapsulateDeterministic, EncodedSizeUser, KemCore, MlKem768, B32};
     use zeroize::Zeroize;
 
     use crate::secret::Secret;
 
+    type EncapsulationKey = <MlKem768 as KemCore>::EncapsulationKey;
+
     /// The encapsulation key of these bytes, or `None` when they are not exactly the canonical
     /// encoding of a 1,184-byte key (FIPS 203 section 7.2: the type check and the modulus check).
-    fn parse_encapsulation_key(pq: &[u8]) -> Option<EncapsulationKey768> {
-        let encoded = <Key<EncapsulationKey768>>::try_from(pq).ok()?;
-        let key = EncapsulationKey768::new(&encoded).ok()?;
-        if key.to_bytes().as_slice() == pq {
+    fn parse_encapsulation_key(pq: &[u8]) -> Option<EncapsulationKey> {
+        let encoded = match <&ml_kem::Encoded<EncapsulationKey>>::try_from(pq) {
+            Ok(encoded) => encoded,
+            Err(_) => return None,
+        };
+        let key = EncapsulationKey::from_bytes(encoded);
+        if key.as_bytes().as_slice() == pq {
             Some(key)
         } else {
             None
@@ -89,38 +90,53 @@ pub(crate) mod kem {
     }
 
     /// The ML-KEM-768 ciphertext and the shared secret of encapsulating the message `m` to `pq`;
-    /// `None` when `pq` is not a valid key. The message is wiped.
+    /// `None` when `pq` is not a valid key or the KEM refuses. The message is wiped.
     pub(crate) fn encapsulate(pq: &[u8], m: &[u8; 32]) -> Option<(Vec<u8>, Secret<32>)> {
         let key = parse_encapsulation_key(pq)?;
         let mut message = B32::from(*m);
-        let (ciphertext, mut shared) = key.encapsulate_deterministic(&message);
+        let outcome = key.encapsulate_deterministic(&message);
         message.as_mut_slice().zeroize();
+        let (ciphertext, mut shared) = match outcome {
+            Ok(pair) => pair,
+            Err(_) => return None,
+        };
         let secret = Secret::<32>::from_slice(shared.as_slice());
         shared.as_mut_slice().zeroize();
         secret.map(|secret| (ciphertext.as_slice().to_vec(), secret))
     }
 
-    /// The decapsulation key that the 64-byte seed `(d, z)` generates.
-    fn decapsulation_key(seed: &Secret<64>) -> Option<DecapsulationKey768> {
-        let mut bytes = Seed::try_from(seed.expose().as_slice()).ok()?;
-        let key = DecapsulationKey768::from_seed(bytes);
-        bytes.as_mut_slice().zeroize();
-        Some(key)
+    /// The two 32-byte halves `(d, z)` of the 64-byte seed of a decapsulation key.
+    fn split_seed(seed: &Secret<64>) -> Option<(B32, B32)> {
+        let (d, rest) = seed.expose().split_first_chunk::<32>()?;
+        let (z, _) = rest.split_first_chunk::<32>()?;
+        Some((B32::from(*d), B32::from(*z)))
     }
 
     /// The encapsulation key (public) that the seed `(d, z)` generates, 1,184 bytes.
     pub(crate) fn public_key(seed: &Secret<64>) -> Option<Vec<u8>> {
-        let key = decapsulation_key(seed)?;
-        Some(key.encapsulation_key().to_bytes().as_slice().to_vec())
+        let (mut d, mut z) = split_seed(seed)?;
+        let (_decapsulation_key, encapsulation_key) = MlKem768::generate_deterministic(&d, &z);
+        d.as_mut_slice().zeroize();
+        z.as_mut_slice().zeroize();
+        Some(encapsulation_key.as_bytes().as_slice().to_vec())
     }
 
     /// The ML-KEM shared secret of the ciphertext `kem_ct` under the key of `seed`. ML-KEM
     /// rejects implicitly: a corrupted ciphertext gives a pseudorandom secret, not an error, so
     /// the AEAD that follows fails. `None` only for a ciphertext of the wrong length.
     pub(crate) fn decapsulate(seed: &Secret<64>, kem_ct: &[u8]) -> Option<Secret<32>> {
-        let key = decapsulation_key(seed)?;
-        let ciphertext = ml_kem::ml_kem_768::Ciphertext::try_from(kem_ct).ok()?;
-        let mut shared = key.decapsulate(&ciphertext);
+        let (mut d, mut z) = split_seed(seed)?;
+        let (decapsulation_key, _encapsulation_key) = MlKem768::generate_deterministic(&d, &z);
+        d.as_mut_slice().zeroize();
+        z.as_mut_slice().zeroize();
+        let ciphertext = match <&ml_kem::Ciphertext<MlKem768>>::try_from(kem_ct) {
+            Ok(ciphertext) => ciphertext,
+            Err(_) => return None,
+        };
+        let mut shared = match decapsulation_key.decapsulate(ciphertext) {
+            Ok(shared) => shared,
+            Err(_) => return None,
+        };
         let secret = Secret::<32>::from_slice(shared.as_slice());
         shared.as_mut_slice().zeroize();
         secret
