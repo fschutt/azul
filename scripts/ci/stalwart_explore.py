@@ -98,6 +98,13 @@ def main():
     run(cli, 'apply', '--file', path, '--dry-run')
     run(cli, 'apply', '--file', path)
 
+    say('--- the schema: what describe says')
+    listing = run(cli, 'describe')
+    for obj in ('AcmeProvider', 'Domain', 'Account', 'Role', 'NetworkListener', 'SystemSettings', 'Certificate', 'MtaStageAuth'):
+        run(cli, 'describe', obj)
+    run(cli, 'apply', '--help')
+    run(cli, 'create', '--help')
+    run(cli, 'snapshot', '--help')
     say('--- what the CLI knows')
     run(cli, '--help')
     run(cli, 'query', '--help')
