@@ -16,6 +16,7 @@
 //! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
 //! | [`rdap`] | RDAP: who holds a name, read from the registry; the pacing of the calls |
 //! | [`upgrade`] | the upgrade card, read only: installed and newest version, system updates, the certificate |
+//! | [`upgrade_run`] | the upgrade itself: look, pause port 25, copy, replace, start, compare with the baseline, and go back by itself when it fails |
 //! | [`zone_net`] | asking the zone's own name servers one by one whether the records are there |
 //! | [`advanced`] | the Advanced page: rows, Copy all, the zone-file text, Check now, the reverse name |
 //! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
@@ -74,6 +75,7 @@ pub mod stalwart_plan;
 pub mod stalwart_ssh;
 pub mod timing;
 pub mod upgrade;
+pub mod upgrade_run;
 pub mod words;
 pub mod zone_file;
 pub mod zone_net;
