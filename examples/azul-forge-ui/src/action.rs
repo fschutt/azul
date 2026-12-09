@@ -14,7 +14,7 @@ use azul_appkit::pieces::clickable_as;
 
 use azul_forge::{provider::StateFilter, secret::Secret};
 
-use crate::{add::Choice, change::PrTab, commits::Since, tabs::RepoTab};
+use crate::{add::Choice, change::PrTab, commits::Since, migrate::MigrateStep, tabs::RepoTab};
 
 /// A text field of the forge views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +107,12 @@ pub enum Action {
     SignInAgain(String),
     /// Write the credential helper into the git configuration for the hosts that lack it.
     SetUpHelper,
+    /// The page that moves the issues and pull requests into the repository.
+    OpenMigrate,
+    /// One step of that page.
+    SetMigrateStep(MigrateStep),
+    /// Run the copy (again).
+    StartCopy,
     /// Look again at what failed.
     Retry,
     /// Open the sign-in of the account the source strip names.
