@@ -145,7 +145,8 @@ def without_tests(text: str) -> str:
 
 def is_test_file(rel: str) -> bool:
     parts = rel.split("/")
-    return "tests" in parts[:-1] or parts[-1] in ("tests.rs",) or parts[-1].endswith("_tests.rs")
+    # `x_test.rs` is the file of the tests of `x.rs` (the body of a `#[cfg(test)] #[path = ".."] mod`), `x_tests.rs` the older name
+    return "tests" in parts[:-1] or parts[-1] in ("tests.rs",) or parts[-1].endswith(("_tests.rs", "_test.rs"))
 
 
 def counts_of(path: str) -> dict:
