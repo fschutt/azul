@@ -640,7 +640,7 @@ fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
         assert!(!svg.contains(gone), "`{gone}` promised a set-up that no provider offers yet");
     }
     let html = written("pages");
-    assert!(html.contains("you copy the DNS lines"), "the custom domain box names the real path");
+    assert!(html.contains(">copy DNS lines</text>"), "the custom domain box names the real path");
     assert!(!html.contains("DNS managed in AzWorkspace"));
     let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
     for promise in ["one-click domain", "one click domain", "Domain Connect"] {

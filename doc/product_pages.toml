@@ -167,7 +167,7 @@ note = "sees ciphertext only"
 title = "Custom domain"
 [[page.feature.diagram.column.box]]
 label = "Your domain"
-note = "you copy the DNS lines"
+note = "copy DNS lines"
 
 [[page.feature.diagram.column.box]]
 label = "AzPageProxy VM"
