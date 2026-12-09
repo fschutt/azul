@@ -280,7 +280,7 @@ fn start_download(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static Mo
         p.cancelling = None;
         p.asked = None;
         p.notice = None;
-    }
+    };
 }
 
 fn start_check(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static ModelSpec) {
@@ -303,7 +303,7 @@ fn start_check(panel_ref: &RefAny, info: &mut CallbackInfo, spec: &'static Model
     if let Some(mut p) = handle.downcast_mut::<AiPanel>() {
         p.running = Some((id, spec.id));
         p.notice = None;
-    }
+    };
 }
 
 extern "C" fn on_click(mut data: RefAny, mut info: CallbackInfo) -> Update {
