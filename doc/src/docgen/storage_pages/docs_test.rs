@@ -291,14 +291,14 @@ fn the_storage_docs_hold_the_long_material_in_the_words_without_cli_and_without_
 #[test]
 fn no_page_of_the_storage_product_says_tape() {
     // The medium is no business of the customer. Not the pages, not the sample output of AzCtl, not the
-    // texts they are made from.
+    // texts they are made from. The one place that names it is the note under the big sizes in the price box of
+    // the sdk page (`mod_test.rs`), where it says why they are on request only.
     let map = SiteMap::embedded();
     let server = crate::docgen::storage_pages::server_page(map.product(SERVER_PRODUCT).unwrap(), &content(), "/storage/docs");
     let texts = [
         ("the storage page", server),
         ("the storage docs page", storage_page()),
         ("the sdk docs page", sdk_page()),
-        ("the price box of the sdk page", crate::docgen::storage_pages::sdk_pricing_box_html()),
         ("the storage docs text", STORAGE_MD.to_string()),
         ("the sdk docs text", SDK_MD.to_string()),
         ("the content file of the storage page", server::CONTENT.to_string()),

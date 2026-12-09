@@ -78,28 +78,6 @@
     padding: 11px 18px 12px;
 }
 
-.sdk-price-group-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 2px 10px;
-    margin-bottom: 8px;
-}
-
-.sdk-price-label {
-    font-family: var(--font-caps);
-    font-size: 14px;
-    font-weight: 700;
-    font-variant: all-small-caps;
-    letter-spacing: 0.08em;
-    color: var(--fl-ink);
-}
-
-.sdk-price-note {
-    font-size: 13.5px;
-    color: var(--fl-soft1);
-}
 
 .sdk-price-grid {
     display: grid;
@@ -126,61 +104,30 @@
     white-space: nowrap;
 }
 
-.sdk-price-rates {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    line-height: 1.22;
-    text-align: right;
-}
 
 .sdk-price-mo {
     font-family: var(--font-mono);
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--fl-ink);
     white-space: nowrap;
 }
 
-.sdk-price-yr {
-    font-family: var(--font-mono);
-    font-size: 11px;
+/* The sizes that are on request only: the same cell, greyed out. */
+.sdk-price-off {
+    opacity: 0.55;
+}
+
+.sdk-price-off .sdk-price-mo {
+    font-weight: 400;
+    font-style: italic;
+}
+
+.sdk-price-note {
+    margin: 8px 0 0;
+    font-size: 13px;
     color: var(--fl-soft1);
-    white-space: nowrap;
 }
-
-.sdk-price-mix {
-    padding: 11px 18px 12px;
-    background: var(--fl-strip);
-    border-top: 1px solid var(--fl-bd);
-    border-bottom: 1px solid var(--fl-bd);
-}
-
-.sdk-price-mix-rows {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 6px;
-}
-
-.sdk-price-mix-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 4px 10px;
-    padding: 6px 10px;
-    background: var(--fl-fld);
-    border: 1px solid color-mix(in srgb, var(--fl-gold-b) 55%, var(--fl-bd));
-    border-radius: var(--fl-r);
-}
-
-.sdk-price-mix-spec {
-    display: inline-flex;
-    align-items: baseline;
-    flex-wrap: wrap;
-    gap: 4px 10px;
-}
-
 
 
 .sdk-price-foot {
@@ -231,7 +178,6 @@
     .sdk-price-grid { grid-template-columns: minmax(0, 1fr); }
     .sdk-price-head,
     .sdk-price-section,
-    .sdk-price-mix,
     .sdk-price-foot {
         padding-left: 14px;
         padding-right: 14px;

@@ -30,24 +30,28 @@ static CSS: &str = include_str!("../../../storage_pages/storage-pages.css");
 /// Stylesheet link loaded in `<head>` on `/sdk` and `/storage`.
 const STORAGE_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/storage-pages.css\">";
 
-/// The plans of `storage.azlin.io`: `(size, by the month, by the year)`. They are the signed price
+/// The plans of `storage.azlin.io`: `(size, price by the month in EUR)`. They are the signed price
 /// ladder of the storage server, the one the owner decided on 2026-10-15 (`azlin-proto`, seed
-/// `decided`). A plan is one size with one price. Nothing else is billed.
-static SDK_PLANS: &[(&str, &str, &str)] = &[
-    ("100 GB", "EUR 1.49 / mo", "EUR 14.99 / yr"),
-    ("200 GB", "EUR 2.49 / mo", "EUR 24.99 / yr"),
-    ("500 GB", "EUR 5.49 / mo", "EUR 59.99 / yr"),
-    ("1 TB", "EUR 5.99 / mo", "EUR 59.99 / yr"),
-    ("2 TB", "EUR 11.99 / mo", "EUR 119.99 / yr"),
-    ("5 TB", "EUR 28.99 / mo", "EUR 289 / yr"),
-    ("10 TB", "EUR 56.99 / mo", "EUR 569 / yr"),
-    ("20 TB", "EUR 109.99 / mo", "EUR 1,099 / yr"),
+/// `decided`). A plan is one size with one price. Nothing else is billed. The page shows the
+/// monthly prices only: the yearly ones are lower and need not be on the page.
+static SDK_PLANS: &[(&str, &str)] = &[
+    ("100 GB", "1.49"),
+    ("200 GB", "2.49"),
+    ("500 GB", "5.49"),
+    ("1 TB", "5.99"),
+    ("2 TB", "11.99"),
+    ("5 TB", "28.99"),
+    ("10 TB", "56.99"),
+    ("20 TB", "109.99"),
 ];
 
-/// The two sizes above the ladder. They are plan sizes only: no price is set for them yet, so
-/// the page names none. What the storage is made of is no concern of the customer, so the page
-/// does not say.
+/// The two sizes above the ladder. They are shown greyed out, with an asterisk: 80 % of the bytes
+/// are on tape, so they are on request only (the tape is rented from a third party, who has to be
+/// asked first).
 static SDK_BIG_PLANS: &[&str] = &["100 TB", "200 TB"];
+
+/// The note under the plans that the asterisk of the big sizes points to.
+const SDK_BIG_PLANS_NOTE: &str = "* uses 80% tape storage, on request only";
 
 /// The ids of the language tabs of the UI Framework page, the dialects of a group included.
 ///
@@ -131,29 +135,26 @@ pub fn sdk_page_with(
     sdk_page_full(product, snippets, installation, None, features, examples)
 }
 
-/// The right-column hero box on `/sdk`: the plans of `storage.azlin.io` with their prices, the two
-/// big plan sizes, and the link to the open Azlin Storage Server that the SDK just uses.
+/// The right-column hero box on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
+/// two big sizes greyed out with an asterisk, and the link to the open Azlin Storage Server that the
+/// SDK just uses.
 pub fn sdk_pricing_box_html() -> String {
-    let mut plan_cells = String::new();
-    for &(size, monthly, yearly) in SDK_PLANS {
-        plan_cells.push_str(&format!(
+    let mut cells = String::new();
+    for &(size, monthly) in SDK_PLANS {
+        cells.push_str(&format!(
             "<div class=\"sdk-price-tier\">\
              <span class=\"sdk-price-cap\">{}</span>\
-             <span class=\"sdk-price-rates\">\
              <span class=\"sdk-price-mo\">{}</span>\
-             <span class=\"sdk-price-yr\">{}</span>\
-             </span>\
              </div>\n",
             esc(size),
             esc(monthly),
-            esc(yearly),
         ));
     }
-    let mut big_rows = String::new();
     for &size in SDK_BIG_PLANS {
-        big_rows.push_str(&format!(
-            "<div class=\"sdk-price-mix-row\">\
-             <span class=\"sdk-price-mix-spec\"><span class=\"sdk-price-cap\">{}</span></span>\
+        cells.push_str(&format!(
+            "<div class=\"sdk-price-tier sdk-price-off\">\
+             <span class=\"sdk-price-cap\">{}*</span>\
+             <span class=\"sdk-price-mo\">on request</span>\
              </div>\n",
             esc(size),
         ));
@@ -162,24 +163,15 @@ pub fn sdk_pricing_box_html() -> String {
         "<aside class=\"sdk-price-box\" aria-label=\"storage.azlin.io plans and prices\">\n\
          <div class=\"sdk-price-head\">\
          <span class=\"sdk-price-host\">storage.azlin.io</span>\
-         <span class=\"sdk-price-meta\">One size, one price</span>\
+         <span class=\"sdk-price-meta\">EUR per month</span>\
          </div>\n\
          <div class=\"sdk-price-section\">\
-         <div class=\"sdk-price-group-head\">\
-         <span class=\"sdk-price-label\">Plans</span>\
-         <span class=\"sdk-price-note\">by the month or by the year</span>\
+         <div class=\"sdk-price-grid\">\n{cells}</div>\n\
+         <p class=\"sdk-price-note\">{note}</p>\
          </div>\n\
-         <div class=\"sdk-price-grid\">\n{plan_cells}</div>\n\
-         </div>\n\
-         <div class=\"sdk-price-mix\">\
-         <div class=\"sdk-price-group-head\">\
-         <span class=\"sdk-price-label\">Larger plans</span>\
-         <span class=\"sdk-price-note\">for big archives</span>\
-         </div>\n\
-         <div class=\"sdk-price-mix-rows\">\n{big_rows}</div>\
-         </div>\n\
-         <p class=\"sdk-price-foot\">The Sync SDK just uses the <a href=\"/storage\">Azlin Storage Server</a>. Connect to <code>storage.azlin.io</code> out of the box, or point the SDK at your own server. Everything is encrypted on your device.</p>\n\
-         </aside>\n"
+         <p class=\"sdk-price-foot\">The Sync SDK just uses the <a href=\"/storage\">Azlin Storage Server</a>, ours or your own. Everything is encrypted on your device.</p>\n\
+         </aside>\n",
+        note = esc(SDK_BIG_PLANS_NOTE),
     )
 }
 
