@@ -1,0 +1,9 @@
+Transcript part {i} of {n} of one meeting. Each line is "[minutes:seconds] Speaker: words".
+
+{text}
+
+Write short notes about this part. Use exactly these three headings:
+Decisions:
+Action items:
+Open questions:
+One line per item. For an action item say who does what, and by when if it was said. Use the speaker labels as they are written. Use only what is said above. Do not invent names, numbers or dates. If nothing fits a heading, write "none" under it.
