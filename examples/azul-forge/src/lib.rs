@@ -20,6 +20,8 @@
 //!   function for the app and the git credential helper; never a guess).
 //! - [`provider`] and [`github`]: what the views ask a forge for, one page at a time, and the
 //!   GitHub REST API mapped to the model.
+//! - [`standin`] (tests and the `testing` feature): a GitHub that answers from made-up data of one
+//!   repository, for the provider's tests, the screenshot scenes and the end-to-end runs.
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
 //!   run) that keep what GitHub and GitLab each have without loss.
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
@@ -57,6 +59,8 @@ pub mod provider;
 pub mod remote_url;
 pub mod secret;
 pub mod signin;
+#[cfg(any(test, feature = "testing"))]
+pub mod standin;
 #[cfg(any(test, feature = "testing"))]
 pub mod testkit;
 pub mod time;

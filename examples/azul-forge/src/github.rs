@@ -527,7 +527,11 @@ pub fn run_from(v: &Value) -> Option<Run> {
         updated_at: when(v, "updated_at").unwrap_or(created_at),
         url: nonempty(v, "html_url"),
         stages: Vec::new(),
-        extra: BTreeMap::new(),
+        // The title of the commit or pull request the run is for: the model has no field for it.
+        extra: nonempty(v, "display_title")
+            .map(|t| (String::from("display_title"), Value::String(t)))
+            .into_iter()
+            .collect(),
     })
 }
 
