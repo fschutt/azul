@@ -1053,6 +1053,8 @@ package = "AzWorkspace"
 slug = "workspace"
 name = "Azlin Workspace"
 platforms = ["desktop"]
+# 616400 bytes measured for the first nine scenes (run 48371335703), about 80 KB for each page of the sections since.
+app_bytes = 900000
 
 [[app.scene]]
 platform = "desktop"
@@ -1143,6 +1145,36 @@ key = "first-setup"
 alt = "The first page of the setup of a workspace, titled Your own mail, your own address."
 steps = [
   { op = "azworkspace_scene", name = "onboarding-1" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "People"
+key = "people"
+alt = "The People page with the people of the workspace, each with a role, their groups and the state of the mailbox, and the chosen person on the right."
+steps = [
+  { op = "azworkspace_scene", name = "people" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Groups"
+key = "groups"
+alt = "The tree of groups with departments, teams and projects, the open group on the right with its members and rules."
+steps = [
+  { op = "azworkspace_scene", name = "groups" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Runners"
+key = "runners"
+alt = "The computers that build and test the programs, each with its state, and the open runner with its switches on the right."
+steps = [
+  { op = "azworkspace_scene", name = "runners" },
   { op = "wait_settled" },
 ]
 
