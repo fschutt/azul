@@ -1,0 +1,325 @@
+//! The store: every series with its three tiers. The caller owns it (a struct, no global state).
+//!
+//! A point comes in as a raw point on the minute (a second one on the same minute replaces the
+//! first). Old points are folded into buckets of the tier above ([`Store::compact`]), and the cuts
+//! are whole buckets, so a middle bucket is never made of points that are still raw and a query can
+//! read the three tiers one after the other without counting a time twice.
+//!
+//! What a bucket keeps: the mean, the smallest, the biggest and the last value, and how many points
+//! it holds. A gauge is read by its mean (or its extremes), a counter by its last value, a state by
+//! its biggest value (the worst).
+
+use std::collections::BTreeMap;
+
+use crate::{
+    limits::Limits,
+    model::{Key, Kind, Refusal, Time},
+    retention::Retention,
+};
+
+/// One raw point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub t: Time,
+    pub v: f64,
+}
+
+/// A stretch of time folded into five numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bucket {
+    /// The start of the stretch.
+    pub t: Time,
+    pub mean: f64,
+    pub min: f64,
+    pub max: f64,
+    /// The value of the newest point in the bucket, and when it was.
+    pub last: f64,
+    pub last_t: Time,
+    /// How many points went in.
+    pub count: u32,
+}
+
+impl Bucket {
+    /// The bucket that starts at `t` and holds one point.
+    #[must_use]
+    pub fn of_point(t: Time, point: Point) -> Bucket {
+        Bucket { t, mean: point.v, min: point.v, max: point.v, last: point.v, last_t: point.t, count: 1 }
+    }
+
+    /// Folds `other` into this bucket.
+    pub fn merge(&mut self, other: &Bucket) {
+        let total = u64::from(self.count) + u64::from(other.count);
+        if total == 0 {
+            return;
+        }
+        // the weights are counts: a mean of means that is exact
+        let mean = (self.mean * f64::from(self.count) + other.mean * f64::from(other.count)) / total as f64;
+        self.mean = mean;
+        self.min = self.min.min(other.min);
+        self.max = self.max.max(other.max);
+        if other.last_t >= self.last_t {
+            self.last = other.last;
+            self.last_t = other.last_t;
+        }
+        self.count = u32::try_from(total).unwrap_or(u32::MAX);
+    }
+}
+
+/// Which tier above the raw one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TierId {
+    Middle,
+    Long,
+}
+
+/// The three tiers of one series.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Series {
+    pub kind: Kind,
+    /// Raw points, oldest first.
+    pub raw: Vec<Point>,
+    /// Middle buckets, oldest first.
+    pub mid: Vec<Bucket>,
+    /// Day buckets, oldest first.
+    pub long: Vec<Bucket>,
+}
+
+/// A part of a series as a query reads it: a raw point is a cell of one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    pub t: Time,
+    pub mean: f64,
+    pub min: f64,
+    pub max: f64,
+    pub last: f64,
+    pub last_t: Time,
+    pub count: u32,
+}
+
+impl Cell {
+    fn of_bucket(b: &Bucket) -> Cell {
+        Cell { t: b.t, mean: b.mean, min: b.min, max: b.max, last: b.last, last_t: b.last_t, count: b.count }
+    }
+
+    fn of_point(p: &Point) -> Cell {
+        Cell { t: p.t, mean: p.v, min: p.v, max: p.v, last: p.v, last_t: p.t, count: 1 }
+    }
+}
+
+impl Series {
+    fn new(kind: Kind) -> Series {
+        Series { kind, raw: Vec::new(), mid: Vec::new(), long: Vec::new() }
+    }
+
+    /// The whole series as cells, oldest first: day buckets, middle buckets, raw points.
+    #[must_use]
+    pub fn cells(&self) -> Vec<Cell> {
+        let mut out = Vec::with_capacity(self.long.len() + self.mid.len() + self.raw.len());
+        out.extend(self.long.iter().map(Cell::of_bucket));
+        out.extend(self.mid.iter().map(Cell::of_bucket));
+        out.extend(self.raw.iter().map(Cell::of_point));
+        out
+    }
+
+    /// How many numbers the series holds.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.raw.len() + self.mid.len() + self.long.len()
+    }
+
+    /// The newest point's time.
+    #[must_use]
+    pub fn newest(&self) -> Option<Time> {
+        self.raw.last().map(|p| p.t).or_else(|| self.mid.last().map(|b| b.last_t)).or_else(|| self.long.last().map(|b| b.last_t))
+    }
+
+    /// The newest value.
+    #[must_use]
+    pub fn latest(&self) -> Option<f64> {
+        self.raw.last().map(|p| p.v).or_else(|| self.mid.last().map(|b| b.last)).or_else(|| self.long.last().map(|b| b.last))
+    }
+}
+
+/// Puts `bucket` into the sorted `list`: merged into the one with the same start, else inserted.
+fn put_bucket(list: &mut Vec<Bucket>, bucket: Bucket) {
+    match list.binary_search_by_key(&bucket.t, |b| b.t) {
+        Ok(i) => list[i].merge(&bucket),
+        Err(i) => list.insert(i, bucket),
+    }
+}
+
+/// Puts `bucket` into `list`, or keeps what is there when that holds at least as many points (a
+/// bucket that is read twice must not count twice).
+fn replace_bucket(list: &mut Vec<Bucket>, bucket: Bucket) {
+    match list.binary_search_by_key(&bucket.t, |b| b.t) {
+        Ok(i) => {
+            if bucket.count > list[i].count {
+                list[i] = bucket;
+            }
+        }
+        Err(i) => list.insert(i, bucket),
+    }
+}
+
+/// All the series.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub limits: Limits,
+    pub retention: Retention,
+    series: BTreeMap<Key, Series>,
+    /// The newest time any point had: the cuts are counted back from it.
+    high: Time,
+}
+
+impl Store {
+    /// An empty store.
+    #[must_use]
+    pub fn new(limits: Limits, retention: Retention) -> Store {
+        Store { limits, retention, series: BTreeMap::new(), high: 0 }
+    }
+
+    /// An empty store with the default caps and tiers.
+    #[must_use]
+    pub fn standard() -> Store {
+        Store::new(Limits::default(), Retention::default())
+    }
+
+    /// How many series.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.series.len()
+    }
+
+    /// No series yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.series.is_empty()
+    }
+
+    /// The newest time any point had (0 for an empty store).
+    #[must_use]
+    pub fn high(&self) -> Time {
+        self.high
+    }
+
+    /// Every series with its key, in key order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Key, &Series)> {
+        self.series.iter()
+    }
+
+    /// One series.
+    #[must_use]
+    pub fn get(&self, key: &Key) -> Option<&Series> {
+        self.series.get(key)
+    }
+
+    /// The numbers all series hold together.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        self.series.values().map(Series::size).sum()
+    }
+
+    fn entry(&mut self, key: &Key, kind: Kind) -> Result<&mut Series, Refusal> {
+        if !self.series.contains_key(key) {
+            if self.series.len() >= self.limits.series {
+                return Err(Refusal::TooManySeries { max: self.limits.series });
+            }
+            self.series.insert(key.clone(), Series::new(kind));
+        }
+        let max = self.limits.series;
+        // the key is there now
+        self.series.get_mut(key).ok_or(Refusal::TooManySeries { max })
+    }
+
+    /// Adds a point. The time is cut down to the minute. A point older than the raw tier goes into
+    /// the bucket it belongs to.
+    ///
+    /// # Errors
+    ///
+    /// The value is not finite, or the store holds the most series it may and this one is new.
+    pub fn push(&mut self, key: &Key, kind: Kind, t: Time, v: f64) -> Result<(), Refusal> {
+        if !v.is_finite() {
+            return Err(Refusal::NotFinite);
+        }
+        let retention = self.retention;
+        let t = t - t % retention.raw_step.max(1);
+        let high = self.high.max(t);
+        self.high = high;
+        let series = self.entry(key, kind)?;
+        series.kind = kind;
+        let raw_cut = retention.raw_cut(high);
+        if t >= raw_cut {
+            match series.raw.binary_search_by_key(&t, |p| p.t) {
+                Ok(i) => series.raw[i].v = v,
+                Err(i) => series.raw.insert(i, Point { t, v }),
+            }
+            return Ok(());
+        }
+        let point = Point { t, v };
+        if t >= retention.mid_cut(high) {
+            put_bucket(&mut series.mid, Bucket::of_point(t - t % retention.mid_step, point));
+        } else if t >= retention.long_cut(high) {
+            put_bucket(&mut series.long, Bucket::of_point(t - t % retention.long_step, point));
+        }
+        Ok(())
+    }
+
+    /// Adds a bucket that was read from somewhere else (a dump, a file). A bucket with the same
+    /// start and as many points is not added again.
+    ///
+    /// # Errors
+    ///
+    /// The store holds the most series it may and this one is new, or a number is not finite.
+    pub fn merge_bucket(&mut self, key: &Key, kind: Kind, tier: TierId, bucket: Bucket) -> Result<(), Refusal> {
+        if ![bucket.mean, bucket.min, bucket.max, bucket.last].iter().all(|v| v.is_finite()) {
+            return Err(Refusal::NotFinite);
+        }
+        self.high = self.high.max(bucket.last_t);
+        let series = self.entry(key, kind)?;
+        series.kind = kind;
+        match tier {
+            TierId::Middle => replace_bucket(&mut series.mid, bucket),
+            TierId::Long => replace_bucket(&mut series.long, bucket),
+        }
+        Ok(())
+    }
+
+    /// Whether [`Store::compact`] would change anything at `now`.
+    #[must_use]
+    pub fn needs_compaction(&self, now: Time) -> bool {
+        let high = self.high.max(now);
+        let (raw_cut, mid_cut, long_cut) = (self.retention.raw_cut(high), self.retention.mid_cut(high), self.retention.long_cut(high));
+        self.series.values().any(|s| s.raw.first().is_some_and(|p| p.t < raw_cut) || s.mid.first().is_some_and(|b| b.t < mid_cut) || s.long.first().is_some_and(|b| b.t < long_cut))
+    }
+
+    /// Folds what is older than its tier into the tier above, and drops what is older than the
+    /// last tier. A series that has nothing left is removed.
+    pub fn compact(&mut self, now: Time) {
+        let retention = self.retention;
+        let high = self.high.max(now);
+        let (raw_cut, mid_cut, long_cut) = (retention.raw_cut(high), retention.mid_cut(high), retention.long_cut(high));
+        for series in self.series.values_mut() {
+            let split = series.raw.partition_point(|p| p.t < raw_cut);
+            let folded: Vec<Point> = series.raw.drain(..split).collect();
+            for point in folded {
+                put_bucket(&mut series.mid, Bucket::of_point(point.t - point.t % retention.mid_step, point));
+            }
+            let split = series.mid.partition_point(|b| b.t < mid_cut);
+            let folded: Vec<Bucket> = series.mid.drain(..split).collect();
+            for bucket in folded {
+                let mut moved = bucket;
+                moved.t = bucket.t - bucket.t % retention.long_step;
+                put_bucket(&mut series.long, moved);
+            }
+            let split = series.long.partition_point(|b| b.t < long_cut);
+            series.long.drain(..split);
+        }
+        self.series.retain(|_, s| s.size() > 0);
+    }
+
+    /// The series whose name is `name` and whose labels pass every filter.
+    #[must_use]
+    pub fn matching(&self, name: &str, filters: &[crate::query::Filter]) -> Vec<(&Key, &Series)> {
+        self.series.iter().filter(|(k, _)| k.name == name && filters.iter().all(|f| f.matches(k))).collect()
+    }
+}

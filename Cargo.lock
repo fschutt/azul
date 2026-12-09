@@ -1583,6 +1583,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-metrics"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-policy"
 version = "0.1.0"
 dependencies = [

@@ -37,6 +37,7 @@ members = [
     "examples/azlin-drop", # azlin-drop: the sealed drop (AZX header, suite 5 hybrid X25519 + ML-KEM-1024, the drop plain text, the spool hand-over files); no libazul, no I/O
     "examples/azlin-deliver", # azlin-deliver: the deliver side of azdrive (JMAP reader, sealer, journal, the delete rule); a library, plain Rust, no libazul
     "examples/azdrive-cli", # azdrive-cli: the one program of the mail server, `azdrive deliver` and `azdrive sync` (the sync side: spool folder, resumable upload to .azlin/drop/<name> with azul-storage, read-back, ack); static musl, no libazul
+    "examples/azlin-metrics", # azlin-metrics: the metrics of AzWorkspace (series, store with three tiers, the ring file, the query, the dump text, the parsers of /proc, df, systemctl, ss); serde only, shared by `azdrive monitor` on the server and the desktop app
     "examples/azlin-content", # Azlin content: FastCDC chunker, AZL2 chunks, AZP2 packs, signed pointers, chunk index, dedup and client prune (W1-S14b)
     "examples/azlin-seams", # Azlin seams: the engine's vocabulary adapter (hashes, stamps, sizes, signature verifier seam, mutation guards, seeded simulation) (W1-S17a)
     "examples/azlin-chain", # Azlin chain: signed hash chains (team log, space chains): entries, links, pins, peers, checkpoints, restore (W1-S17a)
