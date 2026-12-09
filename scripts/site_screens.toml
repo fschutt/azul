@@ -638,6 +638,16 @@ steps = [
 ]
 
 [[app.scene]]
+platform = "mobile"
+name = "On-device AI"
+key = "ai"
+alt = "The Options page On-device AI on a phone, with the models in rows and the warning under the writers that need more memory than the phone has."
+args = ["--screen", "options", "--category", "On-device AI"]
+steps = [
+  { op = "wait", ms = 2000, real = true },
+]
+
+[[app.scene]]
 platform = "desktop"
 name = "Inbox"
 key = "inbox"
@@ -710,16 +720,6 @@ steps = [
   { op = "key_up", key = "Return" },
 ]
 
-[[app.scene]]
-platform = "mobile"
-name = "On-device AI"
-key = "ai"
-alt = "The Options page On-device AI on a phone, with the models in rows and the warning under the writers that need more memory than the phone has."
-args = ["--screen", "options", "--category", "On-device AI"]
-steps = [
-  { op = "wait", ms = 2000, real = true },
-]
-
 # The On-device AI page of the Options window: the sample puts fake model files into the models folder (kev-0.6b installed,
 # qwen3-0.6b half way, two not downloaded). A scene never downloads: in a sample run the buttons start no job.
 [[app.scene]]
@@ -773,6 +773,14 @@ env = { AZMEET_FORM = "phone" }
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "waiting"]
 
 [[app.scene]]
+platform = "mobile"
+name = "On-device AI"
+key = "ai"
+alt = "The settings page On-device AI on a phone: the models in rows and, under the writers that need more memory than the phone has, the warning that they may be slow or stop."
+env = { AZMEET_FORM = "phone" }
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+
+[[app.scene]]
 platform = "desktop"
 name = "Start"
 key = "start"
@@ -794,14 +802,6 @@ steps = [
   { op = "azmeet_load_sample" },
   { op = "azmeet_open_room", room = "release-night" },
 ]
-
-[[app.scene]]
-platform = "mobile"
-name = "On-device AI"
-key = "ai"
-alt = "The settings page On-device AI on a phone: the models in rows and, under the writers that need more memory than the phone has, the warning that they may be slow or stop."
-env = { AZMEET_FORM = "phone" }
-args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
 
 # The scenes of the transcript and the notes follow examples/azul-meet/e2e/meet_transcribe.json: a made-up call in the room
 # Release night, no recognizer, no files and no network.
