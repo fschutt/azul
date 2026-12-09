@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use crate::{
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::{
-        checklist, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, verify,
+        checklist, conflicts, counts, dkim_public_key, mail_host, mail_records, page_records, quote_txt, required_ready, verify,
         zone_text, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, Need, Role, State,
     },
     words::Outcome,
@@ -285,4 +285,88 @@ fn a_dmarc_policy_is_read_from_its_word() {
     assert_eq!(DmarcPolicy::parse(" Reject "), Some(DmarcPolicy::Reject));
     assert_eq!(DmarcPolicy::parse("none"), Some(DmarcPolicy::None));
     assert_eq!(DmarcPolicy::parse("strict"), None);
+}
+
+#[test]
+fn two_dmarc_records_are_wrong_because_a_receiver_then_reads_none_of_them() {
+    let mut records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("_dmarc.example.org", Kind::Txt, &["v=DMARC1; p=none", "v=DMARC1; p=quarantine"]);
+    dns.set("_smtp._tls.example.org", Kind::Txt, &["v=TLSRPTv1; rua=mailto:a@example.org", "v=TLSRPTv1; rua=mailto:b@example.org"]);
+    verify(&dns, &mut records);
+    assert!(matches!(state_of(&records, Role::Dmarc), State::Wrong(text) if text.starts_with("more than one DMARC record")));
+    assert!(matches!(state_of(&records, Role::TlsReport), State::Wrong(text) if text.starts_with("more than one TLS report record")));
+}
+
+#[test]
+fn nothing_in_the_way_when_the_zone_is_empty_or_already_holds_our_records() {
+    let records = mail_records(&spec());
+    assert_eq!(conflicts(&StaticDns::new(), &records), Default::default());
+    assert_eq!(conflicts(&dns_with_everything(&records), &records), Default::default());
+}
+
+#[test]
+fn an_old_dmarc_record_with_another_policy_is_a_conflict_with_what_is_there_and_what_comes() {
+    let records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("_dmarc.example.org", Kind::Txt, &["v=DMARC1; p=reject"]);
+    let scan = conflicts(&dns, &records);
+    assert_eq!(scan.found.len(), 1, "{scan:?}");
+    let conflict = &scan.found[0];
+    assert_eq!((conflict.role, conflict.fqdn.as_str(), conflict.kind), (Role::Dmarc, "_dmarc.example.org", Kind::Txt));
+    assert_eq!(conflict.existing, vec!["v=DMARC1; p=reject".to_string()]);
+    let words = conflict.words();
+    assert_eq!(words.key, "azworkspace-conflict-dmarc");
+    assert_eq!(words.get("found"), Some("v=DMARC1; p=reject"));
+}
+
+#[test]
+fn the_same_text_with_other_spaces_or_quotes_is_no_conflict() {
+    let records = mail_records(&spec());
+    let ours = records.iter().find(|r| r.role == Role::Dmarc).unwrap().value.clone();
+    let mut dns = dns_with_everything(&records);
+    dns.set("_dmarc.example.org", Kind::Txt, &[format!("\"{}\"", ours.replace("; ", ";")).as_str()]);
+    assert_eq!(conflicts(&dns, &records), Default::default());
+}
+
+#[test]
+fn another_mail_exchanger_another_address_and_another_key_are_conflicts_and_spf_is_not() {
+    let records = mail_records(&spec());
+    let mut dns = dns_with_everything(&records);
+    dns.set("example.org", Kind::Mx, &["10 old-mail.example.net"]);
+    dns.set("mail.example.org", Kind::A, &["198.51.100.9"]);
+    dns.set("rsa1._domainkey.example.org", Kind::Txt, &["v=DKIM1; k=rsa; p=OTHERKEY"]);
+    dns.set("example.org", Kind::Txt, &["v=spf1 include:_spf.example.net ~all"]);
+    let scan = conflicts(&dns, &records);
+    let mut roles: Vec<Role> = scan.found.iter().map(|c| c.role).collect();
+    roles.sort_by_key(|r| format!("{r:?}"));
+    assert_eq!(roles, vec![Role::Address, Role::Dkim, Role::MailExchanger]);
+    assert!(scan.could_not_ask.is_empty());
+}
+
+#[test]
+fn the_other_servers_address_at_a_shared_name_is_no_conflict() {
+    let mut two = page_records("docs.example.org", &["203.0.113.7".to_string(), "203.0.113.8".to_string()]);
+    let mut dns = StaticDns::new();
+    dns.set("docs.example.org", Kind::A, &["203.0.113.8"]);
+    assert_eq!(conflicts(&dns, &two), Default::default());
+    dns.set("docs.example.org", Kind::A, &["203.0.113.8", "192.0.2.50"]);
+    let scan = conflicts(&dns, &two);
+    assert_eq!(scan.found.len(), 1, "one row for the name, not one per record: {scan:?}");
+    two.clear();
+    assert_eq!(conflicts(&dns, &two), Default::default());
+}
+
+#[test]
+fn a_name_dns_cannot_be_asked_about_is_said_so_once_and_is_no_conflict() {
+    let records = mail_records(&spec());
+    let mut down = StaticDns::new();
+    down.down = true;
+    let scan = conflicts(&down, &records);
+    assert!(scan.found.is_empty());
+    assert!(!scan.could_not_ask.is_empty());
+    let mut names = scan.could_not_ask.clone();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), scan.could_not_ask.len(), "{:?}", scan.could_not_ask);
 }

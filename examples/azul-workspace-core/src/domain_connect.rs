@@ -338,11 +338,19 @@ pub fn discover(
     Ok(found)
 }
 
+/// The signature algorithms an apply link may carry. Providers verify RSA with SHA-256 only (the
+/// Domain Connect specification names nothing else); a signer may answer with other algorithms
+/// too, and the app takes the first one of this list.
+pub static SIGNATURE_ALGORITHMS: [&str; 1] = ["rsa-sha256"];
+
 /// A signature of the query string of an apply link, and the name of the TXT record (under the
 /// template's `syncPubKeyDomain`) that holds the public key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signed {
-    /// RSA-SHA256 of the query string, base64.
+    /// The algorithm of the signature (one of [`SIGNATURE_ALGORITHMS`]): `rsa-sha256`, the
+    /// PKCS#1 v1.5 padding over the SHA-256 of the query string.
+    pub algorithm: String,
+    /// The signature, base64.
     pub signature: String,
     /// The `key` parameter: the host name of the public key's TXT record, e.g. `_dcpubkeyv1`.
     pub key: String,
@@ -351,26 +359,42 @@ pub struct Signed {
 /// Signs the query string of an apply link. The private key lives behind this trait: in a service
 /// of ours, never in the app the user downloads.
 pub trait UrlSigner: Send + Sync {
-    /// The signature of `query` (the query string without `sig` and `key`).
+    /// The signatures of `query`: the bytes of the query string exactly as they are sent, without
+    /// `sig` and `key`. A list, so that a second key (another algorithm, or the next key name when
+    /// one is rotated) can be added to the service without a change in the app.
     ///
     /// # Errors
     ///
     /// When the signer cannot sign now.
-    fn sign(&self, query: &str) -> Outcome<Signed>;
+    fn sign(&self, query: &str) -> Outcome<Vec<Signed>>;
 }
 
-/// `value` percent-encoded: letters, digits and `-._~` stay, every other byte becomes `%XX`.
+/// `value` as Python's `urllib.parse.quote_plus` writes it, which is what the providers' libraries
+/// sign: letters, digits and `-._~` stay, a space is `+`, every other byte becomes `%XX`.
 #[must_use]
 pub fn percent_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
             out.push(char::from(byte));
+        } else if byte == b' ' {
+            out.push('+');
         } else {
             out.push_str(&format!("%{byte:02X}"));
         }
     }
     out
+}
+
+/// Which of `key` and `sig` comes last in the link. Cloudflare's page says the signature must be
+/// the last parameter; the specification does not say. The default is the order of its examples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureOrder {
+    /// `...&key=_dcpubkeyv1&sig=...`
+    #[default]
+    KeyThenSig,
+    /// `...&sig=...&key=_dcpubkeyv1`
+    SigThenKey,
 }
 
 /// What an apply link is for.
@@ -382,10 +406,33 @@ pub struct ApplyRequest<'a> {
     pub zone: &'a str,
     /// A name inside the zone the template applies to (`docs`); `None`: the zone itself.
     pub host: Option<&'a str>,
-    /// The template's variables, in the template's order.
+    /// The template's variables.
     pub variables: &'a [(String, String)],
+    /// Only these groups of the template's records (`server,mail`); `None`: every group.
+    pub groups: Option<&'a str>,
     /// Echoed back on the redirect; the provider may ignore it.
     pub state: Option<&'a str>,
+    pub order: SignatureOrder,
+}
+
+/// The query string of an apply link: every parameter sorted by name and encoded like
+/// `urllib.parse.urlencode` does, so that what is signed is what is sent.
+#[must_use]
+pub fn apply_query(request: &ApplyRequest<'_>) -> String {
+    let mut params: Vec<(String, String)> = vec![("domain".to_string(), request.zone.to_string())];
+    if let Some(host) = request.host.filter(|h| !h.is_empty() && *h != "@") {
+        params.push(("host".to_string(), host.to_string()));
+    }
+    params.extend(request.variables.iter().cloned());
+    params.push(("redirect_uri".to_string(), REDIRECT_URI.to_string()));
+    if let Some(state) = request.state {
+        params.push(("state".to_string(), state.to_string()));
+    }
+    if let Some(groups) = request.groups.filter(|g| !g.is_empty()) {
+        params.push(("groupId".to_string(), groups.to_string()));
+    }
+    params.sort();
+    params.iter().map(|(name, value)| format!("{}={}", percent_encode(name), percent_encode(value))).collect::<Vec<_>>().join("&")
 }
 
 /// The link to open in the user's browser: the provider shows what will change, and the user
@@ -393,7 +440,8 @@ pub struct ApplyRequest<'a> {
 ///
 /// # Errors
 ///
-/// The provider has no synchronous page; there is no signer; the signer failed.
+/// The provider has no synchronous page; there is no signer; the signer failed or answered with an
+/// algorithm no provider verifies (`azworkspace-dc-signature-algorithm`).
 pub fn apply_url(request: &ApplyRequest<'_>, signer: Option<&dyn UrlSigner>) -> Outcome<String> {
     let page = request
         .settings
@@ -402,25 +450,19 @@ pub fn apply_url(request: &ApplyRequest<'_>, signer: Option<&dyn UrlSigner>) -> 
         .and_then(https_url)
         .ok_or_else(|| Words::new("azworkspace-dc-no-sync"))?;
     let signer = signer.ok_or_else(|| Words::new("azworkspace-dc-no-signer"))?;
-    let mut query = vec![format!("domain={}", percent_encode(request.zone))];
-    if let Some(host) = request.host.filter(|h| !h.is_empty() && *h != "@") {
-        query.push(format!("host={}", percent_encode(host)));
-    }
-    for (name, value) in request.variables {
-        query.push(format!("{}={}", percent_encode(name), percent_encode(value)));
-    }
-    query.push(format!("redirect_uri={}", percent_encode(REDIRECT_URI)));
-    if let Some(state) = request.state {
-        query.push(format!("state={}", percent_encode(state)));
-    }
-    let query = query.join("&");
-    let signed = signer.sign(&query)?;
-    Ok(format!(
-        "{page}/v2/domainTemplates/providers/{PROVIDER_ID}/services/{}/apply?{query}&sig={}&key={}",
-        request.service.id(),
-        percent_encode(&signed.signature),
-        percent_encode(&signed.key),
-    ))
+    let query = apply_query(request);
+    let answers = signer.sign(&query)?;
+    let signed = answers.iter().find(|s| SIGNATURE_ALGORITHMS.contains(&s.algorithm.as_str())).ok_or_else(|| {
+        let offered: Vec<&str> = answers.iter().map(|s| s.algorithm.as_str()).collect();
+        Words::new("azworkspace-dc-signature-algorithm").arg("algorithm", if offered.is_empty() { "none".to_string() } else { offered.join(", ") })
+    })?;
+    let key = format!("key={}", percent_encode(&signed.key));
+    let sig = format!("sig={}", percent_encode(&signed.signature));
+    let tail = match request.order {
+        SignatureOrder::KeyThenSig => format!("{key}&{sig}"),
+        SignatureOrder::SigThenKey => format!("{sig}&{key}"),
+    };
+    Ok(format!("{page}/v2/domainTemplates/providers/{PROVIDER_ID}/services/{}/apply?{query}&{tail}", request.service.id()))
 }
 
 /// The variables of the mail template, in its order: `ip`, `dkimselector`, `dkimrsakey`,

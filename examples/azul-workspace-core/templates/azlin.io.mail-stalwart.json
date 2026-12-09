@@ -4,7 +4,7 @@
   "serviceId": "mail-stalwart",
   "serviceName": "Azlin Workspace: your own mail server",
   "version": 1,
-  "logoUrl": "https://azlin.io/logo.svg",
+  "logoUrl": "https://workspace.azlin.io/logo.svg",
   "description": "Sets up a domain for the mail server that Azlin Workspace installed on your own server: the mail host, MX, SPF, DKIM, DMARC and TLS reports.",
   "variableDescription": "ip: the public IPv4 address of your mail server. dkimselector, dkimrsakey: the selector and the base64 public key of the RSA DKIM key that your mail server made. dkimedselector, dkimedkey: the same for the Ed25519 key. dmarcpolicy: none, quarantine or reject.",
   "syncBlock": false,

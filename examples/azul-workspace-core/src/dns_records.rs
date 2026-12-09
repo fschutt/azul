@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     dns::{DnsLookup, Kind},
-    words::Outcome,
+    words::{Outcome, Words},
 };
 
 /// What a record is for, and so how it is compared with what DNS holds.
@@ -306,20 +306,19 @@ fn judge(record: &Expected, found: &[String], siblings: &[String]) -> State {
                 State::Missing
             }
         }
-        Role::Dmarc => {
-            if txt_starting(found, "v=DMARC1").is_empty() {
-                State::Missing
-            } else {
-                State::Found
-            }
-        }
-        Role::TlsReport => {
-            if txt_starting(found, "v=TLSRPTv1").is_empty() {
-                State::Missing
-            } else {
-                State::Found
-            }
-        }
+        // RFC 7489: with more than one DMARC record a receiver finds no policy at all. The same
+        // goes for the TLS reports record (RFC 8460).
+        Role::Dmarc => one_policy_record(found, "v=DMARC1", "DMARC"),
+        Role::TlsReport => one_policy_record(found, "v=TLSRPTv1", "TLS report"),
+    }
+}
+
+/// `Found` for exactly one record that starts with `prefix`; `Missing` for none; `Wrong` for several.
+fn one_policy_record(found: &[String], prefix: &str, what: &str) -> State {
+    match txt_starting(found, prefix).as_slice() {
+        [] => State::Missing,
+        [_] => State::Found,
+        [first, ..] => State::Wrong(format!("more than one {what} record: {first} ...")),
     }
 }
 
@@ -345,6 +344,98 @@ pub fn verify(dns: &dyn DnsLookup, records: &mut [Expected]) {
             Err(_) => State::CouldNotAsk,
         };
     }
+}
+
+/// A record that is already there and that the lines we add would not replace. Providers differ
+/// (GoDaddy replaces what the template says it may, Cloudflare ignores `txtConflictMatchingMode`
+/// and `essential`), so the app shows these before it opens a link, and the user decides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub role: Role,
+    /// The whole name.
+    pub fqdn: String,
+    pub kind: Kind,
+    /// What is there now.
+    pub existing: Vec<String>,
+    /// What we would add.
+    pub wanted: String,
+}
+
+impl Conflict {
+    /// The row to show: which name, what is there, what comes in addition.
+    #[must_use]
+    pub fn words(&self) -> Words {
+        let key = match self.role {
+            Role::Dmarc => "azworkspace-conflict-dmarc",
+            Role::TlsReport => "azworkspace-conflict-tls-report",
+            Role::MailExchanger => "azworkspace-conflict-mail-exchanger",
+            Role::Address => "azworkspace-conflict-address",
+            Role::Dkim => "azworkspace-conflict-dkim",
+            Role::Spf => "azworkspace-conflict-spf",
+        };
+        Words::new(key).arg("name", &self.fqdn).arg("found", self.existing.join(" | ")).arg("wanted", &self.wanted)
+    }
+}
+
+/// What a scan for conflicts found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conflicts {
+    pub found: Vec<Conflict>,
+    /// Names DNS could not be asked about: no verdict for these.
+    pub could_not_ask: Vec<String>,
+}
+
+/// A TXT value as it is compared: no quotes, no white space, lower case.
+fn same_text(a: &str, b: &str) -> bool {
+    let clean = |t: &str| t.chars().filter(|c| !c.is_whitespace() && *c != '"').collect::<String>().to_ascii_lowercase();
+    clean(a) == clean(b)
+}
+
+/// Looks at the names of `records` before anything is added and lists what is there already and
+/// differs from what we would add. One of the same value is no conflict: nothing changes.
+///
+/// SPF is not here: providers merge it into the one record (`SPFM`); a second SPF record is found
+/// afterwards by [`verify`]. A missing record is no conflict either. Address and mail exchanger
+/// rows count only when the name holds other values than ours.
+pub fn conflicts(dns: &dyn DnsLookup, records: &[Expected]) -> Conflicts {
+    let mut scan = Conflicts::default();
+    let mut asked: Vec<(&str, Kind)> = Vec::new();
+    for record in records {
+        if record.role == Role::Spf || asked.contains(&(record.fqdn.as_str(), record.kind)) {
+            continue;
+        }
+        asked.push((record.fqdn.as_str(), record.kind));
+        // Every record we want at this name and type: two servers, two addresses, no conflict between them.
+        let ours: Vec<&Expected> = records.iter().filter(|r| r.fqdn == record.fqdn && r.kind == record.kind).collect();
+        let existing = match dns.lookup(&record.fqdn, record.kind) {
+            Ok(existing) => existing,
+            Err(_) => {
+                scan.could_not_ask.push(record.fqdn.clone());
+                continue;
+            }
+        };
+        let prefix = match record.role {
+            Role::Dmarc => Some("v=DMARC1"),
+            Role::TlsReport => Some("v=TLSRPTv1"),
+            Role::Dkim => Some("v=DKIM1"),
+            _ => None,
+        };
+        let others: Vec<String> = match prefix {
+            Some(prefix) => txt_starting(&existing, prefix).into_iter().map(str::to_string).collect(),
+            None => existing,
+        };
+        let is_ours = |value: &str| {
+            ours.iter().any(|r| match record.role {
+                Role::Address => same_address(value, &r.value),
+                Role::Dkim => dkim_public_key(value) == dkim_public_key(&r.value),
+                _ => same_text(value, &r.value),
+            })
+        };
+        if others.iter().any(|value| !is_ours(value)) {
+            scan.found.push(Conflict { role: record.role, fqdn: record.fqdn.clone(), kind: record.kind, existing: others, wanted: record.value.clone() });
+        }
+    }
+    scan
 }
 
 /// How many records are right.

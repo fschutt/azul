@@ -9,8 +9,8 @@ use crate::{
     dns::{Kind, StaticDns},
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, MailSpec},
     domain_connect::{
-        apply_url, discover, mail_variables, page_variables, percent_encode, ApplyRequest, Discovery, FoundBy, ProviderSettings,
-        Route, Service, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
+        apply_query, apply_url, discover, mail_variables, page_variables, percent_encode, ApplyRequest, Discovery, FoundBy, ProviderSettings,
+        Route, Service, SignatureOrder, Signed, TemplateState, UrlSigner, KNOWN_PROVIDERS, PROVIDER_ID, REDIRECT_URI,
     },
     limits::Limits,
 };
@@ -236,74 +236,144 @@ fn a_provider_that_fails_the_template_probe_is_not_checked_and_says_so() {
 struct FakeSigner {
     queries: Mutex<Vec<String>>,
     fails: bool,
+    algorithm: &'static str,
 }
 
 impl UrlSigner for FakeSigner {
-    fn sign(&self, query: &str) -> Result<Signed, crate::words::Words> {
+    fn sign(&self, query: &str) -> Result<Vec<Signed>, crate::words::Words> {
         self.queries.lock().unwrap().push(query.to_string());
         if self.fails {
             return Err(crate::words::Words::new("azworkspace-dc-sign-failed"));
         }
-        Ok(Signed { signature: "c2ln+/=".to_string(), key: "_dcpubkeyv1".to_string() })
+        Ok(vec![Signed { algorithm: self.algorithm.to_string(), signature: "c2ln+/=".to_string(), key: "_dcpubkeyv1".to_string() }])
     }
 }
 
 fn signer() -> FakeSigner {
-    FakeSigner { queries: Mutex::new(Vec::new()), fails: false }
+    FakeSigner { queries: Mutex::new(Vec::new()), fails: false, algorithm: "rsa-sha256" }
 }
 
-#[test]
-fn the_apply_link_carries_the_signed_query_in_the_order_the_provider_checks_it() {
-    let settings = settings();
-    let variables = vec![("ip".to_string(), "203.0.113.7".to_string()), ("dkimselector".to_string(), "a b".to_string())];
-    let signer = signer();
-    let request = ApplyRequest {
-        settings: &settings,
+fn request<'a>(settings: &'a ProviderSettings, variables: &'a [(String, String)]) -> ApplyRequest<'a> {
+    ApplyRequest {
+        settings,
         service: Service::MailStalwart,
         zone: "example.org",
         host: None,
-        variables: &variables,
-        state: Some("abc123"),
-    };
-    let url = apply_url(&request, Some(&signer)).unwrap();
-    let query = "domain=example.org&ip=203.0.113.7&dkimselector=a%20b&redirect_uri=https%3A%2F%2Fworkspace.azlin.io%2Fdomainconnect%2Fdone&state=abc123";
+        variables,
+        groups: None,
+        state: None,
+        order: SignatureOrder::default(),
+    }
+}
+
+#[test]
+fn the_apply_link_signs_the_sorted_query_it_sends_and_ends_with_the_signature() {
+    let settings = settings();
+    let variables = vec![("ip".to_string(), "203.0.113.7".to_string()), ("dkimselector".to_string(), "a b".to_string())];
+    let signer = signer();
+    let url = apply_url(&ApplyRequest { state: Some("abc123"), ..request(&settings, &variables) }, Some(&signer)).unwrap();
+    let query = "dkimselector=a+b&domain=example.org&ip=203.0.113.7&redirect_uri=https%3A%2F%2Fworkspace.azlin.io%2Fdomainconnect%2Fdone&state=abc123";
     assert_eq!(
         url,
-        format!("https://dcc.godaddy.com/manage/v2/domainTemplates/providers/azlin.io/services/mail-stalwart/apply?{query}&sig=c2ln%2B%2F%3D&key=_dcpubkeyv1")
+        format!("https://dcc.godaddy.com/manage/v2/domainTemplates/providers/azlin.io/services/mail-stalwart/apply?{query}&key=_dcpubkeyv1&sig=c2ln%2B%2F%3D")
     );
     // what is signed is exactly the query that is sent, without sig and key
     assert_eq!(signer.queries.lock().unwrap().as_slice(), [query.to_string()]);
 }
 
 #[test]
-fn a_host_is_sent_as_its_own_parameter_and_the_apex_is_not() {
+fn the_order_of_key_and_signature_can_be_switched() {
     let settings = settings();
-    for (host, expected) in [(Some("docs"), true), (Some("@"), false), (Some(""), false), (None, false)] {
-        let request = ApplyRequest { settings: &settings, service: Service::PagesProxy, zone: "example.org", host, variables: &[], state: None };
-        let url = apply_url(&request, Some(&signer())).unwrap();
-        assert_eq!(url.contains("&host=docs&"), expected, "{host:?}");
+    let url = apply_url(&ApplyRequest { order: SignatureOrder::SigThenKey, ..request(&settings, &[]) }, Some(&signer())).unwrap();
+    assert!(url.ends_with("&sig=c2ln%2B%2F%3D&key=_dcpubkeyv1"), "{url}");
+}
+
+/// The test vector of the design agent: a throw-away key, a fixed set of variables, the exact bytes
+/// that are signed and the link a correct signer gives. RSA PKCS#1 v1.5 is deterministic, so a
+/// signer that holds the key must give exactly this signature; here a stand-in gives it only when
+/// it is asked for exactly these bytes.
+const VECTOR_SIGNED: &str = "dkimedkey=AbCd%2B%2FEf%3D&dkimedselector=azlined1&dkimrsakey=MIIBIjAN%2B%2FBg%3D%3D&dkimselector=azlin1&dmarcpolicy=none&domain=example.org&groupId=server%2Cmail&host=sub&ip=203.0.113.7&redirect_uri=https%3A%2F%2Fworkspace.azlin.io%2Fdomainconnect%2Fdone&state=s-123";
+const VECTOR_SIGNATURE: &str = "lp5mHBSl9EKGNCWOZlpK/6Qz6E/AuWw2yhtJPH0g788JHqdmygQeRogOpSZUH/4sF0+X3xjpkGxsTua5iCNjxsCCXgrQ8cclSGuS76/DkQgNuhZ1O/GOQiIjIqmC9CoWuiRxvRDoRfACrdtpKvihM1eImNjjcWrRnEy498MHAUK7E0elG5xbYC784xRBeOFOT2WqbKYO5FBth0s5wktGml+GGjEBr7tLN/6SzBZPrtYnlxxwXCzQHYyau0qHOo0/rW7XRaV84eAXPcYKkUFSjWYlofVgZIVBa+IBF7E2wTRk+Gnlyglc5Rs4jaU3JTXrjbA+G0ngqBWl58Yesi5o4Q==";
+
+struct VectorSigner;
+
+impl UrlSigner for VectorSigner {
+    fn sign(&self, query: &str) -> Result<Vec<Signed>, crate::words::Words> {
+        assert_eq!(query, VECTOR_SIGNED, "the signer was asked to sign other bytes than the vector's");
+        Ok(vec![Signed { algorithm: "rsa-sha256".to_string(), signature: VECTOR_SIGNATURE.to_string(), key: "_dcpubkeyv1".to_string() }])
     }
 }
 
 #[test]
-fn an_apply_link_needs_a_page_of_the_provider_and_a_signature() {
-    let mut no_page = settings();
-    no_page.url_sync_ux = None;
-    let request = ApplyRequest { settings: &no_page, service: Service::MailStalwart, zone: "example.org", host: None, variables: &[], state: None };
-    assert_eq!(apply_url(&request, Some(&signer())).unwrap_err().key, "azworkspace-dc-no-sync");
-
-    let with_page = settings();
-    let request = ApplyRequest { settings: &with_page, ..request };
-    assert_eq!(apply_url(&request, None).unwrap_err().key, "azworkspace-dc-no-signer");
-
-    let failing = FakeSigner { queries: Mutex::new(Vec::new()), fails: true };
-    assert_eq!(apply_url(&request, Some(&failing)).unwrap_err().key, "azworkspace-dc-sign-failed");
+fn the_link_of_the_test_vector_is_built_byte_for_byte() {
+    let settings = ProviderSettings { url_sync_ux: Some("https://dash.cloudflare.com/domainconnect".to_string()), ..ProviderSettings::default() };
+    let variables: Vec<(String, String)> = [
+        ("ip", "203.0.113.7"),
+        ("dkimselector", "azlin1"),
+        ("dkimrsakey", "MIIBIjAN+/Bg=="),
+        ("dkimedselector", "azlined1"),
+        ("dkimedkey", "AbCd+/Ef="),
+        ("dmarcpolicy", "none"),
+    ]
+    .iter()
+    .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+    .collect();
+    let base = "https://dash.cloudflare.com/domainconnect/v2/domainTemplates/providers/azlin.io/services/mail-stalwart/apply";
+    let signature = "lp5mHBSl9EKGNCWOZlpK%2F6Qz6E%2FAuWw2yhtJPH0g788JHqdmygQeRogOpSZUH%2F4sF0%2BX3xjpkGxsTua5iCNjxsCCXgrQ8cclSGuS76%2FDkQgNuhZ1O%2FGOQiIjIqmC9CoWuiRxvRDoRfACrdtpKvihM1eImNjjcWrRnEy498MHAUK7E0elG5xbYC784xRBeOFOT2WqbKYO5FBth0s5wktGml%2BGGjEBr7tLN%2F6SzBZPrtYnlxxwXCzQHYyau0qHOo0%2FrW7XRaV84eAXPcYKkUFSjWYlofVgZIVBa%2BIBF7E2wTRk%2BGnlyglc5Rs4jaU3JTXrjbA%2BG0ngqBWl58Yesi5o4Q%3D%3D";
+    let wanted = ApplyRequest {
+        host: Some("sub"),
+        groups: Some("server,mail"),
+        state: Some("s-123"),
+        ..request(&settings, &variables)
+    };
+    assert_eq!(apply_url(&wanted, Some(&VectorSigner)).unwrap(), format!("{base}?{VECTOR_SIGNED}&key=_dcpubkeyv1&sig={signature}"));
+    let other_order = ApplyRequest { order: SignatureOrder::SigThenKey, ..wanted };
+    assert_eq!(apply_url(&other_order, Some(&VectorSigner)).unwrap(), format!("{base}?{VECTOR_SIGNED}&sig={signature}&key=_dcpubkeyv1"));
 }
 
 #[test]
-fn only_letters_digits_and_four_marks_stay_as_they_are_in_a_link() {
+fn the_query_does_not_depend_on_the_order_the_variables_come_in() {
+    let settings = settings();
+    let a = vec![("ip".to_string(), "203.0.113.7".to_string()), ("dmarcpolicy".to_string(), "none".to_string())];
+    let b = vec![("dmarcpolicy".to_string(), "none".to_string()), ("ip".to_string(), "203.0.113.7".to_string())];
+    assert_eq!(apply_query(&request(&settings, &a)), apply_query(&request(&settings, &b)));
+}
+
+#[test]
+fn a_host_is_sent_as_its_own_parameter_and_the_apex_is_not() {
+    let settings = settings();
+    for (host, expected) in [(Some("docs"), true), (Some("@"), false), (Some(""), false), (None, false)] {
+        let wanted = ApplyRequest { service: Service::PagesProxy, host, ..request(&settings, &[]) };
+        let url = apply_url(&wanted, Some(&signer())).unwrap();
+        assert_eq!(url.contains("host=docs&"), expected, "{host:?}");
+    }
+}
+
+#[test]
+fn an_apply_link_needs_a_page_of_the_provider_and_a_signature_with_an_algorithm_providers_verify() {
+    let mut no_page = settings();
+    no_page.url_sync_ux = None;
+    assert_eq!(apply_url(&request(&no_page, &[]), Some(&signer())).unwrap_err().key, "azworkspace-dc-no-sync");
+
+    let with_page = settings();
+    let wanted = request(&with_page, &[]);
+    assert_eq!(apply_url(&wanted, None).unwrap_err().key, "azworkspace-dc-no-signer");
+
+    let failing = FakeSigner { fails: true, ..signer() };
+    assert_eq!(apply_url(&wanted, Some(&failing)).unwrap_err().key, "azworkspace-dc-sign-failed");
+
+    // a signer that only has a signature no provider verifies (yet) is not used
+    let post_quantum = FakeSigner { algorithm: "ml-dsa-65", ..signer() };
+    let error = apply_url(&wanted, Some(&post_quantum)).unwrap_err();
+    assert_eq!((error.key.as_str(), error.get("algorithm")), ("azworkspace-dc-signature-algorithm", Some("ml-dsa-65")));
+}
+
+#[test]
+fn only_letters_digits_and_four_marks_stay_as_they_are_in_a_link_and_a_space_is_a_plus() {
     assert_eq!(percent_encode("aZ09-._~"), "aZ09-._~");
-    assert_eq!(percent_encode("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
+    assert_eq!(percent_encode("a b&c=d/é"), "a+b%26c%3Dd%2F%C3%A9");
+    assert_eq!(percent_encode("a+b"), "a%2Bb");
+    assert_eq!(percent_encode("server,mail"), "server%2Cmail");
     assert_eq!(percent_encode(""), "");
 }
 
@@ -425,4 +495,35 @@ fn the_known_providers_have_a_name_server_suffix_and_an_endpoint_without_a_schem
         assert!(!provider.endpoint.contains("://"));
         assert!(!provider.name.is_empty());
     }
+}
+
+/// Answers with a list, like the signing service does: a signature no provider checks yet first,
+/// and the one they check after it.
+struct ListSigner(Vec<Signed>);
+
+impl UrlSigner for ListSigner {
+    fn sign(&self, _query: &str) -> Result<Vec<Signed>, crate::words::Words> {
+        Ok(self.0.clone())
+    }
+}
+
+fn signed(algorithm: &str, signature: &str, key: &str) -> Signed {
+    Signed { algorithm: algorithm.to_string(), signature: signature.to_string(), key: key.to_string() }
+}
+
+#[test]
+fn the_first_signature_of_the_list_that_a_provider_checks_is_the_one_sent() {
+    let settings = settings();
+    let wanted = request(&settings, &[]);
+    let list = ListSigner(vec![signed("ml-dsa-87", "cHE=", "_dcpubkeypq1"), signed("rsa-sha256", "cnNh", "_dcpubkeyv2"), signed("rsa-sha256", "b2xk", "_dcpubkeyv1")]);
+    let url = apply_url(&wanted, Some(&list)).unwrap();
+    assert!(url.ends_with("&key=_dcpubkeyv2&sig=cnNh"), "{url}");
+    assert!(!url.contains("cHE"), "{url}");
+}
+
+#[test]
+fn an_empty_list_of_signatures_is_refused_with_a_diagnostic() {
+    let settings = settings();
+    let error = apply_url(&request(&settings, &[]), Some(&ListSigner(Vec::new()))).unwrap_err();
+    assert_eq!((error.key.as_str(), error.get("algorithm")), ("azworkspace-dc-signature-algorithm", Some("none")));
 }

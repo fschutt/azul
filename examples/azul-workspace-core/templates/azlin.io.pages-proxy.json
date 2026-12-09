@@ -4,7 +4,7 @@
   "serviceId": "pages-proxy",
   "serviceName": "Azlin Workspace: your page on your own address",
   "version": 1,
-  "logoUrl": "https://azlin.io/logo.svg",
+  "logoUrl": "https://workspace.azlin.io/logo.svg",
   "description": "Points an address of yours, such as www.example.org or docs.example.org, at the Pages server that Azlin Workspace installed.",
   "variableDescription": "ip: the public IPv4 address of your Pages server.",
   "syncBlock": false,

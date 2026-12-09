@@ -4,7 +4,7 @@
   "serviceId": "pages-proxy-2",
   "serviceName": "Azlin Workspace: your page on two Pages servers",
   "version": 1,
-  "logoUrl": "https://azlin.io/logo.svg",
+  "logoUrl": "https://workspace.azlin.io/logo.svg",
   "description": "Points an address of yours at two Pages servers that Azlin Workspace installed, so the page stays up when one of them is down.",
   "variableDescription": "ip and ip2: the public IPv4 addresses of your two Pages servers.",
   "syncBlock": false,
