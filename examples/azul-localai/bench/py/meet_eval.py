@@ -26,12 +26,24 @@ def fmt_turn(t):
     s = t["t0_us"] // 1_000_000
     return f"[{s // 60}:{s % 60:02d}] {t['speaker']}: {t['text']}"
 
+TURN_COST = 8  # the label of a turn (time, name, colon, line break), in words: same rule as summary.rs
+
+def split_long(turns, max_words):
+    out = []
+    for t in turns:
+        w = t["text"].split()
+        if len(w) <= max_words:
+            out.append(t); continue
+        for i in range(0, len(w), max_words):
+            out.append(dict(t, text=" ".join(w[i:i + max_words])))
+    return out
+
 def chunks(turns, words_per_chunk=1800):
     out, cur, n = [], [], 0
     for t in turns:
         w = len(t["text"].split())
-        if cur and n + w > words_per_chunk: out.append(cur); cur, n = [], 0
-        cur.append(t); n += w
+        if cur and n + w + TURN_COST > words_per_chunk: out.append(cur); cur, n = [], 0
+        cur.append(t); n += w + TURN_COST
     if cur: out.append(cur)
     return out
 
@@ -100,12 +112,15 @@ def main():
         row = dict(transcript_words=len(full.split()), reference_counts={k: len(v) for k, v in ref.items()})
         ext = extractive(turns); row["extractive"] = dict(text=ext, **score(ext, full, ref))
         if L:
-            t0 = time.time(); notes = []; cs = chunks(turns); toks = 0
-            for i, c in enumerate(cs, 1):
-                txt, tm, _ = L.generate(sysmsg, chunk_p.format(i=i, n=len(cs), text="\n".join(fmt_turn(t) for t in c)), 350)
-                notes.append(f"Part {i}:\n{txt}"); toks += tm.get("prompt_n", 0) + tm.get("predicted_n", 0)
-            final, tm, _ = L.generate(sysmsg, merge_p.format(notes="\n\n".join(notes)), 450)
-            row["model"] = dict(text=final, notes=notes, chunks=len(cs), seconds=round(time.time() - t0, 1), **score(final, full, ref))
+            t0 = time.time(); notes = []; cs = chunks(split_long(turns, 900)); toks = 0
+            try:
+                for i, c in enumerate(cs, 1):
+                    txt, tm, _ = L.generate(sysmsg, chunk_p.format(i=i, n=len(cs), text="\n".join(fmt_turn(t) for t in c)), 350)
+                    notes.append(f"Part {i}:\n{txt}"); toks += tm.get("prompt_n", 0) + tm.get("predicted_n", 0)
+                final, tm, _ = L.generate(sysmsg, merge_p.format(notes="\n\n".join(notes)), 450)
+                row["model"] = dict(text=final, notes=notes, chunks=len(cs), seconds=round(time.time() - t0, 1), **score(final, full, ref))
+            except Exception as e:  # one failed meeting is a result, not the end of the run
+                row["model_error"] = f"{type(e).__name__}: {e}"; print(mid, "FAILED", row["model_error"], flush=True)
         res["meetings"][mid] = row
         json.dump(res, open(a.out, "w"), indent=1)
         print(mid, {k: (row[k]["seconds"] if k == "model" else None) for k in row if k == "model"}, flush=True)

@@ -84,20 +84,28 @@ pub struct Chunk {
     pub words: usize,
 }
 
-/// Cuts the transcript into chunks of about `limits.chunk_words` words, at the end of a turn. A turn longer than a chunk is a chunk of
-/// its own. More chunks than the ceiling are dropped from the end, and the note says so.
+/// What the label of a turn (a time, a name, a colon, a line break) costs in the budget of a chunk, counted in words. Many short turns
+/// cost much more than their words: a measurement on a meeting of 7,400 words in 2,577 turns overran a context of 8,192 tokens when
+/// only the words were counted.
+const TURN_COST: usize = 8;
+
+/// Cuts the transcript into chunks of about `limits.chunk_words` words, each turn costing [`TURN_COST`] more, at the end of a turn.
+/// A turn longer than a chunk is a chunk of its own (`summarize` cuts such turns first, see [`split_long_turns`]). More chunks than
+/// the ceiling are dropped from the end, and the note says so.
 #[must_use]
 pub fn chunks(lines: &[Line], limits: &Limits) -> (Vec<Chunk>, Option<Note>) {
     let mut out: Vec<Chunk> = Vec::new();
-    let (mut start, mut words) = (0usize, 0usize);
+    let (mut start, mut words, mut weight) = (0usize, 0usize, 0usize);
     for (i, l) in lines.iter().enumerate() {
         let w = l.text.split_whitespace().count();
-        if words > 0 && words + w > limits.chunk_words {
+        if weight > 0 && weight + w + TURN_COST > limits.chunk_words {
             out.push(Chunk { lines: start..i, words });
             start = i;
             words = 0;
+            weight = 0;
         }
         words += w;
+        weight += w + TURN_COST;
     }
     if start < lines.len() {
         out.push(Chunk { lines: start..lines.len(), words });
@@ -105,6 +113,25 @@ pub fn chunks(lines: &[Line], limits: &Limits) -> (Vec<Chunk>, Option<Note>) {
     let (keep, note) = cap("ai-limit-chunks", out.len(), limits.chunks);
     out.truncate(keep);
     (out, note)
+}
+
+/// Cuts a turn of more than `max_words` words into turns of that size at word edges, with the same speaker and time. A person who talks
+/// for ten minutes without a break is one turn in the transcript, and one turn must still fit the model.
+#[must_use]
+pub fn split_long_turns(lines: &[Line], max_words: usize) -> Vec<Line> {
+    let max_words = max_words.max(1);
+    let mut out = Vec::with_capacity(lines.len());
+    for l in lines {
+        let words: Vec<&str> = l.text.split_whitespace().collect();
+        if words.len() <= max_words {
+            out.push(l.clone());
+            continue;
+        }
+        for piece in words.chunks(max_words) {
+            out.push(Line { t0_us: l.t0_us, t1_us: l.t1_us, speaker: l.speaker.clone(), text: piece.join(" ") });
+        }
+    }
+    out
 }
 
 /// The prompt that asks for the notes of one chunk.
@@ -263,6 +290,8 @@ pub fn summarize(
     cancel: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Step),
 ) -> Result<Summary, AiError> {
+    let cut = split_long_turns(lines, (limits.chunk_words / 2).max(1));
+    let lines = cut.as_slice();
     let (parts, note) = chunks(lines, limits);
     let transcript = render(lines);
     let total = parts.len() + 1 + parts.len() / MERGE_GROUP;

@@ -78,7 +78,7 @@ fn a_line_is_rendered_with_minutes_and_seconds_past_the_hour() {
 #[test]
 fn chunks_end_at_a_turn_and_a_huge_turn_is_a_chunk_of_its_own() {
     let mut limits = Limits::DEFAULT;
-    limits.chunk_words = 100;
+    limits.chunk_words = 110;
     let lines = vec![line(0, "A", &words(60)), line(1, "B", &words(30)), line(2, "A", &words(50)), line(3, "B", &words(500)), line(4, "A", &words(10))];
     let (parts, note) = chunks(&lines, &limits);
     assert_eq!(note, None);
@@ -216,4 +216,36 @@ fn the_written_file_uses_the_apps_headings_and_leaves_out_empty_sections() {
     assert!(md.starts_with("# Projekt\n\n## Zusammenfassung\n\nDas Team traf sich.\n\n## Entscheidungen\n\n- Start am Freitag\n"));
     assert!(!md.contains("Aufgaben") && !md.contains("Offene Fragen"));
     assert!(md.contains("Bitte prüfen: Dana") && md.trim_end().ends_with("_Auf diesem Gerät geschrieben._"));
+}
+
+#[test]
+fn many_short_turns_cost_more_than_their_words() {
+    let mut limits = Limits::DEFAULT;
+    limits.chunk_words = 100;
+    // 30 turns of 2 words: 60 words, but each turn costs its label too, so they do not fit one chunk
+    let lines: Vec<Line> = (0..30).map(|i| line(i, "A", "yes ok")).collect();
+    let (parts, _) = chunks(&lines, &limits);
+    assert!(parts.len() >= 3, "{} chunks", parts.len());
+    assert_eq!(parts.iter().map(|c| c.words).sum::<usize>(), 60);
+}
+
+#[test]
+fn a_turn_without_a_break_is_cut_at_word_edges_and_keeps_its_speaker() {
+    let lines = vec![line(5, "Anna", &words(25)), line(9, "Ben", "short")];
+    let cut = split_long_turns(&lines, 10);
+    assert_eq!(cut.len(), 3 + 1);
+    assert!(cut[..3].iter().all(|l| l.speaker == "Anna" && l.t0_us == lines[0].t0_us));
+    assert_eq!(cut.iter().take(3).map(|l| l.text.split_whitespace().count()).collect::<Vec<_>>(), vec![10, 10, 5]);
+    assert_eq!(cut[3], lines[1]);
+}
+
+#[test]
+fn a_monologue_is_summarised_in_pieces_that_each_fit() {
+    let mut limits = Limits::DEFAULT;
+    limits.chunk_words = 100;
+    let lines = vec![line(0, "Anna", &words(900))];
+    let mut fake = Fake::new();
+    let s = summarize(&mut fake, &lines, &limits, &|| false, &mut |_| {}).expect("summary");
+    assert!(s.chunks >= 9, "{} chunks", s.chunks);
+    assert!(fake.prompts.iter().all(|p| p.split_whitespace().count() < 900), "no prompt holds the whole monologue");
 }

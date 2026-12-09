@@ -19,8 +19,8 @@ fn sha256_still_has_its_published_test_vector() {
 
 #[test]
 fn a_file_has_the_digest_of_its_bytes() {
-    let dir = crate::testdir::unique("digest-file");
-    let path = dir.join("f.bin");
+    let dir = crate::testdir::TestDir::new("digest-file");
+    let path = dir.path().join("f.bin");
     let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(&path, &data).unwrap();
     for alg in [HashAlg::Sha256, HashAlg::Sha384] {

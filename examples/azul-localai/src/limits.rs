@@ -31,7 +31,7 @@ pub struct Limits {
     pub transcript_lines: usize,
     /// Characters of a transcript one summary reads.
     pub transcript_chars: usize,
-    /// Words of one chunk of a transcript.
+    /// Words of one chunk of a transcript. Each turn counts 8 words more for its label (time, name).
     pub chunk_words: usize,
     /// Tokens a model may write for one chunk's notes.
     pub notes_tokens: usize,
