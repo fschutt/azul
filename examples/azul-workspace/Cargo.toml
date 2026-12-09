@@ -43,6 +43,10 @@ azul-storage-azul = { path = "../azul-storage-azul" }
 # public documentation. A run for users never calls them (`ws_fakes`); the crate has no libazul and no socket.
 azul-workspace-testbeds = { path = "../azul-workspace-testbeds" }
 
+# The Android entry (`azul_android_init` in src/lib.rs): the library is loaded by the activity and its constructor starts the app.
+[target.'cfg(target_os = "android")'.dependencies]
+ctor = "0.2"
+
 [features]
 default = []
 # A TEST build of the manager (the E2E scripts): the update root key, the allow-unsigned choice and
