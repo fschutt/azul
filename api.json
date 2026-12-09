@@ -5858,7 +5858,7 @@
                             "os": [
                                 "linux"
                             ],
-                            "description": "Depend on the pre-rendered `azul` crate from the self-hosted cargo registry at $HOSTNAME/ui/cargo (the generated API lives inside the crate, so rust-analyzer sees every type and nothing is generated on your machine). The crate's build.rs links the prebuilt libazul it finds in AZ_LINK_PATH, next to the project, or in the system library directories \u2014 here from a download next to the project; `sudo apt install azul` / `dnf install azul` from the azul.rs repositories (see the C tab) work just as well",
+                            "description": "Depend on the pre-rendered `azul` crate from the self-hosted cargo registry at $HOSTNAME/ui/cargo (the generated API lives inside the crate, so rust-analyzer sees every type and nothing is generated on your machine). The crate's build.rs links the prebuilt libazul it finds in AZ_LINK_PATH, next to the project, or in the system library directories — here from a download next to the project; `sudo apt install azul` / `dnf install azul` from the azul.rs repositories (see the C tab) work just as well",
                             "steps": [
                                 {
                                     "type": "command",
@@ -5892,7 +5892,7 @@
                             "os": [
                                 "macos"
                             ],
-                            "description": "Depend on the pre-rendered `azul` crate from the self-hosted cargo registry at $HOSTNAME/ui/cargo (the generated API lives inside the crate, so rust-analyzer sees every type and nothing is generated on your machine). The crate's build.rs links the prebuilt libazul it finds in AZ_LINK_PATH, next to the project, or in the system library directories \u2014 here /opt/homebrew/lib, where the self-hosted Homebrew tap installs it",
+                            "description": "Depend on the pre-rendered `azul` crate from the self-hosted cargo registry at $HOSTNAME/ui/cargo (the generated API lives inside the crate, so rust-analyzer sees every type and nothing is generated on your machine). The crate's build.rs links the prebuilt libazul it finds in AZ_LINK_PATH, next to the project, or in the system library directories — here /opt/homebrew/lib, where the self-hosted Homebrew tap installs it",
                             "steps": [
                                 {
                                     "type": "command",
@@ -5930,7 +5930,7 @@
                             "os": [
                                 "windows"
                             ],
-                            "description": "Depend on the pre-rendered `azul` crate from the self-hosted cargo registry at $HOSTNAME/ui/cargo (the generated API lives inside the crate, so rust-analyzer sees every type and nothing is generated on your machine). The crate's build.rs links the prebuilt libazul it finds in AZ_LINK_PATH, next to the project, or in the system library directories \u2014 here the DLL + its MSVC import library downloaded next to the project (`choco install libazul --source $HOSTNAME/ui/nuget/index.json` or the Scoop bucket at $HOSTNAME/ui/scoop.git set AZ_LINK_PATH for you instead)",
+                            "description": "Depend on the pre-rendered `azul` crate from the self-hosted cargo registry at $HOSTNAME/ui/cargo (the generated API lives inside the crate, so rust-analyzer sees every type and nothing is generated on your machine). The crate's build.rs links the prebuilt libazul it finds in AZ_LINK_PATH, next to the project, or in the system library directories — here the DLL + its MSVC import library downloaded next to the project (`choco install libazul --source $HOSTNAME/ui/nuget/index.json` or the Scoop bucket at $HOSTNAME/ui/scoop.git set AZ_LINK_PATH for you instead)",
                             "steps": [
                                 {
                                     "type": "command",
@@ -40265,11 +40265,11 @@
                             },
                             "create_key_hint": {
                                 "doc": [
-                                    "Creates a row for a shortcut hint, such as the keys of a menu item or a tab.",
-                                    "A key symbol that the icon font has an icon for is drawn as an icon node: control, command and option (U+2303, U+2318, U+2325), the four arrows, and the caps of Return, Tab and Backspace.",
-                                    "No face an app bundles draws these characters, and a text that holds one makes the layout wait for the system's fonts.",
-                                    "Shift, escape and forward delete have no icon and stay text.",
-                                    "The words and the icons take the size and the colour of the row."
+                                    "The hint `hint` as a row an app can place and style: its words (each a paragraph) and one icon",
+                                    "node for each key symbol that has an icon. The words and the icons take the size and the colour",
+                                    "of the row. A hint with no key symbol is the one paragraph of its text.",
+                                    "",
+                                    "This is `Dom::create_key_hint`."
                                 ],
                                 "priority": 68.0,
                                 "fn_args": [
@@ -40277,16 +40277,8 @@
                                         "hint": "String"
                                     }
                                 ],
-                                "arg_docs": {
-                                    "hint": [
-                                        "The hint as text, for example `Ctrl+K` or a string with key symbols."
-                                    ]
-                                },
                                 "returns": {
-                                    "type": "Dom",
-                                    "doc": [
-                                        "A new `Dom` row with the words and the key icons of `hint` (for example `Dom::create_key_hint(...)`)."
-                                    ]
+                                    "type": "Dom"
                                 },
                                 "fn_body": "azul_layout::widgets::key_hint::key_hint_dom(hint.as_str())"
                             },
@@ -149018,6 +149010,17 @@
                                         "Widget theme pinned via `with_theme`, or `None` to follow the app theme."
                                     ]
                                 },
+                                "app_keys": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The chords the view leaves to the app: space-separated, such as `\"Ctrl+A Ctrl+D Alt+X\"`",
+                                        "(modifiers `Ctrl`, `Alt`, `Shift`, `Cmd`, `Mod` = Cmd on macOS and Ctrl elsewhere; a key",
+                                        "by its name: a letter, `F5`, `Left`, `Tab`, `Return`, `Back`, `PageUp`). A key in the list",
+                                        "is not handled by the view, it bubbles to the window's handlers as the keys the view does",
+                                        "not know do. An app with a keymap of its own (the keys of another editor) takes the",
+                                        "view's keys this way. Empty by default: the view keeps all its keys."
+                                    ]
+                                },
                                 "show_line_numbers": {
                                     "type": "bool",
                                     "doc": [
@@ -149035,17 +149038,6 @@
                                     "type": "bool",
                                     "doc": [
                                         "Tint the caret's line (default on)."
-                                    ]
-                                },
-                                "app_keys": {
-                                    "type": "String",
-                                    "doc": [
-                                        "The chords the view leaves to the app: space-separated, such as `\"Ctrl+A Ctrl+D Alt+X\"`",
-                                        "(modifiers `Ctrl`, `Alt`, `Shift`, `Cmd`, `Mod` = Cmd on macOS and Ctrl elsewhere; a key",
-                                        "by its name: a letter, `F5`, `Left`, `Tab`, `Return`, `Back`, `PageUp`). A key in the list",
-                                        "is not handled by the view, it bubbles to the window's handlers as the keys the view does",
-                                        "not know do. An app with a keymap of its own (the keys of another editor) takes the",
-                                        "view's keys this way. Empty by default: the view keeps all its keys."
                                     ]
                                 },
                                 "auto_pairs": {
@@ -167617,7 +167609,8 @@
                                 "title": {
                                     "type": "String",
                                     "doc": [
-                                        "The pane's title (\"Preview\", the item's name): its header and its accessible name."
+                                        "The pane's title (the item's name; empty: the engine's word for \"Preview\", in the window's language): its header and its",
+                                        "accessible name."
                                     ]
                                 },
                                 "dom_id": {
@@ -294994,11 +294987,11 @@
                                 "doc": [
                                     "Starts continuous speech recognition on sound that the app pushes, and returns a stream handle immediately.",
                                     "",
-                                    "- The stream listens to no microphone. Give it a `SpeechFeed` per speaker with `SpeechStream::add_feed` (also while it runs). The events of a speaker carry the feed's label in `SpeechEvent::source`.",
-                                    "- One thread and one engine serve all speakers. Two who talk at once are two utterances, finals come before partials, and no `Quiet` events are sent.",
-                                    "- Only the built-in recognizer takes pushed sound. The platform recognizers listen to the device's microphone: they are passed over (not marked refused). When the built-in one is not set up either, the stream ends with `Unavailable` and says why.",
-                                    "- The system recognizers of Apple, Android and Windows may accept buffers. This was not verified, so they are not asked.",
-                                    "- Later listen calls and streams of this session wait until this stream finishes: use a session of its own for it."
+                                    "- The stream listens to no microphone. Give it a `SpeechFeed` per speaker with `SpeechStream::add_feed` (also while it runs): the events of a speaker carry the feed's label in `SpeechEvent::source`.",
+                                    "- One thread and one engine serve all speakers: two who talk at once are two utterances, finals come before partials, and no `Quiet` events are sent.",
+                                    "- Only the built-in recognizer takes pushed sound. The platform recognizers listen to the device's microphone: they are passed over (not marked refused) and, when the built-in one is not set up either, the stream ends with `Unavailable` and says why.",
+                                    "- The system recognizers of Apple, Android and Windows may accept buffers; this was not verified, so they are not asked.",
+                                    "- Subsequent listen calls or streams of this session wait until this stream finishes: use a session of its own for it."
                                 ],
                                 "fn_args": [
                                     {
@@ -295016,7 +295009,7 @@
                                         "BCP 47 language tag (for example `\"en-US\"` or `\"de\"`), or an empty string to let the model detect it."
                                     ],
                                     "options": [
-                                        "Stream options controlling partial results, endpointing and the time limit. `pre_roll_ms` does not apply: there is no microphone."
+                                        "Stream options controlling partial results, endpointing and the time limit (`pre_roll_ms` does not apply: there is no microphone)."
                                     ]
                                 },
                                 "returns": {
@@ -295392,8 +295385,7 @@
                                     "Gives the stream a speaker's sound to recognize (also while it runs).",
                                     "",
                                     "- Only a stream started with `SpeechSession::start_feed_stream` takes feeds, up to 64 at once.",
-                                    "- A feed is in one stream. When it is closed and its last utterance is finished, its place is free.",
-                                    "- Pass a clone of the feed and keep one handle to push to."
+                                    "- A feed is in one stream. When it is closed and its last utterance is finished, its place is free."
                                 ],
                                 "fn_args": [
                                     {
@@ -295405,7 +295397,7 @@
                                 ],
                                 "arg_docs": {
                                     "feed": [
-                                        "The speaker's feed."
+                                        "The speaker's feed; keep a handle to push to it."
                                     ]
                                 },
                                 "returns": {
@@ -295438,16 +295430,12 @@
                     },
                     "SpeechFeed": {
                         "doc": [
-                            "One speaker's sound, pushed to a speech stream started by `SpeechSession::start_feed_stream`.",
-                            "",
-                            "- Push mono samples at the rate the sound has, as it comes. The recognizer resamples it.",
-                            "- The feed keeps 10 s for a stream that does not take it: past that the oldest samples go and `dropped_samples` counts them.",
-                            "- Give the feed to a stream with `SpeechStream::add_feed` (pass a clone and keep one handle to push to). When the last handle goes, the feed is closed.",
+                            "One speaker's sound, pushed to a speech stream.",
                             "",
                             "```text",
                             "let stream = session.start_feed_stream(language, SpeechStreamOptions::default());",
-                            "let feed = SpeechFeed::create(\"Ana\", 48_000);",
-                            "stream.add_feed(feed.clone());",
+                            "let feed = SpeechFeed::new(\"Ana\", 48_000);",
+                            "stream.add_feed(&feed);",
                             "feed.push(samples);   // mono, -1 to 1, as the sound comes",
                             "feed.close();         // the speaker left: the utterance that goes on is finished",
                             "```"
@@ -295483,8 +295471,8 @@
                                 "doc": [
                                     "A feed for the sound of one speaker.",
                                     "",
-                                    "- `sample_rate` is the rate of the samples pushed, in Hz (8000 to 192000). A rate outside is kept to it, and `note` says so.",
-                                    "- The recognizer resamples the sound itself: push what the call delivers (48000 Hz from a call, 16000 Hz from a file)."
+                                    "- `sample_rate` is the rate of the samples pushed, Hz (8000 to 192000: a rate outside is kept to it, `note` says so).",
+                                    "- The recognizer resamples it itself: push what the call delivers (48000 Hz from a call, 16000 Hz from a file)."
                                 ],
                                 "fn_args": [
                                     {
@@ -295496,7 +295484,7 @@
                                 ],
                                 "arg_docs": {
                                     "label": [
-                                        "Who is speaking (at most 64 characters). Every event of this speaker carries it in `source`."
+                                        "Who is speaking (at most 64 characters); every event of this speaker carries it in `source`."
                                     ],
                                     "sample_rate": [
                                         "The rate of the samples that will be pushed, Hz."
@@ -295505,7 +295493,7 @@
                                 "returns": {
                                     "type": "SpeechFeed",
                                     "doc": [
-                                        "The feed. Add it to a stream with `SpeechStream::add_feed`."
+                                        "The feed; add it to a stream with `SpeechStream::add_feed`."
                                     ]
                                 },
                                 "fn_body": "azul_dll::unified::speech::SpeechFeed::create(label, sample_rate)"
@@ -295517,7 +295505,7 @@
                                     "Pushes mono samples (-1 to 1) at the feed's rate.",
                                     "",
                                     "- Never waits. The feed keeps 10 s of sound for a stream that does not take it: past that the oldest samples go and `dropped_samples` counts them.",
-                                    "- A sample that is not a number is taken as silence. One beyond -1 to 1 is cut to it.",
+                                    "- A sample that is not a number is taken as silence, one beyond -1 to 1 is cut to it.",
                                     "- Samples pushed after `close` are dropped and counted."
                                 ],
                                 "fn_args": [
@@ -295537,9 +295525,7 @@
                             },
                             "close": {
                                 "doc": [
-                                    "The speaker is gone: no more sound comes.",
-                                    "",
-                                    "- The utterance that goes on is finished and its text delivered."
+                                    "The speaker is gone: no more sound comes. The utterance that goes on is finished and its text delivered."
                                 ],
                                 "fn_args": [
                                     {
@@ -295584,9 +295570,7 @@
                             },
                             "silence_ms": {
                                 "doc": [
-                                    "How many milliseconds of silence the stream put into this speaker's sound.",
-                                    "",
-                                    "- A gap of 300 ms or more without samples (the speaker muted, the network stalled) is filled, so that an utterance can end."
+                                    "How many milliseconds of silence the stream put into this speaker's sound: a gap of 300 ms or more without samples (the speaker muted, the network stalled) is filled so that an utterance can end."
                                 ],
                                 "fn_args": [
                                     {
@@ -295603,7 +295587,7 @@
                             },
                             "note": {
                                 "doc": [
-                                    "What was kept to a limit when the feed was made (the rate, the label); empty when nothing was."
+                                    "What was kept to the limits when the feed was made (the rate, the label); empty when nothing was."
                                 ],
                                 "fn_args": [
                                     {
@@ -295655,8 +295639,8 @@
                                 "source": {
                                     "type": "String",
                                     "doc": [
-                                        "Who was speaking: the label of the `SpeechFeed` the sound came from.",
-                                        "Empty for a microphone stream and for the events that belong to the whole stream."
+                                        "Who was speaking: the label of the `SpeechFeed` the sound came from (empty for a microphone",
+                                        "stream and for the events that belong to the whole stream)."
                                     ]
                                 }
                             }
