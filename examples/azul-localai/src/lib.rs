@@ -5,13 +5,18 @@
 //! * [`store`]: where the files are, the download (only on the user's request), the check, the delete.
 //! * [`fetch`]: how bytes arrive (a seam; the `http` feature has the real transport).
 //! * [`limits`]: what is capped, and the note that says so.
+//! * [`kev`]: the layout of a yes/no question for the Kev classifier and how its answer is read.
+//! * [`ask`]: the traits a runtime implements ([`ask::Classifier`], [`ask::Generator`]) and [`ask::Resident`], a model that is
+//!   unloaded after a while.
 //!
 //! The crate holds no global state: a [`store::ModelStore`] is a folder.
 //! It speaks no words: what it says to a person is a key (`key()`), the app puts the words in English and German.
 
+pub mod ask;
 pub mod catalog;
 pub mod digest;
 pub mod fetch;
+pub mod kev;
 pub mod limits;
 pub mod store;
 
