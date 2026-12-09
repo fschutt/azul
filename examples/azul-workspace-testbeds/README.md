@@ -17,8 +17,11 @@ The signing service is a real program, not a simulator. It has its own [README](
 1. `cargo build -p azul-workspace-testbeds --bins`
 2. `target/debug/azworkspace-sim stack --provider cloudflare --write local-stack.json`
 3. Wait for the line `READY`. The file `local-stack.json` says where everything listens. Every address is on `127.0.0.1`.
-4. In another terminal run the tests of the whole flow over real sockets: `cargo test -p azul-workspace-testbeds stack_tests`.
-5. Stop the stack with Ctrl-C. Nothing was written outside the folders of cargo.
+4. In another terminal ask the signing service for a link that is not ours. It refuses and says why:
+   `curl -s -H 'Content-Type: application/json' -d '{"format":1,"query":"domain=example.org&evil=1"}' "$(sed -n 's/.*"signer_url": "\(.*\)",/\1/p' local-stack.json)"`
+5. Stop the stack with Ctrl-C. Nothing was written outside the folders of cargo and the file you named.
+
+The tests of the whole flow start a stack of their own: `cargo test -p azul-workspace-testbeds stack_tests`.
 
 `--provider` takes `cloudflare`, `godaddy` or `other`. The flavours differ in the way the provider page is built and in which template rules the provider honours.
 
