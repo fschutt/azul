@@ -316,3 +316,17 @@ azworkspace-model-newer = The file { $path } was saved by a newer version of thi
 azworkspace-model-unreadable = The saved workspace could not be read. Nothing was deleted. The file is { $path }.
 azworkspace-model-too-big = The saved workspace in { $path } is too big.
 azworkspace-model-save-failed = The workspace could not be saved in { $path }.
+
+## Problems of the install and of the mailboxes
+azworkspace-install-blocked = The install cannot start. Look at the line "{ $why }" first.
+azworkspace-install-failed = The step "{ $step }" stopped with code { $code }. { $detail }
+azworkspace-install-checksum = The file { $file } does not match its checksum. It was not used.
+azworkspace-install-tools-missing = These programs are missing on the server, and could not be installed: { $tools }.
+azworkspace-install-recovery = The mail server did not start for its setup. Look at the server's log.
+azworkspace-install-archive = The downloaded file did not hold the mail server.
+azworkspace-install-not-running = The mail server is not running after the install ({ $state }).
+azworkspace-install-no-keys = The server has not made its signing keys yet. Try again in a minute.
+azworkspace-mail-no-domain = The server does not know the domain { $domain }.
+azworkspace-mail-failed = The address { $address } could not be made. { $detail }
+azworkspace-check-reachable = Port { $port } ({ $name }) answers from this computer.
+azworkspace-check-unreachable = Port { $port } ({ $name }) does not answer from this computer. A network can block it. This does not mean the server is down.

@@ -193,7 +193,7 @@ fn a_dkim_record_is_right_when_its_key_is_the_one_the_server_made() {
     assert_eq!(states, vec![State::Found, State::Wrong("v=DKIM1; k=ed25519; p=OTHERKEY".to_string())]);
     dns.set("ed1._domainkey.example.org", Kind::Txt, &["something else"]);
     verify(&dns, &mut records);
-    assert_eq!(records.iter().filter(|r| r.role == Role::Dkim).next_back().unwrap().state, State::Missing);
+    assert_eq!(records.iter().rfind(|r| r.role == Role::Dkim).unwrap().state, State::Missing);
 }
 
 #[test]

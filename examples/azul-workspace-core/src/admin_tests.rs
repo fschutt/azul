@@ -426,7 +426,7 @@ fn a_newer_file_with_more_fields_is_still_read_by_ignoring_what_it_does_not_know
 fn nothing_secret_is_in_the_saved_text() {
     let mut workspace = sample();
     // a server with a key file: the model holds the file's name and the public half, never the key
-    let dir = TempDir::new("model-no-secret");
+    let dir = TempDir::new("model-keys");
     let key = crate::ssh_keys::generate_and_store(&dir.path().join("keys"), "mail").unwrap();
     let id = workspace.servers[0].id.clone();
     workspace.server_mut(&id).unwrap().key = Some(key.clone());

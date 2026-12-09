@@ -28,6 +28,7 @@ pub mod limits;
 pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
+pub mod stalwart_ssh;
 pub mod words;
 
 #[cfg(test)]
@@ -46,5 +47,7 @@ mod ssh_keys_tests;
 mod ssh_tests;
 #[cfg(test)]
 mod stalwart_plan_tests;
+#[cfg(test)]
+mod stalwart_ssh_tests;
 #[cfg(test)]
 mod words_tests;

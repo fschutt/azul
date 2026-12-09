@@ -31,6 +31,8 @@ use crate::{
 pub const DEFAULT_STALWART: &str = "v1.2.4";
 /// The command line tool version the install uses.
 pub const DEFAULT_CLI: &str = "v2.0.1";
+/// The certificate authority the server asks for its certificate unless the caller names another.
+pub const ACME_LETS_ENCRYPT: &str = "https://acme-v02.api.letsencrypt.org/directory";
 /// Where the install puts its files on the server.
 pub const ROOT: &str = "/opt/stalwart";
 /// The loopback address of the server's administration (the tool talks to it, nothing else).
@@ -122,6 +124,8 @@ pub struct Spec {
     pub release: Release,
     /// The administrator's secret on the server.
     pub admin: Secret,
+    /// The address of the certificate authority's directory (ACME).
+    pub acme_directory: String,
 }
 
 impl Spec {
@@ -138,7 +142,7 @@ impl Spec {
                 return Err(Words::new("azworkspace-install-version").arg("version", version));
             }
         }
-        Ok(Spec { mail_host: mail_host(&domain), domain, release, admin })
+        Ok(Spec { mail_host: mail_host(&domain), domain, release, admin, acme_directory: ACME_LETS_ENCRYPT.to_string() })
     }
 }
 
@@ -600,7 +604,7 @@ pub fn script_for(step: StepId, spec: &Spec, triple: &str) -> Outcome<StepScript
     }
     let script = match step {
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
-        StepId::HostCheck => PROBE.to_string(),
+        StepId::HostCheck => probe_script(),
         StepId::Download => fill(
             DOWNLOAD,
             &[
@@ -628,6 +632,12 @@ pub fn script_for(step: StepId, spec: &Spec, triple: &str) -> Outcome<StepScript
         StepId::Verify => health_script(spec, true),
     };
     Ok(secured(step, script, spec))
+}
+
+/// The script of the host check: it only looks.
+#[must_use]
+pub fn probe_script() -> String {
+    PROBE.to_string()
 }
 
 /// The scripts of the install in order (every step, host check included).
@@ -664,10 +674,73 @@ pub fn mailbox_script(plan: &str) -> Option<String> {
     })
 }
 
-/// The script that lists the server's domains with their ids.
+/// The script that lists the server's domains and certificate authorities with their ids.
 #[must_use]
 pub fn domains_script() -> String {
-    format!("{PRELUDE}{CLI_FUNCTION}cli query Domain --json --fields name | sed 's/^/DOMAIN=/'\n")
+    format!(
+        "{PRELUDE}{CLI_FUNCTION}cli query Domain --json --fields name | sed 's/^/DOMAIN=/'\ncli query AcmeProvider --json --fields directory | sed 's/^/ACME=/' || true\n"
+    )
+}
+
+/// The ids of the certificate authorities the server knows, with their directory addresses.
+#[must_use]
+pub fn parse_acme_providers(stdout: &str, limits: &Limits) -> Vec<(String, String)> {
+    values(stdout, "ACME", limits.dns_txt_bytes)
+        .into_iter()
+        .take(limits.domains)
+        .filter_map(|l| json_line(l, limits))
+        .filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v.get("directory")?.as_str()?.to_string())))
+        .collect()
+}
+
+/// The plan that makes the server ask for the domain's certificate by itself (ACME). `existing` is
+/// the id of a provider with the same directory that the server has already, if it has one.
+/// `contact` is the address the authority writes to about the certificate.
+#[must_use]
+pub fn acme_plan(spec: &Spec, existing: Option<&str>, contact: &str) -> String {
+    let mut lines = Vec::new();
+    let provider = match existing {
+        Some(id) => id.to_string(),
+        None => {
+            lines.push(serde_json::json!({
+                "@type": "create", "object": "AcmeProvider",
+                "value": { "acme": {
+                    "description": "Certificates for the mail server",
+                    "directory": spec.acme_directory,
+                    "challengeType": "TlsAlpn01",
+                    "contact": { contact: true },
+                    "renewBefore": "R23",
+                    "reuseKey": false,
+                } },
+            }));
+            "#acme".to_string()
+        }
+    };
+    lines.push(serde_json::json!({
+        "@type": "upsert", "object": "Domain", "matchOn": ["name"],
+        "value": { "dom": {
+            "name": spec.domain,
+            "certificateManagement": { "@type": "Automatic", "acmeProviderId": provider },
+        } },
+    }));
+    let mut text = String::new();
+    for line in lines {
+        text.push_str(&line.to_string());
+        text.push('\n');
+    }
+    text
+}
+
+/// The script that applies a plan to the running server (the plan is on the script's own lines).
+#[must_use]
+pub fn apply_script(plan: &str) -> Option<String> {
+    mailbox_script(plan)
+}
+
+/// The script that starts the service again (it stops first, so a stuck one is replaced).
+#[must_use]
+pub fn restart_script() -> String {
+    format!("{PRELUDE}$SUDO systemctl restart stalwart.service\necho 'AZ-STATE=changed'\n")
 }
 
 /// The script that stops the service and takes its unit away. The data stays.
@@ -845,6 +918,17 @@ fn algorithm_of(type_name: Option<&str>, public_key: &str) -> DkimAlgorithm {
     }
 }
 
+/// The domains a server holds, from the `DOMAIN=` lines of a script: `(id, name)`.
+#[must_use]
+pub fn parse_domains(stdout: &str, limits: &Limits) -> Vec<(String, String)> {
+    values(stdout, "DOMAIN", limits.dns_txt_bytes * 2)
+        .into_iter()
+        .take(limits.domains)
+        .filter_map(|l| json_line(l, limits))
+        .filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v.get("name")?.as_str()?.to_string())))
+        .collect()
+}
+
 /// Reads what the health script printed. A line that does not read is left out.
 #[must_use]
 pub fn parse_health(stdout: &str, limits: &Limits) -> HealthReport {
@@ -858,12 +942,7 @@ pub fn parse_health(stdout: &str, limits: &Limits) -> HealthReport {
     } else {
         CertificateState::Expiring
     };
-    let domains: Vec<(String, String)> = values(stdout, "DOMAIN", limits.dns_txt_bytes * 2)
-        .into_iter()
-        .take(limits.domains)
-        .filter_map(|l| json_line(l, limits))
-        .filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v.get("name")?.as_str()?.to_string())))
-        .collect();
+    let domains = parse_domains(stdout, limits);
     let keys = values(stdout, "DKIM", limits.dns_txt_bytes * 2)
         .into_iter()
         .take(limits.dns_records_per_answer)

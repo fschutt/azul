@@ -316,3 +316,17 @@ azworkspace-model-newer = Die Datei { $path } wurde von einer neueren Version di
 azworkspace-model-unreadable = Der gespeicherte Arbeitsbereich ließ sich nicht lesen. Es wurde nichts gelöscht. Die Datei ist { $path }.
 azworkspace-model-too-big = Der gespeicherte Arbeitsbereich in { $path } ist zu groß.
 azworkspace-model-save-failed = Der Arbeitsbereich ließ sich nicht in { $path } speichern.
+
+## Probleme der Installation und der Postfächer
+azworkspace-install-blocked = Die Installation kann nicht beginnen. Sehen Sie sich zuerst die Zeile "{ $why }" an.
+azworkspace-install-failed = Der Schritt "{ $step }" endete mit Code { $code }. { $detail }
+azworkspace-install-checksum = Die Datei { $file } passt nicht zu ihrer Prüfsumme. Sie wurde nicht verwendet.
+azworkspace-install-tools-missing = Diese Programme fehlen auf dem Server und ließen sich nicht installieren: { $tools }.
+azworkspace-install-recovery = Der Mailserver ist für seine Einrichtung nicht gestartet. Sehen Sie ins Protokoll des Servers.
+azworkspace-install-archive = Die heruntergeladene Datei enthielt den Mailserver nicht.
+azworkspace-install-not-running = Der Mailserver läuft nach der Installation nicht ({ $state }).
+azworkspace-install-no-keys = Der Server hat seine Signaturschlüssel noch nicht erzeugt. Versuchen Sie es in einer Minute erneut.
+azworkspace-mail-no-domain = Der Server kennt die Domain { $domain } nicht.
+azworkspace-mail-failed = Die Adresse { $address } ließ sich nicht anlegen. { $detail }
+azworkspace-check-reachable = Port { $port } ({ $name }) antwortet von diesem Computer aus.
+azworkspace-check-unreachable = Port { $port } ({ $name }) antwortet von diesem Computer aus nicht. Ein Netz kann ihn sperren. Das heißt nicht, dass der Server ausgefallen ist.
