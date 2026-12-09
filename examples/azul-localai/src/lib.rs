@@ -13,14 +13,14 @@
 //! The crate holds no global state: a [`store::ModelStore`] is a folder, a [`sorter::VerdictCache`] is a value the caller owns.
 //! It speaks no words: what it says to a person is a key (`key()`), the app puts the words in English and German.
 
-// pub mod ask;
+pub mod ask;
 pub mod catalog;
 pub mod fetch;
-// pub mod kev;
+pub mod kev;
 pub mod limits;
-// pub mod sorter;
+pub mod sorter;
 pub mod store;
-// pub mod summary;
+pub mod summary;
 
 #[cfg(test)]
 #[path = "testdir.rs"]
