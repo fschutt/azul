@@ -58,6 +58,7 @@ pub mod perm;
 pub mod ping;
 pub mod platform;
 pub mod proc;
+pub mod reference;
 pub mod restore;
 pub mod restore_plan;
 pub mod schedule;
@@ -229,6 +230,7 @@ fn help_command(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         "" => help::top(),
         "exit-codes" => help::exit_codes(),
         "environment" => help::environment(),
+        "markdown" => reference::markdown(),
         name => match spec::find(name) {
             Some(command) => help::command(command),
             None => {
