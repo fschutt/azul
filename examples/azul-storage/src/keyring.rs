@@ -1,6 +1,6 @@
 //! The OS keyring as the storage layer sees it: one secret text per entry name ([`config::
 //! keyring_key`](crate::config::keyring_key) for a drive), read and written BLOCKING, from any
-//! thread. The apps' keyring is azul's (`AzulKeyring`, feature `azul`: the same entries
+//! thread. The apps' keyring is azul's (`AzulKeyring` of azul-storage-azul: the same entries
 //! `CallbackInfo::keyring_*` reads and writes on the UI thread), the tests' a map
 //! ([`MemoryKeyring`], feature `testing`).
 //!

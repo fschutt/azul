@@ -1,14 +1,14 @@
 //! [`Transport`] over azul's HTTP client (`HttpRequestConfig::http_request_blocking`), for
-//! the apps. Feature `azul`.
+//! the apps.
 //!
 //! [`AzulTransport::send`] runs the request on the calling thread and returns its answer:
 //! nothing waits for the UI thread's pump, so a modal, a long layout, App Nap or a window that
 //! closed at quit no longer loses an answer the server already sent (a drive token's rotation
 //! among them). Call it from an azul `Thread` (or any worker thread), never from a UI callback:
 //! azul refuses a blocking request on the thread that runs its event loop (a debug build
-//! panics there), and this crate's mark of the UI thread ([`crate::ui_thread`]) stops it first.
+//! panics there), and this crate's mark of the UI thread ([`azul_storage::ui_thread`]) stops it first.
 //!
-//! The call's limits ([`crate::CallLimits`]) become the request's: the overall timeout, the
+//! The call's limits ([`azul_storage::CallLimits`]) become the request's: the overall timeout, the
 //! times its body may take to send and its answer to arrive, and the most bytes the answer may
 //! have (a bigger one is refused, never cut short).
 //!
@@ -22,9 +22,9 @@
 //! There are two classes ([`TrustClass`], RF39 2c, ENT27-M16): [`AzulTransport::azlin`] carries
 //! the service's own traffic - the token server and the blocks and nodes of its drives, with a
 //! drive token or a signature for one - on a pool that trusts the pinned authorities
-//! ([`crate::trust::AZLIN_TLS_ROOTS_PEM`]) once the operator names them and follows no setting of a
+//! ([`azul_storage::trust::AZLIN_TLS_ROOTS_PEM`]) once the operator names them and follows no setting of a
 //! file; [`AzulTransport::foreign`] carries everything else on a pool that follows the app's
-//! roots. Each refuses the other's hosts ([`crate::trust::admits`]).
+//! roots. Each refuses the other's hosts ([`azul_storage::trust::admits`]).
 
 use std::{sync::OnceLock, time::Duration};
 
@@ -35,7 +35,7 @@ use azul::{
     vec::{StringVec, U8Vec},
 };
 
-use crate::{
+use azul_storage::{
     transport::DNS_FAILED,
     trust::{self, TrustClass},
     HttpCall, HttpReply, Method, Transport,
@@ -151,7 +151,7 @@ fn http_error_text(e: &HttpError) -> String {
         | HttpError::Other(s) => s.as_str().to_string(),
         other => format!("{other:?}"),
     };
-    crate::scrub::scrub_url(&text)
+    azul_storage::scrub::scrub_url(&text)
 }
 
 /// The answer of a blocking request.
@@ -216,8 +216,8 @@ impl Transport for AzulTransport {
     }
 
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-        crate::ui_thread::assert_may_wait("AzulTransport::send");
-        if crate::ui_thread::is_ui_thread() {
+        azul_storage::ui_thread::assert_may_wait("AzulTransport::send");
+        if azul_storage::ui_thread::is_ui_thread() {
             return Err(String::from(
                 "a request was sent from the UI thread, which never waits for an answer",
             ));
@@ -275,7 +275,7 @@ mod tests {
     use azul::http::HttpMethod;
 
     use super::{http_error_text, method_of, pinned_roots, AzulTransport};
-    use crate::{
+    use azul_storage::{
         transport::{is_dns_failure, DNS_FAILED},
         trust::TrustClass,
         CallLimits, HttpCall, Method, Transport,

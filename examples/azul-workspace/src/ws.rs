@@ -52,7 +52,7 @@ impl Services {
         Services {
             ssh: Arc::new(OpenSsh::default()),
             reach: Arc::new(TcpReach::default()),
-            http: Arc::new(azul_storage::azul_transport::AzulTransport::foreign("AzWorkspace")),
+            http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace")),
             signer: None,
             sample_dns: None,
         }

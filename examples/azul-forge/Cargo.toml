@@ -18,6 +18,8 @@ publish = false
 # azul-storage (the `Transport` and `KeyringStore` seams, `durable`), serde and serde_json are in
 # Cargo.lock already.
 azul-storage = { path = "../azul-storage" }
+# The system keyring through azul (feature `os-keyring`).
+azul-storage-azul = { path = "../azul-storage-azul", optional = true }
 # The one crypto crate: the algorithm ids, the hashes, the signature sets and the suites. The forge
 # names a role and never a primitive crate (a source gate fails the build otherwise).
 azul-crypto = { path = "../azul-crypto", features = ["serde"] }
@@ -39,7 +41,7 @@ default = []
 testing = []
 # The git credential helper's keyring is the OS keyring through libazul (azul-storage's
 # `AzulKeyring`). Without it the helper refuses to run: it never keeps a secret in a file of its own.
-os-keyring = ["azul-storage/azul"]
+os-keyring = ["dep:azul-storage-azul"]
 
 [lib]
 name = "azul_forge"

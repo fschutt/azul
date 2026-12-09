@@ -17,6 +17,7 @@ members = [
     "examples/azul-calendar-core", # azul-calendar-core: AzCalendar's events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's CalDAV
     "examples/azul-office-core", # azul-office-core: the file formats of AzWriter, AzSheets and AzShow without azul types (OOXML package limits, the report of what is not kept, Word documents read and written)
     "examples/azul-storage", # azul-storage: the Drive trait (LocalDrive, S3Drive) AzDrive and AzMail share
+    "examples/azul-storage-azul", # azul-storage-azul: the azul side of azul-storage for the apps (the system keyring, azul's HTTP client, the iroh transport, the granted folders of a phone); links libazul, so it is not a dependency of azul-storage
     "examples/azul-storage-sdk", # azul-storage-sdk: the facade of the Sync SDK (the repr(C) types and handles of libazul's storage module over azul-storage and azcloud-kit); publish = false
     "examples/azul-codeindex", # azul-codeindex: the fast code index inside AzCode (an error-tolerant item scanner for Rust and Go, a persistent parallel index, name-based queries, the parsers of compiler diagnostics); std only
     "examples/azul-forge", # azul-forge: the forge layer of AzDrive and AzCode (GitHub / GitLab accounts, the ApiTransport seam with the token and the gh / glab CLI doors, the neutral model, algorithm ids), no azul types

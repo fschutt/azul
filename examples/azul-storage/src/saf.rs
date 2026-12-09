@@ -3,7 +3,7 @@
 //!
 //! Such a folder has no path: its documents are named by opaque locators the platform made, and the only way to a file is a walk down
 //! the listings of the folders above it. [`DocumentTree`] is what [`SafDrive`] needs of the platform (list a folder, read a range, write,
-//! create, rename, remove, each by locator); `azul_documents` (feature `azul`) is the one adapter that calls azul's `Documents`. A
+//! create, rename, remove, each by locator); `azul_storage_azul::azul_documents` is the one adapter that calls azul's `Documents`. A
 //! tree keeps no state for the drive: [`SafDrive`] holds a short-lived copy of the listings it walked, dropped by every change it makes.
 //!
 //! What a tree cannot do is said, not hidden:

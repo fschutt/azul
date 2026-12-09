@@ -1,4 +1,4 @@
-//! [`KeyringStore`] over azul's keyring, for the apps. Feature `azul`.
+//! [`KeyringStore`] over azul's keyring, for the apps.
 //!
 //! azul's `Keyring::get_blocking_in` / `store_blocking_in` / `delete_blocking_in` run the
 //! keyring op on the calling thread and return its answer, in the keyring service of this
@@ -40,7 +40,7 @@
 
 use azul::misc::KeyringNamespace as AzulNamespace;
 
-use crate::{
+use azul_storage::{
     keyring::{Asking, KeyringError, KeyringNamespace, KeyringStore, Protection, ENTRY_LOCK_WAIT},
     lock::{HeldLock, LockDir},
 };
@@ -161,7 +161,7 @@ impl KeyringStore for AzulKeyring {
     fn hold(&self, key: &str) -> Result<HeldLock, KeyringError> {
         match &self.locks {
             Some(locks) => locks.lock(key, ENTRY_LOCK_WAIT),
-            None => crate::lock::in_process(key, ENTRY_LOCK_WAIT),
+            None => azul_storage::lock::in_process(key, ENTRY_LOCK_WAIT),
         }
         .map_err(|e| KeyringError::Failed(e.to_string()))
     }
@@ -175,7 +175,7 @@ mod backing {
     use azul::{error::KeyringResult, misc::Keyring};
 
     use super::{azul_namespace, AzulKeyring};
-    use crate::{
+    use azul_storage::{
         keyring::{KeyringError, KeyringNamespace, Protection},
         lock::LockDir,
     };
@@ -186,10 +186,10 @@ mod backing {
     /// `keyring` with the folder of the locks every process of this user shares: its entries are
     /// changed in several steps under them, so two windows or two apps take turns.
     pub(super) fn shared_locks(keyring: AzulKeyring) -> AzulKeyring {
-        let locks = crate::lock::user_config_dir().map(|config| {
+        let locks = azul_storage::lock::user_config_dir().map(|config| {
             LockDir::new(
-                crate::lock::keyring_lock_root(&config)
-                    .join(crate::lock::namespace_folder(keyring.namespace().as_str())),
+                azul_storage::lock::keyring_lock_root(&config)
+                    .join(azul_storage::lock::namespace_folder(keyring.namespace().as_str())),
             )
         });
         match locks {
@@ -282,7 +282,7 @@ mod backing {
     };
 
     use super::AzulKeyring;
-    use crate::keyring::{KeyringError, KeyringNamespace, Protection};
+    use azul_storage::keyring::{KeyringError, KeyringNamespace, Protection};
 
     /// Entries by (namespace, entry name).
     type Entries = BTreeMap<(String, String), String>;

@@ -320,7 +320,7 @@ keys_dir_is_safe
 # switches, and `memory-keyring` keeps the Azlin keyring in a map of the process, so every drive key is
 # gone at exit. cargo unifies features across a workspace build, so a binary can be one by accident.
 # Such a build holds a marker, `AZLIN-BUILD-MARKER:<feature>:` (azul-appkit's and libazul's
-# TEST_HOOKS_MARKER, azul-storage's MEMORY_KEYRING_MARKER; scripts/check_no_test_hooks.py): ANY string
+# TEST_HOOKS_MARKER, azul-storage-azul's MEMORY_KEYRING_MARKER; scripts/check_no_test_hooks.py): ANY string
 # that starts with `AZLIN-BUILD-MARKER:` is refused, so a feature that gets its marker tomorrow needs
 # no change here.
 # grep answers 1 for "no such string" and 2 for a file it could not read: only the first is "no marker".

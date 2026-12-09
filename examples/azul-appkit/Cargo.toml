@@ -24,6 +24,8 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 azul-storage = { path = "../azul-storage" }
+# The azul side of azul-storage (feature `azul`): the HTTP client the AI page sends through.
+azul-storage-azul = { path = "../azul-storage-azul", optional = true }
 # The shared config (anchors, azlin_config, data, phrase, args), re-exported here under the old paths.
 azul-appkit-config = { path = "../azul-appkit-config" }
 # The one table of a currency's decimals (`l10n::money` writes an amount in them): serde only,
@@ -67,7 +69,7 @@ app = ["dep:azul-office-core", "dep:azul-pim", "dep:csv", "dep:chrono", "dep:flu
 look = ["app", "dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "azul-storage/azul", "dep:sysinfo"]
+azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "dep:azul-storage-azul", "dep:sysinfo"]
 # Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
 # registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
 # Material icons.
