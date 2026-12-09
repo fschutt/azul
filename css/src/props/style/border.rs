@@ -417,6 +417,8 @@ fn parse_border_side(input: &str) -> Result<StyleBorderSide, CssBorderSideParseE
     let mut width = None;
     let mut style = None;
     let mut color = None;
+    // `currentcolor` names the colour the side has when the shorthand names none: it follows the text colour.
+    let mut current_color = false;
 
     if input.trim().is_empty() {
         return Err(CssBorderSideParseError::InvalidDeclaration(input));
@@ -440,8 +442,14 @@ fn parse_border_side(input: &str) -> Result<StyleBorderSide, CssBorderSideParseE
             }
         }
 
+        // `currentcolor`: no colour of its own, so the side is drawn in the text colour as it is when painted.
+        if color.is_none() && !current_color && part.eq_ignore_ascii_case("currentcolor") {
+            current_color = true;
+            continue;
+        }
+
         // Try to parse as a color (a `system:` keyword included).
-        if color.is_none() {
+        if color.is_none() && !current_color {
             if let Ok(c) = parse_color_or_system_token(part) {
                 color = Some(c);
                 continue;
@@ -2290,3 +2298,7 @@ mod autotest_generated {
         assert!(format!("{err}").contains("bogus"));
     }
 }
+
+#[cfg(test)]
+#[path = "border_test.rs"]
+mod border_test;
