@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::error::ForgeError;
-use crate::http::{json, Session};
+use crate::http::{json, RateState, Session};
 use crate::limits::{cap_text, Notes, MAX_BODY_LEN, MAX_TITLE_LEN};
 use crate::link;
 use crate::model::{
@@ -742,6 +742,20 @@ impl Provider for GithubProvider {
         Ok(Page { items, has_next })
     }
 
+    fn commit_count(&mut self, repo: &RepoPath, rev: &str) -> Result<Option<u64>, ForgeError> {
+        let reply = self.session.get(&ApiRequest::get(&format!(
+            "{}/commits?sha={}&per_page=1&page=1",
+            Self::base(repo),
+            encode_component(rev)
+        )))?;
+        let shown = json::<Value>(&reply)?.as_array().map_or(0, Vec::len) as u64;
+        let last = reply
+            .header("link")
+            .and_then(|h| link::parse(h).last)
+            .and_then(|url| page_number(&url));
+        Ok(Some(last.unwrap_or(shown)))
+    }
+
     fn items(
         &mut self,
         repo: &RepoPath,
@@ -923,6 +937,20 @@ impl Provider for GithubProvider {
         all.0.extend(self.session.notes().0.iter().cloned());
         all
     }
+
+    fn rate(&self) -> RateState {
+        self.session.rate().clone()
+    }
+}
+
+/// The `page` parameter of a list URL (`...?per_page=1&page=412`).
+#[must_use]
+pub fn page_number(url: &str) -> Option<u64> {
+    let query = url.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="))
+        .and_then(|n| n.parse().ok())
 }
 
 /// The filters the pulls list cannot apply itself.

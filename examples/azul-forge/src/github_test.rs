@@ -512,3 +512,28 @@ fn the_same_path_as_a_folder_and_as_raw_bytes_does_not_share_a_cache_entry() {
         "the raw request carries no ETag of the JSON answer"
     );
 }
+
+#[test]
+fn the_commit_count_is_the_last_page_of_a_list_of_one_per_page() {
+    let (mut p, api) = provider();
+    ok_with(
+        &api,
+        &[("Link", "<https://api.github.com/repositories/1/commits?sha=main&per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1/commits?sha=main&per_page=1&page=412>; rel=\"last\"")],
+        &json!([{"sha": "a"}]),
+    );
+    assert_eq!(p.commit_count(&repo(), "release/1.x"), Ok(Some(412)));
+    assert_eq!(paths(&api), vec!["repos/acme/payments-api/commits?sha=release%2F1.x&per_page=1&page=1"]);
+    ok(&api, &json!([{"sha": "a"}]));
+    assert_eq!(p.commit_count(&repo(), "main"), Ok(Some(1)), "one page, one commit");
+    ok(&api, &json!([]));
+    assert_eq!(p.commit_count(&repo(), "empty"), Ok(Some(0)));
+}
+
+#[test]
+fn the_page_number_of_a_url() {
+    assert_eq!(page_number("https://api.github.com/x?per_page=1&page=412"), Some(412));
+    assert_eq!(page_number("https://api.github.com/x?page=3&per_page=1"), Some(3));
+    assert_eq!(page_number("https://api.github.com/x?per_page=1"), None);
+    assert_eq!(page_number("https://api.github.com/x"), None);
+    assert_eq!(page_number("https://api.github.com/x?page=abc"), None);
+}

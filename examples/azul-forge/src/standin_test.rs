@@ -125,7 +125,7 @@ fn languages_releases_and_the_latest_release_with_assets() {
 fn commits_come_newest_first_and_filter_by_path() {
     let (mut p, _) = setup();
     let all = p.commits(&repo(), "main", None, 1).expect("commits");
-    assert_eq!(all.items.len(), 9);
+    assert_eq!(all.items.len(), 11);
     assert_eq!(all.items[0].message, "fix: retry on 503 from ledger");
     assert_eq!(all.items[0].author.as_ref().map(|u| u.login.as_str()), Some("mia-k"));
     assert_eq!(all.items[0].sha.len(), 40);
@@ -257,7 +257,10 @@ fn workflow_runs_and_their_jobs() {
 fn a_list_pages_with_a_link_header_that_the_session_follows() {
     let (_, standin) = setup();
     let first = ask(&standin, "repos/acme/payments-api/tags?per_page=5");
-    assert_eq!(first.header("link"), Some("<https://api.github.com/repos/acme/payments-api/tags?per_page=5&page=2>; rel=\"next\""));
+    assert_eq!(
+        first.header("link"),
+        Some("<https://api.github.com/repos/acme/payments-api/tags?per_page=5&page=2>; rel=\"next\", <https://api.github.com/repos/acme/payments-api/tags?per_page=5&page=3>; rel=\"last\"")
+    );
     let last = ask(&standin, "repos/acme/payments-api/tags?per_page=5&page=3");
     assert_eq!(last.header("link"), None);
     assert_eq!(serde_json::from_slice::<Vec<Value>>(&last.body).expect("json").len(), 2);
@@ -330,4 +333,10 @@ fn query_values_are_percent_decoded() {
     assert_eq!(q.number("per_page", 30), 30);
     assert_eq!(decode("100%"), "100%");
     assert_eq!(decode("%zz"), "%zz");
+}
+
+#[test]
+fn the_commit_count_comes_from_the_stand_in_too() {
+    let (mut p, _) = setup();
+    assert_eq!(p.commit_count(&repo(), "main"), Ok(Some(11)));
 }

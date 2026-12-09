@@ -69,7 +69,7 @@ struct CommitRow {
     files: &'static [&'static str],
 }
 
-static COMMITS: [CommitRow; 9] = [
+static COMMITS: [CommitRow; 11] = [
     CommitRow { short: "a3f9c1d", message: "fix: retry on 503 from ledger", by: "mia-k", ago: 2 * HOUR, files: &["internal/client.go", "internal/retry.go"] },
     CommitRow { short: "7be02f4", message: "test: golden file for the backoff cap", by: "tom-r", ago: 5 * HOUR, files: &["internal/retry_test.go"] },
     CommitRow { short: "1c88d0a", message: "Backoff with jitter on ledger retries (#431)", by: "tom-r", ago: DAY, files: &["internal/retry.go", "internal/client.go", "go.mod"] },
@@ -79,6 +79,8 @@ static COMMITS: [CommitRow; 9] = [
     CommitRow { short: "08ab6e5", message: "refactor: split the money package", by: "mia-k", ago: 21 * DAY, files: &["pkg/money/money.go"] },
     CommitRow { short: "3e77c40", message: "docs: how to run the worker locally", by: "mia-k", ago: 21 * DAY, files: &["README.md"] },
     CommitRow { short: "f2d4a19", message: "ci: add a vet target", by: "mia-k", ago: 35 * DAY, files: &["Makefile"] },
+    CommitRow { short: "ee1f0a2", message: "ci: enable errorlint", by: "mia-k", ago: 36 * DAY, files: &[".golangci.yml"] },
+    CommitRow { short: "7a90bd3", message: "build: distroless base", by: "tom-r", ago: 60 * DAY, files: &["Dockerfile"] },
 ];
 
 /// Branches: name, tip, protected.
@@ -210,7 +212,7 @@ static RUNS: [(u64, u64, &str, &str, &str, &str, &str, i64, &str); 5] = [
     (9892, 1892, "CI", "1c88d0a", "Backoff with jitter on ledger retries", "main", "tom-r", HOUR, "success"),
     (9891, 1891, "Release", "c91f3b2", "chore(helm): bump the chart to 0.9.4", "main", "ana-p", 2 * DAY, "success"),
     (9890, 1890, "CI", "5d3be90", "feat: add the refund worker", "main", "mia-k", 3 * DAY, "success"),
-    (9889, 1889, "CI", "08ab6e5", "ci: enable errorlint", "main", "mia-k", 35 * DAY, "skipped"),
+    (9889, 1889, "CI", "ee1f0a2", "ci: enable errorlint", "main", "mia-k", 35 * DAY, "skipped"),
 ];
 
 // ---------------------------------------------------------------- small helpers
@@ -848,7 +850,11 @@ fn paged_reply(items: Vec<Value>, query: &Query, request_path: &str) -> ApiReply
     let mut out = json_reply(&Value::Array(slice));
     if page * per_page < total {
         let next = next_page_path(request_path, page + 1);
-        out.headers.push((String::from("Link"), format!("<{API}{next}>; rel=\"next\"")));
+        let last = next_page_path(request_path, total.div_ceil(per_page));
+        out.headers.push((
+            String::from("Link"),
+            format!("<{API}{next}>; rel=\"next\", <{API}{last}>; rel=\"last\""),
+        ));
     }
     out
 }
@@ -904,6 +910,18 @@ impl ApiTransport for StandIn {
             answer.headers.push((String::from("ETag"), tag));
         }
         Ok(answer)
+    }
+}
+
+/// A stand-in that several holders share (the window state, a worker's provider): each gets
+/// its own `Box::new(standin.clone())` as the door of a session.
+impl ApiTransport for std::sync::Arc<StandIn> {
+    fn kind(&self) -> TransportKind {
+        TransportKind::Http
+    }
+
+    fn send(&self, request: &ApiRequest) -> Result<ApiReply, ForgeError> {
+        StandIn::send(self, request)
     }
 }
 
