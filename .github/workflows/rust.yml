@@ -1438,6 +1438,12 @@ jobs:
           cargo test -p azul-directory --no-fail-fast 2>&1 | tee azul-directory-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-directory-tests.txt
 
+      - name: Run azlin-groupkeys tests
+        run: |
+          set -o pipefail
+          cargo test -p azlin-groupkeys --no-fail-fast 2>&1 | tee azlin-groupkeys-tests.txt
+          ./scripts/zero_test_guard.sh --strict azlin-groupkeys-tests.txt
+
       - name: Run azul-workspace-core tests
         run: |
           set -o pipefail
