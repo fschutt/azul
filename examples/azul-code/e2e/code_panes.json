@@ -42,6 +42,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "azcode_state"
+      },
+      {
         "op": "assert_response",
         "path": "result.index",
         "equals": "ready"

@@ -42,6 +42,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "azcode_state"
+      },
+      {
         "op": "assert_response",
         "path": "result.index",
         "equals": "ready"
@@ -189,6 +192,9 @@
       {
         "op": "assert_not_exists",
         "selector": "#__azcode_popup-list"
+      },
+      {
+        "op": "azcode_state"
       },
       {
         "op": "assert_response",
