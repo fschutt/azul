@@ -1806,6 +1806,7 @@ dependencies = [
  "ml-kem",
  "p384",
  "rand_core 0.10.1",
+ "rsa 0.10.0",
  "serde",
  "sha2 0.10.9",
  "sha3 0.10.9",

@@ -42,6 +42,7 @@ pub mod policy;
 pub mod pwhash;
 pub mod registry;
 pub mod rng;
+mod rs256;
 pub mod seal;
 pub mod secret;
 pub mod sig;

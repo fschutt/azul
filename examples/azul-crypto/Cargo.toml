@@ -46,6 +46,8 @@ frodo-kem = { version = "0.1", default-features = false, features = ["frodo1344s
 rand_core = { version = "0.10", default-features = false }
 ml-dsa = { version = "0.1", features = ["zeroize"] }
 slh-dsa = { version = "0.2", features = ["zeroize"] }
+# RS256 for the protocols that fix it (Domain Connect): rsa 0.10, constant-time, blinded signatures.
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
 argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"] }
 getrandom = { version = "0.2", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }

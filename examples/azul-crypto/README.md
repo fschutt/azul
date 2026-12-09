@@ -43,7 +43,12 @@ cannot do better, through a `PeerRule`: per peer, visible, logged on every use a
 | 3 | strong-1024 | P-384 + ML-KEM-1024 | Ed25519 + ML-DSA-87 | recommended, the default |
 | 4 | root-1024 | suite 3 + FrodoKEM-1344 | suite 3 + SLH-DSA-SHAKE-256s | for roots; seals and signs (FrodoKEM-1344 is the third KEM) |
 | 5 | drop-x25519-1024 | X25519 + ML-KEM-1024 | none | recommended, the sealed mail drop |
-| 0x8001 to 0x8005 | compat-* | named for rules and logs | | not run by this crate |
+| 0x8001 to 0x8005 | compat-* | named for rules and logs | | no suite runs; `compat` holds the helpers a fixed protocol needs |
+
+The `compat` module holds what a protocol outside our control fixes. The Ed25519 key pair for an
+OpenSSH key file, the PKCE S256 challenge and RS256 for Domain Connect (`Rs256Key`, 2048 to 4096
+bits, blinded signatures, checked against an OpenSSL vector) are there, visible by name. None of
+them is a default for our own ends.
 
 Reserved ids, not run: KEM 21 (Classic McEliece), 22 (HQC). The BSI advice of 2026-10 is
 against new Classic McEliece deployments. FrodoKEM-1344-SHAKE (id 20) is the third KEM of

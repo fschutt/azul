@@ -11,6 +11,8 @@ use crate::ids::SuiteId;
 use crate::registry::{SUITE_COMPAT_SSH_MLKEM768X25519, SUITE_COMPAT_SSH_SNTRUP761X25519};
 use crate::rng::Rng;
 
+pub use crate::rs256::{Rs256Key, RS256_DEFAULT_BITS, RS256_MAX_BITS, RS256_MAX_PKCS8_LEN, RS256_MAX_SPKI_LEN, RS256_MIN_BITS};
+
 /// An Ed25519 key pair, for the protocols that fix the algorithm (an OpenSSH key file). Our own
 /// signatures use the signature sets of [`crate::sig`], never this.
 pub struct Ed25519Pair {
