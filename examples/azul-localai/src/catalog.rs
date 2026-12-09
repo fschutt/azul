@@ -168,8 +168,6 @@ pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
 };
 
 /// Qwen3-0.6B (post-trained), 4-bit k-quant GGUF: the small writer, also answers yes or no when asked in words. 100+ languages.
-///
-/// `ram_mb` is measured: the peak resident memory of the candle runtime on a prompt of 3,000 tokens (1,580 MB; 909 MB at 365 tokens).
 pub static QWEN3_0_6B: ModelSpec = ModelSpec {
     id: "qwen3-0.6b",
     name_key: "ai-model-qwen3-0-6b",
@@ -181,7 +179,7 @@ pub static QWEN3_0_6B: ModelSpec = ModelSpec {
     repo: "unsloth/Qwen3-0.6B-GGUF",
     commit: "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 1600,
+    ram_mb: 800,
     files: &[
         FileSpec {
             name: "Qwen3-0.6B-Q4_K_M.gguf",
@@ -201,8 +199,6 @@ pub static QWEN3_0_6B: ModelSpec = ModelSpec {
 };
 
 /// Qwen3-1.7B, 4-bit k-quant GGUF: the optional larger writer.
-///
-/// `ram_mb` is measured: the peak resident memory of the candle runtime on a prompt of 3,000 tokens (3,059 MB; 2,388 MB at 365 tokens).
 pub static QWEN3_1_7B: ModelSpec = ModelSpec {
     id: "qwen3-1.7b",
     name_key: "ai-model-qwen3-1-7b",
@@ -214,7 +210,7 @@ pub static QWEN3_1_7B: ModelSpec = ModelSpec {
     repo: "unsloth/Qwen3-1.7B-GGUF",
     commit: "d7f544eead698dbd1f15126ef60b45a1e1933222",
     languages: &["en", "de", "fr", "es", "it", "pt", "nl", "pl", "ru", "ja", "zh"],
-    ram_mb: 3100,
+    ram_mb: 1700,
     files: &[
         FileSpec {
             name: "Qwen3-1.7B-Q4_K_M.gguf",
