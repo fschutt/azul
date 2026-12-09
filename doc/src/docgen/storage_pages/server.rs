@@ -2,7 +2,7 @@
 //!
 //! The words and the pictures are in `doc/storage_pages/storage_server.toml`: the sentences under the
 //! title, the downloads, the pictures of AzCtl, and the showcase (one block for each thing AzCtl does,
-//! with its picture, its commands and, for the first block, a sample of what the command prints). This module reads the file, checks it and turns the showcase
+//! with its picture and its commands or printed terminal session). This module reads the file, checks it and turns the showcase
 //! into features of the product page. The long material is on the docs page (`docs.rs`).
 
 use super::downloads::{self, Download, File, Settings};
@@ -34,8 +34,12 @@ pub const COMMANDS_MAX: usize = 3;
 pub const COMMAND_CHARS_MAX: usize = 80;
 
 /// The longest sample output of a block: lines, and characters in a line.
-pub const OUTPUT_LINES_MAX: usize = 8;
-pub const OUTPUT_CHARS_MAX: usize = 80;
+pub const OUTPUT_LINES_MAX: usize = 20;
+pub const OUTPUT_CHARS_MAX: usize = 88;
+
+/// The longest printed terminal session of a block: lines, and characters in a line.
+pub const TERMINAL_LINES_MAX: usize = 24;
+pub const TERMINAL_CHARS_MAX: usize = 88;
 
 /// A picture of AzCtl. The file is in `doc/storage_pages/img/`.
 #[derive(Debug, Clone, Deserialize)]
@@ -71,10 +75,15 @@ pub struct Block {
     /// The id of the picture that stands under the words.
     pub picture: String,
     /// The commands in the right column, each one a real command of AzCtl.
+    #[serde(default)]
     pub commands: Vec<String>,
     /// What the commands print, as a sample with made-up data. It stands under the commands.
     #[serde(default)]
     pub output: String,
+    /// A printed terminal session in the right column: `$ azctl ...` lines with sample output rows
+    /// under each command. Used instead of `commands` + `output`.
+    #[serde(default)]
+    pub terminal: Vec<String>,
 }
 
 /// The showcase of AzCtl: the blocks. The page has no heading above them. `name` and `text` are
@@ -202,25 +211,76 @@ impl Content {
                 out.push(format!("{what}: the picture `{}` stands in another block", b.picture));
             }
             used.push(&b.picture);
-            if b.commands.is_empty() || b.commands.len() > COMMANDS_MAX {
-                out.push(format!("{what}: one to {COMMANDS_MAX} commands"));
-            }
-            if b.output.lines().count() > OUTPUT_LINES_MAX
-                || b.output.lines().any(|l| l.chars().count() > OUTPUT_CHARS_MAX)
-                || !b.output.is_ascii()
-            {
+            if !b.terminal.is_empty() && (!b.commands.is_empty() || !b.output.is_empty()) {
                 out.push(format!(
-                    "{what}: the sample output is at most {OUTPUT_LINES_MAX} lines of at most {OUTPUT_CHARS_MAX} ASCII characters"
+                    "{what}: a block has either `terminal` or `commands`, not both"
                 ));
-            }
-            for c in &b.commands {
-                if !(c.starts_with("AzCtl --cli ") || c.starts_with("azctl "))
-                    || c.contains('\n')
-                    || c.chars().count() > COMMAND_CHARS_MAX
+            } else if !b.terminal.is_empty() {
+                if b.terminal.len() > TERMINAL_LINES_MAX
+                    || b.terminal.iter().any(|l| {
+                        l.contains('\n') || l.chars().count() > TERMINAL_CHARS_MAX || !l.is_ascii()
+                    })
                 {
                     out.push(format!(
-                        "{what}: `{c}` is one line of at most {COMMAND_CHARS_MAX} characters that starts with `AzCtl --cli ` or `azctl `"
+                        "{what}: `terminal` is 1 to {TERMINAL_LINES_MAX} lines of at most {TERMINAL_CHARS_MAX} ASCII characters"
                     ));
+                }
+                if !(b.terminal[0].starts_with("$ azctl ")
+                    || b.terminal[0].starts_with("$ AzCtl --cli "))
+                {
+                    out.push(format!(
+                        "{what}: `terminal` starts with `$ azctl ` or `$ AzCtl --cli `"
+                    ));
+                }
+                let mut pending_cmd: Option<&str> = None;
+                let mut has_output = false;
+                for line in &b.terminal {
+                    if line == "$" || line.starts_with("$ ") {
+                        if let Some(prev) = pending_cmd {
+                            if !has_output {
+                                out.push(format!(
+                                    "{what}: `{prev}` needs at least one output line"
+                                ));
+                            }
+                        }
+                        let cmd = line.strip_prefix("$ ").unwrap_or("");
+                        if !(cmd.starts_with("azctl ") || cmd.starts_with("AzCtl --cli ")) {
+                            out.push(format!(
+                                "{what}: `{line}` must start with `$ azctl ` or `$ AzCtl --cli `"
+                            ));
+                        }
+                        pending_cmd = Some(line.as_str());
+                        has_output = false;
+                    } else if !line.trim().is_empty() {
+                        has_output = true;
+                    }
+                }
+                if let Some(prev) = pending_cmd {
+                    if !has_output {
+                        out.push(format!("{what}: `{prev}` needs at least one output line"));
+                    }
+                }
+            } else {
+                if b.commands.is_empty() || b.commands.len() > COMMANDS_MAX {
+                    out.push(format!("{what}: one to {COMMANDS_MAX} commands"));
+                }
+                if b.output.lines().count() > OUTPUT_LINES_MAX
+                    || b.output.lines().any(|l| l.chars().count() > OUTPUT_CHARS_MAX)
+                    || !b.output.is_ascii()
+                {
+                    out.push(format!(
+                        "{what}: the sample output is at most {OUTPUT_LINES_MAX} lines of at most {OUTPUT_CHARS_MAX} ASCII characters"
+                    ));
+                }
+                for c in &b.commands {
+                    if !(c.starts_with("AzCtl --cli ") || c.starts_with("azctl "))
+                        || c.contains('\n')
+                        || c.chars().count() > COMMAND_CHARS_MAX
+                    {
+                        out.push(format!(
+                            "{what}: `{c}` is one line of at most {COMMAND_CHARS_MAX} characters that starts with `AzCtl --cli ` or `azctl `"
+                        ));
+                    }
                 }
             }
         }
@@ -255,7 +315,11 @@ impl Content {
                     width: i.width,
                     height: i.height,
                 }),
-                code: Some(commands_html(&b.commands, &b.output)),
+                code: Some(if !b.terminal.is_empty() {
+                    crate::docgen::example_block::terminal_column_html(&b.terminal)
+                } else {
+                    commands_html(&b.commands, &b.output)
+                }),
                 ..Feature::default()
             })
             .collect()

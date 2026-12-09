@@ -208,6 +208,47 @@ fn the_page_of_the_sdk_has_the_title_the_sentences_and_the_documentation_button_
     assert!(!hero.contains("Download for") && !hero.contains("app-web") && !hero.contains("<li"), "{hero}");
 }
 
+#[test]
+fn the_sdk_hero_shows_storage_azlin_io_prices_the_tape_mix_and_the_storage_server() {
+    let installation = installation();
+    let map = SiteMap::embedded();
+    let pages = extend(Vec::new(), &map, &installation).unwrap();
+    let html = &pages.iter().find(|(p, _)| p == "sdk").unwrap().1;
+    let head = &html[..html.find("</head>").expect("head")];
+    assert!(head.contains("<link rel=\"stylesheet\" href=\"/storage-pages.css\">"), "{head}");
+    let storage_html = &pages.iter().find(|(p, _)| p == "storage").unwrap().1;
+    let storage_head = &storage_html[..storage_html.find("</head>").expect("storage head")];
+    assert!(storage_head.contains("<link rel=\"stylesheet\" href=\"/storage-pages.css\">"), "{storage_head}");
+
+    let from = html.find("<section class=\"hero\"").expect("the hero");
+    let hero = &html[from..from + html[from..].find("</section>").unwrap()];
+    let box_at = hero.find("class=\"sdk-price-box\"").expect("pricing box in hero");
+    assert!(hero.find(">Documentation</a>").unwrap() < box_at, "pricing box stands in the right column after hero-content");
+
+    let price_box = &hero[box_at..];
+    assert!(price_box.contains("storage.azlin.io"), "{price_box}");
+    assert!(price_box.contains("Zero egress &amp; request fees"), "{price_box}");
+    for &(cap, monthly, yearly) in SDK_DISK_TIERS {
+        assert!(price_box.contains(cap), "missing disk tier {cap}: {price_box}");
+        assert!(price_box.contains(monthly), "missing monthly price {monthly}: {price_box}");
+        assert!(price_box.contains(yearly), "missing yearly price {yearly}: {price_box}");
+    }
+    assert!(price_box.contains("Disk + Tape Storage Mix"), "{price_box}");
+    assert!(price_box.contains("tape storage"), "{price_box}");
+    for &(cap, split, monthly) in SDK_TAPE_MIX_TIERS {
+        assert!(price_box.contains(cap), "missing mix tier {cap}: {price_box}");
+        assert!(price_box.contains(split), "missing mix split {split}: {price_box}");
+        assert!(price_box.contains(monthly), "missing mix price {monthly}: {price_box}");
+    }
+    assert!(
+        price_box.contains("<a href=\"/storage\">Azlin Storage Server</a>"),
+        "mentions and links Azlin Storage Server: {price_box}"
+    );
+    for rule in [".sdk-price-box {", ".sdk-price-grid {", ".sdk-price-mix {", ".hero .sdk-price-box {"] {
+        assert!(CSS.contains(rule), "storage-pages.css is missing `{rule}`");
+    }
+}
+
 // ---- the real example ---------------------------------------------------------------------------
 
 #[test]

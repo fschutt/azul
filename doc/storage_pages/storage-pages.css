@@ -1,7 +1,7 @@
-/* The Storage Server page: the picture beside the title, the sample output of a command, and the
-   word on a button whose file is not published yet. The buttons are the house's own (.btn). The blocks,
-   the pictures and the command columns are the product page's own. Colors come from the tokens of
-   flora.css, so both themes follow. */
+/* The Storage Server and Sync SDK pages: the picture or pricing card beside the title, the sample
+   output of a command, and the word on a button whose file is not published yet. The buttons are
+   the house's own (.btn). The blocks, the pictures and the command columns are the product page's
+   own. Colors come from the tokens of flora.css, so both themes follow. */
 
 /* The picture of AzCtl beside the title is a little wider than the hero picture of the home page, so
    the words of the screen can be read. */
@@ -26,4 +26,225 @@
     font-size: 0.55em;
     font-weight: 400;
     letter-spacing: 0.1em;
+}
+
+/* ---- Sync SDK hero: storage.azlin.io pricing & disk/tape media mix card ---- */
+.sdk-price-box {
+    min-width: 0;
+    width: 100%;
+    max-width: 560px;
+    justify-self: end;
+    background-color: var(--fl-sur);
+    background-image: var(--fl-grain);
+    color: var(--fl-ink);
+    border: 1px solid var(--fl-gold-b);
+    border-radius: var(--fl-r2);
+    box-shadow: var(--fl-lip), var(--fl-shadow-3);
+    overflow: hidden;
+    font-family: var(--font-serif);
+    font-size: 15px;
+    line-height: 1.4;
+}
+
+.sdk-price-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding: 11px 18px 10px;
+    background: linear-gradient(var(--fl-rT), var(--fl-rB));
+    border-bottom: 1px solid var(--fl-bd);
+}
+
+.sdk-price-host {
+    font-family: var(--font-mono);
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--fl-ink);
+    letter-spacing: -0.01em;
+}
+
+.sdk-price-meta {
+    font-family: var(--font-caps);
+    font-size: 13.5px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.07em;
+    color: var(--fl-qt);
+}
+
+.sdk-price-section {
+    padding: 11px 18px 12px;
+}
+
+.sdk-price-group-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    margin-bottom: 8px;
+}
+
+.sdk-price-label {
+    font-family: var(--font-caps);
+    font-size: 14px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.08em;
+    color: var(--fl-ink);
+}
+
+.sdk-price-note {
+    font-size: 13.5px;
+    color: var(--fl-soft1);
+}
+
+.sdk-price-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 8px;
+}
+
+.sdk-price-tier {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 9px;
+    background: var(--fl-fld);
+    border: 1px solid var(--fl-sep);
+    border-radius: var(--fl-r);
+}
+
+.sdk-price-cap {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--fl-ink);
+    white-space: nowrap;
+}
+
+.sdk-price-rates {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    line-height: 1.22;
+    text-align: right;
+}
+
+.sdk-price-mo {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fl-ink);
+    white-space: nowrap;
+}
+
+.sdk-price-yr {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fl-soft1);
+    white-space: nowrap;
+}
+
+.sdk-price-mix {
+    padding: 11px 18px 12px;
+    background: var(--fl-strip);
+    border-top: 1px solid var(--fl-bd);
+    border-bottom: 1px solid var(--fl-bd);
+}
+
+.sdk-price-mix-rows {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+}
+
+.sdk-price-mix-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 6px 10px;
+    background: var(--fl-fld);
+    border: 1px solid color-mix(in srgb, var(--fl-gold-b) 55%, var(--fl-bd));
+    border-radius: var(--fl-r);
+}
+
+.sdk-price-mix-spec {
+    display: inline-flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+}
+
+.sdk-price-split {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--fl-soft1);
+}
+
+.sdk-price-mix-desc {
+    margin: 7px 0 0;
+    font-size: 13.5px;
+    line-height: 1.42;
+    color: var(--fl-soft1);
+}
+
+.sdk-price-foot {
+    margin: 0;
+    padding: 10px 18px 12px;
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--fl-ink2);
+}
+
+.sdk-price-foot code {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 1px 5px;
+    background: var(--fl-strip);
+    border: 1px solid var(--fl-sep);
+    border-radius: var(--fl-r);
+}
+
+.hero .sdk-price-box a:not(.btn),
+.hero .sdk-price-box a:not(.btn):visited {
+    color: var(--color-accent);
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--color-accent) 50%, transparent);
+    text-underline-offset: 0.18em;
+}
+
+.hero .sdk-price-box a:not(.btn):hover {
+    color: var(--color-accent-hover);
+    text-decoration-color: currentColor;
+}
+
+@media (max-width: 980px) and (min-width: 769px) {
+    .sdk-price-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 768px) {
+    /* flora.css gives .hero .hero-content order: 2 on mobile; order: 3 keeps the pricing card below the headline. */
+    .hero .sdk-price-box {
+        order: 3;
+        justify-self: stretch;
+        max-width: none;
+    }
+}
+
+@media (max-width: 480px) {
+    .sdk-price-grid { grid-template-columns: minmax(0, 1fr); }
+    .sdk-price-head,
+    .sdk-price-section,
+    .sdk-price-mix,
+    .sdk-price-foot {
+        padding-left: 14px;
+        padding-right: 14px;
+    }
 }
