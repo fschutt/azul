@@ -45,10 +45,11 @@ static SDK_PLANS: &[(&str, &str)] = &[
     ("20 TB", "109.99"),
 ];
 
-/// The two sizes above the ladder. They are shown greyed out, with an asterisk: 80 % of the bytes
-/// are on tape, so they are on request only (the tape is rented from a third party, who has to be
-/// asked first).
-static SDK_BIG_PLANS: &[&str] = &["100 TB", "200 TB"];
+/// The two sizes above the ladder, with an indicative price. They are shown greyed out, with an
+/// asterisk: 80 % of the bytes are on tape, so they are on request only (the tape is rented from a
+/// third party, who has to be asked first). The prices are the rented-disks-plus-tape row of
+/// `iso/docs/PRICES.md` section 4 with a margin, rounded up (checked 2026-12-09).
+static SDK_BIG_PLANS: &[(&str, &str)] = &[("100 TB", "439.99"), ("200 TB", "869.99")];
 
 /// The note under the plans that the asterisk of the big sizes points to.
 const SDK_BIG_PLANS_NOTE: &str = "* uses 80% tape storage, on request only";
@@ -136,7 +137,7 @@ pub fn sdk_page_with(
 }
 
 /// The right-column hero box on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
-/// two big sizes greyed out with an asterisk, and the link to the open Azlin Storage Server that the
+/// two big sizes greyed out with an indicative price and an asterisk, and the link to the open Azlin Storage Server that the
 /// SDK just uses.
 pub fn sdk_pricing_box_html() -> String {
     let mut cells = String::new();
@@ -150,13 +151,14 @@ pub fn sdk_pricing_box_html() -> String {
             esc(monthly),
         ));
     }
-    for &size in SDK_BIG_PLANS {
+    for &(size, monthly) in SDK_BIG_PLANS {
         cells.push_str(&format!(
             "<div class=\"sdk-price-tier sdk-price-off\">\
              <span class=\"sdk-price-cap\">{}*</span>\
-             <span class=\"sdk-price-mo\">on request</span>\
+             <span class=\"sdk-price-mo\">{}</span>\
              </div>\n",
             esc(size),
+            esc(monthly),
         ));
     }
     format!(

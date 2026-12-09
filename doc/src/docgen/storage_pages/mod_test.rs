@@ -289,11 +289,11 @@ fn the_sdk_hero_shows_the_plans_of_storage_azlin_io_two_big_sizes_and_the_link_a
     }
     assert!(price_box.contains("EUR per month"), "{price_box}");
     assert!(!price_box.contains("/ yr") && !price_box.contains("by the year"), "no yearly prices: {price_box}");
-    // The two big sizes are greyed out with an asterisk and a price of none: on request only.
+    // The two big sizes are greyed out with an asterisk and an indicative price: on request only.
     assert_eq!(price_box.matches("sdk-price-off").count(), 2, "{price_box}");
-    for size in ["100 TB", "200 TB"] {
+    for (size, monthly) in [("100 TB", "439.99"), ("200 TB", "869.99")] {
         let cell = format!(
-            "<span class=\"sdk-price-cap\">{size}*</span><span class=\"sdk-price-mo\">on request</span>"
+            "<span class=\"sdk-price-cap\">{size}*</span><span class=\"sdk-price-mo\">{monthly}</span>"
         );
         assert!(price_box.contains(&cell), "{size}: {price_box}");
     }

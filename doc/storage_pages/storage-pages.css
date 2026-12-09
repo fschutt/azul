@@ -118,11 +118,6 @@
     opacity: 0.55;
 }
 
-.sdk-price-off .sdk-price-mo {
-    font-weight: 400;
-    font-style: italic;
-}
-
 .sdk-price-note {
     margin: 8px 0 0;
     font-size: 13px;
