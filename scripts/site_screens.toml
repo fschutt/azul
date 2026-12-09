@@ -1283,6 +1283,23 @@ steps = [
   { op = "wait_settled" },
 ]
 
+[[app.scene]]
+platform = "desktop"
+name = "Compile error"
+key = "problems"
+alt = "A file with a type error after Cargo Check: the red mark in the gutter on the line of the error and the Problems list."
+steps = [
+  { op = "azcode_command", command = "open-sample" },
+  { op = "azcode_wait_index" },
+  { op = "azcode_open", key = "src/main.rs" },
+  { op = "wait", ms = 1500, real = true },
+  { op = "azcode_set_text", text = "fn main() {\n    let x: i32 = \"a\";\n}\n" },
+  { op = "azcode_command", command = "cargo-check" },
+  { op = "azcode_wait_run" },
+  { op = "azcode_command", command = "first-error" },
+  { op = "wait_settled" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzReader"
