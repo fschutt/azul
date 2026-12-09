@@ -108,6 +108,10 @@ def run_route(v):
         lines += ["#!/usr/bin/env bash", "set -euo pipefail"]
         if win:
             lines += ['export PATH=".:$PATH"']
+        if not win:
+            # The installers of a tool (scala-cli, uv, ...) put it in one of these directories and say "log out and log
+            # back in": the login shell of a user has them on its PATH, this script is not one.
+            lines += ['export PATH="$HOME/.local/share/coursier/bin:$HOME/Library/Application Support/Coursier/bin:$HOME/.local/bin:$PATH"']
         lines += [
                   # root in a container: the documented `sudo` is a no-op.
                   'sudo() { if [ "$(id -u)" = 0 ]; then "$@"; else command sudo "$@"; fi; }',

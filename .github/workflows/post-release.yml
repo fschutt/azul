@@ -33,6 +33,12 @@ on:
       base_url:
         description: "Base URL to verify against (default: https://azul.rs)"
         required: false
+      langs:
+        description: "Only the `steps` job, for these languages (comma list, e.g. node,ruby). Default: every job, every language."
+        required: false
+      oses:
+        description: "With langs: the runners of the `steps` job (comma list of ubuntu-22.04, macos-15, windows-2022). Default: all three."
+        required: false
 
 permissions:
   contents: read
@@ -55,10 +61,36 @@ jobs:
       # Ensure downstream jobs only run if a deploy actually occurred.
       deployed: ${{ steps.gate.outputs.deployed }}
       releases_url: ${{ steps.v.outputs.releases_url }}
+      # The `steps` job matrix: everything, or what the dispatch asked for.
+      langs: ${{ steps.sel.outputs.langs }}
+      oses: ${{ steps.sel.outputs.oses }}
+      only_steps: ${{ steps.sel.outputs.only_steps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - id: sel
+        shell: bash
+        env:
+          INPUT_LANGS: ${{ github.event.inputs.langs }}
+          INPUT_OSES: ${{ github.event.inputs.oses }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          all_langs = "c cpp17 rust csharp java kotlin lua ruby node ocaml zig go pascal scala fortran haskell python".split()
+          all_oses = ["ubuntu-22.04", "macos-15", "windows-2022"]
+          pick = lambda name, every: [x for x in os.environ.get(name, "").replace(" ", "").split(",") if x] or every
+          langs, oses = pick("INPUT_LANGS", all_langs), pick("INPUT_OSES", all_oses)
+          for l in langs:
+              assert l in all_langs, f"unknown language {l}"
+          for o in oses:
+              assert o in all_oses, f"unknown runner {o}"
+          print("langs=" + json.dumps(langs))
+          print("oses=" + json.dumps(oses))
+          print("only_steps=" + ("true" if os.environ.get("INPUT_LANGS", "").strip() else "false"))
+          PY
 
       # Filter out regular CI runs that did not deploy to GitHub Pages.
       - id: gate
@@ -139,7 +171,7 @@ jobs:
   channels:
     name: "install: ${{ matrix.channel }}"
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     strategy:
@@ -184,7 +216,7 @@ jobs:
   macos:
     name: "install: ${{ matrix.channel }} (macOS)"
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: macos-15
     timeout-minutes: 40
     strategy:
@@ -215,7 +247,7 @@ jobs:
   windows:
     name: "install: ${{ matrix.channel }} (Windows)"
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: windows-2022
     timeout-minutes: 40
     strategy:
@@ -255,8 +287,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, windows-2022]
-        lang: [c, cpp17, rust, csharp, java, kotlin, lua, ruby, node, ocaml, zig, go, pascal, scala, fortran, haskell, python]
+        os: ${{ fromJSON(needs.resolve.outputs.oses) }}
+        lang: ${{ fromJSON(needs.resolve.outputs.langs) }}
         exclude:
           # Not shipped there, and SAID so: the Kotlin Windows tab and guide
           # carry the blocker (JVM never terminates after the headless
@@ -440,7 +472,7 @@ jobs:
   distros:
     name: "steps: ${{ matrix.lang }} (${{ matrix.variant }}${{ matrix.runner && ', arm64' || '' }})"
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     # `runner` only where the route is arch-specific: the Alpine repository is
     # per-arch and the route links a real binary, so it runs on both.
     runs-on: ${{ matrix.runner || 'ubuntu-22.04' }}
@@ -493,7 +525,7 @@ jobs:
   python_import:
     name: "python: install, import, construct, teardown"
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     container:
@@ -525,7 +557,7 @@ jobs:
   artifacts:
     name: Release page lists the expected artifacts
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
@@ -604,7 +636,7 @@ jobs:
   apk_install:
     name: "android: install the published APK and launch it"
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -691,7 +723,7 @@ jobs:
   go_cross_compile:
     name: "go cross-compile (Linux -> Windows)"
     needs: resolve
-    if: needs.resolve.outputs.deployed == 'true'
+    if: needs.resolve.outputs.deployed == 'true' && needs.resolve.outputs.only_steps != 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
