@@ -1758,6 +1758,31 @@ jobs:
           if ! grep -qx 'VMUPGRADE-RESULT PASS' workspace-vmupgrade.txt; then echo "::error::azworkspace-vmupgrade printed no VMUPGRADE-RESULT PASS line"; exit 1; fi
           if grep -q '^FAIL ' workspace-vmupgrade.txt; then echo "::error::azworkspace-vmupgrade has a FAIL line"; exit 1; fi
 
+      - name: The key kept in memory only, and the pure-Rust client of the phones, against a real sshd (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          # One run: the exit code of the program is the code of the step (a pipe to tee would hide it), the log must
+          # end with the program's own PASS line, and no line of it may say FAIL.
+          vmtest() {
+            log="$1"; shift
+            code=0
+            target/release/azworkspace-vmtest "$USER@127.0.0.1" --work "$RUNNER_TEMP/vmtest-work" --key "$RUNNER_TEMP/vmtest.key" "$@" > "$log" 2>&1 || code=$?
+            cat "$log"
+            if [ "$code" -ne 0 ]; then echo "::error::azworkspace-vmtest ($log) exited with $code"; return 1; fi
+            if ! grep -qx 'VMTEST-RESULT PASS' "$log"; then echo "::error::azworkspace-vmtest ($log) printed no VMTEST-RESULT PASS line"; return 1; fi
+            if grep -q '^FAIL ' "$log"; then echo "::error::azworkspace-vmtest ($log) has a FAIL line"; return 1; fi
+          }
+          # the way the app signs in with a key it keeps in the key store: no key file for ssh, a private ssh-agent holds it
+          vmtest workspace-vmtest-memory-key.txt --key-in-memory --sign-in-only
+          # the client of the phones (no ssh program, the key in memory): the sshd of the runner (OpenSSH 8.9) knows the
+          # post-quantum exchange but does not offer it by default, so it is switched on, as OpenSSH 9 and later have it
+          echo 'KexAlgorithms +sntrup761x25519-sha512@openssh.com' | sudo tee /etc/ssh/sshd_config.d/azlin-kex.conf > /dev/null
+          sudo sshd -t
+          sudo systemctl restart ssh
+          vmtest workspace-vmtest-russh.txt --russh --sign-in-only
+          grep -q '^PASS the key exchange is post-quantum$' workspace-vmtest-russh.txt
+
       - name: Keep the binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -1770,6 +1795,8 @@ jobs:
             workspace-testbeds-tests.txt
             workspace-vmtest.txt
             workspace-vmupgrade.txt
+            workspace-vmtest-memory-key.txt
+            workspace-vmtest-russh.txt
           if-no-files-found: warn
           retention-days: 30
 

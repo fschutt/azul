@@ -44,14 +44,30 @@ pub const ADMIN_URL: &str = "http://127.0.0.1:8080";
 /// A password the user typed, or one the server made and printed once: never shown, never logged,
 /// never saved in the workspace's data. The app makes none itself (secrets of a server are made on
 /// the server).
+///
+/// The text is overwritten with zeros when the value is dropped; each copy ([`Clone`]) is wiped
+/// on its own drop. A secret has no `Serialize` and prints as `Secret(***)`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
+impl Drop for Secret {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 impl Secret {
-    /// A secret of the given text.
+    /// A secret of the given text (the text is copied; the caller's own copy is the caller's to wipe).
     #[must_use]
     pub fn new(text: &str) -> Secret {
         Secret(text.to_string())
+    }
+
+    /// A secret that takes the text itself: no second copy is made, and the text is wiped when the
+    /// secret is dropped.
+    #[must_use]
+    pub fn from_string(text: String) -> Secret {
+        Secret(text)
     }
 
     /// The text. Only for the one place that writes it to a script or a file, or shows it once.

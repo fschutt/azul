@@ -13,7 +13,7 @@
 
 use crate::{
     dns::{DnsLookup, Kind},
-    domain_connect::{Discovery, Route},
+    domain_connect::{apply_url, ApplyRequest, Discovery, Route, UrlSigner},
     presets::{dns_host, Api, DnsHost, Preset},
     words::Words,
 };
@@ -43,8 +43,8 @@ pub struct PathChoice {
 #[derive(Clone, Copy, Debug)]
 pub struct PathInput<'a> {
     pub discovery: &'a Discovery,
-    /// The signer answers (the link can be signed). In the first release it is not built yet:
-    /// `false`.
+    /// The signer is there (the link can be signed). [`apply_or_rows`] sets it from the signer it is
+    /// given.
     pub can_sign: bool,
     /// The user pasted a working Cloudflare token.
     pub cloudflare_token: bool,
@@ -73,6 +73,14 @@ pub fn own_servers(dns: &dyn DnsLookup, zone: &str, name_servers: &[String], ser
             Err(_) => false,
         })
     })
+}
+
+/// The calm sentence of the rows: who can add lines, and how many the user copies.
+fn calm_sentence(provider: Option<&str>, count: usize) -> Words {
+    match provider {
+        Some(name) => Words::new("azworkspace-path-calm").arg("provider", name).arg("count", count),
+        None => Words::new("azworkspace-path-calm-unknown").arg("count", count),
+    }
 }
 
 /// Chooses the way. A way that is not available is skipped, never an error.
@@ -105,11 +113,40 @@ pub fn choose(input: &PathInput<'_>) -> PathChoice {
             provider,
         },
         Route::Checklist { why } => {
-            let sentence = match &provider {
-                Some(name) => Words::new("azworkspace-path-calm").arg("provider", name).arg("count", count),
-                None => Words::new("azworkspace-path-calm-unknown").arg("count", count),
-            };
+            let sentence = calm_sentence(provider.as_deref(), count);
             PathChoice { path: Path::Rows { why }, provider, sentence }
+        }
+    }
+}
+
+/// What the page does for the one-click way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// The signed link: open it, the provider's page writes the lines after the user approves.
+    Link { url: String, choice: PathChoice },
+    /// The calm way: the user copies the rows. `choice.path` is [`Path::Rows`] and `choice.sentence`
+    /// says so. Never an error: a provider without our template, a signer that is not there, a signer
+    /// that does not answer or refuses all end here.
+    Rows(PathChoice),
+}
+
+/// Chooses the way and, for the one-click way, asks the signer for the link now. The signer is
+/// asked at the address of the settings ([`crate::signer_client::HttpSigner::configured`]). When it
+/// is missing, does not answer, refuses (a rate limit, a name it does not sign) or answers with an
+/// algorithm no provider verifies, the answer is the rows with the calm sentence and the reason
+/// the signer gave in `why`: the page never shows a failure for a thing the user can do by hand.
+#[must_use]
+pub fn apply_or_rows(input: &PathInput<'_>, request: &ApplyRequest<'_>, signer: Option<&dyn UrlSigner>) -> Applied {
+    let input = PathInput { can_sign: signer.is_some(), ..*input };
+    let choice = choose(&input);
+    if choice.path != Path::OneClick {
+        return Applied::Rows(choice);
+    }
+    match apply_url(request, signer) {
+        Ok(url) => Applied::Link { url, choice },
+        Err(why) => {
+            let sentence = calm_sentence(choice.provider.as_deref(), input.lines);
+            Applied::Rows(PathChoice { path: Path::Rows { why }, provider: choice.provider, sentence })
         }
     }
 }
