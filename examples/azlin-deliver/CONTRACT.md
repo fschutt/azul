@@ -130,10 +130,27 @@ The program on the server never opens a drop. A device of the drive does (AzMail
 
 `azlin-drop`, `azlin-deliver` and `azdrive-cli` have unit tests and a loopback test (a JMAP stand-in on a TCP port, an S3 stand-in on a TCP port, the real HTTP clients, the real engine). The real server run (steps 3 to 16 twice, hashes equal) is WS-20.
 
-## 9. The release of the two programs
+## 9. Where the two programs come from
 
 `build-server-binaries.sh <out-dir> [<base-url>]` builds `azlin-deliver` and `azdrive` as static musl binaries, once for `x86_64-unknown-linux-musl` and once for `aarch64-unknown-linux-musl`. The files have no debug information and no symbols. It writes `server-binaries.json` next to them.
 
-- `binaries` is a list in the shape of `ServerBinary` in `azul-workspace-core`: `name`, `version`, `target`, `url`, `sha256`, `size`. The checksum is the one of the file next to it, so the list belongs to exactly these files.
-- Without a `<base-url>` the `url` is empty and `published` is `false`. The app refuses such an entry (`azworkspace-deliver-binary-bad`, field `url`). That is on purpose: the script publishes nothing. Putting the files at an https address is the owner's step.
-- The checked-in `server-binaries.json` is the list of one build on master, with its commit. A second build need not give the same bytes. So the files that are published are the files of one build, and the list of that build (with the base address) replaces the checked-in one.
+`binaries` in that file is a list in the shape of `ServerBinary` in `azul-workspace-core`: `name`, `version`, `target`, `url`, `sha256`, `size`, and for the local path mode `local_path`. The checksum is the one of the file, so the list belongs to exactly these files. The script publishes nothing.
+
+### 9.1 The published files
+
+- The workflow `.github/workflows/server-tools.yml` builds and tests the programs on a runner and uploads the files to the PRERELEASE `server-tools-<version>` of `fschutt/azul`. The version is the one of the `azlin-deliver` crate. The release is its own: it is not an Azul release, it is not the latest release, and it changes no Azul version. A new version of the programs is a new tag.
+- The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/<name>-<target>`. The checked-in `server-binaries.json` is the list of the run that uploaded the files. The run downloads every file again from its address and compares the hash before it ends.
+- A file that is on the release is never replaced by a file of another hash, unless the run is told to (`replace`). The apps that pinned the old hash would refuse the new file.
+- A second build need not give the same bytes. So the files of one run and the list of the same run belong together.
+
+### 9.2 The local path mode (no publication)
+
+For a test on a local VM, the files need not be published. An entry with `local_path` and no `url` is installed like this:
+
+1. `local_path` is a file on the machine of the app. A relative path is read from the folder of the list. A dry run of the workflow (the default) and `build-server-binaries.sh <out-dir>` without an address both write such a list, with the file name as `local_path`.
+2. The app reads the file and compares its size and its sha256 with the entry. A file that differs is refused (`azworkspace-deliver-binary-bad`, field `local_path`), and nothing is sent.
+3. The app copies the file with `scp` to a new folder on the server (`/tmp/azlin-stage.<random>`, mode 0700, owned by the login user).
+4. The `Deliver` script gets `file:<that path on the server>` where it gets the https address otherwise. Its `fetch_program` copies that file instead of calling curl, and then compares the sha256 again with the pinned one before it installs. A file that differs ends the script with `AZ-ERROR=checksum:<name>` (exit 21), as for a download.
+5. The folder is removed at the end of the step, also when the step fails.
+
+When an entry has both `local_path` and `url`, the local path wins. The check mode of the step needs no file: it compares the installed binary with the pinned sha256, as before.
