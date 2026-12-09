@@ -121,7 +121,7 @@ fn the_scores_are_the_head_applied_to_the_hidden_states() {
     let mut cursor = Cursor::new(tiny_kev_gguf(5, 1.0));
     let content = Content::read(&mut cursor).unwrap();
     let dev = candle_core::Device::Cpu;
-    let get = |name: &str| content.tensor(&mut cursor, name, &dev).unwrap().dequantize(&dev).unwrap();
+    let mut get = |name: &str| content.tensor(&mut cursor, name, &dev).unwrap().dequantize(&dev).unwrap();
     let (qw, qb) = (get("kev.head_q.weight").to_vec2::<f32>().unwrap(), get("kev.head_q.bias").to_vec1::<f32>().unwrap());
     let (kw, kb) = (get("kev.head_k.weight").to_vec2::<f32>().unwrap(), get("kev.head_k.bias").to_vec1::<f32>().unwrap());
     let project = |w: &Vec<Vec<f32>>, b: &Vec<f32>, x: &Vec<f32>| -> Vec<f32> { (0..HEAD_DP).map(|r| b[r] + w[r].iter().zip(x).map(|(a, c)| a * c).sum::<f32>()).collect() };
