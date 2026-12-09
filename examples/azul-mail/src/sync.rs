@@ -301,6 +301,11 @@ pub struct SyncReport {
     pub sieve: Option<crate::sieve_run::Outcome>,
     /// Why the server did not take the script: it refused it, or the sign-in. The next Send / Receive tries again.
     pub sieve_problem: Option<String>,
+    /// What the on-device sorting pass did with the new mail of the Inbox ([`crate::ai_run`]). `None`: it did not run (no rules of
+    /// its own in `ai-rules.json`).
+    pub ai: Option<crate::ai_run::Outcome>,
+    /// Why the on-device sorting did not run, or stopped, this time. The next Send / Receive tries again.
+    pub ai_problem: Option<String>,
 }
 
 impl SyncReport {

@@ -350,6 +350,19 @@ pub fn imap_sentences(report: &SyncReport) -> Vec<String> {
     if let Some(why) = report.rules_problem.as_deref() {
         sentences.push(t_args("azmail-rules-problem", &[("why", Arg::from(why))]));
     }
+    if let Some(ai) = report.ai.as_ref().filter(|a| a.labelled + a.categorised + a.suggested > 0) {
+        sentences.push(t_args(
+            "azmail-ai-done",
+            &[
+                ("labelled", Arg::from(ai.labelled)),
+                ("categorised", Arg::from(ai.categorised)),
+                ("suggested", Arg::from(ai.suggested)),
+            ],
+        ));
+    }
+    if let Some(why) = report.ai_problem.as_deref() {
+        sentences.push(t_args("azmail-ai-problem", &[("why", Arg::from(why))]));
+    }
     match report.sieve.as_ref() {
         Some(crate::sieve_run::Outcome::Uploaded(_)) => sentences.push(t("azmail-sieve-uploaded")),
         Some(crate::sieve_run::Outcome::Declined(name)) => {
@@ -813,3 +826,7 @@ pub(crate) fn drop_local(store: &MailStore, folder: &str, uids: &[u32]) -> Resul
 #[cfg(test)]
 #[path = "imap_actions_test.rs"]
 mod imap_actions_test;
+
+#[cfg(test)]
+#[path = "imap_actions_ai_test.rs"]
+mod imap_actions_ai_test;

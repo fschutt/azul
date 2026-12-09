@@ -2073,6 +2073,20 @@ fn run_sync(
             Err(why) => report.sieve_problem = Some(why),
         }
     }
+    // The on-device sorting (File > Options > On-device AI, `ai-rules.json`): the words decide at once, and a model only for what
+    // the words cannot decide, when one is installed and loaded. None is loaded in this pass yet, so a rule that needs a model
+    // makes no verdict and the mail stays where it is.
+    match ai_run::read_rules(&job.azmail_root, &job.account.id) {
+        Ok((ai_rules, _notes)) if !ai_rules.is_empty() => {
+            let limits = azul_localai::limits::Limits::DEFAULT;
+            match ai_run::after_sync(&store, &ai_rules, None, &limits, &|| false) {
+                Ok(outcome) => report.ai = Some(outcome),
+                Err(why) => report.ai_problem = Some(why.to_string()),
+            }
+        }
+        Ok(_) => {}
+        Err(why) => report.ai_problem = Some(why),
+    }
     Ok(report)
 }
 
@@ -2189,6 +2203,12 @@ extern "C" fn on_sync_event(mut app: RefAny, mut payload: RefAny, _info: Callbac
                 for note in &rules.notes {
                     eprintln!("[azmail] rules: {note}");
                 }
+            }
+            if let Some(ai) = report.ai.as_ref().filter(|a| a.looked_at > 0) {
+                println!(
+                    "AZMAIL_AI_DONE looked={} labelled={} categorised={} suggested={}",
+                    ai.looked_at, ai.labelled, ai.categorised, ai.suggested
+                );
             }
             // The mail held 90 days after the drive stopped listing it is swept at the end of a
             // Send/Receive; a sweep that could not read its list deleted nothing (X-DELTA-APPS3-3).
