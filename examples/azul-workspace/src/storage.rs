@@ -59,6 +59,12 @@ fn field(app: &RefAny, which: Field, value: &str, label: &str, placeholder: &str
 /// The question: its title and sentence, the two fields, and the line under them (what is
 /// wrong with the last text typed, else how to skip).
 pub(crate) fn section(m: &Manager, app: &RefAny) -> Dom {
+    section_with(m, app, true)
+}
+
+/// [`section`], with or without its title: a page that has a title of its own (the first setup)
+/// leaves it out.
+pub(crate) fn section_with(m: &Manager, app: &RefAny, titled: bool) -> Dom {
     let server = field(
         app,
         Field::Server,
@@ -80,16 +86,14 @@ pub(crate) fn section(m: &Manager, app: &RefAny) -> Dom {
     // Only a problem is said under the fields: a field is kept when it is left, and the intro
     // above says where the answer is saved.
     let help = m.storage_problem.clone();
-    pieces::column(
-        "gap: 6px; padding: 8px 16px 12px 16px; flex-shrink: 0;",
-        vec![
-            pieces::block("font-weight: bold;", pieces::text(t("azworkspace-storage-title"))),
-            pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(t("azworkspace-storage-intro"))),
-            pieces::flex_row("gap: 12px;", vec![server, drive]),
-            pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help))
-                .with_id(s("workspace-storage-help")),
-        ],
-    )
+    let mut rows = Vec::new();
+    if titled {
+        rows.push(pieces::block("font-weight: bold;", pieces::text(t("azworkspace-storage-title"))));
+    }
+    rows.push(pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(t("azworkspace-storage-intro"))));
+    rows.push(pieces::flex_row("gap: 12px;", vec![server, drive]));
+    rows.push(pieces::block("font-size: 11px; opacity: 0.8;", pieces::text(help)).with_id(s("workspace-storage-help")));
+    pieces::column("gap: 6px; padding: 8px 16px 12px 16px; flex-shrink: 0;", rows)
 }
 
 /// Enter in a field keeps what it holds.

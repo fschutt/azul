@@ -198,7 +198,7 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         Page::Storage => {
             // the same margin as the fields above it
             let question = pieces::column("padding: 0px 16px 12px 16px; flex-shrink: 0;", vec![question_card(ws, app, page)]);
-            vec![storage::section(m, app), question]
+            vec![storage::section_with(m, app, false), question]
         }
         Page::WebAddress => {
             let mut rows = crate::ws_picker::content(m, app);
