@@ -162,6 +162,26 @@ def iroh_use_in(app_dir):
     return hits[0] if hits else None
 
 
+def android_entry_missing(app):
+    """Why an app's own crate has no Android entry (what is missing), or "" when it has one: `ctor::ctor` in src/lib.rs and a `ctor`
+    dependency in the Cargo.toml."""
+    base = ROOT / app["dir"]
+    try:
+        lib = (base / "src" / "lib.rs").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"{app['dir']}/src/lib.rs is not readable"
+    try:
+        manifest = (base / "Cargo.toml").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return f"{app['dir']}/Cargo.toml is not readable"
+    lacks = []
+    if not re.search(r"#\[ctor::ctor\]", lib):
+        lacks.append(f"no `#[ctor::ctor]` function in {app['dir']}/src/lib.rs")
+    if not re.search(r"^ctor\s*=", manifest, re.M):
+        lacks.append(f"no `ctor` dependency in {app['dir']}/Cargo.toml")
+    return "; ".join(lacks)
+
+
 def iroh_use(app):
     """Where an app says it uses the engine's iroh API: a file of its own sources, or "scripts/demo_apps.toml (iroh = true)", or None."""
     return iroh_use_in(app["dir"]) or ("scripts/demo_apps.toml (iroh = true)" if app.get("iroh") else None)
@@ -420,6 +440,13 @@ def check(m=None):
             if not qa_built:
                 err(f"{where} says e2e = true but no QA lib builds a column of it ({sorted(columns_of(a))}; "
                     f"e2e_lib {a['e2e_lib']!r}, e2e_desktop_lib {a['e2e_desktop_lib']!r})")
+        # The activity of an APK only loads the library; what starts the app is the constructor of the app's own library
+        # (`#[cfg(target_os = "android")] #[ctor::ctor] fn azul_android_init`, the `ctor` crate under `cfg(target_os = "android")`).
+        # An app without it installs, opens to the empty activity and is "alive" with nothing on the screen, a failure only a boot test finds.
+        if "android" in a.get("platforms", []):
+            missing = android_entry_missing(a)
+            if missing:
+                err(f"{where} lists android but has no Android entry: {missing}")
         # An app that uses the engine's iroh API needs a library that has it: with the lean `mobile` one its endpoint cannot bind on a phone
         # (bind_failure), and its QA build needs the iroh twin of the QA library as well. iOS drops the local-network traffic of an app that
         # says nothing about it, and the call goes through the relay only.

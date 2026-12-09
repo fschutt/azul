@@ -1634,6 +1634,45 @@ class IrohLibraryTest(unittest.TestCase):
         self.assertIn("WLAN", ios["strings"]["de"]["NSLocalNetworkUsageDescription"])
 
 
+class WorkspacePhoneBuildTest(unittest.TestCase):
+    """AzWorkspace is built for the phones as the other apps are: the lean phone library, the shipped build and the QA build, and the
+    Android entry the activity needs (without it the APK opens to nothing)."""
+
+    def setUp(self):
+        self.m = demo_apps.load()
+        self.app = next(a for a in self.m["app"] if a["package"] == "AzWorkspace")
+
+    def test_the_manifest_lists_both_phones_and_the_lean_library(self):
+        self.assertEqual(sorted(x for x in self.app["platforms"] if x in demo_apps.MOBILE), ["android", "ios"])
+        self.assertEqual(self.app["mobile_lib"], "mobile")
+        self.assertEqual(self.app["e2e_lib"], "mobile-e2e")      # its QA build links the debug-server twin of the phone library
+        self.assertEqual(demo_apps.check(self.m), [])
+
+    def test_the_plan_builds_it_on_every_phone_column_and_its_qa_build_too(self):
+        plan = demo_apps.plan(self.m, e2e=True)
+        for key in ("apps_android", "apps_ios"):
+            legs = {e["leg"] for e in plan[key] if "AzWorkspace" in e["apps"].split() and e["variant"] == ""}
+            self.assertEqual(legs, {"android-arm64", "android-x86_64"} if key == "apps_android" else {"ios-device", "ios-sim"}, key)
+        qa = {e["leg"] for e in plan["apps_android"] + plan["apps_ios"] if "AzWorkspace" in e["apps"].split() and e["variant"] == "mobile-e2e"}
+        self.assertTrue(qa, "the QA build of a phone")
+
+    def test_the_android_entry_is_there_and_an_app_without_it_fails_the_check(self):
+        self.assertEqual(demo_apps.android_entry_missing(self.app), "")
+        broken = dict(self.app, dir="examples/azul-monitor")           # a desktop app: no ctor function and no dependency
+        why = demo_apps.android_entry_missing(broken)
+        self.assertIn("#[ctor::ctor]", why)
+        self.assertIn("`ctor` dependency", why)
+        m = demo_apps.load()
+        next(a for a in m["app"] if a["package"] == "AzMonitor")["platforms"].append("android")
+        errors = [e for e in demo_apps.check(m) if "AzMonitor" in e and "Android entry" in e]
+        self.assertEqual(len(errors), 1, errors)
+
+    def test_every_app_that_lists_android_has_the_entry(self):
+        for a in self.m["app"]:
+            if "android" in a["platforms"]:
+                self.assertEqual(demo_apps.android_entry_missing(a), "", a["package"])
+
+
 class LibraryDeltaTest(unittest.TestCase):
     """What the iroh libraries add to the plain ones (ring and tokio) is a table of the status: the size and the build seconds of the
     library job, against the closest smaller library of the same target."""
@@ -2117,6 +2156,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzShow",
                                       "AzTasks",
                                       "AzWidgets",
+                                      "AzWorkspace",
                                       "AzWriter"])
         self.assertEqual(builds["mobile-e2e"], ["AzCalculator",
                                                 "AzCalendar",
@@ -2134,6 +2174,7 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                                 "AzShow",
                                                 "AzTasks",
                                                 "AzWidgets",
+                                                "AzWorkspace",
                                                 "AzWriter"])
         self.assertEqual(builds["mobile-e2e-iroh"], ["AzCompanion", "AzMeet", "AzSelfTest"])   # AzSelfTest: QA only, and its LAN row uses iroh
         self.assertIn("plan --e2e", self.text)
@@ -2983,12 +3024,12 @@ class PhoneLibLayoutTest(unittest.TestCase):
 
     def test_a_selection_of_one_variant_has_one_library_artifact_per_phone_job(self):
         # this is the shape that put the library in the path itself: a pattern with ONE match
-        plan = demo_apps.plan(self.m, only=["AzWorkspace", "AzContacts", "AzTasks", "AzNotes"])
+        plan = demo_apps.plan(self.m, only=["AzMonitor", "AzContacts", "AzTasks", "AzNotes"])
         entries = plan["apps_android"] + plan["apps_ios"]
         self.assertEqual(sorted(e["leg"] for e in entries), ["android-arm64", "android-x86_64", "ios-device", "ios-sim"])
         for e in entries:
             self.assertEqual(e["lib_artifacts"], f"demolib-{e['leg']}-mobile", e)
-            self.assertEqual(sorted(e["apps"].split()), ["AzContacts", "AzNotes", "AzTasks"], "AzWorkspace has no phone build")
+            self.assertEqual(sorted(e["apps"].split()), ["AzContacts", "AzNotes", "AzTasks"], "AzMonitor has no phone build")
 
     def test_the_library_is_found_in_the_folder_of_its_artifact_and_in_the_path_itself(self):
         features = demo_apps.phone_lib_features(self.m, "mobile", "android-arm64")
@@ -3147,16 +3188,16 @@ class NoPhoneFileTest(unittest.TestCase):
                 {"name": "Demo apps / Apps (android-arm64)", "status": "completed", "conclusion": "skipped"},
                 {"name": "Demo apps / Apps (ios-sim)", "status": "completed", "conclusion": "skipped"}]
         with tempfile.TemporaryDirectory() as d:
-            data, md = demo_apps.status([pathlib.Path(d)], m=m, jobs=jobs, only=["AzWorkspace"])
+            data, md = demo_apps.status([pathlib.Path(d)], m=m, jobs=jobs, only=["AzMonitor"])
         row = data["apps"][0]
-        self.assertEqual([r["app"] for r in data["apps"]], ["AzWorkspace"])
+        self.assertEqual([r["app"] for r in data["apps"]], ["AzMonitor"])
         self.assertEqual(sorted(row["cells"]), ["linux", "macos-arm64", "macos-intel", "windows"])
         for column in ("android-arm64", "android-x86_64", "ios-device", "ios-sim"):
             self.assertNotIn(column, md)
         self.assertNotIn("FAILED", md)
         self.assertEqual(data["summary"]["boot_failures"], [])
         # the four desktop cells have no result in this test: they, and only they, are what the table is unhappy about
-        self.assertTrue(all(x.startswith("AzWorkspace/") and x.split("/")[1] in row["cells"] for x in data["summary"]["unexplained_failures"]))
+        self.assertTrue(all(x.startswith("AzMonitor/") and x.split("/")[1] in row["cells"] for x in data["summary"]["unexplained_failures"]))
 
     def test_a_phone_cell_exists_only_for_an_app_that_has_the_platform(self):
         m = demo_apps.load()
@@ -3165,12 +3206,12 @@ class NoPhoneFileTest(unittest.TestCase):
             for column in demo_apps.columns_of(next(a for a in m["app"] if a["package"] == "AzContacts")):
                 (root / f"AzContacts.{column}.result.json").write_text(json.dumps({
                     "app": "AzContacts", "column": column, "status": "failed", "reason": "x", "first_error": "no libazul in demolib-" + column}))
-            data, md = demo_apps.status([root], m=m, only=["AzWorkspace", "AzContacts"])
+            data, md = demo_apps.status([root], m=m, only=["AzMonitor", "AzContacts"])
         by_app = {r["app"]: r for r in data["apps"]}
-        self.assertEqual(sorted(by_app["AzWorkspace"]["cells"]), ["linux", "macos-arm64", "macos-intel", "windows"])
+        self.assertEqual(sorted(by_app["AzMonitor"]["cells"]), ["linux", "macos-arm64", "macos-intel", "windows"])
         self.assertEqual(by_app["AzContacts"]["cells"]["android-arm64"]["status"], "failed")
         self.assertIn("AzContacts/android-arm64", data["summary"]["unexplained_failures"])
-        self.assertFalse(any(x.startswith("AzWorkspace/") and x.split("/")[1] in demo_apps.MOBILE_TARGETS for x in data["summary"]["unexplained_failures"]))
+        self.assertFalse(any(x.startswith("AzMonitor/") and x.split("/")[1] in demo_apps.MOBILE_TARGETS for x in data["summary"]["unexplained_failures"]))
         self.assertTrue(data["summary"]["unexplained_failures"], "a failed phone cell of an app that has the platform is still reported")
 
 

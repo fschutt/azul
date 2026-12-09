@@ -507,9 +507,14 @@ package = "AzWorkspace"
 status = "demo"
 dir = "examples/azul-workspace"
 description = "sets up your own domain and mail server, and keeps the Azlin apps up to date"
-platforms = ["linux", "macos-arm64", "macos-intel", "windows"]
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
 weight = 1
-e2e = true   # the QA variant too: the scripted scenarios of examples/azul-workspace/e2e with their pictures (scripts/ci/azworkspace_pictures.sh), an artifact, never shipped
+# The phones get the manager too (every app is built for the desktop and the phone). The lean phone library is enough: the app has no
+# database of its own and no iroh. The SSH client of the phones is the pure-Rust russh that azul-workspace-core brings (a phone has no `ssh`
+# program); it is a dependency of the app on every platform, not a feature of the build, so no build key of this list names it. The Android
+# entry is the constructor `azul_android_init` of src/lib.rs, an iPhone starts the binary.
+mobile_lib = "mobile"
+e2e = true   # the QA variant too: the scripted scenarios of examples/azul-workspace/e2e with their pictures (scripts/ci/azworkspace_pictures.sh), an artifact, never shipped; the phone QA libraries too
 
 [[app]]
 package = "AzMail"
