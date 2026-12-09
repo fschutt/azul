@@ -1420,6 +1420,15 @@ jobs:
           cargo test -p azul-workspace-core --no-fail-fast 2>&1 | tee azul-workspace-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-workspace-core-tests.txt
 
+      - name: Run azul-localai tests
+        run: |
+          set -o pipefail
+          # The on-device AI layer without azul types: the model catalog and store (a stand-in transport), the limits, the Kev
+          # layout, the mail sorter, the meeting summary. The real HTTP transport is the `http` feature.
+          cargo test -p azul-localai --no-fail-fast 2>&1 | tee azul-localai-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-localai-tests.txt
+          cargo check -p azul-localai --tests --features http
+
       - name: Run azul-bridge tests
         run: |
           set -o pipefail

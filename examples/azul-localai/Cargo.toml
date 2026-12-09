@@ -1,0 +1,29 @@
+[package]
+name = "azul-localai"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The on-device AI layer of the Azlin apps, without azul types: the model
+    catalog (pinned commits, sizes, SHA-384 pins), the model store (download only
+    on the user's request, resumable, verified, listed, deletable), the
+    limits, the Kev question layout, the mail sorter (plain-text rules, a
+    deterministic stage first, a model for the rest, cached verdicts) and the
+    meeting summary (chunks, prompts, an extractive baseline). The runtime that
+    runs a model sits behind the Classifier and Generator traits.
+"""
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# SHA-256 and SHA-384 of a file in pieces (sigv4::sha256_hex_of, sigv4::sha384_hex_of): no new crate.
+azul-storage = { path = "../azul-storage" }
+# The windowed, resumable download of the speech model, for the `http` feature only.
+azul-layout = { path = "../../layout", features = ["updater"], optional = true }
+
+[features]
+default = []
+# The real transport: azul-layout's ranged_download (HTTP Range windows, a size limit, cancel).
+http = ["dep:azul-layout"]

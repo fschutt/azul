@@ -1990,6 +1990,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-localai"
+version = "0.1.0"
+dependencies = [
+ "azul-layout",
+ "azul-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azul-mail-core"
 version = "0.1.0"
 dependencies = [
