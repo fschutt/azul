@@ -253,11 +253,13 @@ await_published_bytes() { # $1 channel
 
 need_cmd() { command -v "$1" >/dev/null 2>&1 || fail "${CHANNEL:-verify}: '$1' is not installed in this environment — the check cannot run the documented command and must not report success"; }
 
-# The headless counter e2e (tests/e2e/hello_world_counter.json): the one
-# script every hello-world in the repo is gated on. Running the DOCUMENTED
-# build of a hello-world through it is the difference between "the files
-# downloaded" and "the documented steps produce a working program".
-E2E_SCRIPT="$REPO_DIR/tests/e2e/hello_world_counter.json"
+# The shipped libazul has no debug server and no e2e scripting engine (`dist` in
+# dll/Cargo.toml, pinned by dll/tests/run_mode_gate.rs). `AZ_E2E` does nothing
+# in it and a headless program then waits for ever. What the shipped library can
+# do is start, lay out, render one frame and exit: `AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER`.
+# That is the proof a download check needs. The counter e2e itself runs against
+# the debug build in the e2e jobs of rust.yml.
+FRAME_MARKER="a frame rendered, exiting 0"
 # `timeout` is GNU coreutils: the macOS runner has none (brew's coreutils calls
 # it `gtimeout`), and the brew check died with exit 127 AFTER a successful
 # install. Fall back to perl's alarm, which every runner image ships.
@@ -268,19 +270,18 @@ with_timeout() { # $1 seconds, $2.. command
   else perl -e 'alarm shift @ARGV; exec @ARGV or die "exec $ARGV[0]: $!\n"' "$secs" "$@"
   fi
 }
-e2e_run() { # $1 label, $2.. command — runs it headless through the counter script
+frame_run() { # $1 label, $2.. command: runs it headless until it has rendered one frame
   local label="$1"; shift
-  [ -s "$E2E_SCRIPT" ] || fail "$label: $E2E_SCRIPT is missing (checkout tests/e2e/ next to this script)"
   local log; log="$(mktemp)"
-  printf '\n$ AZ_E2E=%s AZ_BACKEND=headless %s\n' "$E2E_SCRIPT" "$*"
-  AZ_E2E="$E2E_SCRIPT" AZ_BACKEND=headless with_timeout 180 "$@" >"$log" 2>&1
+  printf '\n$ AZ_BACKEND=headless AZ_LOG=info AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1 %s\n' "$*"
+  AZ_BACKEND=headless AZ_LOG=info AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1 with_timeout 180 "$@" >"$log" 2>&1
   local rc=$?
-  sed 's/\x1b\[[0-9;]*m//g' "$log" | tail -20
-  if [ "$rc" -ne 0 ] || ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -q "test result: ok" \
-     || ! grep -q "0 failed" "$log"; then
-    fail "$label: the documented build ran but the headless counter e2e did not pass (exit $rc)"
+  local text; text="$(sed 's/\x1b\[[0-9;]*m//g' "$log")"
+  printf '%s\n' "$text" | tail -20
+  if [ "$rc" -ne 0 ] || ! grep -q "$FRAME_MARKER" <<<"$text"; then
+    fail "$label: the documented build ran but did not render a frame headless (exit $rc)"
   fi
-  note "$label: counter e2e passed"
+  note "$label: rendered a frame headless and exited 0"
 }
 rel() { printf '%s/ui/release/%s/%s' "$BASE" "$VERSION" "$1"; }
 # The binding archives sit on the GitHub Release, not on Pages (is_large() in deploy.rs, the LARGE
@@ -460,13 +461,13 @@ verify_brew() {
   [ -s "$prefix/lib/pkgconfig/azul.pc" ] \
     || fail "brew: the formula installed but $prefix/lib/pkgconfig/azul.pc is missing"
   # The macOS C tab then says: curl the example, clang against the brew
-  # prefix, run. Do exactly that, headless, through the counter e2e.
+  # prefix, run. Do exactly that, headless, until it has rendered a frame.
   need_cmd clang
   local w; w="$(mktemp -d)"; cd "$w" || fail "brew: cannot enter $w"
   fetch "$(rel hello-world.c)"
   run clang -I"$(brew --prefix)/include" -L"$(brew --prefix)/lib" hello-world.c -lazul -o hello-world \
     || fail "brew: the documented clang line FAILED against the tap's install"
-  e2e_run "brew/c" ./hello-world
+  frame_run "brew/c" ./hello-world
   log "brew: the tap installs libazul.dylib + headers for azul $VERSION into $prefix, and the documented C build runs"
 }
 
@@ -503,23 +504,23 @@ verify_apt() {
 
   # The site's Linux C and C++ tabs then say: curl the example, `gcc
   # hello-world.c -lazul` (no -I/-L: the package installed /usr/include/azul.h
-  # + /usr/lib/libazul.so), run. Do exactly that, headless, through the
-  # counter e2e — for C and for the C++17 header the package also carries.
+  # + /usr/lib/libazul.so), run. Do exactly that, headless, until it has
+  # rendered one frame. This covers C and the C++17 header the package also carries.
   [ -s /usr/include/azul.h ] || fail "apt: the package installed but /usr/include/azul.h is missing"
   [ -s /usr/include/azul17.hpp ] || fail "apt: the package installed but /usr/include/azul17.hpp is missing — the C++ tab's 'no -I needed' is false"
   need_cmd gcc; need_cmd g++
   local w; w="$(mktemp -d)"; cd "$w" || fail "apt: cannot enter $w"
   fetch "$(rel hello-world.c)"
   run gcc hello-world.c -lazul -o hello-world || fail "apt: 'gcc hello-world.c -lazul' — the documented compile line — FAILED"
-  e2e_run "apt/c" ./hello-world
+  frame_run "apt/c" ./hello-world
   # One driver per dialect: the C++17 tab fetches hello-world-cpp17.cpp and
   # compiles it with -std=c++17 (the unnamed hello-world.cpp is the C++20
   # variant — string_view literals — and used to be what this line built
   # with -std=c++17, which is exactly the mismatch that failed here).
   fetch "$(rel hello-world-cpp17.cpp)"
   run g++ -std=c++17 hello-world-cpp17.cpp -lazul -o hello-world-cpp || fail "apt: 'g++ -std=c++17 hello-world-cpp17.cpp -lazul' — the documented compile line — FAILED"
-  e2e_run "apt/c++" ./hello-world-cpp
-  log "apt: the documented C and C++ builds against the apt-installed azul run the counter e2e"
+  frame_run "apt/c++" ./hello-world-cpp
+  log "apt: the documented C and C++ builds against the apt-installed azul render a frame headless"
 }
 
 # --------------------------------------------------------------------------
@@ -536,6 +537,9 @@ verify_apt() {
 # --------------------------------------------------------------------------
 verify_maven() {
   need_cmd mvn; need_cmd java
+  # The jars are looked up under $HOME below. A container job has HOME=/github/home
+  # while the JVM takes its home from the passwd entry (/root): name the repository.
+  export MAVEN_ARGS="${MAVEN_ARGS:-} -Dmaven.repo.local=$HOME/.m2/repository"
   local w; w="$(mktemp -d)"; cd "$w" || fail "maven: cannot enter $w"
   fetch "$(rel pom.xml)"; fetch "$(rel HelloWorld.java)"
   # A staging base: the pom pins https://azul.rs/ui/maven; point it at $BASE.
@@ -553,14 +557,15 @@ verify_maven() {
   # The natives come with the jar as its dependency, and Maven resolved them for the build above.
   local njar="$HOME/.m2/repository/rs/azul/azul-natives/$VERSION/azul-natives-$VERSION.jar"
   [ -s "$njar" ] || fail "maven: mvn reported success but $njar was not resolved from the mirror - rs.azul:azul:$VERSION must depend on rs.azul:azul-natives"
+  local nlist; nlist="$(unzip -l "$njar")"
   for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l "$njar" | grep -q "$native" \
+    grep -q "$native" <<<"$nlist" \
       || fail "maven: rs.azul:azul-natives:$VERSION carries no $native — the Java/Kotlin/Scala tabs promise every platform's libazul with the dependencies"
   done
   note "rs.azul:azul:$VERSION: $classes classes, rs.azul:azul-natives:$VERSION: natives for linux/macos/windows"
   [ -s target/hello-world-1.0.0.jar ] || fail "maven: no target/hello-world-1.0.0.jar after 'mvn package'"
-  e2e_run "maven" java -jar target/hello-world-1.0.0.jar
-  log "maven: the documented pom + 'mvn package' + 'java -jar' run the counter e2e against $BASE/ui/maven"
+  frame_run "maven" java -jar target/hello-world-1.0.0.jar
+  log "maven: the documented pom + 'mvn package' + 'java -jar' render a frame headless against $BASE/ui/maven"
 
   # The Kotlin tab: pom-kotlin.xml (as pom.xml) + HelloWorld.kt, mvn package,
   # java -jar, resolving rs.azul:azul-kotlin (the compiled Azul.kt) and its natives.
@@ -576,13 +581,14 @@ verify_maven() {
   [ -s target/hello-world-1.0.0.jar ] || fail "maven(kotlin): no target/hello-world-1.0.0.jar after 'mvn package'"
   # The Kotlin pom depends on the same natives jar. It was resolved before, so look at the shaded jar:
   # the one that runs below must carry them.
+  local slist; slist="$(unzip -l target/hello-world-1.0.0.jar)"
   for native in linux-x86-64/libazul.so darwin-aarch64/libazul.dylib win32-x86-64/azul.dll; do
-    unzip -l target/hello-world-1.0.0.jar | grep -q "$native" \
+    grep -q "$native" <<<"$slist" \
       || fail "maven(kotlin): the shaded jar of the Kotlin tab carries no $native — rs.azul:azul-kotlin:$VERSION must depend on rs.azul:azul-natives"
   done
   note "rs.azul:azul-kotlin:$VERSION: $kclasses classes, the shaded jar carries the natives for linux/macos/windows"
-  e2e_run "maven(kotlin)" java -jar target/hello-world-1.0.0.jar
-  log "maven(kotlin): the documented pom + 'mvn package' + 'java -jar' run the counter e2e against $BASE/ui/maven"
+  frame_run "maven(kotlin)" java -jar target/hello-world-1.0.0.jar
+  log "maven(kotlin): the documented pom + 'mvn package' + 'java -jar' render a frame headless against $BASE/ui/maven"
 }
 
 # --------------------------------------------------------------------------
@@ -626,8 +632,8 @@ PY
         # names are the generator's, so require files beyond the mapped ones.
         ./) [ "$(printf '%s\n' "$listing" | wc -l)" -gt "$(printf '%s' "${line#*	}" | tr '\t' '\n' | wc -l)" ] \
               || missing="$missing ./(generated files)" ;;
-        */) printf '%s\n' "$listing" | grep -q "^$p" || missing="$missing $p" ;;
-        *)  printf '%s\n' "$listing" | grep -qx "$p" || missing="$missing $p" ;;
+        */) grep -q "^$p" <<<"$listing" || missing="$missing $p" ;;
+        *)  grep -qx "$p" <<<"$listing" || missing="$missing $p" ;;
       esac
     done
     [ -z "$missing" ] || fail "bindings: $tgz lacks what api.json's bundle map promises:$missing"
@@ -636,7 +642,7 @@ PY
   fetch "$(on_release "bindings-$VERSION.tar.gz")"
   listing="$(tar tzf "bindings-$VERSION.tar.gz")" || fail "bindings: bindings-$VERSION.tar.gz is not a readable tar.gz"
   for p in "bindings-$VERSION/api.json" "bindings-$VERSION/azul.h" "bindings-$VERSION/rust/azul-rust-$VERSION/Cargo.toml" "bindings-$VERSION/java/App.java"; do
-    printf '%s\n' "$listing" | grep -qx "$p" || fail "bindings: bindings-$VERSION.tar.gz lacks $p"
+    grep -qx "$p" <<<"$listing" || fail "bindings: bindings-$VERSION.tar.gz lacks $p"
   done
   log "bindings: $n per-language bundles + bindings-$VERSION.tar.gz hold what the install steps unpack"
 }
@@ -657,7 +663,7 @@ rust_consumer_check() { # $1 label — cwd is a cargo project already depending 
   fetch "$(rel libazul.so)"
   run cargo build --release || fail "$1: 'cargo build --release' FAILED for the documented consumer"
   local bin; bin="$(ls target/release/ | grep -v '\.' | grep -v '^build$\|^deps$\|^examples$\|^incremental$' | head -1)"
-  e2e_run "$1" "./target/release/$bin"
+  frame_run "$1" "./target/release/$bin"
   if ! command -v rust-analyzer >/dev/null 2>&1; then
     rustup component add rust-analyzer >/dev/null 2>&1 || fail "$1: rust-analyzer is not installed and rustup cannot add it"
   fi
@@ -770,7 +776,7 @@ verify_pacman() {
   local w; w="$(mktemp -d)"; cd "$w" || fail "pacman: cannot enter $w"
   fetch "$(rel hello-world.c)"
   run gcc hello-world.c -lazul -o hello-world || fail "pacman: 'gcc hello-world.c -lazul' FAILED"
-  e2e_run "pacman/c" ./hello-world
+  frame_run "pacman/c" ./hello-world
   log "pacman: '[azul]' + 'pacman -Sy azul' installs azul $VERSION from $BASE/ui/arch and the C build runs"
 }
 # The Alpine repository is per-arch (ui/alpine/<arch>/) and apk appends the
@@ -787,7 +793,7 @@ verify_apk() {
   run gcc hello-world.c -lazul -o hello-world || fail "apk: 'gcc hello-world.c -lazul' FAILED"
   # The package ships the musl build; running the linked binary is the only
   # proof that the library and Alpine's libc actually agree.
-  e2e_run "apk/$(uname -m)/c" ./hello-world
+  frame_run "apk/$(uname -m)/c" ./hello-world
   log "apk: 'apk add --allow-untrusted azul' installs azul $VERSION ($(uname -m)) from $BASE/ui/alpine and the C build runs"
 }
 

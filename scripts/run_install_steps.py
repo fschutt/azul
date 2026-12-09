@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Run the install steps azul.rs DOCUMENTS for one language on one platform,
-exactly as a user would type them, and require the resulting program to pass
-the headless counter e2e.
+exactly as a user would type them, and require the resulting program to start,
+render one frame headless and exit.
 
     run_install_steps.py --api api.json --lang haskell --platform linux \
         --base https://azul.rs --version 0.2.0 [--variant linux-apt] \
-        [--workdir DIR] [--e2e tests/e2e/hello_world_counter.json]
+        [--workdir DIR]
 
 WHY: every language's routes live in api.json (installation.languages.<lang>.
 install[], one entry per dropdown option on the frontpage: "Linux (apt)",
@@ -16,10 +16,13 @@ download-and-build route. This script takes the PUBLISHED api.json (curl'd
 from the site), interpolates $HOSTNAME / $VERSION the way the frontpage does,
 writes each route's command steps into one shell script (so `cd` persists,
 like a terminal), writes `code` steps that carry a `file` target to that file
-at that point in the sequence, and runs it with AZ_E2E + AZ_BACKEND=headless
-in the environment. The last documented command starts the app; the e2e
-runner inside libazul executes the counter script and prints
-`test result: ok` (exit 0) or fails.
+at that point in the sequence, and runs it with AZ_BACKEND=headless and
+AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER=1 in the environment. The last documented
+command starts the app. The shipped libazul has no e2e scripting engine (`dist`
+in dll/Cargo.toml), so `AZ_E2E` would do nothing and the app would wait for
+ever. What the shipped library does: lay out, render one frame, log "a frame
+rendered, exiting 0" and exit 0. That is the pass condition. The counter e2e
+runs against the debug build in the e2e jobs of rust.yml.
 
 Which routes run: without --variant, every route whose `os` lists --platform
 and that has no `container` (a route marked `container: fedora:40` assumes a
@@ -28,9 +31,14 @@ inside that image with --variant). Each route runs in its own directory; the
 script fails if any of them fails, and says which.
 
 Unix steps run under bash (`sudo` is shimmed to a no-op when already root, so
-the apt steps work in a container). Windows steps run under Git Bash, or
-under cmd.exe when they use cmd-isms (%VAR%, `set `, `ren `, `call `, `copy `,
-a backslash path such as `.cargo\\config.toml`, or an `(echo ...)` group).
+the apt steps work in a container). The Windows steps of the site are written
+for cmd.exe (`cl /I. ...`, `hello-world.exe`, `%VAR%`). They run under cmd.exe,
+and every command that is not a cmd builtin goes through `call`, so a `.cmd`
+shim (scoop, npm, mvn) returns to the script. `refreshenv` rebuilds PATH from
+the registry and drops what the compiler setup of the runner put there: the PATH
+from before it is appended again. A route that uses bash syntax (`$PWD`,
+`printf`, `NAME=value command`) runs under Git Bash, with path conversion off
+and the working directory on PATH.
 """
 import argparse, json, os, re, shutil, subprocess, sys, tempfile
 
@@ -42,8 +50,7 @@ ap.add_argument("--variant", help="run only this route (its `id` in api.json), c
 ap.add_argument("--base", default="https://azul.rs")
 ap.add_argument("--version", required=True)
 ap.add_argument("--workdir")
-ap.add_argument("--e2e", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests", "e2e", "hello_world_counter.json"))
-ap.add_argument("--timeout", type=int, default=1800)
+ap.add_argument("--timeout", type=int, default=1200)
 a = ap.parse_args()
 
 doc = json.load(open(a.api, encoding="utf-8"))
@@ -76,9 +83,10 @@ def interp(s):
              .replace("${VERSION}", a.version)
              .replace("$HOSTNAME", base).replace("$VERSION", a.version))
 
-e2e = os.path.abspath(a.e2e)
-if not os.path.isfile(e2e):
-    sys.exit(f"::error::e2e script {e2e} is missing")
+FRAME_MARKER = "a frame rendered, exiting 0"
+CMD_BUILTINS = {"set", "if", "for", "echo", "cd", "chdir", "copy", "ren", "rename", "mkdir", "md", "rd", "rmdir", "del", "erase", "type",
+                "exit", "setlocal", "endlocal", "rem", "call", "pushd", "popd", "move", "cls", "title", "start", "(", "@echo"}
+BASH_ISMS = re.compile(r"\$PWD|\$\(|(^|\s)printf\s|^[A-Za-z_][A-Za-z_0-9]*=\S+\s+\S|\bexport\s", re.M)
 root = a.workdir or tempfile.mkdtemp(prefix=f"azul-{a.lang}-")
 os.makedirs(root, exist_ok=True)
 
@@ -91,13 +99,16 @@ def run_route(v):
 
     cmds = [interp(s["content"]) for s in steps if s["type"] == "command"]
     win = a.platform == "windows"
-    use_cmd = win and any(re.search(r"%[A-Za-z_]+%|(^|\s)set\s+\w+=|^(ren|call|copy)\s|\w\\[\w.]|\(echo\s", c, re.M) for c in cmds)
+    use_cmd = win and not any(BASH_ISMS.search(c) for c in cmds)
 
     lines = []
     if use_cmd:
-        lines += ["@echo on", "setlocal"]
+        lines += ["@echo on", "setlocal", 'set "AZ_PATH0=%PATH%"']
     else:
-        lines += ["#!/usr/bin/env bash", "set -euo pipefail",
+        lines += ["#!/usr/bin/env bash", "set -euo pipefail"]
+        if win:
+            lines += ['export PATH=".:$PATH"']
+        lines += [
                   # root in a container: the documented `sudo` is a no-op.
                   'sudo() { if [ "$(id -u)" = 0 ]; then "$@"; else command sudo "$@"; fi; }',
                   "export -f sudo 2>/dev/null || true"]
@@ -105,7 +116,7 @@ def run_route(v):
     for s in steps:
         t, content = s["type"], interp(s["content"])
         if t == "text":
-            lines.append(("echo " + json.dumps("[doc] " + content)) if not use_cmd else f"echo [doc] {content[:120]}")
+            lines.append(("echo " + json.dumps("[doc] " + content)) if not use_cmd else "rem " + content.replace("\n", " ")[:200])
         elif t == "code":
             f = s.get("file")
             if not f:
@@ -124,7 +135,11 @@ def run_route(v):
             lines.append(f"echo [doc] wrote {f}")
         elif t == "command":
             if use_cmd:
-                lines.append(content)
+                # A `.cmd` shim (scoop, npm, mvn) ends the script that runs it without `call`.
+                first = (content.split() or [""])[0].lower()
+                lines.append(content if first in CMD_BUILTINS else "call " + content)
+                if "refreshenv" in content:
+                    lines.append('set "PATH=%PATH%;%AZ_PATH0%"')
                 lines.append("if errorlevel 1 exit /b 1")
             else:
                 lines.append(content)
@@ -135,7 +150,9 @@ def run_route(v):
     print("\n".join(f"    $ {c}" for c in cmds))
     sys.stdout.flush()
 
-    env = dict(os.environ, AZ_E2E=e2e, AZ_BACKEND="headless")
+    env = dict(os.environ, AZ_BACKEND="headless", AZ_LOG="info", AZ_EXIT_SUCCESS_AFTER_FRAME_RENDER="1")
+    if win:
+        env["MSYS_NO_PATHCONV"] = "1"
     if use_cmd:
         argv = ["cmd.exe", "/c", script]
     else:
@@ -148,11 +165,11 @@ def run_route(v):
         out = (ex.stdout or b"").decode("utf-8", "replace"); rc = 124
     clean = re.sub(r"\x1b\[[0-9;]*m", "", out)
     print(clean[-12000:])
-    ok = rc == 0 and "test result: ok" in clean and "0 failed" in clean
+    ok = rc == 0 and FRAME_MARKER in clean
     if ok:
-        print(f"::notice::{a.lang}/{v['id']}: the documented steps build and run the counter e2e")
+        print(f"::notice::{a.lang}/{v['id']}: the documented steps build the program and it renders a frame headless")
     else:
-        print(f"::error::{a.lang}/{v['id']}: the documented steps FAILED (exit {rc}; e2e {'passed' if 'test result: ok' in clean else 'did not run'})")
+        print(f"::error::{a.lang}/{v['id']}: the documented steps FAILED (exit {rc}; {'a frame rendered' if FRAME_MARKER in clean else 'no frame rendered'})")
     sys.stdout.flush()
     return ok
 
@@ -160,4 +177,4 @@ results = {v["id"]: run_route(v) for v in selected}
 failed = [k for k, ok in results.items() if not ok]
 if failed:
     sys.exit(f"::error::{a.lang}/{a.platform}: {len(failed)} of {len(results)} documented route(s) FAILED: {', '.join(failed)}")
-print(f"::notice::{a.lang}/{a.platform}: all {len(results)} documented route(s) build and run the counter e2e")
+print(f"::notice::{a.lang}/{a.platform}: all {len(results)} documented route(s) build a program that renders a frame headless")
