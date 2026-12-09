@@ -1,6 +1,6 @@
 [
   {
-    "name": "azul_code_test_run",
+    "name": "azul_code_idx_test_run",
     "description": "AzCode runs tests on the sample: Test Package (cargo test -p sample) passes, Test at Caret runs the one test function the caret is in, and a test that fails ends with exit 101 and its panic as a place that First Error opens. Pictures: 1 the package tests that passed, 2 the test at the caret, 3 the failing test with its place opened.",
     "steps": [
       {

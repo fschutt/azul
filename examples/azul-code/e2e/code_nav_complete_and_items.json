@@ -42,9 +42,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.index",
         "equals": "ready"
@@ -85,9 +82,6 @@
         "command": "item-start"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.line",
         "equals": 10
@@ -105,9 +99,6 @@
       {
         "op": "azcode_command",
         "command": "item-end"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",
@@ -128,9 +119,6 @@
         "command": "complete-word"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.line_text",
         "equals": "fn f() { ShapeList"
@@ -138,9 +126,6 @@
       {
         "op": "azcode_command",
         "command": "complete-word"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",

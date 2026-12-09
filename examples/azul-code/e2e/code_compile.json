@@ -42,9 +42,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.index",
         "equals": "ready"
@@ -72,9 +69,6 @@
       },
       {
         "op": "azcode_wait_run"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",
@@ -114,9 +108,6 @@
         "op": "azcode_wait_run"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.run",
         "equals": "ended"
@@ -129,9 +120,6 @@
       {
         "op": "azcode_command",
         "command": "first-error"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",

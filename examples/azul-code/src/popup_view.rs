@@ -14,7 +14,7 @@ use azul_appkit::{
 
 use crate::{
     app::AppState,
-    popup,
+    commands, ids, popup,
     popup::{Anchor, Card, Item, List, Popup},
     popup_ops, ui,
 };
@@ -52,7 +52,7 @@ pub fn overlay(app: &RefAny, st: &AppState) -> Option<Dom> {
     }
     Some(match shown {
         Popup::List(list) => list_box(app, st, list),
-        Popup::Card(card) => card_box(card),
+        Popup::Card(card) => card_box(app, card),
     })
 }
 
@@ -127,7 +127,23 @@ extern "C" fn on_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
     ui::with_state(&mut app, &mut info, |st, info, _| popup_ops::accept(st, info, Some(index)))
 }
 
-fn card_box(card: &Card) -> Dom {
+/// What a tap on the card acts on.
+struct CardRef {
+    app: RefAny,
+}
+
+/// A tap on the card puts it away: a phone has no pointer to move off it.
+extern "C" fn on_card(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut app) = data.downcast_ref::<CardRef>().map(|r| r.app.clone()) else {
+        return Update::DoNothing;
+    };
+    ui::with_state(&mut app, &mut info, |st, info, _| {
+        st.popup.dismiss();
+        commands::focus_soon(info, ids::EDITOR.as_str());
+    })
+}
+
+fn card_box(app: &RefAny, card: &Card) -> Dom {
     let width = wide(&card.anchor, CARD_WIDTH);
     let columns = ((width - 24.0) / CARD_CELL) as usize;
     let height = card.lines_estimate(columns) as f32 * CARD_LINE_PX + 20.0;
@@ -138,7 +154,8 @@ fn card_box(card: &Card) -> Dom {
             place(&card.anchor, width, height),
             (card.anchor.area_height * 0.5).max(120.0)
         ))
-        .with_accessibility_info(AccessibilityInfo::named(l10n::label("azcode-popup-documentation"), AccessibilityRole::Tooltip));
+        .with_accessibility_info(AccessibilityInfo::named(l10n::label("azcode-popup-documentation"), AccessibilityRole::Tooltip))
+        .with_callback(EventFilter::Hover(HoverEventFilter::MouseUp), RefAny::new(CardRef { app: app.clone() }), on_card);
     let mut head = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; flex-shrink: 0; padding-bottom: 4px;")
         .with_child(Dom::create_icon(card.icon).with_css("font-size: 15px; padding-right: 8px; flex-shrink: 0; opacity: 0.85;"))

@@ -42,9 +42,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.index",
         "equals": "ready"
@@ -80,9 +77,6 @@
         "command": "go-to-symbol-in-file"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.palette",
         "equals": "places"
@@ -108,9 +102,6 @@
         "index": 0
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.palette",
         "equals": "none"
@@ -130,9 +121,6 @@
         "command": "go-to-symbol"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.palette",
         "equals": "symbols"
@@ -140,9 +128,6 @@
       {
         "op": "azcode_query",
         "text": "area"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",
@@ -163,9 +148,6 @@
       {
         "op": "azcode_pick",
         "index": 0
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",

@@ -42,9 +42,6 @@
         "op": "wait_frame"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.index",
         "equals": "ready"
@@ -72,9 +69,6 @@
         "column": 43
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.line",
         "equals": 16
@@ -82,9 +76,6 @@
       {
         "op": "azcode_command",
         "command": "go-to-definition"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",
@@ -117,9 +108,6 @@
         "command": "navigate-back"
       },
       {
-        "op": "azcode_state"
-      },
-      {
         "op": "assert_response",
         "path": "result.line",
         "equals": 16
@@ -137,9 +125,6 @@
       {
         "op": "azcode_command",
         "command": "show-hover"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",
@@ -160,9 +145,6 @@
       {
         "op": "azcode_command",
         "command": "find-usages"
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",
@@ -188,9 +170,6 @@
       {
         "op": "azcode_pick",
         "index": 0
-      },
-      {
-        "op": "azcode_state"
       },
       {
         "op": "assert_response",
