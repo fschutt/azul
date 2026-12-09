@@ -118,6 +118,18 @@ pub struct ChangedFile {
     pub patch: Option<String>,
 }
 
+/// One commit with the files it changed (picture 06).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CommitDetail {
+    pub commit: Commit,
+    pub files: Vec<ChangedFile>,
+    /// The host lists a limited number of files (GitHub: 300); the commit changed more.
+    pub files_cut: bool,
+}
+
+/// The most files of one commit the host lists in one answer (GitHub says 300).
+pub const MAX_COMMIT_FILES: usize = 300;
+
 /// The log of a job as text: the bytes read (cut at [`crate::limits::MAX_REPLY_BYTES`] and at the
 /// provider's own log cap) and whether anything was left out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -187,6 +199,13 @@ pub trait Provider {
         path: Option<&str>,
         page: u32,
     ) -> Result<Page<Commit>, ForgeError>;
+
+    /// One commit with the files it changed and their diffs.
+    ///
+    /// # Errors
+    ///
+    /// As above; [`ForgeError::NotFound`] for a commit the host does not have.
+    fn commit(&mut self, repo: &RepoPath, sha: &str) -> Result<CommitDetail, ForgeError>;
 
     /// The commits of a change, oldest first (as the host lists them).
     ///

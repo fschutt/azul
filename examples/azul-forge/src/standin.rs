@@ -726,6 +726,17 @@ impl StandIn {
                         .collect(),
                 )
             }
+            ["commits", sha] => {
+                let Some(row) = COMMITS.iter().chain(PR_COMMITS.iter()).find(|c| full(c.short) == *sha || c.short == *sha) else {
+                    return not_found(&format!("No commit found for SHA: {sha}"));
+                };
+                let mut value = self.commit_json(row);
+                if let Some(map) = value.as_object_mut() {
+                    let files: Vec<Value> = row.files.iter().map(|f| commit_file_json(f)).collect();
+                    map.insert(String::from("files"), Value::Array(files));
+                }
+                json_reply(&value)
+            }
             ["commits", sha, "check-runs"] => {
                 if !known_rev(sha) && Self::tip_of(sha).is_none() {
                     return not_found("Not Found");
@@ -889,6 +900,17 @@ fn reply(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> ApiReply {
         headers: headers.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect(),
         body,
     }
+}
+
+/// One file of a commit's answer: the real-looking diff for the client, a one-line change for
+/// every other file.
+fn commit_file_json(path: &str) -> Value {
+    if path == "internal/client.go" {
+        return json!({"filename": path, "status": "modified", "additions": 4, "deletions": 1,
+            "patch": "@@ -41,7 +41,10 @@ func (c *Client) Do(ctx context.Context, r *Request) (*Response, error) {\n-\tfor i := 0; i < maxRetries; i++ {\n+\tdelay := c.base\n+\tfor i := 0; i < maxRetries; i++ {\n+\t\tresp, err := c.send(ctx, r)\n \t\tif err == nil && resp.StatusCode != 503 {\n \t\t\treturn resp, nil\n+\t\tdelay = jitter(delay, maxDelay) // cap: 30 s\n \t}\n"});
+    }
+    json!({"filename": path, "status": "modified", "additions": 1, "deletions": 1,
+        "patch": format!("@@ -1,2 +1,2 @@\n-// before\n+// after: {path}\n unchanged\n")})
 }
 
 fn json_reply(value: &Value) -> ApiReply {
