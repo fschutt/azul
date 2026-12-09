@@ -145,27 +145,6 @@ fn the_pictures_exist_and_stay_small() {
 }
 
 #[test]
-fn the_showcase_blocks_are_features_with_a_picture_and_commands() {
-    let min = Content::parse(MIN).unwrap();
-    let min_features = min.showcase_features(&|commands| commands.join("|"));
-    assert_eq!(min_features[0].code.as_deref(), Some("AzCtl --cli status"));
-
-    let content = Content::parse(&content_text()).unwrap();
-    let features = content.showcase_features(&|commands| commands.join("|"));
-    assert_eq!(features.len(), content.showcase.blocks.len());
-    for (f, b) in features.iter().zip(&content.showcase.blocks) {
-        assert_eq!(f.name, b.name);
-        assert!(!b.terminal.is_empty(), "block `{}` uses a rich terminal session", b.name);
-        let expected = crate::docgen::example_block::terminal_column_html(&b.terminal);
-        assert_eq!(f.code.as_deref(), Some(expected.as_str()));
-        let image = f.image.as_ref().unwrap();
-        assert!(image.src.starts_with("/storage-pages/img/") && image.src.ends_with(".webp"));
-        assert!(image.width > 0 && image.height > 0 && !image.alt.is_empty());
-        assert!(f.status.is_none() && f.flag.is_none() && f.items.is_empty(), "no label, no chip, no list");
-    }
-}
-
-#[test]
 fn the_page_is_short_and_says_the_status_only_in_the_beta_bar() {
     let html = real_page();
     assert!(html.len() < 60_000, "the page is {} bytes: the long material is on the docs page", html.len());
@@ -174,32 +153,6 @@ fn the_page_is_short_and_says_the_status_only_in_the_beta_bar() {
     assert!(html.contains("Product still in Beta"), "the beta bar is the status of the product");
     for gone in ["What you can do today", "Who it is for", "Compared with S3", "How long a rebuild takes"] {
         assert!(!html.contains(gone), "`{gone}` is on the docs page now");
-    }
-}
-
-const KNOWN_COMMANDS: [&str; 15] = [
-    "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair",
-    "rollout", "image", "prices", "alerts", "dev",
-];
-
-#[test]
-fn the_commands_of_the_page_are_subcommands_of_azctl_without_cli() {
-    // AzCtl is one program, the window and the command line. A command is `azctl <command>`, and the first word is a
-    // command of the command reference of azctl (iso/docs/COMMANDS.md of the private repository).
-    let content = Content::parse(&content_text()).unwrap();
-    for b in &content.showcase.blocks {
-        let cmds: Vec<&str> = b
-            .commands
-            .iter()
-            .map(String::as_str)
-            .chain(b.terminal.iter().filter_map(|l| l.strip_prefix("$ ")))
-            .collect();
-        assert!(!cmds.is_empty(), "block `{}` has at least one command", b.name);
-        for c in cmds {
-            assert!(c.starts_with("azctl ") && !c.contains("--cli"), "`{c}` is written as a subcommand");
-            let word = c["azctl ".len()..].split_whitespace().next().unwrap();
-            assert!(KNOWN_COMMANDS.contains(&word), "`{c}`: `{word}` is not a command of azctl that the page knows");
-        }
     }
 }
 
@@ -297,4 +250,135 @@ fn a_terminal_session_starts_with_azctl_and_every_command_has_output() {
     let valid = with_terminal("\"$ azctl status\", \"b1  ok\", \"$ azctl check\", \"verdict: OK\"");
     let parsed = Content::parse(&valid).unwrap();
     assert_eq!(parsed.showcase.blocks[0].terminal.len(), 4);
+}
+
+// ---- blocks with and without a picture, and the commands of azctl ----------------------------------
+
+#[test]
+fn the_showcase_blocks_are_features_with_commands_and_a_picture_where_the_block_has_one() {
+    let min = Content::parse(MIN).unwrap();
+    let min_features = min.showcase_features(&|commands| commands.join("|"));
+    assert_eq!(min_features[0].code.as_deref(), Some("AzCtl --cli status"));
+
+    let content = Content::parse(&content_text()).unwrap();
+    let features = content.showcase_features(&|commands| commands.join("|"));
+    assert_eq!(features.len(), content.showcase.blocks.len());
+    let mut with_picture = 0;
+    for (f, b) in features.iter().zip(&content.showcase.blocks) {
+        assert_eq!(f.name, b.name);
+        assert!(!b.terminal.is_empty(), "block `{}` uses a rich terminal session", b.name);
+        let expected = crate::docgen::example_block::terminal_column_html(&b.terminal);
+        assert_eq!(f.code.as_deref(), Some(expected.as_str()));
+        if b.picture.is_empty() {
+            assert!(f.image.is_none(), "`{}` has no picture", b.name);
+        } else {
+            let image = f.image.as_ref().unwrap();
+            assert!(image.src.starts_with("/storage-pages/img/") && image.src.ends_with(".webp"));
+            assert!(image.width > 0 && image.height > 0 && !image.alt.is_empty());
+            with_picture += 1;
+        }
+        assert!(f.status.is_none() && f.flag.is_none() && f.items.is_empty(), "no label, no chip, no list");
+    }
+    assert!(with_picture >= 10 && with_picture < features.len(), "the pictures of AzCtl stay, and some blocks are commands only");
+}
+
+#[test]
+fn a_block_may_have_no_picture_but_a_picture_it_names_must_exist_and_stand_once() {
+    let none = MIN.replace("picture = \"p\"\ncommands = [\"AzCtl --cli status\"]", "commands = [\"AzCtl --cli status\"]");
+    assert_ne!(none, MIN);
+    let content = Content::parse(&none).unwrap();
+    assert!(content.showcase.blocks[0].picture.is_empty());
+    let features = content.showcase_features(&|commands| commands.join("|"));
+    assert!(features[0].image.is_none());
+    // two blocks without a picture do not count as one picture used twice
+    let two = format!("{none}\n[[showcase.block]]\nname = \"B\"\ntext = \"Two.\"\ncommands = [\"AzCtl --cli check\"]\n");
+    assert!(Content::parse(&two).is_ok());
+    // a name that is no picture is still refused
+    let unknown = none.replace("commands = [\"AzCtl --cli status\"]", "picture = \"z\"\ncommands = [\"AzCtl --cli status\"]");
+    assert!(refused(&unknown).contains("there is no picture `z`"));
+}
+
+/// The commands of the command reference of azctl (`iso/docs/COMMANDS.md` of the private
+/// repository): the words that can follow `azctl`.
+static AZCTL_COMMANDS: &[&str] = &[
+    "init", "config", "schema", "db", "block", "node", "bucket", "key", "creds", "dev", "test", "build", "revoke",
+    "node-config", "status", "logs", "report", "disks", "site", "disk", "map", "server", "profile", "repair", "check",
+    "scrub", "capacity", "connections", "net", "speed", "selftest", "reports", "payments", "prices", "drives", "archive",
+    "finance", "authority", "audit", "trace", "locate", "watch", "alerts", "secrets", "providers", "lb", "dns", "vswitch",
+    "firewall", "cert", "release", "image", "pair", "approvers", "rollout", "rollback", "incident", "link", "overflow",
+    "canary", "offsite", "backup", "verify", "trial", "voucher", "jwt",
+];
+
+#[test]
+fn the_commands_of_the_page_are_subcommands_of_azctl_that_exist_and_are_written_without_cli() {
+    // AzCtl is one program, the window and the command line. A command is `azctl <command>`, and the
+    // first word is a command of the command reference of azctl.
+    let content = Content::parse(&content_text()).unwrap();
+    let mut seen: Vec<&str> = Vec::new();
+    for b in &content.showcase.blocks {
+        let cmds: Vec<&str> = b
+            .commands
+            .iter()
+            .map(String::as_str)
+            .chain(b.terminal.iter().filter_map(|l| l.strip_prefix("$ ")))
+            .collect();
+        assert!(!cmds.is_empty(), "block `{}` has at least one command", b.name);
+        for c in cmds {
+            assert!(c.starts_with("azctl ") && !c.contains("--cli"), "`{c}` is written as a subcommand");
+            let word = c["azctl ".len()..].split_whitespace().next().unwrap();
+            assert!(AZCTL_COMMANDS.contains(&word), "`{c}`: `{word}` is not a command of azctl");
+            seen.push(word);
+        }
+    }
+    // what a user can do: look, read, back up, keep certificates, grow, update, sell, try
+    for word in [
+        "status", "check", "disks", "capacity", "connections", "selftest", "locate", "map", "server", "repair", "rollout",
+        "image", "prices", "alerts", "dev", "node", "trace", "net", "speed", "backup", "offsite", "cert", "dns",
+    ] {
+        assert!(seen.contains(&word), "the page shows `azctl {word}`");
+    }
+}
+
+#[test]
+fn the_new_blocks_show_backups_certificates_logs_and_the_network_with_sample_output() {
+    let content = Content::parse(&content_text()).unwrap();
+    let html = real_page();
+    for (name, commands) in [
+        ("Back up the control data and test that it restores", &["azctl backup schedule", "azctl backup export --offsite", "azctl backup drill --from", "azctl offsite status --node n1"][..]),
+        ("Keep certificates and DNS in order", &["azctl cert status", "azctl cert renew --dry-run", "azctl dns stale"][..]),
+        ("Read a server's log without logging in", &["azctl node logs n2 --since 30m --level warn", "azctl node logs n2 --boot", "azctl trace n2-"][..]),
+        ("Check the network and the speed from one place", &["azctl net", "azctl speed"][..]),
+    ] {
+        let b = content.showcase.blocks.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("{name}"));
+        assert!(b.picture.is_empty(), "{name}: AzCtl has no picture for it");
+        assert!(b.terminal.len() >= 8, "{name}: commands with output under each");
+        for c in commands {
+            assert!(b.terminal.iter().any(|l| l.starts_with(&format!("$ {c}"))), "{name}: `{c}`");
+        }
+        assert!(html.contains(&format!("<h2 class=\"feature-title\">{name}</h2>")), "{name}");
+    }
+}
+
+#[test]
+fn the_capacity_and_the_prices_of_the_samples_are_those_of_azctl() {
+    let content = Content::parse(&content_text()).unwrap();
+    let text = |name: &str| {
+        let b = content.showcase.blocks.iter().find(|b| b.name.starts_with(name)).unwrap_or_else(|| panic!("{name}"));
+        format!("{}\n{}", b.text, b.terminal.join("\n"))
+    };
+    // fill against the thresholds 40, 50 and 85 percent
+    let capacity = text("Plan storage growth");
+    assert!(capacity.contains("thresholds: warn 40%  order 50%  stop placing 85%"), "{capacity}");
+    assert!(!capacity.contains("70%"), "{capacity}");
+    // the ladder of the storage server, the same sizes and prices as the Sync SDK page shows
+    let prices = text("Set fixed-tier prices");
+    for row in [
+        "100GB   100 GB    1.49 EUR    14.99 EUR",
+        "200GB   200 GB    2.49 EUR    24.99 EUR",
+        "500GB   500 GB    5.49 EUR    59.99 EUR",
+        "1TB       1 TB    5.99 EUR    59.99 EUR",
+        "2TB       2 TB   11.99 EUR   119.99 EUR",
+    ] {
+        assert!(prices.contains(row), "{row}: {prices}");
+    }
 }

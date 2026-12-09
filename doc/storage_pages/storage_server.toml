@@ -194,6 +194,40 @@ terminal = [
 ]
 
 [[showcase.block]]
+name = "Read a server's log without logging in"
+text = "Servers boot a read-only image with no remote shell. They report their log lines and their boots, and you read them from your desk."
+terminal = [
+  "$ azctl node logs n2 --since 30m --level warn",
+  "12:04:11  s3d   warn  azlin-data7: 4 read errors, served from parity",
+  "12:04:12  init  warn  smartd: sdd has 12 waiting sectors",
+  "12:19:40  s3d   warn  repair queued for 3 placement groups on azlin-data7",
+  "$ azctl node logs n2 --boot",
+  "BOOT        PHASE    RELEASE  SLOT  UPGRADE  LAST ERROR",
+  "2026-12-02  running  v1.3.2   a     done     none",
+  "2026-11-14  retired  v1.3.1   b     done     none",
+  "$ azctl trace n2-8841207",
+  "request n2-8841207: PUT d_8f2a/pack-00419.azp, 16.0 MiB, 200 in 38 ms",
+  "  events: accepted, placed 6 shards, committed (4 of 6 nodes acknowledged)",
+]
+
+[[showcase.block]]
+name = "Check the network and the speed from one place"
+text = "Time the DNS answer, a ping, a TCP connect, the health check and the admin port of every server. Then measure upload and download through each block's endpoint."
+terminal = [
+  "$ azctl net",
+  "NODE  PING     TCP      /HEALTH  ADMIN    DNS  RDNS",
+  "n1    0.9 ms   1.1 ms   3.2 ms   2.0 ms   ok   ok",
+  "n2    1.0 ms   1.2 ms   3.4 ms   2.1 ms   ok   ok",
+  "n3    14.8 ms  15.0 ms  17.9 ms  16.2 ms  ok   ok",
+  "n4    14.7 ms  15.1 ms  18.2 ms  16.0 ms  ok   ok",
+  "n5    9.3 ms   9.6 ms   12.5 ms  10.4 ms  ok   ok",
+  "n6    9.4 ms   9.5 ms   12.7 ms  10.5 ms  ok   ok",
+  "$ azctl speed",
+  "BLOCK  UPLOAD      DOWNLOAD    TEST OBJECT",
+  "b1     1.12 GiB/s  1.48 GiB/s  64 MiB, 8 in parallel",
+]
+
+[[showcase.block]]
 name = "See where every piece lies and what your cluster survives"
 text = "Every file is encrypted on the client and split into four data parts and two parity parts across separate disks and datacenters. Inspect cluster survival rules and trace any object down to its exact disks."
 picture = "protection"
@@ -216,14 +250,14 @@ terminal = [
 
 [[showcase.block]]
 name = "Plan storage growth before disks fill up"
-text = "Track usable capacity, sold customer quota, and daily growth against your 70% expansion threshold. Run a timed end-to-end encrypted self-test at any moment to verify live writes, reads, and deletes."
+text = "Track usable capacity, sold customer quota and daily growth against the 40, 50 and 85 percent thresholds. Run a timed end-to-end self-test at any moment to verify live writes, reads and deletes."
 picture = "capacity"
 terminal = [
   "$ azctl capacity",
-  "BLOCK  USABLE     USED       FILL   SOLD QUOTA  GROWTH/DAY  ORDER NEXT BY",
-  "b1     128.0 TiB  68.4 TiB   53.4%  94.0 TiB    +185 GiB    2027-04-18 (at 70%)",
-  "thresholds: warn 60%  order 70%  stop-selling 80%  stop-placing 85%",
-  "headroom: 21.2 TiB remaining before 70% order gate (no order needed today)",
+  "BLOCK  USABLE     USED      FILL   SOLD QUOTA  GROWTH/DAY  ORDER NEXT BY",
+  "b1     128.0 TiB  57.6 TiB  45.0%  94.0 TiB    +185 GiB    2027-01-13 (at 50%)",
+  "thresholds: warn 40%  order 50%  stop placing 85%",
+  "state: warn (above 40%), 6.4 TiB left before the order threshold, about 35 days",
   "$ azctl selftest",
   "target b1: 1.0 MiB test object (blake3 5d1f6c0e...0a9b8c7d)",
   "STEP     STATUS  TIME     DETAIL",
@@ -303,6 +337,41 @@ terminal = [
 ]
 
 [[showcase.block]]
+name = "Back up the control data and test that it restores"
+text = "Export every table of the cluster's control data, encrypted, and upload it off-site every night. A drill opens an export and checks every table, so you know a restore works before you need one."
+terminal = [
+  "$ azctl backup schedule",
+  "daily at 03:30: export --offsite, keep 14 days (systemd user timer written)",
+  "$ azctl backup export --offsite --out control-live.azlb",
+  "exported 41 tables, 2.3 MiB, encrypted for 3 recipients -> control-live.azlb",
+  "uploaded to the off-site target (backups/); older exports removed, the newest stays",
+  "$ azctl backup drill --from control-live.azlb",
+  "opened the export and loaded it into memory: 41 tables, 186204 rows, all readable",
+  "$ azctl offsite status --node n1",
+  "node n1: copier running, lag 4m10s, 312 bundles copied, last error: none",
+]
+
+[[showcase.block]]
+name = "Keep certificates and DNS in order"
+text = "Each block's certificate renews itself two thirds into its life. One command shows when each one runs out, and which names a server still answers from an old DNS result."
+terminal = [
+  "$ azctl cert status",
+  "BLOCK  VALID UNTIL  DAYS LEFT  RENEWAL",
+  "b1     2027-02-14   67         due 2027-01-15 (at 30 days left)",
+  "$ azctl cert renew --dry-run",
+  "nothing to renew: 1 of 1 certificates is less than two thirds through its life",
+  "$ azctl dns stale",
+  "NODE  STALE NAMES  NXDOMAIN",
+  "n1    0            0",
+  "n2    1            0",
+  "n3    0            0",
+  "n4    0            0",
+  "n5    0            0",
+  "n6    0            0",
+  "n2 serves 1 name from an old answer: backup.example.net (38 s old)",
+]
+
+[[showcase.block]]
 name = "Set fixed-tier prices capped to real disk space"
 text = "Publish a cryptographically signed price ladder with monthly and yearly tiers for your customers. Sales pause automatically before sold quota can exceed your real usable disk capacity."
 picture = "prices"
@@ -312,9 +381,9 @@ terminal = [
   "TIER    QUOTA     MONTHLY     YEARLY        SOLD DRIVES  POOL READY",
   "100GB   100 GB    1.49 EUR    14.99 EUR     184          24 slots",
   "200GB   200 GB    2.49 EUR    24.99 EUR     112          16 slots",
-  "500GB   500 GB    4.99 EUR    49.99 EUR      68          12 slots",
-  "1TB       1 TB    8.99 EUR    89.99 EUR      39           8 slots",
-  "2TB       2 TB   15.99 EUR   159.99 EUR      11           4 slots",
+  "500GB   500 GB    5.49 EUR    59.99 EUR      68          12 slots",
+  "1TB       1 TB    5.99 EUR    59.99 EUR      39           8 slots",
+  "2TB       2 TB   11.99 EUR   119.99 EUR      11           4 slots",
   "sold quota: 94.0 TiB of 102.4 TiB sellable cap (91.8%, auto-stops at 100%)",
   "draft v4: none staged (sign a new ladder before it applies to new signups)",
 ]

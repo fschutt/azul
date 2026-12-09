@@ -72,7 +72,9 @@ pub struct Block {
     pub name: String,
     /// One or two short sentences.
     pub text: String,
-    /// The id of the picture that stands under the words.
+    /// The id of the picture that stands under the words. A block may have none: it is then the
+    /// words and the commands. The id is empty for such a block.
+    #[serde(default)]
     pub picture: String,
     /// The commands in the right column, each one a real command of AzCtl.
     #[serde(default)]
@@ -204,13 +206,15 @@ impl Content {
                     "{what}: at most {BLOCK_SENTENCES_MAX} sentences and {BLOCK_WORDS_MAX} words"
                 ));
             }
-            if self.picture(&b.picture).is_none() {
-                out.push(format!("{what}: there is no picture `{}`", b.picture));
+            if !b.picture.is_empty() {
+                if self.picture(&b.picture).is_none() {
+                    out.push(format!("{what}: there is no picture `{}`", b.picture));
+                }
+                if used.contains(&b.picture.as_str()) {
+                    out.push(format!("{what}: the picture `{}` stands in another block", b.picture));
+                }
+                used.push(&b.picture);
             }
-            if used.contains(&b.picture.as_str()) {
-                out.push(format!("{what}: the picture `{}` stands in another block", b.picture));
-            }
-            used.push(&b.picture);
             if !b.terminal.is_empty() && (!b.commands.is_empty() || !b.output.is_empty()) {
                 out.push(format!(
                     "{what}: a block has either `terminal` or `commands`, not both"
