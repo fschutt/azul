@@ -73,6 +73,8 @@ mod drift_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
+mod mailbox_secret_tests;
+#[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
 mod presets_tests;

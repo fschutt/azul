@@ -387,6 +387,34 @@ pub fn mailbox_secret_path(address: &str) -> String {
     format!("{ETC_DIR}/mailboxes/{address}.secret")
 }
 
+/// Whether `address` may be written into a path and a script: one `@`, letters, digits and
+/// `. _ % + -`, at most 254 bytes.
+fn safe_address(address: &str) -> bool {
+    let mut parts = address.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else { return false };
+    !local.is_empty()
+        && !domain.is_empty()
+        && address.len() <= 254
+        && address.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'%' | b'+' | b'-' | b'@'))
+        && !address.contains("..")
+        && !local.starts_with('.')
+}
+
+/// The lines that put the mailbox password (the shell variable `PASSWORD`) into its file for
+/// `azlin-deliver`: owner `azlin`, mode 0600, no newline. They do nothing when the user `azlin` is
+/// not there yet (the `Deliver` step has not run: nothing reads the file). `None` when `address` is
+/// not safe to write into a script.
+#[must_use]
+pub fn mailbox_secret_snippet(address: &str) -> Option<String> {
+    if !safe_address(address) {
+        return None;
+    }
+    let path = sh_quote(&mailbox_secret_path(address));
+    Some(format!(
+        "if id -u azlin >/dev/null 2>&1; then\n  $SUDO install -d -m 0700 -o azlin -g azlin {ETC_DIR} {ETC_DIR}/mailboxes\n  printf '%s' \"$PASSWORD\" | $SUDO install -m 0600 -o azlin -g azlin /dev/stdin {path}\nfi\n"
+    ))
+}
+
 impl MailboxRule {
     /// A rule for `address`, which logs in with the address itself. Mail is deleted after it is in
     /// the drive, after a day.
