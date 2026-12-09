@@ -19,6 +19,7 @@ static KEYS: &[&str] = &[
     "ai-limit-speaker",
     "ai-limit-voices",
     "ai-limit-chunks",
+    "ai-limit-input-chars",
     "ai-job-downloading",
     "ai-job-checking",
     "ai-note-checked",

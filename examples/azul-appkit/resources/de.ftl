@@ -502,6 +502,7 @@ ai-limit-utterance = Ein Satz des Transkripts wurde auf { $used } seiner { $aske
 ai-limit-speaker = Ein Name im Transkript wurde auf { $used } seiner { $asked } Zeichen gekürzt.
 ai-limit-voices = Nur { $used } Stimmen dieses Anrufs können transkribiert werden. { $asked } wurden angefragt.
 ai-limit-chunks = Die Besprechung ist lang. Nur die ersten { $used } von { $asked } Teilen wurden zusammengefasst.
+ai-limit-input-chars = Der Text wurde auf die ersten { $used } Zeichen gekürzt. Er hatte { $asked }.
 ai-job-downloading = { $name } wird heruntergeladen
 ai-job-checking = { $name } wird geprüft
 ai-note-checked = Alle Dateien sind so, wie sie sein sollen.

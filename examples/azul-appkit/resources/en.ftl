@@ -511,6 +511,7 @@ ai-limit-utterance = One sentence of the transcript was cut to { $used } of its 
 ai-limit-speaker = A name in the transcript was cut to { $used } of its { $asked } characters.
 ai-limit-voices = Only { $used } voices of this call can be transcribed. { $asked } asked.
 ai-limit-chunks = The meeting is long. Only the first { $used } of { $asked } parts were summarized.
+ai-limit-input-chars = The text was cut to the first { $used } characters. It had { $asked }.
 ai-job-downloading = Downloading { $name }
 ai-job-checking = Checking { $name }
 ai-note-checked = All files are as they should be.
