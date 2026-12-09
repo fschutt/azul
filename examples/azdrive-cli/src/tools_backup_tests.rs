@@ -488,7 +488,7 @@ fn the_keep_rules_remove_old_backups_after_a_run_and_only_those_this_program_mad
     for day in 0..3 {
         let out = w.run(&["backup", "command", "--set", "logs", "--keep-last", "2", "--", "gen"], b"");
         assert_eq!(out.code, 0, "day {day}: {}", out.stderr);
-        keys.push(object("logs", now(w), "raw"));
+        keys.push(object("logs", now(&w), "raw"));
         if day == 2 {
             assert!(out.stderr.contains("retention: kept 2, removed 1"), "{}", out.stderr);
         }
