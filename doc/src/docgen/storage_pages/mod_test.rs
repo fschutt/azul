@@ -209,7 +209,7 @@ fn the_page_of_the_sdk_has_the_title_the_sentences_and_the_documentation_button_
 }
 
 #[test]
-fn the_sdk_hero_shows_storage_azlin_io_prices_the_tape_mix_and_the_storage_server() {
+fn the_sdk_hero_shows_the_plans_of_storage_azlin_io_two_big_sizes_and_the_link_and_no_tape() {
     let installation = installation();
     let map = SiteMap::embedded();
     let pages = extend(Vec::new(), &map, &installation).unwrap();
@@ -227,22 +227,39 @@ fn the_sdk_hero_shows_storage_azlin_io_prices_the_tape_mix_and_the_storage_serve
 
     let price_box = &hero[box_at..];
     assert!(price_box.contains("storage.azlin.io"), "{price_box}");
-    assert!(price_box.contains("Zero egress &amp; request fees"), "{price_box}");
-    for &(cap, monthly, yearly) in SDK_DISK_TIERS {
-        assert!(price_box.contains(cap), "missing disk tier {cap}: {price_box}");
-        assert!(price_box.contains(monthly), "missing monthly price {monthly}: {price_box}");
-        assert!(price_box.contains(yearly), "missing yearly price {yearly}: {price_box}");
+    // The ladder of the storage server, by the month and by the year: eight plans, each size once.
+    let ladder = [
+        ("100 GB", "EUR 1.49 / mo", "EUR 14.99 / yr"),
+        ("200 GB", "EUR 2.49 / mo", "EUR 24.99 / yr"),
+        ("500 GB", "EUR 5.49 / mo", "EUR 59.99 / yr"),
+        ("1 TB", "EUR 5.99 / mo", "EUR 59.99 / yr"),
+        ("2 TB", "EUR 11.99 / mo", "EUR 119.99 / yr"),
+        ("5 TB", "EUR 28.99 / mo", "EUR 289 / yr"),
+        ("10 TB", "EUR 56.99 / mo", "EUR 569 / yr"),
+        ("20 TB", "EUR 109.99 / mo", "EUR 1,099 / yr"),
+    ];
+    assert_eq!(price_box.matches("class=\"sdk-price-tier\"").count(), ladder.len(), "{price_box}");
+    for (size, monthly, yearly) in ladder {
+        let cell = format!(
+            "<span class=\"sdk-price-cap\">{size}</span><span class=\"sdk-price-rates\"><span class=\"sdk-price-mo\">{monthly}</span><span class=\"sdk-price-yr\">{yearly}</span>"
+        );
+        assert!(price_box.contains(&cell), "the plan {size}: {price_box}");
     }
-    assert!(price_box.contains("Disk + Tape Storage Mix"), "{price_box}");
-    assert!(price_box.contains("tape storage"), "{price_box}");
-    for &(cap, split, monthly) in SDK_TAPE_MIX_TIERS {
-        assert!(price_box.contains(cap), "missing mix tier {cap}: {price_box}");
-        assert!(price_box.contains(split), "missing mix split {split}: {price_box}");
-        assert!(price_box.contains(monthly), "missing mix price {monthly}: {price_box}");
+    // The two big sizes are plan sizes: named, with no price of their own.
+    assert!(price_box.contains("Larger plans"), "{price_box}");
+    for size in ["100 TB", "200 TB"] {
+        let row = format!("<span class=\"sdk-price-mix-spec\"><span class=\"sdk-price-cap\">{size}</span></span>");
+        assert!(price_box.contains(&row), "{size}: {price_box}");
+    }
+    assert_eq!(price_box.matches("EUR ").count(), 2 * ladder.len(), "a price for each ladder size only: {price_box}");
+    // What the storage is made of is no business of the customer.
+    let lower = price_box.to_lowercase();
+    for word in ["tape", "disk", "ssd", "hdd", "egress"] {
+        assert!(!lower.contains(word), "the box says nothing about `{word}`: {price_box}");
     }
     assert!(
-        price_box.contains("<a href=\"/storage\">Azlin Storage Server</a>"),
-        "mentions and links Azlin Storage Server: {price_box}"
+        price_box.contains("The Sync SDK just uses the <a href=\"/storage\">Azlin Storage Server</a>"),
+        "says it just uses the Azlin Storage Server and links it: {price_box}"
     );
     for rule in [".sdk-price-box {", ".sdk-price-grid {", ".sdk-price-mix {", ".hero .sdk-price-box {"] {
         assert!(CSS.contains(rule), "storage-pages.css is missing `{rule}`");

@@ -28,7 +28,7 @@
     letter-spacing: 0.1em;
 }
 
-/* ---- Sync SDK hero: storage.azlin.io pricing & disk/tape media mix card ---- */
+/* ---- Sync SDK hero: the plans and prices of storage.azlin.io ---- */
 .sdk-price-box {
     min-width: 0;
     width: 100%;
@@ -181,18 +181,7 @@
     gap: 4px 10px;
 }
 
-.sdk-price-split {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--fl-soft1);
-}
 
-.sdk-price-mix-desc {
-    margin: 7px 0 0;
-    font-size: 13.5px;
-    line-height: 1.42;
-    color: var(--fl-soft1);
-}
 
 .sdk-price-foot {
     margin: 0;

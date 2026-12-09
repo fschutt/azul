@@ -30,8 +30,10 @@ static CSS: &str = include_str!("../../../storage_pages/storage-pages.css");
 /// Stylesheet link loaded in `<head>` on `/sdk` and `/storage`.
 const STORAGE_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/storage-pages.css\">";
 
-/// Online SSD/HDD disk tiers on `storage.azlin.io`: `(capacity, monthly, yearly)`.
-const SDK_DISK_TIERS: &[(&str, &str, &str)] = &[
+/// The plans of `storage.azlin.io`: `(size, by the month, by the year)`. They are the signed price
+/// ladder of the storage server, the one the owner decided on 2026-10-15 (`azlin-proto`, seed
+/// `decided`). A plan is one size with one price. Nothing else is billed.
+static SDK_PLANS: &[(&str, &str, &str)] = &[
     ("100 GB", "EUR 1.49 / mo", "EUR 14.99 / yr"),
     ("200 GB", "EUR 2.49 / mo", "EUR 24.99 / yr"),
     ("500 GB", "EUR 5.49 / mo", "EUR 59.99 / yr"),
@@ -42,11 +44,10 @@ const SDK_DISK_TIERS: &[(&str, &str, &str)] = &[
     ("20 TB", "EUR 109.99 / mo", "EUR 1,099 / yr"),
 ];
 
-/// Disk + dual-copy tape storage mix tiers on `storage.azlin.io`: `(capacity, split, monthly)`.
-const SDK_TAPE_MIX_TIERS: &[(&str, &str, &str)] = &[
-    ("100 TB", "20 TB disk + 80 TB tape", "EUR 299 / mo"),
-    ("200 TB", "40 TB disk + 160 TB tape", "EUR 549 / mo"),
-];
+/// The two sizes above the ladder. They are plan sizes only: no price is set for them yet, so
+/// the page names none. What the storage is made of is no concern of the customer, so the page
+/// does not say.
+static SDK_BIG_PLANS: &[&str] = &["100 TB", "200 TB"];
 
 /// The ids of the language tabs of the UI Framework page, the dialects of a group included.
 ///
@@ -130,12 +131,12 @@ pub fn sdk_page_with(
     sdk_page_full(product, snippets, installation, None, features, examples)
 }
 
-/// The right-column hero box on `/sdk`: fixed-tier `storage.azlin.io` prices, the 100 TB / 200 TB
-/// disk + tape storage mix, and the link to the open Azlin Storage Server it runs on.
+/// The right-column hero box on `/sdk`: the plans of `storage.azlin.io` with their prices, the two
+/// big plan sizes, and the link to the open Azlin Storage Server that the SDK just uses.
 pub fn sdk_pricing_box_html() -> String {
-    let mut disk_cells = String::new();
-    for &(cap, monthly, yearly) in SDK_DISK_TIERS {
-        disk_cells.push_str(&format!(
+    let mut plan_cells = String::new();
+    for &(size, monthly, yearly) in SDK_PLANS {
+        plan_cells.push_str(&format!(
             "<div class=\"sdk-price-tier\">\
              <span class=\"sdk-price-cap\">{}</span>\
              <span class=\"sdk-price-rates\">\
@@ -143,48 +144,41 @@ pub fn sdk_pricing_box_html() -> String {
              <span class=\"sdk-price-yr\">{}</span>\
              </span>\
              </div>\n",
-            esc(cap),
+            esc(size),
             esc(monthly),
             esc(yearly),
         ));
     }
-    let mut mix_rows = String::new();
-    for &(cap, split, monthly) in SDK_TAPE_MIX_TIERS {
-        mix_rows.push_str(&format!(
+    let mut big_rows = String::new();
+    for &size in SDK_BIG_PLANS {
+        big_rows.push_str(&format!(
             "<div class=\"sdk-price-mix-row\">\
-             <span class=\"sdk-price-mix-spec\">\
-             <span class=\"sdk-price-cap\">{}</span>\
-             <span class=\"sdk-price-split\">{}</span>\
-             </span>\
-             <span class=\"sdk-price-mo\">{}</span>\
+             <span class=\"sdk-price-mix-spec\"><span class=\"sdk-price-cap\">{}</span></span>\
              </div>\n",
-            esc(cap),
-            esc(split),
-            esc(monthly),
+            esc(size),
         ));
     }
     format!(
-        "<aside class=\"sdk-price-box\" aria-label=\"storage.azlin.io pricing\">\n\
+        "<aside class=\"sdk-price-box\" aria-label=\"storage.azlin.io plans and prices\">\n\
          <div class=\"sdk-price-head\">\
          <span class=\"sdk-price-host\">storage.azlin.io</span>\
-         <span class=\"sdk-price-meta\">Zero egress &amp; request fees</span>\
+         <span class=\"sdk-price-meta\">One size, one price</span>\
          </div>\n\
          <div class=\"sdk-price-section\">\
          <div class=\"sdk-price-group-head\">\
-         <span class=\"sdk-price-label\">SSD / HDD Disk Tiers</span>\
-         <span class=\"sdk-price-note\">100% online disk &middot; instant reads</span>\
+         <span class=\"sdk-price-label\">Plans</span>\
+         <span class=\"sdk-price-note\">by the month or by the year</span>\
          </div>\n\
-         <div class=\"sdk-price-grid\">\n{disk_cells}</div>\n\
+         <div class=\"sdk-price-grid\">\n{plan_cells}</div>\n\
          </div>\n\
          <div class=\"sdk-price-mix\">\
          <div class=\"sdk-price-group-head\">\
-         <span class=\"sdk-price-label\">Disk + Tape Storage Mix</span>\
-         <span class=\"sdk-price-note\">20% hot disk + 80% dual-copy tape storage</span>\
+         <span class=\"sdk-price-label\">Larger plans</span>\
+         <span class=\"sdk-price-note\">for big archives</span>\
          </div>\n\
-         <div class=\"sdk-price-mix-rows\">\n{mix_rows}</div>\
-         <p class=\"sdk-price-mix-desc\">Active and pinned files stay ready on disk; cold archives stream to tape storage and restore automatically on read.</p>\
+         <div class=\"sdk-price-mix-rows\">\n{big_rows}</div>\
          </div>\n\
-         <p class=\"sdk-price-foot\">Just uses the <a href=\"/storage\">Azlin Storage Server</a> &mdash; connect to <code>storage.azlin.io</code> out of the box or point the SDK at your own self-hosted server. Client-side encrypted.</p>\n\
+         <p class=\"sdk-price-foot\">The Sync SDK just uses the <a href=\"/storage\">Azlin Storage Server</a>. Connect to <code>storage.azlin.io</code> out of the box, or point the SDK at your own server. Everything is encrypted on your device.</p>\n\
          </aside>\n"
     )
 }
