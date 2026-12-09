@@ -1588,7 +1588,7 @@ pub(crate) fn phone_build() -> bool {
 /// on a simulated phone) and a window shorter than [`crate::tab_fold::COMPACT_HEIGHT_MAX`] (480 dp, Material's compact height): a
 /// phone held sideways. The SECOND axis of the phone's rule, next to [`phone_build`]'s width: a landscape phone (865 x 411 dp)
 /// keeps the desktop forms (it is wider than tall: a preview on the right), but the vertical chrome of those forms takes most of
-/// its height, so a widget draws its compact form (a location bar's crumbs row without the big directory name) and the window's
+/// its height, so a widget draws its compact form (a location bar's one line: the trail, the folder's name and the pen) and the window's
 /// tab content starts folded ([`crate::tab_fold`]: the engine folds it, a ribbon shows the chevron that unfolds it). Asked
 /// through the recorded size queries, so a rotation across the height builds the DOM again.
 pub(crate) fn compact_height_build() -> bool {

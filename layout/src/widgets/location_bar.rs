@@ -736,6 +736,9 @@ fn build(bar: LocationBar) -> Dom {
         name_as_placeholder,
     } = bar;
     let phone = form.is_phone();
+    // a window of COMPACT HEIGHT (a phone held sideways: 865 x 411 dp keeps the desktop forms, its width is no phone's): one line
+    // [trail, name, pen] instead of the trail over the big name, so that the block leaves the page its height
+    let compact = crate::widgets::tabs::compact_height_build();
     let mut parents = parents.into_library_owned_vec();
     if parents.len() > MAX_CRUMBS {
         let extra = parents.len() - MAX_CRUMBS;
@@ -766,11 +769,20 @@ fn build(bar: LocationBar) -> Dom {
     }
     let crumbs = styled(
         Dom::create_div().with_children(DomVec::from_vec(trail)),
-        &format!(
-            "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 0; min-height: 20px; \
-             overflow: hidden; white-space: nowrap;",
-            if phone { 10 } else { 6 }
-        ),
+        &if compact {
+            // the trail gives way first: the name and the pen are what the line is for
+            format!(
+                "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 3; min-width: 0px; \
+                 overflow: hidden; white-space: nowrap;",
+                if phone { 10 } else { 6 }
+            )
+        } else {
+            format!(
+                "display: flex; flex-direction: row; align-items: center; gap: {}px; flex-shrink: 0; min-height: 20px; \
+                 overflow: hidden; white-space: nowrap;",
+                if phone { 10 } else { 6 }
+            )
+        },
     )
     .with_ids_and_classes(classes(&[LOCATION_CRUMBS_CLASS]));
 
@@ -787,6 +799,13 @@ fn build(bar: LocationBar) -> Dom {
         tag: 0,
         empty_cancels: name_as_placeholder,
     });
+    // the box of the pen and of the "..." button: a finger's size on a touch window, in rem on the compact line (it grows with the text size)
+    let touch_box = phone || TOUCH_PLATFORM;
+    let button_box = if compact {
+        String::from(if touch_box { "3rem" } else { "1.875rem" })
+    } else {
+        format!("{}px", if touch_box { 48 } else { 30 })
+    };
     let mut row: Vec<Dom> = Vec::with_capacity(2);
     if editing {
         let on_input: TextInputOnTextInputCallbackType = on_field_text;
@@ -817,7 +836,7 @@ fn build(bar: LocationBar) -> Dom {
         // the big bold name, as a field
         let mut label_style = input.resolved_label_style().into_library_owned_vec();
         label_style.push(CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(
-            field_px(phone),
+            if compact { 16 } else { field_px(phone) },
         ))));
         label_style.push(decl::bold());
         let input = input.with_label_style(CssPropertyWithConditionsVec::from_vec(label_style));
@@ -845,8 +864,8 @@ fn build(bar: LocationBar) -> Dom {
                 widget_p_with_text(name),
                 &format!(
                     "margin: 0px; flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; \
-                     text-overflow: ellipsis; font-size: {}px; font-weight: 700; line-height: 1.15;",
-                    name_px(phone)
+                     text-overflow: ellipsis; font-size: {}; font-weight: 700; line-height: 1.15;",
+                    if compact { String::from("1rem") } else { format!("{}px", name_px(phone)) }
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_NAME_CLASS])),
@@ -863,11 +882,10 @@ fn build(bar: LocationBar) -> Dom {
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-                     box-sizing: border-box; width: {s}px; height: {s}px; border-radius: 6px; cursor: pointer; \
+                     box-sizing: border-box; width: {button_box}; height: {button_box}; border-radius: 6px; cursor: pointer; \
                      color: system:secondary-text; :hover {{ background: rgba(127, 127, 127, 0.18); }} \
                      :active {{ background: rgba(127, 127, 127, 0.28); }} \
-                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
-                    s = if phone || TOUCH_PLATFORM { 48 } else { 30 }
+                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}"
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_PEN_CLASS]))
@@ -888,11 +906,10 @@ fn build(bar: LocationBar) -> Dom {
                 )),
                 &format!(
                     "display: flex; align-items: center; justify-content: center; flex-shrink: 0; \
-                     box-sizing: border-box; width: {s}px; height: {s}px; border-radius: 6px; cursor: pointer; \
+                     box-sizing: border-box; width: {button_box}; height: {button_box}; border-radius: 6px; cursor: pointer; \
                      color: system:secondary-text; :hover {{ background: rgba(127, 127, 127, 0.18); }} \
                      :active {{ background: rgba(127, 127, 127, 0.28); }} \
-                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}",
-                    s = if phone || TOUCH_PLATFORM { 48 } else { 30 }
+                     :focus-visible {{ box-shadow: inset 0px 0px 0px 2px #4a8be8; }}"
                 ),
             )
             .with_ids_and_classes(classes(&[LOCATION_MORE_CLASS]))
@@ -913,20 +930,30 @@ fn build(bar: LocationBar) -> Dom {
     }
     let name_row = styled(
         Dom::create_div().with_children(DomVec::from_vec(row)),
-        "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0px;",
+        if compact {
+            "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 1; min-width: 0px;"
+        } else {
+            "display: flex; flex-direction: row; align-items: center; gap: 8px; flex-shrink: 0; min-width: 0px;"
+        },
     )
     .with_ids_and_classes(classes(&[LOCATION_NAME_ROW_CLASS]));
 
-    let root = styled(
-        Dom::create_div().with_children(DomVec::from_vec(alloc::vec![crumbs, name_row])),
-        &format!(
+    let root_css = if compact {
+        format!(
+            "display: flex; flex-direction: row; align-items: center; gap: 0.5rem; box-sizing: border-box; \
+             width: 100%; height: 100%; padding: 0.25rem 1rem; overflow: hidden; {}",
+            chrome_text_cap()
+        )
+    } else {
+        format!(
             "display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; \
              width: 100%; height: 100%; padding: 8px 16px; overflow: hidden; {}",
             // the block stands in the tab band, a fixed 106 px: its text keeps to it whatever the text size is
             chrome_text_cap()
-        ),
-    )
-    .with_ids_and_classes(classes(&[LOCATION_CLASS]));
+        )
+    };
+    let root = styled(Dom::create_div().with_children(DomVec::from_vec(alloc::vec![crumbs, name_row])), &root_css)
+        .with_ids_and_classes(classes(&[LOCATION_CLASS]));
     with_dom_id(root, &dom_id)
 }
 
