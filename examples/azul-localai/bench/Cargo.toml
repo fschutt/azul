@@ -1,0 +1,30 @@
+[package]
+name = "azul-localai-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Runtime measurements for the on-device AI layer (tract on the Kev ONNX file and on a Qwen3 ONNX file, candle on Qwen3 GGUF). A measuring tool, never shipped; its own workspace."
+
+# Its own workspace: this crate is not a member of the repository's workspace and is built only on a runner (scripts/remote.sh).
+[workspace]
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tract = { version = "=0.23.11", default-features = false, features = ["onnx", "transformers"] }
+tract-linalg = { version = "=0.23.11", features = ["multithread-mm"] }
+candle-core = "0.11.1"
+candle-transformers = "0.11.1"
+
+[[bin]]
+name = "kev_tract"
+path = "src/bin/kev_tract.rs"
+
+[[bin]]
+name = "qwen_tract"
+path = "src/bin/qwen_tract.rs"
+
+[[bin]]
+name = "qwen_candle"
+path = "src/bin/qwen_candle.rs"

@@ -1,0 +1,4 @@
+# The measurement builds with the x86-64-v3 baseline (AVX2, FMA): candle's k-quant kernels are chosen at COMPILE time
+# (cfg target_feature), so without this flag they fall back to scalar code. tract picks its kernels at run time.
+[build]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
