@@ -45,6 +45,7 @@ mod packing;
 /// What this computer paid for: the booked sale kept before the checkout leaves the list.
 mod paid;
 mod pending;
+mod plan_action;
 mod period;
 /// The receipt of a paid checkout: awaited on the list past its grant, until an answer names it.
 mod receipt_wait;
