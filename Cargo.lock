@@ -2220,6 +2220,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-workspace-testbeds"
+version = "0.1.0"
+dependencies = [
+ "azul-storage",
+ "azul-workspace-core",
+ "base64 0.22.1",
+ "microdns 0.2.0",
+ "ring",
+ "serde_json",
+]
+
+[[package]]
 name = "backon"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

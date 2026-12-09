@@ -1,0 +1,30 @@
+[package]
+name = "azul-workspace-testbeds"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Simulators for the tests of Azlin Workspace, written from public documentation:
+    a DNS server on the loopback, Domain Connect providers, the Cloudflare API,
+    and the local stack that starts them. See the README. No libazul.
+"""
+publish = false
+
+[dependencies]
+# The transport the app's HTTPS calls go through (the trait only): the simulators answer behind it.
+azul-storage = { path = "../azul-storage" }
+serde_json = "1"
+base64 = "0.22"
+# RSA PKCS#1 v1.5 with SHA-256 (`a=RS256`): the one signature Domain Connect specifies. A
+# compatibility case of the agility rule, named in the README.
+ring = "0.17"
+
+[dev-dependencies]
+# The core crate and the DNS client it uses: the e2e tests run the app's code against the simulators.
+azul-workspace-core = { path = "../azul-workspace-core" }
+microdns = "0.2"
+
+[lib]
+name = "azworkspace_testbeds"
+path = "src/lib.rs"
