@@ -667,7 +667,9 @@ rust_consumer_check() { # $1 label — cwd is a cargo project already depending 
   local bin="hello-azul"
   [ -x "target/release/$bin" ] || fail "$1: 'cargo build --release' left no target/release/$bin"
   frame_run "$1" "./target/release/$bin"
-  if ! command -v rust-analyzer >/dev/null 2>&1; then
+  # rustup puts a rust-analyzer shim on the PATH of every toolchain: it exists before the component does,
+  # so `command -v` is no proof. The shim answers --version only once the component is installed.
+  if ! rust-analyzer --version >/dev/null 2>&1; then
     rustup component add rust-analyzer >/dev/null 2>&1 || fail "$1: rust-analyzer is not installed and rustup cannot add it"
   fi
   local diag; diag="$(mktemp)"
