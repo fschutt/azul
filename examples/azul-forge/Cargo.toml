@@ -15,9 +15,12 @@ description = """
 publish = false
 
 [dependencies]
-# No new crates in the tree: azul-storage (the `Transport` and `KeyringStore` seams, `durable`),
-# serde and serde_json are in Cargo.lock already.
+# azul-storage (the `Transport` and `KeyringStore` seams, `durable`), serde and serde_json are in
+# Cargo.lock already.
 azul-storage = { path = "../azul-storage" }
+# The one crypto crate: the algorithm ids, the hashes, the signature sets and the suites. The forge
+# names a role and never a primitive crate (a source gate fails the build otherwise).
+azul-crypto = { path = "../azul-crypto", features = ["serde"] }
 # The ops format (`ops`, `fold`): deterministic CBOR, the one codec of the Azlin formats. Its only
 # dependency (zeroize) is in Cargo.lock already.
 azlin-cbor = { path = "../azlin-cbor" }

@@ -10,7 +10,7 @@ use std::{
 use azul_storage::{HttpCall, HttpReply, Transport};
 
 use crate::{
-    algs::{hash_alg, AlgId, SHA256, SHA384, SHA512},
+    algs::{AlgId, SHA256, SHA384, SHA512},
     cli::{CliJob, CliOutput, SpawnError, Spawner},
     error::ForgeError,
     ops::PackHasher,
@@ -214,7 +214,7 @@ impl PackHasher for FakeHasher {
         if !self.algs.contains(&alg) {
             return None;
         }
-        let len = hash_alg(alg)?.digest_len;
+        let len = azul_crypto::hash::HashAlg::from_id(alg).ok()?.digest_len();
         let mut state: u64 = 0xcbf2_9ce4_8422_2325 ^ u64::from(alg.0);
         let mut out: Vec<u8> = Vec::with_capacity(len + 8);
         // Every output word depends on every input byte: the bytes are mixed in again for each word.

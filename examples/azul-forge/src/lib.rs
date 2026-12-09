@@ -25,8 +25,9 @@
 //! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
 //!   run) that keep what GitHub and GitLab each have without loss.
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
-//! - [`algs`]: the algorithm ids and versions of every signature, key and hash the forge writes.
-//!   Nothing here names an algorithm in a stored or wire format; a verifier takes a list.
+//! - [`algs`] and [`hasher`]: the algorithm ids (`azul-crypto`'s) and the content id of every hash the
+//!   forge writes; the packs are hashed with `azul-crypto` through one seam. Nothing here names an
+//!   algorithm in a stored or wire format.
 //! - [`ops`] and [`fold`]: the "azlin-ops" format, the metadata a repository keeps about its own
 //!   issues and pull requests. An op pack is one canonical CBOR record, written once, with an id
 //!   made by a hash that goes through a seam. [`fold::fold`] reads an issue from a SET of packs, in
@@ -72,6 +73,7 @@ pub mod fold;
 pub mod gitconfig;
 pub mod github;
 pub mod gitrepo;
+pub mod hasher;
 pub mod http;
 pub mod identities;
 pub mod limits;
