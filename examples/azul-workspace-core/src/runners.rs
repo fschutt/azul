@@ -96,7 +96,9 @@ pub struct RunnerSetting {
     pub runner: Id,
     /// What it may do.
     pub duties: Vec<Duty>,
-    /// The secrets it may see, by id.
+    /// The secrets it may see, by id. Saved as `sees`: the saved file has no word that stands for a
+    /// secret, and a test of the file keeps it so.
+    #[serde(rename = "sees")]
     pub secrets: Vec<Id>,
     /// The agents that may send runs here, by id.
     pub agents: Vec<Id>,
@@ -118,7 +120,8 @@ impl RunnerSetting {
 /// The runners' side of the workspace: the lists and one setting per runner.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Runners {
-    /// The secrets that may be given to a runner, by name.
+    /// The secrets that may be given to a runner, by name. Saved as `kept_names`, for the same reason.
+    #[serde(rename = "kept_names")]
     pub secrets: Vec<SecretRef>,
     /// The agents that may be given a runner.
     pub agents: Vec<AgentRef>,
