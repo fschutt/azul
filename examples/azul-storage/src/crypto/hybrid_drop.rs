@@ -20,7 +20,8 @@
 //! - The context of a drop is `drop:<name>` (32 lowercase hex digits), so a drop moved to another
 //!   name does not open. The drive's id is the context of the key file.
 
-use azlin_drop::{keyfile::KeyFile, plain, DropError, DropPublicRecord, DropSecret, OsEntropy};
+pub use azlin_drop::DropPublicRecord;
+use azlin_drop::{keyfile::KeyFile, plain, DropError, DropSecret, OsEntropy};
 use zeroize::Zeroizing;
 
 use super::{

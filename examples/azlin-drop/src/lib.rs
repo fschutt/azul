@@ -52,3 +52,5 @@ mod keys_tests;
 mod plain_tests;
 #[cfg(test)]
 mod seal_tests;
+#[cfg(test)]
+mod vector_tests;
