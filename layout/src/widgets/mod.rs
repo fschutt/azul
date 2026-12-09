@@ -2108,6 +2108,13 @@ mod label_convention {
             "money_input (empty, en)",
             super::money_input::fixtures::empty_dollars().dom(),
         ));
+        // The key hint: the words of a shortcut hint as paragraphs and one icon for each key
+        // symbol (control, command, an arrow), and a hint with no key symbol (one paragraph).
+        all.push((
+            "key_hint",
+            super::key_hint::key_hint_dom("\u{2303}T new tab \u{b7} \u{2318}W close \u{2191}\u{2193}"),
+        ));
+        all.push(("key_hint (words only)", super::key_hint::key_hint_dom("Ctrl+T new tab")));
         // The gauge: a CPU dial at 73% (the warning band), and as a bar.
         all.push(("gauge", super::gauge::fixtures::sample().dom()));
         all.push(("gauge (linear)", super::gauge::fixtures::linear().dom()));
@@ -3220,6 +3227,10 @@ pub(crate) mod theme_contrast {
         // The toolbar: application chrome (its labels on the bar's strip).
         "toolbar",
         "toolbar (overflow)",
+        // The key hint: the words and key icons of a shortcut, in the ink of the row it sits in
+        // (a menu entry, a tooltip, the toolbar).
+        "key_hint",
+        "key_hint (words only)",
         // The icon grid: a file manager's / photo library's surface.
         "icon_grid",
         // The terminal view: a developer window's surface (its rows are
