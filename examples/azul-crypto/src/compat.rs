@@ -32,6 +32,15 @@ impl Ed25519Pair {
     pub fn public(&self) -> [u8; 32] {
         self.public
     }
+
+    /// The 64-byte signature of `message` (RFC 8032 section 5.1.6). For a protocol that checks
+    /// a bare Ed25519 signature, a Cloudflare Worker for one. A signature our own programs check
+    /// among themselves is a signature set of [`crate::sig`].
+    #[must_use]
+    pub fn sign(&self, message: &[u8]) -> [u8; 64] {
+        use ed25519_dalek::Signer;
+        ed25519_dalek::SigningKey::from_bytes(&self.seed).sign(message).to_bytes()
+    }
 }
 
 impl core::fmt::Debug for Ed25519Pair {
@@ -57,6 +66,33 @@ pub fn ed25519_generate(rng: &mut dyn Rng) -> Result<Ed25519Pair, CryptoError> {
     rng.fill(&mut *seed)?;
     Ok(ed25519_from_seed(&seed))
 }
+
+/// Whether `signature` is `public`'s Ed25519 signature of `message` (RFC 8032, strict: no
+/// malleable signature, no key of small order). False for a key or a signature that is none.
+#[must_use]
+pub fn ed25519_verify_strict(public: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool {
+    let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(public) else {
+        return false;
+    };
+    key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature)).is_ok()
+}
+
+/// HKDF-SHA-256 (RFC 5869) with a caller-fixed `salt` and `info`, for the formats that exist
+/// today and fix it (the AzMeet identity and invite keys of version 1). New formats use
+/// [`crate::kdf::kdf`].
+///
+/// # Errors
+///
+/// `TooLarge` when `out` is longer than 255 blocks of 32 bytes.
+pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], out: &mut [u8]) -> Result<(), CryptoError> {
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(salt), ikm)
+        .expand(info, out)
+        .map_err(|_| CryptoError::TooLarge { what: "hkdf-sha256-output", len: out.len(), max: 255 * 32 })
+}
+
+/// The X25519 types of the formats that fix the curve: a secret, its public key, the shared
+/// secret. A reader of AzMeet version 1 keys opens a copy with them and never makes one.
+pub use x25519_dalek::{PublicKey as X25519Public, SharedSecret as X25519Shared, StaticSecret as X25519Secret};
 
 /// The PKCE `S256` code challenge (RFC 7636): `BASE64URL(SHA-256(verifier))` without padding.
 /// RFC 7636 fixes SHA-256, so this is a compatibility use, not a hash role.
@@ -236,3 +272,7 @@ mod compat_test;
 #[cfg(test)]
 #[path = "compat_member_wrap_test.rs"]
 mod compat_member_wrap_test;
+
+#[cfg(test)]
+#[path = "compat_ed25519_hkdf_test.rs"]
+mod compat_ed25519_hkdf_test;
