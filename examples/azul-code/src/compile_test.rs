@@ -33,9 +33,13 @@ fn every_tool_has_a_name_of_its_own_a_program_and_a_marker() {
 
 #[test]
 fn the_cargo_tools_that_print_json_are_read_as_json() {
-    for tool in [Tool::CargoCheck, Tool::CargoBuild, Tool::CargoTest, Tool::CargoClippy, Tool::CargoRun] {
+    for tool in [Tool::CargoCheck, Tool::CargoBuild, Tool::CargoClippy] {
         assert!(tool.argv().1.contains(&"--message-format=json"), "{tool:?}");
         assert_eq!(tool.reading(), Reading::CargoJson);
+    }
+    for tool in [Tool::CargoTest, Tool::CargoRun] {
+        assert!(!tool.argv().1.contains(&"--message-format=json"), "{tool:?} prints text");
+        assert_eq!(tool.reading(), Reading::CargoTestText);
     }
     assert_eq!(Tool::GoBuild.reading(), Reading::GoText);
     assert_eq!(Tool::GoTest.reading(), Reading::GoTest);
@@ -230,4 +234,37 @@ fn a_list_made_of_items_starts_at_the_cursor_it_is_given() {
     assert_eq!(r.walk(Walk::First), Step::At(0));
     let off = Results::from_items((0..2).map(|i| item("a.rs", i, Level::Info)), Some(9));
     assert_eq!(off.cursor(), None, "a cursor past the list is none");
+}
+
+const RUSTC_ERROR: &str = r#"{"reason":"compiler-message","package_id":"x 0.1.0 (path+file:///w/x)","manifest_path":"/w/x/Cargo.toml","target":{"kind":["lib"],"crate_types":["lib"],"name":"x","src_path":"/w/x/src/lib.rs","edition":"2021"},"message":{"rendered":"error[E0308]: mismatched types\n --> crates/x/src/lib.rs:3:5\n  |\n3 |     \"a\"\n  |     ^^^ expected `u32`, found `&str`\n\n","$message_type":"diagnostic","children":[],"code":{"code":"E0308","explanation":null},"level":"error","message":"mismatched types","spans":[{"byte_end":40,"byte_start":37,"column_end":8,"column_start":5,"expansion":null,"file_name":"crates/x/src/lib.rs","is_primary":true,"label":"expected `u32`, found `&str`","line_end":3,"line_start":3,"suggested_replacement":null,"suggestion_applicability":null,"text":[{"highlight_end":8,"highlight_start":5,"text":"    \"a\""}]}]}}"#;
+
+#[test]
+fn a_cargo_error_is_text_and_a_place_with_the_columns_counted_from_zero() {
+    let mut reader = Reader::new(Reading::CargoJson);
+    let out = reader.feed(RUSTC_ERROR, false);
+    let places: Vec<&Item> = out.iter().filter_map(|o| if let Out::Place(i) = o { Some(i) } else { None }).collect();
+    assert_eq!(places.len(), 1, "{out:?}");
+    assert_eq!(places[0].file, "crates/x/src/lib.rs");
+    assert_eq!((places[0].line, places[0].column), (2, 4));
+    assert_eq!(places[0].level, Level::Error);
+    assert_eq!(places[0].text, "mismatched types");
+    assert!(out.iter().any(|o| matches!(o, Out::Text(t) if t.contains("error[E0308]"))), "the rendered message is shown");
+}
+
+#[test]
+fn a_cargo_line_that_is_not_json_is_text() {
+    let mut reader = Reader::new(Reading::CargoJson);
+    assert_eq!(reader.feed("    Blocking waiting for file lock on build directory", true), vec![Out::Text("    Blocking waiting for file lock on build directory".to_string())]);
+}
+
+#[test]
+fn a_place_is_found_on_the_folder_or_above_it() {
+    let dir = std::env::temp_dir().join(format!("azcode-resolve-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("crates/x/src")).expect("folders");
+    std::fs::write(dir.join("crates/x/src/lib.rs"), "fn a() {}").expect("file");
+    let member = dir.join("crates/x");
+    assert_eq!(resolve_place(&member, "crates/x/src/lib.rs"), dir.join("crates/x/src/lib.rs"), "cargo prints from the workspace root");
+    assert_eq!(resolve_place(&member, "src/lib.rs"), dir.join("crates/x/src/lib.rs"), "or from the member");
+    assert_eq!(resolve_place(&member, "src/none.rs"), dir.join("crates/x/src/none.rs"), "a file that is nowhere: the folder's");
+    let _cleanup = std::fs::remove_dir_all(&dir);
 }

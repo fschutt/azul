@@ -1319,7 +1319,7 @@ pub fn walk_places(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, wal
         (Step::Empty, _) => st.notice = t_args("azcode-compile-no-places", &[]),
         (Step::NoMore, _) => st.notice = t_args("azcode-compile-no-more", &[]),
         (Step::At(_), Some((item, folder))) => {
-            let path = compile::join_normalized(&folder, &item.file);
+            let path = compile::resolve_place(&folder, &item.file);
             open_place(st, info, app, &path, item.line, item.column);
             st.notice = item.text;
         }
@@ -1335,7 +1335,7 @@ pub fn open_compile_line(st: &mut AppState, info: &mut CallbackInfo, app: &RefAn
     let Some(link) = run.lines.get(index).and_then(|l| l.link.clone()) else {
         return;
     };
-    let path = compile::join_normalized(&run.folder, &link.file);
+    let path = compile::resolve_place(&run.folder, &link.file);
     open_place(st, info, app, &path, link.line.saturating_sub(1), link.column.saturating_sub(1));
 }
 

@@ -43,6 +43,9 @@ azul-storage = { path = "../azul-storage" }
 azul-search = { path = "../azul-search" }
 # The terminal panel: a shell on a PTY and its screen, the TerminalView glue (AzTerm's, shared).
 azul-termkit = { path = "../azul-termkit" }
+# The code index: scans Rust and Go source, answers go to definition, symbols, outline, hover, usages and
+# completion by name, and reads the output of cargo and go into diagnostics.
+azul-codeindex = { path = "../azul-codeindex" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Syntax colours: TextMate grammars, a line-oriented parse state (incremental by line), pure Rust

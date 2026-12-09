@@ -5,6 +5,7 @@
 //! The tools are the owner's cargo chords (`cargo-process`) and the Go ones for his services: `cargo check`
 //! from the nearest `Cargo.toml`, `go build ./...` from the nearest `go.mod`.
 
+use azul_codeindex::diag::{Event, Format, LineParser, Severity};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -69,6 +70,8 @@ pub static TOOLS: [Tool; 16] = [
 pub enum Reading {
     /// `--message-format=json` lines of cargo.
     CargoJson,
+    /// The plain text of `cargo test` and `cargo run`: the places of rustc's messages and of panics.
+    CargoTestText,
     /// `file:line:col: message` lines (go build, go vet, golangci-lint).
     GoText,
     /// `go test` output.
@@ -107,8 +110,8 @@ impl Tool {
         match self {
             Tool::CargoCheck => ("cargo", &["check", "--message-format=json"]),
             Tool::CargoBuild => ("cargo", &["build", "--message-format=json"]),
-            Tool::CargoRun => ("cargo", &["run", "--message-format=json"]),
-            Tool::CargoTest => ("cargo", &["test", "--message-format=json"]),
+            Tool::CargoRun => ("cargo", &["run"]),
+            Tool::CargoTest => ("cargo", &["test"]),
             Tool::CargoClippy => ("cargo", &["clippy", "--message-format=json"]),
             Tool::CargoFmt => ("cargo", &["fmt"]),
             Tool::CargoBench => ("cargo", &["bench"]),
@@ -146,9 +149,8 @@ impl Tool {
     #[must_use]
     pub const fn reading(self) -> Reading {
         match self {
-            Tool::CargoCheck | Tool::CargoBuild | Tool::CargoRun | Tool::CargoTest | Tool::CargoClippy => {
-                Reading::CargoJson
-            }
+            Tool::CargoCheck | Tool::CargoBuild | Tool::CargoClippy => Reading::CargoJson,
+            Tool::CargoRun | Tool::CargoTest => Reading::CargoTestText,
             Tool::GoBuild | Tool::GoVet | Tool::GoLint => Reading::GoText,
             Tool::GoTest => Reading::GoTest,
             Tool::CargoFmt | Tool::CargoBench | Tool::CargoDoc | Tool::CargoClean | Tool::CargoUpdate | Tool::GoRun | Tool::GoFmt => {
@@ -572,22 +574,69 @@ fn place_at_start(line: &str) -> Option<(Location, &str)> {
     Some((location, rest))
 }
 
-/// Reads the lines of a tool into text and places. Go's `file:line:col: message` lines are places (errors);
-/// everything else is text, its links found when it is shown.
-#[derive(Debug, Clone)]
+/// Reads the lines of a tool into text and places. The parsers of the index read cargo's messages and the test
+/// output of both languages; Go's `file:line:col: message` lines are places (errors) here; everything else is
+/// text, its links found when it is shown.
 pub struct Reader {
     reading: Reading,
+    parser: Option<LineParser>,
+}
+
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader").field("reading", &self.reading).finish_non_exhaustive()
+    }
+}
+
+/// The place a diagnostic names, when it names one and is an error or a warning.
+fn place_of(d: &azul_codeindex::diag::Diagnostic) -> Option<Item> {
+    let level = match d.severity {
+        Severity::Error => Level::Error,
+        Severity::Warning => Level::Warning,
+        Severity::Note | Severity::Help => return None,
+    };
+    if d.file.is_empty() || d.line == 0 {
+        return None;
+    }
+    Some(Item {
+        file: d.file.clone(),
+        line: usize::try_from(d.line).unwrap_or(usize::MAX).saturating_sub(1),
+        column: usize::try_from(d.column).unwrap_or(usize::MAX).saturating_sub(1),
+        level,
+        text: tidy(d.message.lines().next().unwrap_or("")),
+    })
 }
 
 impl Reader {
     /// A reader of `reading`.
     #[must_use]
-    pub const fn new(reading: Reading) -> Reader {
-        Reader { reading }
+    pub fn new(reading: Reading) -> Reader {
+        let format = match reading {
+            Reading::CargoJson => Some(Format::CargoJson),
+            Reading::CargoTestText => Some(Format::CargoTestText),
+            Reading::GoTest => Some(Format::GoTestText),
+            Reading::GoText | Reading::Plain => None,
+        };
+        Reader { reading, parser: format.map(LineParser::new) }
+    }
+
+    fn from_events(events: Vec<Event>) -> Vec<Out> {
+        let mut out = Vec::new();
+        for event in events {
+            match event {
+                Event::Text(text) => out.push(Out::Text(text)),
+                Event::Diagnostic(d) => out.extend(place_of(&d).map(Out::Place)),
+                Event::Done { .. } => {}
+            }
+        }
+        out
     }
 
     /// One line of the process (`stderr`: it came from the error stream).
-    pub fn feed(&mut self, line: &str, _stderr: bool) -> Vec<Out> {
+    pub fn feed(&mut self, line: &str, stderr: bool) -> Vec<Out> {
+        if let Some(parser) = self.parser.as_mut() {
+            return Reader::from_events(parser.push_line(line, stderr));
+        }
         if self.reading == Reading::GoText {
             if let Some((place, message)) = place_at_start(line) {
                 let item = Item {
@@ -604,9 +653,35 @@ impl Reader {
     }
 
     /// The process ended with `code`.
-    pub fn finish(&mut self, _code: Option<i32>) -> Vec<Out> {
-        Vec::new()
+    pub fn finish(&mut self, code: Option<i32>) -> Vec<Out> {
+        match self.parser.as_mut() {
+            Some(parser) => Reader::from_events(parser.finish(code)),
+            None => Vec::new(),
+        }
     }
+}
+
+/// The file `file` of a run's output (`src/lib.rs`, `crates/a/src/lib.rs`, an absolute path) as a path on disk:
+/// on the folder the tool ran in, else on the nearest folder above it that has the file (cargo prints the paths
+/// of a workspace from its root, though the tool ran in a member's folder). The first when none has it.
+#[must_use]
+pub fn resolve_place(folder: &Path, file: &str) -> PathBuf {
+    let first = join_normalized(folder, file);
+    if first.exists() || Path::new(file).is_absolute() {
+        return first;
+    }
+    let mut above = folder.parent();
+    for _ in 0..MAX_DEPTH {
+        let Some(dir) = above else {
+            break;
+        };
+        let candidate = join_normalized(dir, file);
+        if candidate.exists() {
+            return candidate;
+        }
+        above = dir.parent();
+    }
+    first
 }
 
 /// The compile loop's state in the window.
