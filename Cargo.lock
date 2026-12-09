@@ -2325,6 +2325,7 @@ version = "0.1.0"
 dependencies = [
  "azul-storage",
  "azul-workspace-core",
+ "azul-workspace-signer",
  "base64 0.22.1",
  "microdns 0.2.0",
  "serde_json",

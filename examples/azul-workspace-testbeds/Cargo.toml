@@ -16,10 +16,12 @@ publish = false
 azul-storage = { path = "../azul-storage" }
 serde_json = "1"
 base64 = "0.22"
+# The templates, the apply link and the DNS client of the app: the simulators read the same templates, and the e2e tests run the app's code against them.
+azul-workspace-core = { path = "../azul-workspace-core" }
+# The signing service: the provider simulators read the public key records and verify with the same code as a provider's library would in spirit; the local stack starts the service itself.
+azul-workspace-signer = { path = "../azul-workspace-signer" }
 
 [dev-dependencies]
-# The core crate and the DNS client it uses: the e2e tests run the app's code against the simulators.
-azul-workspace-core = { path = "../azul-workspace-core" }
 microdns = "0.2"
 
 [lib]

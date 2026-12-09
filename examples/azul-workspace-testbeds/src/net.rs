@@ -26,6 +26,8 @@ pub struct Seen {
 struct Inner {
     sites: Vec<(String, Arc<dyn Site>)>,
     seen: Vec<Seen>,
+    /// Hosts whose calls fail before they reach the site (a timeout, a reset): the reason text.
+    broken: Vec<(String, String)>,
 }
 
 /// The routing table and the list of calls. Clones share both.
@@ -71,6 +73,22 @@ impl VirtualNet {
         });
     }
 
+    /// Makes every call to `host` fail the way a dead link does (`reason` is the transport's text,
+    /// e.g. `timed out`). The call is not listed in [`VirtualNet::seen`].
+    pub fn break_host(&self, host: &str, reason: &str) {
+        let host = host.to_ascii_lowercase();
+        self.with(|inner| {
+            inner.broken.retain(|(h, _)| *h != host);
+            inner.broken.push((host, reason.to_string()));
+        });
+    }
+
+    /// Undoes [`VirtualNet::break_host`].
+    pub fn mend_host(&self, host: &str) {
+        let host = host.to_ascii_lowercase();
+        self.with(|inner| inner.broken.retain(|(h, _)| *h != host));
+    }
+
     /// The calls so far, in order.
     #[must_use]
     pub fn seen(&self) -> Vec<Seen> {
@@ -89,6 +107,9 @@ impl Transport for VirtualNet {
         let Some((_, host, path, query)) = split_url(&call.url) else {
             return Err(format!("bad address: {}", call.url));
         };
+        if let Some(reason) = self.with(|inner| inner.broken.iter().find(|(h, _)| *h == host).map(|(_, r)| r.clone())) {
+            return Err(reason);
+        }
         let site = self.with(|inner| inner.sites.iter().find(|(h, _)| *h == host).map(|(_, s)| s.clone()));
         let Some(site) = site else {
             return Err(format!("dns failed: {host}"));
