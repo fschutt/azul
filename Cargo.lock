@@ -1275,7 +1275,7 @@ name = "azcloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
- "azul-appkit",
+ "azul-appkit-config",
  "azul-srcgate",
  "azul-storage",
  "base64 0.22.1",
@@ -1700,8 +1700,7 @@ name = "azul-appkit"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
- "azul-core",
- "azul-css",
+ "azul-appkit-config",
  "azul-dll",
  "azul-icons-haiku",
  "azul-localai",
@@ -1712,10 +1711,21 @@ dependencies = [
  "csv",
  "fluent-syntax",
  "material-icons",
- "minisign-verify",
  "serde",
  "serde_json",
  "sysinfo",
+]
+
+[[package]]
+name = "azul-appkit-config"
+version = "0.1.0"
+dependencies = [
+ "azul-core",
+ "azul-css",
+ "azul-storage",
+ "minisign-verify",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
