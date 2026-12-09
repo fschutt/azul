@@ -14,7 +14,10 @@ ignore = [
     # It is the pure-Rust crypto provider that lets libazul (via azul-layout)
     # cross-compile to the exotic targets (riscv64/s390x/ppc64/…) where ring /
     # aws-lc-rs need platform asm. rsa 0.9 comes in through example apps and
-    # their crates (micromail's DKIM, sqlx, reqsign). Revisit when rsa ships a fix. ──
+    # their crates (micromail's DKIM, azul-workspace-signer, sqlx, reqsign). The signing
+    # service of Azlin Workspace does make RSA signatures (Domain Connect links): it blinds
+    # each one with a fresh random value and limits how often one client may sign; it is
+    # not part of libazul. Revisit when rsa ships a fix. ──
     { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack recovers a TLS *server's* RSA private key via decryption/signing timing. azul is a TLS client doing certificate signature *verification* (public-key) only and never performs RSA private-key ops, so the vulnerable path is unreachable. No fixed rsa release exists." },
     # ── zip extraction to the filesystem. Every zip reader in the tree reads
     # entries into memory by index or name (azul-layout's zip.rs, AzMaps' KMZ
