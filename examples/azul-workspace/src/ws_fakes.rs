@@ -21,7 +21,11 @@ use std::{
     time::Duration,
 };
 
-use azul_storage::transport::{HttpCall, HttpReply, Transport};
+use azul_storage::{
+    footprint::Protection,
+    keyring::{KeyringError, KeyringStore},
+    transport::{HttpCall, HttpReply, Transport},
+};
 use azworkspace_core::{
     dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
@@ -465,6 +469,46 @@ pub(crate) struct SampleReach(pub(crate) bool);
 impl Reach for SampleReach {
     fn can_connect(&self, _host: &str, _port: u16) -> bool {
         self.0
+    }
+}
+
+/// A keyring in the memory of this process: what a sample run and the scenarios keep a token in.
+/// Nothing is written anywhere and the next run starts empty. `Debug` shows the names, never a text.
+#[derive(Default)]
+pub(crate) struct SampleKeyring {
+    entries: Mutex<std::collections::BTreeMap<String, String>>,
+}
+
+impl SampleKeyring {
+    /// The names of the entries, in order (never a text).
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.entries.lock().map(|e| e.keys().cloned().collect()).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for SampleKeyring {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SampleKeyring").field("entries", &self.names()).finish()
+    }
+}
+
+impl KeyringStore for SampleKeyring {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        Ok(self.entries.lock().map_err(|_| KeyringError::Failed("poisoned".to_string()))?.get(key).cloned())
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.entries.lock().map_err(|_| KeyringError::Failed("poisoned".to_string()))?.insert(key.to_string(), secret.to_string());
+        Ok(())
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.entries.lock().map_err(|_| KeyringError::Failed("poisoned".to_string()))?.remove(key);
+        Ok(())
+    }
+
+    fn protection(&self) -> Protection {
+        Protection::Memory
     }
 }
 

@@ -12,7 +12,11 @@ use std::{
     sync::Arc,
 };
 
-use azul_storage::transport::Transport;
+use azul_storage::{
+    keyring::{Asking, KeyringStore},
+    transport::Transport,
+};
+use azul_storage_azul::azul_keyring::azlin_keyring;
 use azworkspace_core::{
     admin_model::{self, Workspace},
     advanced::AdvancedView,
@@ -46,6 +50,9 @@ pub(crate) struct Services {
     pub(crate) signer: Option<Arc<dyn UrlSigner>>,
     /// `None`: the real name servers. `Some(n)`: the sample DNS holds the first `n` lines asked.
     pub(crate) sample_dns: Option<usize>,
+    /// The keyring of the system: the tokens and secrets of the user live here and nowhere else.
+    /// Blocking: only a worker reads or writes it.
+    pub(crate) keyring: Arc<dyn KeyringStore>,
 }
 
 impl Services {
@@ -59,6 +66,7 @@ impl Services {
             http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace")),
             signer: None,
             sample_dns: None,
+            keyring: Arc::new(azlin_keyring(Asking::User)),
         }
     }
 
@@ -80,6 +88,7 @@ impl Services {
             http: Arc::new(ws_fakes::SampleHttp::default()),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
             sample_dns: Some(0),
+            keyring: Arc::new(ws_fakes::SampleKeyring::default()),
         }
     }
 

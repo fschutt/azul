@@ -6,6 +6,7 @@ use azworkspace_core::{
 };
 
 use super::*;
+use crate::ws::Services;
 
 fn found(domain: &str) -> azworkspace_core::domain_connect::Discovery {
     discover(&discovery_dns(), &SampleHttp::default(), domain, Service::MailStalwart, &Limits::default()).expect("the sample DNS answers")
@@ -86,4 +87,25 @@ fn the_sample_server_shows_one_host_key_and_answers_only_the_few_scripts_of_a_sa
     assert_eq!(key.fingerprint, SAMPLE_FINGERPRINT);
     assert!(SampleReach(true).can_connect("203.0.113.10", 25));
     assert!(!SampleReach(false).can_connect("203.0.113.10", 25));
+}
+
+#[test]
+fn the_sample_keyring_keeps_a_secret_in_memory_and_shows_only_names() {
+    let keyring = SampleKeyring::default();
+    assert_eq!(keyring.get("a").expect("reads"), None);
+    keyring.set("a", "top-secret-text").expect("takes it");
+    assert_eq!(keyring.get("a").expect("reads").as_deref(), Some("top-secret-text"));
+    assert_eq!(keyring.names(), vec!["a".to_string()]);
+    let shown = format!("{keyring:?}");
+    assert!(shown.contains('a') && !shown.contains("top-secret-text"), "{shown}");
+    keyring.delete("a").expect("removes it");
+    keyring.delete("a").expect("a missing entry is no error");
+    assert_eq!(keyring.get("a").expect("reads"), None);
+    assert_eq!(keyring.protection(), Protection::Memory);
+}
+
+#[test]
+fn the_sample_services_have_a_keyring_that_starts_empty() {
+    let services = Services::sample();
+    assert_eq!(services.keyring.get("azworkspace.relay.example.org").expect("reads"), None);
 }
