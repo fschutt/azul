@@ -71,7 +71,7 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// The `Host` header, the socket address and the request target of an address: a routed name
 /// (any scheme), or an `http://` address on the loopback.
-fn split_target(url: &str, transport: &LoopbackTransport) -> Result<(String, SocketAddr, String), String> {
+fn split_target(url: &str, transport: &LoopbackTransport) -> Result<(String, Vec<SocketAddr>, String), String> {
     let (scheme, rest) = url.split_once("://").ok_or_else(|| format!("not an address: {url}"))?;
     let (authority, target) = match rest.find(['/', '?']) {
         Some(at) => (&rest[..at], rest[at..].to_string()),
@@ -86,7 +86,7 @@ fn split_target(url: &str, transport: &LoopbackTransport) -> Result<(String, Soc
         _ => (authority, None),
     };
     if let Some(address) = transport.route(host) {
-        return Ok((authority.to_string(), address, target));
+        return Ok((authority.to_string(), vec![address], target));
     }
     if scheme != "http" {
         return Err(format!("only http to the loopback, or a routed name: {url}"));
@@ -95,12 +95,12 @@ fn split_target(url: &str, transport: &LoopbackTransport) -> Result<(String, Soc
         return Err(format!("not the loopback and not routed: {host}"));
     }
     let with_port = format!("{host}:{}", port.unwrap_or("80"));
-    let address = with_port
-        .to_socket_addrs()
-        .map_err(|e| format!("bad address {authority}: {e}"))?
-        .find(|a| a.ip().is_loopback())
-        .ok_or_else(|| format!("no loopback address for {authority}"))?;
-    Ok((authority.to_string(), address, target))
+    // `localhost` may be both 127.0.0.1 and ::1: every loopback address is tried, in order.
+    let addresses: Vec<SocketAddr> = with_port.to_socket_addrs().map_err(|e| format!("bad address {authority}: {e}"))?.filter(|a| a.ip().is_loopback()).collect();
+    if addresses.is_empty() {
+        return Err(format!("no loopback address for {authority}"));
+    }
+    Ok((authority.to_string(), addresses, target))
 }
 
 fn find_head_end(buffer: &[u8]) -> Option<usize> {
@@ -155,10 +155,21 @@ fn remaining(deadline: Instant) -> Result<Duration, String> {
 
 impl Transport for LoopbackTransport {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-        let (authority, address, target) = split_target(&call.url, self)?;
+        let (authority, addresses, target) = split_target(&call.url, self)?;
         let budget = call.budget();
         let deadline = Instant::now() + budget.overall;
-        let mut stream = TcpStream::connect_timeout(&address, remaining(deadline)?).map_err(|e| format!("connect failed: {e}"))?;
+        let mut last = String::new();
+        let mut connected = None;
+        for address in &addresses {
+            match TcpStream::connect_timeout(address, remaining(deadline)?) {
+                Ok(stream) => {
+                    connected = Some(stream);
+                    break;
+                }
+                Err(e) => last = e.to_string(),
+            }
+        }
+        let mut stream = connected.ok_or_else(|| format!("connect failed: {last}"))?;
 
         let mut request = format!("{} {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n", call.method.as_str());
         for (name, value) in &call.headers {

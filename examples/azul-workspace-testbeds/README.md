@@ -1,0 +1,53 @@
+# Testbeds of Azlin Workspace
+
+Azlin Workspace writes DNS records, signs in to servers and installs a mail server. The tests must not wait for a provider's sandbox or approval. So each outside service has a simulator here. Each one is written from public documentation. Each one says what it does not know.
+
+| Simulator | What it stands in for | Read |
+|---|---|---|
+| DNS server | the name servers of a zone | [docs/dns-server.md](docs/dns-server.md) |
+| Cloudflare API | zones, records, batch, token check | [docs/cloudflare-api.md](docs/cloudflare-api.md) |
+| Domain Connect providers | Cloudflare, GoDaddy, any other provider | [docs/domain-connect-provider.md](docs/domain-connect-provider.md) |
+| Network, loopback, local stack | the HTTP calls of the app, with and without sockets | [docs/local-stack.md](docs/local-stack.md) |
+| Real server | a computer with sshd, systemd and Stalwart | [docs/real-server.md](docs/real-server.md) |
+
+The signing service is a real program, not a simulator. It has its own [README](../azul-workspace-signer/README.md). The testbeds start it with a throw-away key.
+
+## Run it in five steps
+
+1. `cargo build -p azul-workspace-testbeds --bins`
+2. `target/debug/azworkspace-sim stack --provider cloudflare --write local-stack.json`
+3. Wait for the line `READY`. The file `local-stack.json` says where everything listens. Every address is on `127.0.0.1`.
+4. In another terminal run the tests of the whole flow over real sockets: `cargo test -p azul-workspace-testbeds stack_tests`.
+5. Stop the stack with Ctrl-C. Nothing was written outside the folders of cargo.
+
+`--provider` takes `cloudflare`, `godaddy` or `other`. The flavours differ in the way the provider page is built and in which template rules the provider honours.
+
+## What the tests prove
+
+- The app's code does what the documents say, step by step: the discovery, the template probe, the signed link, the records that appear in the zone, the rows that turn green.
+- Every failure the simulators can show ends in words the user can read, never in a crash.
+- The signing service refuses everything that is not one of our three templates, and the simulated providers refuse a link that was changed after it was signed.
+
+## What the local stack does not prove
+
+- It does not prove that a real provider takes our template. A provider decides by itself whether it turns a template on. Until it does, the one-click way is not offered for that provider, and the app falls back to the calm way of the rows to copy.
+- It does not prove which parameter name Cloudflare reads for the signature. The specification says `sig`. Cloudflare's own page says `signature`. The simulator reads `sig`.
+- It does not prove that Cloudflare or GoDaddy accept an RSA key of 3072 or 4096 bits. The documents do not say. The simulators accept 2048 to 4096. The first test on the owner's own zone settles it. If a provider refuses, the key is made again with 2048 bits and only the DNS records change.
+- It does not prove what a real provider does for `A`, `MX` and `CNAME` records that already exist at a name. The simulators replace them in every flavour.
+- RS256 is the only algorithm the specification names, so it is the compatibility case. The signing service answers a list of signatures, so another algorithm is a change of the service and not of the app.
+- It does not prove anything about mail delivery from a real network: reverse names, blocked port 25 and reputation are outside every test here.
+- The simulated pages have no design and no sign-in. They show that a link is accepted or refused, not what the provider's page looks like.
+
+## Test it on your own server
+
+The program `azworkspace-vmtest` installs Stalwart on a computer you own, twice, and compares the two states. The page [docs/real-server.md](docs/real-server.md) has the steps. The short form:
+
+```text
+scripts/stalwart-on-host.sh USER@HOST
+```
+
+It works on any computer with SSH, a user that may use `sudo`, systemd and a connection to GitHub. A new virtual machine is the right choice. The script changes the computer for real.
+
+## Where the tests live
+
+Each module has its tests in a file beside it (`dc_sim.rs` and `dc_sim_tests.rs`). The tests of the whole flow are `dc_e2e_tests.rs` (virtual network) and `stack_tests.rs` (real sockets). The CI job `workspace_testbeds` runs all of them and uploads the binaries of the simulators and of the signing service.
