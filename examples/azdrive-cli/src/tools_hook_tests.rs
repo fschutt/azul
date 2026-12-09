@@ -647,7 +647,7 @@ fn a_user_with_no_crontab_yet_gets_one() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     let text = saved.lock().unwrap().clone().unwrap();
     assert!(text.starts_with("# BEGIN azdrive-hook v1 job=nightly\n"), "the crontab was empty, the block is all of it: {text}");
-    assert_eq!(text.matches("BEGIN").count(), 1);
+    assert_eq!(text.matches("# BEGIN azdrive-hook").count(), 1);
 
     let broken = computer("hook-crontab-broken", "1000");
     broken.program("systemctl", Program { code: 1, ..Program::default() });

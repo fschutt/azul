@@ -880,18 +880,23 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     perm::check_not_writable(&path, "it says what runs")?;
     let text = String::from_utf8_lossy(&perm::read_capped(&path, JOB_FILE_MAX)?).to_string();
     let mut args = job_args(&text, &path)?;
+    // The flags of this run go in front of whatever the job says, right after `backup <command>`:
+    // behind a `--` they would be arguments of the command the job runs.
+    let mut inherited: Vec<String> = Vec::new();
     if cx.settings.json {
-        args.push("--json".to_string());
+        inherited.push("--json".to_string());
     }
     if cx.settings.quiet {
-        args.push("--quiet".to_string());
+        inherited.push("--quiet".to_string());
     }
     for flag in ["config", "link"] {
         if let Some(value) = cx.parsed.value(flag) {
-            args.push(format!("--{flag}"));
-            args.push(value.to_string());
+            inherited.push(format!("--{flag}"));
+            inherited.push(value.to_string());
         }
     }
+    let at = args.len().min(2);
+    args.splice(at..at, inherited);
     let code = super::run(&args, &mut *cx.parts, &mut *cx.io);
     if code == exit::OK {
         Ok(())
