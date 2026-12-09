@@ -193,6 +193,42 @@ What lies over the Runners section on a desktop window (1280 x 800, flora), as d
 8. The sentence is ticked: the button turns on
 9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
+## workspace_desktop_pages
+
+The Pages tab of the Pages section on a desktop window (1280 x 800, flora): the pages of the company, each with how it is served (from its share link, or by its own Pages VMs under its own address), its live version and how it stands; the open page is on the right: how it is served, its address, the Pages VMs that serve it with the sentence that says the proxy reads the page in clear text, the DNS lines to copy, its versions with Roll back, and Rename, Pause and Remove. Then the same page with no page in the workspace, and with a member of the workspace who acts: every button is there and dim, with the reason.
+
+1. Pages: six pages, three served by Pages VMs and three from a share link; Company site is open
+2. A page served from its share link: where the link points, the end of its key and where the page is kept; no address and no machine
+3. A member of the workspace who acts: the buttons are dim and one line says that only admins and owners may change the pages
+4. A workspace with no page: one sentence and the button that adds the first
+
+## workspace_desktop_pages_vms
+
+The Pages VMs tab of the Pages section on a desktop window (1280 x 800, flora): what a Pages VM is, then one row per machine that serves Proxy pages, with its name and address, the version of AzPageProxy it runs, how many pages it serves and whether it reports, and Open, which goes to the machine where the servers are looked after.
+
+1. Pages VMs: three machines, the third one has not reported for two minutes
+
+## workspace_desktop_links
+
+The Share links tab of the Pages section on a desktop window (1280 x 800, flora): the pages that are served from a share link, each with where its link points, the end of its key and where the page is kept, and the buttons that paste a new link or take it away. What opens a page is never shown: only the end of its key.
+
+1. Share links: three Link pages, the Handbook has none yet
+
+## workspace_desktop_page_sheets
+
+What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two Pages VMs ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a Pages VM.
+
+1. One page in a sheet: how it is served, its address, machines and versions
+2. Add a page: the file, the name, how it is served, and the field of the share link
+3. Add a Proxy page: the address, the Pages VMs to tick and the sentence that the proxy reads the page in clear text
+4. An address that names a machine was typed: it is refused, in words, and nothing is added
+5. The address of a page: one field and the note that the lines for the DNS follow
+6. A share link to paste: one field and the note that only its end is kept in sight
+7. A link that does not start with https was pasted: it is refused, the field is empty again and nothing of it is shown
+8. The versions of a page, newest first: the live one is marked, the others have Make live
+9. Remove a page: one question that says the file stays in the folder, and a red button
+10. Add a Pages VM: the form of a server with Pages VM chosen, its name and address in it
+
 ## workspace_desktop_first_setup
 
 The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
@@ -402,6 +438,41 @@ What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, fl
 7. Turn on confidential compute: what it means, and the sentence to tick before the button works
 8. The sentence is ticked: the button turns on
 9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
+
+## workspace_phone_pages
+
+The Pages tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): the pages of the company, each with how it is served (from its share link, or by its own Pages VMs under its own address), its live version and how it stands; tapping a page opens it as a sheet. Then the same page with no page in the workspace, and with a member of the workspace who acts: every button is there and dim, with the reason.
+
+1. Pages: six pages, three served by Pages VMs and three from a share link
+2. A member of the workspace who acts: the buttons are dim and one line says that only admins and owners may change the pages
+3. A workspace with no page: one sentence and the button that adds the first
+
+## workspace_phone_pages_vms
+
+The Pages VMs tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): what a Pages VM is, then one row per machine that serves Proxy pages, with its name and address, the version of AzPageProxy it runs, how many pages it serves and whether it reports, and Open, which goes to the machine where the servers are looked after.
+
+1. Pages VMs: three machines, the third one has not reported for two minutes
+
+## workspace_phone_links
+
+The Share links tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): the pages that are served from a share link, each with where its link points, the end of its key and where the page is kept, and the buttons that paste a new link or take it away. What opens a page is never shown: only the end of its key.
+
+1. Share links: three Link pages, the Handbook has none yet
+
+## workspace_phone_page_sheets
+
+What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two Pages VMs ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a Pages VM.
+
+1. One page in a sheet: how it is served, its address, machines and versions
+2. Add a page: the file, the name, how it is served, and the field of the share link
+3. Add a Proxy page: the address, the Pages VMs to tick and the sentence that the proxy reads the page in clear text
+4. An address that names a machine was typed: it is refused, in words, and nothing is added
+5. The address of a page: one field and the note that the lines for the DNS follow
+6. A share link to paste: one field and the note that only its end is kept in sight
+7. A link that does not start with https was pasted: it is refused, the field is empty again and nothing of it is shown
+8. The versions of a page, newest first: the live one is marked, the others have Make live
+9. Remove a page: one question that says the file stays in the folder, and a red button
+10. Add a Pages VM: the form of a server with Pages VM chosen, its name and address in it
 
 ## workspace_phone_first_setup
 

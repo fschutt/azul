@@ -1,0 +1,167 @@
+[
+  {
+    "name": "azworkspace_desktop_links",
+    "description": "The Share links tab of the Pages section on a desktop window (1280 x 800, flora): the pages that are served from a share link, each with where its link points, the end of its key and where the page is kept, and the buttons that paste a new link or take it away. What opens a page is never shown: only the end of its key.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "links"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-links"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-links-note"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-link-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-link-row-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-link-paste-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-link-remove-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-link-paste-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-link-row-3"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-link-remove-1"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Product launch"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Handbook"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Old campaign"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "No share link yet."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The key ends in 1111"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "pages"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "links"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Share links: three Link pages, the Handbook has none yet"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

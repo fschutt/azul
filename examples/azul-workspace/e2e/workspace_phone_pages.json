@@ -1,0 +1,285 @@
+[
+  {
+    "name": "azworkspace_phone_pages",
+    "description": "The Pages tab of the Pages section on the phone's layout (Pixel 8, 412 x 915, flora): the pages of the company, each with how it is served (from its share link, or by its own Pages VMs under its own address), its live version and how it stands; tapping a page opens it as a sheet. Then the same page with no page in the workspace, and with a member of the workspace who acts: every button is there and dim, with the reason.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "pages"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-row-5"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-row-6"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Company site"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Documentation"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Press kit"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Product launch"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Handbook"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Old campaign"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "pages"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "pages"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.pages",
+        "equals": 6
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.pages_vms",
+        "equals": 3
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": true
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-detail"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Pages: six pages, three served by Pages VMs and three from a share link"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "pages-limited"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-row-0"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.actor",
+        "equals": "clara@example.org"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A member of the workspace who acts: the buttons are dim and one line says that only admins and owners may change the pages"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "pages-empty"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-pages-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-page-row-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "No page yet. Copy a .sdt file into ~/.azlin/pages and add it with the button above."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.pages",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT A workspace with no page: one sentence and the button that adds the first"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]
