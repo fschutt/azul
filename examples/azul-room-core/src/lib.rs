@@ -27,6 +27,7 @@
 pub mod chat;
 pub mod chatroom;
 pub mod crypto;
+pub mod entry;
 pub mod identity;
 pub mod invite;
 pub mod roomlist;
