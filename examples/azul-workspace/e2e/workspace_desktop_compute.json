@@ -105,7 +105,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "On since 10 Mar"
+        "text": "On since 15 Jan"
       },
       {
         "op": "assert_response",
@@ -121,7 +121,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Compute: the explanation, and three runners, the second one taking part since 10 Mar"
+        "text": "SHOT Compute: the explanation, and three runners, the second one taking part since 15 Jan"
       },
       {
         "op": "take_screenshot"

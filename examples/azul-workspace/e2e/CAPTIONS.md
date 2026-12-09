@@ -177,7 +177,7 @@ The Agents tab of the Runners section on a desktop window (1280 x 800, flora): t
 
 The Compute tab of the Runners section on a desktop window (1280 x 800, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
 
-1. Compute: the explanation, and three runners, the second one taking part since 10 Mar
+1. Compute: the explanation, and three runners, the second one taking part since 15 Jan
 
 ## workspace_desktop_runner_sheets
 
@@ -423,7 +423,7 @@ The Agents tab of the Runners section on the phone's layout (Pixel 8, 412 x 915,
 
 The Compute tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
 
-1. Compute: the explanation, and three runners, the second one taking part since 10 Mar
+1. Compute: the explanation, and three runners, the second one taking part since 15 Jan
 
 ## workspace_phone_runner_sheets
 

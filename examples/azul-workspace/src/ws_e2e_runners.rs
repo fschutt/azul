@@ -1,5 +1,5 @@
 //! The scenes of the Runners section: the sample workspace with runners in it
-//! (`sample_with_runners`), with the day fixed to the one it was made on, so that "On since 10 Mar"
+//! (`sample_with_runners`), with the day fixed to the one it was made on, so that "On since 15 Jan"
 //! stays where the pictures were drawn. The scenes of the other sections are in `ws_e2e`.
 //!
 //! The text of a secret the scenes type is a name, and the one that is refused is made up: no real
