@@ -510,6 +510,16 @@ pub(crate) fn read_capped(p: &Path, max: u64) -> Option<Vec<u8>> {
     std::fs::read(p).ok()
 }
 
+/// Reads up to `len` bytes of a file from `start`: the signature of an item, not the whole file.
+pub(crate) fn read_range(p: &Path, start: u64, len: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(p).ok()?;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    f.take(len).read_to_end(&mut buf).ok()?;
+    Some(buf)
+}
+
 pub(crate) fn clamp_limit(limit: usize, opt: usize) -> usize {
     limit.min(opt.max(1)).min(MAX_QUERY_RESULTS)
 }

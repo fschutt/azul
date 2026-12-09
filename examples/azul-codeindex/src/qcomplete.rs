@@ -17,6 +17,16 @@ use crate::query::*;
 use crate::scan_go::is_exported;
 use crate::tok::T;
 
+/// The most bytes read for the detail of one candidate.
+const SIG_READ_BYTES: usize = 4096;
+
+/// `src[a..b]`, cut to the length of `src`.
+fn clip(src: &[u8], a: usize, b: usize) -> Vec<u8> {
+    let a = a.min(src.len());
+    let b = b.clamp(a, src.len());
+    src[a..b].to_vec()
+}
+
 struct Cand {
     label: String,
     kind: CompletionKind,
@@ -438,7 +448,6 @@ pub(crate) fn complete(ix: &Index, path: &Path, line: u32, col: u32, text: &str,
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(cands[a.1].label.len().cmp(&cands[b.1].label.len())).then(cands[a.1].label.cmp(&cands[b.1].label)));
     scored.truncate(limit);
     // the detail of the first few: the signature
-    let mut cache: HashMap<(u32, u32), Option<Vec<u8>>> = HashMap::new();
     let mut out: Vec<Completion> = Vec::with_capacity(scored.len());
     for (rank, (sc, i)) in scored.into_iter().enumerate() {
         let c = &cands[i];
@@ -446,11 +455,18 @@ pub(crate) fn complete(ix: &Index, path: &Path, line: u32, col: u32, text: &str,
         match (&c.item, c.kind) {
             (Some(g), _) if rank < 24 => {
                 let it = *v.item(*g);
-                let data = cache.entry((g.root, g.file)).or_insert_with(|| if v.is_cur(g.root, g.file) { Some(text.as_bytes().to_vec()) } else if let Some(t) = ix.kept_text(g.root, g.file) { Some(t.to_vec()) } else { read_capped(&v.file_path(g.root, g.file), ix.limits.max_file_bytes) });
-                if let Some(src) = data {
-                    let a = (it.start as usize).min(src.len());
-                    let b = (it.sig_end as usize).clamp(a, src.len());
-                    let t = String::from_utf8_lossy(&src[a..b]).split_whitespace().collect::<Vec<_>>().join(" ");
+                // only the bytes of the signature are read, never the whole file
+                let a = it.start as usize;
+                let len = (it.sig_end.saturating_sub(it.start) as usize).min(SIG_READ_BYTES);
+                let sig: Option<Vec<u8>> = if v.is_cur(g.root, g.file) {
+                    Some(clip(text.as_bytes(), a, a + len))
+                } else if let Some(t) = ix.kept_text(g.root, g.file) {
+                    Some(clip(t, a, a + len))
+                } else {
+                    read_range(&v.file_path(g.root, g.file), a as u64, len as u64)
+                };
+                if let Some(bytes) = sig {
+                    let t = String::from_utf8_lossy(&bytes).split_whitespace().collect::<Vec<_>>().join(" ");
                     detail = t.chars().take(160).collect();
                 }
             }
