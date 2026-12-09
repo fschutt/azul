@@ -43,7 +43,7 @@ pub fn parse_record_path(dir: &str, path: &str) -> Option<HashId> {
 ///
 /// [`OpsError::HashUnknown`] when the hasher does not implement it.
 pub fn content_id(bytes: &[u8], hasher: &dyn PackHasher) -> Result<HashId, OpsError> {
-    let alg = default_hash().id;
+    let alg = default_hash().id();
     let digest = hasher
         .digest(alg, bytes)
         .ok_or(OpsError::HashUnknown(alg))?;

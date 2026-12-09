@@ -5,9 +5,10 @@
 //! A pack is one deterministic CBOR map (`azlin-cbor`, canonical), written once and never
 //! changed. Its id is `{hash algorithm, digest}` of those bytes, so the algorithm is part of the id
 //! and a later hash can be accepted without rewriting the old ones. The hash goes through the
-//! [`PackHasher`] seam: this crate holds no hash function; `azul-crypto` (or a test double) brings
-//! one. Signatures are NOT inside a pack; they are sidecar files beside it ([`crate::algs`]), so a
-//! pack id never changes when a stronger signature is added later.
+//! [`PackHasher`] seam: this crate holds no hash function; [`crate::hasher::CryptoHasher`] (or a
+//! test double) brings one. Signatures are NOT inside a pack; they are sidecar files beside it
+//! (made with `azul_crypto::sig`), so a pack id never changes when a stronger signature is added
+//! later.
 //!
 //! What a pack holds:
 //!
@@ -43,7 +44,9 @@ use azlin_cbor::{
     Value,
 };
 
-use crate::algs::{default_hash, hash_alg, AlgId, HashId};
+use azul_crypto::hash::HashAlg;
+
+use crate::algs::{default_hash, AlgId, HashId};
 use crate::limits::{
     cap_text, Notes, MAX_BODY_LEN, MAX_DIGEST_BYTES, MAX_KEY_ID_LEN, MAX_TITLE_LEN, MAX_URL_LEN,
 };
@@ -356,7 +359,7 @@ pub enum OpsError {
     Empty(&'static str),
     /// A hash value that is not `[algorithm, digest]`.
     BadHash,
-    /// A new id may not use this hash ([`crate::algs::HashAlgInfo::for_ids`]).
+    /// A new id may not use this hash ([`azul_crypto::hash::HashAlg::for_ids`]).
     HashNotForIds(AlgId),
     /// This build cannot compute that hash.
     HashUnknown(AlgId),
@@ -719,8 +722,8 @@ impl Pack {
 /// [`OpsError::HashNotForIds`] for a hash that is not for new ids, [`OpsError::HashUnknown`] when
 /// the hasher does not implement it, and what [`Pack::encode`] says.
 pub fn seal(pack: Pack, hasher: &dyn PackHasher, alg: Option<AlgId>) -> Result<Sealed, OpsError> {
-    let alg = alg.unwrap_or_else(|| default_hash().id);
-    if !hash_alg(alg).is_some_and(|info| info.for_ids) {
+    let alg = alg.unwrap_or_else(|| default_hash().id());
+    if !HashAlg::from_id(alg).is_ok_and(HashAlg::for_ids) {
         return Err(OpsError::HashNotForIds(alg));
     }
     let bytes = pack.encode()?;
