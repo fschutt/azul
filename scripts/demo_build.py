@@ -357,10 +357,33 @@ def desktop(args, job):
 # ---------------------------------------------------------------------------------------------
 # phones
 # ---------------------------------------------------------------------------------------------
-def lib_file(libs_dir, artifact, kind):
-    d = pathlib.Path(libs_dir) / artifact
-    f = d / ("libazul.so" if kind == "android" else "libazul.a")
-    return f if f.is_file() else None
+def lib_file(libs_dir, artifact, kind, features=None, target=None):
+    """The phone library of the artifact `artifact` under `libs_dir`, or None.
+
+    The jobs download `demolib-<column>-*` with one step, and actions/download-artifact puts what it fetched in two different places: a
+    folder named like the artifact for each one when the pattern matches several, and straight into the path when it matches exactly ONE
+    (`artifacts.length === 1` in its source). A run of the apps of one library variant (rust.yml's demos_only: AzContacts, AzNotes and
+    AzTasks, all `mobile`) has one `demolib-<column>-*` artifact per phone job, so the library lay at <libs>/libazul.so and every phone
+    cell failed with "no libazul" while the library jobs were green (run 48049451745, 2026-12-08).
+
+    Both places are read. The flat one only when its libazul.info.json (written beside the library by scripts/demo_lib.sh) says it was built
+    with the `features` and for the `target` this artifact stands for: the one library that arrived must be the one the app asked for, a
+    library of another variant is no library. No info file, no check (a library put there by hand)."""
+    name = "libazul.so" if kind == "android" else "libazul.a"
+    root = pathlib.Path(libs_dir)
+    nested = root / artifact / name
+    if nested.is_file():
+        return nested
+    flat = root / name
+    if not flat.is_file():
+        return None
+    try:
+        info = json.loads((root / "libazul.info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return flat
+    if (features is not None and info.get("features") not in (None, features)) or (target is not None and info.get("target") not in (None, target)):
+        return None
+    return flat
 
 
 def ios_plist_env(app):
@@ -424,7 +447,8 @@ def phone(args, job, kind):
         started = time.time()
         tag = f"{pkg}.{column}" + ("-e2e" if variant else "")
         artifact_name = f"demolib-{column}-{variant or app['mobile_lib']}"
-        lib = lib_file(args.libs, artifact_name, kind)
+        lib = lib_file(args.libs, artifact_name, kind, features=demo_apps.phone_lib_features(job.manifest, variant or app["mobile_lib"], column),
+                       target=args.target)
         if lib is None:
             job.result(app, column, args.target, "failed", f"the library {artifact_name} did not arrive",
                        seconds=time.time() - started, first_error=f"no libazul in {artifact_name}", variant=variant)

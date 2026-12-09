@@ -2951,5 +2951,220 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(demo_apps.boot_text({"pass": True}), "boots")
 
 
+class PhoneLibLayoutTest(unittest.TestCase):
+    """Run 48049451745 (rust.yml demos_only="AzWorkspace AzContacts AzTasks AzNotes", 2026-12-08): the libraries of the phone targets were
+    built and uploaded, and every phone cell of the three phone apps failed with "no libazul in demolib-<target>-mobile". The phone jobs
+    download `demolib-<column>-*` with one pattern, and actions/download-artifact extracts into a folder of the artifact's name only when the
+    pattern matches SEVERAL artifacts; with exactly one match (a run of the apps of one library variant) it extracts straight into the path.
+    The Status table then listed the cells as unexplained and exited non-zero, so the publish job did not run."""
+
+    def setUp(self):
+        self.m = demo_apps.load()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = pathlib.Path(self._tmp.name)
+
+    def lib(self, where, kind, features, target, info=True):
+        """A library as the lib job uploads it: the file and libazul.info.json, in `where`."""
+        where.mkdir(parents=True, exist_ok=True)
+        name = "libazul.so" if kind == "android" else "libazul.a"
+        (where / name).write_bytes(b"the library")
+        if info:
+            (where / "libazul.info.json").write_text(json.dumps({"kind": kind, "target": target, "features": features, "file": name}))
+        return where / name
+
+    def test_a_selection_of_one_variant_has_one_library_artifact_per_phone_job(self):
+        # this is the shape that put the library in the path itself: a pattern with ONE match
+        plan = demo_apps.plan(self.m, only=["AzWorkspace", "AzContacts", "AzTasks", "AzNotes"])
+        entries = plan["apps_android"] + plan["apps_ios"]
+        self.assertEqual(sorted(e["leg"] for e in entries), ["android-arm64", "android-x86_64", "ios-device", "ios-sim"])
+        for e in entries:
+            self.assertEqual(e["lib_artifacts"], f"demolib-{e['leg']}-mobile", e)
+            self.assertEqual(sorted(e["apps"].split()), ["AzContacts", "AzNotes", "AzTasks"], "AzWorkspace has no phone build")
+
+    def test_the_library_is_found_in_the_folder_of_its_artifact_and_in_the_path_itself(self):
+        features = demo_apps.phone_lib_features(self.m, "mobile", "android-arm64")
+        self.assertEqual(features, self.m["lib"]["mobile"]["features"] + ",android-activity")
+        for layout, where in (("several matches", "demo-libs/demolib-android-arm64-mobile"), ("one match", "demo-libs")):
+            root = self.root / layout.replace(" ", "-")
+            want = self.lib(root / where, "android", features, "aarch64-linux-android")
+            got = demo_build.lib_file(root / "demo-libs", "demolib-android-arm64-mobile", "android", features, "aarch64-linux-android")
+            self.assertEqual(got, want, layout)
+
+    def test_an_ios_archive_is_found_in_the_path_itself_too(self):
+        features = demo_apps.phone_lib_features(self.m, "mobile", "ios-sim")
+        self.assertNotIn("android-activity", features)
+        want = self.lib(self.root / "demo-libs", "ios", features, "aarch64-apple-ios-sim")
+        self.assertEqual(demo_build.lib_file(self.root / "demo-libs", "demolib-ios-sim-mobile", "ios", features, "aarch64-apple-ios-sim"), want)
+
+    def test_nothing_in_the_path_is_no_library(self):
+        (self.root / "demo-libs").mkdir()
+        self.assertIsNone(demo_build.lib_file(self.root / "demo-libs", "demolib-android-arm64-mobile", "android"))
+        self.assertIsNone(demo_build.lib_file(self.root / "no-such-folder", "demolib-android-arm64-mobile", "android"))
+
+    def test_the_one_library_that_arrived_is_not_taken_for_another_variant_or_another_target(self):
+        mobile = demo_apps.phone_lib_features(self.m, "mobile", "android-arm64")
+        iroh = demo_apps.phone_lib_features(self.m, "mobile-iroh", "android-arm64")
+        self.assertNotEqual(mobile, iroh)
+        self.lib(self.root / "demo-libs", "android", mobile, "aarch64-linux-android")
+        libs = self.root / "demo-libs"
+        # an app of mobile-iroh (AzMeet) must not link the lean library because it is the only one there
+        self.assertIsNone(demo_build.lib_file(libs, "demolib-android-arm64-mobile-iroh", "android", iroh, "aarch64-linux-android"))
+        # nor the arm64 library for the x86_64 job
+        self.assertIsNone(demo_build.lib_file(libs, "demolib-android-x86_64-mobile", "android", mobile, "x86_64-linux-android"))
+        self.assertIsNotNone(demo_build.lib_file(libs, "demolib-android-arm64-mobile", "android", mobile, "aarch64-linux-android"))
+
+    def test_a_library_put_there_by_hand_has_no_info_and_no_check(self):
+        want = self.lib(self.root / "demo-libs", "android", "", "", info=False)
+        self.assertEqual(demo_build.lib_file(self.root / "demo-libs", "demolib-android-arm64-mobile", "android", "any,features", "any-target"), want)
+
+    def test_every_phone_library_of_the_plan_says_the_features_the_helper_computes(self):
+        plan = demo_apps.plan(self.m, e2e=True)
+        seen = 0
+        for key in ("libs_android", "libs_ios"):
+            for e in plan[key]:
+                self.assertEqual(e["features"], demo_apps.phone_lib_features(self.m, e["variant"], e["leg"]), e["id"])
+                seen += 1
+        self.assertGreaterEqual(seen, 8)
+
+    def phone_build(self, kind, target, libs, apps):
+        """demo_build.main for the phone targets with the build script replaced by one that fails: what is looked at is the library the
+        driver hands the script (or the failure it records instead), not a real build. -> (results, the environments of the calls)"""
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess(cmd, 1)
+
+        argv = [kind, "--target", target, "--libs", str(libs), "--apps", apps, "--out", str(self.root / "out"), "--results", str(self.root / "res")]
+        with mock.patch.object(demo_build.subprocess, "run", fake), contextlib.redirect_stdout(io.StringIO()):
+            demo_build.main(argv)
+        results = {p.name.split(".")[0]: json.loads(p.read_text()) for p in sorted((self.root / "res").glob("*.result.json"))}
+        return results, calls
+
+    def test_the_phone_build_hands_the_library_of_a_one_variant_run_to_the_script(self):
+        libs = self.root / "demo-libs"
+        features = demo_apps.phone_lib_features(self.m, "mobile", "android-arm64")
+        want = self.lib(libs, "android", features, "aarch64-linux-android")
+        results, calls = self.phone_build("android", "aarch64-linux-android", libs, "AzContacts AzNotes AzTasks")
+        self.assertEqual(sorted(results), ["AzContacts", "AzNotes", "AzTasks"])
+        for package, r in results.items():
+            self.assertNotIn("no libazul", r["first_error"], package)      # it reached the build script, which the stand-in fails
+            self.assertIn("failed", r["reason"], package)
+        self.assertEqual([c["AZ_ANDROID_LINK_LIB"] for c in calls], [str(want)] * 3)
+
+    def test_the_phone_build_still_says_a_library_did_not_arrive_when_none_did(self):
+        libs = self.root / "demo-libs"
+        libs.mkdir()
+        results, calls = self.phone_build("ios", "aarch64-apple-ios-sim", libs, "AzContacts")
+        self.assertEqual(calls, [])
+        self.assertEqual(results["AzContacts"]["status"], "failed")
+        self.assertEqual(results["AzContacts"]["first_error"], "no libazul in demolib-ios-sim-mobile")
+
+    def test_the_phone_build_does_not_link_the_library_of_another_variant(self):
+        libs = self.root / "demo-libs"
+        self.lib(libs, "android", demo_apps.phone_lib_features(self.m, "mobile", "android-x86_64"), "x86_64-linux-android")
+        results, calls = self.phone_build("android", "x86_64-linux-android", libs, "AzMeet")      # AzMeet links mobile-iroh
+        self.assertEqual(calls, [])
+        self.assertEqual(results["AzMeet"]["first_error"], "no libazul in demolib-android-x86_64-mobile-iroh")
+
+    def test_the_workflow_says_where_the_two_layouts_come_from(self):
+        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
+        self.assertEqual(text.count("scripts/demo_build.py lib_file reads both"), 2, "one note at each phone job's download of the libraries")
+        self.assertEqual(text.count("pattern: demolib-${{ matrix.leg }}-*"), 2)
+
+
+class NoPhoneFileTest(unittest.TestCase):
+    """A run whose selection has no app on a platform, or whose builds made no file for it, has nothing to start there: no cell of the
+    table can fail for it and the boot test is skipped, not red."""
+
+    def jobs(self):
+        text = (demo_apps.ROOT / ".github" / "workflows" / "demos.yml").read_text(encoding="utf-8")
+        body = text[text.index("\njobs:\n"):]
+        parts = re.split(r"(?m)^  ([A-Za-z_][\w-]*):[ \t]*$", body)
+        return {parts[i]: parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+    def test_the_boot_tests_ask_whether_the_run_holds_the_file_and_skip_every_step_that_needs_it(self):
+        for name, artifact in (("smoke_android", "demoapps-android-x86_64"), ("smoke_ios", "demoapps-ios-sim")):
+            body = self.jobs()[name]
+            self.assertIn("id: files", body, name)
+            self.assertIn(f"ARTIFACT: {artifact}", body, name)
+            self.assertIn('bash scripts/ci/artifact_exists.sh "$ARTIFACT"', body, name)
+            self.assertIn("actions: read", body, name)           # the list of the run's artifacts needs it
+            steps = re.split(r"(?m)^      - ", body)[1:]
+            asking = next(i for i, st in enumerate(steps) if "id: files" in st)
+            for i, st in enumerate(steps):
+                if i <= asking or "uses: actions/upload-artifact" in st and "if: ${{ always() &&" in st:
+                    continue
+                self.assertIn("steps.files.outputs.have == 'true'", st, f"{name}: a step that needs the file runs without it:\n{st}")
+            uploads = [st for st in steps if "uses: actions/upload-artifact" in st]
+            self.assertEqual(len(uploads), 1, name)
+            self.assertIn("always() && steps.files.outputs.have == 'true'", uploads[0], name)
+
+    def test_the_boot_tests_stay_informing_and_run_after_the_phone_jobs_only(self):
+        for name, apps in (("smoke_android", "apps_android"), ("smoke_ios", "apps_ios")):
+            body = self.jobs()[name]
+            self.assertIn("continue-on-error: true", body, name)
+            self.assertIn(f"needs.{apps}.result != 'skipped'", body, name)
+
+    def ask(self, count_output, ok=True):
+        """artifact_exists.sh with a stand-in for `gh` that prints `count_output`. -> (the lines written to GITHUB_OUTPUT, stdout)"""
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir = pathlib.Path(d) / "bin"
+            bin_dir.mkdir()
+            gh = bin_dir / "gh"
+            gh.write_text("#!/bin/sh\n" + (f"echo '{count_output}'\n" if ok else "echo 'HTTP 502' >&2\nexit 1\n"))
+            gh.chmod(0o755)
+            out = pathlib.Path(d) / "out"
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", GITHUB_OUTPUT=str(out), GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="1")
+            done = subprocess.run(["bash", str(HERE / "ci" / "artifact_exists.sh"), "demoapps-ios-sim"], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return out.read_text().split(), done.stdout
+
+    def test_the_script_says_have_false_only_when_the_run_has_no_such_artifact(self):
+        lines, said = self.ask("0")
+        self.assertEqual(lines, ["have=false"])
+        self.assertIn("::notice::", said)
+        self.assertEqual(self.ask("1")[0], ["have=true"])
+        self.assertEqual(self.ask("2")[0], ["have=true"])
+
+    def test_the_script_never_hides_a_failure_it_cannot_judge(self):
+        self.assertEqual(self.ask("", ok=False)[0], ["have=true"])          # the API failed: go on, the download then says what is wrong
+        self.assertEqual(self.ask("null")[0], ["have=true"])
+
+    def test_a_selection_without_phone_apps_has_no_phone_cell_and_no_unexplained_failure(self):
+        m = demo_apps.load()
+        jobs = [{"name": "Demo apps / Boot test (Android emulator)", "status": "completed", "conclusion": "failure"},
+                {"name": "Demo apps / Boot test (iOS Simulator)", "status": "completed", "conclusion": "failure"},
+                {"name": "Demo apps / Apps (android-arm64)", "status": "completed", "conclusion": "skipped"},
+                {"name": "Demo apps / Apps (ios-sim)", "status": "completed", "conclusion": "skipped"}]
+        with tempfile.TemporaryDirectory() as d:
+            data, md = demo_apps.status([pathlib.Path(d)], m=m, jobs=jobs, only=["AzWorkspace"])
+        row = data["apps"][0]
+        self.assertEqual([r["app"] for r in data["apps"]], ["AzWorkspace"])
+        self.assertEqual(sorted(row["cells"]), ["linux", "macos-arm64", "macos-intel", "windows"])
+        for column in ("android-arm64", "android-x86_64", "ios-device", "ios-sim"):
+            self.assertNotIn(column, md)
+        self.assertNotIn("FAILED", md)
+        self.assertEqual(data["summary"]["boot_failures"], [])
+        # the four desktop cells have no result in this test: they, and only they, are what the table is unhappy about
+        self.assertTrue(all(x.startswith("AzWorkspace/") and x.split("/")[1] in row["cells"] for x in data["summary"]["unexplained_failures"]))
+
+    def test_a_phone_cell_exists_only_for_an_app_that_has_the_platform(self):
+        m = demo_apps.load()
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for column in demo_apps.columns_of(next(a for a in m["app"] if a["package"] == "AzContacts")):
+                (root / f"AzContacts.{column}.result.json").write_text(json.dumps({
+                    "app": "AzContacts", "column": column, "status": "failed", "reason": "x", "first_error": "no libazul in demolib-" + column}))
+            data, md = demo_apps.status([root], m=m, only=["AzWorkspace", "AzContacts"])
+        by_app = {r["app"]: r for r in data["apps"]}
+        self.assertEqual(sorted(by_app["AzWorkspace"]["cells"]), ["linux", "macos-arm64", "macos-intel", "windows"])
+        self.assertEqual(by_app["AzContacts"]["cells"]["android-arm64"]["status"], "failed")
+        self.assertIn("AzContacts/android-arm64", data["summary"]["unexplained_failures"])
+        self.assertFalse(any(x.startswith("AzWorkspace/") and x.split("/")[1] in demo_apps.MOBILE_TARGETS for x in data["summary"]["unexplained_failures"]))
+        self.assertTrue(data["summary"]["unexplained_failures"], "a failed phone cell of an app that has the platform is still reported")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -508,6 +508,12 @@ def azul_version():
     return m.group(1) if m else ""
 
 
+def phone_lib_features(m, lib, column):
+    """The cargo features the phone library `lib` ([lib.*] of the manifest) is built with for `column`: the table's own, and on Android the
+    one the engine's activity glue needs. The lib job of the plan builds it with these, and its libazul.info.json says them back."""
+    return m["lib"][lib]["features"] + (",android-activity" if column.startswith("android") else "")
+
+
 def plan(m=None, e2e=False, only=None):
     """The matrices of a run. `e2e`: also the artifact-only QA variant (the input of the run asks for it). `only`: a list of packages, and
     the run is those apps and the libraries they link, nothing else (a library is built when an app of the run links it)."""
@@ -542,7 +548,7 @@ def plan(m=None, e2e=False, only=None):
             kind = "android" if col.startswith("android") else "ios"
             if not any(col in columns_of(a) for a in vapps):
                 continue
-            features = libs[variant]["features"] + (",android-activity" if kind == "android" else "")
+            features = phone_lib_features(m, variant, col)
             lib_jobs[kind].append(dict(
                 id=f"lib-{col}-{variant}", kind=kind, leg=col, variant=variant, features=features, target=target,
                 os="ubuntu-22.04" if kind == "android" else "macos-15", codegen_os="Linux" if kind == "android" else "macOS",
@@ -556,7 +562,7 @@ def plan(m=None, e2e=False, only=None):
                 kind = "android" if col.startswith("android") else "ios"
                 lib_jobs[kind].append(dict(
                     id=f"lib-{col}-{variant}", kind=kind, leg=col, variant=variant,
-                    features=lib["features"] + (",android-activity" if kind == "android" else ""), target=MOBILE_TARGETS[col],
+                    features=phone_lib_features(m, variant, col), target=MOBILE_TARGETS[col],
                     os="ubuntu-22.04" if kind == "android" else "macos-15", codegen_os="Linux" if kind == "android" else "macOS",
                     artifact=f"demolib-{col}-{variant}"))
     if e2e:   # the desktop QA libraries: the shipped one plus the debug server, for the apps that say e2e = true
