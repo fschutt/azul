@@ -151,7 +151,7 @@ fn every_ai_key_the_two_modules_name_is_a_key_of_the_crate() {
             let end = tail.find('"').unwrap_or(tail.len());
             let key = &tail[..end];
             if key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-                assert!(keys.iter().any(|k| *k == key), "{file} names {key}, which azul_localai::words::keys() lacks");
+                assert!(keys.contains(&key), "{file} names {key}, which azul_localai::words::keys() lacks");
             }
             rest = &tail[end..];
         }
