@@ -388,8 +388,8 @@ pub struct WatchStatus {
 }
 
 /// The watcher: the places, the wishes, the pace and what it has seen. One value, owned by the
-/// caller.
-#[derive(Debug)]
+/// caller. It is cloned to a worker with each tick and comes back changed.
+#[derive(Clone, Debug)]
 pub struct Watcher {
     regions: Vec<&'static GuidedRegion>,
     wants: Wants,
