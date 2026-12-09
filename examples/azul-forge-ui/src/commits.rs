@@ -34,7 +34,7 @@ use crate::{
     code::{card_css, initials, muted, notice, on_pick, subject, Pick},
     day::{day_number, day_text},
     errors::error_text,
-    loader::{part, source_after},
+    loader::{keep, part, source_after},
     strip::{strip_dom, Source},
 };
 
@@ -245,16 +245,16 @@ pub fn load_commits(provider: &mut dyn Provider, request: &CommitsRequest) -> Co
             (default, names(RefKind::Branch), names(RefKind::Tag))
         }
     };
-    let page = part(
-        provider.commits(&request.repo, &rev, None, request.page.max(1)),
-        &mut error,
-    );
-    let (commits, next_page) = match page {
-        Some(page) => {
+    // The list is what the page is for: a branch that is not there is an error here, not a fact.
+    let (commits, next_page) = match provider.commits(&request.repo, &rev, None, request.page.max(1)) {
+        Ok(page) => {
             let next = page.has_next.then(|| request.page.max(1) + 1);
             (page.items, next)
         }
-        None => (Vec::new(), None),
+        Err(e) => {
+            keep(&mut error, e);
+            (Vec::new(), None)
+        }
     };
     let mut checks = BTreeMap::new();
     if first {
