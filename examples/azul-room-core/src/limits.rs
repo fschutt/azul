@@ -37,7 +37,7 @@ pub fn key_body_bytes(members: usize, copy_chars: usize) -> usize {
     const RECIPIENT_OVERHEAD: usize = 64 + 40;
     const MEMBER_LISTED: usize = 64 + 3;
     const FIXED: usize = 7 * 1024;
-    FIXED + members.saturating_mul(copy_chars + RECIPIENT_OVERHEAD + MEMBER_LISTED)
+    FIXED.saturating_add(members.saturating_mul(copy_chars + RECIPIENT_OVERHEAD + MEMBER_LISTED))
 }
 
 /// The most members a key upload of the body limit `body_bytes` holds, with sealed copies of
