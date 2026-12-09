@@ -1109,3 +1109,50 @@ azworkspace-mail-settings-bad = The mail settings for the team drive cannot be w
 # The exception for one server (the rule of azul-crypto)
 azworkspace-rule-peer = Name the server the weaker exchange is allowed for.
 azworkspace-rule-refused = The exception could not be made ({ $code }).
+
+
+# Follow-up lane: the Cloudflare Registrar (WS-22)
+azworkspace-reg-account-invalid = This Cloudflare account number does not look right.
+azworkspace-reg-already = You already bought { $name }.
+azworkspace-reg-answer-unreadable = Cloudflare sent an answer that Azlin cannot read.
+azworkspace-reg-buy-button = Buy { $name } for { $price } { $currency }
+azworkspace-reg-cap-changed = The limit was { $was }. It is now { $now }.
+azworkspace-reg-cap-currency = "{ $currency }" is not a currency. The limits use USD.
+azworkspace-reg-confirm-mismatch = What is on the screen is not what you would buy. Nothing was bought. Look at { $name } again.
+azworkspace-reg-confirm = This charges your Cloudflare account { $price } { $currency } for one year. You cannot undo it. Cloudflare does not refund it.
+azworkspace-reg-confirm-premium = { $name } is a premium name. This charges your Cloudflare account { $price } { $currency } for one year. The price is high. You cannot undo it. Cloudflare does not refund it.
+azworkspace-reg-currency = Cloudflare quotes the price in { $currency }. Your limit is in { $cap_currency }. Nothing was bought.
+azworkspace-reg-expired = { $name } ran out on { $date }. Renew it at Cloudflare now.
+azworkspace-reg-expires-red = { $name } runs out on { $date }, in { $days } days. Renew it at Cloudflare.
+azworkspace-reg-expires-yellow = { $name } runs out on { $date }. Renew it at Cloudflare.
+azworkspace-reg-journal-unreadable = The list of your purchases cannot be read. Nothing is bought until you have looked at your Cloudflare account.
+azworkspace-reg-journal-write = The list of your purchases cannot be saved. Nothing was bought.
+azworkspace-reg-name-invalid = "{ $name }" is not a name you can buy.
+azworkspace-reg-no-agreement = Cloudflare wants you to accept its terms first. Do that in your Cloudflare account. Nothing was bought.
+azworkspace-reg-no-contact = Your Cloudflare account has no contact for the owner of the name. Add one at Cloudflare. Nothing was bought.
+azworkspace-reg-no-funds = Your Cloudflare account cannot pay this. Nothing was bought.
+azworkspace-reg-no-payment = Your Cloudflare account has no way to pay. Add one at Cloudflare. Nothing was bought.
+azworkspace-reg-no-price = Cloudflare gave no price for { $name }. Nothing was bought.
+azworkspace-reg-over-cap = { $price } { $currency } is more than your limit of { $cap } { $currency } for one name. Nothing was bought. You can raise the limit in the settings.
+azworkspace-reg-over-day = After the { $spent } { $currency } of the last day, { $price } { $currency } is more than your limit of { $cap } { $currency } for one day. Nothing was bought.
+azworkspace-reg-pending = A purchase of { $name } is still open. Look at your Cloudflare account first.
+azworkspace-reg-poll-timeout = Cloudflare is still working on { $name }. Azlin looks again when you open it.
+azworkspace-reg-premium-off = { $name } is a premium name. Azlin does not sell those. Open the page of Cloudflare.
+azworkspace-reg-state-action = Cloudflare needs something from you for { $name }. Open your Cloudflare account.
+azworkspace-reg-state-blocked = Cloudflare stopped the purchase of { $name }. Open your Cloudflare account.
+azworkspace-reg-state-done = { $name } is yours.
+azworkspace-reg-state-failed = Cloudflare could not register { $name } ({ $code }): { $message }
+azworkspace-reg-state-progress = Cloudflare is registering { $name }.
+azworkspace-reg-state-unknown = Cloudflare has no answer for { $name }.
+azworkspace-reg-too-many = Ask for { $max } names at most.
+azworkspace-reg-unknown = We do not know yet if the purchase of { $name } went through. Look at your Cloudflare account.
+azworkspace-reg-verdict-buy = You can buy it.
+azworkspace-reg-verdict-not-allowed = Not allowed.
+azworkspace-reg-verdict-not-api = Cloudflare cannot sell this ending through its API. Open their page.
+azworkspace-reg-verdict-not-supported = Cloudflare does not sell this ending.
+azworkspace-reg-verdict-premium = Premium: a high price.
+azworkspace-reg-verdict-taken = Taken.
+azworkspace-reg-verdict-unknown = Cannot tell.
+
+# Follow-up lane: the Cloudflare Registrar (WS-22), the key
+azworkspace-reg-token-denied = Cloudflare did not accept this key for buying a name (code { $code }). The key needs the right to use the Registrar. A key that only changes DNS cannot buy.

@@ -29,6 +29,8 @@
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
+//! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
+//! | [`registrar`] | the Cloudflare Registrar: check a name, buy it with the user's own account, the intent journal, the receipt |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -52,12 +54,14 @@ pub mod mail_settings;
 pub mod presets;
 pub mod rdap;
 pub mod record;
+pub mod registrar;
 pub mod server_files;
 pub mod signer_client;
 pub mod ssh;
 pub mod ssh_keys;
 pub mod stalwart_plan;
 pub mod stalwart_ssh;
+pub mod timing;
 pub mod upgrade;
 pub mod words;
 pub mod zone_net;

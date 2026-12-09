@@ -162,7 +162,22 @@ impl<'a> Cloudflare<'a> {
     }
 
     /// One call. Returns the JSON of the answer when Cloudflare says `success`.
-    fn call(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Outcome<Value> {
+    pub(crate) fn call(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>) -> Outcome<Value> {
+        self.call_with(method, path, query, body, &[]).map(|(_, value)| value)
+    }
+
+    /// One call with more headers (`Prefer: respond-async`). Returns the status (200, 201, 202) and
+    /// the JSON of the answer when Cloudflare says `success`.
+    pub(crate) fn call_with(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, extra: &[(&str, &str)]) -> Outcome<(u16, Value)> {
+        let reply = self.send_raw(method, path, query, body, extra)?;
+        let value = self.read(&reply)?;
+        Ok((reply.status, value))
+    }
+
+    /// One call, sent and not read: the reply as it came. `Err` only when nothing was sent (the
+    /// address is refused) or nothing came back (`azworkspace-cf-unreachable`: the call may or may
+    /// not have reached Cloudflare). The registrar needs this to tell "refused" from "not known".
+    pub(crate) fn send_raw(&self, method: Method, path: &str, query: &[(&str, String)], body: Option<&Value>, extra: &[(&str, &str)]) -> Outcome<HttpReply> {
         let mut url = format!("{}{path}", self.endpoints.cloudflare_api);
         if !self.endpoints.allows(&url) {
             return Err(Words::new("azworkspace-cf-url-refused"));
@@ -172,24 +187,53 @@ impl<'a> Cloudflare<'a> {
             url.push('?');
             url.push_str(&pairs.join("&"));
         }
+        let mut headers = vec![
+            ("Authorization".to_string(), format!("Bearer {}", self.token.expose())),
+            ("Accept".to_string(), "application/json".to_string()),
+        ];
+        headers.extend(extra.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())));
         let call = HttpCall {
             method,
             url,
-            headers: vec![
-                ("Authorization".to_string(), format!("Bearer {}", self.token.expose())),
-                ("Accept".to_string(), "application/json".to_string()),
-            ],
+            headers,
             body: body.map(|b| b.to_string().into_bytes()).unwrap_or_default(),
             content_type: if body.is_some() { "application/json".to_string() } else { String::new() },
             limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(30)), answer: ExpectedBody::Json { max: self.limits.web_answer_bytes as u64 } },
         };
-        let reply = self.transport.send(&call).map_err(|_| Words::new("azworkspace-cf-unreachable"))?;
-        self.read(&reply)
+        self.transport.send(&call).map_err(|_| Words::new("azworkspace-cf-unreachable"))
+    }
+
+    /// One call with a body that is not JSON (a form: the import of a zone file). Sent and not
+    /// read, as [`Cloudflare::send_raw`].
+    pub(crate) fn send_form(&self, method: Method, path: &str, content_type: &str, body: Vec<u8>) -> Outcome<HttpReply> {
+        let url = format!("{}{path}", self.endpoints.cloudflare_api);
+        if !self.endpoints.allows(&url) {
+            return Err(Words::new("azworkspace-cf-url-refused"));
+        }
+        let call = HttpCall {
+            method,
+            url,
+            headers: vec![("Authorization".to_string(), format!("Bearer {}", self.token.expose())), ("Accept".to_string(), "application/json".to_string())],
+            body,
+            content_type: content_type.to_string(),
+            limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(60)), answer: ExpectedBody::Json { max: self.limits.web_answer_bytes as u64 } },
+        };
+        self.transport.send(&call).map_err(|_| Words::new("azworkspace-cf-unreachable"))
+    }
+
+    /// `text` with the token blanked, for a message that comes from outside.
+    pub(crate) fn redact_secret(&self, text: &str) -> String {
+        crate::words::redact(text, &[self.token.expose()])
+    }
+
+    /// The caps this client reads with.
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// Reads an answer: the `success` flag, the first error, and the status codes that mean a
     /// refused token or a rate limit.
-    fn read(&self, reply: &HttpReply) -> Outcome<Value> {
+    pub(crate) fn read(&self, reply: &HttpReply) -> Outcome<Value> {
         let secret = [self.token.expose()];
         if reply.status == 429 {
             let wait = reply.header("retry-after").and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(30).min(3600);
@@ -370,7 +414,7 @@ impl<'a> Cloudflare<'a> {
 }
 
 /// An id Cloudflare made (32 hexadecimal digits); nothing else goes into a path.
-fn safe_id(id: &str) -> Outcome<&str> {
+pub(crate) fn safe_id(id: &str) -> Outcome<&str> {
     if !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         Ok(id)
     } else {
@@ -378,7 +422,7 @@ fn safe_id(id: &str) -> Outcome<&str> {
     }
 }
 
-fn zone_of(value: &Value) -> Option<Zone> {
+pub(crate) fn zone_of(value: &Value) -> Option<Zone> {
     Some(Zone {
         id: value.get("id")?.as_str()?.to_string(),
         name: value.get("name")?.as_str()?.to_ascii_lowercase(),
@@ -401,7 +445,7 @@ fn srv_content(value: &Value) -> Option<String> {
     Some(format!("{} {} {} {}", number("priority")?, number("weight")?, number("port")?, target))
 }
 
-fn record_of(value: &Value) -> Option<CfRecord> {
+pub(crate) fn record_of(value: &Value) -> Option<CfRecord> {
     let mut content = value.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
     // a service record may come with its fields in `data` and no `content`
     if content.is_empty() && value.get("type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("SRV")) {

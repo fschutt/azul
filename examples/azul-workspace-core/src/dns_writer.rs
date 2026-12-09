@@ -49,6 +49,9 @@ pub enum WriterKind {
     DomainConnect,
     /// Nothing was written; the user copies rows.
     Rows,
+    /// The app wrote through another provider's API with a key the user pasted (Porkbun, Gandi,
+    /// and the others of the `providers` module).
+    Provider,
 }
 
 /// What the user has to do next.

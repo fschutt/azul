@@ -1109,3 +1109,50 @@ azworkspace-mail-settings-bad = Die Mail-Einstellungen für das Team-Laufwerk k�
 # Die Ausnahme für einen Server (die Regel von azul-crypto)
 azworkspace-rule-peer = Nennen Sie den Server, für den der schwächere Austausch erlaubt ist.
 azworkspace-rule-refused = Die Ausnahme konnte nicht angelegt werden ({ $code }).
+
+
+# Follow-up lane: the Cloudflare Registrar (WS-22)
+azworkspace-reg-account-invalid = Diese Cloudflare-Kontonummer sieht nicht richtig aus.
+azworkspace-reg-already = Sie haben { $name } schon gekauft.
+azworkspace-reg-answer-unreadable = Cloudflare hat eine Antwort geschickt, die Azlin nicht lesen kann.
+azworkspace-reg-buy-button = { $name } für { $price } { $currency } kaufen
+azworkspace-reg-cap-changed = Die Grenze war { $was }. Jetzt ist sie { $now }.
+azworkspace-reg-cap-currency = „{ $currency }“ ist keine Währung. Die Grenzen gelten in USD.
+azworkspace-reg-confirm-mismatch = Was auf dem Bildschirm steht, ist nicht das, was Sie kaufen würden. Es wurde nichts gekauft. Sehen Sie { $name } noch einmal an.
+azworkspace-reg-confirm = Das belastet Ihr Cloudflare-Konto mit { $price } { $currency } für ein Jahr. Sie können es nicht rückgängig machen. Cloudflare erstattet nichts zurück.
+azworkspace-reg-confirm-premium = { $name } ist ein Premium-Name. Das belastet Ihr Cloudflare-Konto mit { $price } { $currency } für ein Jahr. Der Preis ist hoch. Sie können es nicht rückgängig machen. Cloudflare erstattet nichts zurück.
+azworkspace-reg-currency = Cloudflare nennt den Preis in { $currency }. Ihre Grenze gilt in { $cap_currency }. Es wurde nichts gekauft.
+azworkspace-reg-expired = { $name } ist am { $date } abgelaufen. Verlängern Sie den Namen jetzt bei Cloudflare.
+azworkspace-reg-expires-red = { $name } läuft am { $date } ab, in { $days } Tagen. Verlängern Sie den Namen bei Cloudflare.
+azworkspace-reg-expires-yellow = { $name } läuft am { $date } ab. Verlängern Sie den Namen bei Cloudflare.
+azworkspace-reg-journal-unreadable = Die Liste Ihrer Käufe lässt sich nicht lesen. Es wird nichts gekauft, bis Sie in Ihr Cloudflare-Konto gesehen haben.
+azworkspace-reg-journal-write = Die Liste Ihrer Käufe lässt sich nicht speichern. Es wurde nichts gekauft.
+azworkspace-reg-name-invalid = „{ $name }“ ist kein Name, den man kaufen kann.
+azworkspace-reg-no-agreement = Cloudflare möchte zuerst, dass Sie die Bedingungen annehmen. Tun Sie das in Ihrem Cloudflare-Konto. Es wurde nichts gekauft.
+azworkspace-reg-no-contact = Ihr Cloudflare-Konto hat keinen Kontakt für den Inhaber des Namens. Tragen Sie bei Cloudflare einen ein. Es wurde nichts gekauft.
+azworkspace-reg-no-funds = Ihr Cloudflare-Konto kann das nicht bezahlen. Es wurde nichts gekauft.
+azworkspace-reg-no-payment = Ihr Cloudflare-Konto hat keine Zahlungsart. Tragen Sie bei Cloudflare eine ein. Es wurde nichts gekauft.
+azworkspace-reg-no-price = Cloudflare hat keinen Preis für { $name } genannt. Es wurde nichts gekauft.
+azworkspace-reg-over-cap = { $price } { $currency } sind mehr als Ihre Grenze von { $cap } { $currency } für einen Namen. Es wurde nichts gekauft. Sie können die Grenze in den Einstellungen erhöhen.
+azworkspace-reg-over-day = Nach den { $spent } { $currency } des letzten Tages sind { $price } { $currency } mehr als Ihre Grenze von { $cap } { $currency } für einen Tag. Es wurde nichts gekauft.
+azworkspace-reg-pending = Ein Kauf von { $name } ist noch offen. Sehen Sie zuerst in Ihr Cloudflare-Konto.
+azworkspace-reg-poll-timeout = Cloudflare arbeitet noch an { $name }. Azlin sieht wieder nach, wenn Sie es öffnen.
+azworkspace-reg-premium-off = { $name } ist ein Premium-Name. Azlin verkauft solche Namen nicht. Öffnen Sie die Seite von Cloudflare.
+azworkspace-reg-state-action = Cloudflare braucht etwas von Ihnen für { $name }. Öffnen Sie Ihr Cloudflare-Konto.
+azworkspace-reg-state-blocked = Cloudflare hat den Kauf von { $name } angehalten. Öffnen Sie Ihr Cloudflare-Konto.
+azworkspace-reg-state-done = { $name } gehört Ihnen.
+azworkspace-reg-state-failed = Cloudflare konnte { $name } nicht eintragen ({ $code }): { $message }
+azworkspace-reg-state-progress = Cloudflare trägt { $name } ein.
+azworkspace-reg-state-unknown = Cloudflare hat keine Antwort für { $name }.
+azworkspace-reg-too-many = Fragen Sie höchstens { $max } Namen auf einmal ab.
+azworkspace-reg-unknown = Wir wissen noch nicht, ob der Kauf von { $name } geklappt hat. Sehen Sie in Ihr Cloudflare-Konto.
+azworkspace-reg-verdict-buy = Sie können ihn kaufen.
+azworkspace-reg-verdict-not-allowed = Nicht erlaubt.
+azworkspace-reg-verdict-not-api = Cloudflare kann diese Endung nicht über seine Schnittstelle verkaufen. Öffnen Sie die Seite von Cloudflare.
+azworkspace-reg-verdict-not-supported = Cloudflare verkauft diese Endung nicht.
+azworkspace-reg-verdict-premium = Premium: ein hoher Preis.
+azworkspace-reg-verdict-taken = Vergeben.
+azworkspace-reg-verdict-unknown = Nicht zu sagen.
+
+# Follow-up lane: the Cloudflare Registrar (WS-22), the key
+azworkspace-reg-token-denied = Cloudflare hat diesen Schlüssel zum Kaufen eines Namens nicht angenommen (Code { $code }). Der Schlüssel braucht das Recht, die Registrierstelle zu benutzen. Ein Schlüssel, der nur DNS ändert, kann nicht kaufen.
