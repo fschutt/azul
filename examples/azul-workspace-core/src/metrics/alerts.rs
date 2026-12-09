@@ -423,6 +423,10 @@ pub struct AlertLine {
 /// The place a metric's alert belongs to, by the first part of its name.
 #[must_use]
 pub fn area_of(metric: &str) -> &'static str {
+    // the names of the mail records are looked after on the Domains page
+    if metric == "mail.dns.drift" {
+        return "domains";
+    }
     match metric.split('.').next().unwrap_or("") {
         "server" | "pages" | "runner" => "servers",
         "mail" | "drive" => "mail",

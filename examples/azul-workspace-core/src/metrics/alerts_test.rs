@@ -354,7 +354,7 @@ fn the_rules_the_task_asks_for_are_there() {
 
 #[test]
 fn the_area_of_an_alert_follows_its_metric() {
-    for (metric, area) in [("server.cpu.pct", "servers"), ("pages.down", "servers"), ("runner.offline", "servers"), ("mail.queue.length", "mail"), ("drive.failed.files", "mail"), ("domain.expiry.days", "domains"), ("storage.used.pct", "settings"), ("workspace.members.count", "overview")] {
+    for (metric, area) in [("server.cpu.pct", "servers"), ("pages.down", "servers"), ("runner.offline", "servers"), ("mail.queue.length", "mail"), ("drive.failed.files", "mail"), ("domain.expiry.days", "domains"), ("mail.dns.drift", "domains"), ("storage.used.pct", "settings"), ("workspace.members.count", "overview")] {
         assert_eq!(area_of(metric), area, "{metric}");
     }
     assert_eq!(labels_text(&disk("a")), "mount=/,server=a");

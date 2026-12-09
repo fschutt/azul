@@ -1,12 +1,14 @@
 //! The sources, against a fake SSH and fake seams.
 
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+
+use azul_storage::transport::{HttpCall, HttpReply, Transport};
 
 use azlin_metrics::{host::MAIL_PORTS, Kind, Limits, Sample, Store};
 
 use super::{
     source::{collect_all, collect_parallel, with_label, Collected, Context, Gap, GapKind, Part, Source},
-    source_domains::{days_until, role_code, samples_of, DomainsSource, Expiry, NoExpiry},
+    source_domains::{days_until, role_code, samples_of, DomainsSource, Expiry, NoExpiry, RdapExpiry},
     source_drive::{self, DriveSource},
     source_mail::{self, MailSource},
     source_other::{NoPages, NoRunners, NoStorage, PageReading, PagesApi, PagesSource, RunnerReading, RunnersApi, RunnersSource, StorageApi, StorageReading, StorageSource, WorkspaceSource},
@@ -14,7 +16,7 @@ use super::{
     testkit::{ok, target, FakeSsh, Ports, NOW},
 };
 use crate::{
-    admin_model::{sample, Domain},
+    admin_model::sample,
     dns::{Kind as Dns, StaticDns},
     dns_records::{Expected, Need, Role, State},
     words::{Outcome, Words},
@@ -415,4 +417,44 @@ fn a_label_is_added_to_every_sample_and_replaces_one_of_the_same_name() {
     assert_eq!(Gap::not_available(Part::Mail, "mail:x", "queue", Words::new("k")).kind, GapKind::NotAvailable);
     assert_eq!(Part::ALL.len(), 8);
     assert_eq!(Part::Drive.words_key(), "azworkspace-part-drive");
+}
+
+struct Registry {
+    calls: AtomicUsize,
+    status: u16,
+}
+
+impl Transport for Registry {
+    fn send(&self, _call: &HttpCall) -> Result<HttpReply, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let body = r#"{"objectClassName":"domain","ldhName":"EXAMPLE.COM","events":[{"eventAction":"expiration","eventDate":"2027-05-02T10:11:12Z"}]}"#;
+        Ok(HttpReply { status: self.status, headers: Vec::new(), body: body.as_bytes().to_vec() })
+    }
+}
+
+#[test]
+fn the_registry_is_asked_once_and_its_answer_is_kept() {
+    let registry = Arc::new(Registry { calls: AtomicUsize::new(0), status: 200 });
+    let expiry = RdapExpiry::new(registry.clone());
+    assert_eq!(expiry.expires("Example.com"), Ok(Some("2027-05-02T10:11:12Z".to_string())));
+    assert_eq!(expiry.expires("example.com"), Ok(Some("2027-05-02T10:11:12Z".to_string())));
+    assert_eq!(registry.calls.load(Ordering::SeqCst), 1, "the second question is answered from what was kept");
+    // another name is another question
+    let _ = expiry.expires("example.net");
+    assert_eq!(registry.calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_registry_that_says_no_such_name_or_has_no_service_gives_no_date_and_a_failure_is_kept_for_a_short_while() {
+    let registry = Arc::new(Registry { calls: AtomicUsize::new(0), status: 404 });
+    let expiry = RdapExpiry::new(registry.clone());
+    assert_eq!(expiry.expires("example.com"), Ok(None));
+    // an ending with no service in the list is not asked at all
+    assert_eq!(expiry.expires("example.eu"), Ok(None));
+    assert_eq!(registry.calls.load(Ordering::SeqCst), 1);
+    let broken = Arc::new(Registry { calls: AtomicUsize::new(0), status: 500 });
+    let expiry = RdapExpiry::new(broken.clone());
+    assert!(expiry.expires("example.com").is_err());
+    assert!(expiry.expires("example.com").is_err());
+    assert_eq!(broken.calls.load(Ordering::SeqCst), 1, "a failed question is not asked again at once");
 }

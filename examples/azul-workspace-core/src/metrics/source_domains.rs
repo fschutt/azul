@@ -5,15 +5,22 @@
 //! seam. The expiry comes from the registry (RDAP) behind its own seam; a registry that has no
 //! service for the ending (`.eu`), or no answer, is a gap, not a zero.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use azlin_metrics::{Kind, Limits, Time};
+use azul_storage::transport::Transport;
 
 use crate::{
     admin_model::Domain,
     dns::DnsLookup,
     dns_records::{self, Expected, Need, Role, State},
+    limits::Limits as CoreLimits,
     metrics::source::{Collected, Context, Gap, Part, Source},
+    rdap::{Answer, Bootstrap, Rdap},
     words::Words,
 };
 
@@ -34,6 +41,60 @@ pub struct NoExpiry;
 impl Expiry for NoExpiry {
     fn expires(&self, _domain: &str) -> Result<Option<String>, Words> {
         Err(Words::new("azworkspace-gap-domain-expiry"))
+    }
+}
+
+/// How long the answer of the registry is kept before it is asked again: a name's end date does not
+/// change from one minute to the next, and a registry is asked at most a few times a day.
+pub const EXPIRY_KEEP: Duration = Duration::from_secs(12 * 3600);
+
+/// How long a failed question is not asked again.
+pub const EXPIRY_RETRY: Duration = Duration::from_secs(15 * 60);
+
+type Kept = BTreeMap<String, (Instant, Result<Option<String>, Words>)>;
+
+/// The registry's own service (RDAP), through the transport of the app. The answers are kept in
+/// this value, not anywhere global.
+pub struct RdapExpiry {
+    transport: Arc<dyn Transport>,
+    bootstrap: Bootstrap,
+    kept: Mutex<Kept>,
+}
+
+impl RdapExpiry {
+    /// An asker with the built-in list of services.
+    #[must_use]
+    pub fn new(transport: Arc<dyn Transport>) -> RdapExpiry {
+        RdapExpiry::with_bootstrap(transport, Bootstrap::builtin())
+    }
+
+    /// An asker with this list of services.
+    #[must_use]
+    pub fn with_bootstrap(transport: Arc<dyn Transport>, bootstrap: Bootstrap) -> RdapExpiry {
+        RdapExpiry { transport, bootstrap, kept: Mutex::new(BTreeMap::new()) }
+    }
+}
+
+impl Expiry for RdapExpiry {
+    fn expires(&self, domain: &str) -> Result<Option<String>, Words> {
+        let name = domain.trim().to_ascii_lowercase();
+        {
+            let kept = self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((at, answer)) = kept.get(&name) {
+                let keep = if answer.is_ok() { EXPIRY_KEEP } else { EXPIRY_RETRY };
+                if at.elapsed() < keep {
+                    return answer.clone();
+                }
+            }
+        }
+        let answer = match Rdap::new(&*self.transport, &self.bootstrap, CoreLimits::default()).domain(&name) {
+            Ok(Answer::Registered(registration)) => Ok(registration.expires),
+            // not registered, or no service for the ending: the registry has no date to give
+            Ok(Answer::NotRegistered | Answer::NoService) => Ok(None),
+            Err(why) => Err(why),
+        };
+        self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name, (Instant::now(), answer.clone()));
+        answer
     }
 }
 

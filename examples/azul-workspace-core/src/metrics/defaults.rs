@@ -2,7 +2,7 @@
 //! metrics. They are generated, never saved, and cannot be changed; "Duplicate" makes a copy the
 //! user owns. Every panel asks for a metric that a source gives (the tests check that).
 
-use azlin_metrics::{model::words_key, Agg, Filter, Query, Range};
+use azlin_metrics::{model::words_key, Agg, Query, Range};
 
 use crate::{
     checks::Level,
@@ -37,11 +37,6 @@ impl Panel {
 
     fn by(mut self, labels: &[&str]) -> Panel {
         self.query = self.query.by(labels);
-        self
-    }
-
-    fn only(mut self, key: &str, value: &str) -> Panel {
-        self.query = self.query.filter(Filter::Eq(key.to_string(), value.to_string()));
         self
     }
 

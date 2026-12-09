@@ -1,0 +1,226 @@
+//! The engine: what the app holds while it runs. The history (one store, kept in a ring file when
+//! the app has a folder for it), the alerts, the rules, and the gaps of the last look.
+//!
+//! The engine has no clock and no thread. The app (or a test) hands it the time and what the
+//! sources gave: [`Engine::record`] for a look, [`Engine::backfill`] for what a server's own timer
+//! wrote while the app was closed, [`Engine::judge`] for the alerts. The saved part of the alerts
+//! goes back to the workspace file with [`Engine::save_into`].
+
+use std::{collections::BTreeMap, path::Path};
+
+use azlin_metrics::{journal::Journal, query, store::Store, Answer, Limits, Query, Refusal, Time};
+
+use crate::{
+    metrics::{
+        alerts::{self, AlertLine, AlertState, Event, Rule},
+        saved::Monitor,
+        source::{Collected, Gap},
+        source_server::{self, Backfill, Sampler},
+    },
+    ssh::{SshTransport, Target},
+    words::Outcome,
+};
+
+/// The most refusals the engine keeps to show (one of each kind is enough to say what happened).
+pub const NOTES_MAX: usize = 16;
+
+/// What the app holds of the monitor.
+pub struct Engine {
+    journal: Option<Journal>,
+    loose: Store,
+    pub rules: Vec<Rule>,
+    pub alerts: AlertState,
+    /// The gaps of the newest look at the sources.
+    pub gaps: Vec<Gap>,
+    /// The gaps of the servers' own history timers (by server id).
+    pub sampler_gaps: BTreeMap<String, Gap>,
+    /// What the store cut or refused, one of each kind.
+    pub notes: Vec<Refusal>,
+    /// When the sources were looked at last (0: never).
+    pub looked_at: Time,
+    /// The newest time read from each server's timer.
+    pub read_until: BTreeMap<String, Time>,
+}
+
+impl Engine {
+    /// An engine whose history lives only in memory. The tiers come from the settings; the names of
+    /// a tier that was brought into its bounds are in the second part.
+    #[must_use]
+    pub fn in_memory(monitor: &Monitor) -> (Engine, Vec<&'static str>) {
+        let (retention, bounded) = monitor.settings.retention();
+        let engine = Engine {
+            journal: None,
+            loose: Store::new(Limits::default(), retention),
+            rules: monitor.rules(),
+            alerts: monitor.alerts.clone(),
+            gaps: Vec::new(),
+            sampler_gaps: BTreeMap::new(),
+            notes: Vec::new(),
+            looked_at: 0,
+            read_until: BTreeMap::new(),
+        };
+        (engine, bounded)
+    }
+
+    /// An engine whose history is kept in the ring file `path`. A file that is not fit is put aside
+    /// and the history starts again (the refusal says so in `notes`). A file written by a newer
+    /// version is left alone and the engine keeps its history in memory only.
+    #[must_use]
+    pub fn open(path: &Path, monitor: &Monitor) -> Engine {
+        let (mut engine, _) = Engine::in_memory(monitor);
+        let (retention, _) = monitor.settings.retention();
+        match Journal::open(path, &Limits::default(), retention) {
+            Ok((journal, notes)) => {
+                engine.journal = Some(journal);
+                for note in notes {
+                    engine.note(note);
+                }
+            }
+            Err(refusal) => engine.note(refusal),
+        }
+        engine
+    }
+
+    fn note(&mut self, refusal: Refusal) {
+        if self.notes.len() < NOTES_MAX && !self.notes.iter().any(|n| n.code() == refusal.code()) {
+            self.notes.push(refusal);
+        }
+    }
+
+    /// The history.
+    #[must_use]
+    pub fn store(&self) -> &Store {
+        self.journal.as_ref().map_or(&self.loose, |j| &j.store)
+    }
+
+    fn store_mut(&mut self) -> &mut Store {
+        match &mut self.journal {
+            Some(journal) => &mut journal.store,
+            None => &mut self.loose,
+        }
+    }
+
+    /// Whether the history is kept in a file.
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    /// Takes a look at the sources into the history, at `now`. The gaps of the look replace those of
+    /// the one before.
+    pub fn record(&mut self, collected: Collected, now: Time) {
+        let Collected { samples, gaps } = collected;
+        let refused = match &mut self.journal {
+            Some(journal) => journal.record(now, &samples),
+            None => samples.iter().filter_map(|s| self.loose.push(&s.key, s.kind, now, s.value).err()).collect(),
+        };
+        for refusal in refused {
+            self.note(refusal);
+        }
+        self.gaps = gaps;
+        self.looked_at = now;
+        self.keep_tidy(now);
+    }
+
+    /// Folds what is old into the tiers above it, and writes a snapshot of the file when one is due.
+    pub fn keep_tidy(&mut self, now: Time) {
+        let failed = match &mut self.journal {
+            Some(journal) => {
+                if journal.compaction_due(now) {
+                    journal.compact(now).err()
+                } else {
+                    None
+                }
+            }
+            None => {
+                if self.loose.needs_compaction(now) {
+                    self.loose.compact(now);
+                }
+                None
+            }
+        };
+        if let Some(refusal) = failed {
+            self.note(refusal);
+        }
+    }
+
+    /// Reads what the timer of `server` wrote since the last time this engine read it.
+    ///
+    /// # Errors
+    ///
+    /// The server could not be reached.
+    pub fn backfill(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str, now: Time) -> Outcome<Backfill> {
+        let since = self.read_until.get(server).copied().unwrap_or(0);
+        let report = source_server::backfill(ssh, target, server, self.store_mut(), since)?;
+        if report.newest > since {
+            self.read_until.insert(server.to_string(), report.newest);
+        }
+        match report.sampler {
+            Some(state) => self.set_sampler(server, state),
+            None => {
+                // the dump was readable: the timer wrote it. It may have stopped since.
+                let stale = report.newest > 0 && now.saturating_sub(report.newest) > crate::metrics::alerts::STALE_AFTER;
+                self.set_sampler(server, if stale { Sampler::Stale } else { Sampler::Ok });
+            }
+        }
+        Ok(report)
+    }
+
+    /// Asks the server whether its timer is alive.
+    ///
+    /// # Errors
+    ///
+    /// The server could not be reached.
+    pub fn check_sampler(&mut self, ssh: &dyn SshTransport, target: &Target, server: &str) -> Outcome<Sampler> {
+        let output = ssh.run(target, &source_server::check_script(), source_server::LOOK_TIMEOUT)?;
+        let state = source_server::parse_check(&output.stdout);
+        self.set_sampler(server, state);
+        Ok(state)
+    }
+
+    fn set_sampler(&mut self, server: &str, state: Sampler) {
+        match source_server::sampler_gap(server, state) {
+            Some(gap) => {
+                self.sampler_gaps.insert(server.to_string(), gap);
+            }
+            None => {
+                self.sampler_gaps.remove(server);
+            }
+        }
+    }
+
+    /// Every gap: those of the sources, then those of the timers.
+    #[must_use]
+    pub fn all_gaps(&self) -> Vec<&Gap> {
+        self.gaps.iter().chain(self.sampler_gaps.values()).collect()
+    }
+
+    /// Judges the alerts at `now`. What changed is returned: the app tells the user of what wants it.
+    pub fn judge(&mut self, now: Time) -> Vec<Event> {
+        let (next, events) = alerts::evaluate(self.store(), &self.rules, &self.alerts, now);
+        self.alerts = next;
+        events
+    }
+
+    /// The lines of the check list for the alerts that fire now.
+    #[must_use]
+    pub fn lines(&self, now: Time, name_of: &dyn Fn(&str, &str) -> Option<String>) -> Vec<AlertLine> {
+        alerts::lines(&self.alerts, &self.rules, now, name_of)
+    }
+
+    /// Runs a query against the history.
+    #[must_use]
+    pub fn answer(&self, query: &Query, now: Time) -> Answer {
+        query::run(self.store(), query, now)
+    }
+
+    /// Takes the rules from the workspace file again (the user turned one on or off).
+    pub fn set_rules(&mut self, monitor: &Monitor) {
+        self.rules = monitor.rules();
+    }
+
+    /// Puts what the file keeps of the alerts back into `monitor`.
+    pub fn save_into(&self, monitor: &mut Monitor) {
+        monitor.alerts = self.alerts.clone();
+    }
+}

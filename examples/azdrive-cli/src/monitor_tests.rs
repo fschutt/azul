@@ -135,7 +135,7 @@ fn check_says_none_ok_or_stale() {
     let none = execute(&check, &parts(&clock, PRINTED));
     assert_eq!((none.code, none.stdout.contains("STATE=none")), (2, true), "{}", none.stdout);
     let sample = command(&format!("sample --state {} --spool {}", state.display(), dir.join("nothing").display()));
-    execute(&sample, &parts(&clock, PRINTED));
+    let _ = execute(&sample, &parts(&clock, PRINTED));
     let ok = execute(&check, &parts(&clock, PRINTED));
     assert_eq!(ok.code, 0, "{}", ok.stdout);
     assert!(ok.stdout.contains("STATE=ok\n") && ok.stdout.contains("RING=1\n") && ok.stdout.contains(&format!("NEWEST={NOW}\n")));
@@ -287,7 +287,7 @@ fn a_snapshot_is_written_when_old_points_are_there() {
     let state = dir.join("state");
     let clock = FixedClock::new(NOW);
     let sample = command(&format!("sample --state {} --spool {}", state.display(), dir.join("none").display()));
-    execute(&sample, &parts(&clock, PRINTED));
+    let _ = execute(&sample, &parts(&clock, PRINTED));
     let first = fs::metadata(state.join(FILE_NAME)).unwrap().len();
     // three days later the first point is older than the raw tier: a snapshot folds it
     clock.set(NOW + 3 * 86_400);

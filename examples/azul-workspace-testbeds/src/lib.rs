@@ -23,6 +23,9 @@
 //! | [`buyvm_sim`] | the public order pages of BuyVM (`my.frantech.ca`), with the stock of each plan, a challenge page, a refusal and the real page of New York of 2026-12-09 |
 //! | [`smtp_relay_sim`] | an SMTP relay on the loopback: the greeting, the list of EHLO, the login, the mail dialogue, a login that is refused or delayed, a recipient that is deferred or refused, a port where nothing listens |
 //! | [`faults`] | a network that loses calls on purpose: never arrived, or handled and the answer lost |
+//! | [`host_sim`] | a Linux machine: `/proc`, `df`, `systemctl`, `ss` and the journal as the monitor's script reads them, with a clock and counters that grow |
+//! | `server_sim` (tests only) | a server behind the SSH seam: the machine, the mail server's queue and certificate, the mail to the drive, and the REAL `azdrive monitor` timer writing a real ring file |
+//! | [`workload_sim`] | scripted stand-ins for the pages, the runners and the storage account, which have no model yet |
 
 pub mod browser;
 pub mod buyvm_sim;
@@ -33,6 +36,7 @@ pub mod dc_sim;
 pub mod dns_server;
 pub mod faults;
 pub mod handler_site;
+pub mod host_sim;
 pub mod lab;
 pub mod loopback;
 pub mod move_dns_sim;
@@ -43,6 +47,11 @@ pub mod smtp_relay_sim;
 pub mod socket_site;
 pub mod stack;
 pub mod vm_sim;
+pub mod workload_sim;
+
+// the server simulator runs the real `azdrive monitor` code, which only the tests link
+#[cfg(test)]
+pub mod server_sim;
 
 #[cfg(test)]
 mod agent_ssh_tests;
@@ -63,6 +72,8 @@ mod dns_server_tests;
 #[cfg(test)]
 mod dns_srv_tests;
 #[cfg(test)]
+mod host_sim_test;
+#[cfg(test)]
 mod loopback_tests;
 #[cfg(test)]
 mod mail_files_tests;
@@ -72,6 +83,10 @@ mod port25_tests;
 mod reputation_tests;
 #[cfg(test)]
 mod russh_loopback_tests;
+#[cfg(test)]
+mod monitor_e2e_test;
+#[cfg(test)]
+mod server_sim_test;
 #[cfg(test)]
 mod stack_tests;
 #[cfg(test)]

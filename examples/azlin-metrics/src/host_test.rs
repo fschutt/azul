@@ -224,3 +224,19 @@ fn the_number_of_disks_is_capped() {
     }
     assert_eq!(host::df(&text).len(), host::MOUNTS_MAX);
 }
+
+#[test]
+fn an_output_of_nothing_but_markers_is_read_in_bounded_time_and_gives_no_part_that_is_not_closed() {
+    let noise = "AZ-BEGIN x\n".repeat(300_000);
+    let started = std::time::Instant::now();
+    let parts = host::sections(&noise);
+    assert!(parts.is_empty(), "no marker is closed");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    assert!(host::parse(&noise, &Options { mail: true }, &Limits::default()).is_empty());
+    // closed parts still read when the noise comes after them
+    let text = format!("AZ-BEGIN loadavg\n0.5 0.4 0.3 1/2 3\nAZ-END loadavg\n{noise}");
+    assert_eq!(host::sections(&text).get("loadavg").map(|s| s.trim()), Some("0.5 0.4 0.3 1/2 3"));
+    // and an output longer than the cap is cut, not read to its end
+    let long = format!("{}AZ-BEGIN uptime\n5.0 1.0\nAZ-END uptime\n", " ".repeat(host::OUTPUT_MAX));
+    assert!(host::sections(&long).is_empty());
+}

@@ -16,6 +16,7 @@
 //! | [`alerts`] | rules, the state machine, silences, the history, and the lines for the check list |
 //! | [`rules`] | the rules that ship |
 //! | [`saved`] | what the workspace file keeps, and the edits of dashboards |
+//! | [`engine`] | what the app holds: the history in its file, the alerts, the gaps; record, backfill, judge |
 //! | [`export`] | CSV of one panel, a dashboard as JSON and back |
 //! | [`words`] | the words of the refusals of the store |
 //!
@@ -26,6 +27,7 @@
 pub mod alerts;
 pub mod dashboard;
 pub mod defaults;
+pub mod engine;
 pub mod export;
 pub mod num;
 pub mod rules;

@@ -65,12 +65,26 @@ fn find_marker(text: &str, marker: &str) -> Option<usize> {
     text.match_indices(marker).map(|(at, _)| at).find(|at| matches!(text[at + marker.len()..].chars().next(), None | Some('\n' | '\r')))
 }
 
+/// The most bytes of an output that are read.
+pub const OUTPUT_MAX: usize = 1024 * 1024;
+
+/// The most parts of an output that are looked for. The script has fourteen; a text with more
+/// markers than this is noise, and looking for the end of each marker would take the time of
+/// the square of its length.
+pub const SECTIONS_MAX: usize = 64;
+
 /// The parts of the script's output, by name.
 #[must_use]
 pub fn sections(output: &str) -> BTreeMap<&str, &str> {
     let mut out = BTreeMap::new();
+    let output = &output[..output.floor_char_boundary(OUTPUT_MAX)];
     let mut rest = output;
+    let mut tries = 0;
     while let Some(start) = rest.find("AZ-BEGIN ") {
+        tries += 1;
+        if tries > SECTIONS_MAX {
+            break;
+        }
         let after = &rest[start + "AZ-BEGIN ".len()..];
         let Some(line_end) = after.find('\n') else { break };
         let name = after[..line_end].trim();
