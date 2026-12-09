@@ -1,0 +1,52 @@
+//! What Azlin Workspace does for a company, without azul types: the app shows it, a headless
+//! process can run it.
+//!
+//! | module | what it holds |
+//! |---|---|
+//! | [`words`] | a problem or a line to show, as a localization key and its arguments |
+//! | [`limits`] | the realistic caps of every input, with one place to override them |
+//! | [`dns`] | DNS lookups through the `microdns` crate, behind the [`dns::DnsLookup`] seam |
+//! | [`dns_records`] | the records a domain has to hold, and the check that they are there |
+//! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
+//! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
+//! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
+//! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
+//! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
+//! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
+//!
+//! No global state: every owner is a struct. No network and no server in the unit tests: each
+//! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
+//! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
+//! saved data.
+
+pub mod admin_model;
+pub mod dns;
+pub mod dns_records;
+pub mod domain_connect;
+pub mod limits;
+pub mod ssh;
+pub mod ssh_keys;
+pub mod stalwart_plan;
+pub mod stalwart_ssh;
+pub mod words;
+
+#[cfg(test)]
+mod admin_tests;
+#[cfg(test)]
+mod dns_records_tests;
+#[cfg(test)]
+mod dns_tests;
+#[cfg(test)]
+mod domain_connect_tests;
+#[cfg(test)]
+mod limits_tests;
+#[cfg(test)]
+mod ssh_keys_tests;
+#[cfg(test)]
+mod ssh_tests;
+#[cfg(test)]
+mod stalwart_plan_tests;
+#[cfg(test)]
+mod stalwart_ssh_tests;
+#[cfg(test)]
+mod words_tests;
