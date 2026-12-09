@@ -16,7 +16,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::Duration,
 };
@@ -276,6 +276,74 @@ fn openssl_date(seconds: u64) -> String {
 /// The password the sample server makes for a mailbox.
 pub(crate) const SAMPLE_PASSWORD: &str = "valve-ocean-31-quiet";
 
+/// What the sample server says about the copy of mail to the storage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SyncSample {
+    /// The copy program runs: some mail is copied, some is waiting to be deleted, and the first
+    /// mailbox had 4,812 old messages before the copy began.
+    #[default]
+    Running,
+    /// The copy program is not on the server.
+    Missing,
+}
+
+/// What `azlin-deliver status --json` and `journal` print on the sample server, as the read script
+/// has them: the status of the program (two mailboxes) and the last lines of its log, oldest first.
+/// `held` are the addresses whose deleting was stopped.
+fn sample_sync(now: u64, held: &[String]) -> String {
+    use azlin_deliver::{
+        journal::{Counts, Event, Step},
+        rules::{mailbox_id, Backlog},
+        status::{MailboxStatus, Status},
+    };
+    let mut status = Status::new(now, now.saturating_sub(7_200), 4242);
+    status.drop_suite = Some(1);
+    status.spool_cap_bytes = 1 << 30;
+    status.spool_files = 2;
+    status.spool_bytes = 180_000;
+    let people = azworkspace_core::admin_model::sample().people;
+    for (i, person) in people.iter().enumerate() {
+        let address = person.address();
+        let first = i == 0;
+        status.mailboxes.push(MailboxStatus {
+            id: mailbox_id(&address),
+            held: held.contains(&address),
+            address,
+            delete_after_sync: true,
+            delay_seconds: 86_400,
+            backlog: Backlog::Undecided,
+            counts: if first {
+                Counts { seen: 0, sealed: 2, verified: 12, deleted: 140, kept: 0, skipped: 1, failed: 0 }
+            } else {
+                Counts { seen: 0, sealed: 0, verified: 3, deleted: 41, kept: 0, skipped: 0, failed: 0 }
+            },
+            jmap: "ok".to_string(),
+            next_delete_at: Some(now + 3_600),
+            oldest_unverified_age: None,
+            backlog_done: true,
+            backlog_total: if first { 4_812 } else { 0 },
+            last_error: None,
+        });
+    }
+    let anna = people.first().map(|p| mailbox_id(&p.address())).unwrap_or_default();
+    let events = [
+        Event::new(now.saturating_sub(90_000), &anna, Step::Deleted).email("e0").hash("5c0d9e71"),
+        Event::new(now.saturating_sub(200), &anna, Step::Seen).email("e1").hash("b07e55d2"),
+        Event::new(now.saturating_sub(199), &anna, Step::Sealed).email("e1").hash("b07e55d2").object("n1"),
+        Event::new(now.saturating_sub(190), &anna, Step::Verified).email("e2").hash("9f3a1c04"),
+        Event::new(now.saturating_sub(120), &anna, Step::Verified).email("e1").hash("b07e55d2"),
+    ];
+    let mut text = String::from("AZ-SYNC=ok\nAZ-STATUS-BEGIN\n");
+    text.push_str(&serde_json::json!({ "deliver": status, "azdrive": null }).to_string());
+    text.push_str("\nAZ-STATUS-END\nAZ-JOURNAL-BEGIN\n");
+    for event in &events {
+        text.push_str(&serde_json::to_string(event).unwrap_or_default());
+        text.push('\n');
+    }
+    text.push_str("AZ-JOURNAL-END\n");
+    text
+}
+
 /// A server that shows one host key and answers the few scripts a sample run needs: the versions,
 /// the look at the running server, the list of its domains, a mailbox with a password the server
 /// makes, and the plan that has it ask for its certificate. Any other script is not answered (a
@@ -284,9 +352,18 @@ pub(crate) const SAMPLE_PASSWORD: &str = "valve-ocean-31-quiet";
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh {
     certified: Arc<AtomicBool>,
+    /// What the server says about the copy of mail to the storage.
+    sync: SyncSample,
+    /// The addresses whose deleting was stopped.
+    held: Arc<Mutex<Vec<String>>>,
 }
 
 impl SampleSsh {
+    /// A sample server that says `sync` about the copy of mail to the storage.
+    pub(crate) fn with_sync(sync: SyncSample) -> SampleSsh {
+        SampleSsh { sync, ..SampleSsh::default() }
+    }
+
     /// What the look at the running server prints.
     fn health(&self) -> String {
         let mut text = String::from("SERVICE=active\nREADY=200\nVERSION=Stalwart Mail Server 1.2.4\n");
@@ -326,6 +403,26 @@ impl SshTransport for SampleSsh {
         }
         if script.contains("make_secret") {
             return said(format!("AZ-SECRET={SAMPLE_PASSWORD}\nAZ-STATE=changed\n"));
+        }
+        if script.contains("AZ-SYNC=") {
+            let held = self.held.lock().map(|h| h.clone()).unwrap_or_default();
+            return said(match self.sync {
+                SyncSample::Running => sample_sync(azul_appkit::update::unix_now(), &held),
+                SyncSample::Missing => "AZ-SYNC=missing\n".to_string(),
+            });
+        }
+        if script.contains("AZLIN_SYNC_RULES") {
+            return said("AZ-STATE=changed\n".to_string());
+        }
+        if script.contains(" hold --mailbox ") || script.contains(" release --mailbox ") {
+            let address = script.split("--mailbox '").nth(1).and_then(|rest| rest.split('\'').next()).unwrap_or_default().to_string();
+            if let Ok(mut held) = self.held.lock() {
+                held.retain(|a| *a != address);
+                if script.contains(" hold --mailbox ") {
+                    held.push(address);
+                }
+            }
+            return said("HOLD=ok\n".to_string());
         }
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
     }

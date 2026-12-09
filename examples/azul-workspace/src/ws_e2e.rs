@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 58] = [
+pub(crate) static SCENES: [&str; 62] = [
     "overview",
     "servers",
     "server-detail",
@@ -67,6 +67,10 @@ pub(crate) static SCENES: [&str; 58] = [
     "mail-people",
     "mail-setup",
     "mail-health",
+    "mail-sync",
+    "mail-sync-backlog",
+    "mail-sync-none",
+    "mail-sync-missing",
     "updates-apps",
     "updates-channel",
     "settings-storage",
@@ -150,6 +154,7 @@ fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.versions.clear();
     ws.releases = crate::ws::Releases::default();
     ws.versions_at = 0;
+    ws.sync = crate::ws_sync::SyncState::default();
     ws.busy = None;
     ws.running = 0;
     ws.notice = None;
@@ -178,6 +183,34 @@ fn press(ws: &mut Ws, act: Act) {
         queue.extend(next.jobs);
     }
     ws.busy = None;
+}
+
+/// The Sync tab of Mail: the copy of mail to the storage. `mail-sync-none`: no storage was chosen
+/// ("not set up yet"); `mail-sync-missing`: a storage is linked and the copy program is not on the
+/// server; `mail-sync-backlog`: the program counted 4,812 old messages and waits for the choice;
+/// `mail-sync`: the same after the choice (copy and keep).
+fn sync_page(ws: &mut Ws, name: &str) {
+    reset(ws, admin_model::sample());
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.key = Some(made_key());
+    }
+    if name != "mail-sync-none" {
+        ws.workspace.onboarding.storage = admin_model::StorageAnswer { skipped: false, server: "storage.azlin.io".to_string(), drive: "team-drive".to_string() };
+    }
+    if name == "mail-sync-missing" {
+        ws.services.ssh = std::sync::Arc::new(ws_fakes::SampleSsh::with_sync(ws_fakes::SyncSample::Missing));
+    }
+    ws.open_section(Section::Mail);
+    ws.tab = 3;
+    if name == "mail-sync-none" {
+        return;
+    }
+    press(ws, Act::Sync(crate::ws_sync::SyncAct::Look));
+    if name == "mail-sync" {
+        let anna = ws.workspace.people.first().map(|p| p.address()).unwrap_or_default();
+        press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_files::Backlog::Copy)));
+        ws.notice = None;
+    }
 }
 
 /// The names page of the sample domain, whose lines are all found, with the card of the
@@ -540,6 +573,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.open_section(Section::Mail);
             ws.tab = 1;
         }
+        "mail-sync" | "mail-sync-backlog" | "mail-sync-none" | "mail-sync-missing" => sync_page(ws, name),
         "mail-health" => {
             with_trouble(ws);
             let server = ws.workspace.servers.first().map(|s| s.id.clone()).unwrap_or_default();
@@ -715,6 +749,8 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         },
         "names_checked": ws.onboard.picker.names.len(),
         "versions_looked": ws.versions.len(),
+        "sync_looked": ws.sync.looks.len(),
+        "sync_settings": ws.sync.settings.len(),
         "newest_known": ws.releases.cache.as_ref().and_then(|c| c.newest.as_ref()).map(|n| n.tag.clone()),
         "sample_dns": ws.services.sample_dns,
     })

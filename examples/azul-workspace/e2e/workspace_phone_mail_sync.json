@@ -1,0 +1,337 @@
+[
+  {
+    "name": "azworkspace_phone_mail_sync",
+    "description": "The Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): the copy of mail to the storage. With no storage the page is calm and says the mail stays on the server only, with Add storage. With a storage but no copy program on the server it says so. With the program running: per mailbox the setting to delete the copy on the server once it is safe in the storage with the wait before deleting and Stop deleting, the choice for the old mail the program found (asked once), what was copied, checked, deleted and kept, and the last lines of the log with Copy the log. Then the same page after the choice for the old mail.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sync-none"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sync"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-none"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-add-storage"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-sync-progress"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-sync-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your mail stays on your server only."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "mail"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "sync"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Not set up yet: the mail stays on the server only, and Add storage"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sync-missing"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-missing"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-sync-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-sync-progress"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "is not installed on this server"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A storage is linked and the copy program is not on the server yet: the page says so and touches nothing"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sync-backlog"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-0-on"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-0-off"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-0-wait-86400"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-0-stop"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-old-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-old-0-keep"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-old-0-delete"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-progress"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-count-copying"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-count-waiting"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-count-deleted"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-count-kept"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-log"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-log-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-export"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Delete the copy on the server after it is safe in your storage"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "before the copy began"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sync_looked",
+        "equals": 1
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sync_settings",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT The program runs: the setting of each mailbox, the choice for the old mail, the counts and the log"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-sync"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sync-old-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-sync-old-0-keep"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "old messages are copied and stay on the server"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sync_settings",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT The old mail was decided (copy and keep): the choice is gone and the page says what happens to it"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

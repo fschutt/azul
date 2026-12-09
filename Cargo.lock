@@ -439,6 +439,7 @@ dependencies = [
 name = "AzWorkspace"
 version = "0.1.0"
 dependencies = [
+ "azlin-deliver",
  "azul-appkit",
  "azul-dll",
  "azul-storage",

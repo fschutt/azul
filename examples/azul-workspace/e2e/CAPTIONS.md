@@ -100,6 +100,15 @@ The certificate of the mail server on a desktop window (1280 x 800, flora): on t
 2. The server was told to ask: the card says it takes a minute or two and offers Look again
 3. The look found a real certificate: the card says it is valid
 
+## workspace_desktop_mail_sync
+
+The Sync tab of Mail on a desktop window (1280 x 800, flora): the copy of mail to the storage. With no storage the page is calm and says the mail stays on the server only, with Add storage. With a storage but no copy program on the server it says so. With the program running: per mailbox the setting to delete the copy on the server once it is safe in the storage with the wait before deleting and Stop deleting, the choice for the old mail the program found (asked once), what was copied, checked, deleted and kept, and the last lines of the log with Copy the log. Then the same page after the choice for the old mail.
+
+1. Not set up yet: the mail stays on the server only, and Add storage
+2. A storage is linked and the copy program is not on the server yet: the page says so and touches nothing
+3. The program runs: the setting of each mailbox, the choice for the old mail, the counts and the log
+4. The old mail was decided (copy and keep): the choice is gone and the page says what happens to it
+
 ## workspace_desktop_first_setup
 
 The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
@@ -216,6 +225,15 @@ The certificate of the mail server on the phone's layout (Pixel 8, 412 x 915, fl
 1. The lines are there: the card offers Get the certificate
 2. The server was told to ask: the card says it takes a minute or two and offers Look again
 3. The look found a real certificate: the card says it is valid
+
+## workspace_phone_mail_sync
+
+The Sync tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): the copy of mail to the storage. With no storage the page is calm and says the mail stays on the server only, with Add storage. With a storage but no copy program on the server it says so. With the program running: per mailbox the setting to delete the copy on the server once it is safe in the storage with the wait before deleting and Stop deleting, the choice for the old mail the program found (asked once), what was copied, checked, deleted and kept, and the last lines of the log with Copy the log. Then the same page after the choice for the old mail.
+
+1. Not set up yet: the mail stays on the server only, and Add storage
+2. A storage is linked and the copy program is not on the server yet: the page says so and touches nothing
+3. The program runs: the setting of each mailbox, the choice for the old mail, the counts and the log
+4. The old mail was decided (copy and keep): the choice is gone and the page says what happens to it
 
 ## workspace_phone_first_setup
 

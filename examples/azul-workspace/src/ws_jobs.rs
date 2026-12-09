@@ -95,6 +95,8 @@ pub(crate) enum WsJob {
     Releases { previous: Option<ReleaseCache>, store: Option<PathBuf>, services: Services },
     /// Read the versions and the system state on a server (nothing is changed).
     Facts { server: String, target: Target, domain: String, services: Services },
+    /// Work of the Sync tab of Mail: look at the copy program, write its rule, stop its deleting.
+    Sync(Box<crate::ws_sync::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -126,6 +128,7 @@ impl WsJob {
             WsJob::MakeMailbox { .. } => "make-mailbox",
             WsJob::Releases { .. } => "releases",
             WsJob::Facts { .. } => "facts",
+            WsJob::Sync(_) => "sync",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
         }
@@ -179,6 +182,8 @@ pub(crate) enum WsResult {
     Released { refresh: Box<Refresh> },
     /// What a server said about its versions and its system.
     Facts { server: String, result: Result<Box<ServerFacts>, Words>, at: u64 },
+    /// What the work of the Sync tab found.
+    Sync(Box<crate::ws_sync::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -531,6 +536,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
             let result = read_facts(&services, &target, &domain, limits).map(Box::new);
             WsResult::Facts { server, result, at: now() }
         }
+        WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, limits))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -764,6 +770,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
             Next::nothing()
         }
+        WsResult::Sync(answer) => crate::ws_sync::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()

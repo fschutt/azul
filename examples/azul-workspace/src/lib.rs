@@ -52,6 +52,7 @@ mod ws_picker;
 mod ws_servers;
 mod ws_settings;
 mod ws_sheet;
+mod ws_sync;
 mod ws_updates;
 mod ws_versions;
 

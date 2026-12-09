@@ -219,6 +219,9 @@ extern "C" fn on_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Upd
         // the tab looks again when it is opened
         m.ws.versions_at = 0;
     }
+    if m.ws.view() == View::Sync {
+        m.ws.sync.at = 0;
+    }
     println!("AZWORKSPACE_TAB {} {}", m.ws.section.name(), m.ws.tab);
     Update::RefreshDom
 }
@@ -234,6 +237,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Versions => crate::ws_versions::page(m, app),
         View::Domains | View::Names => crate::ws_domains::page(m, app, lines),
         View::Mailboxes | View::Setup | View::Health => crate::ws_mail::page(m, app, lines),
+        View::Sync => crate::ws_sync::page(m, app),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),
         View::Storage | View::Services | View::Language => crate::ws_settings::page(m, app),
     };

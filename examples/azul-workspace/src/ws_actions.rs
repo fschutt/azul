@@ -101,6 +101,8 @@ pub(crate) enum Act {
     MakeMailbox(String),
     /// Runs a fix on this server.
     ServerFix(String, Fix),
+    /// A button of the Sync tab of Mail.
+    Sync(crate::ws_sync::SyncAct),
     // ---- the first setup ----
     Next,
     Back,
@@ -170,7 +172,7 @@ pub(crate) fn current_domain(ws: &Ws) -> Option<String> {
     ws.domain_open.clone().or_else(|| ws.workspace.domains.first().map(|d| d.name.clone()))
 }
 
-fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) {
+pub(crate) fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) {
     ws.running += 1;
     ws.busy = Some(Busy { words: Words::new(words) });
     out.push(Effect::Job(Box::new(job)));
@@ -495,6 +497,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::CloseSheet => ws.sheet = Sheet::None,
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
+        Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -932,8 +935,8 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    let (due, health, waiting, versions) = match app.downcast_ref::<Manager>() {
-        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now()), ws_picker::wait_due(&m.ws, now()), versions_due(&m.ws, now())),
+    let (due, health, waiting, versions, sync) = match app.downcast_ref::<Manager>() {
+        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now()), ws_picker::wait_due(&m.ws, now()), versions_due(&m.ws, now()), crate::ws_sync::due(&m.ws, now())),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
     if waiting.is_some() {
@@ -950,6 +953,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if versions {
         let _updated = run(app, &mut info.callback_info, Act::LookVersions);
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if sync {
+        let _updated = run(app, &mut info.callback_info, Act::Sync(crate::ws_sync::SyncAct::Look));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     TimerCallbackReturn::continue_unchanged()

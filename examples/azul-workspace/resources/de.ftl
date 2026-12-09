@@ -984,3 +984,90 @@ azworkspace-ob-signin-server = Mail-Server
 azworkspace-ob-signin-imap = Port für eingehende Mails (IMAP)
 azworkspace-ob-signin-smtp = Port für ausgehende Mails (SMTP)
 azworkspace-ob-signin-password = Das Passwort ist das, das einmal gezeigt wurde. Ist es verloren, legen Sie unter Mail ein neues an.
+
+## Mail im Speicher sichern (der Reiter Abgleich unter Mail)
+azworkspace-view-sync = Abgleich
+azworkspace-busy-sync = Die Kopie Ihrer E-Mails wird angesehen
+azworkspace-busy-sync-write = Der Server wird informiert
+azworkspace-sync-saved = Der Server hat die neue Regel.
+azworkspace-sync-held-now = Das Löschen ist angehalten.
+azworkspace-sync-released-now = Das Löschen geht weiter.
+azworkspace-sync-needs-server = Es gibt noch keinen Server, dem das mitgeteilt werden kann. Richten Sie zuerst Ihren Server ein.
+azworkspace-sync-log-empty = Im Protokoll steht noch nichts.
+azworkspace-sync-exported = Das Protokoll wurde kopiert.
+azworkspace-sync-write-failed = Der Server hat die Regel nicht angenommen. Es wurde nichts geändert.
+azworkspace-sync-read-failed = Der Server hat nicht geantwortet.
+azworkspace-sync-nothing = Es gibt noch kein Postfach, das kopiert werden kann.
+azworkspace-sync-nothing-note = Legen Sie zuerst unter Postfächer ein Postfach an. Danach beginnt die Kopie.
+azworkspace-sync-none-title = Noch nicht eingerichtet
+azworkspace-sync-none-lead = Ihre E-Mails bleiben nur auf Ihrem Server. Geht der Server verloren, gehen auch die E-Mails verloren. Fügen Sie Speicher hinzu, um eine sichere Kopie zu behalten.
+azworkspace-sync-add-storage = Speicher hinzufügen
+azworkspace-sync-none-note = Sonst ändert sich nichts. Ihre E-Mail funktioniert wie bisher.
+azworkspace-sync-not-looked = Der Server wurde noch nicht gefragt. Drücken Sie Jetzt prüfen.
+azworkspace-sync-missing-title = Das Kopierprogramm ist nicht auf dem Server
+azworkspace-sync-missing = Das Programm, das Ihre E-Mails in Ihren Speicher kopiert, ist auf diesem Server nicht installiert.
+azworkspace-sync-missing-note = Es wird zusammen mit der Verbindung zum Speicher installiert. Ihre E-Mails bleiben unberührt.
+azworkspace-sync-idle-title = Wartet auf die Verbindung zum Speicher
+azworkspace-sync-idle = Das Kopierprogramm ist installiert und noch nicht gestartet. Es startet, sobald die Verbindung zum Speicher auf den Server geschrieben ist.
+azworkspace-sync-setting-title = Die Kopie auf dem Server löschen, sobald sie in Ihrem Speicher sicher ist
+azworkspace-sync-setting-lead = Der Server behält dann keine alten E-Mails. Ein Mailprogramm, das mit dem Server spricht (IMAP), sieht nur, was noch da ist. Ihre E-Mails bleiben in Ihrem Speicher. Eine Nachricht wird erst gelöscht, wenn Ihr Speicher sie hat und sie zurückgelesen und geprüft wurde.
+azworkspace-sync-on = An
+azworkspace-sync-off = Aus
+azworkspace-sync-wait-label = Vor dem Löschen warten
+azworkspace-sync-delay-none = Nicht warten
+azworkspace-sync-delay-hour = 1 Stunde
+azworkspace-sync-delay-day = 24 Stunden
+azworkspace-sync-delay-week = 7 Tage
+azworkspace-sync-delay-month = 30 Tage
+azworkspace-sync-held = Das Löschen ist angehalten. Es wird nichts gelöscht, bis Sie fortfahren.
+azworkspace-sync-go-on = Mit dem Löschen fortfahren
+azworkspace-sync-stop = Löschen anhalten
+azworkspace-sync-old-title = Alte E-Mails auf dem Server
+azworkspace-sync-old-lead = { $count ->
+    [one] Eine Nachricht lag schon auf dem Server, bevor die Kopie begann. Was soll damit geschehen?
+   *[other] { $count } Nachrichten lagen schon auf dem Server, bevor die Kopie begann. Was soll damit geschehen?
+}
+azworkspace-sync-old-keep = Kopieren und auf dem Server behalten
+azworkspace-sync-old-delete = Kopieren, dann jede vom Server löschen, nachdem sie geprüft wurde
+azworkspace-sync-old-needs-delete = Schalten Sie zuerst das Löschen ein.
+azworkspace-sync-old-note = Das wird nur einmal gefragt. Neue E-Mails folgen der Einstellung oben.
+azworkspace-sync-old-kept = { $count ->
+    [one] Eine alte Nachricht wird kopiert und bleibt auf dem Server.
+   *[other] { $count } alte Nachrichten werden kopiert und bleiben auf dem Server.
+}
+azworkspace-sync-old-deleted = { $count ->
+    [one] Eine alte Nachricht wird kopiert und danach vom Server gelöscht, sobald sie geprüft ist.
+   *[other] { $count } alte Nachrichten werden kopiert und danach vom Server gelöscht, sobald sie geprüft sind.
+}
+azworkspace-sync-progress-title = Abgleich mit Ihrem Speicher
+azworkspace-sync-count-copying = Werden kopiert
+azworkspace-sync-count-waiting = Geprüft, wartet
+azworkspace-sync-count-deleted = Vom Server gelöscht
+azworkspace-sync-count-kept = Auf dem Server behalten
+azworkspace-sync-problems = { $count ->
+    [one] Eine Nachricht blieb auf dem Server oder konnte nicht kopiert werden. Sehen Sie im Protokoll nach.
+   *[other] { $count } Nachrichten blieben auf dem Server oder konnten nicht kopiert werden. Sehen Sie im Protokoll nach.
+}
+azworkspace-sync-never-deleted = Eine Nachricht, die nicht geprüft wurde, wird nie gelöscht.
+azworkspace-sync-log-title = Protokoll auf dem Server
+azworkspace-sync-export = Protokoll kopieren
+azworkspace-sync-log-note = Das Protokoll enthält die Zeit, die ersten 8 Zeichen des Hashs und den Zustand. Keinen Betreff, keine Adresse.
+azworkspace-sync-step-seen = bemerkt
+azworkspace-sync-step-sealed = für Ihren Speicher versiegelt
+azworkspace-sync-step-verified = in Ihrem Speicher geprüft
+azworkspace-sync-step-deleted = vom Server gelöscht
+azworkspace-sync-step-kept = geprüft, auf dem Server behalten
+azworkspace-sync-step-skipped = auf dem Server gelassen
+azworkspace-sync-step-failed = konnte nicht kopiert werden
+azworkspace-sync-code-storage-down = Der Speicher antwortet nicht. Es geht nichts verloren. Die Kopie geht weiter, sobald er antwortet.
+azworkspace-sync-code-storage-denied = Der Speicher hat die Anmeldung des Servers abgelehnt.
+azworkspace-sync-code-storage-full = Der Speicher ist voll oder kann nicht beschrieben werden.
+azworkspace-sync-code-clock = Die Uhr des Servers geht falsch. Stellen Sie sie richtig, damit der Speicher ihn annimmt.
+azworkspace-sync-code-credentials = Die Anmeldung beim Speicher ist abgelaufen. Erneuern Sie sie in den Einstellungen.
+azworkspace-sync-code-update = Aktualisieren Sie Azlin auf dem Server.
+azworkspace-sync-code-disk = Die Platte des Servers ist fast voll. Die Kopie wartet. Es geht keine E-Mail verloren.
+azworkspace-sync-code-jmap-down = Das Mailprogramm hat dem Kopierprogramm nicht geantwortet.
+azworkspace-sync-code-jmap-denied = Das Mailprogramm hat das Passwort eines Postfachs nicht angenommen. Erzeugen Sie unter Postfächer ein neues Passwort.
+azworkspace-sync-code-waiting = Das Kopierprogramm wartet auf seine Regeln oder auf die Verbindung zum Speicher.
+azworkspace-sync-code-large = Eine Nachricht ist für den Speicher zu groß. Sie bleibt auf dem Server.
+azworkspace-sync-code-other = Das Kopierprogramm meldet { $code }.

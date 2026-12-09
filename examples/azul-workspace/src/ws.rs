@@ -372,6 +372,8 @@ pub(crate) struct Ws {
     pub(crate) releases: Releases,
     /// When the versions were looked at last in this run (0: not yet), for the page that looks again by itself.
     pub(crate) versions_at: u64,
+    /// The mail copy to the storage: the last looks at the server and the settings of the user.
+    pub(crate) sync: crate::ws_sync::SyncState,
     pub(crate) busy: Option<Busy>,
     /// How many jobs the window waits for.
     pub(crate) running: usize,
@@ -397,6 +399,7 @@ impl Ws {
         let releases = Releases { cache: load_releases(&dir), last: None };
         let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
         ws.releases = releases;
+        ws.sync = crate::ws_sync::SyncState::open(&ws.dir);
         ws.notice = notice;
         ws
     }
@@ -430,6 +433,7 @@ impl Ws {
             versions: Vec::new(),
             releases: Releases::default(),
             versions_at: 0,
+            sync: crate::ws_sync::SyncState::default(),
             busy: None,
             running: 0,
             notice: None,

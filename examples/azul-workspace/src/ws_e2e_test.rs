@@ -114,3 +114,23 @@ fn the_pages_of_the_first_address_and_of_the_end_show_the_address_and_how_to_sig
     assert_eq!(ws.workspace.onboarding.first_address, "anna");
     assert!(ws.workspace.people.iter().any(|p| p.local_part == "anna" && p.mailbox == azworkspace_core::admin_model::Mailbox::Yes));
 }
+
+#[test]
+fn the_sync_scenes_show_the_four_states_of_the_copy() {
+    use crate::ws_sync::{linked, look_of, Program};
+    let mut ws = window();
+    scene(&mut ws, "mail-sync-none").expect("a scene");
+    assert!(!linked(&ws));
+    assert_eq!(ws.view(), crate::ws_nav::View::Sync);
+    for (name, missing) in [("mail-sync", false), ("mail-sync-backlog", false), ("mail-sync-missing", true)] {
+        scene(&mut ws, name).expect("a scene");
+        assert!(linked(&ws), "{name}");
+        let server = ws.workspace.servers[0].id.clone();
+        let found = look_of(&ws, &server).and_then(|l| l.result.as_ref().ok()).expect("a look");
+        assert_eq!(found.program == Program::Missing, missing, "{name}");
+    }
+    scene(&mut ws, "mail-sync-backlog").expect("a scene");
+    assert!(ws.sync.settings.is_empty(), "the old mail is not decided yet");
+    scene(&mut ws, "mail-sync").expect("a scene");
+    assert_eq!(ws.sync.settings.len(), 1, "the old mail of the first mailbox was decided");
+}

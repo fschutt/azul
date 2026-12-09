@@ -984,3 +984,90 @@ azworkspace-ob-signin-server = Mail server
 azworkspace-ob-signin-imap = Incoming port (IMAP)
 azworkspace-ob-signin-smtp = Outgoing port (SMTP)
 azworkspace-ob-signin-password = The password is the one that was shown once. If it is lost, make a new one under Mail.
+
+## Mail to your storage (the Sync tab of Mail)
+azworkspace-view-sync = Sync
+azworkspace-busy-sync = Looking at the copy of your mail
+azworkspace-busy-sync-write = Telling the server
+azworkspace-sync-saved = The server has the new rule.
+azworkspace-sync-held-now = Deleting is stopped.
+azworkspace-sync-released-now = Deleting goes on.
+azworkspace-sync-needs-server = There is no server to tell yet. Set up your server first.
+azworkspace-sync-log-empty = There is nothing in the log yet.
+azworkspace-sync-exported = The log was copied.
+azworkspace-sync-write-failed = The server did not take the rule. Nothing was changed.
+azworkspace-sync-read-failed = The server did not answer.
+azworkspace-sync-nothing = There is no mailbox to copy yet.
+azworkspace-sync-nothing-note = Make a mailbox under Mailboxes first. The copy starts after that.
+azworkspace-sync-none-title = Not set up yet
+azworkspace-sync-none-lead = Your mail stays on your server only. If the server is lost, the mail is lost. Add storage to keep a safe copy.
+azworkspace-sync-add-storage = Add storage
+azworkspace-sync-none-note = Nothing else changes. Your mail works as it does now.
+azworkspace-sync-not-looked = The server was not asked yet. Press Check now.
+azworkspace-sync-missing-title = The copy program is not on the server
+azworkspace-sync-missing = The program that copies your mail to your storage is not installed on this server.
+azworkspace-sync-missing-note = It is installed together with the storage link. Your mail is not touched.
+azworkspace-sync-idle-title = Waiting for the storage link
+azworkspace-sync-idle = The copy program is installed and has not started yet. It starts when the storage link is written to the server.
+azworkspace-sync-setting-title = Delete the copy on the server after it is safe in your storage
+azworkspace-sync-setting-lead = The server then keeps no old mail. A mail app that talks to the server (IMAP) sees only what is still there. Your mail stays in your storage. A message is deleted only after your storage has it and it was read back and checked.
+azworkspace-sync-on = On
+azworkspace-sync-off = Off
+azworkspace-sync-wait-label = Wait before deleting
+azworkspace-sync-delay-none = No wait
+azworkspace-sync-delay-hour = 1 hour
+azworkspace-sync-delay-day = 24 hours
+azworkspace-sync-delay-week = 7 days
+azworkspace-sync-delay-month = 30 days
+azworkspace-sync-held = Deleting is stopped. Nothing is deleted until you go on.
+azworkspace-sync-go-on = Go on deleting
+azworkspace-sync-stop = Stop deleting
+azworkspace-sync-old-title = Old mail on the server
+azworkspace-sync-old-lead = { $count ->
+    [one] One message was on the server before the copy began. What should happen to it?
+   *[other] { $count } messages were on the server before the copy began. What should happen to them?
+}
+azworkspace-sync-old-keep = Copy them and keep them on the server
+azworkspace-sync-old-delete = Copy them, then delete each one from the server after it is checked
+azworkspace-sync-old-needs-delete = Turn deleting on first.
+azworkspace-sync-old-note = You are asked this once. New mail follows the setting above.
+azworkspace-sync-old-kept = { $count ->
+    [one] One old message is copied and stays on the server.
+   *[other] { $count } old messages are copied and stay on the server.
+}
+azworkspace-sync-old-deleted = { $count ->
+    [one] One old message is copied, then deleted from the server after it is checked.
+   *[other] { $count } old messages are copied, then deleted from the server after they are checked.
+}
+azworkspace-sync-progress-title = Sync to your storage
+azworkspace-sync-count-copying = Being copied
+azworkspace-sync-count-waiting = Checked, waiting
+azworkspace-sync-count-deleted = Deleted from the server
+azworkspace-sync-count-kept = Kept on the server
+azworkspace-sync-problems = { $count ->
+    [one] One message was left on the server or could not be copied. See the log.
+   *[other] { $count } messages were left on the server or could not be copied. See the log.
+}
+azworkspace-sync-never-deleted = A message that was not checked is never deleted.
+azworkspace-sync-log-title = Log on the server
+azworkspace-sync-export = Copy the log
+azworkspace-sync-log-note = The log holds the time, the first 8 characters of the hash and the state. No subject, no address.
+azworkspace-sync-step-seen = noticed
+azworkspace-sync-step-sealed = sealed for your storage
+azworkspace-sync-step-verified = checked in your storage
+azworkspace-sync-step-deleted = deleted from the server
+azworkspace-sync-step-kept = checked, kept on the server
+azworkspace-sync-step-skipped = left on the server
+azworkspace-sync-step-failed = could not be copied
+azworkspace-sync-code-storage-down = The storage does not answer. Nothing is lost. The copy goes on when it does.
+azworkspace-sync-code-storage-denied = The storage refused the sign-in of the server.
+azworkspace-sync-code-storage-full = The storage is full or cannot be written to.
+azworkspace-sync-code-clock = The clock of the server is wrong. Set it right so that the storage accepts it.
+azworkspace-sync-code-credentials = The sign-in to the storage has run out. Open Settings to renew it.
+azworkspace-sync-code-update = Update Azlin on the server.
+azworkspace-sync-code-disk = The disk of the server is nearly full. The copy waits. No mail is lost.
+azworkspace-sync-code-jmap-down = The mail program did not answer the copy program.
+azworkspace-sync-code-jmap-denied = The mail program did not accept the password of a mailbox. Make a new password under Mailboxes.
+azworkspace-sync-code-waiting = The copy program waits for its rules or its storage link.
+azworkspace-sync-code-large = A message is too large for the storage. It stays on the server.
+azworkspace-sync-code-other = The copy program reports { $code }.
