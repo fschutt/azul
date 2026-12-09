@@ -99,7 +99,7 @@ fn the_side_panel_of_a_wizard_marks_its_steps_with_icons() {
     // One icon for each step, none of them text.
     let mut marks = Vec::new();
     icons(&dom, &mut marks);
-    for wanted in ["check", "circle", "radio_button_unchecked"] {
+    for wanted in ["check", "fiber_manual_record", "radio_button_unchecked"] {
         assert!(marks.iter().any(|m| m == wanted), "no `{wanted}` mark among {marks:?}");
     }
 }
