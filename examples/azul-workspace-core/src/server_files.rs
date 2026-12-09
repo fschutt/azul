@@ -265,7 +265,7 @@ impl std::fmt::Debug for DriveCredentials {
 }
 
 impl DriveCredentials {
-    /// The text of the credential file, in the shape of `drive.json`'s `credentials` plus the expiry.
+    /// The text of the credential file: the shape of `drive.json`'s `credentials`, which carries its own `expire` (the name `azdrive` reads).
     fn text(&self) -> Outcome<String> {
         let piece = |s: &Secret| s.expose().to_string();
         let value = serde_json::json!({
@@ -273,7 +273,7 @@ impl DriveCredentials {
             "access_key_id": piece(&self.access_key_id),
             "secret_access_key": piece(&self.secret_access_key),
             "session_token": self.session_token.as_ref().map(piece),
-            "credentials_expire": self.expires,
+            "expire": self.expires,
         });
         let mut text = serde_json::to_string_pretty(&value).map_err(|_| Words::new("azworkspace-drive-link-bad").arg("field", "credentials"))?;
         text.push('\n');
@@ -332,7 +332,7 @@ pub fn drive_script(link: &DriveLink, credentials: Option<&DriveCredentials>, no
 /// The part of a look that reads the expiry of the credential file.
 fn credential_look(now: u64) -> String {
     format!(
-        "if [ \"${{MODE:-apply}}\" = check ]; then\n  if ! $SUDO test -f {file}; then\n    echo 'AZ-MISSING=file:{file_plain}'; MISSING=$((MISSING + 1))\n  else\n    EXP=$($SUDO sed -n 's/.*\"credentials_expire\": *\\([0-9][0-9]*\\).*/\\1/p' {file} | head -n 1)\n    if [ -z \"$EXP\" ] || [ \"$EXP\" -le {now} ]; then echo 'AZ-DRIFT=credentials:expired'; DRIFT=$((DRIFT + 1)); fi\n  fi\nfi\n",
+        "if [ \"${{MODE:-apply}}\" = check ]; then\n  if ! $SUDO test -f {file}; then\n    echo 'AZ-MISSING=file:{file_plain}'; MISSING=$((MISSING + 1))\n  else\n    EXP=$($SUDO sed -n 's/.*\"expire\": *\\([0-9][0-9]*\\).*/\\1/p' {file} | head -n 1)\n    if [ -z \"$EXP\" ] || [ \"$EXP\" -le {now} ]; then echo 'AZ-DRIFT=credentials:expired'; DRIFT=$((DRIFT + 1)); fi\n  fi\nfi\n",
         file = sh_quote(CREDENTIALS_FILE),
         file_plain = CREDENTIALS_FILE,
     )
