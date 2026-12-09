@@ -24,6 +24,7 @@
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
+//! | [`mail_settings`] | the settings file of the mail server in the team drive, for AzMail: `server.json` |
 //! | [`server_files`] | the programs and files of the mail to the drive: the units, `drive.json`, `rules.json` |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
@@ -47,6 +48,7 @@ pub mod domain_facts;
 pub mod drift;
 pub mod limits;
 pub mod policy;
+pub mod mail_settings;
 pub mod presets;
 pub mod rdap;
 pub mod record;
@@ -82,6 +84,8 @@ mod drift_tests;
 mod limits_tests;
 #[cfg(test)]
 mod mailbox_secret_tests;
+#[cfg(test)]
+mod mail_settings_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]

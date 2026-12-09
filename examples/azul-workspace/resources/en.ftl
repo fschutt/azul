@@ -1083,3 +1083,6 @@ azworkspace-dc-signer-failed = The signing service could not sign now.
 azworkspace-ssh-copy-unsupported = This connection cannot copy files to the server.
 azworkspace-ssh-copy-failed = The file could not be copied to { $host }.
 azworkspace-deliver-stage-failed = No folder for the programs could be made on { $host }.
+
+# The mail settings in the team drive (for AzMail)
+azworkspace-mail-settings-bad = The mail settings for the team drive cannot be written: the field { $field } is not valid.
