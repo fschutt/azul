@@ -129,7 +129,7 @@ impl BarHost for DriveState {
             return None;
         }
         let find = self.find.as_ref();
-        let rows = find
+        let rows: Vec<ResultRow> = find
             .map(|find| {
                 find.shown()
                     .into_iter()
