@@ -222,7 +222,7 @@ fn program(dir: &TempDir, name: &str, body: &str) -> String {
 
 #[cfg(unix)]
 fn with_programs(ssh: String, keyscan: String) -> OpenSsh {
-    OpenSsh { ssh, keyscan, limits: Limits::default() }
+    OpenSsh { ssh, scp: "unused".to_string(), keyscan, limits: Limits::default() }
 }
 
 #[cfg(unix)]
@@ -268,7 +268,7 @@ fn an_answer_over_the_cap_is_cut_and_the_command_is_not_blocked() {
     let dir = TempDir::new("ssh-big");
     let ssh = program(&dir, "ssh", "cat >/dev/null\nhead -c 300000 /dev/zero | tr '\\0' 'x'");
     let limits = Limits { command_output_bytes: 1000, ..Limits::default() };
-    let transport = OpenSsh { ssh, keyscan: "unused".to_string(), limits };
+    let transport = OpenSsh { ssh, scp: "unused".to_string(), keyscan: "unused".to_string(), limits };
     let output = transport.run(&target(&dir), "true", Duration::from_secs(10)).unwrap();
     assert_eq!(output.code, 0);
     assert_eq!(output.stdout.len(), 1000);

@@ -1078,3 +1078,8 @@ azworkspace-dc-signer-status = The signing service answered with the status { $s
 azworkspace-dc-signer-refused = The signing service did not sign this request ({ $reason }).
 azworkspace-dc-signer-busy = The signing service asks us to wait { $seconds } seconds.
 azworkspace-dc-signer-failed = The signing service could not sign now.
+
+# Local files for the programs on the server
+azworkspace-ssh-copy-unsupported = This connection cannot copy files to the server.
+azworkspace-ssh-copy-failed = The file could not be copied to { $host }.
+azworkspace-deliver-stage-failed = No folder for the programs could be made on { $host }.

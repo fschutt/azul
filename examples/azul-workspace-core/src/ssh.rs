@@ -124,6 +124,25 @@ pub trait SshTransport: Send + Sync {
     ///
     /// As said.
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output>;
+
+    /// Copies the file `local` to `remote` (an absolute path on the server) for at most `timeout`.
+    /// The file keeps no secret: it is a program the user chose to install. A transport that cannot
+    /// copy says so (the default), and the steps that need a copy are not offered.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-copy-unsupported`, or the words of a failed connection or copy.
+    fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
+        let _ = (target, local, remote, timeout);
+        Err(Words::new("azworkspace-ssh-copy-unsupported"))
+    }
+}
+
+/// Whether `remote` may be the path of a copied file: absolute, and only characters that need no
+/// quoting for any shell or for `scp`.
+#[must_use]
+pub fn valid_remote_path(remote: &str) -> bool {
+    remote.starts_with('/') && remote.len() <= 300 && !remote.contains("..") && remote.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'-' | b'_'))
 }
 
 /// Whether `host` may be given to `ssh`: a name or an address, never an option.
@@ -263,6 +282,8 @@ fn run_program(program: &str, args: &[String], input: &[u8], timeout: Duration, 
 pub struct OpenSsh {
     /// The program: `ssh`.
     pub ssh: String,
+    /// The program: `scp` (copies a file to the server).
+    pub scp: String,
     /// The program: `ssh-keyscan`.
     pub keyscan: String,
     pub limits: Limits,
@@ -270,7 +291,7 @@ pub struct OpenSsh {
 
 impl Default for OpenSsh {
     fn default() -> OpenSsh {
-        OpenSsh { ssh: "ssh".to_string(), keyscan: "ssh-keyscan".to_string(), limits: Limits::default() }
+        OpenSsh { ssh: "ssh".to_string(), scp: "scp".to_string(), keyscan: "ssh-keyscan".to_string(), limits: Limits::default() }
     }
 }
 
@@ -285,6 +306,18 @@ impl OpenSsh {
     /// log says which exchange was used).
     #[must_use]
     pub fn arguments_with(&self, target: &Target, kex: Option<&KexList>, log: Option<&Path>) -> Vec<String> {
+        let mut args = self.connection_options(target, kex, log);
+        args.push("-p".to_string());
+        args.push(target.port.to_string());
+        args.push("-i".to_string());
+        args.push(target.key_path.display().to_string());
+        args.push(format!("{}@{}", target.user, target.host));
+        args.push("sh -s".to_string());
+        args
+    }
+
+    /// The `-o` options every connection has (the same for `ssh` and for `scp`), and the log file.
+    fn connection_options(&self, target: &Target, kex: Option<&KexList>, log: Option<&Path>) -> Vec<String> {
         let option = |text: String| ["-o".to_string(), text];
         let no_global_file = if cfg!(windows) { "NUL" } else { "/dev/null" };
         let mut args: Vec<String> = Vec::new();
@@ -309,13 +342,46 @@ impl OpenSsh {
             args.push("-E".to_string());
             args.push(log.display().to_string());
         }
-        args.push("-p".to_string());
+        args
+    }
+
+    /// The arguments of `scp` for one file: the same options, the port as `-P`, the key, quiet, the
+    /// local file and `user@host:remote`. An IPv6 address is written in brackets.
+    #[must_use]
+    pub fn copy_arguments(&self, target: &Target, kex: Option<&KexList>, local: &Path, remote: &str) -> Vec<String> {
+        let mut args = self.connection_options(target, kex, None);
+        args.push("-P".to_string());
         args.push(target.port.to_string());
         args.push("-i".to_string());
         args.push(target.key_path.display().to_string());
-        args.push(format!("{}@{}", target.user, target.host));
-        args.push("sh -s".to_string());
+        args.push("-q".to_string());
+        args.push("--".to_string());
+        args.push(local.display().to_string());
+        let host = if target.host.contains(':') { format!("[{}]", target.host) } else { target.host.clone() };
+        args.push(format!("{}@{host}:{remote}", target.user));
         args
+    }
+
+    fn copy_with(&self, target: &Target, local: &Path, remote: &str, timeout: Duration, kex: Option<&KexList>) -> Outcome<()> {
+        validate(target, &self.limits)?;
+        if !valid_remote_path(remote) {
+            return Err(Words::new("azworkspace-ssh-copy-failed").arg("host", &target.host));
+        }
+        // a path that starts with a dash is not a file name for scp: it is read from the folder
+        let local = if local.is_absolute() { local.to_path_buf() } else { Path::new(".").join(local) };
+        let args = self.copy_arguments(target, kex, &local, remote);
+        let raw = match run_program(&self.scp, &args, &[], timeout, 64 * 1024) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return Err(Words::new("azworkspace-ssh-timeout").arg("host", &target.host)),
+            Err(_) => return Err(Words::new("azworkspace-ssh-no-client")),
+        };
+        if raw.code == 0 {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&raw.stderr).into_owned();
+        let words = classify_ssh_failure(&stderr, target);
+        // `scp` ends with 1 for its own failures and 255 for the connection's
+        Err(if words.key == "azworkspace-ssh-failed" { Words::new("azworkspace-ssh-copy-failed").arg("host", &target.host) } else { words })
     }
 
     /// The key exchanges this computer's `ssh` knows (`ssh -Q kex`).
@@ -391,6 +457,10 @@ impl SshTransport for PolicySsh {
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.ssh.run_with(target, script, timeout, Some(&self.kex))
     }
+
+    fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
+        self.ssh.copy_with(target, local, remote, timeout, Some(&self.kex))
+    }
 }
 
 impl SshTransport for OpenSsh {
@@ -435,6 +505,10 @@ impl SshTransport for OpenSsh {
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.run_with(target, script, timeout, None)
+    }
+
+    fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
+        self.copy_with(target, local, remote, timeout, None)
     }
 }
 
