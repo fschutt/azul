@@ -12,6 +12,8 @@
 //!   pagination caps, and the classification of a failed answer (401, SSO, rate limit, scope).
 //! - [`accounts`]: the account index (no secrets), the pins and probes, and the grants in the
 //!   shared keyring, refreshed under the entry's lock.
+//! - [`signin`]: adding an account that needs no registration: a pasted token (checked first,
+//!   stored only when it works) or the user's own `gh` / `glab` login (no token read).
 //! - [`credential`] and [`gitconfig`]: git's credential protocol answered from the accounts, and the
 //!   config lines that make git ask the helper (shown first, written only after a click).
 //! - [`remote_url`] and [`mapping`]: what a git remote names, and which account serves it (one
@@ -50,6 +52,7 @@ pub mod mapping;
 pub mod model;
 pub mod remote_url;
 pub mod secret;
+pub mod signin;
 #[cfg(any(test, feature = "testing"))]
 pub mod testkit;
 pub mod transport;
