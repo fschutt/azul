@@ -1156,3 +1156,37 @@ azworkspace-reg-verdict-unknown = Nicht zu sagen.
 
 # Follow-up lane: the Cloudflare Registrar (WS-22), the key
 azworkspace-reg-token-denied = Cloudflare hat diesen Schlüssel zum Kaufen eines Namens nicht angenommen (Code { $code }). Der Schlüssel braucht das Recht, die Registrierstelle zu benutzen. Ein Schlüssel, der nur DNS ändert, kann nicht kaufen.
+
+# Follow-up lane: move the DNS to Cloudflare (WS-24)
+azworkspace-move-already-cloudflare = { $domain } nutzt Cloudflare schon für sein DNS. Es gibt nichts umzuziehen.
+azworkspace-move-zone-elsewhere = { $domain } ist bei Cloudflare schon in einem anderen Konto. Melden Sie sich in diesem Konto an, oder entfernen Sie den Namen dort zuerst.
+azworkspace-move-scan-after-switch = Die Namensserver von { $domain } sind schon die von Cloudflare. Die alten Zeilen lassen sich dort nicht mehr lesen. Fügen Sie stattdessen Ihre alte Zonendatei ein.
+azworkspace-move-scan-failed = Kein Server von { $domain } hat geantwortet. Prüfen Sie Ihre Verbindung und versuchen Sie es noch einmal, oder fügen Sie Ihre alte Zonendatei ein.
+azworkspace-move-file-capped = Die Datei war zu lang. Die App hat bis zu { $records } Zeilen und { $kilobytes } KB gelesen. Teilen Sie sie in zwei Teile und fügen Sie den Rest ein.
+azworkspace-move-new-servers-unreachable = Die neuen Namensserver sind noch nicht zu finden. Warten Sie ein wenig und versuchen Sie es noch einmal.
+azworkspace-move-not-copied = { $count } Zeilen sind noch nicht bei Cloudflare. Kopieren Sie sie zuerst.
+azworkspace-move-session-write = Der Stand dieses Umzugs konnte nicht gespeichert werden.
+azworkspace-move-session-unreadable = Der gespeicherte Stand dieses Umzugs lässt sich nicht lesen. Beginnen Sie den Umzug neu. Bei Cloudflare geht nichts verloren.
+azworkspace-move-cannot-redirect = Eine Weiterleitung Ihres alten Anbieters. Bei Cloudflare ist das eine Weiterleitungsregel. Legen Sie sie dort von Hand an.
+azworkspace-move-cannot-dnssec = Eine DNSSEC-Zeile. Cloudflare macht seine eigene. Es gibt nichts zu kopieren.
+azworkspace-move-cannot-type = Eine Zeile vom Typ { $type }. Die App kopiert diesen Typ nicht. Fügen Sie ihn bei Cloudflare von Hand hinzu.
+azworkspace-move-cannot-directive = In der Datei steht { $name }. Das befolgt die App nie. Fügen Sie die Zeilen selbst ein.
+azworkspace-move-cannot-class = Eine Zeile mit einer anderen Klasse als IN. Cloudflare nimmt sie nicht.
+azworkspace-move-cannot-outside = Dieser Name gehört nicht zu Ihrer Domain. Er wurde weggelassen.
+azworkspace-move-cannot-badline = Diese Zeile ließ sich nicht lesen. Prüfen Sie sie in Ihrer alten Zonendatei.
+azworkspace-move-cannot-unreadable = Die alten Server haben hier eine Dienstzeile, und die App kann ihren Wert nicht lesen. Fügen Sie Ihre alte Zonendatei ein, oder legen Sie sie bei Cloudflare von Hand an.
+azworkspace-move-cannot-refused = Cloudflare hat diese Zeile nicht genommen. Fügen Sie sie bei Cloudflare von Hand hinzu.
+azworkspace-move-state-copied = Kopiert
+azworkspace-move-state-to-copy = Noch zu kopieren
+azworkspace-move-state-different = Bei Cloudflare anders
+azworkspace-move-state-cannot = Lässt sich nicht kopieren
+azworkspace-move-state-only-cloudflare = Nur bei Cloudflare
+azworkspace-move-dnssec-off = DNSSEC ist aus. Sie können weitermachen.
+azworkspace-move-dnssec-on = DNSSEC ist an ({ $count } Schlüsselzeilen bei der Registry). Schalten Sie es zuerst bei Ihrem Registrar aus. Warten Sie, bis die alte Zeile weg ist, etwa einen Tag. Sonst funktioniert Ihre Domain für viele Menschen nicht mehr.
+azworkspace-move-dnssec-unknown = Die App konnte DNSSEC nicht prüfen. Stellen Sie sicher, dass es bei Ihrem Registrar aus ist, bevor Sie die Namensserver ändern.
+azworkspace-move-wait-old = Die Registry zeigt noch die alten Namensserver: { $servers }. Das kann Minuten dauern, oder ein bis zwei Tage.
+azworkspace-move-wait-mixed = Die Registry zeigt alte und neue Namensserver: { $servers }. Die Änderung ist unterwegs.
+azworkspace-move-wait-other = Die Registry zeigt andere Namensserver als die alten und die von Cloudflare: { $servers }. Prüfen Sie, was Sie eingegeben haben.
+azworkspace-move-wait-new = Die Registry zeigt die Namensserver von Cloudflare. Wir warten, bis Cloudflare „aktiv“ meldet.
+azworkspace-move-wait-new-asked = Die Registry zeigt die Namensserver von Cloudflare. Cloudflare wurde um eine Prüfung gebeten. Wir warten, bis es „aktiv“ meldet.
+azworkspace-move-wait-active = Cloudflare kümmert sich jetzt um Ihr DNS.
