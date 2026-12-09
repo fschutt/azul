@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     send,
-    testutil::TempDir,
+    testutil::{MailFolder, TempDir},
 };
 use azul_localai::{
     ask::{AiError, Classifier},

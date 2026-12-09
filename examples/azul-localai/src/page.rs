@@ -41,6 +41,44 @@ impl Settings {
     }
 }
 
+/// The settings key of [`Settings::idle_minutes`] in the app's settings file.
+pub const KEY_IDLE_MINUTES: &str = "ai_idle_minutes";
+/// The settings key of [`Settings::only_charging`].
+pub const KEY_ONLY_CHARGING: &str = "ai_only_charging";
+
+impl Settings {
+    /// The defaults of a device class.
+    #[must_use]
+    pub const fn default_for(phone: bool) -> Settings {
+        if phone {
+            Settings::PHONE
+        } else {
+            Settings::DESKTOP
+        }
+    }
+
+    /// The settings from the app's file (`get` reads one value). A value that is missing or is no number is the device class's
+    /// default; one that is out of range is held in range and the note says so ([`Settings::capped`]).
+    #[must_use]
+    pub fn read(get: &dyn Fn(&str) -> Option<String>, phone: bool) -> (Settings, Option<Note>) {
+        let base = Settings::default_for(phone);
+        let idle_minutes = get(KEY_IDLE_MINUTES).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(base.idle_minutes);
+        let only_charging = match get(KEY_ONLY_CHARGING).as_deref().map(str::trim) {
+            Some("true") => true,
+            Some("false") => false,
+            _ => base.only_charging,
+        };
+        Settings { idle_minutes, only_charging }.capped()
+    }
+}
+
+/// The bytes of a download that a progress `fraction` (0 to 1) of `total` stands for.
+#[must_use]
+pub fn done_bytes(fraction: f32, total: u64) -> u64 {
+    let f = if fraction.is_nan() { 0.0 } else { f64::from(fraction.clamp(0.0, 1.0)) };
+    ((total as f64) * f).round() as u64
+}
+
 /// A download the app is running now (the app owns the thread; the page shows it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Active {
@@ -85,7 +123,7 @@ pub enum Button {
     Download,
     Pause,
     Resume,
-    /// Stops a download and keeps the partial file.
+    /// Stops a download and deletes what it had fetched. (Pause keeps it.)
     Cancel,
     /// Hashes the files again.
     Check,
@@ -237,3 +275,7 @@ pub fn keys() -> Vec<&'static str> {
 #[cfg(test)]
 #[path = "page_test.rs"]
 mod page_test;
+
+#[cfg(test)]
+#[path = "page_settings_test.rs"]
+mod page_settings_test;

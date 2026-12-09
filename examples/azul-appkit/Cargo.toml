@@ -40,6 +40,8 @@ azul-office-core = { path = "../azul-office-core" }
 # What azul-pim knows to say (a repeat rule's words, `l10n::t_said`): in the tree, as chrono
 # (the version and features azul-pim builds it with). No new crates.
 azul-pim = { path = "../azul-pim" }
+# The On-device AI page (ai_page.rs, feature `azul`): the model store and its page model. Plain Rust, no azul types.
+azul-localai = { path = "../azul-localai", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # The localization checks every app's test runs (`l10n_check`: the resources parse). No new
 # crate: azul-layout's Fluent parser, 0.12.0 in Cargo.lock (no build.rs, no proc-macro).
@@ -62,7 +64,7 @@ default = []
 look = ["dep:azul"]
 # The shared UI (settings page, title row, --shot, file jobs on a Thread).
 # The apps turn it on; the unit tests of the plain modules need no libazul.
-azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul"]
+azul = ["look", "azul/link-dynamic", "azul-icons-haiku?/azul", "dep:azul-localai", "azul-storage/azul"]
 # Haiku's icons under the flora theme, before the Material ones. This builds in the 83 files, their
 # registration (`ui::add_kit_icons`) and their About credit. Off by default: every theme draws
 # Material icons.

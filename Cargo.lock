@@ -2006,7 +2006,6 @@ dependencies = [
 name = "azul-localai"
 version = "0.1.0"
 dependencies = [
- "azul-layout",
  "azul-storage",
  "serde",
  "serde_json",

@@ -19,6 +19,10 @@ static KEYS: &[&str] = &[
     "ai-limit-speaker",
     "ai-limit-voices",
     "ai-limit-chunks",
+    "ai-job-downloading",
+    "ai-job-checking",
+    "ai-note-checked",
+    "ai-note-one-download",
     "ai-error-no-model",
     "ai-error-too-large",
     "ai-error-backend",
@@ -54,3 +58,7 @@ pub fn keys() -> Vec<&'static str> {
 #[cfg(test)]
 #[path = "words_test.rs"]
 mod words_test;
+
+#[cfg(test)]
+#[path = "words_pages_test.rs"]
+mod words_pages_test;

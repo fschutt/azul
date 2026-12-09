@@ -3,7 +3,7 @@
 //! * [`catalog`]: which models exist, pinned to a commit, with sizes and a SHA-384 pin per file.
 //! * [`digest`]: the one place that names a hash algorithm (a number from the registry of the crypto audit).
 //! * [`store`]: where the files are, the download (only on the user's request), the check, the delete.
-//! * [`fetch`]: how bytes arrive (a seam; the `http` feature has the real transport).
+//! * [`fetch`]: how bytes arrive (a seam); [`transport_fetch`] is the real one, windows of `Range` requests through azul-storage's transport.
 //! * [`limits`]: what is capped, and the note that says so.
 //! * [`page`]: the model of the "On-device AI" settings page (rows, buttons, sizes, the two settings).
 //! * [`kev`]: the layout of a yes/no question for the Kev classifier and how its answer is read.
@@ -26,6 +26,7 @@ pub mod page;
 pub mod sorter;
 pub mod store;
 pub mod summary;
+pub mod transport_fetch;
 pub mod words;
 
 #[cfg(test)]

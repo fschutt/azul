@@ -26,7 +26,7 @@
 //!   people and the statistics are the Preview's (the bottom pane on a phone).
 //! - **Settings**: Home > Settings, the sidebar's help row or the location's `...` open azul-appkit's
 //!   settings page (the one AzMail opens from File > Options) as the main view: AzMeet's categories
-//!   first ([`APP_CATEGORIES`]: Audio & Video, Meetings, Recording), then the kit's Appearance, Data,
+//!   first ([`APP_CATEGORIES`]: Audio & Video, Meetings, Recording, On-device AI), then the kit's Appearance, Data,
 //!   Shortcuts and About.
 //!
 //! The window is `NoTitle`: the tab strip is the title bar, the OS's window controls sit over the
@@ -285,6 +285,8 @@ pub(crate) struct SettingsView {
     pub recordings: String,
     /// This device: its safety code and where its key lives.
     pub identity: String,
+    /// The On-device AI page's state (azul-appkit `ai_page`): the models, their downloads, the two settings.
+    pub ai: RefAny,
 }
 
 /// Everything the window shows.
@@ -2094,7 +2096,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
 
 /// AzMeet's categories on the kit's settings page, before the kit's Appearance, Data, Shortcuts
 /// and About: ids, shown as `azmeet-category-<name>` (`crate::l10n::word`).
-pub(crate) const APP_CATEGORIES: [&str; 3] = ["Audio & Video", "Meetings", "Recording"];
+pub(crate) const APP_CATEGORIES: [&str; 4] = ["Audio & Video", "Meetings", "Recording", "On-device AI"];
 
 /// The video quality choices, in `Quality` order (keys of AzMeet's resources).
 pub(crate) const QUALITY_LABELS: [&str; 3] = ["azmeet-quality-auto", "azmeet-quality-saver", "azmeet-quality-low"];
@@ -2196,7 +2198,8 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
             text(&s.recordings, "font-size: 0.8125rem;"),
         ))
         .with_child(kit::note("azmeet-recording-note"));
-    [audio_video, meetings, recording]
+    let ai = azul_appkit::ai_page::content(&s.ai);
+    [audio_video, meetings, recording, ai]
         .into_iter()
         .enumerate()
         .map(|(category, content)| AppSection {

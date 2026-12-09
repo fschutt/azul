@@ -933,6 +933,8 @@ struct MeetState {
     /// This participant's azul-appkit kit (`make_kit`): the settings page (open or not, its
     /// category) and `meet/settings.json` - the one copy of the settings, which the kit writes.
     kit: RefAny,
+    /// The On-device AI page's state (azul-appkit `ai_page`): shown in the settings, kept for the whole run.
+    ai: RefAny,
     /// AzMeet's settings changed in the kit since they were written last (`save_prefs`).
     prefs_unsaved: bool,
     /// The devices picked in the settings: an index into "System default" + the microphones /
@@ -991,7 +993,15 @@ struct Unsaved {
 
 impl MeetState {
     fn new(name: &str, kit: RefAny) -> Self {
+        let ai = {
+            let mut handle = kit.clone();
+            let root = handle
+                .downcast_ref::<azul_appkit::ui::Kit>()
+                .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
+            azul_appkit::ai_page::AiPanel::new(&kit, root)
+        };
         MeetState {
+            ai,
             kit,
             prefs_unsaved: false,
             name: name.to_string(),
@@ -1763,6 +1773,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
                 },
             ),
             identity,
+            ai: s.ai.clone(),
         },
         direct: direct_call::view(s),
         incoming: direct_call::incoming_view(s),

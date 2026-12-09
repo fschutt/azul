@@ -33,31 +33,3 @@ impl Fetch for NoNetwork {
         Err(FetchError::Failed("this build has no HTTP client".to_string()))
     }
 }
-
-/// The real transport: azul-layout's resumable download (windows of 1 MiB, a `Range` request each, a size limit).
-#[cfg(feature = "http")]
-#[derive(Debug, Clone, Copy)]
-pub struct HttpFetch;
-
-#[cfg(feature = "http")]
-impl Fetch for HttpFetch {
-    fn fetch(&self, file: &FileSpec, partial: &Path, progress: &dyn Fn(u64), cancel: &dyn Fn() -> bool) -> Result<(), FetchError> {
-        use azul_layout::ranged_download::{download, Error, Request};
-        download(&Request {
-            url: file.url,
-            headers: &[],
-            partial_path: partial,
-            // Not a byte more than the file: a server that sends more is refused.
-            max_bytes: file.bytes,
-            what: "an on-device AI model",
-            progress: &|done, _total| progress(done),
-            cancel,
-        })
-        .map(|_| ())
-        .map_err(|error| match error {
-            Error::Cancelled => FetchError::Cancelled,
-            Error::Refused(why) => FetchError::Refused(why),
-            Error::Failed(why) => FetchError::Failed(why),
-        })
-    }
-}

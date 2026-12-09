@@ -1433,10 +1433,9 @@ jobs:
         run: |
           set -o pipefail
           # The on-device AI layer without azul types: the model catalog and store (a stand-in transport), the limits, the Kev
-          # layout, the mail sorter, the meeting summary. The real HTTP transport is the `http` feature.
+          # layout, the mail sorter, the meeting summary, the windowed download (a stand-in server).
           cargo test -p azul-localai --no-fail-fast 2>&1 | tee azul-localai-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-localai-tests.txt
-          cargo check -p azul-localai --tests --features http
 
       - name: Run azul-workspace-testbeds tests
         run: |

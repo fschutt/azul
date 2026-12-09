@@ -18,12 +18,6 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# SHA-256 and SHA-384 of a file in pieces (sigv4::sha256_hex_of, sigv4::sha384_hex_of): no new crate.
+# SHA-256 and SHA-384 of a file in pieces (sigv4::sha256_hex_of, sigv4::sha384_hex_of), and the HTTP transport the apps give the
+# download (transport_fetch.rs): no new crate.
 azul-storage = { path = "../azul-storage" }
-# The windowed, resumable download of the speech model, for the `http` feature only.
-azul-layout = { path = "../../layout", features = ["updater"], optional = true }
-
-[features]
-default = []
-# The real transport: azul-layout's ranged_download (HTTP Range windows, a size limit, cancel).
-http = ["dep:azul-layout"]

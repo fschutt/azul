@@ -96,6 +96,7 @@ azmeet-camera = Kamera
 azmeet-category-audio-video = Audio und Video
 azmeet-category-meetings = Besprechungen
 azmeet-category-recording = Aufzeichnung
+azmeet-category-on-device-ai = KI auf diesem Gerät
 azmeet-quality-auto = Automatisch (bis 720p)
 azmeet-quality-saver = Datensparmodus (bis 360p)
 azmeet-quality-low = Niedrig (bis 180p)
