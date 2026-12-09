@@ -335,7 +335,6 @@ fn made_key() -> KeyRef {
     KeyRef {
         label: "mail-server".to_string(),
         path: "keys/mail-server.key".to_string(),
-        keyring: None,
         algorithm: "ssh-ed25519".to_string(),
         public_line: Some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo azlin-workspace".to_string()),
         fingerprint: Some("SHA256:Gk2Qm7Xv0cD9fT1pL3sH8nW4eRzY6uJ5aB2xKq7NtVo".to_string()),
