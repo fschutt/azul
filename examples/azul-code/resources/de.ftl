@@ -370,6 +370,7 @@ azcode-nav-complete-word = Wort vervollständigen
 azcode-nav-item-start = Zum Anfang des Eintrags
 azcode-nav-item-end = Zum Ende des Eintrags
 azcode-nav-test-at-caret = Test: Funktion am Cursor
+azcode-nav-test-package = Test: Paket dieser Datei
 azcode-nav-definitions = Definitionen: eine zum Springen wählen
 azcode-nav-outline = Zu einem Symbol dieser Datei springen
 azcode-nav-usages = Verwendungen: eine zum Springen wählen

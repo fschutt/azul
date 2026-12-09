@@ -1,6 +1,6 @@
 //! What the code index lets the user do: go to a definition, back, to a symbol of the file or of the folder,
 //! find the usages of a name, see its signature, complete a word, jump to the start or end of the item the
-//! caret is in, and test the function at the caret. The index answers; this puts the answers in the window
+//! caret is in, and test the function at the caret or the package of the file. The index answers; this puts the answers in the window
 //! (a place opened, a list in the palette, a word in the text) and says in words what it could not do.
 
 use std::{
@@ -16,6 +16,7 @@ use azul_appkit::{
 use azul_codeindex::{
     command::{command_for, CommandKind, ProjectKind, Scope},
     index::{Index, Options},
+    project::ProjectInfo,
 };
 
 use crate::{
@@ -159,6 +160,7 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, command: Na
         NavCommand::ItemStart => item_edge(st, true),
         NavCommand::ItemEnd => item_edge(st, false),
         NavCommand::TestAtCaret => test_at_caret(st, info, app),
+        NavCommand::TestPackage => test_package(st, info, app),
     }
 }
 
@@ -455,6 +457,45 @@ pub fn test_at_caret(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     };
     let Ok(command) = command_for(CommandKind::Test, project.kind, Scope::Test(target)) else {
+        st.notice = t_args("azcode-nav-no-test", &[]);
+        return;
+    };
+    let tool = match project.kind {
+        ProjectKind::Rust => Tool::CargoTest,
+        ProjectKind::Go => Tool::GoTest,
+    };
+    run_tool_args(st, info, app, tool, project.dir, command.args);
+}
+
+/// What `path` (a file of `project`) asks of a package test: the crate for Rust, the folder of the file for Go (a
+/// relative path, which is what `go test` takes as a package), the whole workspace when the project has no name or
+/// the file lies outside it.
+fn package_scope(project: &ProjectInfo, path: &Path) -> Scope {
+    match project.kind {
+        ProjectKind::Rust if project.name.is_empty() => Scope::Workspace,
+        ProjectKind::Rust => Scope::Package(project.name.clone()),
+        ProjectKind::Go => match path.strip_prefix(&project.dir) {
+            Ok(inside) => Scope::File(inside.to_string_lossy().replace('\\', "/")),
+            Err(_) => Scope::Workspace,
+        },
+    }
+}
+
+/// Test package: the tests of the package of the file in front run with cargo or go, the output in the Compile tab.
+pub fn test_package(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let Some(doc) = st.tabs.active() else {
+        return;
+    };
+    let path = doc.root.folder().join(&doc.key);
+    let Some(index) = index_for(st) else {
+        return;
+    };
+    let project = index.read().ok().and_then(|ix| ix.project_of(&path));
+    let Some(project) = project else {
+        st.notice = t_args("azcode-nav-no-project", &[]);
+        return;
+    };
+    let Ok(command) = command_for(CommandKind::Test, project.kind, package_scope(&project, &path)) else {
         st.notice = t_args("azcode-nav-no-test", &[]);
         return;
     };

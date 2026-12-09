@@ -117,3 +117,10 @@ fn the_symbols_of_the_folder_and_the_way_back_need_no_file() {
     let without: Vec<NavCommand> = ALL.iter().copied().filter(|c| !c.needs_file()).collect();
     assert_eq!(without, vec![NavCommand::NavigateBack, NavCommand::GoToSymbol]);
 }
+
+#[test]
+fn the_package_test_is_a_navigation_command_that_needs_a_file() {
+    assert!(ALL.contains(&NavCommand::TestPackage));
+    assert_eq!(NavCommand::TestPackage.name(), "test-package");
+    assert!(NavCommand::TestPackage.needs_file());
+}

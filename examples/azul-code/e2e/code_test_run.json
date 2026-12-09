@@ -1,0 +1,196 @@
+[
+  {
+    "name": "azul_code_test_run",
+    "description": "AzCode runs tests on the sample: Test Package (cargo test -p sample) passes, Test at Caret runs the one test function the caret is in, and a test that fails ends with exit 101 and its panic as a place that First Error opens. Pictures: 1 the package tests that passed, 2 the test at the caret, 3 the failing test with its place opened.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "azcode_command",
+        "command": "open-sample"
+      },
+      {
+        "op": "azcode_wait_index"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.index",
+        "equals": "ready"
+      },
+      {
+        "op": "azcode_open",
+        "key": "src/lib.rs"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.file",
+        "equals": "src/lib.rs"
+      },
+      {
+        "op": "azcode_command",
+        "command": "test-package"
+      },
+      {
+        "op": "azcode_wait_run"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run",
+        "equals": "ended"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_exit",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_errors",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_command",
+        "contains": "cargo test -p sample"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_caret",
+        "line": 24,
+        "column": 10
+      },
+      {
+        "op": "azcode_command",
+        "command": "test-at-caret"
+      },
+      {
+        "op": "azcode_wait_run"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run",
+        "equals": "ended"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_exit",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_command",
+        "contains": "a_unit_square_has_area_one"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_set_text",
+        "text": "//! Shapes and their areas.\n\n#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Shape {\n    Circle { radius: f64 },\n    Rect { width: f64, height: f64 },\n}\n\nimpl Shape {\n    /// The shape's area.\n    pub fn area(&self) -> f64 {\n        match self {\n            Shape::Circle { radius } => std::f64::consts::PI * radius * radius,\n            Shape::Rect { width, height } => width * height,\n        }\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn a_unit_square_has_area_one() {\n        assert_eq!(Shape::Rect { width: 1.0, height: 2.0 }.area(), 1.0);\n    }\n}\n"
+      },
+      {
+        "op": "azcode_command",
+        "command": "test-at-caret"
+      },
+      {
+        "op": "azcode_wait_run"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run",
+        "equals": "ended"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_exit",
+        "equals": 101
+      },
+      {
+        "op": "assert_response",
+        "path": "result.run_errors",
+        "at_least": 1
+      },
+      {
+        "op": "azcode_command",
+        "command": "first-error"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.file",
+        "equals": "src/lib.rs"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_set_text",
+        "text": "//! Shapes and their areas.\n\n#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Shape {\n    Circle { radius: f64 },\n    Rect { width: f64, height: f64 },\n}\n\nimpl Shape {\n    /// The shape's area.\n    pub fn area(&self) -> f64 {\n        match self {\n            Shape::Circle { radius } => std::f64::consts::PI * radius * radius,\n            Shape::Rect { width, height } => width * height,\n        }\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn a_unit_square_has_area_one() {\n        assert_eq!(Shape::Rect { width: 1.0, height: 1.0 }.area(), 1.0);\n    }\n}\n"
+      },
+      {
+        "op": "azcode_command",
+        "command": "save"
+      },
+      {
+        "op": "wait",
+        "ms": 800,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.dirty",
+        "equals": false
+      }
+    ]
+  }
+]

@@ -129,10 +129,12 @@ pub enum NavCommand {
     ItemEnd,
     /// The test function the caret is in run.
     TestAtCaret,
+    /// The tests of the package of the file in front run (the crate for Rust, the folder for Go).
+    TestPackage,
 }
 
 /// Every navigation command, in the order the palette lists them.
-pub static ALL: [NavCommand; 10] = [
+pub static ALL: [NavCommand; 11] = [
     NavCommand::GoToDefinition,
     NavCommand::NavigateBack,
     NavCommand::GoToSymbolInFile,
@@ -143,6 +145,7 @@ pub static ALL: [NavCommand; 10] = [
     NavCommand::ItemStart,
     NavCommand::ItemEnd,
     NavCommand::TestAtCaret,
+    NavCommand::TestPackage,
 ];
 
 impl NavCommand {
@@ -160,6 +163,7 @@ impl NavCommand {
             NavCommand::ItemStart => "item-start",
             NavCommand::ItemEnd => "item-end",
             NavCommand::TestAtCaret => "test-at-caret",
+            NavCommand::TestPackage => "test-package",
         }
     }
 
@@ -177,6 +181,7 @@ impl NavCommand {
             NavCommand::ItemStart => "azcode-nav-item-start",
             NavCommand::ItemEnd => "azcode-nav-item-end",
             NavCommand::TestAtCaret => "azcode-nav-test-at-caret",
+            NavCommand::TestPackage => "azcode-nav-test-package",
         }
     }
 
@@ -193,6 +198,7 @@ impl NavCommand {
             NavCommand::ItemStart => "vertical_align_top",
             NavCommand::ItemEnd => "vertical_align_bottom",
             NavCommand::TestAtCaret => "science",
+            NavCommand::TestPackage => "checklist",
         }
     }
 
