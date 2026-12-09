@@ -22,7 +22,7 @@ use azul::{
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
 
-use crate::linereader::read_lines;
+use crate::{filter::{Filter, FilterEnd}, linereader::read_lines};
 
 /// Lines in one batch at the most, and the time a line waits for its batch.
 const BATCH_LINES: usize = 200;
@@ -59,6 +59,8 @@ pub enum Chunk {
     Lines(Vec<Line>),
     /// The end: the exit code (`None`: stopped or killed by a signal), or why the process could not start.
     Ended { code: Option<i32>, failure: Option<String> },
+    /// The end of a [`Filter`]: what it wrote (its standard output whole, its standard error as text).
+    Filtered { end: FilterEnd, stdout: Vec<u8>, stderr: String },
 }
 
 /// A chunk of run number `generation`.
@@ -190,6 +192,45 @@ extern "C" fn run_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
         child.wait().ok().and_then(|status| status.code())
     };
     send(Chunk::Ended { code, failure: None });
+}
+
+struct FilterInit {
+    filter: Option<Filter>,
+    generation: u64,
+    on_chunk: WriteBackCallbackType,
+}
+
+/// Runs `filter` on an azul Thread as run number `generation`: `on_chunk(reply_to, reply, info)` gets a
+/// [`Chunk::Filtered`] when it ended (and a [`Chunk::Path`] before it when the shell was asked for the PATH).
+pub fn spawn_filter(info: &mut CallbackInfo, filter: Filter, generation: u64, reply_to: RefAny, on_chunk: WriteBackCallbackType) {
+    info.add_thread(
+        ThreadId::unique(),
+        Thread::create(RefAny::new(FilterInit { filter: Some(filter), generation, on_chunk }), reply_to, filter_thread),
+    );
+}
+
+extern "C" fn filter_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
+    let Some((filter, generation, on_chunk)) = init
+        .downcast_mut::<FilterInit>()
+        .and_then(|mut i| Some((i.filter.take()?, i.generation, i.on_chunk)))
+    else {
+        return;
+    };
+    let mut send = |chunk: Chunk| {
+        let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
+            on_chunk,
+            RefAny::new(Reply { generation, chunk: Some(chunk) }),
+        )));
+    };
+    let mut filter = filter;
+    if filter.path.is_none() && cfg!(target_os = "macos") {
+        filter.path = shell_path();
+        if let Some(found) = &filter.path {
+            send(Chunk::Path(found.clone()));
+        }
+    }
+    let (end, stdout, stderr) = crate::filter::run(filter);
+    send(Chunk::Filtered { end, stdout, stderr });
 }
 
 /// The PATH of the user's login shell (what a terminal has), `None` when it does not say within [`SHELL_WAIT`].

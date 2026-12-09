@@ -9,6 +9,9 @@ pub const SESSION_KEY: &str = "session";
 /// The most files a session keeps (the first ones; the rest are not opened again).
 pub const MAX_FILES: usize = 60;
 
+/// The most files used lately a session keeps.
+pub const MAX_RECENT: usize = 200;
+
 /// One file of the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -28,6 +31,8 @@ pub struct Session {
     pub files: Vec<Entry>,
     /// The tab in front: an index into `files`.
     pub active: usize,
+    /// The files of the folder used lately (their keys in it), the latest first.
+    pub recent: Vec<String>,
 }
 
 impl Session {
@@ -46,7 +51,8 @@ impl Session {
             .take(MAX_FILES)
             .map(|e| serde_json::json!({ "path": e.path, "line": e.line, "column": e.column }))
             .collect();
-        serde_json::json!({ "folder": self.folder, "files": files, "active": self.active }).to_string()
+        let recent: Vec<&String> = self.recent.iter().take(MAX_RECENT).collect();
+        serde_json::json!({ "folder": self.folder, "files": files, "active": self.active, "recent": recent }).to_string()
     }
 
     /// The session a settings value holds; `None` for text that is not one. Entries that are not a path with
@@ -75,7 +81,12 @@ impl Session {
             })
             .unwrap_or_default();
         let active = number(object.get("active")).unwrap_or(0).min(files.len().saturating_sub(1));
-        Some(Session { folder, files, active })
+        let recent: Vec<String> = object
+            .get("recent")
+            .and_then(|r| r.as_array())
+            .map(|list| list.iter().filter_map(|k| k.as_str().filter(|k| !k.is_empty())).map(str::to_string).take(MAX_RECENT).collect())
+            .unwrap_or_default();
+        Some(Session { folder, files, active, recent })
     }
 }
 

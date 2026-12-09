@@ -203,3 +203,26 @@ fn the_shortest_chord_is_the_one_shown_for_a_command() {
     assert_eq!(k.keys_of("next-error"), "F11");
     assert_eq!(k.keys_of("go-vet"), "Ctrl+C Ctrl+G Ctrl+V");
 }
+
+#[test]
+fn a_later_stroke_that_types_text_is_not_a_chord() {
+    for stroke in ["a", "Shift+A", "Space", "Shift+Space", ";"] {
+        assert!(types_text(stroke), "{stroke}");
+    }
+    for stroke in ["Ctrl+A", "Alt+B", "F5", "Escape", "Return", "Cmd+;", "Ctrl+Shift+K"] {
+        assert!(!types_text(stroke), "{stroke}");
+    }
+    let meta = meta_mods(false, MetaKey::Command);
+    assert_eq!(normalize_chord("Ctrl+C B", meta, false), None, "B would be typed while the chord waits");
+    assert_eq!(normalize_chord("Ctrl+C Ctrl+B", meta, false), Some("Ctrl+C Ctrl+B".to_string()));
+    assert_eq!(normalize_chord("Ctrl+C F5", meta, false), Some("Ctrl+C F5".to_string()));
+    assert_eq!(normalize_chord("a", meta, false), Some("A".to_string()), "a first stroke may be a key of its own");
+}
+
+#[test]
+fn no_row_of_the_emacs_table_has_a_later_stroke_that_types() {
+    let meta = meta_mods(false, MetaKey::Command);
+    for (chord, _) in EMACS {
+        assert!(normalize_chord(chord, meta, false).is_some(), "{chord} is a chord");
+    }
+}

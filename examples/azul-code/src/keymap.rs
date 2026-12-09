@@ -201,13 +201,24 @@ pub fn normalize_stroke(text: &str, meta: Mods, mac: bool) -> Option<String> {
     key.map(|k| stroke(&k, mods))
 }
 
+/// Whether a normalized stroke types a character (a letter or a sign, with Shift at most): the editor takes
+/// it as text before the window hears it.
+#[must_use]
+pub fn types_text(stroke: &str) -> bool {
+    let mut parts: Vec<&str> = stroke.split('+').collect();
+    let key = parts.pop().unwrap_or("");
+    let typed = key == "Space" || key.chars().count() == 1;
+    typed && parts.iter().all(|m| *m == "Shift")
+}
+
 /// A chord (strokes with spaces between) as the strokes of the tables; `None` when a stroke has no key,
-/// or the chord is empty or longer than [`MAX_STROKES`].
+/// or the chord is empty or longer than [`MAX_STROKES`], or a stroke after the first types a character (the
+/// editor would type it while the chord waits: the later strokes need Ctrl, Alt or Cmd, or are a key like `F5`).
 #[must_use]
 pub fn normalize_chord(text: &str, meta: Mods, mac: bool) -> Option<String> {
     let strokes: Option<Vec<String>> = text.split_whitespace().map(|s| normalize_stroke(s, meta, mac)).collect();
     let strokes = strokes?;
-    if strokes.is_empty() || strokes.len() > MAX_STROKES {
+    if strokes.is_empty() || strokes.len() > MAX_STROKES || strokes.iter().skip(1).any(|s| types_text(s)) {
         return None;
     }
     Some(strokes.join(" "))
@@ -222,6 +233,7 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Ctrl+S", "save"),
     ("Meta+R", "revert-file"),
     ("Meta+Shift+R", "revert-file"),
+    ("Meta+Shift+B", "switch-buffer"),
     ("Meta+K", "close-editor"),
     ("Meta+Shift+K", "close-editor"),
     ("Meta+O", "open-folder"),
@@ -245,6 +257,7 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Ctrl+C Ctrl+R", "cargo-run"),
     ("Ctrl+C Ctrl+T", "cargo-test"),
     ("Ctrl+C Ctrl+M", "cargo-fmt"),
+    ("Ctrl+C Ctrl+F", "format-file"),
     ("Ctrl+C Ctrl+E", "cargo-bench"),
     ("Ctrl+C Ctrl+D", "cargo-doc"),
     ("Ctrl+C Ctrl+L", "cargo-clean"),

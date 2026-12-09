@@ -76,6 +76,10 @@ pub enum Action {
     RepeatTask,
     /// The running tool stopped.
     StopRun,
+    /// The open files listed, the one used last first, to pick one to go to.
+    SwitchBuffer,
+    /// The file in front formatted by the formatter of its language (rustfmt, gofmt).
+    FormatFile,
     /// The first place of the last run's list opened.
     FirstError,
     /// The place before the current one opened.
@@ -138,6 +142,8 @@ pub fn extras() -> Vec<Action> {
         Action::ShowCompile,
         Action::RepeatTask,
         Action::StopRun,
+        Action::SwitchBuffer,
+        Action::FormatFile,
         Action::FirstError,
         Action::PreviousError,
         Action::NextError,
@@ -198,6 +204,8 @@ impl Action {
             Action::Run(tool) => tool_label(tool),
             Action::ShowCompile => "azcode-panel-compile",
             Action::RepeatTask => "azcode-action-repeat-task",
+            Action::SwitchBuffer => "azcode-action-switch-buffer",
+            Action::FormatFile => "azcode-action-format-file",
             Action::StopRun => "azcode-compile-stop",
             Action::FirstError => "azcode-action-first-error",
             Action::PreviousError => "azcode-action-previous-error",
@@ -225,7 +233,7 @@ impl Action {
             | Action::ShowOutput
             | Action::ToggleSideBar
             | Action::ToggleTerminal => "azcode-menu-view",
-            Action::QuickOpen | Action::GoToLine => "azcode-menu-go",
+            Action::QuickOpen | Action::GoToLine | Action::SwitchBuffer => "azcode-menu-go",
             Action::NewTerminal | Action::KillTerminal => "azcode-action-terminal",
             Action::RefreshExplorer | Action::CollapseFolders => "azcode-action-explorer",
             Action::Settings => "azcode-category-preferences",
@@ -235,7 +243,8 @@ impl Action {
             | Action::SetMark
             | Action::ExchangeMark
             | Action::CopyRegion
-            | Action::KillRegion => "azcode-menu-edit",
+            | Action::KillRegion
+            | Action::FormatFile => "azcode-menu-edit",
             Action::RevertFile => "azcode-menu-file",
             Action::UseKeymap(_) | Action::ReloadKeymap | Action::OpenKeymapFile => "azcode-category-preferences",
             Action::Run(_)
@@ -294,9 +303,11 @@ impl Action {
             | Action::ShowCompile
             | Action::RepeatTask
             | Action::StopRun
+            | Action::SwitchBuffer
             | Action::FirstError
             | Action::PreviousError
             | Action::NextError => "",
+            Action::FormatFile => "Shift+Alt+F",
         }
     }
 
@@ -345,6 +356,8 @@ impl Action {
             Action::Run(tool) => tool.name(),
             Action::ShowCompile => "show-compile",
             Action::RepeatTask => "repeat-last-task",
+            Action::SwitchBuffer => "switch-buffer",
+            Action::FormatFile => "format-file",
             Action::StopRun => "stop-run",
             Action::FirstError => "first-error",
             Action::PreviousError => "previous-error",
@@ -388,6 +401,8 @@ impl Action {
             Action::OpenKeymapFile => "file_open",
             Action::Run(_) | Action::ShowCompile => "build",
             Action::RepeatTask => "replay",
+            Action::SwitchBuffer => "tab",
+            Action::FormatFile => "format_align_left",
             Action::StopRun => "stop",
             Action::FirstError => "first_page",
             Action::PreviousError => "navigate_before",
@@ -535,6 +550,8 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         Action::Run(tool) => commands::run_tool(st, info, app, tool),
         Action::ShowCompile => panel::toggle_tab(st, info, app, PanelTab::Compile),
         Action::RepeatTask => commands::repeat_task(st, info, app),
+        Action::SwitchBuffer => commands::switch_buffer(st, info),
+        Action::FormatFile => commands::format_file(st, info, app),
         Action::StopRun => st.compile.stop(),
         Action::FirstError => commands::walk_places(st, info, app, Walk::First),
         Action::PreviousError => commands::walk_places(st, info, app, Walk::Previous),
@@ -565,6 +582,7 @@ pub fn available(st: &AppState) -> Vec<Action> {
             | Action::ExchangeMark
             | Action::CopyRegion
             | Action::KillRegion
+            | Action::FormatFile
             | Action::RevertFile => has_file,
             Action::CloseFolder
             | Action::QuickOpen
@@ -576,6 +594,7 @@ pub fn available(st: &AppState) -> Vec<Action> {
             Action::Run(_) => has_folder || has_file,
             Action::StopRun => st.compile.running(),
             Action::RepeatTask => st.compile.last.is_some(),
+            Action::SwitchBuffer => !st.tabs.docs.is_empty(),
             _ => true,
         })
         .collect()

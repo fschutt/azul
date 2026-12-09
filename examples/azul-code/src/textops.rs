@@ -166,6 +166,9 @@ pub static ALL: &[TextCommand] = &[
 /// The extension of a file name, lower case (`Makefile` and `Dockerfile` count as their own).
 fn kind_of(file_name: &str) -> String {
     let lower = file_name.to_ascii_lowercase();
+    if lower.starts_with("dockerfile") || lower.starts_with("containerfile") {
+        return "dockerfile".to_string();
+    }
     match lower.rsplit_once('.') {
         Some((_, ext)) => ext.to_string(),
         None => lower,
@@ -177,9 +180,9 @@ fn kind_of(file_name: &str) -> String {
 pub fn comment_for(file_name: &str) -> &'static str {
     match kind_of(file_name).as_str() {
         "rs" | "go" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "java" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "kt" | "swift"
-        | "proto" | "zig" | "scala" | "cs" | "dart" | "php" | "gradle" | "groovy" | "v" | "odin" | "m" | "mm" => "//",
+        | "proto" | "mod" | "work" | "zig" | "scala" | "cs" | "dart" | "php" | "gradle" | "groovy" | "v" | "odin" | "m" | "mm" => "//",
         "py" | "sh" | "bash" | "zsh" | "yaml" | "yml" | "toml" | "rb" | "pl" | "mk" | "makefile" | "dockerfile" | "conf" | "tf" | "r"
-        | "nim" | "cr" | "gitignore" | "env" | "tpl" => "#",
+        | "nim" | "cr" | "gitignore" | "env" | "tpl" | "lock" => "#",
         "lua" | "sql" | "hs" | "elm" | "ada" | "adb" | "ads" => "--",
         _ => "",
     }

@@ -10,6 +10,7 @@ fn a_session_is_kept_and_read_back_as_it_was() {
         folder: Some("/home/me/azul".to_string()),
         files: vec![entry("/home/me/azul/src/lib.rs", 120, 4), entry("/home/me/notes.txt", 0, 0)],
         active: 1,
+        recent: vec!["src/lib.rs".to_string(), "Cargo.toml".to_string()],
     };
     assert_eq!(Session::from_json(&session.to_json()), Some(session));
 }
@@ -47,4 +48,22 @@ fn a_session_of_a_thousand_files_keeps_the_first_ones() {
     assert_eq!(session.files[0].path, "/f0.rs");
     let kept = Session { files: session.files.clone(), ..Session::default() };
     assert_eq!(Session::from_json(&kept.to_json()).unwrap().files.len(), MAX_FILES);
+}
+
+#[test]
+fn a_session_of_before_the_recent_list_is_still_read() {
+    let old = r#"{ "folder": "/a", "files": [ { "path": "/a/x.rs", "line": 1, "column": 2 } ], "active": 0 }"#;
+    let session = Session::from_json(old).expect("an old session");
+    assert_eq!(session.files.len(), 1);
+    assert!(session.recent.is_empty());
+}
+
+#[test]
+fn the_recent_list_is_cut_and_its_odd_entries_are_left_out() {
+    let many: Vec<String> = (0..MAX_RECENT + 30).map(|i| format!("f{i}.rs")).collect();
+    let session = Session { recent: many, ..Session::default() };
+    let back = Session::from_json(&session.to_json()).expect("read back");
+    assert_eq!(back.recent.len(), MAX_RECENT);
+    let odd = Session::from_json(r#"{ "recent": ["a.rs", "", 5, null, "b.rs"] }"#).expect("read");
+    assert_eq!(odd.recent, vec!["a.rs".to_string(), "b.rs".to_string()]);
 }

@@ -29,10 +29,11 @@ use azul_appkit::l10n::{label, t_args, Arg};
 
 use crate::{
     actions::{self, Action},
-    app::{AppState, Doc, FolderSearch, GitState, IndexState, Palette, PaletteKind, PanelTab, PendingSave, Side, TaskState},
+    app::{AppState, Doc, FolderSearch, FormatJob, GitState, IndexState, Palette, PaletteKind, PanelTab, PendingSave, Side, TaskState},
     buffer::Pos,
     compile::{self, Step, Tool, Walk},
-    git,
+    filter::{self, Filter},
+    format, git,
     highlight::HighlightJob,
     ids, keyfile,
     keymap::{self, Lookup, Preset},
@@ -139,6 +140,7 @@ pub fn open_workspace(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, 
     st.reveal = None;
     reset_search(st);
     st.workspace = Some(Workspace::new(root.clone()));
+    st.recent_files.clear();
     st.git = GitState::default();
     st.tasks = TaskState::default();
     let mut jobs = vec![DriveJob::List { folder: String::new() }, DriveJob::TaskFiles];
@@ -174,6 +176,7 @@ pub fn close_folder(st: &mut AppState) {
         return;
     }
     st.workspace = None;
+    st.recent_files.clear();
     st.tabs = Tabs::default();
     st.palette = None;
     st.index.clear();
@@ -394,9 +397,24 @@ pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
             doc.untabify(keyrow::TAB_WIDTH);
         }
     }
+    // Then the formatter of their language runs (the setting): a file is written when it is done.
+    let formatted = std::mem::take(&mut st.format.done);
+    if st.format_on_save() {
+        let wanted: Vec<usize> = st
+            .tabs
+            .docs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.dirty && !formatted.contains(&d.ident) && !st.saving.iter().any(|p| p.ident == d.ident))
+            .map(|(i, _)| i)
+            .collect();
+        for index in wanted {
+            let _started = start_format(st, info, app, index, true);
+        }
+    }
     let mut batches: Vec<(Root, Vec<DriveJob>)> = Vec::new();
     for doc in st.tabs.docs.iter().filter(|d| d.dirty) {
-        if st.saving.iter().any(|p| p.ident == doc.ident) {
+        if st.saving.iter().any(|p| p.ident == doc.ident) || st.format.jobs.iter().any(|j| j.then_save && j.ident == doc.ident) {
             continue;
         }
         let Some((bytes, depth)) = doc.file_bytes() else {
@@ -423,6 +441,7 @@ pub fn save(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
 /// Quick open (Mod+P): the palette over the workspace's files (walked the
 /// first time, on a Thread), its field focused.
 pub fn quick_open(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    st.note_front_file();
     let Some(root) = st.workspace.as_ref().map(|w| w.root.clone()) else {
         st.notice = t_args("azcode-quick-open-no-folder", &[("keys", Arg::from(keys("Mod+O")))]);
         return;
@@ -582,6 +601,9 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
         K::M if primary && shift => Action::ShowProblems,
         K::U if primary && shift => Action::ShowOutput,
         K::G if primary && has_file => Action::GoToLine,
+        K::F if shift && m.alt && has_file => Action::FormatFile,
+        K::F8 if shift => Action::PreviousError,
+        K::F8 => Action::NextError,
         K::W if primary => Action::CloseEditor,
         K::J if primary => Action::ToggleTerminal,
         K::Grave if m.ctrl && shift => Action::NewTerminal,
@@ -943,6 +965,7 @@ fn is_keymap_file(st: &AppState, ident: &str) -> bool {
 pub fn restore_session(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, session: Session) {
     if let Some(folder) = session.folder.as_deref().map(PathBuf::from).filter(|p| p.is_dir()) {
         open_workspace(st, info, app, folder_root(&folder));
+        st.recent_files = session.recent.clone();
     }
     for (index, entry) in session.files.iter().enumerate() {
         let path = PathBuf::from(&entry.path);
@@ -995,6 +1018,138 @@ pub fn keep_session(st: &mut AppState, info: &mut CallbackInfo) {
     st.keeping.stable = 0;
 }
 
+// ==== Format ====
+
+/// The most bytes of a file that are handed to a formatter (a larger file is saved as it is).
+const FORMAT_MAX_INPUT: usize = 8 * 1024 * 1024;
+
+/// The formatter of tab `index` started on its text: `false` when the file has none, is too large, is being
+/// formatted or written already. `then_save`: the file is written when the formatter is done.
+fn start_format(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize, then_save: bool) -> bool {
+    let Some(doc) = st.tabs.docs.get(index) else {
+        return false;
+    };
+    let path = doc.root.folder().join(&doc.key);
+    let Some(plan) = format::plan_for(&path) else {
+        return false;
+    };
+    if st.format.jobs.iter().any(|j| j.ident == doc.ident) {
+        return false;
+    }
+    let Some((text, depth)) = doc.with_text(|t| (t.buffer.text(), t.buffer.depth())) else {
+        return false;
+    };
+    if text.len() > FORMAT_MAX_INPUT {
+        let limit = Arg::from(FORMAT_MAX_INPUT / (1024 * 1024));
+        st.notice = t_args("azcode-format-too-large", &[("name", Arg::from(doc.name.as_str())), ("limit", limit)]);
+        return false;
+    }
+    st.format.next += 1;
+    let generation = st.format.next;
+    st.format.jobs.push(FormatJob { generation, ident: doc.ident.clone(), name: doc.name.clone(), depth, then_save });
+    let request = Filter {
+        program: plan.program,
+        args: plan.args,
+        folder: plan.folder,
+        path: st.compile.shell_path.clone(),
+        input: text.into_bytes(),
+        time: filter::TIME,
+        max_output: filter::MAX_OUTPUT,
+    };
+    procrun::spawn_filter(info, request, generation, app.clone(), on_format_chunk);
+    true
+}
+
+/// Format File: the formatter of the file in front, its answer put in the file as an edit (one undo step).
+pub fn format_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let Some(doc) = st.tabs.active() else {
+        return;
+    };
+    let name = doc.name.clone();
+    if format::plan_for(&doc.root.folder().join(&doc.key)).is_none() {
+        st.notice = t_args("azcode-format-none", &[("name", Arg::from(name))]);
+        return;
+    }
+    let index = st.tabs.active;
+    let _started = start_format(st, info, app, index, false);
+}
+
+/// What a formatter wrote (or why it did not) came back.
+pub extern "C" fn on_format_chunk(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((generation, chunk)) = procrun::take_reply(&mut msg) else {
+        return Update::DoNothing;
+    };
+    let handle = app.clone();
+    let Some(mut guard) = app.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    match chunk {
+        procrun::Chunk::Path(path) => st.compile.shell_path = Some(path),
+        procrun::Chunk::Filtered { end, stdout, stderr } => finish_format(st, &mut info, &handle, generation, end, stdout, &stderr),
+        procrun::Chunk::Lines(_) | procrun::Chunk::Ended { .. } => {}
+    }
+    Update::RefreshDom
+}
+
+/// The first lines of what a formatter said on its standard error, in one line of words.
+fn said(stderr: &str) -> String {
+    let joined: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect();
+    let text = joined.join(" ");
+    match text.char_indices().nth(300) {
+        Some((cut, _)) => format!("{}...", &text[..cut]),
+        None => text,
+    }
+}
+
+/// A formatter ended: its text put in the file, or what went wrong said; a file that waited to be saved is
+/// saved (as it is when nothing could be done).
+fn finish_format(
+    st: &mut AppState,
+    info: &mut CallbackInfo,
+    app: &RefAny,
+    generation: u64,
+    end: filter::FilterEnd,
+    stdout: Vec<u8>,
+    stderr: &str,
+) {
+    let Some(at) = st.format.jobs.iter().position(|j| j.generation == generation) else {
+        return;
+    };
+    let job = st.format.jobs.remove(at);
+    let name = Arg::from(job.name.as_str());
+    let problem = match end {
+        filter::FilterEnd::Exited(Some(0)) => match String::from_utf8(stdout) {
+            Ok(text) => {
+                let index = st.tabs.docs.iter().position(|d| d.ident == job.ident);
+                match index.and_then(|i| st.tabs.docs.get_mut(i)) {
+                    Some(doc) if doc.with_text(|t| t.buffer.depth()) == Some(job.depth) => {
+                        if doc.replace_text(&text) {
+                            println!("AZCODE_FORMAT_DONE {}", job.name);
+                        }
+                        None
+                    }
+                    Some(_) => Some(t_args("azcode-format-stale", &[("name", name)])),
+                    None => None,
+                }
+            }
+            Err(_) => Some(t_args("azcode-format-not-text", &[("name", name)])),
+        },
+        filter::FilterEnd::Exited(_) => Some(t_args("azcode-format-failed", &[("name", name), ("message", Arg::from(said(stderr)))])),
+        filter::FilterEnd::NotStarted(why) => Some(t_args("azcode-format-missing", &[("why", Arg::from(why))])),
+        filter::FilterEnd::TimedOut => Some(t_args("azcode-format-timeout", &[("name", name)])),
+        filter::FilterEnd::TooLarge => Some(t_args("azcode-format-output-large", &[("name", name)])),
+    };
+    if let Some(message) = problem {
+        st.fail(message, Some(job.name.as_str()));
+    }
+    if job.then_save {
+        st.format.done.push(job.ident);
+        save(st, info, app);
+        start_pending_run(st, info, app);
+    }
+}
+
 // ==== The compile loop ====
 
 /// The folder a tool runs in for the file in front (else the workspace's folder): the nearest folder above it
@@ -1042,6 +1197,15 @@ fn start_run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Too
     procrun::spawn(info, spec, generation, cancel, app.clone(), on_compile_chunk);
 }
 
+/// The tool that waited for the files to be written, started when nothing is being written any more.
+fn start_pending_run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    if !st.is_saving() {
+        if let Some((tool, folder)) = st.compile.pending.take() {
+            start_run(st, info, app, tool, folder);
+        }
+    }
+}
+
 /// The last tool run again (in the folder it ran in).
 pub fn repeat_task(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     let Some((tool, folder)) = st.compile.last.clone() else {
@@ -1082,6 +1246,7 @@ pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: Call
             let lines: Vec<(String, bool)> = lines.into_iter().map(|l| (l.text, l.stderr)).collect();
             st.compile.take_lines(generation, &lines);
         }
+        procrun::Chunk::Filtered { .. } => {}
         procrun::Chunk::Ended { code, failure } => {
             st.compile.take_end(generation, code, failure.as_deref());
             if let Some(run) = st.compile.run.as_ref().filter(|r| r.generation == generation) {
@@ -1498,11 +1663,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
         info.close_window();
     }
     // A tool that waited for the files to be written starts now.
-    if !st.is_saving() {
-        if let Some((tool, folder)) = st.compile.pending.take() {
-            start_run(st, &mut info, &handle, tool, folder);
-        }
-    }
+    start_pending_run(st, &mut info, &handle);
     Update::RefreshDom
 }
 
@@ -1602,6 +1763,7 @@ pub extern "C" fn highlight_tick(mut app: RefAny, mut info: TimerCallbackInfo) -
         storage::spawn_highlight(&mut info.callback_info, doc, job, handle.clone(), on_highlight_done);
     }
     if let Some(mut st) = app.downcast_mut::<AppState>() {
+        st.note_front_file();
         keep_session(&mut st, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()

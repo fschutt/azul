@@ -10,7 +10,7 @@ use azul_appkit::{
 
 use crate::{
     actions::Action,
-    app::{AppState, META_KEY, UNTABIFY_KEY},
+    app::{AppState, FORMAT_ON_SAVE_KEY, META_KEY, UNTABIFY_KEY},
     commands, ids,
     keymap::{self, MetaKey, Preset},
     ui,
@@ -70,6 +70,35 @@ pub fn section(app: &RefAny, st: &AppState) -> kit::AppSection {
         title: t("azcode-category-keyboard"),
         content: ui::column(rows),
     }
+}
+
+/// The section of the editor's own settings: whether a file is formatted before it is saved.
+#[must_use]
+pub fn editor_section(app: &RefAny, st: &AppState) -> kit::AppSection {
+    let rows = vec![
+        kit::row(
+            "azcode-setting-format-on-save",
+            Segmented::create(labels(&["azcode-setting-on", "azcode-setting-off"]))
+                .with_selected_index(usize::from(!st.format_on_save()))
+                .with_on_change(app.clone(), on_format_on_save as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id(ids::SETTING_FORMAT_ON_SAVE),
+        ),
+        kit::note("azcode-setting-format-note"),
+    ];
+    kit::AppSection {
+        category: 1,
+        title: t("azcode-category-editor"),
+        content: ui::column(rows),
+    }
+}
+
+extern "C" fn on_format_on_save(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
+    let on = state.selected_index == 0;
+    ui::with_state(&mut data, &mut info, |st, info, _| {
+        let kit_ref = st.kit.clone();
+        kit::set_value(&kit_ref, info, FORMAT_ON_SAVE_KEY, if on { "true" } else { "false" });
+    })
 }
 
 /// The words that name what `Meta` is.

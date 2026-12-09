@@ -64,7 +64,9 @@ pub mod commands;
 pub mod compile;
 pub mod diagnostics;
 pub mod explorer;
+pub mod filter;
 pub mod find_in_files;
+pub mod format;
 pub mod git;
 pub mod git_panel;
 pub mod highlight;
@@ -87,6 +89,7 @@ pub mod run_panel;
 pub mod sample;
 pub mod search;
 pub mod session;
+pub mod simple;
 pub mod storage;
 pub mod tasks;
 pub mod terminal;
@@ -118,8 +121,8 @@ pub use crate::app::AppState;
 
 pub static SCREENS: [&str; 2] = ["editor", "settings"];
 
-/// The settings page's own categories (their words: `azcode-category-keyboard`).
-pub static APP_CATEGORIES: [&str; 1] = ["keyboard"];
+/// The settings page's own categories (their words: `azcode-category-keyboard`, `azcode-category-editor`).
+pub static APP_CATEGORIES: [&str; 2] = ["keyboard", "editor"];
 
 pub static SPEC: AppSpec = AppSpec {
     name: "AzCode",
@@ -335,7 +338,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         // The root starts under the status bar and the cutout and ends over the home indicator: nothing to keep clear of.
         ui::column(vec![
             kit::title_row(&st.title()),
-            kit::settings_page(&st.kit, vec![keyboard::section(&app, st)]),
+            kit::settings_page(&st.kit, vec![keyboard::section(&app, st), keyboard::editor_section(&app, st)]),
         ])
     } else {
         ui::window(&app, st)

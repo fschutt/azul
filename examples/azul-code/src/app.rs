@@ -19,7 +19,7 @@ use azul_appkit::find::TextMatch;
 use crate::{
     buffer::{Edit, LineEnding, Pos, TextBuffer},
     diagnostics::Diagnostics,
-    git,
+    format, git,
     highlight::{Grammar, Highlighter, TokenKind},
     keymap::{Keymap, MetaKey, Preset},
     keyrow::{self, KeyAction},
@@ -29,7 +29,7 @@ use crate::{
     tasks::Task,
     terminal::Panel,
     textops::{self, TextCommand},
-    workspace::{doc_ident, file_name, quick_matches, Root, TabDoc, Tabs, Workspace, QUICK_MAX},
+    workspace::{doc_ident, file_name, quick_matches_recent, touch_recent, Root, TabDoc, Tabs, Workspace, QUICK_MAX},
 };
 
 /// The text of an open file: the CodeView's data (its own `RefAny`, apart
@@ -87,7 +87,7 @@ impl Doc {
         let buffer = TextBuffer::from_text(&text);
         let first_line = buffer.line(0);
         let name = file_name(key).to_string();
-        let highlighter = Highlighter::new(Arc::clone(grammar), &name, &first_line);
+        let highlighter = Highlighter::new(Arc::clone(grammar), key, &first_line);
         let language = highlighter.language().to_string();
         let line_count = u32::try_from(buffer.line_count()).unwrap_or(u32::MAX);
         let ending = buffer.line_ending();
@@ -147,6 +147,22 @@ impl Doc {
             }
         });
         self.refresh();
+    }
+
+    /// The file's text replaced by `text` (what a formatter made of it): the one edit of the lines that differ,
+    /// one undo step, the caret kept with its line. `false` when the text is the same.
+    pub fn replace_text(&mut self, text: &str) -> bool {
+        let new = format::lines_of(text);
+        let Some(old) = self.with_text(|t| (0..t.buffer.line_count()).map(|i| t.buffer.line(i)).collect::<Vec<String>>()) else {
+            return false;
+        };
+        let Some(change) = format::line_change(&old, &new) else {
+            return false;
+        };
+        let (anchor, head) = self.selection();
+        self.apply_own(std::slice::from_ref(&change.edit(&old)));
+        self.put_selection(change.map(anchor, &new), change.map(head, &new));
+        true
     }
 
     /// `edits` (the app's own: replace all) applied as one undo step.
@@ -543,6 +559,8 @@ pub enum PaletteKind {
     /// The command palette (Mod+Shift+P, or `>` typed into quick open):
     /// every command of the window.
     Commands,
+    /// The open files, the one used last first (switch buffer).
+    Buffers,
 }
 
 /// The palette over the window and what was typed into it.
@@ -651,11 +669,37 @@ pub const KEYMAP_KEY: &str = "keymap";
 pub const META_KEY: &str = "meta_key";
 /// The settings value that clears the files of tabs before they are saved: `true` or `false`.
 pub const UNTABIFY_KEY: &str = "untabify_on_save";
+/// The settings value that formats a file with the formatter of its language before it is saved: `true` or
+/// `false` (off unless the user turns it on).
+pub const FORMAT_ON_SAVE_KEY: &str = "format_on_save";
 /// The settings value that says the column a paragraph is filled to.
 pub const FILL_COLUMN_KEY: &str = "fill_column";
 /// The least and the most columns a paragraph is filled to (a number outside is cut to it).
 pub const FILL_COLUMN_MIN: usize = 20;
 pub const FILL_COLUMN_MAX: usize = 400;
+
+/// A formatter running for a file.
+#[derive(Debug, Clone)]
+pub struct FormatJob {
+    pub generation: u64,
+    /// The file (its `ident`) and its name for the words.
+    pub ident: String,
+    pub name: String,
+    /// The depth of the file's undo history when its text was handed over: a file that changed since is not
+    /// given the answer.
+    pub depth: usize,
+    /// The file is written when the formatter is done (format on save).
+    pub then_save: bool,
+}
+
+/// The formatters at work.
+#[derive(Debug, Default)]
+pub struct FormatState {
+    pub next: u64,
+    pub jobs: Vec<FormatJob>,
+    /// Files a format-then-save has just formatted: the save that follows does not format them again.
+    pub done: Vec<String>,
+}
 
 /// What the last kill put on the clipboard (a kill after a kill adds to it).
 #[derive(Debug, Default)]
@@ -744,6 +788,8 @@ pub struct AppState {
     pub side_ratio: f32,
     /// The folders opened last, newest first (kept in the settings).
     pub recent: Vec<String>,
+    /// The files of the workspace used lately (their keys), the latest first: quick open lists them first.
+    pub recent_files: Vec<String>,
     /// Quick open (Mod+P) or the command palette (Mod+Shift+P) is showing.
     pub palette: Option<Palette>,
     /// Mod+K was pressed: the second key of a chord is awaited (Mod+K
@@ -763,6 +809,8 @@ pub struct AppState {
     pub restore: Restore,
     /// The compile loop: the run in the panel, the places it found.
     pub compile: crate::compile::State,
+    /// The formatters at work.
+    pub format: FormatState,
     /// The keys that step through places (F9 to F11) go through the last search, not the last run.
     pub walk_search: bool,
     /// The session kept in the settings.
@@ -820,6 +868,7 @@ impl AppState {
             side_visible: true,
             side_ratio: 0.22,
             recent: Vec::new(),
+            recent_files: Vec::new(),
             palette: None,
             chord: false,
             keymap: Keymap::new(Preset::Standard, cfg!(target_os = "macos"), MetaKey::default(), &[]),
@@ -891,6 +940,12 @@ impl AppState {
         }
     }
 
+    /// Whether a file is formatted before it is saved (the setting; off by default).
+    #[must_use]
+    pub fn format_on_save(&self) -> bool {
+        self.setting(FORMAT_ON_SAVE_KEY).as_deref() == Some("true")
+    }
+
     /// The column a paragraph is filled to: the setting, between [`FILL_COLUMN_MIN`] and [`FILL_COLUMN_MAX`].
     #[must_use]
     pub fn fill_column(&self) -> usize {
@@ -920,7 +975,7 @@ impl AppState {
                 column: head.column as usize,
             });
         }
-        Session { folder, files, active }
+        Session { folder, files, active, recent: self.recent_files.iter().take(session::MAX_RECENT).cloned().collect() }
     }
 
     /// A fresh document id.
@@ -963,7 +1018,28 @@ impl AppState {
             .as_ref()
             .filter(|p| p.kind == PaletteKind::Files)
             .map_or("", |p| p.query.as_str());
-        quick_matches(&self.index, query, QUICK_MAX)
+        quick_matches_recent(&self.index, query, QUICK_MAX, &self.recent_files)
+    }
+
+    /// The file in front noted as the one used last (the workspace's own files only).
+    pub fn note_front_file(&mut self) {
+        let Some(root) = self.workspace.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let Some(key) = self.tabs.active().filter(|d| d.root == root).map(|d| d.key.clone()) else {
+            return;
+        };
+        touch_recent(&mut self.recent_files, &key);
+    }
+
+    /// The open files as the buffer list shows them: indices into the tabs, the file used last first, the
+    /// ones not used since the start in the order of their tabs.
+    #[must_use]
+    pub fn buffers(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.tabs.docs.len()).collect();
+        let rank = |i: &usize| self.recent_files.iter().position(|k| *k == self.tabs.docs[*i].key).unwrap_or(usize::MAX);
+        order.sort_by_key(rank);
+        order
     }
 
     /// The folder on disk the workspace is (the sample's folder in the data
@@ -982,7 +1058,7 @@ impl AppState {
     /// A save is in flight.
     #[must_use]
     pub fn is_saving(&self) -> bool {
-        !self.saving.is_empty()
+        !self.saving.is_empty() || self.format.jobs.iter().any(|j| j.then_save)
     }
 
     /// The find bar's matches computed again for the file in front, the
