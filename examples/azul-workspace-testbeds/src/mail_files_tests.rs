@@ -159,7 +159,7 @@ fn the_credential_file_is_read_by_azdrive_with_its_expiry_and_a_late_clock_is_re
 }
 
 #[test]
-fn the_server_binaries_the_programs_list_are_read_by_the_app_and_refused_while_they_are_unpublished() {
+fn the_server_binaries_the_programs_list_are_read_by_the_app_and_installable_once_published() {
     let text = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../azlin-deliver/server-binaries.json")).unwrap();
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(file["version"], 1);
@@ -172,9 +172,17 @@ fn the_server_binaries_the_programs_list_are_read_by_the_app_and_refused_while_t
             assert!(one.size > 0);
         }
     }
-    // the list says it is not published: its address is empty, and the step refuses it by field
-    if file["published"] == false {
-        let error = deliver_script(&binaries, "x86_64-unknown-linux-musl", Mode::Apply).unwrap_err();
-        assert!(error.to_string().contains("url"), "{error}");
+    // an unpublished list has no address: the step refuses it by field. A published list has real addresses and both CPUs install.
+    for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+        let result = deliver_script(&binaries, target, Mode::Apply);
+        if file["published"] == false {
+            assert!(result.unwrap_err().to_string().contains("url"), "{target}");
+        } else {
+            let script = result.unwrap_or_else(|e| panic!("{target}: {e}"));
+            for name in ["azlin-deliver", "azdrive"] {
+                assert!(script.script.contains(name), "{target}: {name}");
+            }
+            assert!(binaries.iter().filter(|b| b.target == target).all(|b| b.url.starts_with("https://") && script.script.contains(&b.sha256)), "{target}");
+        }
     }
 }
