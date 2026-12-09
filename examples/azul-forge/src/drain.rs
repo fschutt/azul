@@ -979,6 +979,7 @@ impl From<OpsError> for CopyError {
 
 /// Both kinds in a row: issues, then pull requests. The reports add up; `stopped` is the first
 /// that stopped, and the two states are kept apart.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RepoDrain {
     pub issues: DrainReport,
     pub changes: DrainReport,
