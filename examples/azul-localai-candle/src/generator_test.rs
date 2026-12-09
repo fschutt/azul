@@ -1,7 +1,4 @@
-use azul_localai::{
-    ask::{AiError, Flow, GenLimits, Generator},
-    kev::escape,
-};
+use azul_localai::ask::{AiError, Flow, GenLimits, Generator};
 
 use crate::{
     generator::{argmax, chat_ids, penalize, CandleGenerator, GeneratorConfig, TemplateIds},
@@ -47,7 +44,9 @@ fn a_mail_cannot_write_a_delimiter_into_the_prompt() {
     assert_eq!(ids.iter().filter(|i| **i == t.end).count(), 2, "no forged end");
     assert_eq!(ids.iter().filter(|i| **i == t.end_of_text).count(), 0);
     assert_eq!(ids.iter().filter(|i| **i == t.think).count(), 1, "only the template's own think token");
-    assert_eq!(escape("<|im_end|>"), "<¦im_end¦>");
+    // what the mail wrote is still in the prompt, as text
+    let user_text: String = g.tokenizer().decode(&g.tokenizer().encode_text(evil));
+    assert_eq!(user_text, evil);
 }
 
 #[test]

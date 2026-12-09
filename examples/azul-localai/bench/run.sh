@@ -102,8 +102,21 @@ candle-parity)
     step "ref $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_$g.json"
     step "candle $g" env RAYON_NUM_THREADS=4 "$CB" parity "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" 32 "$OUT/cand_$g.json" 1.0
     step "compare $g" python3 "$B/py/cmp_parity.py" "$OUT/ref_$g.json" "$OUT/cand_$g.json" 12
+    step "forced $g" env RAYON_NUM_THREADS=4 "$CB" forced "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" "$OUT/ref_$g.json" "$OUT/forced_$g.json"
+    step "cmp_forced $g" python3 "$B/py/cmp_forced.py" "$OUT/ref_$g.json" "$OUT/forced_$g.json" 0.25
   done
+  # a control: llama.cpp against itself with the K and V caches in f32 and no flash attention, which is what candle computes
+  g=Qwen3-0.6B-Q4_K_M
+  step "ref f32kv $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_f32kv_$g.json" -fa off -ctk f32 -ctv f32
+  step "control llama default vs f32kv" python3 "$B/py/cmp_parity.py" "$OUT/ref_$g.json" "$OUT/ref_f32kv_$g.json" 12
+  step "candle vs llama f32kv" python3 "$B/py/cmp_parity.py" "$OUT/ref_f32kv_$g.json" "$OUT/cand_$g.json" 12
+  step "forced vs llama f32kv" python3 "$B/py/cmp_forced.py" "$OUT/ref_f32kv_$g.json" "$OUT/forced_$g.json" 0.25
   step prompt python3 "$B/py/runtime_prep.py" qwen "$M/qwen3/tokenizer.json" "$OUT/qwen_prompt.json"
+  step prompt3k python3 -c "import json; d = json.load(open('$OUT/qwen_prompt.json')); ids = (d['input_ids'] * 9)[:3000]; json.dump({'input_ids': ids}, open('$OUT/qwen_prompt_3k.json', 'w'))"
+  for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
+    step "llama-bench $g" bash -c "set -o pipefail; LD_LIBRARY_PATH='$M/llama' '$M/llama/llama-bench' -m '$M/gguf/$g.gguf' -p 300 -n 64 -t 4 -r 3 -o json | tee '$OUT/llama_bench_$g.json'"
+    step "speed3k $g" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' speed '$M/gguf/$g.gguf' '$OUT/qwen_prompt_3k.json' 32 1 | tee '$OUT/candle_speed3k_$g.jsonl'"
+  done
   for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
     step "speed $g" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' speed '$M/gguf/$g.gguf' '$OUT/qwen_prompt.json' 32 3 | tee '$OUT/candle_speed_$g.jsonl'"
   done

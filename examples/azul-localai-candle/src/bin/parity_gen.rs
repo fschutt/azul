@@ -3,6 +3,8 @@
 //! * `parity_gen parity <model.gguf> <tokenizer.json> <prompts.json> <n_new> <out.json> [repeat_penalty]`: greedy decoding of every
 //!   prompt of `prompts.json` (`{"prompts": [{"name", "text", "ids"}]}`, the ids from the reference tokenizer) from the reference ids,
 //!   and the ids of the written tokens, for the comparison with llama.cpp.
+//! * `parity_gen forced <model.gguf> <tokenizer.json> <prompts.json> <llama-ref.json> <out.json>`: the model reads the prompt and then the tokens
+//!   llama.cpp wrote, and says at every step what it thought of the next token (the five best and the given one, log probabilities).
 //! * `parity_gen speed <model.gguf> <prompt.json> <n_new> <repeat>`: load time, memory, prefill and decode speed on `{"input_ids": [..]}`.
 //! * `parity_gen kev-pack <in.gguf> <out.gguf> <q8_0|q4k>`: re-packs the matrices of a Kev (or Qwen3) file to a smaller type.
 //! * `parity_gen kev <kev.gguf> <ref.json> <out.json> <tokenizer.json>`: the scores of Kev at the option ends of every sequence of
@@ -135,6 +137,36 @@ fn parity(args: &[String]) -> Result<(), String> {
     std::fs::write(out, report.to_string()).map_err(|e| e.to_string())
 }
 
+#[derive(Deserialize)]
+struct LlamaRef {
+    results: Vec<LlamaRefEntry>,
+}
+
+#[derive(Deserialize)]
+struct LlamaRefEntry {
+    name: String,
+    ids: Vec<u32>,
+}
+
+fn forced(args: &[String]) -> Result<(), String> {
+    let [model, tokenizer, prompts, reference, out] = &args[..5] else { return Err("forced needs 5 arguments".to_string()) };
+    let prompts: Prompts = read_json(prompts)?;
+    let reference: LlamaRef = read_json(reference)?;
+    let mut g = CandleGenerator::load(Path::new(model), Path::new(tokenizer), "forced", GeneratorConfig { repeat_penalty: 1.0, ..GeneratorConfig::default() }).map_err(|e| format!("{e:?}"))?;
+    let mut results = Vec::new();
+    for p in &prompts.prompts {
+        let Some(r) = reference.results.iter().find(|r| r.name == p.name) else { return Err(format!("{}: no reference", p.name)) };
+        let mut given = r.ids.clone();
+        while given.last().is_some_and(|t| *t == 151_645 || *t == 151_643) {
+            given.pop();
+        }
+        let stats = g.teacher_forced(&p.ids, &given).map_err(|e| format!("{}: {e:?}", p.name))?;
+        let steps: Vec<serde_json::Value> = stats.iter().map(|s| serde_json::json!({"top": s.top, "given": s.given})).collect();
+        results.push(serde_json::json!({"name": p.name, "given": given, "steps": steps}));
+    }
+    std::fs::write(out, serde_json::json!({"model": model, "results": results}).to_string()).map_err(|e| e.to_string())
+}
+
 fn speed(args: &[String]) -> Result<(), String> {
     let [model, prompt, n_new, repeat] = &args[..4] else { return Err("speed needs 4 arguments".to_string()) };
     let n_new: usize = n_new.parse().map_err(|e| format!("{e}"))?;
@@ -145,6 +177,7 @@ fn speed(args: &[String]) -> Result<(), String> {
         let m = Qwen3::load(Path::new(model)).map_err(|e| e.to_string())?;
         let load_s = t.elapsed().as_secs_f64();
         let rss_after_load = status_mb("VmRSS:");
+        let peak_after_load = status_mb("VmHWM:");
         let mut cache = KvCache::new(m.config(), prompt.input_ids.len() + n_new + 1, m.device()).map_err(|e| e.to_string())?;
         let t = Instant::now();
         let mut hidden = None;
@@ -168,7 +201,7 @@ fn speed(args: &[String]) -> Result<(), String> {
         println!(
             "{}",
             serde_json::json!({
-                "bench": "azul_localai_candle", "model": model, "repeat": rep, "load_s": load_s, "rss_mb_after_load": rss_after_load, "peak_mb": status_mb("VmHWM:"),
+                "bench": "azul_localai_candle", "model": model, "repeat": rep, "load_s": load_s, "rss_mb_after_load": rss_after_load, "peak_mb_after_load": peak_after_load, "rss_mb_after_run": status_mb("VmRSS:"), "peak_mb": status_mb("VmHWM:"),
                 "prompt_tokens": prompt.input_ids.len(), "prefill_ms": prefill_ms, "prefill_tokens_per_s": prompt.input_ids.len() as f64 / (prefill_ms / 1000.0),
                 "decode_ms_median": median, "decode_tokens_per_s": 1000.0 / median, "generated_ids": generated,
             })
@@ -276,11 +309,12 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("parity") if args.len() >= 6 => parity(&args[1..]),
         Some("speed") if args.len() >= 5 => speed(&args[1..]),
+        Some("forced") if args.len() >= 6 => forced(&args[1..]),
         Some("kev-pack") if args.len() >= 4 => kev_pack(&args[1..]),
         Some("kev") if args.len() >= 5 => kev_scores(&args[1..]),
         Some("kev-mail") if args.len() >= 6 => kev_mail(&args[1..]),
         Some("kev-speed") if args.len() >= 7 => kev_speed(&args[1..]),
-        _ => Err("usage: parity_gen parity|speed|kev-pack|kev|kev-mail|kev-speed ... (see the top of the file)".to_string()),
+        _ => Err("usage: parity_gen parity|forced|speed|kev-pack|kev|kev-mail|kev-speed ... (see the top of the file)".to_string()),
     };
     if let Err(e) = result {
         eprintln!("parity_gen: {e}");

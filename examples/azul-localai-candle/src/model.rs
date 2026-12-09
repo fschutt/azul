@@ -79,7 +79,7 @@ impl Config {
             n_ctx_train: meta(content, "qwen3.context_length")?.to_u32()? as usize,
             vocab: *vocab,
         };
-        if cfg.n_head == 0 || cfg.n_kv_head == 0 || cfg.n_head % cfg.n_kv_head != 0 || cfg.head_dim == 0 || cfg.head_dim % 2 != 0 || cfg.n_layer == 0 {
+        if cfg.n_head == 0 || cfg.n_kv_head == 0 || !cfg.n_head.is_multiple_of(cfg.n_kv_head) || cfg.head_dim == 0 || !cfg.head_dim.is_multiple_of(2) || cfg.n_layer == 0 {
             candle_core::bail!("the architecture numbers are not usable: {cfg:?}");
         }
         Ok(cfg)

@@ -6,15 +6,14 @@
 //! <|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n
 //! ```
 //!
-//! The text of the system and user parts is escaped first (`<|name|>` becomes `<¦name¦>`, as in Kev's layout), so a mail or a
-//! transcript can never write a delimiter of its own. Decoding is greedy: the same prompt gives the same text.
+//! The system and user parts are encoded as plain text (an added token's text in them, `<|im_end|>` or `<think>`, is spelled out
+//! and never becomes the token), so a mail or a transcript can never write a delimiter of its own. Decoding is greedy: the same prompt gives the same text.
 //! `on_text` gets the whole text written so far (never half a character) after each token, and can stop the generation.
 
 use std::path::Path;
 
 use azul_localai::{
     ask::{AiError, Flow, GenLimits, Generated, Generator},
-    kev::escape,
     limits::Note,
     tokenizer::Tokenizer,
 };
@@ -62,18 +61,18 @@ pub(crate) fn chat_ids(tok: &Tokenizer, t: &TemplateIds, system: &str, user: &st
     let mut ids = Vec::new();
     let part = |role_and_text: &str, ids: &mut Vec<u32>| {
         ids.push(t.start);
-        ids.extend(tok.encode(role_and_text));
+        ids.extend(tok.encode_text(role_and_text));
         ids.push(t.end);
-        ids.extend(tok.encode("\n"));
+        ids.extend(tok.encode_text("\n"));
     };
-    part(&format!("system\n{}", escape(system)), &mut ids);
-    part(&format!("user\n{}", escape(user)), &mut ids);
+    part(&format!("system\n{system}"), &mut ids);
+    part(&format!("user\n{user}"), &mut ids);
     ids.push(t.start);
-    ids.extend(tok.encode("assistant\n"));
+    ids.extend(tok.encode_text("assistant\n"));
     ids.push(t.think);
-    ids.extend(tok.encode("\n\n"));
+    ids.extend(tok.encode_text("\n\n"));
     ids.push(t.think_end);
-    ids.extend(tok.encode("\n\n"));
+    ids.extend(tok.encode_text("\n\n"));
     ids
 }
 
@@ -106,6 +105,33 @@ pub(crate) fn penalize(scores: &mut [f32], history: &[u32], n: usize, penalty: f
             *s = if *s > 0.0 { *s / penalty } else { *s * penalty };
         }
     }
+}
+
+/// What the model thought at one step of a text it was given instead of its own choice (teacher forcing).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepStat {
+    /// The most likely tokens and their log probabilities, best first.
+    pub top: Vec<(u32, f32)>,
+    /// The log probability of the token that was given.
+    pub given: f32,
+}
+
+/// The `n` best entries of `scores` as log probabilities (log-softmax), best first, and the log probability of `given`.
+pub(crate) fn step_stat(scores: &[f32], given: u32, n: usize) -> StepStat {
+    let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let log_sum = max + scores.iter().map(|s| (s - max).exp()).sum::<f32>().ln();
+    let mut top: Vec<(u32, f32)> = Vec::with_capacity(n + 1);
+    for (i, s) in scores.iter().enumerate() {
+        if top.len() < n || *s > top[top.len() - 1].1 {
+            let at = top.iter().position(|(_, b)| s > b).unwrap_or(top.len());
+            top.insert(at, (i as u32, *s));
+            top.truncate(n);
+        }
+    }
+    for t in &mut top {
+        t.1 -= log_sum;
+    }
+    StepStat { top, given: scores.get(given as usize).map_or(f32::NEG_INFINITY, |s| s - log_sum) }
 }
 
 /// A Qwen3 model that writes text.
@@ -232,6 +258,35 @@ impl CandleGenerator {
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         Ok((Generated { text, prompt_tokens: prompt.len(), new_tokens: written.len(), cut_short }, written))
+    }
+
+    /// Reads `prompt`, then the tokens of `given` one after the other, and says at each step what the model thought of the next token
+    /// before it saw it. Another runtime's greedy text is `given` in the parity check: the numbers show whether a different token was a
+    /// tie or a difference.
+    ///
+    /// # Errors
+    ///
+    /// [`AiError`]: too large, or a failure of the model.
+    pub fn teacher_forced(&mut self, prompt: &[u32], given: &[u32]) -> Result<Vec<StepStat>, AiError> {
+        let wanted = prompt.len() + given.len();
+        if prompt.is_empty() || wanted > self.cfg.max_context {
+            return Err(AiError::TooLarge(Note { key: "ai-error-too-large", asked: wanted as u64, used: self.cfg.max_context as u64 }));
+        }
+        let mut cache = KvCache::new(self.model.config(), wanted.max(1), self.model.device()).map_err(|e| backend(&e))?;
+        let mut hidden = None;
+        for step in prompt.chunks(PREFILL_CHUNK) {
+            hidden = Some(self.model.forward_chunk(step, &mut cache).map_err(|e| backend(&e))?);
+        }
+        let Some(mut hidden) = hidden else { return Err(AiError::Backend("nothing was read".to_string())) };
+        let mut stats = Vec::with_capacity(given.len());
+        for (i, token) in given.iter().enumerate() {
+            let scores = self.model.logits_last(&hidden).map_err(|e| backend(&e))?;
+            stats.push(step_stat(&scores, *token, 5));
+            if i + 1 < given.len() {
+                hidden = self.model.forward_chunk(&[*token], &mut cache).map_err(|e| backend(&e))?;
+            }
+        }
+        Ok(stats)
     }
 }
 

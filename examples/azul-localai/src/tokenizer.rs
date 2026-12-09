@@ -314,6 +314,15 @@ impl Tokenizer {
         out
     }
 
+    /// The ids of `text` as plain text: an added token's text in it (`<|im_end|>`, `<think>`) is spelled out like any other text and never
+    /// becomes the token. For what a person or a mail wrote and a prompt carries: it cannot forge a delimiter.
+    #[must_use]
+    pub fn encode_text(&self, text: &str) -> Vec<u32> {
+        let mut out = Vec::with_capacity(text.len() / 3 + 1);
+        self.encode_plain(text, &mut out);
+        out
+    }
+
     /// [`Tokenizer::encode`] of at most `max_bytes` bytes of `text` (cut at a character): the note says how much was cut.
     #[must_use]
     pub fn encode_capped(&self, text: &str, max_bytes: usize) -> (Vec<u32>, Option<Note>) {

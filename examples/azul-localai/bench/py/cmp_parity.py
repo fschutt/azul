@@ -26,11 +26,11 @@ for r, m in zip(ref["results"], mine["results"]):
     total += 1
     total_equal += full
     need = min(min_lead, len(a), len(b))
-    flag = "" if lead >= need and m["prompt_ids_equal"] else "   <-- DIFFERS"
+    flag = "" if lead >= need and m.get("prompt_ids_equal", True) else "   <-- DIFFERS"
     if flag:
         bad += 1
-    print(f"{r['name']:>14}  prompt {m['prompt_tokens']:>5} tokens  tokenization {'same' if m['prompt_ids_equal'] else 'DIFFERENT'}  lead {lead:>3} of {len(a):>3}/{len(b):>3}  {'identical' if full else 'differs at ' + str(lead)}{flag}")
+    print(f"{r['name']:>14}  prompt {m.get('prompt_tokens', 0):>5} tokens  tokenization {'same' if m.get('prompt_ids_equal', True) else 'DIFFERENT'}  lead {lead:>3} of {len(a):>3}/{len(b):>3}  {'identical' if full else 'differs at ' + str(lead)}{flag}")
     if not full and lead < min(len(a), len(b)):
         print(f"{'':>14}  llama {a[max(0, lead - 2):lead + 4]}  candle {b[max(0, lead - 2):lead + 4]}")
-print(f"PARITY {mine['model'].split('/')[-1]}: {total_equal}/{total} prompts identical over {ref['n_new']} tokens, {total - bad}/{total} equal for at least {min_lead} tokens")
+print(f"PARITY {mine['model'].split('/')[-1]} {mine.get('extra', '')}: {total_equal}/{total} prompts identical over {ref['n_new']} tokens, {total - bad}/{total} equal for at least {min_lead} tokens")
 sys.exit(1 if bad else 0)

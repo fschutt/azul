@@ -43,26 +43,26 @@ def build(tok_path, mails_path, ami_dir, out):
     json.dump(dict(prompts=prompts), open(out, "w", encoding="utf-8"), ensure_ascii=False)
     print("prompts:", len(prompts), "tokens:", [len(p["ids"]) for p in prompts])
 
-def llama(prompts_path, server, gguf, n_new, out):
+def llama(prompts_path, server, gguf, n_new, out, *extra):
     import llm_lib
     prompts = json.load(open(prompts_path, encoding="utf-8"))["prompts"]
-    srv = llm_lib.Llama(server, gguf, threads=4, ctx=8192, port=8085)
+    srv = llm_lib.Llama(server, gguf, threads=4, ctx=8192, port=8086 if extra else 8085, extra=extra)
     results = []
     try:
         for p in prompts:
-            body = {"prompt": p["ids"], "n_predict": int(n_new), "temperature": 0, "top_k": 1, "repeat_penalty": 1.0, "cache_prompt": False, "return_tokens": True, "seed": 1}
+            body = {"prompt": p["ids"], "n_predict": int(n_new), "temperature": 0, "top_k": 1, "repeat_penalty": 1.0, "cache_prompt": False, "return_tokens": True, "n_probs": 5, "seed": 1}
             r = srv._post(body)
             toks = r.get("tokens")
             if toks is None:
                 print("response keys:", sorted(r.keys()))
                 raise SystemExit("llama-server returned no tokens (return_tokens)")
-            results.append(dict(name=p["name"], ids=toks, content=r.get("content", ""), stop_type=r.get("stop_type"), tokens_predicted=r.get("tokens_predicted")))
+            results.append(dict(name=p["name"], ids=toks, content=r.get("content", ""), stop_type=r.get("stop_type"), tokens_predicted=r.get("tokens_predicted"), probs=r.get("completion_probabilities")))
     finally:
         srv.close()
-    json.dump(dict(model=gguf, n_new=int(n_new), results=results), open(out, "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump(dict(model=gguf, extra=list(extra), n_new=int(n_new), results=results), open(out, "w", encoding="utf-8"), ensure_ascii=False)
     print("llama reference:", len(results), "prompts")
 
 if sys.argv[1] == "prompts":
     build(*sys.argv[2:6])
 else:
-    llama(*sys.argv[2:7])
+    llama(*sys.argv[2:])
