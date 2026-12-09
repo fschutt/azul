@@ -16,9 +16,12 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
     Engine as _,
 };
-use ed25519_dalek::SigningKey;
+use azul_crypto::{
+    compat::ed25519_generate,
+    hash::{hash, sha384, HashAlg},
+    rng::{OsRng, Rng},
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256, Sha384};
 
 use crate::{
     limits::Limits,
@@ -72,21 +75,22 @@ impl std::fmt::Debug for KeyPair {
 /// `SHA256:` and the base64 (no padding) of the SHA-256 of the public key blob.
 #[must_use]
 pub fn fingerprint(blob: &[u8]) -> String {
-    format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(blob)))
+    // the SSH protocol fixes SHA-256 for the fingerprint that `ssh-keygen -l` and a provider show
+    format!("SHA256:{}", STANDARD_NO_PAD.encode(hash(HashAlg::Sha256, blob).bytes))
 }
 
 /// `SHA384:` and the base64 (no padding) of the SHA-384 of the public key blob. The second
 /// fingerprint of a host key; the first one stays what `ssh-keygen -l` and a provider show.
 #[must_use]
 pub fn fingerprint_sha384(blob: &[u8]) -> String {
-    format!("SHA384:{}", STANDARD_NO_PAD.encode(Sha384::digest(blob)))
+    format!("SHA384:{}", STANDARD_NO_PAD.encode(sha384(blob)))
 }
 
 /// The id of a public key in the header of every record that names it: the first 16 bytes of the
 /// SHA-384 of the key blob, as 32 hexadecimal digits.
 #[must_use]
 pub fn key_id(blob: &[u8]) -> String {
-    Sha384::digest(blob)[..16].iter().map(|b| format!("{b:02x}")).collect()
+    sha384(blob)[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The public key blob in a line of `authorized_keys` or `known_hosts`.
@@ -126,11 +130,13 @@ fn push_string(out: &mut Vec<u8>, bytes: &[u8]) {
 /// `azworkspace-ssh-random-failed` when the system has no random numbers.
 pub fn generate(comment: &str) -> Outcome<KeyPair> {
     let random = || Words::new("azworkspace-ssh-random-failed");
-    let mut seed = [0u8; 32];
-    getrandom::getrandom(&mut seed).map_err(|_| random())?;
+    // the key pair itself is fixed by the SSH protocol (Ed25519); azul-crypto makes it
+    let mut rng = OsRng;
+    let pair = ed25519_generate(&mut rng).map_err(|_| random())?;
+    let seed = pair.seed();
+    let public = pair.public();
     let mut check = [0u8; 4];
-    getrandom::getrandom(&mut check).map_err(|_| random())?;
-    let public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+    rng.fill(&mut check).map_err(|_| random())?;
 
     let mut blob = Vec::new();
     push_string(&mut blob, b"ssh-ed25519");
@@ -142,7 +148,7 @@ pub fn generate(comment: &str) -> Outcome<KeyPair> {
     push_string(&mut private, b"ssh-ed25519");
     push_string(&mut private, &public);
     let mut secret = [0u8; 64];
-    secret[..32].copy_from_slice(&seed);
+    secret[..32].copy_from_slice(seed.as_slice());
     secret[32..].copy_from_slice(&public);
     push_string(&mut private, &secret);
     push_string(&mut private, comment.trim().as_bytes());

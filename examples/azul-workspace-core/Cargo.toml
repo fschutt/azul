@@ -22,13 +22,10 @@ azul-storage = { path = "../azul-storage" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-# Ed25519 key pairs for the server's SSH key, written in the OpenSSH format.
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 getrandom = "0.2"
 # The owner's crate: the DNS queries go through it.
 microdns = "0.2"
-sha2 = "0.10"
-# The one crypto crate: hashes by role (the pinned program hashes); core names roles and never a primitive crate here.
+# The one crypto crate: hashes by role (the pinned program hashes, the fingerprints) and the Ed25519 pair of an SSH key; core names roles and never a primitive crate.
 azul-crypto = { path = "../azul-crypto" }
 
 [dev-dependencies]

@@ -2299,12 +2299,10 @@ dependencies = [
  "azul-crypto",
  "azul-storage",
  "base64 0.22.1",
- "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",
  "microdns 0.2.0",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]

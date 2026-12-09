@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 238] = [
+pub static ALLOWED: [Allow; 234] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("core/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-1: the TLS stack and its test keys; moves with the provider fork's hybrid groups"),
     Allow::exactly("core/src/tls_testing.rs", "ed25519_dalek", 1, "CRYPTO-1: the TLS stack and its test keys; moves with the provider fork's hybrid groups"),
@@ -236,10 +236,6 @@ pub static ALLOWED: [Allow; 238] = [
     Allow::exactly("examples/azul-storage/src/sigv4.rs", "hmac", 1, "CRYPTO-56: S3 request signing and Content-MD5 are fixed by the S3 protocol; stay"),
     Allow::exactly("examples/azul-storage/src/sigv4.rs", "sha2", 1, "CRYPTO-56: S3 request signing and Content-MD5 are fixed by the S3 protocol; stay"),
     Allow::exactly("examples/azul-storage/src/transfer.rs", "blake3", 6, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azul-workspace-core/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-65: the SSH key pair of the Workspace; moves to the sign role"),
-    Allow::exactly("examples/azul-workspace-core/Cargo.toml", "dep:sha2", 1, "CRYPTO-65: the SSH key pair of the Workspace; moves to the sign role"),
-    Allow::exactly("examples/azul-workspace-core/src/ssh_keys.rs", "ed25519_dalek", 1, "CRYPTO-65: the SSH key pair of the Workspace; moves to the sign role"),
-    Allow::exactly("examples/azul-workspace-core/src/ssh_keys.rs", "sha2", 1, "CRYPTO-65: the SSH key pair of the Workspace; moves to the sign role"),
     Allow::exactly("examples/azul-workspace-signer/Cargo.toml", "dep:rsa", 1, "CRYPTO-67: Domain Connect fixes RS256; stays until compat::Rs256Key is on master"),
     Allow::exactly("examples/azul-workspace-signer/Cargo.toml", "dep:sha2", 1, "CRYPTO-67: Domain Connect fixes RS256; stays until compat::Rs256Key is on master"),
     Allow::exactly("examples/azul-workspace-signer/src/rs256.rs", "rsa", 1, "CRYPTO-67: Domain Connect fixes RS256; stays until compat::Rs256Key is on master"),
