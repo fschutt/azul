@@ -388,11 +388,19 @@ fn main() -> ExitCode {
         println!("{HELP}");
         return ExitCode::SUCCESS;
     }
+    // the last line of every run: a CI step that reads the log needs to find it, and its absence is a failure
     match parse(&args).and_then(|options| run(&options)) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(true) => {
+            println!("VMUPGRADE-RESULT PASS");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            println!("VMUPGRADE-RESULT FAIL");
+            ExitCode::from(1)
+        }
         Err(message) => {
             eprintln!("azworkspace-vmupgrade: {message}");
+            println!("VMUPGRADE-RESULT ERROR");
             ExitCode::from(2)
         }
     }

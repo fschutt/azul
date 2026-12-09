@@ -615,11 +615,19 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = parse(&args).and_then(|options| run(&options));
+    // the last line of every run: a CI step that reads the log needs to find it, and its absence is a failure
     match result {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(true) => {
+            println!("VMTEST-RESULT PASS");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            println!("VMTEST-RESULT FAIL");
+            ExitCode::from(1)
+        }
         Err(message) => {
             eprintln!("azworkspace-vmtest: {message}");
+            println!("VMTEST-RESULT ERROR");
             ExitCode::from(2)
         }
     }
