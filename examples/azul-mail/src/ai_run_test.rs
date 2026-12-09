@@ -29,6 +29,14 @@ fn bytes_of(store: &MailStore, uid: u32) -> Vec<u8> {
     store.get(&entry.path).unwrap()
 }
 
+/// What a sync does to the Inbox's state: every message up to `uid` is in the index. (A message filed by hand leaves the cursor
+/// where it was, so a test that wants mail that was there before the rules were switched on sets it.)
+fn moved_to(store: &MailStore, uid: u32) {
+    let mut inbox = inbox_state(store).expect("the Inbox has a state once a message is filed");
+    inbox.last_uid = uid;
+    store.put(&state_key(FOLDER), inbox.to_json().as_bytes()).unwrap();
+}
+
 /// The five built-in rules, those named switched on.
 fn rules_on(ids: &[&str]) -> Vec<Rule> {
     builtin_rules().into_iter().map(|mut r| {
@@ -86,9 +94,17 @@ fn what_is_in_the_inbox_when_the_rules_are_first_switched_on_is_left_alone() {
     let dir = TempDir::new("ai-from-now");
     let store = store(&dir);
     let old = file(&dir, "Shop <billing@shop.example>", "Invoice 1", "", "Amount due: 10 EUR");
+    moved_to(&store, old);
     let rules = rules_on(&["invoice"]);
     let outcome = after_sync(&store, &rules, None, &Limits::DEFAULT, &never).unwrap();
     assert_eq!(outcome.looked_at, 0);
+    assert!(categories::tags_in(&bytes_of(&store, old)).is_empty());
+    // What arrives after that is looked at.
+    let new = file(&dir, "Shop <billing@shop.example>", "Invoice 2", "", "Amount due: 20 EUR");
+    moved_to(&store, new);
+    let outcome = after_sync(&store, &rules, None, &Limits::DEFAULT, &never).unwrap();
+    assert_eq!(outcome.looked_at, 1);
+    assert_eq!(categories::tags_in(&bytes_of(&store, new)), vec!["Invoices".to_string()]);
     assert!(categories::tags_in(&bytes_of(&store, old)).is_empty());
 }
 
