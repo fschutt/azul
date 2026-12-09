@@ -24,6 +24,7 @@ use crate::{
     ws_lines::Line,
     ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, frame_page, plain, pressable, primary},
     ws_nav::View,
+    ws_domains::ago,
     Manager,
 };
 
@@ -124,18 +125,6 @@ fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
     );
     let act = if open { Act::BackToServers } else { Act::OpenServer(server.id.clone()) };
     pressable(app, inside, &server.name, act).with_id(format!("workspace-server-{}", server.id).as_str())
-}
-
-/// How long ago, in words.
-fn ago(at: u64) -> String {
-    let seconds = azul_appkit::update::unix_now().saturating_sub(at);
-    if seconds < 90 {
-        t_args("azworkspace-ago-seconds", &[("count", Arg::from(seconds))])
-    } else if seconds < 5400 {
-        t_args("azworkspace-ago-minutes", &[("count", Arg::from(seconds / 60))])
-    } else {
-        t_args("azworkspace-ago-hours", &[("count", Arg::from(seconds / 3600))])
-    }
 }
 
 /// The open server: what was installed, and what its health lines say.

@@ -930,3 +930,26 @@ azworkspace-cf-conflicts = { $count ->
 azworkspace-cf-replace = Replace them
 azworkspace-cf-replace-note = Replacing takes your line away and puts ours there.
 azworkspace-busy-cf = Talking to Cloudflare
+
+## The Versions tab of the servers (read only)
+azworkspace-view-versions = Versions
+azworkspace-ago-days = { $count ->
+    [one] a day ago
+   *[other] { $count } days ago
+}
+azworkspace-versions-mail = Mail program (Stalwart)
+azworkspace-versions-sync = Sync programs (azlin-deliver, azdrive)
+azworkspace-versions-system = Operating system
+azworkspace-versions-cert = Certificate
+azworkspace-versions-released = Released { $date }
+azworkspace-versions-changed = What changed
+azworkspace-versions-changed-note = Opens the release notes.
+azworkspace-versions-read-first = Read the notes first: this release may need a migration.
+azworkspace-versions-by-hand = Upgrading from here comes in a later version. The notes say how to do it by hand.
+azworkspace-versions-last-checked = Last checked { $ago }.
+azworkspace-versions-never = The newest version has not been asked for yet.
+azworkspace-versions-not-looked = Not looked at yet. Press Check now.
+azworkspace-versions-facts-failed = We could not read the versions on the server.
+azworkspace-versions-command = To update the system by hand, run this on the server:
+azworkspace-versions-no-key = This server has no key yet, so we cannot look at it.
+azworkspace-busy-versions = Reading the versions

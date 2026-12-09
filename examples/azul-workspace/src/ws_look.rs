@@ -67,6 +67,23 @@ pub(crate) fn say(words: &Words) -> String {
     t_args(&words.key, &args)
 }
 
+/// How long ago, in words: seconds, minutes, hours or days, the one that reads best.
+#[must_use]
+pub(crate) fn ago_seconds(seconds: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    if seconds < 90 {
+        t_args("azworkspace-ago-seconds", &[("count", Arg::from(seconds))])
+    } else if seconds < 90 * MINUTE {
+        t_args("azworkspace-ago-minutes", &[("count", Arg::from(seconds / MINUTE))])
+    } else if seconds < 36 * HOUR {
+        t_args("azworkspace-ago-hours", &[("count", Arg::from(seconds / HOUR))])
+    } else {
+        t_args("azworkspace-ago-days", &[("count", Arg::from(seconds / DAY))])
+    }
+}
+
 /// The round mark of a level.
 #[must_use]
 pub(crate) fn dot(level: Level) -> Dom {

@@ -42,10 +42,12 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 53] = [
+pub(crate) static SCENES: [&str; 55] = [
     "overview",
     "servers",
     "server-detail",
+    "versions",
+    "versions-offline",
     "keys",
     "activity",
     "domains",
@@ -136,6 +138,9 @@ fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.server_open = None;
     ws.activity.clear();
     ws.drift.clear();
+    ws.versions.clear();
+    ws.releases = crate::ws::Releases::default();
+    ws.versions_at = 0;
     ws.busy = None;
     ws.running = 0;
     ws.notice = None;
@@ -164,6 +169,27 @@ fn press(ws: &mut Ws, act: Act) {
         queue.extend(next.jobs);
     }
     ws.busy = None;
+}
+
+/// The Versions tab after a look at the sample server (the mail program one version behind, notes
+/// to read first, twelve system updates and a restart waiting). `offline`: the web is down and the
+/// last answer is three days old.
+fn versions_page(ws: &mut Ws, offline: bool) {
+    reset(ws, admin_model::sample());
+    if let Some(server) = ws.workspace.servers.first_mut() {
+        server.key = Some(made_key());
+    }
+    ws.open_section(Section::Servers);
+    ws.tab = 1;
+    press(ws, Act::LookVersions);
+    if offline {
+        // the list was asked three days ago and the web is gone now
+        if let Some(cache) = ws.releases.cache.as_mut() {
+            cache.checked_at = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(0) - 3 * 86_400;
+        }
+        ws.services.http = std::sync::Arc::new(crate::ws_fakes::Offline);
+        press(ws, Act::LookVersions);
+    }
 }
 
 /// The names page of a domain at Cloudflare as a first release has it: no signing service, so no
@@ -383,12 +409,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
                 server.key = Some(made_key());
             }
             ws.open_section(Section::Servers);
-            ws.tab = 1;
+            ws.tab = 2;
         }
+        "versions" => versions_page(ws, false),
+        "versions-offline" => versions_page(ws, true),
         "activity" => {
             reset(ws, admin_model::sample());
             ws.open_section(Section::Servers);
-            ws.tab = 2;
+            ws.tab = 3;
             ws.log(1_800_000_000, Words::new("azworkspace-check-ready"));
             ws.log(1_800_000_090, Words::new("azworkspace-adv-copied"));
         }
@@ -651,6 +679,8 @@ pub(crate) fn state_json(ws: &Ws) -> String {
             None => "none",
         },
         "names_checked": ws.onboard.picker.names.len(),
+        "versions_looked": ws.versions.len(),
+        "newest_known": ws.releases.cache.as_ref().and_then(|c| c.newest.as_ref()).map(|n| n.tag.clone()),
         "sample_dns": ws.services.sample_dns,
     })
     .to_string()
@@ -680,7 +710,7 @@ static OPS: [Op; 3] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, names_checked, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, names_checked, versions_looked, newest_known, sample_dns. A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
 ];

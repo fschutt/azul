@@ -5,7 +5,7 @@
 //! ```text
 //! desktop                                       phone
 //! +---+---------------------------------+      +------------------------+
-//! |   | Servers | Keys | Activity       |      | [dns][key][history]    |
+//! |   | Servers | Versions | Keys | ..     |      | [dns][upd][key][hist]  |
 //! |Az |  Azlin Workspace                |      +-+----------------------+
 //! |   |  Servers                        |      |r| the page of the view |
 //! |Ov |---------------------------------|      |a|                      |
@@ -215,6 +215,10 @@ extern "C" fn on_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Upd
     };
     let last = m.ws.section.views().len() - 1;
     m.ws.tab = index.min(last);
+    if m.ws.view() == View::Versions {
+        // the tab looks again when it is opened
+        m.ws.versions_at = 0;
+    }
     println!("AZWORKSPACE_TAB {} {}", m.ws.section.name(), m.ws.tab);
     Update::RefreshDom
 }
@@ -227,6 +231,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let page = match ws.view() {
         View::Overview => crate::ws_overview::page(m, app, lines),
         View::Servers | View::Keys | View::Activity => crate::ws_servers::page(m, app, lines),
+        View::Versions => crate::ws_versions::page(m, app),
         View::Domains | View::Names => crate::ws_domains::page(m, app, lines),
         View::Mailboxes | View::Setup | View::Health => crate::ws_mail::page(m, app, lines),
         View::Apps | View::Channel => crate::ws_updates::page(m, app),

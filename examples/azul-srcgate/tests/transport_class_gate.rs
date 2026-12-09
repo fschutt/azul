@@ -95,8 +95,9 @@ const ALLOWED: &[Allow] = &[
         1,
         "the DNS provider and the registry of the user's domain: the Domain Connect settings and \
          template of the host that the domain's own _domainconnect record names, and the RDAP \
-         service of its ending (anybody's, never an Azlin host); the one transport of the app's \
-         services, nothing of Azlin's is sent",
+         service of its ending; the public release list of the mail program (GitHub's, asked \
+         with a conditional request and no data of the user); all anybody's, never an Azlin \
+         host; the one transport of the app's services, nothing of Azlin's is sent",
     ),
 ];
 

@@ -176,10 +176,45 @@ impl Transport for SampleHttp {
                 return Ok(json(404, "{}"));
             }
         }
+        if url == azworkspace_core::upgrade::RELEASES_API {
+            return Ok(releases_answer(call));
+        }
         if let Some((_, name)) = url.rsplit_once("/domain/") {
             return Ok(rdap_answer(name));
         }
         Err("no such host in a sample run".to_string())
+    }
+}
+
+/// The tag of the newest release of a sample run (the sample server has the one before it).
+pub(crate) const SAMPLE_NEWEST: &str = "v1.3.0";
+
+/// The `ETag` of the sample release list.
+const SAMPLE_ETAG: &str = "\"sample-release-list-1\"";
+
+/// The public release list of a sample run: one release that asks to be read first. A repeat with
+/// the `ETag` gets "not modified", as the real list answers.
+fn releases_answer(call: &HttpCall) -> HttpReply {
+    if call.headers.iter().any(|(name, value)| name.eq_ignore_ascii_case("if-none-match") && value == SAMPLE_ETAG) {
+        return HttpReply { status: 304, headers: vec![("ETag".to_string(), SAMPLE_ETAG.to_string())], body: Vec::new() };
+    }
+    let body = format!(
+        r###"{{"tag_name":"{SAMPLE_NEWEST}","draft":false,"prerelease":false,"published_at":"2026-12-14T10:00:00Z","html_url":"https://github.com/stalwartlabs/stalwart/releases/tag/{SAMPLE_NEWEST}","body":"## What is new\nSample notes.\n\n## Upgrade instructions\nThis release has a migration of the data."}}"###
+    );
+    HttpReply {
+        status: 200,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string()), ("ETag".to_string(), SAMPLE_ETAG.to_string())],
+        body: body.into_bytes(),
+    }
+}
+
+/// A web that cannot be reached: no call gets an answer.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Offline;
+
+impl Transport for Offline {
+    fn send(&self, _call: &HttpCall) -> Result<HttpReply, String> {
+        Err("offline".to_string())
     }
 }
 
@@ -207,7 +242,36 @@ fn rdap_answer(name: &str) -> HttpReply {
     }
 }
 
-/// A server that shows one host key and cannot run a command (a sample run installs nothing).
+/// What the versions script prints on the sample server: the mail program one version behind the
+/// newest release, the two programs of the sync, twelve system updates (three for security), a
+/// restart waiting and a certificate that ends in 61 and a half days (so that it reads "61 days" for half a day after the look).
+fn sample_facts(now: u64) -> String {
+    format!(
+        "AZ-STALWART=Stalwart Mail Server 1.2.4\nAZ-DELIVER=azlin-deliver 0.1.0\nAZ-DRIVE=azdrive 0.1.0\nAZ-UPDATES=12\nAZ-SECURITY=3\nAZ-REBOOT=yes\nAZ-CERT-END={}\n",
+        openssl_date(now + 61 * 86_400 + 43_200)
+    )
+}
+
+/// A time as `openssl x509 -enddate` prints it: `Mar  9 10:00:00 2027 GMT`.
+fn openssl_date(seconds: u64) -> String {
+    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
+    let rest = seconds % 86_400;
+    // civil date from days since 1970-01-01 (proleptic Gregorian)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    let name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][usize::try_from(month - 1).unwrap_or(0)];
+    format!("{name} {day:>2} {:02}:{:02}:{:02} {year} GMT", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// A server that shows one host key and answers the versions script (a sample run installs nothing
+/// and runs no other command).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SampleSsh;
 
@@ -220,7 +284,10 @@ impl SshTransport for SampleSsh {
         })
     }
 
-    fn run(&self, target: &Target, _script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
+    fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
+        if script.contains("AZ-STALWART=") {
+            return Ok(azworkspace_core::ssh::Output { stdout: sample_facts(azul_appkit::update::unix_now()), ..azworkspace_core::ssh::Output::default() });
+        }
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
     }
 }

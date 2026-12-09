@@ -18,6 +18,13 @@ The Servers section on a desktop window (1280 x 800, flora): the list with each 
 3. Keys: the key of the server with its code and the public half to copy
 4. Activity: what was done, the newest first
 
+## workspace_desktop_versions
+
+The Versions tab of the servers on a desktop window (1280 x 800, flora), read only: the mail program with the version installed and the newest one, the date, What changed (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.
+
+1. Versions: Stalwart 1.2.4 installed and 1.3.0 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate
+2. Versions with no web: the last answer stays, three days old, and the page says so in words
+
 ## workspace_desktop_domains
 
 The Domains section on a desktop window (1280 x 800, flora) and the way each domain takes. The button that has the provider add the lines is there ONLY when the provider knows our template and the signing service answers; every other case shows the checklist as the normal page, with the plain sentence and no error styling, and the way to manage the DNS yourself is always there.
@@ -119,6 +126,13 @@ The Servers section on the phone's layout (Pixel 8, 412 x 915, flora): the list 
 2. One server: what is set up on it and how it is, with Check now and Remove from the list
 3. Keys: the key of the server with its code and the public half to copy
 4. Activity: what was done, the newest first
+
+## workspace_phone_versions
+
+The Versions tab of the servers on the phone's layout (Pixel 8, 412 x 915, flora), read only: the mail program with the version installed and the newest one, the date, What changed (opens the release notes) and the tag that asks to read the notes first; the two programs of the sync; the operating system with its waiting updates and the command to copy; the certificate. Then the same page with the web gone: the last answer stays, in words, with how long ago it was asked, and nothing is red.
+
+1. Versions: Stalwart 1.2.4 installed and 1.3.0 available, read the notes first, the sync programs, the system updates with the command to copy, and the certificate
+2. Versions with no web: the last answer stays, three days old, and the page says so in words
 
 ## workspace_phone_domains
 

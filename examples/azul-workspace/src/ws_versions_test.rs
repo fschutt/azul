@@ -1,0 +1,197 @@
+use std::sync::Arc;
+
+use azworkspace_core::{
+    admin_model::sample,
+    limits::Limits,
+    ssh_keys::KeyRef,
+    upgrade::{RefreshState, ServerFacts, Version},
+};
+
+use super::*;
+use crate::{
+    ws::{Services, Ws},
+    ws_actions::{reduce, versions_due, Effect, HEALTH_EVERY_SECS},
+    ws_fakes::{Offline, SAMPLE_NEWEST},
+    ws_jobs::{self, WsJob},
+    ws_nav::Section,
+};
+
+/// The sample workspace with the key of its server.
+fn window() -> Ws {
+    let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample(), Limits::default(), Services::sample(), None);
+    ws.workspace.servers[0].key = Some(KeyRef {
+        label: "mail".to_string(),
+        path: "/keys/mail.key".to_string(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: None,
+        fingerprint: None,
+        key_id: None,
+        generated: false,
+    });
+    ws
+}
+
+/// A press of a button with the work done at once, as the worker would.
+fn press(ws: &mut Ws, act: Act) -> Vec<String> {
+    let jobs: Vec<WsJob> = reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }).collect();
+    let names = jobs.iter().map(|job| job.name().to_string()).collect();
+    for job in jobs {
+        let answer = ws_jobs::run(job, &ws.limits);
+        ws.running = ws.running.saturating_sub(1);
+        ws_jobs::apply(ws, answer);
+    }
+    names
+}
+
+#[test]
+fn a_look_reads_the_server_and_asks_for_the_newest_version() {
+    let mut ws = window();
+    assert_eq!(press(&mut ws, Act::LookVersions), vec!["releases", "facts"]);
+    let look = ws.versions.first().expect("a look at the server");
+    let facts = look.facts.as_ref().expect("the server answered");
+    assert_eq!(facts.stalwart, Some(Version { major: 1, minor: 2, patch: 4 }));
+    assert_eq!(facts.updates, Some(12));
+    assert!(facts.restart_needed);
+    let newest = ws.releases.cache.as_ref().and_then(|c| c.newest.as_ref()).expect("the newest version");
+    assert_eq!(newest.tag, SAMPLE_NEWEST);
+    assert!(newest.notes_first, "the sample notes have the heading to read first");
+    assert_eq!(ws.releases.last, Some(RefreshState::Fresh));
+}
+
+#[test]
+fn a_second_look_with_the_tag_of_the_list_is_not_modified_and_costs_nothing() {
+    let mut ws = window();
+    press(&mut ws, Act::LookVersions);
+    press(&mut ws, Act::LookVersions);
+    assert_eq!(ws.releases.last, Some(RefreshState::Unchanged));
+    assert!(ws.releases.cache.as_ref().and_then(|c| c.newest.as_ref()).is_some());
+    assert_eq!(ws.versions.len(), 1, "one look per server");
+}
+
+#[test]
+fn being_offline_keeps_the_last_answer_and_is_no_error() {
+    let mut ws = window();
+    press(&mut ws, Act::LookVersions);
+    let before = ws.releases.cache.clone();
+    ws.services.http = Arc::new(Offline);
+    press(&mut ws, Act::LookVersions);
+    assert!(matches!(ws.releases.last, Some(RefreshState::Offline(_))));
+    assert_eq!(ws.releases.cache, before);
+    assert!(ws.notice.is_none(), "nothing is shown as an error");
+}
+
+#[test]
+fn a_server_without_its_key_is_not_looked_at_and_the_page_says_so() {
+    let mut ws = window();
+    ws.workspace.servers[0].key = None;
+    assert_eq!(press(&mut ws, Act::LookVersions), vec!["releases"]);
+    assert!(ws.versions.is_empty());
+    assert!(ws_jobs::facts_job(&ws, &ws.workspace.servers[0].id.clone()).is_none());
+}
+
+#[test]
+fn a_server_that_cannot_be_reached_is_a_calm_line_with_its_reason() {
+    let mut ws = window();
+    let id = ws.workspace.servers[0].id.clone();
+    let job = ws_jobs::facts_job(&ws, &id).expect("a job");
+    let WsJob::Facts { target, domain, mut services, .. } = job else { panic!("a facts job") };
+    services.ssh = Arc::new(Unreachable);
+    let answer = ws_jobs::run(WsJob::Facts { server: id.clone(), target, domain, services }, &ws.limits);
+    ws_jobs::apply(&mut ws, answer);
+    assert!(ws.versions[0].facts.is_err());
+}
+
+/// A server that answers nothing.
+#[derive(Debug)]
+struct Unreachable;
+
+impl azworkspace_core::ssh::SshTransport for Unreachable {
+    fn scan_host_key(&self, host: &str, _port: u16) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::HostKey> {
+        Err(Words::new("azworkspace-ssh-unreachable").arg("host", host))
+    }
+
+    fn run(&self, target: &azworkspace_core::ssh::Target, _script: &str, _timeout: std::time::Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
+        Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
+    }
+}
+
+#[test]
+fn the_tab_looks_when_it_opens_and_then_every_six_hours_and_no_sooner_than_fifteen_minutes_after_a_failed_try() {
+    let mut ws = window();
+    ws.services.sample_dns = None;
+    ws.open_section(Section::Servers);
+    ws.tab = 0;
+    assert!(!versions_due(&ws, 1_000_000), "not on another tab");
+    ws.tab = 1;
+    assert!(versions_due(&ws, 1_000_000), "it never looked");
+    ws.versions_at = 1_000_000;
+    ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 1_000_000, newest: None });
+    assert!(!versions_due(&ws, 1_000_000 + 6 * 3600 - 1));
+    assert!(versions_due(&ws, 1_000_000 + 6 * 3600));
+    // a try that failed leaves the answer as old as it was; the page waits a quarter of an hour
+    ws.releases.cache = Some(azworkspace_core::upgrade::ReleaseCache { etag: None, checked_at: 1_000, newest: None });
+    ws.versions_at = 2_000_000;
+    assert!(!versions_due(&ws, 2_000_000 + HEALTH_EVERY_SECS - 1));
+    assert!(versions_due(&ws, 2_000_000 + HEALTH_EVERY_SECS));
+    ws.running = 1;
+    assert!(!versions_due(&ws, 9_000_000), "not while work runs");
+}
+
+#[test]
+fn a_sample_run_never_looks_by_itself() {
+    let mut ws = window();
+    ws.open_section(Section::Servers);
+    ws.tab = 1;
+    assert!(!versions_due(&ws, 1_000_000));
+}
+
+#[test]
+fn the_lines_of_the_certificate_are_told_from_the_lines_of_the_system() {
+    let facts = ServerFacts { updates: Some(2), security: Some(0), restart_needed: true, cert_end: Some(1_800_000_000 + 40 * 86_400), ..ServerFacts::default() };
+    let refresh = Refresh { cache: azworkspace_core::upgrade::ReleaseCache::default(), state: RefreshState::Offline(Words::new("azworkspace-upgrade-offline")) };
+    let full = upgrade::card(&refresh, Some(&facts), 1_800_000_000, true);
+    let (cert, system): (Vec<CardLine>, Vec<CardLine>) = full.system.iter().cloned().partition(is_cert);
+    assert_eq!(cert.len(), 2, "the days left and that it renews by itself");
+    assert_eq!(system.len(), 2, "the updates and the restart");
+    assert!(system.iter().all(|line| !line.words.key.starts_with(CERT_PREFIX)));
+}
+
+#[test]
+fn a_card_is_yellow_for_a_newer_version_and_grey_when_nothing_is_known() {
+    let facts = ServerFacts { stalwart: Some(Version { major: 1, minor: 2, patch: 4 }), ..ServerFacts::default() };
+    let known = Refresh {
+        cache: azworkspace_core::upgrade::ReleaseCache {
+            etag: None,
+            checked_at: 1_800_000_000,
+            newest: Some(azworkspace_core::upgrade::Newest {
+                tag: "v1.2.5".to_string(),
+                version: Version { major: 1, minor: 2, patch: 5 },
+                published: Some("2026-12-14".to_string()),
+                notes_url: "https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.5".to_string(),
+                notes_first: false,
+            }),
+        },
+        state: RefreshState::Fresh,
+    };
+    assert_eq!(mail_level(&upgrade::card(&known, Some(&facts), 1_800_000_000, false)), Some(Level::Warn));
+    let unknown = Refresh { cache: azworkspace_core::upgrade::ReleaseCache::default(), state: RefreshState::Offline(Words::new("azworkspace-upgrade-offline")) };
+    assert_eq!(mail_level(&upgrade::card(&unknown, Some(&facts), 1_800_000_000, false)), None);
+}
+
+#[test]
+fn the_last_answer_of_an_earlier_run_is_read_back_and_a_bad_file_is_left_out() {
+    let dir = std::env::temp_dir().join(format!("azworkspace-releases-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    assert_eq!(crate::ws::load_releases(&dir), None, "no file, no answer");
+    let file = dir.join(crate::ws::RELEASES_FILE);
+    let good = r#"{"etag":"\"a\"","checked_at":1800000000,"newest":{"tag":"v1.2.5","version":{"major":1,"minor":2,"patch":5},"published":"2026-12-14","notes_url":"https://github.com/stalwartlabs/stalwart/releases/tag/v1.2.5","notes_first":false}}"#;
+    std::fs::write(&file, good).expect("a file");
+    assert_eq!(crate::ws::load_releases(&dir).map(|c| c.checked_at), Some(1_800_000_000));
+    std::fs::write(&file, good.replace("https://github.com/", "https://evil.example/")).expect("a file");
+    assert_eq!(crate::ws::load_releases(&dir), None, "a link anywhere but GitHub is left out");
+    std::fs::write(&file, "{ not json").expect("a file");
+    assert_eq!(crate::ws::load_releases(&dir), None);
+    std::fs::write(&file, vec![b' '; 70 * 1024]).expect("a file");
+    assert_eq!(crate::ws::load_releases(&dir), None, "a file that is too big is not read");
+    std::fs::remove_dir_all(&dir).expect("the test folder goes");
+}

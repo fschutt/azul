@@ -52,6 +52,7 @@ mod ws_servers;
 mod ws_settings;
 mod ws_sheet;
 mod ws_updates;
+mod ws_versions;
 
 use std::path::PathBuf;
 

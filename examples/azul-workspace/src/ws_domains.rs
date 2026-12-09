@@ -102,14 +102,7 @@ fn add_card(ws: &Ws, app: &RefAny) -> Dom {
 
 /// How long ago a look was, in words.
 pub(crate) fn ago(at: u64) -> String {
-    let seconds = azul_appkit::update::unix_now().saturating_sub(at);
-    if seconds < 90 {
-        t_args("azworkspace-ago-seconds", &[("count", Arg::from(seconds))])
-    } else if seconds < 5400 {
-        t_args("azworkspace-ago-minutes", &[("count", Arg::from(seconds / 60))])
-    } else {
-        t_args("azworkspace-ago-hours", &[("count", Arg::from(seconds / 3600))])
-    }
+    ws_look::ago_seconds(azul_appkit::update::unix_now().saturating_sub(at))
 }
 
 /// The names page of the open domain.

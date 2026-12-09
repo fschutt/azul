@@ -9,7 +9,7 @@
 //! A pasted private key goes into a job and nowhere else: [`WsJob`] prints no more than its name,
 //! so the key is in no log.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
 use azul::{
     prelude::*,
@@ -31,12 +31,13 @@ use azworkspace_core::{
     ssh_keys::{self, Given, KeyRef},
     stalwart_plan::{self, CheckReport, Secret, Spec, StepId},
     stalwart_ssh::{self, Event, Health, HostCheck, Resume, Resumed},
+    upgrade::{self, Refresh, RefreshState, ReleaseCache, ServerFacts},
     words::Words,
     zone_net::CheckSource,
 };
 
 use crate::{
-    ws::{DriftLook, Services, Sheet, Ws},
+    ws::{DriftLook, Releases, Services, Sheet, VersionsLook, Ws},
     ws_onboard::Quick,
 };
 
@@ -82,6 +83,12 @@ pub(crate) enum WsJob {
     /// Look at the running mail server: from inside (service, ports, disk, certificate) and from here
     /// (whether the mail ports answer). It changes nothing.
     Health { server: String, target: Target, domain: String, services: Services },
+    /// Ask for the newest published version of the mail program (a conditional request to the
+    /// project's public release list; nothing of the user is sent). `previous` is the last answer,
+    /// `store` the file it is kept in (none in a sample run).
+    Releases { previous: Option<ReleaseCache>, store: Option<PathBuf>, services: Services },
+    /// Read the versions and the system state on a server (nothing is changed).
+    Facts { server: String, target: Target, domain: String, services: Services },
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -109,6 +116,8 @@ impl WsJob {
             WsJob::HostCheck { .. } => "host-check",
             WsJob::Install { .. } => "install",
             WsJob::Health { .. } => "health",
+            WsJob::Releases { .. } => "releases",
+            WsJob::Facts { .. } => "facts",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
         }
@@ -154,6 +163,10 @@ pub(crate) enum WsResult {
     HostChecked { server: String, result: Result<HostCheck, Words>, at: u64 },
     /// The look at the running server ended.
     Healthy { server: String, result: Result<Box<Health>, Words>, at: u64 },
+    /// The answer about the newest published version, or the reason there is none.
+    Released { refresh: Box<Refresh> },
+    /// What a server said about its versions and its system.
+    Facts { server: String, result: Result<Box<ServerFacts>, Words>, at: u64 },
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -269,6 +282,21 @@ pub(crate) fn install_job(ws: &Ws, server: &str) -> Option<WsJob> {
     })
 }
 
+/// The job that asks for the newest published version of the mail program.
+pub(crate) fn releases_job(ws: &Ws) -> WsJob {
+    WsJob::Releases {
+        previous: ws.releases.cache.clone(),
+        store: ws.services.sample_dns.is_none().then(|| ws.dir.join(crate::ws::RELEASES_FILE)),
+        services: ws.services.clone(),
+    }
+}
+
+/// The job that reads the versions on `server`: it needs the key and the confirmed code of the server.
+pub(crate) fn facts_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    ws.workspace.server(server)?.host_key.as_ref()?;
+    Some(WsJob::Facts { server: server.to_string(), target: target_of(ws, server)?, domain: mail_domain_of(ws, server)?, services: ws.services.clone() })
+}
+
 /// The job that looks at the install of `server`.
 pub(crate) fn look_install_job(ws: &Ws, server: &str) -> Option<WsJob> {
     ws.workspace.server(server)?.host_key.as_ref()?;
@@ -316,6 +344,25 @@ fn install_facts(services: &Services, target: &Target, domain: &str, release: &s
     let spec = Spec::new(domain, release.clone(), limits)?;
     let triple = stalwart_plan::triple_for(&host.report.arch)?;
     Ok((host, spec, triple))
+}
+
+/// What a server says about its versions, its system and its certificate.
+fn read_facts(services: &Services, target: &Target, domain: &str, limits: &Limits) -> Result<ServerFacts, Words> {
+    let host = Spec::new(domain, stalwart_plan::Release::default(), limits)?.mail_host;
+    let script = upgrade::facts_script(&host).ok_or_else(|| Words::new("azworkspace-versions-facts-failed"))?;
+    let output = services.ssh.run(target, &script, Duration::from_secs(60))?;
+    if output.code != 0 {
+        return Err(Words::new("azworkspace-versions-facts-failed"));
+    }
+    Ok(upgrade::parse_facts(&output.stdout))
+}
+
+/// Keeps the last answer about the newest version in its file, so that "last checked" outlives a
+/// run. A file that cannot be written costs nothing: the next run asks again.
+fn keep_releases(path: &std::path::Path, cache: &ReleaseCache) {
+    if let Ok(text) = serde_json::to_vec(cache) {
+        let _kept = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text));
+    }
 }
 
 /// Runs `job`, handing `emit` what the job has to say before it ends.
@@ -417,6 +464,18 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
                 .and_then(|spec| stalwart_ssh::health(services.ssh.as_ref(), &target, &spec, services.reach.as_ref(), limits))
                 .map(Box::new);
             WsResult::Healthy { server, result, at: now() }
+        }
+        WsJob::Releases { previous, store, services } => {
+            let at = now();
+            let refresh = upgrade::refresh(services.http.as_ref(), &Endpoints::production(), upgrade::RELEASES_API, previous.as_ref(), i64::try_from(at).unwrap_or(i64::MAX), limits);
+            if let Some(path) = store.filter(|_| !matches!(refresh.state, RefreshState::Offline(_))) {
+                keep_releases(&path, &refresh.cache);
+            }
+            WsResult::Released { refresh: Box::new(refresh) }
+        }
+        WsJob::Facts { server, target, domain, services } => {
+            let result = read_facts(&services, &target, &domain, limits).map(Box::new);
+            WsResult::Facts { server, result, at: now() }
         }
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
@@ -591,6 +650,19 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             }
         }
         WsResult::Installed { server, domain, install, result } => installed(ws, &server, &domain, *install, result),
+        WsResult::Released { refresh } => {
+            let Refresh { cache, state } = *refresh;
+            ws.releases = Releases { cache: (cache != ReleaseCache::default()).then_some(cache), last: Some(state) };
+            Next::nothing()
+        }
+        WsResult::Facts { server, result, at } => {
+            let look = VersionsLook { server: server.clone(), at, facts: result.map(|f| *f) };
+            match ws.versions.iter_mut().find(|l| l.server == server) {
+                Some(entry) => *entry = look,
+                None => ws.versions.push(look),
+            }
+            Next::nothing()
+        }
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()

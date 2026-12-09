@@ -23,6 +23,7 @@ pub(crate) enum Section {
 pub(crate) enum View {
     Overview,
     Servers,
+    Versions,
     Keys,
     Activity,
     Domains,
@@ -63,7 +64,7 @@ pub(crate) static SECTIONS: [SectionDef; 6] = [
         name: "azworkspace-section-servers",
         icon: "dns",
         id: "workspace-nav-servers",
-        views: &[View::Servers, View::Keys, View::Activity],
+        views: &[View::Servers, View::Versions, View::Keys, View::Activity],
     },
     SectionDef {
         section: Section::Domains,
@@ -146,6 +147,7 @@ impl View {
         match self {
             View::Overview => "azworkspace-view-overview",
             View::Servers => "azworkspace-view-servers",
+            View::Versions => "azworkspace-view-versions",
             View::Keys => "azworkspace-view-keys",
             View::Activity => "azworkspace-view-activity",
             View::Domains => "azworkspace-view-domains",
@@ -166,6 +168,7 @@ impl View {
         match self {
             View::Overview => "dashboard",
             View::Servers => "dns",
+            View::Versions => "update",
             View::Keys => "vpn_key",
             View::Activity => "history",
             View::Domains => "language",

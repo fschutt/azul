@@ -6,7 +6,10 @@
 //! saved part is `Workspace` of the core crate, written to `workspace.json` on the worker after
 //! every change. A pasted private key is in `Drafts` and nowhere else; it is never written.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azul_storage::transport::Transport;
 use azworkspace_core::{
@@ -19,6 +22,7 @@ use azworkspace_core::{
     ssh::{HostKey, OpenSsh, SshTransport},
     ssh_keys::KeyRef,
     stalwart_ssh::{Reach, TcpReach},
+    upgrade::{ReleaseCache, RefreshState, ServerFacts},
     words::Words,
     zone_net::{MicroNet, ZoneNet},
 };
@@ -274,6 +278,42 @@ pub(crate) struct DriftLook {
     pub(crate) failed: Option<Words>,
 }
 
+/// What the last look at the versions on one server found: what the server said, or why it did not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VersionsLook {
+    pub(crate) server: String,
+    pub(crate) at: u64,
+    pub(crate) facts: Result<ServerFacts, Words>,
+}
+
+/// What the app knows of the newest published version of the mail program: the last answer (kept
+/// in a small file, so that "last checked 3 days ago" survives a restart) and how the last try went
+/// in this run. Nothing of the user is in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Releases {
+    pub(crate) cache: Option<ReleaseCache>,
+    /// How the last try of this run went; `None`: no try yet.
+    pub(crate) last: Option<RefreshState>,
+}
+
+/// The file of the last answer about the newest version, in the workspace folder.
+pub(crate) const RELEASES_FILE: &str = "releases.json";
+
+/// The longest the file of the last answer is read, in bytes.
+const RELEASES_FILE_MAX: u64 = 64 * 1024;
+
+/// The last answer of an earlier run. A file that is missing, too big, not readable or pointing
+/// anywhere but GitHub is no answer: it is left out and nothing is said.
+pub(crate) fn load_releases(dir: &Path) -> Option<ReleaseCache> {
+    let path = dir.join(RELEASES_FILE);
+    if std::fs::metadata(&path).ok()?.len() > RELEASES_FILE_MAX {
+        return None;
+    }
+    let cache: ReleaseCache = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let fine = cache.newest.as_ref().is_none_or(|n| n.notes_url.starts_with("https://github.com/") && n.notes_url.bytes().all(|b| b.is_ascii_graphic()));
+    fine.then_some(cache)
+}
+
 /// What a worker is doing, for the line at the foot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Busy {
@@ -323,6 +363,12 @@ pub(crate) struct Ws {
     pub(crate) activity: Vec<Activity>,
     /// The looks at the install, one per server.
     pub(crate) drift: Vec<DriftLook>,
+    /// The looks at the versions, one per server.
+    pub(crate) versions: Vec<VersionsLook>,
+    /// The newest published version of the mail program.
+    pub(crate) releases: Releases,
+    /// When the versions were looked at last in this run (0: not yet), for the page that looks again by itself.
+    pub(crate) versions_at: u64,
     pub(crate) busy: Option<Busy>,
     /// How many jobs the window waits for.
     pub(crate) running: usize,
@@ -345,7 +391,9 @@ impl Ws {
             Ok(loaded) => (loaded.workspace, loaded.notice, None),
             Err(words) => (Workspace::default(), None, Some(words)),
         };
+        let releases = Releases { cache: load_releases(&dir), last: None };
         let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
+        ws.releases = releases;
         ws.notice = notice;
         ws
     }
@@ -375,6 +423,9 @@ impl Ws {
             server_open: None,
             activity: Vec::new(),
             drift: Vec::new(),
+            versions: Vec::new(),
+            releases: Releases::default(),
+            versions_at: 0,
             busy: None,
             running: 0,
             notice: None,

@@ -31,3 +31,14 @@ fn a_code_block_has_one_box_per_line_and_its_id() {
 fn a_page_has_its_id() {
     assert!(has_id(&frame_page("a-page", vec![heading("Title")]), "a-page"));
 }
+
+#[test]
+fn how_long_ago_is_said_in_the_unit_that_reads_best() {
+    let _words = crate::l10n::in_english();
+    assert_eq!(ago_seconds(30), "30 seconds ago");
+    assert_eq!(ago_seconds(10 * 60), "10 minutes ago");
+    assert_eq!(ago_seconds(5 * 3600), "5 hours ago");
+    assert_eq!(ago_seconds(35 * 3600), "35 hours ago");
+    assert_eq!(ago_seconds(3 * 86_400), "3 days ago");
+    assert_eq!(ago_seconds(36 * 3600), "1 day ago");
+}

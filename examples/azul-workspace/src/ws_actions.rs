@@ -89,6 +89,8 @@ pub(crate) enum Act {
     BackToServers,
     /// Looks at one server again.
     CheckServer(String),
+    /// Reads the versions on the servers and asks for the newest published one.
+    LookVersions,
     RemoveServer(String),
     /// A text on the clipboard (a public key, an address).
     CopyText(String),
@@ -168,6 +170,20 @@ fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) {
     ws.running += 1;
     ws.busy = Some(Busy { words: Words::new(words) });
     out.push(Effect::Job(Box::new(job)));
+}
+
+/// Starts the looks at the versions: the newest published one, and one look at every server that
+/// has its key and its confirmed code.
+fn look_versions(ws: &mut Ws, out: &mut Vec<Effect>) {
+    ws.versions_at = now();
+    let job = ws_jobs::releases_job(ws);
+    work(ws, "azworkspace-busy-versions", job, out);
+    let ids: Vec<String> = ws.workspace.servers.iter().map(|s| s.id.clone()).collect();
+    for id in ids {
+        if let Some(job) = ws_jobs::facts_job(ws, &id) {
+            work(ws, "azworkspace-busy-versions", job, out);
+        }
+    }
 }
 
 /// "Next" on a page of the first setup: what the page needs is kept, then the next page opens.
@@ -708,6 +724,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 work(ws, "azworkspace-busy-server", job, &mut out);
             }
         }
+        Act::LookVersions => look_versions(ws, &mut out),
         Act::RemoveServer(id) => {
             let _removed = ws.workspace.remove_server(&id);
             ws.server_open = None;
@@ -821,10 +838,25 @@ pub(crate) fn health_due(ws: &Ws, now: u64) -> Option<String> {
     })
 }
 
+/// Whether the Versions tab looks now: it is open and nothing runs, and it has not looked in this
+/// run (it looks when it opens) or the list of new versions is due again (every six hours, and no
+/// sooner than a quarter of an hour after a try that failed).
+pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+        return false;
+    }
+    if ws.section != Section::Servers || ws.view() != crate::ws_nav::View::Versions {
+        return false;
+    }
+    let opened = ws.versions_at == 0;
+    let at = i64::try_from(now).unwrap_or(i64::MAX);
+    azworkspace_core::upgrade::due(ws.releases.cache.as_ref(), at, opened) && (opened || now.saturating_sub(ws.versions_at) >= HEALTH_EVERY_SECS)
+}
+
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    let (due, health, waiting) = match app.downcast_ref::<Manager>() {
-        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now()), ws_picker::wait_due(&m.ws, now())),
+    let (due, health, waiting, versions) = match app.downcast_ref::<Manager>() {
+        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now()), ws_picker::wait_due(&m.ws, now()), versions_due(&m.ws, now())),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
     if waiting.is_some() {
@@ -837,6 +869,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(server) = health {
         let _updated = run(app, &mut info.callback_info, Act::LookInstall(server));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if versions {
+        let _updated = run(app, &mut info.callback_info, Act::LookVersions);
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     TimerCallbackReturn::continue_unchanged()
