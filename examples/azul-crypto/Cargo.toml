@@ -25,6 +25,8 @@ subtle = "2"
 # Hashes and KDFs. The 0.10 / 0.12 generation: the one azlin-keys and azul-storage already build.
 sha2 = "0.10"
 sha3 = "0.10"
+# SHA-1 for the one protocol that fixes it: the OVHcloud request signature (compat::ovh_request_signature).
+sha1 = { version = "0.10", default-features = false }
 hkdf = "0.12"
 hmac = "0.12"
 blake3 = "1.8"

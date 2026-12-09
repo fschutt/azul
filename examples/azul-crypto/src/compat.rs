@@ -65,6 +65,24 @@ pub fn pkce_s256_challenge(verifier: &str) -> String {
     base64url_nopad(&hash(HashAlg::Sha256, verifier.as_bytes()).bytes)
 }
 
+/// The signature of a request to the OVHcloud API: `$1$` and the hex of SHA-1 over the application
+/// secret, the consumer key, the method, the whole address, the body and the timestamp, joined by
+/// `+`. OVHcloud fixes SHA-1, so this is a compatibility use, not a hash role: it signs nothing of
+/// ours and protects no secret of ours. The text holds the application secret, so it is wiped.
+#[must_use]
+pub fn ovh_request_signature(application_secret: &str, consumer_key: &str, method: &str, url: &str, body: &str, timestamp: i64) -> String {
+    use sha1::{Digest, Sha1};
+    let text = Zeroizing::new(format!("{application_secret}+{consumer_key}+{method}+{url}+{body}+{timestamp}"));
+    let digest = Sha1::digest(text.as_bytes());
+    let mut out = String::with_capacity(3 + digest.len() * 2);
+    out.push_str("$1$");
+    for byte in digest.iter() {
+        out.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+        out.push(char::from(b"0123456789abcdef"[usize::from(byte & 15)]));
+    }
+    out
+}
+
 /// Base64url without padding (RFC 4648 section 5).
 #[must_use]
 pub fn base64url_nopad(bytes: &[u8]) -> String {
@@ -236,3 +254,7 @@ mod compat_test;
 #[cfg(test)]
 #[path = "compat_member_wrap_test.rs"]
 mod compat_member_wrap_test;
+
+#[cfg(test)]
+#[path = "compat_ovh_test.rs"]
+mod compat_ovh_test;
