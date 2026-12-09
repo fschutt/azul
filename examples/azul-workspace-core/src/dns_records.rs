@@ -211,7 +211,7 @@ pub fn mail_records(spec: &MailSpec) -> Vec<Expected> {
 pub fn page_records(address: &str, ips: &[String]) -> Vec<Expected> {
     let fqdn = address.trim().trim_end_matches('.').to_ascii_lowercase();
     ips.iter()
-        .map(str::trim)
+        .map(|ip| ip.trim())
         .filter(|ip| !ip.is_empty())
         .map(|ip| Expected {
             role: Role::Address,

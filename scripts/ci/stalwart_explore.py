@@ -100,7 +100,7 @@ def main():
 
     say('--- the schema: what describe says')
     listing = run(cli, 'describe')
-    for obj in ('AcmeProvider', 'Domain', 'Account', 'Role', 'NetworkListener', 'SystemSettings', 'Certificate', 'MtaStageAuth'):
+    for obj in ('CertificateManagement', 'AcmeChallengeType', 'AcmeRenewBefore', 'UserRoles', 'DkimManagement', 'DnsManagement', 'NetworkListenerProtocol', 'Certificate', 'Credential', 'Password'):
         run(cli, 'describe', obj)
     run(cli, 'apply', '--help')
     run(cli, 'create', '--help')

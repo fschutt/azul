@@ -19,12 +19,14 @@
 //! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
 //! saved data.
 
+pub mod checks;
 pub mod dns;
 pub mod dns_records;
 pub mod domain_connect;
 pub mod limits;
 pub mod ssh;
 pub mod ssh_keys;
+pub mod stalwart_plan;
 pub mod words;
 
 #[cfg(test)]
