@@ -26,7 +26,7 @@ serde_json = "1"
 base64 = "0.22"
 getrandom = "0.2"
 # The owner's crate: the DNS queries go through it.
-microdns = "0.2"
+microdns = "0.2.1"
 # The one crypto crate: hashes by role (the pinned program hashes, the fingerprints) and the Ed25519 pair of an SSH key; core names roles and never a primitive crate.
 azul-crypto = { path = "../azul-crypto", features = ["serde"] }
 # A secret (a pasted key, a password) is zeroed when it is dropped.

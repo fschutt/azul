@@ -273,7 +273,7 @@ fn an_alias_at_the_mail_host_or_at_the_apex_is_named() {
 }
 
 #[test]
-fn the_four_fields_of_a_service_line_are_in_the_order_of_the_zone_file_and_the_dns_check_sees_only_that_it_is_there() {
+fn the_four_fields_of_a_service_line_are_in_the_order_of_the_zone_file_and_a_line_with_swapped_fields_is_wrong() {
     let records = mail_records(&spec());
     let dns = dns();
     dns.fill(&records);
@@ -281,15 +281,18 @@ fn the_four_fields_of_a_service_line_are_in_the_order_of_the_zone_file_and_the_d
     let srv = view.rows.iter().find(|r| r.type_label == "SRV" && r.fqdn.starts_with("_imaps._tcp")).unwrap();
     assert_eq!(srv.srv, Some(SrvFields { priority: 0, weight: 1, port: 993, target: "mail.example.org".to_string() }));
     assert_eq!((srv.priority, srv.copy_value.as_str()), (Some(0), "1 993 mail.example.org"), "the priority has a box of its own");
+    assert_eq!(srv.dot, Dot::Green, "the line the app wrote is read back and is ours");
     let line = bind_zone(ZONE, &records).lines().find(|l| l.starts_with("_imaps._tcp")).unwrap().to_string();
     assert!(line.ends_with("IN SRV 0 1 993 mail.example.org."), "{line}");
-    // Known gap: the DNS client (microdns 0.2) cannot read the data of a service line, so a line with
-    // its fields in the wrong order is "there" and green. Owner: the Workspace follow-up lane.
-    // Trigger: a microdns release with `RecordData::SRV`; then `SRV_PRESENT` goes and this test says Wrong.
+    // microdns 0.2.1 reads the data of a service line: a line with its fields in the wrong order
+    // (the port where the priority belongs) is not ours. It is in the way, and the row lists it
     dns.zone.remove("_imaps._tcp.example.org", 33);
     dns.zone.add("_imaps._tcp.example.org", Rdata::Srv(993, 1, 0, "mail.example.org".to_string()));
     let swapped = dns.view(records);
-    assert_eq!(swapped.rows.iter().find(|r| r.type_label == "SRV" && r.fqdn.starts_with("_imaps._tcp")).unwrap().dot, Dot::Green);
+    let row = swapped.rows.iter().find(|r| r.type_label == "SRV" && r.fqdn.starts_with("_imaps._tcp")).unwrap();
+    assert_eq!(row.dot, Dot::Yellow);
+    assert_eq!(row.state.key, "azworkspace-adv-state-needs-change");
+    assert_eq!(row.old_lines, vec!["993 1 0 mail.example.org".to_string()]);
 }
 
 #[test]

@@ -53,6 +53,8 @@ mod dns_hostile_tests;
 #[cfg(test)]
 mod dns_server_tests;
 #[cfg(test)]
+mod dns_srv_tests;
+#[cfg(test)]
 mod loopback_tests;
 #[cfg(test)]
 mod mail_files_tests;

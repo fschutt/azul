@@ -29,6 +29,7 @@ azul-layout
 azul-simplecss
 
 # First-party crates maintained by the same owner, consumed from crates.io.
+microdns
 printpdf
 rust-fontconfig
 agg-rust-azul

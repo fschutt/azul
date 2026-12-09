@@ -2339,7 +2339,7 @@ dependencies = [
  "azul-storage",
  "base64 0.22.1",
  "getrandom 0.2.17",
- "microdns 0.2.0",
+ "microdns 0.2.1",
  "russh",
  "serde",
  "serde_json",
@@ -2371,7 +2371,7 @@ dependencies = [
  "azul-workspace-core",
  "azul-workspace-signer",
  "base64 0.22.1",
- "microdns 0.2.0",
+ "microdns 0.2.1",
  "russh",
  "serde_json",
  "tokio",
@@ -8529,9 +8529,9 @@ checksum = "19341fa84c1ef1c7da6a873178de38b7a19daf03ee62133870a222a56e7c0397"
 
 [[package]]
 name = "microdns"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca3ab636eca9acb564d3c007230c4204a1d792ce8397839d2e1a786844264852"
+checksum = "fd68eae9c558d38b95429249d2c0c3ab449f11eee75943b01b083019254192a4"
 
 [[package]]
 name = "micromail"

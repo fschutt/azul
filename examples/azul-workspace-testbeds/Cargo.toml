@@ -26,7 +26,7 @@ azul-workspace-signer = { path = "../azul-workspace-signer" }
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azul-storage = { path = "../azul-storage", features = ["testing"] }
-microdns = "0.2"
+microdns = "0.2.1"
 # The programs on the server read the files the app writes: the tests read the app's files with the programs' own types.
 azlin-deliver = { path = "../azlin-deliver" }
 azdrive-cli = { path = "../azdrive-cli" }

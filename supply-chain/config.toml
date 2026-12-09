@@ -2268,6 +2268,11 @@ criteria = "safe-to-deploy"
 version = "0.1.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.microdns]]
+version = "0.2.1"
+criteria = "safe-to-deploy"
+notes = "The owner's own crate, published 2026-12-09 (SRV decoding). Its changelog and the SRV code were read here; the rest is not audited by this entry."
+
 [[exemptions.micromail]]
 version = "0.2.1"
 criteria = "safe-to-deploy"
