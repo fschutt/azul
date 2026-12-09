@@ -8,14 +8,17 @@
 //! The words are the shared Azlin words (`ai-summary-*` in azul-appkit's resources), spoken in the language of the thread that calls.
 
 use azul_appkit::{
+    ai_remote,
     l10n::{t, t_args},
     phrase::Arg,
 };
 use azul_localai::{
     ask::{AiError, Generator},
     limits::{Limits, Note},
+    remote::{Remote, RemoteError},
     summary::{extractive, parse_transcript, shared_links, summarize, to_markdown, Headings, Source, Step, Summary},
 };
+use azul_storage::keyring::Asking;
 
 use crate::store::{meeting_folder, parse_chat};
 
@@ -46,6 +49,12 @@ pub enum Writer<'a> {
     KeySentences,
     /// A model that runs on this device.
     Model(&'a mut dyn Generator),
+    /// A provider the person allowed for meeting notes: the transcript is sent to `name`. The footer says so.
+    Provider {
+        generator: &'a mut dyn Generator,
+        /// The provider's name, as the person sees it.
+        name: &'a str,
+    },
 }
 
 /// What [`write`] made.
@@ -109,7 +118,12 @@ pub fn write(
     }
     let mut model_error = None;
     let mut summary: Option<Summary> = None;
-    if let Writer::Model(generator) = writer {
+    let (generator, provider) = match writer {
+        Writer::KeySentences => (None, None),
+        Writer::Model(generator) => (Some(generator), None),
+        Writer::Provider { generator, name } => (Some(generator), Some(name)),
+    };
+    if let Some(generator) = generator {
         match summarize(generator, &lines, limits, cancel, progress) {
             Ok(s) => summary = Some(s),
             Err(AiError::Cancelled) => return Err(AiError::Cancelled),
@@ -123,13 +137,70 @@ pub fn write(
         let texts: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
         summary.links = shared_links(&texts, MOST_LINKS);
     }
-    let mut markdown = to_markdown(title, &summary, &headings(&summary.source));
+    let mut written_by = headings(&summary.source);
+    if let (Some(name), Source::Model { version }) = (provider, &summary.source) {
+        // A provider wrote it: the footer says where the transcript went. The version is `remote:<provider>:<model>`.
+        let model = version.splitn(3, ':').nth(2).unwrap_or(version.as_str());
+        written_by.footer = t_args("ai-summary-footer-remote", &[("model", Arg::from(model)), ("provider", Arg::from(name))]);
+    }
+    let mut markdown = to_markdown(title, &summary, &written_by);
     for note in &notes {
         markdown.push_str(&format!("\n> {}\n", say_note(note)));
     }
     Ok(Written { markdown, source: summary.source, empty: false, model_error, notes })
 }
 
+/// What [`write_with_provider`] made, and what left the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub written: Written,
+    /// The provider's name, for the badge "Sent to <provider>".
+    pub provider: String,
+    /// How many requests left the device. The badge shows when there was one.
+    pub requests: u64,
+    /// Why the provider could not be used or stopped (no key, a refused key, no network): the notes are the key sentences then.
+    pub error: Option<RemoteError>,
+}
+
+/// [`write`] with the provider the person allowed for meeting notes. Call it on a worker thread, after the call (never during it). The
+/// key is read from the keyring (`Asking::Never`: a job in the background does not ask) and the transcript goes to the provider, in
+/// pieces, as the model on this device would read it. A provider that cannot be used gives the key sentences and says why in
+/// [`Sent::error`].
+///
+/// # Errors
+///
+/// [`AiError::Cancelled`], and only that.
+pub fn write_with_provider(
+    remote: &Remote,
+    title: &str,
+    transcript: &str,
+    chat: Option<&str>,
+    limits: &Limits,
+    cancel: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(Step),
+) -> Result<Sent, AiError> {
+    let run = ai_remote::with_engine(remote, Asking::Never, |mut engine| {
+        let written = write(title, transcript, chat, Writer::Provider { generator: &mut engine, name: &remote.name }, limits, cancel, progress);
+        (written, engine.requests_sent(), engine.last_error())
+    });
+    match run {
+        Ok((written, requests, last_error)) => {
+            let written = written?;
+            // A request that failed after others went out: the notes are the key sentences, and the error says why.
+            let error = if written.model_error.is_some() { last_error } else { None };
+            Ok(Sent { written, provider: remote.name.clone(), requests, error })
+        }
+        // No key, or no keyring: nothing was sent.
+        Err(error) => {
+            let written = write(title, transcript, chat, Writer::KeySentences, limits, cancel, progress)?;
+            Ok(Sent { written, provider: remote.name.clone(), requests: 0, error: Some(error) })
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "notes_test.rs"]
 mod notes_test;
+#[cfg(test)]
+#[path = "notes_provider_test.rs"]
+mod notes_provider_test;
