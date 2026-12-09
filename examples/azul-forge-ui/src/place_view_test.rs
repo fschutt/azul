@@ -2,7 +2,6 @@
 //! shows the strip and its sentence. Only the shape is checked here; the pictures are looked at in
 //! the preview.
 
-use azul::prelude::*;
 use azul_forge::{error::ForgeError, remote_url::Scheme};
 
 use super::*;
