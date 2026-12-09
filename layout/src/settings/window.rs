@@ -69,6 +69,14 @@ pub struct WindowSettings {
     pub max_text_input: usize,
 }
 
+/// The variable that holds the limit of one commit of a text field ([`WindowSettings::max_text_input`]).
+/// The diagnostic of a cut names it, so the name is written here, in the one place that knows it.
+pub const MAX_TEXT_INPUT_VAR: &str = "AZ_MAX_TEXT_INPUT";
+
+/// The variable that holds the limit of one read of the system clipboard. The shell's settings read
+/// it; the diagnostic of a cut names it.
+pub const MAX_CLIPBOARD_TEXT_VAR: &str = "AZ_MAX_CLIPBOARD_TEXT";
+
 /// Parses a limit of text in bytes (`AZ_MAX_TEXT_INPUT`, `AZ_MAX_CLIPBOARD_TEXT`): a number with an
 /// optional `k`, `m` or `g` (KiB, MiB, GiB) after it; `0` or `unlimited` takes all the text; unset,
 /// empty or no number is the default, 16 MiB
@@ -132,7 +140,7 @@ impl WindowSettings {
                 .var("AZ_MAX_VIRTUAL_VIEW_EXTENT")
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(DEFAULT_MAX_VIRTUAL_VIEW_EXTENT),
-            max_text_input: text_limit_from_value(env.var("AZ_MAX_TEXT_INPUT").as_deref()),
+            max_text_input: text_limit_from_value(env.var(MAX_TEXT_INPUT_VAR).as_deref()),
         }
     }
 }

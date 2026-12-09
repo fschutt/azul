@@ -35078,7 +35078,7 @@ impl LayoutWindow {
         if limit != 0 && crate::managers::clipboard::clipboard_text_bytes(content) > limit {
             let mut capped = content.clone();
             if let Some(cut) = crate::managers::clipboard::cap_clipboard_text(&mut capped, limit) {
-                std::eprintln!("{}", cut.describe(limit, "AZ_MAX_TEXT_INPUT"));
+                std::eprintln!("{}", cut.describe(limit, crate::settings::window::MAX_TEXT_INPUT_VAR));
             }
             return self.paste_clipboard_content(&capped);
         }

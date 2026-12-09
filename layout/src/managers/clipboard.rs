@@ -158,7 +158,7 @@ impl SystemClipboard {
             let (content, cut) = self.read_cut()?;
             if let Some(cut) = cut {
                 let limit = self.max_text();
-                std::eprintln!("{}", cut.describe(limit, "AZ_MAX_CLIPBOARD_TEXT"));
+                std::eprintln!("{}", cut.describe(limit, crate::settings::window::MAX_CLIPBOARD_TEXT_VAR));
             }
             Some(content)
         }
