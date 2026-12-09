@@ -526,19 +526,61 @@ fn same_value(wanted: &Expected, existing: &CfRecord) -> bool {
 /// comments (every one but Cloudflare) only ever says Keep, Create or Conflict.
 #[must_use]
 pub(crate) fn plan_records(wanted: &[Expected], existing: &[CfRecord]) -> Vec<Change> {
-    wanted.iter().map(|record| plan_one(record, existing, wanted)).collect()
+    wanted.iter().map(|record| plan_one(record, existing, wanted, false)).collect()
+}
+
+/// [`plan_records`], and a record of the user that is an alias at a name (or a record at the name of
+/// a wanted alias) is in the way too.
+///
+/// Cloudflare takes the changes as one batch and refuses the whole batch when one record is not
+/// allowed, so nothing is half written and the user reads Cloudflare's own words. Every other
+/// provider takes one call per record: a refusal in the middle leaves a half written zone. So for
+/// them the app looks first and lists the alias as a conflict.
+#[must_use]
+pub(crate) fn plan_records_checking_aliases(wanted: &[Expected], existing: &[CfRecord]) -> Vec<Change> {
+    wanted.iter().map(|record| plan_one(record, existing, wanted, true)).collect()
+}
+
+/// The kinds of record that make a name an alias: nothing else may sit at that name.
+fn is_alias_kind(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case("CNAME")
+}
+
+/// The host of an MX value (`10 mail.example.org`), lower case, without the final dot.
+fn mx_host(value: &str) -> String {
+    value.split_whitespace().last().unwrap_or_default().trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether `wanted` is a name that mail programs and mail servers connect to: the address of the
+/// host an MX record names, or an alias of the autoconfiguration. Such a name must answer with the
+/// address in the record, so a record behind Cloudflare's proxy (the orange cloud) is no match.
+fn is_mail_name(wanted: &Expected, all: &[Expected]) -> bool {
+    match wanted.role {
+        Role::Alias => true,
+        Role::Address => all.iter().any(|w| w.kind == Kind::Mx && mx_host(&w.value) == wanted.fqdn.trim_end_matches('.').to_ascii_lowercase()),
+        _ => false,
+    }
 }
 
 /// Records of a name that stand in the way of a wanted one. Roles that may exist only once
 /// (MX at the apex, DMARC, TLS reports, the SPF record, a DKIM selector) conflict with any other
 /// record of that type at that name; an address conflicts with another address of its own type
 /// only when the name is the mail host.
-fn plan_one(wanted: &Expected, existing: &[CfRecord], all: &[Expected]) -> Change {
-    let here: Vec<&CfRecord> = existing.iter().filter(|r| r.kind == wanted.kind.label() && r.name == wanted.fqdn.to_ascii_lowercase()).collect();
-    if here.iter().any(|r| same_value(wanted, r)) {
+///
+/// Two more things stand in the way. With `aliases` (see [`plan_records_checking_aliases`]) an alias (CNAME) shares its name with no
+/// other record, so one at the name blocks the wanted record, and a wanted alias is blocked by any
+/// record at its name. (The apex is the exception: an alias there is flattened or an ALIAS record,
+/// and the lines of the apex are made beside it.) And a record with the right value that sits
+/// behind Cloudflare's proxy is no match for a mail name: the name servers would answer with an
+/// address of Cloudflare.
+fn plan_one(wanted: &Expected, existing: &[CfRecord], all: &[Expected], aliases: bool) -> Change {
+    let name = wanted.fqdn.to_ascii_lowercase();
+    let here: Vec<&CfRecord> = existing.iter().filter(|r| r.kind == wanted.kind.label() && r.name == name).collect();
+    let mail_name = is_mail_name(wanted, all);
+    if here.iter().any(|r| same_value(wanted, r) && !(mail_name && r.proxied)) {
         return Change::Keep(label_of(wanted));
     }
-    let competing: Vec<&CfRecord> = match wanted.role {
+    let mut competing: Vec<&CfRecord> = match wanted.role {
         // an SPF record is the one TXT record that starts with v=spf1; the other TXT records of the apex are not in the way
         Role::Spf => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_lowercase().starts_with("v=spf1")).collect(),
         Role::Dmarc => here.iter().copied().filter(|r| txt_text(&r.content).trim_start().to_ascii_uppercase().starts_with("V=DMARC1")).collect(),
@@ -550,6 +592,15 @@ fn plan_one(wanted: &Expected, existing: &[CfRecord], all: &[Expected]) -> Chang
         Role::Address if all.iter().filter(|w| w.role == Role::Address && w.fqdn == wanted.fqdn && w.kind == wanted.kind).count() > 1 => Vec::new(),
         Role::Address => here.clone(),
     };
+    // At the apex an alias is flattened (Cloudflare) or is an ALIAS record (the others): it sits
+    // beside the lines of the apex and is never in their way. A record of the user is not touched.
+    let apex = wanted.name == "@";
+    for other in existing.iter().filter(|r| aliases && r.name == name) {
+        let blocks = if wanted.kind == Kind::Cname { !is_alias_kind(&other.kind) } else { is_alias_kind(&other.kind) && !apex };
+        if blocks && !competing.iter().any(|c| c.id == other.id) {
+            competing.push(other);
+        }
+    }
     if competing.is_empty() {
         return Change::Create(wanted.clone());
     }
@@ -599,3 +650,7 @@ fn post_body(record: &Expected) -> Value {
     }
     body
 }
+
+#[cfg(test)]
+#[path = "cloudflare_plan_test.rs"]
+mod cloudflare_plan_test;

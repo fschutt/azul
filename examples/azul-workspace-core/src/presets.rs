@@ -21,7 +21,9 @@ use crate::{domain_connect::percent_encode, words::Words};
 pub enum Api {
     /// The app writes the lines with a token the user pastes (first release: Cloudflare).
     Native,
-    /// The provider has an API that fits; a writer for it comes later. Until then: rows.
+    /// The provider has an API that fits. Where a writer for it exists (see `providers`), the app
+    /// writes with a key the user pastes; the page keeps this value so Cloudflare stays the only
+    /// path with a token of its own and a Domain Connect probe. Without a writer: rows.
     Planned,
     /// No API, or one that does not fit a phone (an allow-listed address, a password and a 2FA
     /// secret). Rows only.
@@ -59,7 +61,7 @@ pub struct Preset {
 
 /// The providers, in the order the page shows them: Cloudflare first (the app can write DNS
 /// there), then the others.
-pub static PRESETS: [Preset; 12] = [
+pub static PRESETS: [Preset; 13] = [
     Preset {
         id: "cloudflare",
         name: "Cloudflare",
@@ -228,6 +230,22 @@ pub static PRESETS: [Preset; 12] = [
         where_key: "azworkspace-preset-hostinger-where",
         trap_key: Some("azworkspace-preset-hostinger-trap"),
     },
+    // Epik: the name servers are the two in its API description (read 2026-12-09), the id is
+    // "Epik LLC" in the IANA list of registrars (read 2026-12-09). The search page was not read.
+    Preset {
+        id: "epik",
+        name: "Epik",
+        name_servers: &["ns*.epik.com"],
+        iana_ids: &[617],
+        registrar_names: &["epik"],
+        api: Api::Planned,
+        domain_connect: false,
+        search_url: "https://www.epik.com/",
+        search_prefills: false,
+        hosts: &["epik.com"],
+        where_key: "azworkspace-preset-epik-where",
+        trap_key: None,
+    },
 ];
 
 /// The preset with this id.
@@ -382,3 +400,7 @@ pub fn choices() -> Vec<Choice> {
     out.push(Choice::ManageMyself);
     out
 }
+
+#[cfg(test)]
+#[path = "presets_epik_test.rs"]
+mod presets_epik_test;

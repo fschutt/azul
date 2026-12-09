@@ -238,7 +238,7 @@ pub fn split_srv(value: &str) -> (Option<u16>, String) {
 }
 
 /// The weight, the port and the target of an SRV value without its priority, or of a whole one.
-fn srv_fields(value: &str) -> Option<(u16, u16, String)> {
+pub(crate) fn srv_fields(value: &str) -> Option<(u16, u16, String)> {
     let parts: Vec<&str> = value.split_whitespace().collect();
     let [.., weight, port, target] = parts.as_slice() else { return None };
     Some((weight.parse().ok()?, port.parse().ok()?, target.trim_end_matches('.').to_ascii_lowercase()))

@@ -11,6 +11,7 @@
 //! | [`dns_path`] | which way the lines are written (token, provider page, rows) and the calm sentence for the rows |
 //! | [`dns_writer`] | one way to put those records into a zone: Cloudflare, Domain Connect, or rows to copy |
 //! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
+//! | [`cloudflare_edge`] | the addresses of Cloudflare's own servers, to tell a proxied (orange cloud) answer from a real one |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`presets`] | the table of DNS providers: name servers, sellers, where to click, search pages |
 //! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
@@ -40,6 +41,7 @@
 //! | [`zone_file`] | a pasted BIND zone file, read and never run, and written again for Cloudflare's import |
 //! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
 //! | [`registrar`] | the Cloudflare Registrar: check a name, buy it with the user's own account, the intent journal, the receipt |
+//! | [`registrar_epik`] | Epik as a registrar: the same rules (one confirmation, one call, the journal, the caps, the receipt); Epik charges the balance the user put there, and the app asks it first |
 //! | [`groups`] | groups and subgroups, who is in them, roles per group, the permission table of groups |
 //! | [`groups_ops`] | the commands that change groups: make, move, archive, add and remove people, offboard |
 //! | [`group_policy`] | the rules a group may make stricter, and what holds for a group in the end |
@@ -57,6 +59,7 @@ pub mod admin_model;
 pub mod advanced;
 pub mod checks;
 pub mod cloudflare;
+pub mod cloudflare_edge;
 pub mod dns;
 pub mod dns_path;
 pub mod dns_records;
@@ -71,9 +74,13 @@ pub mod groups_ops;
 pub mod key_store;
 pub mod limits;
 pub mod move_dns;
+pub mod provider_epik;
 pub mod provider_godaddy;
 pub mod provider_gandi;
 pub mod provider_hetzner;
+pub mod provider_hostinger;
+pub mod provider_ionos;
+pub mod provider_ovh;
 pub mod provider_porkbun;
 pub mod providers;
 pub mod policy;
@@ -82,6 +89,7 @@ pub mod presets;
 pub mod rdap;
 pub mod record;
 pub mod registrar;
+pub mod registrar_epik;
 pub mod runner_settings;
 pub mod runners;
 pub mod runners_sample;

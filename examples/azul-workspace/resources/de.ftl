@@ -911,6 +911,7 @@ azworkspace-preset-strato-trap = Der Mail-Eintrag braucht „Eigener Mailserver�
 azworkspace-preset-inwx-where = Öffnen Sie bei INWX die DNS-Seite Ihrer Domain und legen Sie die Einträge dort an.
 azworkspace-preset-hostinger-where = Domain portfolio, Manage, DNS.
 azworkspace-preset-hostinger-trap = Der Zonen-Editor funktioniert nur, wenn die Domain die Name-Server von Hostinger nutzt.
+azworkspace-preset-epik-where = Ihre Domain, Manage, DNS-Einträge, Eintrag hinzufügen.
 # Was die App über eine Domain herausfindet
 azworkspace-facts-same = Ihre Domain liegt bei { $host }.
 azworkspace-facts-both = Ihre Domain wurde bei { $seller } gekauft. Ihr DNS liegt bei { $host }.
@@ -1339,6 +1340,7 @@ azworkspace-prov-help-porkbun = Öffnen Sie in Ihrem { $provider }-Konto „API 
 azworkspace-prov-help-gandi = Erstellen Sie in Ihrem { $provider }-Konto ein Personal Access Token. Es muss DNS-Einträge sehen und ändern dürfen.
 azworkspace-prov-help-hetzner = Öffnen Sie in der { $provider }-Console das Projekt, das Ihre Domain enthält, und erstellen Sie ein API-Token mit Lese- und Schreibrecht.
 azworkspace-prov-help-godaddy = Erstellen Sie im { $provider }-Entwicklerbereich ein Personal Access Token, das DNS-Einträge ändern darf.
+azworkspace-prov-help-epik = Öffnen Sie in Ihrem { $provider }-Konto die API-Einstellungen und erstellen Sie einen Schlüssel. Wenn { $provider } erlaubte Adressen verlangt, tragen Sie die Adresse dieses Computers ein.
 azworkspace-prov-help-hostinger = Öffnen Sie in Ihrem { $provider }-Konto die API-Einstellungen und erstellen Sie ein Token.
 azworkspace-prov-help-ovh = Erstellen Sie in Ihrem { $provider }-Konto eine Anwendung und einen Consumer-Schlüssel, der das DNS dieser Domain ändern darf.
 azworkspace-prov-help-ionos = Erstellen Sie im { $provider }-Entwicklerportal einen API-Schlüssel für den DNS-Dienst. Fügen Sie ihn unverändert ein, mit dem Punkt in der Mitte.
@@ -1346,6 +1348,7 @@ azworkspace-prov-hint-porkbun = Prüfen Sie beide Schlüssel. Prüfen Sie, ob de
 azworkspace-prov-hint-gandi = Prüfen Sie, ob das Token DNS-Einträge sehen und ändern darf.
 azworkspace-prov-hint-hetzner = Prüfen Sie, ob das Token aus dem Projekt dieser Domain stammt und schreiben darf.
 azworkspace-prov-hint-godaddy = Prüfen Sie, ob das Token DNS-Einträge dieser Domain ändern darf.
+azworkspace-prov-hint-epik = Prüfen Sie den Schlüssel. Prüfen Sie, ob die Adresse dieses Computers in den API-Einstellungen erlaubt ist.
 azworkspace-prov-hint-hostinger = Prüfen Sie, ob das Token noch gültig ist.
 azworkspace-prov-hint-ovh = Prüfen Sie alle Werte. Prüfen Sie, ob der Consumer-Schlüssel das DNS dieser Domain ändern darf.
 azworkspace-prov-hint-ionos = Prüfen Sie den Schlüssel. Prüfen Sie, ob der DNS-Dienst für Ihr Konto eingeschaltet ist.
@@ -1363,7 +1366,6 @@ azworkspace-prov-keyring = Der Schlüssel konnte nicht im Schlüsselspeicher die
 azworkspace-prov-key-unreadable = Der gespeicherte Schlüssel für { $provider } kann nicht gelesen werden. Fügen Sie ihn noch einmal ein.
 azworkspace-prov-name-refused = Ein Name in dieser Domain hat ein Zeichen, das nicht in die Adresse des Aufrufs gehört.
 azworkspace-prov-delegated = Die Nameserver von { $domain } sind nicht die von { $provider }. Die Einträge wurden dort gespeichert, aber es ändert sich nichts, bis die Domain die Nameserver von { $provider } verwendet.
-azworkspace-prov-not-yet = Der Weg, DNS bei { $provider } zu schreiben, ist noch nicht gebaut.
 
 ## Personen und Gruppen: der Bereich Personen
 azworkspace-section-people = Personen
@@ -1660,3 +1662,26 @@ azworkspace-compute-sheet-lead = { $runner } kann dann versiegelte Aufträge and
 azworkspace-compute-understand = Ich verstehe, was das bedeutet.
 azworkspace-compute-go = Einschalten
 azworkspace-groups-unnamed = Eine Gruppe ohne Namen
+
+# Follow-up lane: Epik as a registrar (WS-27)
+azworkspace-epik-confirm = Das bucht { $price } { $currency } vom Guthaben Ihres Epik-Kontos ab, für ein Jahr. Sie können das nicht rückgängig machen. Epik erstattet es nicht.
+azworkspace-epik-balance-low = Das Guthaben Ihres Epik-Kontos beträgt { $balance } { $currency }, und { $name } kostet { $price } { $currency }. Es wurde nichts gekauft. Laden Sie zuerst Guthaben in Ihrem Epik-Konto auf. Azlin nimmt keine Zahlungen an.
+azworkspace-epik-balance-unreadable = Azlin kann das Guthaben Ihres Epik-Kontos nicht lesen. Es wurde nichts gekauft.
+azworkspace-epik-premium-api = { $name } ist ein Premium-Name. Epik verkauft Premium-Namen nicht über seine Schnittstelle. Öffnen Sie die Seite von Epik.
+azworkspace-epik-currency = Epik nennt den Preis in { $currency }, Ihr Limit gilt aber in { $cap_currency }. Es wurde nichts gekauft.
+azworkspace-epik-pending = Ein Kauf von { $name } läuft noch. Schauen Sie zuerst in Ihr Epik-Konto.
+azworkspace-epik-unknown = Wir wissen noch nicht, ob der Kauf von { $name } geklappt hat. Schauen Sie in Ihr Epik-Konto.
+azworkspace-epik-refused = Epik hat die Bestellung für { $name } nicht angenommen: { $message } Es wurde nichts gekauft.
+azworkspace-epik-state-progress = Epik registriert { $name }.
+azworkspace-epik-state-failed = Epik konnte { $name } nicht registrieren: { $message }
+azworkspace-epik-state-unknown = Epik hat keine Antwort für { $name }.
+azworkspace-epik-answer-unreadable = Epik hat eine Antwort geschickt, die Azlin nicht lesen kann.
+azworkspace-epik-poll-timeout = Epik arbeitet noch an { $name }. Azlin schaut wieder nach, wenn Sie es öffnen.
+azworkspace-epik-verdict-no = Epik verkauft diese Endung nicht.
+
+# Follow-up lane: the slips of the checklist path, named under a row (WS-27)
+azworkspace-adv-hint-doubled-name = Eine Zeile dieses Typs steht bei { $found }. Ihr Anbieter hat die Domain selbst an den Namen angehängt. Tragen Sie im Feld Name nur { $name } ein.
+azworkspace-adv-hint-alias-in-the-way = { $name } ist ein Alias für { $target }. Ein Alias teilt seinen Namen mit keiner anderen Zeile. Entfernen Sie den Alias oder wählen Sie einen anderen Namen.
+azworkspace-adv-hint-proxied = Cloudflare antwortet für { $name }, nicht Ihr Server. Stellen Sie die Wolke dieser Zeile auf grau (nur DNS).
+azworkspace-adv-hint-quotes = Der Wert von { $name } enthält Anführungszeichen. Ihr Anbieter setzt sie selbst. Entfernen Sie die Anführungszeichen, die Sie eingetippt haben.
+azworkspace-adv-hint-missing-dot = Der Host dieser Zeile braucht einen Punkt am Ende: { $host } Ohne ihn wird die Domain ein zweites Mal angehängt.

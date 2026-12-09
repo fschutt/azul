@@ -911,6 +911,7 @@ azworkspace-preset-strato-trap = The mail line needs "Eigener Mailserver". Its t
 azworkspace-preset-inwx-where = Open the DNS page of your domain at INWX and add the lines there.
 azworkspace-preset-hostinger-where = Domain portfolio, Manage, DNS.
 azworkspace-preset-hostinger-trap = The zone editor works only when the domain uses the name servers of Hostinger.
+azworkspace-preset-epik-where = Your domain, Manage, DNS records, add a record.
 # What the app finds out about a domain
 azworkspace-facts-same = Your domain is at { $host }.
 azworkspace-facts-both = Your domain was sold by { $seller }. Its DNS is at { $host }.
@@ -1339,6 +1340,7 @@ azworkspace-prov-help-porkbun = In your { $provider } account, open API Access a
 azworkspace-prov-help-gandi = In your { $provider } account, make a Personal Access Token. It must be allowed to see and change DNS records.
 azworkspace-prov-help-hetzner = In the { $provider } Console, open the project that holds your domain and make an API token that may read and write.
 azworkspace-prov-help-godaddy = In the { $provider } developer dashboard, make a Personal Access Token that may change DNS records.
+azworkspace-prov-help-epik = In your { $provider } account, open the API settings and make a key. If { $provider } asks for allowed addresses, add the address of this computer.
 azworkspace-prov-help-hostinger = In your { $provider } account, open the API settings and make a token.
 azworkspace-prov-help-ovh = In your { $provider } account, make an application and a consumer key that may change the DNS of this domain.
 azworkspace-prov-help-ionos = In the { $provider } developer portal, make an API key for the DNS service. Paste it as it is, with the dot in the middle.
@@ -1346,6 +1348,7 @@ azworkspace-prov-hint-porkbun = Check both keys. Check that API access is on for
 azworkspace-prov-hint-gandi = Check that the token may see and change DNS records.
 azworkspace-prov-hint-hetzner = Check that the token is from the project that holds this domain, and that it may write.
 azworkspace-prov-hint-godaddy = Check that the token may change DNS records for this domain.
+azworkspace-prov-hint-epik = Check the key. Check that the address of this computer is allowed in the API settings.
 azworkspace-prov-hint-hostinger = Check that the token is still valid.
 azworkspace-prov-hint-ovh = Check all values. Check that the consumer key may change the DNS of this domain.
 azworkspace-prov-hint-ionos = Check the key. Check that the DNS service is on for your account.
@@ -1363,7 +1366,6 @@ azworkspace-prov-keyring = The key could not be kept in the key store of this co
 azworkspace-prov-key-unreadable = The saved key for { $provider } cannot be read. Paste it again.
 azworkspace-prov-name-refused = A name in this domain has a character that cannot go into the address of the call.
 azworkspace-prov-delegated = The name servers of { $domain } are not those of { $provider }. The records were saved there, but nothing changes until the domain uses the name servers of { $provider }.
-azworkspace-prov-not-yet = The way to write DNS at { $provider } is not built yet.
 
 ## The People section
 azworkspace-section-people = People
@@ -1660,3 +1662,26 @@ azworkspace-compute-sheet-lead = { $runner } may then be given sealed jobs from 
 azworkspace-compute-understand = I understand what this means.
 azworkspace-compute-go = Turn on
 azworkspace-groups-unnamed = A group with no name
+
+# Follow-up lane: Epik as a registrar (WS-27)
+azworkspace-epik-confirm = This takes { $price } { $currency } from the balance of your Epik account for one year. You cannot undo it. Epik does not refund it.
+azworkspace-epik-balance-low = The balance of your Epik account is { $balance } { $currency }, and { $name } costs { $price } { $currency }. Nothing was bought. Add money in your Epik account first. Azlin does not take payments.
+azworkspace-epik-balance-unreadable = Azlin cannot read the balance of your Epik account. Nothing was bought.
+azworkspace-epik-premium-api = { $name } is a premium name. Epik does not sell premium names through its API. Open the Epik page.
+azworkspace-epik-currency = Epik quotes the price in { $currency }, but your limit is in { $cap_currency }. Nothing was bought.
+azworkspace-epik-pending = A purchase of { $name } is still open. Look at your Epik account first.
+azworkspace-epik-unknown = We do not know yet if the purchase of { $name } went through. Look at your Epik account.
+azworkspace-epik-refused = Epik did not take the order for { $name }: { $message } Nothing was bought.
+azworkspace-epik-state-progress = Epik is registering { $name }.
+azworkspace-epik-state-failed = Epik could not register { $name }: { $message }
+azworkspace-epik-state-unknown = Epik has no answer for { $name }.
+azworkspace-epik-answer-unreadable = Epik sent an answer that Azlin cannot read.
+azworkspace-epik-poll-timeout = Epik is still working on { $name }. Azlin looks again when you open it.
+azworkspace-epik-verdict-no = Epik does not sell this ending.
+
+# Follow-up lane: the slips of the checklist path, named under a row (WS-27)
+azworkspace-adv-hint-doubled-name = A line of this type is at { $found }. Your provider added the domain to the name for you. Enter only { $name } in the name field.
+azworkspace-adv-hint-alias-in-the-way = { $name } is an alias of { $target }. An alias shares its name with no other line. Remove the alias or use another name.
+azworkspace-adv-hint-proxied = Cloudflare answers for { $name }, not your server. Switch the cloud of this line to grey (DNS only).
+azworkspace-adv-hint-quotes = The value of { $name } has quote marks in it. Your provider adds them by itself. Remove the quote marks you typed.
+azworkspace-adv-hint-missing-dot = The host of this line needs a dot at the end: { $host } Without it, the domain is added a second time.

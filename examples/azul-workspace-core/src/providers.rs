@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    cloudflare::{label_of, plan_records, CfRecord, Change, Written},
+    cloudflare::{label_of, plan_records_checking_aliases, CfRecord, Change, Written},
     dns::Kind,
     dns_records::Expected,
     dns_writer::{DnsWriter, Handoff, Wanted, WriteReport, WriterKind},
@@ -55,14 +55,23 @@ pub enum ProviderId {
     Gandi,
     Hetzner,
     GoDaddy,
+    Epik,
     Hostinger,
     Ovh,
     Ionos,
 }
 
 /// Every provider, in the order the screen lists them.
-pub static ALL_PROVIDERS: [ProviderId; 7] =
-    [ProviderId::Porkbun, ProviderId::Gandi, ProviderId::Hetzner, ProviderId::GoDaddy, ProviderId::Hostinger, ProviderId::Ovh, ProviderId::Ionos];
+pub static ALL_PROVIDERS: [ProviderId; 8] = [
+    ProviderId::Porkbun,
+    ProviderId::Gandi,
+    ProviderId::Hetzner,
+    ProviderId::GoDaddy,
+    ProviderId::Epik,
+    ProviderId::Hostinger,
+    ProviderId::Ovh,
+    ProviderId::Ionos,
+];
 
 /// One thing the user pastes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +95,7 @@ static OVH_FIELDS: [KeyField; 4] = [
     KeyField { name: "consumer_key", label: "azworkspace-prov-field-consumer-key", secret: true },
     KeyField { name: "region", label: "azworkspace-prov-field-region", secret: false },
 ];
+static EPIK_FIELDS: [KeyField; 1] = [KeyField { name: "api_key", label: "azworkspace-prov-field-api-key", secret: true }];
 static IONOS_FIELDS: [KeyField; 1] = [KeyField { name: "api_key", label: "azworkspace-prov-field-api-key", secret: true }];
 
 impl ProviderId {
@@ -97,6 +107,7 @@ impl ProviderId {
             ProviderId::Gandi => "gandi",
             ProviderId::Hetzner => "hetzner",
             ProviderId::GoDaddy => "godaddy",
+            ProviderId::Epik => "epik",
             ProviderId::Hostinger => "hostinger",
             ProviderId::Ovh => "ovh",
             ProviderId::Ionos => "ionos",
@@ -111,6 +122,7 @@ impl ProviderId {
             ProviderId::Gandi => "Gandi",
             ProviderId::Hetzner => "Hetzner",
             ProviderId::GoDaddy => "GoDaddy",
+            ProviderId::Epik => "Epik",
             ProviderId::Hostinger => "Hostinger",
             ProviderId::Ovh => "OVHcloud",
             ProviderId::Ionos => "IONOS",
@@ -131,6 +143,7 @@ impl ProviderId {
             ProviderId::Gandi => "https://api.gandi.net/v5/livedns",
             ProviderId::Hetzner => "https://api.hetzner.cloud/v1",
             ProviderId::GoDaddy => "https://api.godaddy.com/v3/domains",
+            ProviderId::Epik => "https://usersapiv2.epik.com/v2",
             ProviderId::Hostinger => "https://developers.hostinger.com/api/dns/v1",
             ProviderId::Ovh => "https://eu.api.ovh.com/1.0",
             ProviderId::Ionos => "https://api.hosting.ionos.com/dns/v1",
@@ -144,6 +157,7 @@ impl ProviderId {
             ProviderId::Porkbun | ProviderId::GoDaddy => 600,
             ProviderId::Gandi => 300,
             ProviderId::Hetzner => 60,
+            ProviderId::Epik => 300,
             ProviderId::Hostinger | ProviderId::Ovh | ProviderId::Ionos => 60,
         }
     }
@@ -155,6 +169,7 @@ impl ProviderId {
             ProviderId::Porkbun => &PORKBUN_FIELDS,
             ProviderId::Ovh => &OVH_FIELDS,
             ProviderId::Ionos => &IONOS_FIELDS,
+            ProviderId::Epik => &EPIK_FIELDS,
             ProviderId::Gandi | ProviderId::Hetzner | ProviderId::GoDaddy | ProviderId::Hostinger => &TOKEN_FIELDS,
         }
     }
@@ -167,6 +182,7 @@ impl ProviderId {
             ProviderId::Gandi => "azworkspace-prov-help-gandi",
             ProviderId::Hetzner => "azworkspace-prov-help-hetzner",
             ProviderId::GoDaddy => "azworkspace-prov-help-godaddy",
+            ProviderId::Epik => "azworkspace-prov-help-epik",
             ProviderId::Hostinger => "azworkspace-prov-help-hostinger",
             ProviderId::Ovh => "azworkspace-prov-help-ovh",
             ProviderId::Ionos => "azworkspace-prov-help-ionos",
@@ -419,6 +435,7 @@ impl ProviderId {
             ProviderId::Gandi => "azworkspace-prov-hint-gandi",
             ProviderId::Hetzner => "azworkspace-prov-hint-hetzner",
             ProviderId::GoDaddy => "azworkspace-prov-hint-godaddy",
+            ProviderId::Epik => "azworkspace-prov-hint-epik",
             ProviderId::Hostinger => "azworkspace-prov-hint-hostinger",
             ProviderId::Ovh => "azworkspace-prov-hint-ovh",
             ProviderId::Ionos => "azworkspace-prov-hint-ionos",
@@ -517,15 +534,38 @@ impl<'a> Link<'a> {
         redact_hex_runs(&crate::words::redact(text, &secrets))
     }
 
-    fn once(&self, method: Method, path: &str, query: &[(&str, String)], headers: &[(&str, String)], body: Option<&Value>) -> Outcome<HttpReply> {
+    /// The whole address of a call: the base of the provider, the path and the query. A provider that
+    /// signs the address (OVHcloud) signs exactly this text.
+    #[must_use]
+    pub fn url(&self, path: &str, query: &[(&str, String)]) -> String {
         let mut url = format!("{}{path}", self.base);
-        if !self.allows(&url) {
-            return Err(Words::new("azworkspace-prov-url-refused").arg("provider", self.provider.name()));
-        }
         if !query.is_empty() {
             let pairs: Vec<String> = query.iter().map(|(k, v)| format!("{k}={}", crate::domain_connect::percent_encode(v))).collect();
             url.push('?');
             url.push_str(&pairs.join("&"));
+        }
+        url
+    }
+
+    /// The link to the API of an OVHcloud region (`eu`, `ca` or `us`; the address is one of three
+    /// that are known, never one the user typed). A link to a simulator is left as it is.
+    #[must_use]
+    pub fn in_region(mut self, region: &str) -> Link<'a> {
+        if !self.plain_loopback {
+            self.base = match region.trim().to_ascii_lowercase().as_str() {
+                "ca" => "https://ca.api.ovh.com/1.0",
+                "us" => "https://api.us.ovhcloud.com/1.0",
+                _ => "https://eu.api.ovh.com/1.0",
+            }
+            .to_string();
+        }
+        self
+    }
+
+    fn once(&self, method: Method, path: &str, query: &[(&str, String)], headers: &[(&str, String)], body: Option<&Value>) -> Outcome<HttpReply> {
+        let url = self.url(path, query);
+        if !self.allows(&url) {
+            return Err(Words::new("azworkspace-prov-url-refused").arg("provider", self.provider.name()));
         }
         let mut all: Vec<(String, String)> = vec![("Accept".to_string(), "application/json".to_string())];
         all.extend(headers.iter().map(|(k, v)| ((*k).to_string(), v.clone())));
@@ -557,6 +597,16 @@ impl<'a> Link<'a> {
             }
         }
         Ok(reply)
+    }
+
+    /// One call, made once: a `429` is not waited for and the call is not repeated. For a call that
+    /// spends money, which is never sent twice by the app.
+    ///
+    /// # Errors
+    ///
+    /// The address is refused, or nothing came back.
+    pub fn send_once(&self, method: Method, path: &str, query: &[(&str, String)], headers: &[(&str, String)], body: Option<&Value>) -> Outcome<HttpReply> {
+        self.once(method, path, query, headers, body)
     }
 
     /// Reads a reply: the JSON of a good one (`Null` when it has no body), the words of a bad one.
@@ -617,10 +667,14 @@ impl SavedKey {
             if value.is_empty() {
                 return Err(Words::new("azworkspace-prov-key-missing").arg("field", field.name));
             }
+            // the region names one of three addresses that the app knows
+            if field.name == "region" && !matches!(value.to_ascii_lowercase().as_str(), "eu" | "ca" | "us") {
+                return Err(Words::new("azworkspace-prov-key-invalid").arg("field", field.name));
+            }
             if value.chars().count() > MAX_KEY_CHARS || value.chars().any(char::is_control) {
                 return Err(Words::new("azworkspace-prov-key-invalid").arg("field", field.name));
             }
-            out.push((field.name.to_string(), value.to_string()));
+            out.push((field.name.to_string(), if field.name == "region" { value.to_ascii_lowercase() } else { value.to_string() }));
         }
         Ok(SavedKey { header: Header::plain(RecordKind::Token, SAVED_KEY_VERSION), provider: provider.slug().to_string(), fields: out })
     }
@@ -696,7 +750,7 @@ impl ProviderWriter<'_> {
         self.api.check(&wanted.zone)?;
         let existing = self.api.records(&wanted.zone)?;
         let cf: Vec<CfRecord> = existing.iter().map(ProviderRecord::to_cf).collect();
-        let plan = plan_records(&wanted.records, &cf);
+        let plan = plan_records_checking_aliases(&wanted.records, &cf);
         Ok((existing, plan))
     }
 }
@@ -788,7 +842,10 @@ pub fn connect<'a>(id: ProviderId, key: &SavedKey, site: &Site, transport: &'a d
         ProviderId::Gandi => Box::new(crate::provider_gandi::Gandi::new(link, key)?),
         ProviderId::Hetzner => Box::new(crate::provider_hetzner::Hetzner::new(link, key)?),
         ProviderId::GoDaddy => Box::new(crate::provider_godaddy::GoDaddy::new(link, key)?),
-        ProviderId::Hostinger | ProviderId::Ovh | ProviderId::Ionos => return Err(Words::new("azworkspace-prov-not-yet").arg("provider", id.name())),
+        ProviderId::Epik => Box::new(crate::provider_epik::Epik::new(link, key)?),
+        ProviderId::Hostinger => Box::new(crate::provider_hostinger::Hostinger::new(link, key)?),
+        ProviderId::Ionos => Box::new(crate::provider_ionos::Ionos::new(link, key)?),
+        ProviderId::Ovh => Box::new(crate::provider_ovh::Ovh::new(link, key)?),
     })
 }
 
