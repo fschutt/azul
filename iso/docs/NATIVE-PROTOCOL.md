@@ -111,6 +111,7 @@ that is not in the table, the reserved range `0x06` included, is answered `unsup
 | `0x0402` | `team_log_get` | `0x04` team |
 | `0x0403` | `entitlement_put` | `0x04` team |
 | `0x0404` | `audit_config` | `0x04` team |
+| `0x0405` | `is_member` | `0x04` team |
 | `0x0501` | `verify` | `0x05` durability |
 | `0x0502` | `lock_set` | `0x05` durability |
 | `0x0503` | `lock_get` | `0x05` durability |
