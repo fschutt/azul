@@ -62,7 +62,7 @@ pub(crate) fn icon_button(icon: &str, words: &str, id: AzString, data: RefAny, c
         .with_on_click(data, callback)
         .dom()
         .with_id(id)
-        .with_accessibility_assign(AccessibilityInfo::named(&t(words), AccessibilityRole::PushButton))
+        .with_accessibility_assign(AccessibilityInfo::named(t(words).as_str(), AccessibilityRole::PushButton))
 }
 
 /// A button with words.
