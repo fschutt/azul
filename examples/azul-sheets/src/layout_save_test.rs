@@ -88,6 +88,7 @@ fn saved_in_place(session: &mut Session, original: &[u8], with_styles: bool) -> 
     }
     let mut changed = cmp.changed.clone();
     changed.sort();
+    expected.sort();
     assert_eq!(changed, expected, "only the sheet changed");
     saved
 }
@@ -199,14 +200,30 @@ fn a_width_that_was_set_and_set_back_is_the_width_the_file_had() {
     assert!((loaded(&saved).column_width(0, 2) - before).abs() < 1e-6);
 }
 
+/// The most rows a patch writes a height for, as a row number.
+fn most_rows() -> i32 {
+    i32::try_from(MAX_ROWS_TOUCHED).expect("the cap is a small number")
+}
+
 #[test]
-fn a_height_over_more_rows_than_a_sheet_part_lists_is_named_and_the_engine_writes_the_file() {
+fn a_height_over_one_row_more_than_a_patch_writes_is_named_and_the_engine_writes_the_file() {
     let original = workbook_with_a_chart();
     let mut session = Session::open(&original);
-    session.run(Command::RowHeight { sheet: 0, first: 1, last: LAST_ROW, px: 40.0 });
+    session.run(Command::RowHeight { sheet: 0, first: 1, last: most_rows() + 1, px: 40.0 });
     let reply = session.save();
     assert_eq!(reply.lossy, vec!["azsheets-lossy-sizes"]);
     assert!(reply.saved.as_deref().is_some_and(|b| b.starts_with(b"PK")));
+}
+
+#[test]
+fn a_height_over_as_many_rows_as_a_patch_writes_is_written_into_the_file_it_came_from() {
+    let original = workbook_with_a_chart();
+    let mut session = Session::open(&original);
+    session.run(Command::RowHeight { sheet: 0, first: 1, last: most_rows(), px: 40.0 });
+    let saved = saved_in_place(&mut session, &original, false);
+    let back = loaded(&saved);
+    assert!((back.row_height(0, 1) - 40.0).abs() < 1e-6 && (back.row_height(0, most_rows()) - 40.0).abs() < 1e-6, "the first and the last row have the height");
+    assert!((back.row_height(0, most_rows() + 1) - loaded(&original).row_height(0, most_rows() + 1)).abs() < 1e-6, "the row after them is as it was");
 }
 
 #[test]
