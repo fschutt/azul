@@ -66,10 +66,21 @@ impl Interner {
         std::str::from_utf8(self.get(id)).unwrap_or("")
     }
 
+    /// Frees the hash table. The strings stay; `find` then reads them one by one (fine for the
+    /// few dozen names of one file) and `intern` rebuilds the table.
+    pub fn drop_table(&mut self) {
+        self.table = Vec::new();
+        self.blob.shrink_to_fit();
+        self.ends.shrink_to_fit();
+    }
+
     /// The id of `s`, when it is in the table.
     pub fn find(&self, s: &[u8]) -> Option<u32> {
         if s.is_empty() {
             return Some(0);
+        }
+        if self.table.is_empty() {
+            return (1..=self.ends.len() as u32).find(|id| self.get(*id) == s);
         }
         let mask = self.table.len() - 1;
         let mut slot = (hash64(s, 0) as usize) & mask;
@@ -90,6 +101,10 @@ impl Interner {
     pub fn intern(&mut self, s: &[u8]) -> u32 {
         if s.is_empty() {
             return 0;
+        }
+        if self.table.is_empty() {
+            self.table = vec![0; 64];
+            self.grow_to_fit();
         }
         let mask = self.table.len() - 1;
         let mut slot = (hash64(s, 0) as usize) & mask;
@@ -120,6 +135,22 @@ impl Interner {
         self.intern(s.as_bytes())
     }
 
+    fn grow_to_fit(&mut self) {
+        let mut n = 64usize;
+        while n < self.ends.len().saturating_mul(2).saturating_add(2) {
+            n *= 2;
+        }
+        self.table = vec![0; n];
+        let mask = n - 1;
+        for id in 1..=self.ends.len() as u32 {
+            let mut slot = (hash64(self.get(id), 0) as usize) & mask;
+            while self.table[slot] != 0 {
+                slot = (slot + 1) & mask;
+            }
+            self.table[slot] = id;
+        }
+    }
+
     fn grow(&mut self) {
         let n = self.table.len() * 2;
         let mut table = vec![0u32; n];
@@ -144,7 +175,8 @@ impl Interner {
         out.extend_from_slice(&self.blob);
     }
 
-    /// Reads a table written by `write`. `None` when the bytes are cut or inconsistent.
+    /// Reads a table written by `write`. `None` when the bytes are cut or inconsistent. The hash
+    /// table is built when the first new string is added.
     pub fn read(data: &[u8], at: &mut usize) -> Option<Interner> {
         let n = read_u32(data, at)? as usize;
         let blob_len = read_u32(data, at)? as usize;
@@ -168,19 +200,7 @@ impl Interner {
         *at += ends_bytes;
         let blob = data[*at..*at + blob_len].to_vec();
         *at += blob_len;
-        let mut size = 64usize;
-        while size < n.saturating_mul(2).saturating_add(2) {
-            size *= 2;
-        }
-        let mut t = Interner { blob, ends, table: vec![0; size] };
-        let mask = size - 1;
-        for id in 1..=n as u32 {
-            let mut slot = (hash64(t.get(id), 0) as usize) & mask;
-            while t.table[slot] != 0 {
-                slot = (slot + 1) & mask;
-            }
-            t.table[slot] = id;
-        }
+        let t = Interner { blob, ends, table: Vec::new() };
         Some(t)
     }
 }
@@ -218,3 +238,7 @@ pub fn read_u16(data: &[u8], at: &mut usize) -> Option<u16> {
     *at = end;
     Some(u16::from_le_bytes(w))
 }
+
+#[cfg(test)]
+#[path = "strings_test.rs"]
+mod tests;

@@ -1608,3 +1608,11 @@ impl<'a> P<'a> {
         self.out.uses.push(UseRec { path: pid, alias, parent, start: a.start, end: z.end, line: a.line, flags: fl, vis });
     }
 }
+
+#[cfg(test)]
+#[path = "scan_rust_test.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "scan_rust_real_test.rs"]
+mod real_tests;

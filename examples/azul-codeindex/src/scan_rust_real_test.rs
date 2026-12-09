@@ -2,10 +2,8 @@
 //! compile, so the scanner must find no unclosed group, and every item must be consistent with its
 //! text.
 
-use super::limits::Limits;
-use super::model::*;
-use super::scan_rust::*;
-use super::walk::*;
+use super::*;
+use crate::walk::*;
 use std::path::PathBuf;
 
 /// The root of the repository: the manifest folder of this crate is `examples/azul-codeindex`.

@@ -784,3 +784,7 @@ impl<'a> G<'a> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "scan_go_test.rs"]
+mod tests;

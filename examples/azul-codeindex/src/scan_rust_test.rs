@@ -1,6 +1,4 @@
-use super::limits::Limits;
-use super::model::*;
-use super::scan_rust::*;
+use super::*;
 
 fn scan(s: &str) -> FileScan {
     scan_rust(s.as_bytes(), &Limits::default())

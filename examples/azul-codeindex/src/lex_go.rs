@@ -204,3 +204,7 @@ pub fn lex_go(src: &[u8], lim: &Limits, toks: &mut Vec<Tok>) -> LexInfo {
     info.lines = if n == 0 { 0 } else { lx.line + if src[n - 1] == b'\n' { 0 } else { 1 } };
     info
 }
+
+#[cfg(test)]
+#[path = "lex_go_test.rs"]
+mod tests;

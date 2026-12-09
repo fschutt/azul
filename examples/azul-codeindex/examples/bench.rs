@@ -5,6 +5,7 @@
 //!
 //! One line per measurement, `key=value` pairs, so a log can be read by a script.
 
+use azul_codeindex::index::{Index, Options};
 use azul_codeindex::limits::Limits;
 use azul_codeindex::model::*;
 use azul_codeindex::scan_go::GoScanner;
@@ -21,10 +22,11 @@ struct Args {
     reps: usize,
     cut: bool,
     go_oracle: Option<PathBuf>,
+    index: bool,
 }
 
 fn parse_args() -> Args {
-    let mut a = Args { root: PathBuf::from("."), ext: "rs".into(), threads: vec![1, 2, 4, 8], reps: 3, cut: false, go_oracle: None };
+    let mut a = Args { root: PathBuf::from("."), ext: "rs".into(), threads: vec![1, 2, 4, 8], reps: 3, cut: false, go_oracle: None, index: false };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -46,6 +48,7 @@ fn parse_args() -> Args {
                 a.reps = v.get(i).and_then(|x| x.parse().ok()).unwrap_or(3);
             }
             "--cut" => a.cut = true,
+            "--index" => a.index = true,
             "--go-oracle" => {
                 i += 1;
                 a.go_oracle = v.get(i).map(PathBuf::from);
@@ -105,6 +108,10 @@ fn main() {
     let total: u64 = files.iter().map(|f| f.size).sum();
     println!("what=walk root={} files={} bytes={} ms={:.1} notes={}", a.root.display(), files.len(), total, walk_ms, w.notes.len());
     let go = want == FileKind::Go;
+    if a.index {
+        bench_index(&a.root, &a.threads, a.reps);
+        return;
+    }
     if let Some(o) = &a.go_oracle {
         compare_go(o, &lim);
     }
@@ -274,4 +281,52 @@ fn compare_go(oracle: &std::path::Path, lim: &Limits) {
     for (k, (m, mi, ex)) in kinds {
         println!("what=go_oracle_kind kind={} matched={} missing={} extra={}", k, m, mi, ex);
     }
+}
+
+/// The index: a cold open (no cache), a warm open (the cache just written), one-file updates.
+fn bench_index(root: &std::path::Path, threads: &[usize], reps: usize) {
+    let th = threads.last().copied().unwrap_or(4);
+    let dir = std::env::temp_dir().join(format!("codeindex-bench-{}", std::process::id()));
+    let opts = Options { cache_dir: dir.clone(), threads: th, ..Options::default() };
+    let roots = vec![root.to_path_buf()];
+    let t = Instant::now();
+    let ix = Index::open(&roots, &opts, &|_p| {});
+    let cold = t.elapsed().as_secs_f64() * 1000.0;
+    let s = ix.stats();
+    println!(
+        "what=index_cold threads={} ms={:.1} walk_ms={:.1} scan_ms={:.1} meta_ms={:.1} save_ms={:.1} files={} items={} uses={} lines={} memory_mb={:.1} cache_mb={:.1} notes={}",
+        th, cold, s.walk_ms, s.scan_ms, s.meta_ms, s.save_ms, s.files, s.items, s.uses, s.lines, s.memory_bytes as f64 / 1048576.0, s.cache_bytes as f64 / 1048576.0, s.notes
+    );
+    drop(ix);
+    let mut warm = Vec::new();
+    let mut last = None;
+    for _ in 0..reps.max(1) {
+        let t = Instant::now();
+        let ix = Index::open(&roots, &opts, &|_p| {});
+        warm.push(t.elapsed().as_secs_f64() * 1000.0);
+        last = Some(ix.stats());
+    }
+    warm.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    if let Some(s) = last {
+        println!(
+            "what=index_warm threads={} ms_median={:.1} ms_min={:.1} walk_ms={:.1} load_ms={:.1} meta_ms={:.1} scanned={} reused={} memory_mb={:.1}",
+            th, warm[warm.len() / 2], warm[0], s.walk_ms / reps.max(1) as f64, s.load_ms / reps.max(1) as f64, s.meta_ms / reps.max(1) as f64, s.scanned_files, s.reused_files, s.memory_bytes as f64 / 1048576.0
+        );
+    }
+    // one-file updates: the biggest Rust file of the root, as an unsaved buffer, 200 times
+    let mut ix = Index::open(&roots, &opts, &|_p| {});
+    let w = walk(root, &WalkOpts::default());
+    if let Some(big) = w.files.iter().filter(|f| f.kind == FileKind::Rust).max_by_key(|f| f.size.min(300_000)) {
+        let mut text = std::fs::read_to_string(&big.path).unwrap_or_default();
+        let lines = text.lines().count().max(1);
+        let n = 200;
+        let t = Instant::now();
+        for _ in 0..n {
+            ix.update_file(&big.path, Some(&text));
+            text.push(' ');
+        }
+        let ms = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        println!("what=index_update file={} lines={} ms_per_update={:.3} ms_per_1000_lines={:.3}", big.rel, lines, ms, ms / (lines as f64 / 1000.0));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

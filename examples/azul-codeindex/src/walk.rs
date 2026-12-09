@@ -217,3 +217,7 @@ pub fn walk(root: &Path, opts: &WalkOpts) -> WalkResult {
     }
     WalkResult { files, notes }
 }
+
+#[cfg(test)]
+#[path = "walk_test.rs"]
+mod tests;

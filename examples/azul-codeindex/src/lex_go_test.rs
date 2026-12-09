@@ -1,6 +1,4 @@
-use super::lex_go::*;
-use super::limits::Limits;
-use super::tok::*;
+use super::*;
 
 fn lex(s: &str) -> Vec<Tok> {
     let mut v = Vec::new();

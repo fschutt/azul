@@ -42,3 +42,7 @@ pub fn hash64(data: &[u8], seed: u64) -> u64 {
     };
     mum(a ^ P1, b ^ h) ^ mum(h ^ P2, (len as u64) ^ P3)
 }
+
+#[cfg(test)]
+#[path = "hash_test.rs"]
+mod tests;

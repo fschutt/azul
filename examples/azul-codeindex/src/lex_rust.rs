@@ -385,3 +385,7 @@ pub fn lex_rust(src: &[u8], lim: &Limits, toks: &mut Vec<Tok>) -> LexInfo {
     info.lines = if n == 0 { 0 } else { lx.line + if src[n - 1] == b'\n' { 0 } else { 1 } };
     info
 }
+
+#[cfg(test)]
+#[path = "lex_rust_test.rs"]
+mod tests;
