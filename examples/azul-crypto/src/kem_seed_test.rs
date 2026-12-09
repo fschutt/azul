@@ -16,7 +16,7 @@ fn seed(from: u8) -> [u8; 32] {
 
 /// The key id of the suite 3 pair of `seed(1)`: frozen, so a change of the seed stream (the
 /// context, the block order, the KDF) shows up as a failure here.
-const FROZEN_STRONG_KEY_ID: &str = "FROZEN-BY-THE-FIRST-RUN";
+const FROZEN_STRONG_KEY_ID: &str = "780dc4c5576724339c63699421fb8210";
 
 #[test]
 fn a_seed_names_one_key_pair_and_another_seed_another() {

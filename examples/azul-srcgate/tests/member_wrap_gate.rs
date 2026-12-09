@@ -6,8 +6,8 @@
 //! rewraps its own file at its first unlock. It is never written again. Two things could write it:
 //!
 //! - the legacy sealer `legacy_seal_azlin_member_wrap_v1` of `azul-crypto::compat`, which is there
-//!   so that the tests of the reader can make the files an old program made. A call of it outside
-//!   a test item is a finding.
+//!   so that the tests of the reader can make the files an old program made. Any mention of it
+//!   outside a test item and its own definition is a finding.
 //! - a `MemberWrap` made by hand with no envelope (`envelope: None`, the mark of version 1), which
 //!   `MemberWrap::parse` does for a file it reads. A new site in shipped code is a decision, and a
 //!   decision gets a line here with its reason; the counts only go down.
@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use azul_srcgate::{calls, Allow, Budget, Gate, Orphans, Root, Rule};
+use azul_srcgate::{Allow, Budget, Gate, Orphans, Root, Rule};
 
 const ROOTS: &[Root] = &[Root {
     dir: "examples",
@@ -37,16 +37,29 @@ const ALLOWED: &[Allow] = &[Allow::exactly(
 
 fn rules() -> Vec<Rule> {
     vec![
+        // Every mention but the definition: a call by its bare name or by a path, and the `use` that
+        // brings it in.
         Rule::new(
             LEGACY_SEALER,
-            |t| calls(t, "legacy_seal_azlin_member_wrap_v1"),
+            |t| {
+                t.iter()
+                    .enumerate()
+                    .filter(|(i, x)| {
+                        x.tok.is_ident("legacy_seal_azlin_member_wrap_v1")
+                            && !i.checked_sub(1).is_some_and(|k| t[k].tok.is_ident("fn"))
+                    })
+                    .map(|(_, x)| x.line)
+                    .collect()
+            },
             &[
                 "let wrap = legacy_seal_azlin_member_wrap_v1(&to, &binding, key, &mut rng)?;",
                 "let wrap = azul_crypto::compat::legacy_seal_azlin_member_wrap_v1(&to, &b, k, rng)?;",
+                "use azul_crypto::compat::legacy_seal_azlin_member_wrap_v1;",
             ],
             &[
                 "let key = open_azlin_member_wrap_v1(&secret, &binding, &wrap)?;",
                 "println!(\"legacy_seal_azlin_member_wrap_v1(\");",
+                "pub fn legacy_seal_azlin_member_wrap_v1(to: &[u8; 32]) {}",
             ],
         ),
         Rule::new(
