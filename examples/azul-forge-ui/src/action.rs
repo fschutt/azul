@@ -14,7 +14,7 @@ use azul_appkit::pieces::clickable_as;
 
 use azul_forge::{provider::StateFilter, secret::Secret};
 
-use crate::{add::Choice, change::PrTab, tabs::RepoTab};
+use crate::{add::Choice, change::PrTab, commits::Since, tabs::RepoTab};
 
 /// A text field of the forge views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,8 @@ pub enum Field {
     Host,
     /// A token the person pastes.
     Token,
+    /// The search text of the commits page.
+    CommitSearch,
 }
 
 /// A thing the person asked for.
@@ -46,6 +48,20 @@ pub enum Action {
     OpenReleases,
     /// The commits of the branch shown.
     OpenCommits,
+    /// Show the commits of one author (`None` is everyone).
+    SetCommitUser(Option<String>),
+    /// Show the commits of the last day, week or month, or of all time.
+    SetCommitSince(Since),
+    /// Filter the commits by the text typed in the search field.
+    ApplyCommitSearch,
+    /// The next page of commits.
+    MoreCommits,
+    /// One commit (its id).
+    OpenCommit(String),
+    /// Copy a commit id to the clipboard.
+    CopySha(String),
+    /// Browse the files as they were at this commit (its id).
+    BrowseAt(String),
     /// Show open, closed or all issues (or pull requests).
     SetState(StateFilter),
     /// One issue or pull request (its number).

@@ -315,3 +315,43 @@ azforge-files-diff-cut = The diff of this file is longer than what is shown. The
 azforge-files-cut = Only the first { $count } files are shown.
 azforge-thread-outdated = Outdated: the code it is about has changed
 azforge-thread-resolved = Resolved
+
+## Commits and one commit (pictures 05 and 06)
+azforge-date =
+    { $month ->
+        [1] Jan { $day }, { $year }
+        [2] Feb { $day }, { $year }
+        [3] Mar { $day }, { $year }
+        [4] Apr { $day }, { $year }
+        [5] May { $day }, { $year }
+        [6] Jun { $day }, { $year }
+        [7] Jul { $day }, { $year }
+        [8] Aug { $day }, { $year }
+        [9] Sep { $day }, { $year }
+        [10] Oct { $day }, { $year }
+        [11] Nov { $day }, { $year }
+       *[12] Dec { $day }, { $year }
+    }
+azforge-commits-title = Commits
+azforge-commits-on = Commits on { $day }
+azforge-commits-all-users = All users
+azforge-commits-any-time = All time
+azforge-commits-last-day = Last 24 hours
+azforge-commits-last-week = Last 7 days
+azforge-commits-last-month = Last 30 days
+azforge-commits-search = Search messages, authors, hashes
+azforge-commits-search-go = Search
+azforge-commits-copy = Copy the commit id
+azforge-commits-browse = Browse files
+azforge-commits-empty = This branch has no commits.
+azforge-commits-no-match = No commit matches the filters.
+azforge-commit-title = Commit
+azforge-commit-back = Back to the commits
+azforge-commit-missing = This commit was not found.
+azforge-commit-authored = { $author } authored { $when }
+azforge-commit-parent = parent
+azforge-commit-id = commit
+azforge-commit-checks-passed = { $count -> [one] 1 check passed *[other] { $count } checks passed }
+azforge-commit-checks-failed = { $count -> [one] 1 check failed *[other] { $count } checks failed }
+azforge-commit-checks-running = { $count -> [one] 1 check is running *[other] { $count } checks are running }
+azforge-commit-summary = Showing { $files -> [one] 1 changed file *[other] { $files } changed files } with { $add -> [one] 1 addition *[other] { $add } additions } and { $del -> [one] 1 deletion *[other] { $del } deletions }

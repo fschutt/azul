@@ -222,12 +222,12 @@ fn branch_row(view: &CodeView, bound: &Bound) -> Dom {
 }
 
 /// What a drop-down keeps: where to send the action and what each choice names.
-struct Pick {
-    bound: Bound,
-    names: Vec<String>,
+pub(crate) struct Pick {
+    pub(crate) bound: Bound,
+    pub(crate) names: Vec<String>,
 }
 
-extern "C" fn on_pick(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+pub(crate) extern "C" fn on_pick(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     let Some(pick) = data.downcast_ref::<Pick>() else {
         return Update::DoNothing;
     };
