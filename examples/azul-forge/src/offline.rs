@@ -49,7 +49,6 @@ pub fn op_text(op: &OpRef) -> String {
 pub struct OfflineProvider {
     forge: ForgeKind,
     host: String,
-    repo: RepoPath,
     /// The items that have a number, by number.
     items: BTreeMap<(u8, u64), Entity>,
     people: IdentityBook,
@@ -79,7 +78,6 @@ impl OfflineProvider {
     pub fn from_parts(
         forge: ForgeKind,
         host: &str,
-        repo: RepoPath,
         entities: Vec<Entity>,
         numbers: &NumberTable,
         people: IdentityBook,
@@ -105,7 +103,6 @@ impl OfflineProvider {
         OfflineProvider {
             forge,
             host: host.to_string(),
-            repo,
             items,
             people,
             drained_ms,
@@ -141,7 +138,6 @@ impl OfflineProvider {
         let mut provider = OfflineProvider::from_parts(
             ctx.forge,
             &ctx.host,
-            ctx.repo.clone(),
             entities,
             &numbers,
             people,

@@ -490,7 +490,9 @@ fn born_here(title: &str, nonce: u8) -> Pack {
 fn an_item_born_here_is_listed_once_it_has_a_number() {
     let mut store = ShardStore::new(MemRepo::new());
     let sealed = seal(born_here("Offline idea", 1), &hasher(), None).expect("seal");
-    store.append(&[sealed.clone()]).expect("append");
+    store
+        .append(std::slice::from_ref(&sealed))
+        .expect("append");
 
     let before = OfflineProvider::load(&store, &hasher(), &ctx()).expect("load");
     assert_eq!(before.counts(), (0, 0), "no number yet, not listed");
