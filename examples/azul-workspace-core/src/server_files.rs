@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azul_crypto::hash::{hash, HashAlg};
+use azul_crypto::hash::{HashAlg, Hasher};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -230,6 +230,7 @@ want_unit() {
 /// The local file of an entry that has a `local_path`: the path (a relative one is read from
 /// `list_dir`, the folder of the list), after its size and its SHA-256 were compared with the
 /// entry. The size is compared first, so a file that is not the one of the entry is never read.
+/// The file is read in pieces: it is never held whole.
 ///
 /// # Errors
 ///
@@ -240,19 +241,28 @@ pub fn local_file(binary: &ServerBinary, list_dir: &Path) -> Outcome<PathBuf> {
     let bad = || Words::new("azworkspace-deliver-binary-bad").arg("name", &binary.name).arg("field", "local_path");
     let given = Path::new(binary.local_path.as_deref().ok_or_else(bad)?);
     let path = if given.is_absolute() { given.to_path_buf() } else { list_dir.join(given) };
-    let file = fs::File::open(&path).map_err(|_| bad())?;
+    let mut file = fs::File::open(&path).map_err(|_| bad())?;
     let size = file.metadata().map_err(|_| bad())?.len();
     if size != binary.size || size == 0 || size > MAX_PROGRAM_BYTES {
         return Err(bad());
     }
-    // the file is held once, at the size the entry names: the crate for hashes has no stream yet
-    let mut bytes = Vec::with_capacity(usize::try_from(size).map_err(|_| bad())?);
-    file.take(size + 1).read_to_end(&mut bytes).map_err(|_| bad())?;
-    if bytes.len() as u64 != size {
-        return Err(bad());
+    let mut hasher = Hasher::new(HashAlg::Sha256);
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut read: u64 = 0;
+    loop {
+        let n = file.read(&mut buffer).map_err(|_| bad())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+        read += n as u64;
+        // a file that grows while it is read is not the one of the entry
+        if read > size {
+            return Err(bad());
+        }
     }
-    let got: String = hash(HashAlg::Sha256, &bytes).bytes.iter().map(|b| format!("{b:02x}")).collect();
-    if got != binary.sha256.to_ascii_lowercase() {
+    let got: String = hasher.finalize().bytes.iter().map(|b| format!("{b:02x}")).collect();
+    if read != size || got != binary.sha256.to_ascii_lowercase() {
         return Err(bad());
     }
     Ok(path)
