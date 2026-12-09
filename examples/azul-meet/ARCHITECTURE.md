@@ -146,7 +146,11 @@ Built. One device writes the transcript of a call, on its own computer.
 - The banner under the tabs says that transcription is on and whose voices are in it. The call's
   controls and the Preview have the button.
 - "Write notes" in a room's view reads the transcript and the chat on a thread, picks the key
-  sentences (`notes.rs`) and writes `meet/<room id>/notes.md`.
+  sentences (`notes.rs`) and writes `meet/<room id>/notes.md`. It runs after a call, never during
+  one: while a call is live the button is off and says why. A call that begins stops a run that
+  goes on (a stop flag the thread reads between its steps), and the notes written before stay.
+  Without a model on the device the key sentences are written, under the footer that says no
+  model picked them.
 
 ## Chat history when nobody else is online
 

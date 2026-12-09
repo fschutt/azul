@@ -64,7 +64,7 @@ fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
 #[test]
 fn a_failed_job_says_why_and_writes_nothing() {
     let _words = crate::l10n::in_english();
-    let done = finished("room-1", Err("the transcript is too long".to_string()), true);
+    let done = finished("room-1", Err(Failure::Failed("the transcript is too long".to_string())), true);
     assert_eq!(done.file, None);
     assert_eq!(t_text(&done.status), "The notes could not be written: the transcript is too long");
 }
@@ -131,4 +131,57 @@ fn the_notes_are_written_in_the_language_of_the_thread() {
         t("ai-summary-heading-decisions")
     });
     let _language = azul_appkit::l10n::set_locale("en-US");
+}
+
+fn in_stage(stage: Stage) -> MeetState {
+    let mut s = MeetState::new("Ada", make_kit());
+    let mut room = RoomSession::new(String::new(), rooms::Relay::Default);
+    room.stage = stage;
+    s.room = Some(room);
+    s
+}
+
+#[test]
+fn the_notes_are_written_after_a_call_so_a_live_call_turns_the_button_off() {
+    let _words = crate::l10n::in_english();
+    let none = MeetState::new("Ada", make_kit());
+    assert!(!call_is_live(&none));
+    assert!(!view(&none, "room-1").blocked);
+    for (stage, live) in [(Stage::Start, false), (Stage::Opening, false), (Stage::Waiting, true), (Stage::InRoom, true), (Stage::Ended, false)] {
+        let s = in_stage(stage);
+        assert_eq!(call_is_live(&s), live, "{stage:?}");
+        assert_eq!(view(&s, "room-1").blocked, live, "{stage:?}");
+    }
+    assert_eq!(t("azmeet-write-notes"), "Write notes (after the call)");
+    assert_eq!(t("azmeet-notes-after-call"), "Notes are written after the call, not during it.");
+}
+
+#[test]
+fn a_call_that_begins_stops_the_run_that_goes_on_and_a_run_that_is_over_is_left_alone() {
+    let mut s = in_stage(Stage::Start);
+    s.notes.begin("room-1");
+    let flag = Arc::new(AtomicBool::new(false));
+    s.notes.hold(flag.clone());
+    stop_for_call(&mut s);
+    assert!(!flag.load(Ordering::Relaxed), "no call, no stop");
+    s.room.as_mut().expect("a room").stage = Stage::Waiting;
+    stop_for_call(&mut s);
+    assert!(flag.load(Ordering::Relaxed), "a call began: the thread reads the flag at its next step");
+    assert!(s.notes.busy(), "the run is over when its thread answers, not before");
+    s.notes.end("room-1", Text::key("azmeet-notes-stopped"), Vec::new());
+    let other = Arc::new(AtomicBool::new(false));
+    s.notes.hold(other.clone());
+    assert!(!s.notes.stop(), "a run that is over has nothing to stop");
+    assert!(!other.load(Ordering::Relaxed));
+}
+
+#[test]
+fn the_thread_leaves_the_work_when_the_flag_is_set_and_a_stopped_run_writes_nothing() {
+    let _words = crate::l10n::in_english();
+    assert_eq!(compose_until("Release night", TRANSCRIPT, None, &|| true), Err(Failure::Stopped));
+    assert!(compose_until("Release night", TRANSCRIPT, None, &|| false).is_ok());
+    let done = finished("room-1", Err(Failure::Stopped), true);
+    assert_eq!(done.file, None, "the notes an earlier run wrote stay as they are");
+    assert!(done.excerpt.is_empty());
+    assert_eq!(t_text(&done.status), "The notes were stopped because a call began. Write them again after the call.");
 }

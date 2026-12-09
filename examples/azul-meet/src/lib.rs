@@ -2365,6 +2365,8 @@ extern "C" fn pump_link(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerC
         }
         // What the people agreed to be transcribed, the lines the stream gave, the file.
         refresh |= transcribe::pump_all(&mut s, &mut info.callback_info);
+        // Notes are written after a call: one that was going on when this call began is stopped.
+        write_notes::stop_for_call(&mut s);
         // The chat that arrived, the people met: into the meeting's folder. A direct call taken
         // on the way is a recent call in the settings.
         flush_files(&mut s, &mut info.callback_info);

@@ -1165,12 +1165,14 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, shar
                 .with_id(ids::ROOM_CALL),
         );
     }
-    buttons = buttons.with_child(
-        Button::create(label("azmeet-write-notes"))
-            .with_on_click(data.clone(), actions.write_notes)
-            .dom()
-            .with_id(ids::WRITE_NOTES),
-    );
+    // The notes are written after a call: while one is live, or while a run goes on, the button is off and says why.
+    let mut write_notes = Button::create(label("azmeet-write-notes")).with_on_click(data.clone(), actions.write_notes);
+    if page.notes.blocked {
+        write_notes = write_notes.with_disabled(label("azmeet-notes-after-call"));
+    } else if page.notes.busy {
+        write_notes = write_notes.with_disabled(label("azmeet-notes-writing"));
+    }
+    buttons = buttons.with_child(write_notes.dom().with_id(ids::WRITE_NOTES));
     buttons = buttons.with_child(
         Button::with_type(label("azmeet-leave-room"), ButtonType::Danger)
             .with_on_click(data.clone(), actions.room_leave)
