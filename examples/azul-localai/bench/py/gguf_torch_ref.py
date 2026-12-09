@@ -7,7 +7,7 @@ pass over the whole sequence (teacher forcing), and writes at every step the fiv
 token, in the format of `parity_gen forced`. So a difference to this file is a difference to what the weights say, and `cmp_truth.py` can tell
 whether llama.cpp or the candle runtime is closer.
 """
-import json, sys
+import inspect, json, sys
 
 import numpy as np
 import torch
@@ -36,7 +36,7 @@ def main(path, prompts_path, ref_path, out_path):
     sd, shapes = {}, {}
     for t in r.tensors:
         w = gguf.quants.dequantize(t.data, t.tensor_type) if t.tensor_type not in (gguf.GGMLQuantizationType.F32,) else np.asarray(t.data, dtype=np.float32)
-        w = torch.from_numpy(np.ascontiguousarray(w, dtype=np.float32))
+        w = torch.from_numpy(np.array(w, dtype=np.float32, copy=True))
         name = t.name
         if name == "token_embd.weight":
             key = "model.embed_tokens.weight"
@@ -50,13 +50,27 @@ def main(path, prompts_path, ref_path, out_path):
         sd[key] = w
         shapes[key] = tuple(w.shape)
     tied = "lm_head.weight" not in sd
-    cfg = Qwen3Config(vocab_size=sd["model.embed_tokens.weight"].shape[0], hidden_size=field(r, a + "embedding_length"),
-                      intermediate_size=field(r, a + "feed_forward_length"), num_hidden_layers=field(r, a + "block_count"),
-                      num_attention_heads=field(r, a + "attention.head_count"), num_key_value_heads=field(r, a + "attention.head_count_kv"),
-                      head_dim=field(r, a + "attention.key_length"), rms_norm_eps=field(r, a + "attention.layer_norm_rms_epsilon"),
-                      rope_theta=field(r, a + "rope.freq_base"), max_position_embeddings=40960, tie_word_embeddings=tied, attention_bias=False)
-    cfg._attn_implementation = "eager"
-    print("config:", cfg.hidden_size, cfg.num_hidden_layers, cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim, cfg.rms_norm_eps, cfg.rope_theta, "tied" if tied else "output.weight", flush=True)
+    theta = field(r, a + "rope.freq_base")
+    kw = dict(vocab_size=sd["model.embed_tokens.weight"].shape[0], hidden_size=field(r, a + "embedding_length"),
+              intermediate_size=field(r, a + "feed_forward_length"), num_hidden_layers=field(r, a + "block_count"),
+              num_attention_heads=field(r, a + "attention.head_count"), num_key_value_heads=field(r, a + "attention.head_count_kv"),
+              head_dim=field(r, a + "attention.key_length"), rms_norm_eps=field(r, a + "attention.layer_norm_rms_epsilon"),
+              max_position_embeddings=40960, tie_word_embeddings=tied, attention_bias=False)
+    # newer versions of transformers keep the rope base in `rope_parameters`, older ones in `rope_theta`
+    if "rope_parameters" in inspect.signature(Qwen3Config.__init__).parameters:
+        kw["rope_parameters"] = {"rope_type": "default", "rope_theta": theta}
+    else:
+        kw["rope_theta"] = theta
+    cfg = Qwen3Config(**kw)
+    d = cfg.to_dict()
+    seen = d.get("rope_theta") or (d.get("rope_parameters") or {}).get("rope_theta")
+    if seen != theta:
+        raise SystemExit(f"the rope base is {seen} in the config, the file says {theta}: {d}")
+    try:
+        cfg._attn_implementation = "eager"
+    except Exception:
+        pass
+    print("config:", {k: d.get(k) for k in ("hidden_size", "num_hidden_layers", "num_attention_heads", "num_key_value_heads", "head_dim", "rms_norm_eps", "rope_theta", "rope_parameters", "tie_word_embeddings")}, flush=True)
     with torch.device("meta"):
         model = Qwen3ForCausalLM(cfg)
     if tied:
@@ -73,7 +87,7 @@ def main(path, prompts_path, ref_path, out_path):
         for item in ref["results"]:
             ids, given = prompts[item["name"]], item["ids"]
             seq = torch.tensor([ids + given[:-1]])
-            logits = model(seq).logits[0, len(ids) - 1:].float()
+            logits = model(seq, use_cache=False).logits[0, len(ids) - 1:].float()
             lp = torch.log_softmax(logits, dim=-1)
             top = lp.topk(5, dim=-1)
             steps = []
