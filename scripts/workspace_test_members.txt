@@ -63,6 +63,8 @@ tested: azul-icons-haiku     # dll_tests (names sorted and mapped once, every Ma
 tested: azlin-contract       # dll_tests (the golden fixtures, the ids, the hello, the error codes)
 tested: azlin-preflate       # dll_tests (deflate streams rebuilt bit for bit, damaged input an error)
 tested: azlin-compress       # dll_tests (detection, Lepton, the deflate rebuild, the codecs, the golden vectors)
+tested: azlin-drop           # dll_tests (the sealed drop: header, suite 5, plain text, hand-over files, known-answer vector)
+tested: azlin-deliver        # dll_tests (JMAP reader against a stand-in and a TCP stub, the journal, the delete rule, the spool, the check)
 tested: azcloud-kit          # dll_tests (the token server's API, sessions, endpoints, the Azlin drive, the account, the bucket, the sync, links)
 tested: azul-pay             # dll_tests (the URL policy, the registry, the offer filter, the pills, the surfaces, the bridge, the checkout state machine)
 tested: azul-pay-methods     # dll_tests (the registry parses and keeps its rules, the currencies, the ECB rates)
