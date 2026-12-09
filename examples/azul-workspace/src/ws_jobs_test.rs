@@ -6,6 +6,8 @@ use azworkspace_core::{
     stalwart_plan::StepId,
 };
 
+use std::sync::Arc;
+
 use super::*;
 use crate::ws_fakes::{SampleSigner, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_FINGERPRINT};
 
