@@ -275,6 +275,7 @@ azforge-acct-helper-what = git push, git pull and go get of private modules use 
 azforge-acct-helper-phone = Desktop only. This device has no git program, and the gh and glab CLIs are not available on it.
 azforge-acct-helper-all = Set up for { $hosts }.
 azforge-acct-helper-none = Not set up yet for { $hosts }.
+azforge-acct-helper-no-accounts = No account yet. Add one, then set git up for its host.
 azforge-acct-helper-some = Set up for { $set }. Not yet for { $missing }.
 azforge-acct-helper-set-up = Set up for all hosts
 

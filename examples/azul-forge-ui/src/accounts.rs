@@ -418,27 +418,59 @@ fn card_button(row: &AccountRow, bound: &Bound) -> Dom {
         .dom()
 }
 
+/// How the line under the helper card's text looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HelperTone {
+    /// Every host is set up.
+    Done,
+    /// A host lacks the helper.
+    Warn,
+    /// There is no host yet: nothing is wrong.
+    Plain,
+}
+
+/// What the card says about the hosts of the accounts. With no account there is no host, so it says
+/// to add one first and does not list an empty set.
+fn helper_line(set: &[String], missing: &[String]) -> (String, HelperTone) {
+    match (set.is_empty(), missing.is_empty()) {
+        (true, true) => (t("azforge-acct-helper-no-accounts"), HelperTone::Plain),
+        (_, true) => (
+            t_args("azforge-acct-helper-all", &[("hosts", Arg::from(set.join(", ")))]),
+            HelperTone::Done,
+        ),
+        (true, false) => (
+            t_args("azforge-acct-helper-none", &[("hosts", Arg::from(missing.join(", ")))]),
+            HelperTone::Warn,
+        ),
+        (false, false) => (
+            t_args(
+                "azforge-acct-helper-some",
+                &[("set", Arg::from(set.join(", "))), ("missing", Arg::from(missing.join(", ")))],
+            ),
+            HelperTone::Warn,
+        ),
+    }
+}
+
 fn helper_card(helper: &HelperCard, bound: &Bound) -> Dom {
     let (body, state, button) = match helper {
         HelperCard::NoGit => (t("azforge-acct-helper-phone"), None, false),
-        HelperCard::Hosts { set, missing } => {
-            let state = match (set.is_empty(), missing.is_empty()) {
-                (_, true) if !set.is_empty() => t_args("azforge-acct-helper-all", &[("hosts", Arg::from(set.join(", ")))]),
-                (true, _) => t_args("azforge-acct-helper-none", &[("hosts", Arg::from(missing.join(", ")))]),
-                _ => t_args(
-                    "azforge-acct-helper-some",
-                    &[("set", Arg::from(set.join(", "))), ("missing", Arg::from(missing.join(", ")))],
-                ),
-            };
-            (t("azforge-acct-helper-what"), Some((state, !missing.is_empty())), !missing.is_empty())
-        }
+        HelperCard::Hosts { set, missing } => (
+            t("azforge-acct-helper-what"),
+            Some(helper_line(set, missing)),
+            !missing.is_empty(),
+        ),
     };
     let mut column = vec![
         pieces::text(t("azforge-acct-helper-title")).with_css("font-weight: bold; font-size: 15px;"),
         pieces::text(body).with_css("font-size: 12px; margin-top: 4px; display: block;"),
     ];
-    if let Some((state, warn)) = state {
-        let (background, ink) = if warn { ("#fbf1dc", "#5c4a14") } else { ("#e3f1e5", "#2f4a33") };
+    if let Some((state, tone)) = state {
+        let (background, ink) = match tone {
+            HelperTone::Warn => ("#fbf1dc", "#5c4a14"),
+            HelperTone::Done => ("#e3f1e5", "#2f4a33"),
+            HelperTone::Plain => ("#eceff1", "#455a64"),
+        };
         column.push(pieces::text(state).with_css(format!(
             "background: {background}; color: {ink}; font-size: 11px; padding: 2px 10px; border-radius: 10px; margin-top: 8px;"
         )));

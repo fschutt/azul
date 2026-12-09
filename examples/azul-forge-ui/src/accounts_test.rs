@@ -205,3 +205,21 @@ fn every_state_has_a_chip_colour_and_a_word() {
     assert_ne!(health_colors(Health::Works), health_colors(Health::Rejected));
     assert_eq!(health_colors(Health::Works), health_colors(Health::WorksRenews));
 }
+
+#[test]
+fn the_helper_card_with_no_account_asks_for_one_and_names_no_host() {
+    let _words = in_english();
+    let (line, tone) = helper_line(&[], &[]);
+    assert_eq!(line, "No account yet. Add one, then set git up for its host.");
+    assert_eq!(tone, HelperTone::Plain);
+    let host = vec![String::from("github.com")];
+    let (line, tone) = helper_line(&[], &host);
+    assert_eq!(line, "Not set up yet for github.com.");
+    assert_eq!(tone, HelperTone::Warn);
+    assert_eq!(helper_line(&host, &[]).1, HelperTone::Done);
+    let _language = azul_appkit::l10n::set_locale("de-DE");
+    assert_eq!(
+        helper_line(&[], &[]).0,
+        "Noch kein Konto. Füge eines hinzu, dann kannst du git für seinen Server einrichten."
+    );
+}

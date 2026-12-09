@@ -275,6 +275,7 @@ azforge-acct-helper-what = git push, git pull und go get privater Module nutzen 
 azforge-acct-helper-phone = Nur am Desktop. Dieses Gerät hat kein git-Programm, und die CLIs gh und glab gibt es hier nicht.
 azforge-acct-helper-all = Eingerichtet für { $hosts }.
 azforge-acct-helper-none = Noch nicht eingerichtet für { $hosts }.
+azforge-acct-helper-no-accounts = Noch kein Konto. Füge eines hinzu, dann kannst du git für seinen Server einrichten.
 azforge-acct-helper-some = Eingerichtet für { $set }. Noch nicht für { $missing }.
 azforge-acct-helper-set-up = Für alle Server einrichten
 
