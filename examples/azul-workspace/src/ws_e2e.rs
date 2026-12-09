@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 125] = [
+pub(crate) static SCENES: [&str; 136] = [
     "overview",
     "servers",
     "server-detail",
@@ -168,6 +168,17 @@ pub(crate) static SCENES: [&str; 125] = [
     "sheet-ticket-preview",
     "sheet-ticket-sent",
     "sheet-ticket-failed",
+    "order",
+    "order-pages",
+    "order-offers",
+    "order-token",
+    "order-guided",
+    "order-waiting",
+    "order-unknown",
+    "order-ready",
+    "sheet-order-light",
+    "sheet-order-confirm",
+    "sheet-order-price-changed",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -186,6 +197,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Runners(sheet) => crate::ws_runner_sheets::name(sheet),
         Sheet::Pages(sheet) => crate::ws_page_sheets::name(sheet),
         Sheet::Mail(sheet) => crate::ws_mail_work::name(sheet),
+        Sheet::Vm(sheet) => crate::ws_vm_sheets::name(sheet),
     }
 }
 
@@ -232,6 +244,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.groups_ui = crate::ws_groups::GroupsUi::default();
     ws.runners_ui = crate::ws_runners::RunnersUi::default();
     ws.pages_ui = crate::ws_pages::PagesUi::default();
+    ws.vm = crate::ws_vm_picker::VmUi::default();
     ws.onboarding_open = false;
     ws.unreadable = None;
 }
@@ -787,6 +800,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_runners::is_scene(other) => crate::ws_e2e_runners::scene(ws, other)?,
         other if crate::ws_e2e_pages::is_scene(other) => crate::ws_e2e_pages::scene(ws, other)?,
         other if crate::ws_e2e_mail::is_scene(other) => crate::ws_e2e_mail::scene(ws, other)?,
+        other if crate::ws_e2e_vm::is_scene(other) => crate::ws_e2e_vm::scene(ws, other)?,
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
             _ => return Err(format!("no scene named {other}; the scenes are {}", SCENES.join(", "))),
@@ -816,7 +830,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         })
         .collect();
     let onboarding = &ws.workspace.onboarding;
-    serde_json::json!({
+    let mut state = serde_json::json!({
         "phone": ws.phone,
         "section": ws.section.name(),
         "tab": ws.tab,
@@ -862,8 +876,10 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "page_open": crate::ws_pages::open_page(ws),
         "pages_vms": ws.workspace.pages_vm_servers().len(),
         "test_mail": ws.mail_test.as_ref().map(|t| t.check.as_ref().map_or("running", |c| c.words.key.as_str())),
-    })
-    .to_string()
+    });
+    // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
+    crate::ws_e2e_vm::add_state(&mut state, ws);
+    state.to_string()
 }
 
 /// What the server lists of an op.

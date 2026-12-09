@@ -222,6 +222,9 @@ extern "C" fn on_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Upd
     if m.ws.view() == View::Sync {
         m.ws.sync.at = 0;
     }
+    if m.ws.view() == View::Order {
+        crate::ws_vm_picker::opened(&mut m.ws);
+    }
     println!("AZWORKSPACE_TAB {} {}", m.ws.section.name(), m.ws.tab);
     Update::RefreshDom
 }
@@ -239,6 +242,7 @@ fn body(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Mailboxes | View::Setup | View::Health => crate::ws_mail::page(m, app, lines),
         View::Sync => crate::ws_sync::page(m, app),
         View::Sending => crate::ws_mail_sending::page(m, app),
+        View::Order => crate::ws_vm_page::page(m, app),
         View::People | View::Groups | View::Permissions => crate::ws_people::page(m, app),
         View::Runners | View::Secrets | View::Agents | View::Compute => crate::ws_runners_ui::page(m, app),
         View::Pages | View::PagesVms | View::Links => crate::ws_pages_ui::page(m, app),

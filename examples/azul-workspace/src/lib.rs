@@ -42,6 +42,7 @@ mod ws_e2e_groups;
 mod ws_e2e_pages;
 mod ws_e2e_mail;
 mod ws_e2e_runners;
+mod ws_e2e_vm;
 mod ws_fakes;
 mod ws_frame;
 mod ws_group_sheets;
@@ -74,6 +75,11 @@ mod ws_sheet;
 mod ws_sync;
 mod ws_updates;
 mod ws_versions;
+mod ws_vm_fakes;
+mod ws_vm_jobs;
+mod ws_vm_page;
+mod ws_vm_picker;
+mod ws_vm_sheets;
 
 use std::path::PathBuf;
 

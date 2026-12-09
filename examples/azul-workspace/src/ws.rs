@@ -50,6 +50,8 @@ pub(crate) struct Services {
     pub(crate) signer: Option<Arc<dyn UrlSigner>>,
     /// `None`: the real name servers. `Some(n)`: the sample DNS holds the first `n` lines asked.
     pub(crate) sample_dns: Option<usize>,
+    /// What "Get a server" touches besides the web: the journal of the orders and the clock (and the simulators of a sample run).
+    pub(crate) vm: crate::ws_vm_fakes::VmServices,
     /// The keyring of the system: the tokens and secrets of the user live here and nowhere else.
     /// Blocking: only a worker reads or writes it.
     pub(crate) keyring: Arc<dyn KeyringStore>,
@@ -66,6 +68,7 @@ impl Services {
             http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace")),
             signer: None,
             sample_dns: None,
+            vm: crate::ws_vm_fakes::VmServices::real(),
             keyring: Arc::new(azlin_keyring(Asking::User)),
         }
     }
@@ -82,12 +85,14 @@ impl Services {
 
     /// The stand-ins: nothing leaves this computer.
     pub(crate) fn sample() -> Services {
+        let world = crate::ws_vm_fakes::VmWorld::new();
         Services {
             ssh: Arc::new(ws_fakes::SampleSsh::default()),
             reach: Arc::new(ws_fakes::SampleReach(true)),
-            http: Arc::new(ws_fakes::SampleHttp::default()),
+            http: Arc::new(ws_fakes::SampleHttp::with_world(world.clone())),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
             sample_dns: Some(0),
+            vm: crate::ws_vm_fakes::VmServices::sample(world),
             keyring: Arc::new(ws_fakes::SampleKeyring::default()),
         }
     }
@@ -151,6 +156,10 @@ pub(crate) enum Field {
     PageLink,
     /// A text of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailField),
+    /// The token of a hosting company, typed or pasted on "Get a server". In memory only.
+    VmToken,
+    /// The address of a server pasted back from the order page of BuyVM.
+    VmAddress,
 }
 
 /// The drafts, one per field.
@@ -184,6 +193,10 @@ pub(crate) struct Drafts {
     pub(crate) page_link: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).
     pub(crate) mail: crate::ws_mail_work::MailDrafts,
+    /// The token of a hosting company: in memory only, never in `workspace.json`, a log or a command line.
+    pub(crate) vm_token: String,
+    /// The address pasted back from the order page of BuyVM.
+    pub(crate) vm_address: String,
     /// What the server of the form is for (`None`: the mail server, as the first setup has it).
     pub(crate) server_role: Option<admin_model::ServerRole>,
 }
@@ -215,6 +228,8 @@ impl Drafts {
             Field::PageAddress => &self.page_address,
             Field::PageLink => &self.page_link,
             Field::Mail(field) => self.mail.get(*field),
+            Field::VmToken => &self.vm_token,
+            Field::VmAddress => &self.vm_address,
         }
     }
 
@@ -246,6 +261,8 @@ impl Drafts {
                 self.mail.set(*field, text);
                 return;
             }
+            Field::VmToken => &mut self.vm_token,
+            Field::VmAddress => &mut self.vm_address,
         };
         *slot = text.to_string();
     }
@@ -350,6 +367,8 @@ pub(crate) enum Sheet {
     Pages(crate::ws_pages::PageSheet),
     /// A sheet of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailSheet),
+    /// What the (?) of a light says, or the confirmation of an order ("Get a server").
+    Vm(crate::ws_vm_picker::VmSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -486,6 +505,8 @@ pub(crate) struct Ws {
     pub(crate) runners_ui: crate::ws_runners::RunnersUi,
     /// What the Pages section has open and what its form holds.
     pub(crate) pages_ui: crate::ws_pages::PagesUi,
+    /// What "Get a server" holds: the offers read, the order, the key made for the server.
+    pub(crate) vm: crate::ws_vm_picker::VmUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
 }
@@ -547,6 +568,7 @@ impl Ws {
             groups_ui: crate::ws_groups::GroupsUi::default(),
             runners_ui: crate::ws_runners::RunnersUi::default(),
             pages_ui: crate::ws_pages::PagesUi::default(),
+            vm: crate::ws_vm_picker::VmUi::default(),
             unreadable,
         }
     }

@@ -28,6 +28,8 @@ pub(crate) enum View {
     Versions,
     Keys,
     Activity,
+    /// "Get a server": the last tab of the Servers section, so that the others keep their places.
+    Order,
     Domains,
     Names,
     Mailboxes,
@@ -81,7 +83,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-servers",
         icon: "dns",
         id: "workspace-nav-servers",
-        views: &[View::Servers, View::Versions, View::Keys, View::Activity],
+        views: &[View::Servers, View::Versions, View::Keys, View::Activity, View::Order],
     },
     SectionDef {
         section: Section::Domains,
@@ -191,6 +193,7 @@ impl View {
             View::Versions => "azworkspace-view-versions",
             View::Keys => "azworkspace-view-keys",
             View::Activity => "azworkspace-view-activity",
+            View::Order => "azworkspace-vmp-tab",
             View::Domains => "azworkspace-view-domains",
             View::Names => "azworkspace-view-names",
             View::Mailboxes => "azworkspace-view-mailboxes",
@@ -224,6 +227,7 @@ impl View {
             View::Versions => "update",
             View::Keys => "vpn_key",
             View::Activity => "history",
+            View::Order => "add_circle",
             View::Domains => "language",
             View::Names => "list",
             View::Mailboxes => "mail",

@@ -113,6 +113,8 @@ pub(crate) enum WsJob {
     KeepShare { name: String, part: Option<SharePart>, sample: bool },
     /// Work of the Sending tab of Mail: look at port 25, keep or use the key for a ticket, send it.
     Mail(Box<crate::ws_mail_work::Job>),
+    /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
+    Vm(Box<crate::ws_vm_jobs::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -148,6 +150,7 @@ impl WsJob {
             WsJob::Sync(_) => "sync",
             WsJob::KeepShare { .. } => "keep-share",
             WsJob::Mail(_) => "mail",
+            WsJob::Vm(_) => "vm",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
         }
@@ -209,6 +212,8 @@ pub(crate) enum WsResult {
     ShareKept { name: String, result: Result<(), Words> },
     /// What the work of the Sending tab found.
     Mail(Box<crate::ws_mail_work::Answer>),
+    /// What the work of "Get a server" found.
+    Vm(Box<crate::ws_vm_jobs::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -597,6 +602,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         }
         WsJob::Sync(job) => WsResult::Sync(Box::new(crate::ws_sync::run(*job, limits))),
         WsJob::Mail(job) => WsResult::Mail(Box::new(crate::ws_mail_work::run(*job, limits))),
+        WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
             let result = install_facts(&services, &target, &domain, &release, limits).map(|(_host, spec, triple)| {
@@ -853,6 +859,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         }
         WsResult::Sync(answer) => crate::ws_sync::apply(ws, *answer),
         WsResult::Mail(answer) => crate::ws_mail_work::apply(ws, *answer),
+        WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()

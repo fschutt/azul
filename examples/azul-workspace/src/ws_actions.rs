@@ -105,6 +105,8 @@ pub(crate) enum Act {
     Sync(crate::ws_sync::SyncAct),
     /// A button of the Sending tab of Mail.
     Mail(crate::ws_mail_work::MailAct),
+    /// A button of "Get a server".
+    Vm(crate::ws_vm_picker::VmAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
     /// A button of the Runners section.
@@ -538,6 +540,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
         Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
         Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
+        Act::Vm(act) => crate::ws_vm_picker::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
@@ -887,6 +890,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::AgentName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         Field::PageFile | Field::PageName | Field::PageAddress | Field::PageLink => Some(Act::Pages(crate::ws_pages::PagesAct::Enter)),
         Field::Mail(field) => crate::ws_mail_work::enter(*field),
+        Field::VmToken => Some(Act::Vm(crate::ws_vm_picker::VmAct::TokenSave)),
+        Field::VmAddress => Some(Act::Vm(crate::ws_vm_picker::VmAct::Paste)),
         _ => None,
     };
     match act {
@@ -982,8 +987,16 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
-    let (due, health, waiting, versions, sync, mail) = match app.downcast_ref::<Manager>() {
-        Some(m) => (look_due(&m.ws, now()), health_due(&m.ws, now()), ws_picker::wait_due(&m.ws, now()), versions_due(&m.ws, now()), crate::ws_sync::due(&m.ws, now()), crate::ws_mail_work::due(&m.ws, now())),
+    let (due, health, waiting, versions, sync, mail, vm) = match app.downcast_ref::<Manager>() {
+        Some(m) => (
+            look_due(&m.ws, now()),
+            health_due(&m.ws, now()),
+            ws_picker::wait_due(&m.ws, now()),
+            versions_due(&m.ws, now()),
+            crate::ws_sync::due(&m.ws, now()),
+            crate::ws_mail_work::due(&m.ws, now()),
+            crate::ws_vm_picker::due(&m.ws, now()),
+        ),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
     if waiting.is_some() {
@@ -1008,6 +1021,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = mail {
         let _updated = run(app, &mut info.callback_info, act);
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = vm {
+        let _updated = run(app, &mut info.callback_info, Act::Vm(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     TimerCallbackReturn::continue_unchanged()
