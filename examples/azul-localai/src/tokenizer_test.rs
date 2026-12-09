@@ -228,9 +228,9 @@ fn a_merge_that_names_a_missing_token_is_malformed() {
 }
 
 /// The reference ids of the `tokenizers` library for the texts of `bench/py/tok_ref.py`. Run by the bench job with the two files
-/// named in the environment: `cargo test -p azul-localai --release --lib tokenizer_parity -- --ignored`.
+/// named in the environment: `cargo test -p azul-localai --features bench-inputs --release --lib tokenizer_parity`.
 #[test]
-#[ignore = "needs a tokenizer.json and the reference ids (bench/run.sh tokenizer)"]
+#[cfg_attr(not(feature = "bench-inputs"), ignore = "needs a tokenizer.json and the reference ids (feature bench-inputs, bench/run.sh tokenizer)")]
 fn tokenizer_parity_with_the_reference_is_complete() {
     let json_path = std::env::var("AZUL_LOCALAI_TOKENIZER_JSON").expect("AZUL_LOCALAI_TOKENIZER_JSON");
     let ref_path = std::env::var("AZUL_LOCALAI_TOKENIZER_REF").expect("AZUL_LOCALAI_TOKENIZER_REF");

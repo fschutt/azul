@@ -72,8 +72,8 @@ tokenizer)
   step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
   step ref_kev python3 "$B/py/tok_ref.py" "$M/kevtok/tokenizer.json" "$OUT/tok_ref_kev.json" --mails "$OUT/mail_synth.jsonl" --ami "$M/ami"
   step ref_qwen python3 "$B/py/tok_ref.py" "$M/qwen3/tokenizer.json" "$OUT/tok_ref_qwen.json" --mails "$OUT/mail_synth.jsonl" --ami "$M/ami"
-  step parity_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/kevtok/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_kev.json' cargo test -p azul-localai --release --lib tokenizer_parity -- --ignored --nocapture 2>&1 | tail -60"
-  step parity_qwen bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/qwen3/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_qwen.json' cargo test -p azul-localai --release --lib tokenizer_parity -- --ignored --nocapture 2>&1 | tail -60"
+  step parity_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/kevtok/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_kev.json' cargo test -p azul-localai --features bench-inputs --release --lib tokenizer_parity -- --nocapture 2>&1 | tail -60"
+  step parity_qwen bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/qwen3/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_qwen.json' cargo test -p azul-localai --features bench-inputs --release --lib tokenizer_parity -- --nocapture 2>&1 | tail -60"
   ;;
 candle-parity)
   # LAI-4: the candle Generator (examples/azul-localai-candle) against llama.cpp on 20 prompts, then its speed and memory.
@@ -99,7 +99,7 @@ candle-parity)
   step unit_loader bash -c "set -o pipefail; cd '$REPO' && cargo test -p azul-localai --features loader --release --lib loader 2>&1 | tail -30"
   # the loader's own lints (a lint in another module's test file is not this check's business)
   step clippy_loader bash -c "cd '$REPO' && cargo clippy -p azul-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_loader.txt' 2>&1; tail -5 '$OUT/clippy_loader.txt'; ! grep -n 'loader' '$OUT/clippy_loader.txt'"
-  step loader_real bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_GGUF='$M/gguf/Qwen3-0.6B-Q4_K_M.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/qwen3/tokenizer.json' cargo test -p azul-localai --features loader --release --lib loader_real -- --include-ignored --nocapture 2>&1 | tail -40"
+  step loader_real bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_GGUF='$M/gguf/Qwen3-0.6B-Q4_K_M.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/qwen3/tokenizer.json' cargo test -p azul-localai --features loader,bench-inputs --release --lib loader_real -- --nocapture 2>&1 | tail -40"
   for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
     step "ref $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_$g.json"
     step "candle $g" env RAYON_NUM_THREADS=4 "$CB" parity "$M/gguf/$g.gguf" "$M/qwen3/tokenizer.json" "$OUT/parity_prompts.json" 32 "$OUT/cand_$g.json" 1.0
@@ -156,7 +156,7 @@ candle-kev)
     step "cmp $v" python3 "$B/py/kev_cmp.py" scores "$OUT/kev_ref.json" "$OUT/kev_cand_$v.json" "$v"
   done
   step lib bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --lib 2>&1 | tail -20"
-  step loader_real_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_KEV='$M/kevgguf/kev-q4k.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/kevsrc/tokenizer.json' cargo test -p azul-localai --features loader --release --lib loader_real -- --include-ignored --nocapture 2>&1 | tail -40"
+  step loader_real_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_CANDLE_LIB='$CT/target/release/libazul_localai_candle.so' AZUL_LOCALAI_CANDLE_KEV='$M/kevgguf/kev-q4k.gguf' AZUL_LOCALAI_CANDLE_TOKENIZER='$M/kevsrc/tokenizer.json' cargo test -p azul-localai --features loader,bench-inputs --release --lib loader_real -- --nocapture 2>&1 | tail -40"
   for v in q4k q8_0; do
     step "speed $v" bash -c "set -o pipefail; RAYON_NUM_THREADS=4 '$CB' kev-speed '$M/kevgguf/kev-$v.gguf' '$M/kevsrc/tokenizer.json' '$OUT/mail_synth.jsonl' '$RULES' 8 2 | tee '$OUT/kev_speed_$v.jsonl'"
   done

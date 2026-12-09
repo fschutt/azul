@@ -19,6 +19,9 @@ publish = false
 # `loader`: opens the on-device AI runtime (the cdylib of `azul-localai-candle`) at run time and wraps it as a Classifier and a Generator.
 # It needs no crate, but it has `unsafe` code, so it is off unless an app asks for it.
 loader = []
+# `bench-inputs`: the tests that need files or a built runtime named in the environment (`bench/run.sh` sets them): the parity of the
+# tokenizer with the reference ids, and the whole path through a real runtime. Off, they are listed as ignored, with their reason.
+bench-inputs = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

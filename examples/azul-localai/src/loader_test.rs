@@ -46,7 +46,7 @@ fn the_errors_are_speakable_and_a_cpu_that_cannot_is_no_model() {
 /// `AZUL_LOCALAI_CANDLE_LIB` and, per kind, `AZUL_LOCALAI_CANDLE_GGUF` (a Qwen3 file) or `AZUL_LOCALAI_CANDLE_KEV` (a Kev file),
 /// and `AZUL_LOCALAI_CANDLE_TOKENIZER` (the tokenizer.json that goes with it).
 #[test]
-#[ignore = "needs the built runtime and model files"]
+#[cfg_attr(not(feature = "bench-inputs"), ignore = "needs the built runtime and model files (feature bench-inputs, bench/run.sh)")]
 fn loader_real_runtime_generates_and_classifies() {
     let var = |k: &str| std::env::var(k).ok().map(PathBuf::from);
     let lib = var("AZUL_LOCALAI_CANDLE_LIB").expect("AZUL_LOCALAI_CANDLE_LIB");
