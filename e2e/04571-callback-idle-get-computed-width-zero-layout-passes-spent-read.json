@@ -45,13 +45,20 @@
     {
       "op": "get_computed_width",
       "node_id": "#box",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_computed_width",
+      "node_id": "#box"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "finite"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "assert_idle_frames",

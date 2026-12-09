@@ -41,13 +41,19 @@
     },
     {
       "op": "is_default_prevented",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "is_default_prevented"
     },
     {
       "op": "assert_response",
       "path": "result",
       "equals": false
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "tick_ms",

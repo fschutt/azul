@@ -43,13 +43,19 @@
     },
     {
       "op": "get_document_selection",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_document_selection"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "array"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "tick_ms",

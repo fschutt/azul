@@ -60,13 +60,19 @@
     },
     {
       "op": "get_clipboard_content",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_clipboard_content"
     },
     {
       "op": "assert_response",
       "path": "method",
       "equals": "get_clipboard_content"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "assert_idle_frames",

@@ -42,13 +42,19 @@
     },
     {
       "op": "get_coalesced_touches",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_coalesced_touches"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "array"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "assert_idle_frames",

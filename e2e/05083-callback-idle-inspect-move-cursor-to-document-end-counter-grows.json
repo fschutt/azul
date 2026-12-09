@@ -57,13 +57,20 @@
     {
       "op": "inspect_move_cursor_to_document_end",
       "target": "#editor",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "inspect_move_cursor_to_document_end",
+      "target": "#editor"
     },
     {
       "op": "assert_response",
       "path": "method",
       "equals": "inspect_move_cursor_to_document_end"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "assert_damage",

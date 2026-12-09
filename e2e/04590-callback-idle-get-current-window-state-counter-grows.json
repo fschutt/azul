@@ -42,13 +42,19 @@
     },
     {
       "op": "get_current_window_state",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_current_window_state"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "object"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "tick_ms",

@@ -38,13 +38,20 @@
     {
       "op": "get_computed_height",
       "node_id": "#box",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_computed_height",
+      "node_id": "#box"
     },
     {
       "op": "assert_response",
       "path": "result",
       "at_least": 0
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "tick_ms",

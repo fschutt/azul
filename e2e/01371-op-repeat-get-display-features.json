@@ -42,13 +42,19 @@
     },
     {
       "op": "get_display_features",
-      "repeat": 50,
+      "repeat": 49,
       "frame_each": true
+    },
+    {
+      "op": "get_display_features"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "object"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "wait_frame"

@@ -46,13 +46,19 @@
     },
     {
       "op": "get_cursor_position",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_cursor_position"
     },
     {
       "op": "assert_response",
       "path": "result",
       "type": "object"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "assert_damage",

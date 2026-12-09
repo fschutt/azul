@@ -42,13 +42,19 @@
     },
     {
       "op": "get_document_edit_clone",
-      "repeat": 20,
+      "repeat": 19,
       "frame_each": true
+    },
+    {
+      "op": "get_document_edit_clone"
     },
     {
       "op": "assert_response",
       "path": "method",
       "equals": "get_document_edit_clone"
+    },
+    {
+      "op": "wait_frame"
     },
     {
       "op": "tick_ms",
