@@ -4,8 +4,10 @@ use super::*;
 
 use SizeClass::{Huge, Large, Normal};
 
-/// (what the table row is, text scale, category points, window width, expected class)
-const TABLE: &[(&str, Option<f32>, Option<u8>, f32, SizeClass)] = &[
+/// One row of [`TABLE`]: (what the row is, text scale, category points, window width, expected class).
+type Row = (&'static str, Option<f32>, Option<u8>, f32, SizeClass);
+
+static TABLE: &[Row] = &[
     ("nothing reported, a 412 dp phone", None, None, 412.0, Normal),
     ("the default scale", Some(1.0), None, 412.0, Normal),
     ("Android small font", Some(0.85), None, 412.0, Normal),
