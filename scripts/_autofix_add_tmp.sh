@@ -23,7 +23,7 @@ git diff --stat -- api.json
 # What CI does, until nothing changes.
 for round in 1 2 3; do
   echo "=== round $round"
-  rm -rf target/autofix/patches
+  mv target/autofix/patches target/autofix/patches-before-round-$round 2>/dev/null || true
   $D autofix 2>&1 | tail -15
   $D autofix explain 2>&1 | tail -60
   $D patch safe target/autofix/patches 2>&1 | tail -5
