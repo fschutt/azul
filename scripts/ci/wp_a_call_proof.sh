@@ -4,7 +4,7 @@
 #
 #   scripts/remote.sh run <sha> ubuntu-22.04 'bash scripts/ci/wp_a_call_proof.sh' --codegen --artifacts $'target/proof/*'
 #
-# PROOF_PHASES=two,mesh,relay   the phases (default two,mesh); relay needs the iroh-relay binary, which this script builds
+# PROOF_PHASES=two,mesh,relay   the phases (default two,peerchat,mesh); relay needs the iroh-relay binary, which this script builds
 # PROOF_RELEASE=1               release builds of the library and the app (the numbers of a shipped build); default is debug
 # PROOF_PACK=1                  also write the app and its library as target/proof/azmeet-<os>-<arch>.tar.gz
 # PROOF_BIN=<AzMeet>            run a binary that is already built (macOS: the library next to it) and build nothing
@@ -13,7 +13,7 @@
 set +e
 out=target/proof
 mkdir -p "$out"
-phases="${PROOF_PHASES:-two,mesh}"
+phases="${PROOF_PHASES:-two,peerchat,mesh}"
 status=0
 
 if [ -n "${PROOF_BIN:-}" ]; then

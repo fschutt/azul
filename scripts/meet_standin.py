@@ -115,12 +115,15 @@ class Room:
         self.messages = []
         self.peers = {}
 
-    def json(self, origin):
-        return {
+    def json(self, origin, chat_over_peers=False):
+        out = {
             "room": self.id, "code": self.code, "link": "azlin://meet/" + self.id,
             "url": "%s/rooms/%s" % (origin, self.id), "expires": iso(self.created + 24 * 3600 * 1000),
             "starts_at": self.starts_at, "ends_at": self.ends_at, "invite_key": self.invite_key, "kind": self.kind,
         }
+        if chat_over_peers:
+            out["chat"] = "peers"
+        return out
 
 
 class Service:
@@ -131,6 +134,8 @@ class Service:
         self.seq = 0
         self.peer_ttl_ms = peer_ttl_seconds * 1000
         self.counts = {}
+        # The Worker's CHAT_OVER_PEERS=1: the room's chat travels over the peers alone, a message post or read is refused (410) and a room says so.
+        self.chat_over_peers = False
         self.log = log
         self.rng = random.Random()
 
@@ -190,7 +195,7 @@ class Service:
             if not ROOM_ID_RE.match(proposed):
                 raise Refuse(400, "invalid_room")
             if proposed in self.rooms:
-                return 200, self.rooms[proposed].json(origin)
+                return 200, self.rooms[proposed].json(origin, self.chat_over_peers)
         invite = body.get("invite_key")
         if invite is not None:
             invite = str(invite).strip().lower()
@@ -203,7 +208,7 @@ class Service:
         room = Room(room_id, self.code(), invite, kind, body.get("starts_at"), body.get("ends_at"), now)
         self.rooms[room.id] = room
         self.codes[room.code] = room
-        return 201, room.json(origin)
+        return 201, room.json(origin, self.chat_over_peers)
 
     def announce(self, key, body, headers, raw, path, now):
         room = self.room(key)
@@ -395,7 +400,12 @@ class Service:
         return 200, {"room": room.id, "epoch": max([k["epoch"] for k in room.keys] or [0]), "keys": keys,
                      "next": keys[-1]["seq"] if keys else after}
 
+    def moved_to_peers(self):
+        if self.chat_over_peers:
+            raise Refuse(410, "messages_moved_to_peers")
+
     def post_message(self, key, body, headers, raw, path, now):
+        self.moved_to_peers()
         room = self.room(key)
         caller = self.signer("POST", path, headers, raw, now)
         self.member_of(room, caller)
@@ -424,6 +434,7 @@ class Service:
         return shown, (shown[-1]["seq"] if shown else after), more
 
     def list_messages(self, key, query):
+        self.moved_to_peers()
         room = self.room(key)
         after = int(query.get("after", ["0"])[0] or 0)
         limit = min(int(query.get("limit", ["200"])[0] or 200), 200)
@@ -436,15 +447,19 @@ class Service:
         after = int(query.get("after", ["0"])[0] or 0)
         keys_after = int(query.get("keys_after", ["0"])[0] or 0)
         known = query.get("members_rev", [None])[0]
-        out = {"room": room.json(origin), "now": now, "members_rev": room.members_rev}
+        out = {"room": room.json(origin, self.chat_over_peers), "now": now, "members_rev": room.members_rev}
         if known is None or int(known) != room.members_rev:
             out["members"], out["left"] = self.members_of(room)
         keys = self.keys_for(room, device, keys_after)
         out["keys"] = keys
         out["keys_next"] = keys[-1]["seq"] if keys else keys_after
         out["epoch"] = max([k["epoch"] for k in room.keys] or [0])
-        shown, nxt, more = self.messages_after(room, after, 200)
-        out["messages"], out["next"], out["more"] = shown, nxt, more
+        if self.chat_over_peers:
+            room.messages = []
+            out["messages"], out["next"], out["more"] = [], after, False
+        else:
+            shown, nxt, more = self.messages_after(room, after, 200)
+            out["messages"], out["next"], out["more"] = shown, nxt, more
         return 200, out
 
     # ---- dispatch ----
@@ -475,7 +490,7 @@ class Service:
                 result = self.create_room(body, origin, now)
             elif len(parts) == 2 and parts[0] == "rooms" and method in ("GET", "HEAD"):
                 route = "GET /rooms/<room>"
-                result = (200, self.room(parts[1]).json(origin))
+                result = (200, self.room(parts[1]).json(origin, self.chat_over_peers))
             elif len(parts) >= 3 and parts[0] == "rooms":
                 sub = parts[2]
                 key = parts[1]

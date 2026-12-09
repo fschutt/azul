@@ -143,6 +143,25 @@ class StandIn(unittest.TestCase):
         self.assertEqual([m["body"] for m in answer["messages"]], [body])
 
 
+@unittest.skipIf(Ed25519PrivateKey is None, "the cryptography package is not installed")
+class ChatOverPeers(unittest.TestCase):
+    def test_a_message_is_refused_and_the_room_says_the_chat_is_over_the_peers(self):
+        server, url = standin.start(0)
+        server.service.chat_over_peers = True
+        client = Client(url)
+        try:
+            invite, device = Key(), Key()
+            room = client.call("POST", "/rooms", {"invite_key": invite.id})[1]
+            self.assertEqual(room["chat"], "peers")
+            status, _ = client.call("POST", "/rooms/%s/messages" % room["room"], {"id": "b" * 32, "key_id": "a" * 32, "body": "aGk=", "sig": "0" * 128}, device)
+            self.assertEqual(status, 410)
+            self.assertEqual(client.call("GET", "/rooms/%s/messages" % room["room"])[0], 410)
+            answer = client.call("GET", "/rooms/%s/sync?for=%s" % (room["room"], device.id))[1]
+            self.assertEqual((answer["messages"], answer["more"], answer["room"]["chat"]), ([], False, "peers"))
+        finally:
+            server.shutdown()
+
+
 class Plain(unittest.TestCase):
     def test_the_shape_of_a_request_signature_input(self):
         self.assertEqual(standin.request_input("GET", "/rooms/x", 5, b""),

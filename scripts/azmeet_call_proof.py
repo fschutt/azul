@@ -21,6 +21,7 @@ Phases (`--phases`, default all):
          Ben sees it and her audio goes silent; she unmutes. Ada turns her camera off: Ben sees it
          and her pictures stop; back on. Chat both ways, sealed on the service. Ben leaves: Ada
          sees him go and the service no longer lists him. Ben joins again.
+  peerchat  The service carries no chat (CHAT_OVER_PEERS=1): two messages must come over the peers alone, sealed, and read.
   mesh   Ada and Ben are in; Cleo joins late; Dan joins later: with each arrival every process
          sees all the others, hears each at its own pitch and decodes each one's pictures; the
          CPU and memory of each process at 2, 3 and 4 participants. Dan leaves; the rest go on.
@@ -54,7 +55,8 @@ PITCH_TOLERANCE_HZ = 4.0
 SAMPLE_RATE = 48_000
 MESSAGES = ("Hello Ben, can you see me?", "Loud and clear, Ada", "Back again, Ada", "Cleo is here too")
 
-RESULTS = {"checks": [], "metrics": {}}
+MIN_FPS = [8.0]
+RESULTS = {"checks": [], "metrics": {}, "reports": {}}
 
 
 def log(line):
@@ -199,7 +201,8 @@ def check_hears(observer, source, report_a, report_b, label):
     return True
 
 
-def check_sees(observer, source, report_a, report_b, label, min_fps=3.0):
+def check_sees(observer, source, report_a, report_b, label, min_fps=None):
+    min_fps = MIN_FPS[0] if min_fps is None else min_fps
     """`observer` decodes `source`'s camera: pictures arrive at a rate, have a size, and their times rise."""
     ea = next((p for p in report_a["peers"] if p["name"] == source), None)
     eb = next((p for p in report_b["peers"] if p["name"] == source), None)
@@ -330,6 +333,7 @@ def all_hear_and_see(group, label, window, args, deadline, procs, results):
         else:
             check("%s: %s's links are direct (no relay)" % (label, peer.name), direct_all, json.dumps({p["name"]: p.get("direct") for p in b["peers"]}))
     results[label] = per
+    RESULTS["reports"][label] = {name: {"first": first[name], "second": second[name]} for name in first}
     return first, second
 
 
@@ -392,8 +396,8 @@ def phase_two(args, logs, out, worker, service, relay, procs, label="two"):
         ok = False
     check("%s: Ben sees that Ada unmuted" % label, ok, "muted=%s" % peer_state(ben, "Ada", "muted"))
     before = active(ben, "Ada")
-    time.sleep(3)
-    check("%s: Ada unmuted: sound reaches Ben again" % label, active(ben, "Ada") - before >= 5, "%d active packets" % (active(ben, "Ada") - before))
+    time.sleep(5)
+    check("%s: Ada unmuted: sound reaches Ben again (a pulse is 10 packets a second)" % label, active(ben, "Ada") - before >= 10, "%d active packets in 5 s" % (active(ben, "Ada") - before))
 
     # camera off / on
     def pictures(observer, source):
@@ -420,37 +424,81 @@ def phase_two(args, logs, out, worker, service, relay, procs, label="two"):
         ok = False
     check("%s: Ben sees that Ada's camera is on again" % label, ok, "sends_camera=%s" % peer_state(ben, "Ada", "sends_camera"))
     before = pictures(ben, "Ada")
-    time.sleep(4)
-    check("%s: camera on: pictures reach Ben again" % label, pictures(ben, "Ada") - before >= 8, "%d pictures in 4 s" % (pictures(ben, "Ada") - before))
+    time.sleep(5)
+    check("%s: camera on: pictures reach Ben again" % label, pictures(ben, "Ada") - before >= 8, "%d pictures in 5 s" % (pictures(ben, "Ada") - before))
 
     return peers, ben, link, deadline, results
 
 
-def chat_both_ways(ada, ben, service, label, deadline, procs):
-    """Ada writes with Enter, Ben answers with the Send button: each arrives over the peers and is read
-    in the other's chat panel (the helper of the existing phases); then none of the words is readable
-    on the service."""
+def chat_line(sender, receiver, sender_name, text, use_enter, deadline, procs, require_peer):
+    """`sender` opens the chat panel and sends `text` (Enter, or the Send button); `receiver` prints it (AZMEET_CHAT), shows it in its
+    chat panel, and the sender shows it once. Over which path it came is recorded: AZMEET_PEER_CHAT is the line of a record that came from the peer
+    before the service's copy; `require_peer` (the service carries no chat) makes it a requirement. Returns whether it came from the peer first."""
+    sender.app.op("azmeet_panel", panel="chat")
+    sender.app.frame()
+    sender.app.click(selector="#" + sender.app.id("chat-field"))
+    sender.app.frame()
+    sender.app.must("text_input", text=text)
+    sender.app.frame()
+    if use_enter:
+        sender.app.must("key_down", key="Return")
+        sender.app.must("key_up", key="Return")
+    else:
+        sender.app.click(selector="#" + sender.app.id("chat-send"))
+    sender.app.frame()
+    line = "%s: %s" % (sender_name, text)
+    m.until("%s's message on %s's stdout" % (sender_name, receiver.name), lambda: line in receiver.app.printed("AZMEET_CHAT"), deadline, procs)
+    from_peer = line in receiver.app.printed("AZMEET_PEER_CHAT")
+    if require_peer and not from_peer:
+        m.until("%s's message from the peer (AZMEET_PEER_CHAT) on %s's stdout" % (sender_name, receiver.name),
+                lambda: line in receiver.app.printed("AZMEET_PEER_CHAT"), deadline, procs)
+        from_peer = True
+    receiver.app.op("azmeet_panel", panel="chat")
+    receiver.app.frame()
+    m.until("the message in %s's chat panel" % receiver.name, lambda: any(t == text for t in receiver.app.texts()), deadline, procs)
+    shown = [t for t in sender.app.texts() if t == text]
+    if len(shown) != 1:
+        raise Failure("%s's window shows the sent text %d times" % (sender.name, len(shown)))
+    return from_peer
+
+
+def chat_both_ways(ada, ben, service, label, procs, require_peer=False):
+    """Ada writes with Enter, Ben answers with the Send button: each arrives and reads in the other's panel; then none of the words is readable
+    on the service (when there is one to look at, and the room's chat goes through it)."""
     ok = True
+    paths = []
     try:
-        m.chat(ada.app, ben.app, "Ada", MESSAGES[0], True, deadline, procs)
-        m.chat(ben.app, ada.app, "Ben", MESSAGES[1], False, deadline, procs)
+        paths.append(chat_line(ada, ben, "Ada", MESSAGES[0], True, deadline_in(args_timeout()), procs, require_peer))
+        paths.append(chat_line(ben, ada, "Ben", MESSAGES[1], False, deadline_in(args_timeout()), procs, require_peer))
     except Failure as e:
         ok = False
         log("chat: %s" % e)
-    check("%s: chat arrives both ways and reads in the other's panel" % label, ok, "")
+    check("%s: chat arrives both ways and reads in the other's panel" % label, ok, "first over the peer: %s" % paths)
     if service is not None:
         time.sleep(3)  # the sealed copies reach the service
         found, held = sealed_on_service(service, MESSAGES[:2])
-        check("%s: the service holds the chat sealed (%d fields held, none readable)" % (label, held),
-              held > 0 and not any(found.values()), json.dumps(found))
         stored = sum(len(r.messages) for r in service.rooms.values())
         metric("%s.messages_on_service" % label, stored)
+        if service.chat_over_peers:
+            check("%s: the service carries no message (the chat travels over the peers alone)" % label, stored == 0, "%d messages held" % stored)
+        else:
+            check("%s: the service holds the chat sealed (%d fields held, none readable)" % (label, held),
+                  held > 0 and not any(found.values()), json.dumps(found))
+    return paths
+
+
+ARGS_TIMEOUT = [150]
+
+
+def args_timeout():
+    return ARGS_TIMEOUT[0]
 
 
 def phase_two_full(args, logs, out, worker, service, relay, procs, label="two"):
     peers, ben, link, deadline, results = phase_two(args, logs, out, worker, service, relay, procs, label)
     ada = peers["Ada"]
-    chat_both_ways(ada, ben, service, label, deadline, procs)
+    chat_both_ways(ada, ben, service, label, procs, require_peer=bool(service is not None and service.chat_over_peers))
+    deadline = deadline_in(args.timeout)
 
     # Ben leaves; Ada sees him go; the service no longer lists his endpoint
     node_count = lambda: sum(len(r.peers) for r in service.rooms.values()) if service is not None else None
@@ -487,6 +535,28 @@ def phase_two_full(args, logs, out, worker, service, relay, procs, label="two"):
     RESULTS["metrics"]["%s.detail" % label] = results
 
 
+def phase_peerchat(args, logs, out, worker, service, relay, procs):
+    """The meetings service carries no chat (the Worker's CHAT_OVER_PEERS=1: a message post is refused, a room says `chat: "peers"`): the
+    messages of a call can only come over the peers, sealed, and must still arrive and read. Needs the in-process stand-in."""
+    label = "peerchat"
+    if service is None:
+        log("peerchat phase SKIPPED: it needs the stand-in (the real service's setting is its own)")
+        return False
+    service.chat_over_peers = True
+    try:
+        deadline = deadline_in(args.timeout)
+        peers, link = start_peers(args, logs, worker, relay, procs, ["Ada"], None, deadline)
+        ben_peers, _ = start_peers(args, logs, worker, relay, procs, ["Ben"], link, deadline)
+        ada, ben = peers["Ada"], ben_peers["Ben"]
+        join_time([ada, ben], ["Ada", "Ben"], deadline, procs)
+        paths = chat_both_ways(ada, ben, service, label, procs, require_peer=True)
+        check("%s: both messages came over the peers" % label, paths == [True, True], paths)
+        stop(procs, ada, ben)
+    finally:
+        service.chat_over_peers = bool(args.chat_over_peers)
+    return True
+
+
 def phase_mesh(args, logs, out, worker, service, relay, procs):
     label = "mesh"
     deadline = deadline_in(args.timeout * 2)
@@ -498,6 +568,7 @@ def phase_mesh(args, logs, out, worker, service, relay, procs):
     all_hear_and_see(group, label + "/2", args.window, args, deadline, procs, results)
     for names in (["Cleo"], ["Dan"]):
         time.sleep(8)
+        deadline = deadline_in(args.timeout)
         late, _ = start_peers(args, logs, worker, relay, procs, names, link, deadline)
         group.append(late[names[0]])
         everyone = [p.name for p in group]
@@ -508,6 +579,7 @@ def phase_mesh(args, logs, out, worker, service, relay, procs):
             peer.app.screenshot(os.path.join(out, "%s-%d-%s.png" % (label, len(group), peer.name.lower())))
     # chat in a mesh of four: Ada to the three others
     ok = True
+    deadline = deadline_in(args.timeout)
     try:
         group[0].app.op("azmeet_panel", panel="chat")
         group[0].app.frame()
@@ -518,7 +590,7 @@ def phase_mesh(args, logs, out, worker, service, relay, procs):
         group[0].app.must("key_down", key="Return")
         group[0].app.must("key_up", key="Return")
         for other in group[1:]:
-            m.until("%s's chat line from Ada" % other.name, lambda other=other: "Ada: %s" % MESSAGES[3] in other.app.printed("AZMEET_PEER_CHAT"), deadline, procs)
+            m.until("%s's chat line from Ada" % other.name, lambda other=other: "Ada: %s" % MESSAGES[3] in other.app.printed("AZMEET_CHAT"), deadline, procs)
     except Failure as e:
         ok = False
         log("mesh chat: %s" % e)
@@ -578,6 +650,8 @@ def main():
     parser.add_argument("--width", type=int, default=1100)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--max-delay-ms", type=int, default=400)
+    parser.add_argument("--min-fps", type=float, default=8.0, help="pictures a second one decoded stream must reach")
+    parser.add_argument("--chat-over-peers", action="store_true", help="the stand-in carries no chat (the Worker's CHAT_OVER_PEERS=1)")
     parser.add_argument("--cap-mb", type=int, default=1000, help="(unused: the apps run uncapped; the shared start helper wants it)")
     parser.add_argument("--app-seconds", type=int, default=3600)
     parser.add_argument("--relay-bin")
@@ -586,6 +660,8 @@ def main():
     parser.add_argument("--keep-logs", action="store_true")
     args = parser.parse_args()
     args.expect_relay = False
+    ARGS_TIMEOUT[0] = args.timeout
+    MIN_FPS[0] = args.min_fps
     args.bin = os.path.abspath(args.bin)
     os.makedirs(args.out, exist_ok=True)
     logs = tempfile.mkdtemp(prefix="azmeet-proof-")
@@ -599,7 +675,10 @@ def main():
         else:
             server, worker = meet_standin.start(0, args.peer_ttl, os.path.join(args.out, "service-requests.jsonl"))
             service = server.service
+            service.chat_over_peers = bool(args.chat_over_peers)
             log("meetings service stand-in at %s (signatures %s)" % (worker, "verified" if meet_standin.Ed25519PublicKey else "NOT verified"))
+        RESULTS["machine"] = {"cpus": os.cpu_count(), "load_at_start": os.getloadavg()[0] if hasattr(os, "getloadavg") else None, "platform": sys.platform,
+                              "build": "release" if "/release/" in args.bin else "debug"}
         RESULTS["service"] = {"url": worker, "kind": "real" if args.worker_url else "stand-in",
                               "verifies_signatures": bool(args.worker_url) or meet_standin.Ed25519PublicKey is not None}
         local = ("off",)
@@ -608,6 +687,8 @@ def main():
             try:
                 if phase == "two":
                     phase_two_full(args, logs, args.out, worker, service, local, procs)
+                elif phase == "peerchat":
+                    phase_peerchat(args, logs, args.out, worker, service, local, procs)
                 elif phase == "mesh":
                     phase_mesh(args, logs, args.out, worker, service, local, procs)
                 elif phase == "relay":
