@@ -292,7 +292,7 @@ pub fn summarize(
     cancel: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(Step),
 ) -> Result<Summary, AiError> {
-    let cut = split_long_turns(lines, (limits.chunk_words / 2).max(1));
+    let cut = split_long_turns(lines, limits.chunk_words);
     let lines = cut.as_slice();
     let (parts, note) = chunks(lines, limits);
     let transcript = render(lines);
