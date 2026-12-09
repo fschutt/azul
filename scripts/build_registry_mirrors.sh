@@ -1359,6 +1359,13 @@ choco install libazul --source https://azul.rs/ui/nuget/index.json"
 brew install fschutt/azul/azul"
   landing ui/scoop.git "Scoop bucket" "scoop bucket add azul https://azul.rs/ui/scoop.git
 scoop install azul"
+  landing ui/crystal.git "Crystal shard" "# shard.yml
+dependencies:
+  azul:
+    git: https://azul.rs/ui/crystal.git
+    version: ~&gt; $V
+
+shards install"
 }
 
 echo "==> Building self-hosted registry mirrors under $SITE (v$V)"
