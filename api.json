@@ -145282,8 +145282,8 @@
                                 "show_legend": {
                                     "type": "bool",
                                     "doc": [
-                                        "The legend under the plot (shown for two or more series, and for a",
-                                        "pie's slices)."
+                                        "The legend under the plot (shown for two or more series, for a pie's",
+                                        "slices, and for one series that has a legend hook or is hidden)."
                                     ]
                                 },
                                 "show_grid": {
@@ -145296,6 +145296,29 @@
                                     "type": "bool",
                                     "doc": [
                                         "The data as a table under the chart."
+                                    ]
+                                },
+                                "x_time": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "The x values are seconds since 1970 in the time zone the app wants",
+                                        "shown, and the x axis is a time axis. Only a line, area or scatter",
+                                        "chart without categories has one."
+                                    ]
+                                },
+                                "y_unit": {
+                                    "type": "String",
+                                    "doc": [
+                                        "Written after every y tick label, after the value in the tooltip and",
+                                        "after the values of the summary and the table (\" %\", \" MB\"); empty for",
+                                        "none."
+                                    ]
+                                },
+                                "on_legend": {
+                                    "type": "OptionChartOnSelect",
+                                    "doc": [
+                                        "What a click (or Enter / Space) on a legend entry reports: the",
+                                        "series' index. With it, the legend entries are buttons."
                                     ]
                                 }
                             }
@@ -145429,6 +145452,31 @@
                                     }
                                 ],
                                 "fn_body": "object.set_kind(kind)"
+                            },
+                            "set_on_legend": {
+                                "doc": [
+                                    "What a click (or Enter / Space) on a legend entry reports."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "callback": "ChartOnSelectCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "callback": [
+                                        "Callback of type `ChartOnSelectCallback` invoked by `Chart::set_on_legend` (`ChartOnSelectCallback` callback wrapper)."
+                                    ]
+                                },
+                                "fn_body": "object.set_on_legend(data, callback)"
                             },
                             "set_on_select": {
                                 "doc": [
@@ -145585,6 +145633,21 @@
                                 ],
                                 "fn_body": "object.set_title(title)"
                             },
+                            "set_x_time": {
+                                "doc": [
+                                    "The x axis is a time axis: the x values are seconds since 1970 in the",
+                                    "time zone the app wants shown."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "x_time": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_x_time(x_time)"
+                            },
                             "set_y_range": {
                                 "doc": [
                                     "Fixes the Y axis range to `[min, max]` (rounded to clean ticks) across data updates."
@@ -145601,6 +145664,21 @@
                                     }
                                 ],
                                 "fn_body": "object.set_y_range(min, max)"
+                            },
+                            "set_y_unit": {
+                                "doc": [
+                                    "The unit written after every y tick label, the tooltip's value and",
+                                    "the values of the summary and the table (\" %\", \" MB\")."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "y_unit": "String"
+                                    }
+                                ],
+                                "fn_body": "object.set_y_unit(y_unit)"
                             },
                             "summary": {
                                 "doc": [
@@ -145717,6 +145795,37 @@
                                     "type": "Chart"
                                 },
                                 "fn_body": "object.with_kind(kind)"
+                            },
+                            "with_on_legend": {
+                                "doc": [
+                                    "Builder method for `set_on_legend`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "data": "RefAny"
+                                    },
+                                    {
+                                        "callback": "ChartOnSelectCallback"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "data": [
+                                        "Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`)."
+                                    ],
+                                    "callback": [
+                                        "Callback of type `ChartOnSelectCallback` invoked by `Chart::with_on_legend` (`ChartOnSelectCallback` callback wrapper)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "Chart",
+                                    "doc": [
+                                        "Updated `Chart` with `on legend` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_on_legend(data, callback)"
                             },
                             "with_on_select": {
                                 "doc": [
@@ -145905,6 +146014,23 @@
                                 },
                                 "fn_body": "object.with_title(title)"
                             },
+                            "with_x_time": {
+                                "doc": [
+                                    "Builder method for `set_x_time`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "x_time": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Chart"
+                                },
+                                "fn_body": "object.with_x_time(x_time)"
+                            },
                             "with_y_range": {
                                 "doc": [
                                     "Builder method for `set_y_range`."
@@ -145924,6 +146050,23 @@
                                     "type": "Chart"
                                 },
                                 "fn_body": "object.with_y_range(min, max)"
+                            },
+                            "with_y_unit": {
+                                "doc": [
+                                    "Builder method for `set_y_unit`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "y_unit": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "Chart"
+                                },
+                                "fn_body": "object.with_y_unit(y_unit)"
                             }
                         },
                         "repr": "C"
@@ -146310,6 +146453,21 @@
                                     "doc": [
                                         "The series' colour, or `None` for its slot in the palette."
                                     ]
+                                },
+                                "guide": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "A guide line: a threshold drawn across the plot at the y of the",
+                                        "series' first point. It is not data: the legend, the tooltip and the",
+                                        "keys skip it. A pie draws none."
+                                    ]
+                                },
+                                "hidden": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Not drawn, not hit and not counted for the y fit. The series keeps",
+                                        "its colour slot and its legend entry (dimmed). A pie ignores it."
+                                    ]
                                 }
                             }
                         ],
@@ -146370,6 +146528,35 @@
                                     ]
                                 },
                                 "fn_body": "azul_layout::widgets::chart::ChartSeries::from_values(name, values)"
+                            },
+                            "guide": {
+                                "doc": [
+                                    "A guide line named `name` at the value `y`: a dashed threshold across",
+                                    "the whole plot."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "name": "String"
+                                    },
+                                    {
+                                        "y": "f64"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "name": [
+                                        "Identifier or symbolic name string (for example `\"main\"`)."
+                                    ],
+                                    "y": [
+                                        "Y value as `f64` (for example `24.0`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "ChartSeries",
+                                    "doc": [
+                                        "A new `ChartSeries` instance initialized via `guide` (for example `ChartSeries::guide(...)`)."
+                                    ]
+                                },
+                                "fn_body": "azul_layout::widgets::chart::ChartSeries::guide(name, y)"
                             }
                         },
                         "functions": {
@@ -146387,6 +146574,34 @@
                                 ],
                                 "fn_body": "object.set_color(color)"
                             },
+                            "set_guide": {
+                                "doc": [
+                                    "The series is a guide line at the y of its first point, or data."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "guide": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_guide(guide)"
+                            },
+                            "set_hidden": {
+                                "doc": [
+                                    "The series is hidden (not drawn, still in the legend) or shown."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "hidden": "bool"
+                                    }
+                                ],
+                                "fn_body": "object.set_hidden(hidden)"
+                            },
                             "with_color": {
                                 "doc": [
                                     "Builder method for `set_color`."
@@ -146403,6 +146618,40 @@
                                     "type": "ChartSeries"
                                 },
                                 "fn_body": "object.with_color(color)"
+                            },
+                            "with_guide": {
+                                "doc": [
+                                    "Builder method for `set_guide`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "guide": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ChartSeries"
+                                },
+                                "fn_body": "object.with_guide(guide)"
+                            },
+                            "with_hidden": {
+                                "doc": [
+                                    "Builder method for `set_hidden`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "hidden": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ChartSeries"
+                                },
+                                "fn_body": "object.with_hidden(hidden)"
                             }
                         },
                         "repr": "C"
