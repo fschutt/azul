@@ -54,7 +54,7 @@ const ADDITIONS: &[(&str, &str, &str)] = &[
 
 /// The columns of the plan's tables of section 5.3: the first-column names of the tables of
 /// `reg_account` and `reg_device`, and the names of the paragraphs of `reg_member`, `reg_family`,
-/// `reg_revocation` and `reg_group`.
+/// `reg_revocation`, `reg_group`, `reg_group_member` and `reg_group_policy`.
 fn plan_columns(plan: &str) -> BTreeSet<(String, String)> {
     let sec = section(plan, "### 5.3 ");
     let mut out = BTreeSet::new();
@@ -80,6 +80,8 @@ fn plan_columns(plan: &str) -> BTreeSet<(String, String)> {
         ("reg_family", "**`reg_family`**", true),
         ("reg_revocation", "**`reg_revocation`**", true),
         ("reg_group", "**`reg_group`**", true),
+        ("reg_group_member", "**`reg_group_member`**", true),
+        ("reg_group_policy", "**`reg_group_policy`**", true),
     ] {
         let start = sec
             .iter()
@@ -114,11 +116,12 @@ fn plan_columns(plan: &str) -> BTreeSet<(String, String)> {
     out
 }
 
-/// S9A-01 `columns_are_exactly_those_of_5_3`: every column of the plan's tables is in
-/// `REGISTRY_COLUMNS`, and every other column is a named ADDITION (with its drift row): a column
-/// added to the document fails the test, so does one added to the code.
+/// S9A-01 `columns_are_exactly_those_of_5_3_with_the_group_tables`: every column of the plan's
+/// tables is in `REGISTRY_COLUMNS`, and every other column is a named ADDITION (with its drift
+/// row): a column added to the document fails the test, so does one added to the code. Section 5.3
+/// lists the three tables of the user groups: 65 columns before them, 81 with them.
 #[test]
-fn s9a_01_columns_are_exactly_those_of_5_3() {
+fn s9a_01_columns_are_exactly_those_of_5_3_with_the_group_tables() {
     let Some(plan) = plan() else { return };
     let doc = plan_columns(&plan);
     // the plan's tables, as the parser reads them (a change of the parser is a change of the test)
@@ -137,6 +140,11 @@ fn s9a_01_columns_are_exactly_those_of_5_3() {
         ("reg_revocation", "reason"),
         ("reg_group", "name_sealed"),
         ("reg_group", "log_seq"),
+        ("reg_group", "kind"),
+        ("reg_group", "ends_at"),
+        ("reg_group_member", "role"),
+        ("reg_group_member", "expires_at"),
+        ("reg_group_policy", "patch"),
     ] {
         assert!(
             doc.contains(&(expected.0.to_string(), expected.1.to_string())),
@@ -145,7 +153,7 @@ fn s9a_01_columns_are_exactly_those_of_5_3() {
     }
     assert_eq!(
         doc.len(),
-        65,
+        81,
         "the parser found {} columns: {doc:?}",
         doc.len()
     );
