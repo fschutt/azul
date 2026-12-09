@@ -13,3 +13,12 @@ fn a_fresh_bar_runs_nothing() {
     assert_eq!(bar.history_file, HistoryFile::Unread);
     assert!(bar.bar.history().entries().is_empty());
 }
+
+/// The box around the output's TerminalView is positioned and as tall as the pane, so the absolute view fills that box
+/// and not the window.
+#[test]
+fn the_output_view_sits_in_a_positioned_box_of_the_panes_height() {
+    let css = output_body_css();
+    assert!(css.contains("position: relative;"), "{css}");
+    assert!(css.contains(&format!("height: {OUTPUT_PX}px;")), "{css}");
+}

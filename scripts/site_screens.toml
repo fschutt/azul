@@ -602,7 +602,7 @@ steps = [
   { op = "key_up", key = "f" },
   { op = "key_down", key = "a", modifiers = { ctrl = true } },
   { op = "key_up", key = "a" },
-  { op = "text_input", text = "/sh ls -l" },
+  { op = "text_input", text = "/sh cat seed-order.txt" },
   { op = "key_down", key = "Return" },
   { op = "key_up", key = "Return" },
   { op = "wait", ms = 1500 },

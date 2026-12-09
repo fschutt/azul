@@ -781,6 +781,14 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
     root
 }
 
+/// The box around the TerminalView. It is positioned: the view is absolute and fills the nearest positioned box,
+/// which was the whole window when this box was not.
+fn output_body_css() -> String {
+    format!(
+        "position: relative; display: flex; flex-direction: column; height: {OUTPUT_PX}px; min-height: 0px;"
+    )
+}
+
 /// The output pane: what ran, where, how it went; the TerminalView of its output.
 fn output_pane(app: &RefAny, run: &Run) -> Dom {
     let home = pane::home_dir();
@@ -822,9 +830,7 @@ fn output_pane(app: &RefAny, run: &Run) -> Dom {
         .with_child(head)
         .with_child(
             Dom::create_div()
-                .with_css(format!(
-                    "display: flex; flex-direction: column; height: {OUTPUT_PX}px; min-height: 0px;"
-                ))
+                .with_css(output_body_css())
                 .with_child(view),
         )
 }
