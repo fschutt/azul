@@ -11,6 +11,7 @@ use azul_storage::keyring::MemoryKeyring;
 use super::*;
 use crate::accounts::{Account, Grant, GrantKind, SignIn};
 use crate::error::DoorProblem;
+use crate::provider::RepoPath;
 use crate::remote_url::Scheme;
 use crate::standin::{GitlabStandIn, StandIn, GITLAB_HOST};
 use crate::time::parse_iso8601_ms;
