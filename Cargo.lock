@@ -41,6 +41,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "AzChat"
+version = "0.1.0"
+dependencies = [
+ "azul-appkit",
+ "azul-chat-core",
+ "azul-directory",
+ "azul-dll",
+ "azul-pim",
+ "azul-room-core",
+ "azul-storage",
+ "chrono",
+ "ctor",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "AzClock"
 version = "0.1.0"
 dependencies = [

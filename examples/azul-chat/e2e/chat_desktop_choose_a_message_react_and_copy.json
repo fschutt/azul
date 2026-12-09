@@ -1,0 +1,242 @@
+[
+  {
+    "name": "azchat_desktop_a_chosen_message_has_its_toolbar_and_a_reaction_is_put_on_it",
+    "description": "A click on a message's text chooses it: the toolbar stands under it (reply, react, copy and report of someone else's message). React opens the picker of the eight reactions; a reaction puts a chip under the message and a second click takes it back.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_message-tools"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_message-1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.chosen",
+        "equals": "Thanks Anna. I will check the Android build once it is green."
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_message-tools"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_tool-reply"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_tool-react"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_tool-copy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_tool-report"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_tool-edit"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_tool-delete"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Bernd's message is chosen: its toolbar stands under it - reply, react, copy, report - and the row is shaded"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_tool-react"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_reactions-picker"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_picker-0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT React opened the picker: eight drawn reactions in a row"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_picker-1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_reactions-picker"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_reaction-0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A heart is put on the message: its chip stands under the text with the count, lit because it is yours"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_reaction-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_reaction-0"
+      },
+      {
+        "op": "key_down",
+        "key": "Escape"
+      },
+      {
+        "op": "key_up",
+        "key": "Escape"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_message-tools"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.chosen",
+        "equals": ""
+      }
+    ]
+  }
+]
