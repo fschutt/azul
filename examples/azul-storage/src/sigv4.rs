@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
 /// The algorithm name in the string to sign and the `Authorization` header.
 pub const ALGORITHM: &str = "AWS4-HMAC-SHA256";
@@ -74,6 +74,29 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// size without holding it in memory).
 pub fn sha256_hex_of<R: std::io::Read>(mut reader: R) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+/// Lowercase hex of the SHA-384 of `data`. For new pins and keys of caches (the policy of the crypto audit of 2026-12-09:
+/// 384 bits where collision resistance matters); `azul-crypto` takes this role over when it lands.
+#[must_use]
+pub fn sha384_hex(data: &[u8]) -> String {
+    hex(&Sha384::digest(data))
+}
+
+/// [`sha384_hex`] of everything `reader` yields, read in pieces (a model file of any size without holding it in memory).
+pub fn sha384_hex_of<R: std::io::Read>(mut reader: R) -> std::io::Result<String> {
+    let mut hasher = Sha384::new();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let n = match reader.read(&mut buffer) {
