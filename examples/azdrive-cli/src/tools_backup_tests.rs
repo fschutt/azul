@@ -12,10 +12,13 @@ use serde_json::Value;
 
 use crate::{
     tools::proc::ProcSpec,
-    tools_harness::{mode_of, Program, World, NOW},
+    tools_harness::{mode_of, Effect, Program, World, NOW},
 };
 
 const DAY: u64 = 86_400;
+
+/// The variables a pretend program was started with.
+type Env = Vec<(String, String)>;
 
 fn dump() -> Vec<u8> {
     let mut data = Vec::new();
@@ -208,7 +211,7 @@ fn a_password_is_a_private_file_and_is_gone_afterwards() {
     let mut w = world("backup-password");
     let seen: Arc<Mutex<Vec<(String, u32)>>> = Arc::default();
     let sink = Arc::clone(&seen);
-    let effect: Arc<dyn Fn(&ProcSpec) + Send + Sync> = Arc::new(move |spec| {
+    let effect: Effect = Arc::new(move |spec| {
         let path = spec.env.iter().find(|(name, _)| name == "PGPASSFILE").map(|(_, v)| v.clone()).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         sink.lock().unwrap().push((text, mode_of(Path::new(&path))));
@@ -321,7 +324,7 @@ fn a_dump_of_nothing_is_not_kept() {
 }
 
 fn sqlite_tool(w: &World, content: &'static [u8]) {
-    let effect: Arc<dyn Fn(&ProcSpec) + Send + Sync> = Arc::new(move |spec| {
+    let effect: Effect = Arc::new(move |spec| {
         let command = spec.args.iter().find(|a| a.starts_with(".backup '")).unwrap();
         let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
         fs::write(path, content).unwrap();
@@ -343,7 +346,7 @@ fn sqlite_is_a_copy_of_the_file_the_tool_wrote() {
     let out = w.run(&["backup", "db", "sqlite", &text_of(&db), "--set", "app"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let key = object("app", NOW, "sqlite");
-    assert_eq!(files_under(&w.bucket), [key.clone()]);
+    assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key));
     let back = w.run(&["get", &key, "-"], b"");
     assert_eq!(back.stdout, b"SQLite format 3\0 pretend pages pretend pages pretend pages");
     assert_eq!(work_dirs_left(&w), 0, "the copy the tool wrote is removed");
@@ -361,7 +364,7 @@ fn sqlite_as_sql_text_streams_from_the_tool() {
     let out = w.run(&["backup", "db", "sqlite", &text_of(&db), "--method", "dump"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let key = object("sqlite-app", NOW, "sql");
-    assert_eq!(files_under(&w.bucket), [key.clone()], "the set is named after the engine and the file");
+    assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key), "the set is named after the engine and the file");
     assert_eq!(w.run(&["get", &key, "-"], b"").stdout, b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n");
     assert_eq!(w.starts()[0].args.last().unwrap(), ".dump");
 
@@ -409,7 +412,7 @@ fn a_command_is_a_backup_too() {
     let out = w.run(&["backup", "command", "--set", "www", "--kind", "tar", "--", "tar", "-c", "."], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let key = object("www", NOW, "tar");
-    assert_eq!(files_under(&w.bucket), [key.clone()]);
+    assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key));
     assert_eq!(w.starts()[0].program, "tar");
     assert_eq!(w.starts()[0].args, ["-c", "."]);
     let back = w.run(&["get", &key, "-", "--json"], b"");
@@ -646,9 +649,9 @@ fn a_failing_pre_hook_stops_the_backup() {
 fn the_post_hook_learns_how_it_went_and_cannot_change_how_it_went() {
     let mut w = world("backup-post-hook");
     generator(&w);
-    let seen: Arc<Mutex<Vec<Vec<(String, String)>>>> = Arc::default();
+    let seen: Arc<Mutex<Vec<Env>>> = Arc::default();
     let sink = Arc::clone(&seen);
-    let effect: Arc<dyn Fn(&ProcSpec) + Send + Sync> = Arc::new(move |spec| sink.lock().unwrap().push(spec.env.clone()));
+    let effect: Effect = Arc::new(move |spec| sink.lock().unwrap().push(spec.env.clone()));
     w.program(shell(), Program { effect: Some(effect), ..Program::default() });
 
     let ok = w.run(&["backup", "command", "--set", "s", "--post", "notify.sh", "--", "gen"], b"");
@@ -659,7 +662,7 @@ fn the_post_hook_learns_how_it_went_and_cannot_change_how_it_went() {
     assert_eq!(failed.code, 10, "{}", failed.stderr);
 
     let seen = seen.lock().unwrap();
-    let pair = |env: &Vec<(String, String)>, name: &str| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+    let pair = |env: &Env, name: &str| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
     assert_eq!(pair(&seen[0], "AZDRIVE_BACKUP_STATUS").as_deref(), Some("ok"));
     assert_eq!(pair(&seen[0], "AZDRIVE_BACKUP_SET").as_deref(), Some("s"));
     assert_eq!(pair(&seen[0], "AZDRIVE_BACKUP_KEY"), Some(object("s", NOW, "raw")));

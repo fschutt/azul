@@ -60,7 +60,7 @@ fn find_long<'a>(command: &'a CommandSpec, name: &str) -> Option<&'a FlagSpec> {
         .find(|flag| flag.long == name)
 }
 
-fn find_short<'a>(command: &'a CommandSpec, letter: char) -> Option<&'a FlagSpec> {
+fn find_short(command: &CommandSpec, letter: char) -> Option<&FlagSpec> {
     command
         .flags
         .iter()

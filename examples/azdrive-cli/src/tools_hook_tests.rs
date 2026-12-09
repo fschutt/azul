@@ -17,7 +17,7 @@ use crate::{
         schedule,
         units::{self, Change, Scope, UnitInput},
     },
-    tools_harness::{mode_of, Program, World},
+    tools_harness::{mode_of, Effect, Program, World},
 };
 
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
@@ -74,7 +74,7 @@ fn runs(w: &World) -> Vec<String> {
 fn crontab(w: &World, current: &str) -> Arc<Mutex<Option<String>>> {
     let saved: Arc<Mutex<Option<String>>> = Arc::default();
     let sink = Arc::clone(&saved);
-    let effect: Arc<dyn Fn(&ProcSpec) + Send + Sync> = Arc::new(move |spec| match spec.args.first().map(String::as_str) {
+    let effect: Effect = Arc::new(move |spec| match spec.args.first().map(String::as_str) {
         Some("-l") => {}
         Some("-r") => *sink.lock().unwrap() = Some(String::new()),
         Some(file) => *sink.lock().unwrap() = Some(fs::read_to_string(file).unwrap()),
@@ -108,9 +108,12 @@ fn schedule_default() -> schedule::Schedule {
     schedule::parse(None, None, None).unwrap()
 }
 
+/// `--every`, `--at`, `--on`, and what the schedule says in words, for systemd and for cron.
+type Row = (Option<&'static str>, Option<&'static str>, Option<&'static str>, &'static str, &'static str, &'static str);
+
 #[test]
 fn a_schedule_has_one_meaning_in_every_scheduler() {
-    let rows: &[(Option<&str>, Option<&str>, Option<&str>, &str, &str, &str)] = &[
+    let rows: &[Row] = &[
         (None, None, None, "every day at 03:15", "*-*-* 03:15:00", "15 3 * * *"),
         (Some("hour"), None, None, "every hour at minute 15", "*-*-* *:15:00", "15 * * * *"),
         (Some("hourly"), Some(":05"), None, "every hour at minute 05", "*-*-* *:05:00", "5 * * * *"),
@@ -355,7 +358,7 @@ fn facts() -> Facts {
 #[test]
 fn the_scheduler_is_chosen_by_what_the_computer_has() {
     let f = facts();
-    let pick = |want, scope, f: &Facts| hook::choose(want, scope, f).map(|(s, why)| (s, why));
+    let pick = |want, scope, f: &Facts| hook::choose(want, scope, f);
     assert_eq!(pick(None, Scope::System, &f).unwrap().0, Scheduler::Systemd);
     assert_eq!(pick(None, Scope::User, &f).unwrap().0, Scheduler::Systemd);
     assert!(pick(None, Scope::System, &f).unwrap().1.contains("/run/systemd/system"));

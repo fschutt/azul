@@ -507,10 +507,7 @@ pub fn get_stream(
     control.stopped()?;
     let is_stream = !raw
         && info.size >= PEEK_LEN as u64
-        && match drive.get_range(key, ByteRange::new(0, Some(PEEK_LEN as u64 - 1))) {
-            Ok(first) => peek(&first).is_ok(),
-            Err(error) => return Err(error.into()),
-        };
+        && peek(&drive.get_range(key, ByteRange::new(0, Some(PEEK_LEN as u64 - 1)))?).is_ok();
     let mut reader = RangeReader {
         drive,
         key,

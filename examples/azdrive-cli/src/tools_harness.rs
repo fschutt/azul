@@ -57,6 +57,11 @@ impl Opener for FailingOpener {
     }
 }
 
+/// Runs when a pretend program is started, with what it was started with.
+pub type Effect = Arc<dyn Fn(&ProcSpec) + Send + Sync>;
+/// The exit status of a start, from its arguments.
+pub type CodeWhen = Arc<dyn Fn(&ProcSpec) -> i32 + Send + Sync>;
+
 /// What a pretend program does when it is started.
 #[derive(Clone, Default)]
 pub struct Program {
@@ -67,9 +72,9 @@ pub struct Program {
     /// What `--version` prints.
     pub version: String,
     /// Runs when the program is started, with what it was started with: a tool that writes a file.
-    pub effect: Option<Arc<dyn Fn(&ProcSpec) + Send + Sync>>,
+    pub effect: Option<Effect>,
     /// The exit status for a start, when it depends on the arguments (`crontab -l` and `crontab FILE`).
-    pub code_when: Option<Arc<dyn Fn(&ProcSpec) -> i32 + Send + Sync>>,
+    pub code_when: Option<CodeWhen>,
 }
 
 /// The programs a test has, by name, and every start that was made.
