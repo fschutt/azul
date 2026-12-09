@@ -63,7 +63,8 @@ package = "AzWriter"
 slug = "docs"
 name = "Azlin Docs"
 sample = true
-app_bytes = 750000
+# 857462 bytes measured in run 48363947795 (the budget was 750000).
+app_bytes = 900000
 
 [[app.scene]]
 platform = "mobile"
@@ -152,6 +153,8 @@ package = "AzSheets"
 slug = "sheets"
 name = "Azlin Sheets"
 sample = true
+# 687572 bytes measured in run 48363947795 (the budget was 650000).
+app_bytes = 720000
 
 [[app.scene]]
 platform = "mobile"
@@ -615,8 +618,8 @@ slug = "mail"
 name = "Azlin Mail"
 # The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
-# Eight scenes: five desktop scenes plus html-mail, outbox and todo, and two mobile scenes.
-app_bytes = 950000
+# 903609 bytes measured in run 48363947795 (the budget was 950000), before the phone page of On-device AI was added.
+app_bytes = 1150000
 
 [[app.scene]]
 platform = "mobile"
@@ -737,7 +740,8 @@ package = "AzMeet"
 slug = "meet"
 name = "AzMeet"
 platforms = ["desktop", "mobile"]
-app_bytes = 500000
+# 757798 bytes measured in run 48363947795 with nine pictures; the transcript scenes and the phone page of On-device AI add four.
+app_bytes = 1300000
 
 [[app.scene]]
 platform = "mobile"

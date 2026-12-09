@@ -439,3 +439,153 @@ fn a_site_without_screenshots_and_pages_that_show_none_is_fit() {
     let site = site_with(&[("index.html", "<p>a page</p>"), ("ui/index.html", r#"<a href="/apps/docs">x</a>"#)]);
     assert_eq!(verify_tree(site.path()), Vec::<String>::new());
 }
+
+/// A small scene data with a scene that crops the bands of its own: a desktop window on a phone display (48 and 58 points) and a
+/// phone scene that keeps the band at the foot (crop_bottom 0).
+const SMALL_CROPS: &str = r#"
+schema = 1
+
+[platform.mobile]
+width = 412
+height = 915
+scale = 2
+preset = "pixel8"
+crop_top = 0
+crop_bottom = 24
+quality = 80
+max_bytes = 1000
+
+[platform.desktop]
+width = 1280
+height = 800
+scale = 1
+quality = 82
+max_bytes = 1000
+
+[budget]
+app_bytes = 5000
+
+[look]
+theme = "flora"
+mode = "light"
+
+[[app]]
+package = "AzCalendar"
+slug = "calendar"
+name = "AzCalendar"
+
+[[app.scene]]
+platform = "mobile"
+name = "Week"
+key = "week"
+alt = "A week on a phone."
+
+[[app.scene]]
+platform = "mobile"
+name = "Canvas"
+key = "canvas"
+alt = "A canvas on a phone, with its keys."
+crop_bottom = 0
+
+[[app.scene]]
+platform = "desktop"
+name = "Week"
+key = "week"
+alt = "The week view."
+
+[[app.scene]]
+platform = "desktop"
+name = "Print"
+key = "print"
+alt = "The Print page."
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 58
+"#;
+
+fn manifest_crops() -> String {
+    r#"{
+ "schema": 1, "slug": "calendar", "name": "AzCalendar", "package": "AzCalendar",
+ "screens": [
+  {"id": "mobile-1", "platform": "mobile", "name": "Week", "alt": "A week on a phone.", "key": "week", "file": "mobile-1.webp",
+   "width": 412, "height": 891, "scale": 2, "pixel_width": 824, "pixel_height": 1782, "bytes": 500},
+  {"id": "mobile-2", "platform": "mobile", "name": "Canvas", "alt": "A canvas on a phone, with its keys.", "key": "canvas", "file": "mobile-2.webp",
+   "width": 412, "height": 915, "scale": 2, "pixel_width": 824, "pixel_height": 1830, "bytes": 500},
+  {"id": "desktop-1", "platform": "desktop", "name": "Week", "alt": "The week view.", "key": "week", "file": "desktop-1.webp",
+   "width": 1280, "height": 800, "scale": 1, "pixel_width": 1280, "pixel_height": 800, "bytes": 500},
+  {"id": "desktop-2", "platform": "desktop", "name": "Print", "alt": "The Print page.", "key": "print", "file": "desktop-2.webp",
+   "width": 1280, "height": 694, "scale": 1, "pixel_width": 1280, "pixel_height": 694, "bytes": 500}
+ ]
+}"#
+    .to_string()
+}
+
+fn folder_crops(root: &Path) -> PathBuf {
+    let dir = root.join("calendar");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("mobile-1.webp"), lossy_file(824, 1782, 500)).unwrap();
+    fs::write(dir.join("mobile-2.webp"), lossy_file(824, 1830, 500)).unwrap();
+    fs::write(dir.join("desktop-1.webp"), lossy_file(1280, 800, 500)).unwrap();
+    fs::write(dir.join("desktop-2.webp"), lossy_file(1280, 694, 500)).unwrap();
+    fs::write(dir.join("screens.json"), manifest_crops()).unwrap();
+    dir
+}
+
+#[test]
+fn a_scene_may_crop_other_bands_than_its_platform() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder_crops(root.path());
+    check_against(SMALL_CROPS, &dir).expect("the pictures have the heights their scenes declare");
+}
+
+#[test]
+fn a_picture_of_the_height_of_its_platform_is_named_when_its_scene_crops_its_own_bands() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = folder_crops(root.path());
+    let wrong = manifest_crops().replace("\"height\": 694, \"scale\": 1, \"pixel_width\": 1280, \"pixel_height\": 694", "\"height\": 800, \"scale\": 1, \"pixel_width\": 1280, \"pixel_height\": 800");
+    fs::write(dir.join("screens.json"), wrong).unwrap();
+    fs::write(dir.join("desktop-2.webp"), lossy_file(1280, 800, 500)).unwrap();
+    let p = check_against(SMALL_CROPS, &dir).expect_err("not fit").join("\n");
+    assert!(p.contains("calendar desktop-2 (Print): the size 1280x800 at 1x is not the picture of the scene (1280x694 at 1x)"), "{p}");
+}
+
+#[test]
+fn publishing_copies_the_images_of_every_scene_at_the_size_of_the_scene() {
+    // The same as `publishing_copies_the_images_to_the_apps_folder`, with the height each scene declares: a scene may crop
+    // other bands than its platform (the Print page of AzCalendar, a phone scene that keeps the band at the foot).
+    let d = data(DATA_TOML).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let input = input_dir(project.path());
+    for app in &d.apps {
+        let dir = input.join(&app.slug);
+        fs::create_dir_all(&dir).unwrap();
+        let mut counts: BTreeMap<Platform, usize> = BTreeMap::new();
+        let mut screens = Vec::new();
+        for scene in &app.scenes {
+            let n = counts.entry(scene.platform).or_insert(0);
+            *n += 1;
+            let spec = &d.platform[scene.platform.word()];
+            let id = format!("{}-{}", scene.platform.word(), n);
+            let file = format!("{id}.webp");
+            let (width, height) = (spec.width, scene.picture_height(spec));
+            let (pw, ph) = (width * spec.scale, height * spec.scale);
+            fs::write(dir.join(&file), lossy_file(pw as u16, ph as u16, 400)).unwrap();
+            screens.push(format!(
+                r#"{{"id":"{id}","platform":"{}","name":{:?},"alt":{:?},"key":{:?},"strip":{},"file":"{file}","width":{},"height":{},"scale":{},"pixel_width":{pw},"pixel_height":{ph},"bytes":400}}"#,
+                scene.platform.word(), scene.name, scene.alt, scene.key, scene.strip, width, height, spec.scale
+            ));
+        }
+        fs::write(
+            dir.join("screens.json"),
+            format!(
+                r#"{{"schema":1,"slug":{:?},"name":{:?},"package":{:?},"screens":[{}]}}"#,
+                app.slug, app.name, app.package, screens.join(",")
+            ),
+        )
+        .unwrap();
+    }
+    let site = tempfile::tempdir().unwrap();
+    let copied = publish(project.path(), site.path(), false).expect("publishes");
+    let total: usize = d.apps.iter().map(|a| a.scenes.len()).sum();
+    assert_eq!(copied, total);
+}
