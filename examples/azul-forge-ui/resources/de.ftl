@@ -296,3 +296,22 @@ azforge-run-cancelled = Abgebrochen
 azforge-log-none = Es ist kein Job gewählt.
 azforge-log-expired = Der Server hält das Protokoll dieses Jobs nicht mehr vor.
 azforge-log-cut = Das Protokoll ist länger als das, was hier steht. Der Rest fehlt.
+
+## Die Reiter eines Pull-Requests
+azforge-pr-tab-conversation = Unterhaltung
+azforge-pr-tab-commits = Commits
+azforge-pr-tab-checks = Prüfungen
+azforge-pr-tab-files = Geänderte Dateien
+azforge-commits-by = { $author } hat { $when } committet
+azforge-commits-none = Diese Änderung hat keine Commits.
+azforge-commits-cut = Nur die ersten Commits werden gezeigt.
+azforge-checks-none = Auf dem letzten Commit lief keine Prüfung.
+azforge-files-none = Keine Datei geändert.
+azforge-files-summary = { $count -> [one] 1 Datei *[other] { $count } Dateien }  +{ $add } -{ $del }
+azforge-files-viewed = Angesehen
+azforge-files-renamed = { $from } nach { $to }
+azforge-files-no-diff = Für diese Datei wird kein Diff gezeigt. Sie ist vielleicht binär oder zu groß.
+azforge-files-diff-cut = Der Diff dieser Datei ist länger als das, was hier steht. Der Rest fehlt.
+azforge-files-cut = Nur die ersten { $count } Dateien werden gezeigt.
+azforge-thread-outdated = Veraltet: der Code, um den es geht, hat sich geändert
+azforge-thread-resolved = Erledigt

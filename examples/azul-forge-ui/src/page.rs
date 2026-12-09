@@ -30,6 +30,7 @@ use azul_forge::{
 use crate::{
     action::{Action, Bound},
     ago::ago_text,
+    change::{checks_dom, commits_dom, files_dom, load_parts, tab_row, ChangeParts, PrTab},
     code::{block_dom, card_css, initials, muted, notice},
     errors::error_text,
     items::{colors, label_chip, state_icon},
@@ -74,6 +75,14 @@ pub struct PageView {
     pub checks: Vec<Check>,
     /// More comments exist than the page keeps.
     pub comments_cut: bool,
+    /// The tab of a pull request that is shown.
+    pub tab: PrTab,
+    /// What the Commits and Files tabs show; empty until their tab is asked for.
+    pub parts: ChangeParts,
+    /// The path of the file whose diff is shown; `None` is the default file.
+    pub file: Option<String>,
+    /// The paths the person marked as viewed.
+    pub viewed: Vec<String>,
     pub loading: bool,
     pub error: Option<ForgeError>,
 }
@@ -84,6 +93,12 @@ pub struct PageRequest {
     pub repo: RepoPath,
     pub kind: ItemKind,
     pub number: u64,
+    /// The tab of a pull request to load (an issue has only its conversation).
+    pub tab: PrTab,
+    /// The file whose diff is shown (see [`PageView::file`]), and the paths marked viewed. They
+    /// come from the app's state and go back into the view unchanged.
+    pub file: Option<String>,
+    pub viewed: Vec<String>,
     pub source: Source,
     pub now_ms: i64,
 }
@@ -102,6 +117,10 @@ pub fn load_page(provider: &mut dyn Provider, request: &PageRequest) -> PageView
         reviews: Vec::new(),
         checks: Vec::new(),
         comments_cut: false,
+        tab: if request.kind == ItemKind::Change { request.tab } else { PrTab::Conversation },
+        parts: ChangeParts::default(),
+        file: request.file.clone(),
+        viewed: request.viewed.clone(),
         loading: false,
         error: None,
     };
@@ -149,6 +168,7 @@ pub fn load_page(provider: &mut dyn Provider, request: &PageRequest) -> PageView
         if let Some(sha) = head {
             view.checks = part(provider.checks(&request.repo, &sha), &mut error).unwrap_or_default();
         }
+        view.parts = load_parts(provider, &request.repo, request.number, view.tab, &mut error);
     }
     if let Some(e) = error {
         keep(&mut view.error, e);
@@ -595,6 +615,17 @@ fn fields(view: &PageView, item: &Item) -> Dom {
     pieces::column("", out)
 }
 
+/// The counts on the four tabs: what the host said, and the checks once they are loaded.
+fn tab_counts(view: &PageView, item: &Item) -> [Option<u64>; 4] {
+    let change = item.change.as_ref();
+    [
+        None,
+        change.and_then(|c| c.commits).map(u64::from),
+        (!view.checks.is_empty()).then(|| view.checks.len() as u64),
+        change.and_then(|c| c.changed_files).map(u64::from),
+    ]
+}
+
 /// The page of an issue or a pull request. `wide` is a desktop window.
 #[must_use]
 pub fn page_dom(view: &PageView, now_ms: i64, wide: bool, bound: &Bound) -> Dom {
@@ -610,7 +641,7 @@ pub fn page_dom(view: &PageView, now_ms: i64, wide: bool, bound: &Bound) -> Dom 
             ],
         ),
         &t("azforge-page-back"),
-        AccessibilityRole::Button,
+        AccessibilityRole::PushButton,
         Action::CloseItem,
     );
     let mut page = vec![strip_dom(&view.source, now_ms), back];
@@ -624,6 +655,25 @@ pub fn page_dom(view: &PageView, now_ms: i64, wide: bool, bound: &Bound) -> Dom 
         return pieces::column(if wide { "padding: 10px 16px;" } else { "padding: 8px 12px;" }, page);
     };
     page.push(title_block(item, now_ms));
+    if item.kind == ItemKind::Change {
+        page.push(tab_row(view.tab, tab_counts(view, item), bound));
+        let padding = if wide { "padding: 10px 16px;" } else { "padding: 8px 12px;" };
+        match view.tab {
+            PrTab::Commits => {
+                page.push(commits_dom(&view.parts.commits, view.parts.commits_cut, now_ms));
+                return pieces::column(padding, page);
+            }
+            PrTab::Checks => {
+                page.push(checks_dom(&view.checks));
+                return pieces::column(padding, page);
+            }
+            PrTab::Files => {
+                page.push(files_dom(&view.parts, view.file.as_deref(), &view.viewed, now_ms, wide, bound));
+                return pieces::column(padding, page);
+            }
+            PrTab::Conversation => {}
+        }
+    }
     let author = who(item.author.as_ref());
     let mut main: Vec<Dom> = vec![comment_card(
         &author,

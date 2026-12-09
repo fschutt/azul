@@ -26,6 +26,9 @@ fn ask(kind: ItemKind, number: u64) -> PageRequest {
         repo: RepoPath::new("acme", "payments-api"),
         kind,
         number,
+        tab: PrTab::Conversation,
+        file: None,
+        viewed: Vec::new(),
         source: Source::Public { host: String::from("github.com"), quota: None },
         now_ms: now(),
     }
@@ -298,4 +301,55 @@ fn the_source_draws_icons_from_the_icons_module() {
     let source = include_str!("page.rs");
     let code = source.split("#[cfg(test)]").next().unwrap_or(source);
     assert!(!code.contains("create_icon(AzString::from(\""), "draw an icon of the icons module");
+}
+
+fn ask_tab(number: u64, tab: PrTab) -> PageRequest {
+    PageRequest { tab, ..ask(ItemKind::Change, number) }
+}
+
+#[test]
+fn the_conversation_tab_loads_neither_commits_nor_files() {
+    let view = load_page(&mut provider(), &ask_tab(431, PrTab::Conversation));
+    assert!(view.parts.commits.is_empty() && view.parts.files.is_empty() && view.parts.threads.is_empty());
+}
+
+#[test]
+fn the_commits_tab_loads_the_three_commits_of_the_pull_request() {
+    let view = load_page(&mut provider(), &ask_tab(431, PrTab::Commits));
+    assert!(view.error.is_none(), "{:?}", view.error);
+    assert_eq!(view.tab, PrTab::Commits);
+    let subjects: Vec<&str> = view.parts.commits.iter().map(|c| c.message.as_str()).collect();
+    assert_eq!(
+        subjects,
+        vec!["feat: exponential backoff with full jitter", "test: the cap of 30 s", "docs: rename the retry page"]
+    );
+    assert!(view.parts.files.is_empty(), "only what the tab shows");
+}
+
+#[test]
+fn the_files_tab_loads_the_files_and_the_threads() {
+    let view = load_page(&mut provider(), &ask_tab(431, PrTab::Files));
+    assert!(view.error.is_none(), "{:?}", view.error);
+    assert_eq!(view.parts.files.len(), 5);
+    assert_eq!(view.parts.threads.len(), 2, "three comments make two threads: one with a reply, one outdated");
+    assert!(!view.parts.files_cut);
+}
+
+#[test]
+fn an_issue_ignores_the_tab_it_is_asked_for() {
+    let mut request = ask(ItemKind::Issue, 412);
+    request.tab = PrTab::Files;
+    let view = load_page(&mut provider(), &request);
+    assert_eq!(view.tab, PrTab::Conversation);
+    assert!(view.parts.files.is_empty());
+}
+
+#[test]
+fn the_picked_file_and_the_viewed_marks_come_back_unchanged() {
+    let mut request = ask_tab(431, PrTab::Files);
+    request.file = Some(String::from("go.mod"));
+    request.viewed = vec![String::from("internal/client.go")];
+    let view = load_page(&mut provider(), &request);
+    assert_eq!(view.file.as_deref(), Some("go.mod"));
+    assert_eq!(view.viewed, vec![String::from("internal/client.go")]);
 }

@@ -37,6 +37,7 @@ use crate::{
     actions::{actions_dom, load_actions, ActionsRequest, ActionsView, LogState},
     action::{Action, Bound, Field},
     add::{add_dom, AddView, Choice, Found, Step},
+    change::{ChangeParts, PrTab},
     code::{code_dom, parent_of, CodeView},
     items::{items_dom, load_items, ItemsRequest, ItemsView},
     loader::{load_code, CodeRequest},
@@ -46,12 +47,15 @@ use crate::{
 };
 
 /// The screens `--screen` takes; the first is the default.
-pub static SCREENS: [&str; 10] = [
+pub static SCREENS: [&str; 13] = [
     "code",
     "issues",
     "pulls",
     "issue",
     "pull",
+    "pull-files",
+    "pull-commits",
+    "pull-checks",
     "actions",
     "accounts",
     "add",
@@ -115,6 +119,10 @@ struct Preview {
     items: ItemsView,
     page: PageView,
     actions: ActionsView,
+    /// The pull request tab, the file and the viewed marks the person picked.
+    pr_tab: PrTab,
+    file: Option<String>,
+    viewed: Vec<String>,
     /// The run and job the person picked in the Actions tab.
     run: Option<String>,
     job: Option<String>,
@@ -171,6 +179,7 @@ fn screen_of(name: &str) -> Screen {
         "pulls" => Screen::Pulls,
         "issue" => Screen::Issue(412),
         "pull" => Screen::Pull(431),
+        "pull-files" | "pull-commits" | "pull-checks" => Screen::Pull(431),
         "actions" => Screen::Actions,
         "accounts" => Screen::Accounts,
         "add" | "add-paste" | "add-done" => Screen::Add,
@@ -207,6 +216,10 @@ impl Preview {
                 reviews: Vec::new(),
                 checks: Vec::new(),
                 comments_cut: false,
+                tab: PrTab::Conversation,
+                parts: ChangeParts::default(),
+                file: None,
+                viewed: Vec::new(),
                 loading: true,
                 error: None,
             },
@@ -222,6 +235,9 @@ impl Preview {
                 loading: true,
                 error: None,
             },
+            pr_tab: PrTab::Conversation,
+            file: None,
+            viewed: Vec::new(),
             run: None,
             job: None,
             accounts: sample_accounts(loaded_ms),
@@ -230,6 +246,9 @@ impl Preview {
             token: Secret::new(""),
         };
         match screen_name {
+            "pull-files" => preview.pr_tab = PrTab::Files,
+            "pull-commits" => preview.pr_tab = PrTab::Commits,
+            "pull-checks" => preview.pr_tab = PrTab::Checks,
             "add-paste" => preview.add.step = Step::Paste { choice: Choice::Github, error: None },
             "add-done" => preview.finish_add(),
             _ => {}
@@ -270,7 +289,16 @@ impl Preview {
                 let kind = if matches!(self.screen, Screen::Issue(_)) { ItemKind::Issue } else { ItemKind::Change };
                 self.page = load_page(
                     &mut provider,
-                    &PageRequest { repo, kind, number, source: live_source(self.loaded_ms), now_ms: self.loaded_ms },
+                    &PageRequest {
+                        repo,
+                        kind,
+                        number,
+                        tab: self.pr_tab,
+                        file: self.file.clone(),
+                        viewed: self.viewed.clone(),
+                        source: live_source(self.loaded_ms),
+                        now_ms: self.loaded_ms,
+                    },
                 );
             }
             Screen::Actions => {
@@ -349,6 +377,15 @@ fn handle(app: &mut RefAny, action: Action, _info: &mut CallbackInfo) -> Update 
         Action::Tab(RepoTab::Pulls) => preview.screen = Screen::Pulls,
         Action::Tab(RepoTab::Actions) => preview.screen = Screen::Actions,
         Action::Tab(_) => return Update::DoNothing,
+        Action::SetPrTab(tab) => preview.pr_tab = tab,
+        Action::SelectFile(path) => preview.file = Some(path),
+        Action::ToggleViewed(path) => {
+            if let Some(at) = preview.viewed.iter().position(|p| *p == path) {
+                preview.viewed.remove(at);
+            } else {
+                preview.viewed.push(path);
+            }
+        }
         Action::SelectRun(id) => {
             preview.run = Some(id);
             preview.job = None;
@@ -375,6 +412,8 @@ fn handle(app: &mut RefAny, action: Action, _info: &mut CallbackInfo) -> Update 
         Action::SetState(state) => preview.items.filter.state = state,
         Action::OpenItem(number) => {
             preview.screen = if preview.screen == Screen::Pulls { Screen::Pull(number) } else { Screen::Issue(number) };
+            preview.pr_tab = PrTab::Conversation;
+            preview.file = None;
         }
         Action::CloseItem => {
             preview.screen = if matches!(preview.screen, Screen::Pull(_)) { Screen::Pulls } else { Screen::Issues };

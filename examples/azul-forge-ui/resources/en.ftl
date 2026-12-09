@@ -296,3 +296,22 @@ azforge-run-cancelled = Cancelled
 azforge-log-none = No job is selected.
 azforge-log-expired = The host no longer keeps the log of this job.
 azforge-log-cut = The log is longer than what is shown here. The rest is left out.
+
+## The tabs of a pull request
+azforge-pr-tab-conversation = Conversation
+azforge-pr-tab-commits = Commits
+azforge-pr-tab-checks = Checks
+azforge-pr-tab-files = Files changed
+azforge-commits-by = { $author } committed { $when }
+azforge-commits-none = This change has no commits.
+azforge-commits-cut = Only the first commits are shown.
+azforge-checks-none = No check has run on the latest commit.
+azforge-files-none = No file changed.
+azforge-files-summary = { $count -> [one] 1 file *[other] { $count } files }  +{ $add } -{ $del }
+azforge-files-viewed = Viewed
+azforge-files-renamed = { $from } to { $to }
+azforge-files-no-diff = No diff is shown for this file. It may be binary, or too large.
+azforge-files-diff-cut = The diff of this file is longer than what is shown. The rest is left out.
+azforge-files-cut = Only the first { $count } files are shown.
+azforge-thread-outdated = Outdated: the code it is about has changed
+azforge-thread-resolved = Resolved

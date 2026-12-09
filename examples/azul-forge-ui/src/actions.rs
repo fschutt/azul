@@ -339,7 +339,7 @@ fn log_dom(view: &ActionsView, bound: &Bound) -> Dom {
         parts.push(pieces::text(line.text.clone()).with_css(&format!("color: {}; white-space: pre;", line_color(line.kind))));
         let row = pieces::flex_row("align-items: flex-start;", parts);
         rows.push(match (line.kind, line.group) {
-            (Kind::Group, Some(group)) => bound.clickable(row, &line.text, AccessibilityRole::Button, Action::ToggleGroup(group)),
+            (Kind::Group, Some(group)) => bound.clickable(row, &line.text, AccessibilityRole::PushButton, Action::ToggleGroup(group)),
             _ => row,
         });
     }

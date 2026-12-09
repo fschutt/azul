@@ -193,7 +193,7 @@ fn door_row(choice: Choice, bound: &Bound) -> Dom {
             ),
         ],
     );
-    bound.clickable(body, &t(choice.title_key()), AccessibilityRole::Button, Action::PickDoor(choice))
+    bound.clickable(body, &t(choice.title_key()), AccessibilityRole::PushButton, Action::PickDoor(choice))
 }
 
 fn found_card(found: &Found, index: usize, bound: &Bound) -> Dom {

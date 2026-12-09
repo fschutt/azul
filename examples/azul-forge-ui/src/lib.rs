@@ -5,6 +5,7 @@
 //! - [`action`]: what a click asks the app to do, and how the app hears it.
 //! - [`actions`] and [`runlog`]: the Actions tab and a job's log as a terminal view.
 //! - [`ago`]: "2 hours ago", "yesterday", "3 weeks ago", from two times.
+//! - [`change`]: the inner tabs of a pull request: commits, checks, files with diffs.
 //! - [`code`]: the Code tab (branch, latest commit, files, README, About).
 //! - [`errors`]: the sentence for each way a call can fail.
 //! - `preview` (feature `preview`): a window that shows the views on the stand-in GitHub.
@@ -22,6 +23,7 @@ pub mod action;
 pub mod actions;
 pub mod add;
 pub mod ago;
+pub mod change;
 pub mod code;
 pub mod errors;
 mod l10n;

@@ -14,7 +14,7 @@ use azul_appkit::pieces::clickable_as;
 
 use azul_forge::{provider::StateFilter, secret::Secret};
 
-use crate::{add::Choice, tabs::RepoTab};
+use crate::{add::Choice, change::PrTab, tabs::RepoTab};
 
 /// A text field of the forge views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,12 @@ pub enum Action {
     SetState(StateFilter),
     /// One issue or pull request (its number).
     OpenItem(u64),
+    /// An inner tab of a pull request page.
+    SetPrTab(PrTab),
+    /// A file of the Files changed tab (its path): its diff opens.
+    SelectFile(String),
+    /// Mark a file as viewed, or take the mark back (its path).
+    ToggleViewed(String),
     /// Back from an item's page to the list.
     CloseItem,
     /// The next page of the list.
