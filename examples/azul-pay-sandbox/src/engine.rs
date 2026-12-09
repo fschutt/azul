@@ -31,6 +31,8 @@ pub const MAX_ADVANCE_MONTHS: i64 = 36;
 pub const MAX_DROPPED_IDS: usize = 32;
 /// The most events one batched webhook carries.
 const MAX_BATCH: usize = 100;
+/// The most copies of the last webhook `/_dev/replay` queues at once.
+pub const MAX_REPLAYS: usize = 10;
 
 /// One request: `path` without its query.
 pub struct Request<'a> {
@@ -213,6 +215,12 @@ pub struct Switches {
     /// payment's events, so only a reconcile against the provider can find them.
     pub drop_ids: Vec<String>,
     pub duplicate_next_webhook: bool,
+    /// The next recurring charge needs its payer: the issuer asks for 3-D Secure although the
+    /// payer is not there (`authentication_required`, the open invoice, its hosted page).
+    pub auth_required_next_renewal: bool,
+    /// The next webhook leaves with a signature that does not match its body (an attacker's
+    /// forgery, or a secret that was rolled): the backend must refuse it.
+    pub bad_signature_next: bool,
     /// Every webhook waits this long before it is sent.
     pub delay_secs: i64,
     /// The next request whose path starts with this gets no answer for `hang_secs` (a provider
@@ -284,6 +292,10 @@ pub struct Core {
     queue: Vec<Queued>,
     sent: u64,
     dropped: u64,
+    /// The last webhook that left correctly signed: what `/_dev/replay` sends again.
+    last_valid: Option<Delivery>,
+    /// Webhooks queued for a replay: sent as they are, with their first signature.
+    replays: Vec<Delivery>,
     log: VecDeque<Value>,
     /// The bridge messages a fields page sent (their names only, never their values).
     bridge: VecDeque<String>,
@@ -316,6 +328,8 @@ impl Core {
             queue: Vec::new(),
             sent: 0,
             dropped: 0,
+            last_valid: None,
+            replays: Vec::new(),
             log: VecDeque::new(),
             bridge: VecDeque::new(),
         })
@@ -412,6 +426,7 @@ impl Core {
             ("POST", "/_dev/hang") => self.hang(req.body),
             ("POST", "/_dev/fill") => self.fill(req.body),
             ("POST", "/_dev/advance") => self.advance(req.body, now),
+            ("POST", "/_dev/replay") => self.replay(req.body),
             ("POST", "/_dev/reset") => {
                 self.switches = Switches::default();
                 Response::json(200, json!({"switches": self.switches_json()}))
@@ -426,6 +441,7 @@ impl Core {
                "return_next_debit": s.return_next_debit, "chargeback_next": s.chargeback_next,
                "drop_next_webhook": s.drop_webhooks > 0, "drop_webhooks": s.drop_webhooks,
                "drop_ids": s.drop_ids, "duplicate_next_webhook": s.duplicate_next_webhook,
+               "auth_required_next_renewal": s.auth_required_next_renewal, "bad_signature_next": s.bad_signature_next,
                "delay_secs": s.delay_secs, "hang_next": s.hang_next, "hang_secs": s.hang_secs,
                "fill_next": s.fill_next.is_some()})
     }
@@ -463,8 +479,10 @@ impl Core {
             "return_next_debit" => &mut s.return_next_debit,
             "chargeback_next" => &mut s.chargeback_next,
             "duplicate_next_webhook" => &mut s.duplicate_next_webhook,
+            "auth_required_next_renewal" => &mut s.auth_required_next_renewal,
+            "bad_signature_next" => &mut s.bad_signature_next,
             other => {
-                let why = format!("no switch {other:?}: decline_next, three_ds_next, return_next_debit, chargeback_next, drop_next_webhook, duplicate_next_webhook");
+                let why = format!("no switch {other:?}: decline_next, three_ds_next, return_next_debit, chargeback_next, drop_next_webhook, duplicate_next_webhook, auth_required_next_renewal, bad_signature_next");
                 return Response::json(400, json!({"error": "bad_switch", "message": why}));
             }
         };
@@ -529,6 +547,27 @@ impl Core {
             self.switches.drop_webhooks = count;
         }
         Response::json(200, json!({"switches": self.switches_json()}))
+    }
+
+    /// `{"times": N}` (1 when not given): the last webhook that left correctly signed is queued
+    /// again, byte for byte, with its first signature (a replay: an old, valid message sent again
+    /// by someone who recorded it). The next tick sends it.
+    fn replay(&mut self, body: &[u8]) -> Response {
+        let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+        let times = v.get("times").and_then(Value::as_u64).unwrap_or(1);
+        let Some(last) = self.last_valid.clone() else {
+            return Response::json(409, json!({"error": "nothing_sent", "message": "no webhook has left yet"}));
+        };
+        let room = MAX_REPLAYS.saturating_sub(self.replays.len());
+        let times = usize::try_from(times).unwrap_or(usize::MAX);
+        if times == 0 || times > room {
+            let why = format!("replay 1 to {room} copies now (at most {MAX_REPLAYS} wait for a tick)");
+            return Response::json(400, json!({"error": "bad_replay", "message": why}));
+        }
+        for _ in 0..times {
+            self.replays.push(last.clone());
+        }
+        Response::json(200, json!({"queued": self.replays.len()}))
     }
 
     /// Recurring plans charge their next `months` now.
@@ -596,18 +635,25 @@ impl Core {
             }
         }
         let mut sent = Vec::new();
-        for d in out {
+        for mut d in out {
             if self.switches.drop_webhooks > 0 {
                 self.switches.drop_webhooks -= 1;
                 self.dropped += 1;
                 self.note(&d, "dropped");
                 continue;
             }
+            if take(&mut self.switches.bad_signature_next) {
+                corrupt(&mut d);
+            } else {
+                self.last_valid = Some(d.clone());
+            }
             if take(&mut self.switches.duplicate_next_webhook) {
                 sent.push(d.clone());
             }
             sent.push(d);
         }
+        // a replay leaves as it was recorded: not signed again
+        sent.append(&mut self.replays);
         self.sent += sent.len() as u64;
         sent
     }
@@ -702,6 +748,15 @@ impl Core {
             out[p.kind().short()] = p.summary();
         }
         out
+    }
+}
+
+/// Makes the signature of `d` wrong: the last character of the last header (the one a provider's
+/// `sign` adds) is changed, so the body no longer matches it.
+fn corrupt(d: &mut Delivery) {
+    if let Some((_, value)) = d.headers.last_mut() {
+        let flipped = if value.pop() == Some('0') { '1' } else { '0' };
+        value.push(flipped);
     }
 }
 

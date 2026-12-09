@@ -26,6 +26,8 @@ use crate::local::{self, Answer};
 use crate::testdata::{debit_of, iban_problem, Debit, TEST_IBANS_ONLY};
 use crate::{kit, util, Config, Error, Kind};
 
+mod sca;
+
 const API_VERSION: &str = "2026-09-30.endive";
 const SHAPE: &str = "Stripe-shaped test provider";
 const FIELDS_PAGE: &str = "/fields/fake-stripe/v1";
@@ -83,8 +85,14 @@ const CARDS: &[(&str, &str, Card)] = &[
     ("4000000000000127", "visa", Card::Decline("incorrect_cvc", "", "Your card's security code is incorrect.")),
     ("4000000000000119", "visa", Card::Decline("processing_error", "", "An error occurred while processing your card. Try again in a little bit.")),
     ("4242424242424241", "visa", Card::Decline("incorrect_number", "", "Your card number is incorrect.")),
+    ("4000000000000341", "visa", Card::Decline("card_declined", "generic_decline", DECLINED)),
     ("4000000000006975", "visa", Card::Decline("card_declined", "card_velocity_exceeded", "Your card was declined for making repeated attempts too frequently or exceeding its amount limit.")),
     ("4000002500003155", "visa", Card::ThreeDs(false)),
+    ("4000003800000446", "visa", Card::ThreeDs(false)),
+    ("4000008260003178", "visa", Card::ThreeDs(false)),
+    ("4000008400001280", "visa", Card::Decline("card_declined", "", DECLINED)),
+    ("4000000000003055", "visa", Card::Ok("US")),
+    ("4000000032200000", "visa", Card::Ok("US")),
     ("4000002760003184", "visa", Card::ThreeDs(false)),
     ("4000000000003220", "visa", Card::ThreeDs(false)),
     ("4000008400000027", "visa", Card::ThreeDs(false)),
@@ -124,6 +132,10 @@ struct Session {
     /// What the payer sees when Stripe converts the price (Adaptive Pricing): the amount in the
     /// minor unit and the currency, lower case.
     presented: Option<(i64, String)>,
+    /// `payment_method_options[card][request_three_d_secure]` as the session was made with it.
+    three_ds: Option<String>,
+    /// How the card that paid behaves (never its number): what its renewals do.
+    card_kind: Option<sca::Kind>,
 }
 
 /// A PaymentIntent: its outcome, never its card.
@@ -145,6 +157,11 @@ struct Intent {
     /// A 3-D Secure challenge waiting: whether the card is declined after it.
     challenge: Option<bool>,
     created: i64,
+    /// A SetupIntent: the card of a plan being saved, no money moves (the plan's first month is free).
+    setup: bool,
+    /// What the card says after the challenge when it is declined then: code, decline code, message
+    /// (none: the generic decline).
+    after: Option<(String, String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +176,10 @@ struct Subscription {
     /// When its next period is charged (on its customer's test clock, if it has one).
     next_at: i64,
     created: i64,
+    /// How the card the plan was saved with behaves off session; none: it pays.
+    card: Option<sca::Kind>,
+    /// The card was authenticated when it was saved, so the issuer takes it off session.
+    set_up: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +224,8 @@ pub(crate) struct FakeStripe {
     /// Idempotency key -> (fingerprint of the request, status, answer).
     idem: BTreeMap<String, (String, u16, Value)>,
     steps: Vec<(i64, Step)>,
+    /// Open invoices that wait for their payer's confirmation (invoice id -> what it was for).
+    pending: BTreeMap<String, sca::Pending>,
 }
 
 /// A balance transaction of `amount` euro cents (negative: taken back), named after the object it
@@ -269,6 +292,10 @@ impl FakeStripe {
             "client_reference_id": s.client_reference_id, "metadata": util::ref_meta(&s.metadata_ref),
             "payment_intent": s.payment_intent, "subscription": s.subscription, "customer": s.customer,
             "payment_method_types": [s.method],
+            "payment_method_options": match &s.three_ds {
+                Some(v) => json!({"card": {"request_three_d_secure": v}}),
+                None => json!({}),
+            },
             "url": if hosted && s.status == "open" { json!(format!("{base}/stripe/c/pay/{}", s.id)) } else { Value::Null },
             "client_secret": if hosted { Value::Null } else { json!(s.client_secret) },
             "success_url": s.success_url, "cancel_url": s.cancel_url, "return_url": s.return_url,
@@ -392,6 +419,8 @@ impl FakeStripe {
                 error: None,
                 challenge: None,
                 created: cx.now,
+                setup: false,
+                after: None,
             },
         );
         bound(&mut self.intents);
@@ -457,6 +486,8 @@ impl FakeStripe {
             periods: 0,
             next_at: start + s.trial_days * DAY,
             created: cx.now,
+            card: s.card_kind,
+            set_up: s.card_kind.is_some_and(sca::Kind::sets_up),
         };
         if let Some(session) = self.sessions.get_mut(&s.id) {
             session.status = "complete".into();
@@ -486,6 +517,9 @@ impl FakeStripe {
         if !(sub.status == "active" || sub.status == "trialing") {
             return false;
         }
+        if let Some(charged) = self.renew_sca(cx, &sub) {
+            return charged;
+        }
         if take(&mut cx.switches.return_next_debit) || take(&mut cx.switches.decline_next) {
             let invoice = self.keep_invoice(Self::invoice_json(&sub, 0, "subscription_cycle", None, cx.now));
             cx.emit(event("invoice.payment_failed", invoice, cx.now));
@@ -510,6 +544,8 @@ impl FakeStripe {
                 error: None,
                 challenge: None,
                 created: cx.now,
+                setup: false,
+                after: None,
             },
         );
         bound(&mut self.intents);
@@ -554,9 +590,20 @@ impl FakeStripe {
             };
         }
         let last4: String = number.chars().skip(number.len().saturating_sub(4)).collect();
+        let kind = sca::kind_of(&number);
+        let s = Session { card_kind: kind, ..s };
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.card_kind = kind;
+        }
+        if let Some(pay) = self.sca_challenge(cx, &s, kind) {
+            return pay;
+        }
         if s.mode == "subscription" {
+            // a card that is attached but never charged (`4000000000000341`) starts a plan with a
+            // free first month: its renewals fail
+            let attach_only = matches!(kind, Some(sca::Kind::ChargeFails)) && s.trial_days > 0;
             return match card {
-                Card::Decline(code, _, message) => Pay::Declined {
+                Card::Decline(code, _, message) if !attach_only => Pay::Declined {
                     code: code.into(),
                     message: message.into(),
                 },
@@ -722,6 +769,10 @@ impl FakeStripe {
             },
             None => cx.now + DAY,
         };
+        let three_ds = match sca::requested(&get, &method) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
         let customer = get("customer");
         if let Some(c) = &customer {
             if !self.customers.contains_key(c) {
@@ -755,6 +806,8 @@ impl FakeStripe {
             subscription: None,
             customer,
             presented,
+            three_ds,
+            card_kind: None,
         };
         let j = self.session_json(&s, cx.base);
         if let Some(cs) = client_secret {
@@ -1032,11 +1085,14 @@ impl FakeStripe {
             return Self::closed_page(409);
         };
         let session = self.sessions.get(&i.session).cloned();
-        let pay = if action == "complete" && !then_decline {
+        let pay = if i.setup {
+            self.setup_answered(cx, &i, action == "complete", then_decline)
+        } else if action == "complete" && !then_decline {
             self.succeeded(cx, pi);
             Pay::Paid { last4: String::new() }
         } else if action == "complete" {
-            self.declined(cx, pi, "card_declined", "generic_decline", DECLINED)
+            let (code, decline, message) = i.after.clone().unwrap_or_else(|| ("card_declined".into(), "generic_decline".into(), DECLINED.into()));
+            self.declined(cx, pi, &code, &decline, &message)
         } else {
             if let Some(x) = self.intents.get_mut(pi) {
                 x.challenge = None;
@@ -1391,6 +1447,8 @@ impl FakeProvider for FakeStripe {
             ("GET", ["c", "pay", id, "status"]) => self.status(id),
             ("GET", ["phone", id]) => self.phone_page(id),
             ("POST", ["phone", id]) => self.phone_submit(cx, id, req),
+            ("GET", ["i", invoice]) => self.invoice_page(invoice),
+            ("POST", ["i", invoice]) => self.invoice_submit(cx, invoice, req),
             ("GET", ["3ds", pi]) => self.challenge_page(pi),
             ("POST", ["3ds", pi]) => self.challenge_submit(cx, pi, req),
             ("GET", ["elements"]) => self.elements_info(req),
@@ -1508,7 +1566,12 @@ impl FakeProvider for FakeStripe {
             .values()
             .map(|s| json!({"id": s.id, "status": s.status, "periods": s.periods}))
             .collect();
-        json!({"sessions": sessions, "payment_intents": intents, "subscriptions": subs,
+        let invoices: Vec<Value> = self
+            .invoices
+            .values()
+            .map(|i| json!({"id": i["id"], "status": i["status"], "amount_paid": i["amount_paid"]}))
+            .collect();
+        json!({"sessions": sessions, "payment_intents": intents, "subscriptions": subs, "invoices": invoices,
                "refunds": self.refunds.len(), "disputes": self.disputes.len()})
     }
 }
