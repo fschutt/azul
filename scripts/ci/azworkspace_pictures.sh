@@ -44,6 +44,9 @@ for file in examples/azul-workspace/e2e/*.json; do
 done
 step verdicts python3 scripts/ci/tabs_verdicts.py demo-out/e2e-azworkspace
 
+# 4. the source gates (the transport class of the app's one network client, the strings, the global state)
+step srcgate cargo test -p azul-srcgate --no-fail-fast
+
 echo
 bad=0
 for i in "${!names[@]}"; do
