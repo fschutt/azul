@@ -1685,3 +1685,22 @@ azworkspace-adv-hint-alias-in-the-way = { $name } ist ein Alias für { $target }
 azworkspace-adv-hint-proxied = Cloudflare antwortet für { $name }, nicht Ihr Server. Stellen Sie die Wolke dieser Zeile auf grau (nur DNS).
 azworkspace-adv-hint-quotes = Der Wert von { $name } enthält Anführungszeichen. Ihr Anbieter setzt sie selbst. Entfernen Sie die Anführungszeichen, die Sie eingetippt haben.
 azworkspace-adv-hint-missing-dot = Der Host dieser Zeile braucht einen Punkt am Ende: { $host } Ohne ihn wird die Domain ein zweites Mal angehängt.
+
+# Follow-up lane: "Continue with Cloudflare" (WS-25)
+azworkspace-cfsign-not-set-up = Die Anmeldung mit Cloudflare ist noch nicht eingerichtet. Verwenden Sie stattdessen einen Schlüssel.
+azworkspace-cfsign-setup-invalid = Die Einstellungen der Anmeldung sind nicht gültig: { $field }.
+azworkspace-cfsign-random-failed = Azlin konnte keine sichere Zufallszahl erzeugen. Es wurde nichts gestartet.
+azworkspace-cfsign-redirect = Die Antwort kam nicht zu Azlin zurück. Es wurde nichts angemeldet.
+azworkspace-cfsign-denied = Sie haben bei Cloudflare Nein gesagt. Es wurde nichts angemeldet.
+azworkspace-cfsign-error = Cloudflare hat die Anmeldung gestoppt: { $reason }
+azworkspace-cfsign-state = Die Antwort gehört nicht zu dieser Anmeldung. Es wurde nichts angemeldet. Versuchen Sie es noch einmal.
+azworkspace-cfsign-no-code = Cloudflare hat keinen Code geschickt. Es wurde nichts angemeldet.
+azworkspace-cfsign-code-refused = Cloudflare hat die Anmeldung nicht angenommen. Versuchen Sie es noch einmal.
+azworkspace-cfsign-unreachable = Azlin erreicht Cloudflare nicht. Prüfen Sie Ihre Verbindung und versuchen Sie es noch einmal.
+azworkspace-cfsign-answer-unreadable = Cloudflare hat eine Antwort geschickt, die Azlin nicht lesen kann.
+azworkspace-cfsign-not-signed-in = Sie sind bei Cloudflare nicht angemeldet.
+azworkspace-cfsign-expired = Ihre Anmeldung bei Cloudflare ist abgelaufen. Melden Sie sich neu an.
+azworkspace-cfsign-no-refresh = Cloudflare bietet nicht an, Sie angemeldet zu lassen. Azlin nutzt die Anmeldung nur für diese Sitzung.
+azworkspace-cfsign-keyring = Azlin kann die Anmeldung nicht im Schlüsselspeicher halten.
+azworkspace-cfsign-stored-unreadable = Die gespeicherte Anmeldung bei Cloudflare ist nicht lesbar. Melden Sie sich neu an.
+azworkspace-cfsign-revoke-failed = Azlin konnte Cloudflare nicht bitten, die Anmeldung zu beenden. Versuchen Sie es noch einmal oder entfernen Sie Azlin in Ihrem Cloudflare-Konto.

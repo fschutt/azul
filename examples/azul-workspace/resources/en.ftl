@@ -1685,3 +1685,22 @@ azworkspace-adv-hint-alias-in-the-way = { $name } is an alias of { $target }. An
 azworkspace-adv-hint-proxied = Cloudflare answers for { $name }, not your server. Switch the cloud of this line to grey (DNS only).
 azworkspace-adv-hint-quotes = The value of { $name } has quote marks in it. Your provider adds them by itself. Remove the quote marks you typed.
 azworkspace-adv-hint-missing-dot = The host of this line needs a dot at the end: { $host } Without it, the domain is added a second time.
+
+# Follow-up lane: "Continue with Cloudflare" (WS-25)
+azworkspace-cfsign-not-set-up = Continue with Cloudflare is not set up yet. Use a key instead.
+azworkspace-cfsign-setup-invalid = The sign-in settings are not valid: { $field }.
+azworkspace-cfsign-random-failed = Azlin could not make a safe random number. Nothing was started.
+azworkspace-cfsign-redirect = The answer did not come back to Azlin. Nothing was signed in.
+azworkspace-cfsign-denied = You said no at Cloudflare. Nothing was signed in.
+azworkspace-cfsign-error = Cloudflare stopped the sign-in: { $reason }
+azworkspace-cfsign-state = The answer does not belong to this sign-in. Nothing was signed in. Try again.
+azworkspace-cfsign-no-code = Cloudflare sent no code. Nothing was signed in.
+azworkspace-cfsign-code-refused = Cloudflare did not accept the sign-in. Try again.
+azworkspace-cfsign-unreachable = Azlin cannot reach Cloudflare. Check your connection and try again.
+azworkspace-cfsign-answer-unreadable = Cloudflare sent an answer that Azlin cannot read.
+azworkspace-cfsign-not-signed-in = You are not signed in at Cloudflare.
+azworkspace-cfsign-expired = Your Cloudflare sign-in has ended. Sign in again.
+azworkspace-cfsign-no-refresh = Cloudflare did not offer to keep you signed in. Azlin uses the sign-in for this session only.
+azworkspace-cfsign-keyring = Azlin cannot keep the sign-in in the key store.
+azworkspace-cfsign-stored-unreadable = The saved Cloudflare sign-in cannot be read. Sign in again.
+azworkspace-cfsign-revoke-failed = Azlin could not tell Cloudflare to end the sign-in. Try again, or remove Azlin in your Cloudflare account.

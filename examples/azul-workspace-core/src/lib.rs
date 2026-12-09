@@ -11,6 +11,7 @@
 //! | [`dns_path`] | which way the lines are written (token, provider page, rows) and the calm sentence for the rows |
 //! | [`dns_writer`] | one way to put those records into a zone: Cloudflare, Domain Connect, or rows to copy |
 //! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
+//! | [`cloudflare_signin`] | "Continue with Cloudflare": OAuth with PKCE, the refresh token in the key store, sign-out; dormant until the owner has made the client |
 //! | [`cloudflare_edge`] | the addresses of Cloudflare's own servers, to tell a proxied (orange cloud) answer from a real one |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`presets`] | the table of DNS providers: name servers, sellers, where to click, search pages |
@@ -60,6 +61,7 @@ pub mod advanced;
 pub mod checks;
 pub mod cloudflare;
 pub mod cloudflare_edge;
+pub mod cloudflare_signin;
 pub mod dns;
 pub mod dns_path;
 pub mod dns_records;
