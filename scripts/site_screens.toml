@@ -1143,6 +1143,38 @@ steps = [
   { op = "wait", ms = 800, real = true },
 ]
 
+# The two scenes below follow the scenario files code_nav_definition.json and code_panes.json of the app (examples/azul-code/e2e).
+[[app.scene]]
+platform = "desktop"
+name = "Usages"
+key = "usages"
+alt = "The list of the places where a function is used, in the palette over the code."
+steps = [
+  { op = "azcode_command", command = "open-sample" },
+  { op = "azcode_wait_index" },
+  { op = "azcode_open", key = "src/main.rs" },
+  { op = "wait", ms = 1500, real = true },
+  { op = "azcode_caret", line = 16, column = 43 },
+  { op = "azcode_command", command = "find-usages" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Two panes"
+key = "panes"
+alt = "Two editor panes side by side, each with its own file."
+steps = [
+  { op = "azcode_command", command = "open-sample" },
+  { op = "azcode_wait_index" },
+  { op = "azcode_open", key = "src/main.rs" },
+  { op = "wait", ms = 1500, real = true },
+  { op = "azcode_command", command = "split-right" },
+  { op = "azcode_open", key = "src/lib.rs" },
+  { op = "wait", ms = 800, real = true },
+  { op = "wait_settled" },
+]
+
 # ---------------------------------------------------------------------------------------------------
 [[app]]
 package = "AzReader"
