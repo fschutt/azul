@@ -16,9 +16,6 @@ publish = false
 azul-storage = { path = "../azul-storage" }
 serde_json = "1"
 base64 = "0.22"
-# RSA PKCS#1 v1.5 with SHA-256 (`a=RS256`): the one signature Domain Connect specifies. A
-# compatibility case of the agility rule, named in the README.
-ring = "0.17"
 
 [dev-dependencies]
 # The core crate and the DNS client it uses: the e2e tests run the app's code against the simulators.

@@ -2228,7 +2228,6 @@ dependencies = [
  "azul-workspace-core",
  "base64 0.22.1",
  "microdns 0.2.0",
- "ring",
  "serde_json",
 ]
 

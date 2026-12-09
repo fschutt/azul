@@ -159,6 +159,15 @@ fn values_of(found: &microdns::Lookup, kind: Kind, limits: &Limits) -> Vec<Strin
     values
 }
 
+/// One server of the list: an address with or without a port, or a bracketed IPv6 address.
+fn parse_server(text: &str) -> Option<SocketAddr> {
+    let text = text.trim();
+    microdns::parse_server_address(text).or_else(|| {
+        let inner = text.strip_prefix('[')?.strip_suffix(']')?;
+        inner.parse::<std::net::IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53))
+    })
+}
+
 /// The resolvers of microdns: the public ones by default, or the list the owner of the
 /// workspace names.
 #[derive(Clone, Debug)]
@@ -189,10 +198,11 @@ impl MicroDns {
         MicroDns { servers, ..MicroDns::default() }
     }
 
-    /// The servers as socket addresses; the ones that are no address are left out.
+    /// The servers as socket addresses; the ones that are no address are left out. An IPv6 address
+    /// may be written in brackets with no port (`[::1]`).
     #[must_use]
     pub fn addresses(&self) -> Vec<SocketAddr> {
-        self.servers.iter().filter_map(|server| microdns::parse_server_address(server)).collect()
+        self.servers.iter().filter_map(|server| parse_server(server)).collect()
     }
 
     /// The resolver of microdns for this list of servers.
