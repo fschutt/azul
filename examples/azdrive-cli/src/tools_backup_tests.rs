@@ -761,6 +761,11 @@ fn a_saved_job_runs_the_same_backup() {
     let json = w.run(&["backup", "run", "nightly", "--json"], b"");
     assert_eq!(json.code, 0, "{}", json.stderr);
     assert_eq!(json.json()["set"], "nightly", "the job runs in the mode of the caller");
+    assert!(
+        w.starts().iter().filter(|s| s.program == "gen").all(|s| s.args.is_empty()),
+        "the flags of the caller are not handed to the command of the job: {:?}",
+        w.starts()
+    );
 
     w.clock.advance(30);
     w.program("gen", failing(1, b"x", "gen: broke"));
