@@ -27,6 +27,10 @@
 //! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
 //! - [`algs`]: the algorithm ids and versions of every signature, key and hash the forge writes.
 //!   Nothing here names an algorithm in a stored or wire format; a verifier takes a list.
+//! - [`ops`] and [`fold`]: the "azlin-ops" format, the metadata a repository keeps about its own
+//!   issues and pull requests. An op pack is one canonical CBOR record, written once, with an id
+//!   made by a hash that goes through a seam. [`fold::fold`] reads an issue from a SET of packs, in
+//!   any arrival order: the merge of two sets is their union.
 //!
 //! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
 //! Azlin apps share; nothing in this crate puts one in a log, a panic, a URL or a file, and no
@@ -49,6 +53,7 @@ pub mod cli;
 pub mod credential;
 pub mod diff;
 pub mod error;
+pub mod fold;
 pub mod github;
 pub mod gitconfig;
 pub mod http;
@@ -56,6 +61,7 @@ pub mod limits;
 pub mod link;
 pub mod mapping;
 pub mod model;
+pub mod ops;
 pub mod provider;
 pub mod remote_url;
 pub mod secret;

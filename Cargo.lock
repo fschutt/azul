@@ -1962,6 +1962,7 @@ dependencies = [
 name = "azul-forge"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azul-storage",
  "serde",
  "serde_json",

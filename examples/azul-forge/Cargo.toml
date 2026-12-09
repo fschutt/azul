@@ -18,6 +18,9 @@ publish = false
 # No new crates in the tree: azul-storage (the `Transport` and `KeyringStore` seams, `durable`),
 # serde and serde_json are in Cargo.lock already.
 azul-storage = { path = "../azul-storage" }
+# The ops format (`ops`, `fold`): deterministic CBOR, the one codec of the Azlin formats. Its only
+# dependency (zeroize) is in Cargo.lock already.
+azlin-cbor = { path = "../azlin-cbor" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
