@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     checks::Check,
     dns::normalize_name,
+    groups::Groups,
     dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
     limits::{cap_text, Limits},
     policy::PeerRule,
@@ -471,6 +472,9 @@ pub struct Workspace {
     pub servers: Vec<Server>,
     pub domains: Vec<Domain>,
     pub people: Vec<Person>,
+    /// The groups and who is in them. Old files have none: they get "everyone" only.
+    #[serde(default)]
+    pub groups: Groups,
     pub onboarding: Onboarding,
     /// The next number for an id.
     pub counter: u64,
@@ -484,7 +488,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), onboarding: Onboarding::default(), counter: 1 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), onboarding: Onboarding::default(), counter: 1 }
     }
 }
 
@@ -798,7 +802,11 @@ pub fn load(dir: &Path, limits: &Limits) -> Outcome<Loaded> {
         header.accepted(Kind::File, u8::try_from(FORMAT).unwrap_or(u8::MAX), &[SUITE_PLAIN])?;
     }
     match serde_json::from_value::<Workspace>(value) {
-        Ok(workspace) => Ok(Loaded { workspace, notice: None }),
+        Ok(mut workspace) => {
+            // What was repaired in the groups is said, the first thing only: one notice per load.
+            let notice = workspace.heal_groups(limits).into_iter().next();
+            Ok(Loaded { workspace, notice })
+        }
         Err(_) => aside("azworkspace-model-unreadable"),
     }
 }

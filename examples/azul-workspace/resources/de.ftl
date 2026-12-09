@@ -327,6 +327,98 @@ azworkspace-model-unreadable = Der gespeicherte Arbeitsbereich ließ sich nicht 
 azworkspace-model-too-big = Der gespeicherte Arbeitsbereich in { $path } ist zu groß.
 azworkspace-model-save-failed = Der Arbeitsbereich ließ sich nicht in { $path } speichern.
 
+## Personen und Gruppen
+azworkspace-groups-kind-team = Team
+azworkspace-groups-kind-department = Abteilung
+azworkspace-groups-kind-project = Projekt
+azworkspace-groups-kind-everyone = Alle
+azworkspace-groups-role-member = Mitglied
+azworkspace-groups-role-admin = Admin
+azworkspace-groups-role-owner = Inhaber
+azworkspace-groups-state-active = Aktiv
+azworkspace-groups-state-archived = Archiviert
+azworkspace-groups-act-create = Eine Gruppe darin anlegen
+azworkspace-groups-act-rename = Eine Gruppe umbenennen
+azworkspace-groups-act-move = Eine Gruppe verschieben
+azworkspace-groups-act-archive = Eine Gruppe archivieren oder zurückholen
+azworkspace-groups-act-delete = Eine leere Gruppe löschen
+azworkspace-groups-act-add = Eine Person hinzufügen
+azworkspace-groups-act-remove = Eine Person entfernen
+azworkspace-groups-act-role = Admins und Inhaber bestimmen
+azworkspace-groups-act-policy = Die Regeln strenger machen
+azworkspace-groups-rule-devices = Geräte pro Person
+azworkspace-groups-rule-signin = Dauer einer Anmeldung
+azworkspace-groups-rule-approval = Wer ein neues Gerät freigibt
+azworkspace-groups-rule-sso = Anmeldung über die Firma
+azworkspace-groups-rule-passkey = Wiederherstellung mit Passkey
+azworkspace-groups-rule-audit = Was die Prüfung aufzeichnet
+azworkspace-groups-rule-browser = Geräte im Browser
+azworkspace-groups-rule-sharing = Teilen außerhalb des Arbeitsbereichs
+azworkspace-groups-value-on = An
+azworkspace-groups-value-off = Aus
+azworkspace-groups-value-devices = { $count ->
+    [one] Ein Gerät
+   *[other] { $count } Geräte
+}
+azworkspace-groups-value-hours = { $count ->
+    [one] Eine Stunde
+   *[other] { $count } Stunden
+}
+azworkspace-groups-value-approval-quorum = Das eigene Gerät der Person oder zwei Admins
+azworkspace-groups-value-approval-self = Nur das eigene Gerät der Person
+azworkspace-groups-value-audit-none = Nur das signierte Protokoll der Admin-Änderungen
+azworkspace-groups-value-audit-admin = Aktionen der Admins
+azworkspace-groups-value-audit-summary = Eine Zusammenfassung der Zugriffe
+azworkspace-groups-value-audit-full = Jeder Zugriff
+azworkspace-groups-value-sharing-allowed = Erlaubt
+azworkspace-groups-value-sharing-inside = Nur innerhalb des Arbeitsbereichs
+azworkspace-groups-not-allowed = Deine Rolle erlaubt das hier nicht.
+azworkspace-groups-everyone-fixed = Die Gruppe Alle lässt sich nicht ändern.
+azworkspace-groups-everyone-implied = In Alle sind alle Personen, die keine Gäste sind. Niemand wird hinzugefügt.
+azworkspace-groups-archived = Die Gruppe ist archiviert. Hole sie zuerst zurück.
+azworkspace-groups-parent-kind = Eine Gruppe dieser Art gehört nicht dorthin.
+azworkspace-groups-limit-groups = Ein Arbeitsbereich hält höchstens { $max } Gruppen.
+azworkspace-groups-limit-depth = Gruppen gehen höchstens { $max } Ebenen tief.
+azworkspace-groups-limit-members = Eine Gruppe hält höchstens { $max } Personen.
+azworkspace-groups-limit-person = Eine Person ist in höchstens { $max } Gruppen.
+azworkspace-groups-limit-total = Ein Arbeitsbereich hält höchstens { $max } Mitgliedschaften.
+azworkspace-groups-limit-admins = Eine Gruppe hat höchstens { $max } Admins und Inhaber.
+azworkspace-groups-name-empty = Gib der Gruppe einen Namen.
+azworkspace-groups-name-taken = Eine andere Gruppe hier heißt { $name }.
+azworkspace-groups-cycle = Eine Gruppe kann nicht in sich selbst und nicht in eine Gruppe in ihr.
+azworkspace-groups-move-loosens = Der Umzug würde die Regeln einer Gruppe darin lockern. Das muss ein Admin des Arbeitsbereichs tun.
+azworkspace-groups-move-loosened = Verschoben. { $count } Regeln sind jetzt lockerer.
+azworkspace-groups-not-empty = In der Gruppe sind noch Personen oder Gruppen.
+azworkspace-groups-project-only = Nur ein Projekt hat einen Endtag.
+azworkspace-groups-date-past = Der Tag muss in der Zukunft liegen.
+azworkspace-groups-date-far = Der Tag ist zu weit weg. Die Grenze ist { $days } Tage.
+azworkspace-groups-guest-only-projects = Ein Gast kann nur in einem Projekt sein.
+azworkspace-groups-other-part = Diese Person gehört zu einem anderen Teil der Firma. Frage einen Admin des Arbeitsbereichs.
+azworkspace-groups-not-member = Diese Person ist nicht in der Gruppe.
+azworkspace-groups-policy-loosens = Eine Gruppe kann eine Regel strenger machen, nie lockerer.
+azworkspace-groups-policy-held = Die Regeln von { $name } sind lockerer, als diese Gruppe erlaubt. Es gelten die strengeren.
+azworkspace-groups-policy-range = Der Wert für { $rule } liegt zwischen { $min } und { $max }.
+azworkspace-groups-offboard-stop = Die Anmeldungen der Person beenden.
+azworkspace-groups-offboard-leave = { $count ->
+    [one] Die Person aus einer Gruppe nehmen.
+   *[other] Die Person aus { $count } Gruppen nehmen.
+}
+azworkspace-groups-offboard-handover = { $count ->
+    [one] Eine Gruppe, der sie allein vorsteht, an eine andere Inhaberin oder einen anderen Inhaber geben.
+   *[other] { $count } Gruppen, denen sie allein vorsteht, an andere Inhaber geben.
+}
+azworkspace-groups-offboard-rekey = { $count ->
+    [one] Den Schlüssel einer Gruppe wechseln.
+   *[other] Die Schlüssel von { $count } Gruppen wechseln.
+}
+azworkspace-groups-offboard-keep = Dateien und Mails der Person bleiben, wo sie sind.
+azworkspace-groups-heal-everyone = Die Gruppe Alle war doppelt da. Eine ist geblieben.
+azworkspace-groups-heal-duplicate = Zwei Gruppen hatten dieselbe Kennung. Eine wurde entfernt.
+azworkspace-groups-heal-cap = { $count } Gruppen über der Grenze von { $max } wurden entfernt.
+azworkspace-groups-heal-parent = { $count } Gruppen hatten keine gültige übergeordnete Gruppe. Sie liegen jetzt auf der obersten Ebene.
+azworkspace-groups-heal-members = { $count } Mitgliedschaften von Personen oder Gruppen, die es nicht mehr gibt, wurden entfernt.
+azworkspace-groups-heal-cap-members = { $count } Mitgliedschaften über der Grenze von { $max } wurden entfernt.
+
 ## Probleme der Installation und der Postfächer
 azworkspace-install-blocked = Die Installation kann nicht beginnen. Sehen Sie sich zuerst die Zeile "{ $why }" an.
 azworkspace-install-failed = Der Schritt "{ $step }" endete mit Code { $code }. { $detail }

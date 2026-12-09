@@ -33,6 +33,10 @@
 //! | [`zone_file`] | a pasted BIND zone file, read and never run, and written again for Cloudflare's import |
 //! | [`timing`] | the clock and the waiting behind a seam, and one reading of an ISO date |
 //! | [`registrar`] | the Cloudflare Registrar: check a name, buy it with the user's own account, the intent journal, the receipt |
+//! | [`groups`] | groups and subgroups, who is in them, roles per group, the permission table of groups |
+//! | [`groups_ops`] | the commands that change groups: make, move, archive, add and remove people, offboard |
+//! | [`group_policy`] | the rules a group may make stricter, and what holds for a group in the end |
+//! | [`groups_directory`] | the people and groups as the company directory the other apps read |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -50,6 +54,10 @@ pub mod dns_writer;
 pub mod domain_connect;
 pub mod domain_facts;
 pub mod drift;
+pub mod group_policy;
+pub mod groups;
+pub mod groups_directory;
+pub mod groups_ops;
 pub mod limits;
 pub mod move_dns;
 pub mod policy;
@@ -88,6 +96,8 @@ mod domain_connect_tests;
 mod domain_facts_tests;
 #[cfg(test)]
 mod drift_tests;
+#[cfg(test)]
+mod groups_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]

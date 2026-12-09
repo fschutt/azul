@@ -19,6 +19,8 @@ publish = false
 [dependencies]
 # The transport the app sends its HTTPS calls through (the trait only: no libazul).
 azul-storage = { path = "../azul-storage" }
+# The company directory the other apps read: the workspace's people and groups implement it.
+azul-directory = { path = "../azul-directory" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"

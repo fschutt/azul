@@ -50,6 +50,16 @@ pub struct Limits {
     pub teams: usize,
     /// Permission grants: 20000.
     pub grants: usize,
+    /// Groups, "everyone" included: 2000.
+    pub groups: usize,
+    /// The deepest group tree, in groups above a group: 8.
+    pub group_depth: usize,
+    /// Groups one person may be put into directly: 32.
+    pub groups_per_person: usize,
+    /// Direct memberships in the whole workspace: 50000.
+    pub memberships: usize,
+    /// Admins and owners of one group: 16.
+    pub group_admins: usize,
     /// The saved file of the workspace, in bytes: 16 MiB.
     pub saved_file_bytes: usize,
 }
@@ -77,6 +87,11 @@ impl Default for Limits {
             users: 5000,
             teams: 500,
             grants: 20_000,
+            groups: 2000,
+            group_depth: 8,
+            groups_per_person: 32,
+            memberships: 50_000,
+            group_admins: 16,
             saved_file_bytes: 16 * 1024 * 1024,
         }
     }

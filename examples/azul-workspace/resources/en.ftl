@@ -327,6 +327,98 @@ azworkspace-model-unreadable = The saved workspace could not be read. Nothing wa
 azworkspace-model-too-big = The saved workspace in { $path } is too big.
 azworkspace-model-save-failed = The workspace could not be saved in { $path }.
 
+## People and groups
+azworkspace-groups-kind-team = Team
+azworkspace-groups-kind-department = Department
+azworkspace-groups-kind-project = Project
+azworkspace-groups-kind-everyone = Everyone
+azworkspace-groups-role-member = Member
+azworkspace-groups-role-admin = Admin
+azworkspace-groups-role-owner = Owner
+azworkspace-groups-state-active = Active
+azworkspace-groups-state-archived = Archived
+azworkspace-groups-act-create = Make a group inside
+azworkspace-groups-act-rename = Rename a group
+azworkspace-groups-act-move = Move a group
+azworkspace-groups-act-archive = Archive or restore a group
+azworkspace-groups-act-delete = Delete an empty group
+azworkspace-groups-act-add = Add a person
+azworkspace-groups-act-remove = Remove a person
+azworkspace-groups-act-role = Name admins and owners
+azworkspace-groups-act-policy = Make the rules stricter
+azworkspace-groups-rule-devices = Devices per person
+azworkspace-groups-rule-signin = Length of a sign-in
+azworkspace-groups-rule-approval = Who approves a new device
+azworkspace-groups-rule-sso = Sign in through the company
+azworkspace-groups-rule-passkey = Recovery with a passkey
+azworkspace-groups-rule-audit = What the audit records
+azworkspace-groups-rule-browser = Devices in the browser
+azworkspace-groups-rule-sharing = Sharing outside the workspace
+azworkspace-groups-value-on = On
+azworkspace-groups-value-off = Off
+azworkspace-groups-value-devices = { $count ->
+    [one] One device
+   *[other] { $count } devices
+}
+azworkspace-groups-value-hours = { $count ->
+    [one] One hour
+   *[other] { $count } hours
+}
+azworkspace-groups-value-approval-quorum = The person's own device, or two admins
+azworkspace-groups-value-approval-self = Only the person's own device
+azworkspace-groups-value-audit-none = Only the signed log of admin changes
+azworkspace-groups-value-audit-admin = Admin actions
+azworkspace-groups-value-audit-summary = A summary of accesses
+azworkspace-groups-value-audit-full = Every access
+azworkspace-groups-value-sharing-allowed = Allowed
+azworkspace-groups-value-sharing-inside = Inside the workspace only
+azworkspace-groups-not-allowed = Your role does not allow this here.
+azworkspace-groups-everyone-fixed = The group Everyone cannot be changed.
+azworkspace-groups-everyone-implied = Everyone holds every person who is not a guest. Nobody is added to it.
+azworkspace-groups-archived = The group is archived. Restore it first.
+azworkspace-groups-parent-kind = A group of this kind does not go in there.
+azworkspace-groups-limit-groups = A workspace holds at most { $max } groups.
+azworkspace-groups-limit-depth = Groups go at most { $max } levels deep.
+azworkspace-groups-limit-members = A group holds at most { $max } people.
+azworkspace-groups-limit-person = A person is in at most { $max } groups.
+azworkspace-groups-limit-total = A workspace holds at most { $max } memberships.
+azworkspace-groups-limit-admins = A group has at most { $max } admins and owners.
+azworkspace-groups-name-empty = Give the group a name.
+azworkspace-groups-name-taken = Another group here is called { $name }.
+azworkspace-groups-cycle = A group cannot go into itself or into a group inside it.
+azworkspace-groups-move-loosens = This move would loosen the rules of a group inside. An admin of the workspace has to do it.
+azworkspace-groups-move-loosened = Moved. { $count } rules are looser now.
+azworkspace-groups-not-empty = The group still has people or groups in it.
+azworkspace-groups-project-only = Only a project has an end day.
+azworkspace-groups-date-past = The day has to be in the future.
+azworkspace-groups-date-far = The day is too far away. The limit is { $days } days.
+azworkspace-groups-guest-only-projects = A guest can only be in a project.
+azworkspace-groups-other-part = This person belongs to another part of the company. Ask an admin of the workspace.
+azworkspace-groups-not-member = This person is not in the group.
+azworkspace-groups-policy-loosens = A group can make a rule stricter, never looser.
+azworkspace-groups-policy-held = The rules of { $name } are looser than this group allows. The stricter ones hold.
+azworkspace-groups-policy-range = The value for { $rule } is from { $min } to { $max }.
+azworkspace-groups-offboard-stop = Stop the sign-ins of the person.
+azworkspace-groups-offboard-leave = { $count ->
+    [one] Take the person out of one group.
+   *[other] Take the person out of { $count } groups.
+}
+azworkspace-groups-offboard-handover = { $count ->
+    [one] Give one group they alone own to another owner.
+   *[other] Give { $count } groups they alone own to other owners.
+}
+azworkspace-groups-offboard-rekey = { $count ->
+    [one] Change the key of one group.
+   *[other] Change the keys of { $count } groups.
+}
+azworkspace-groups-offboard-keep = The files and mail of the person stay where they are.
+azworkspace-groups-heal-everyone = The group Everyone was there twice. One is left.
+azworkspace-groups-heal-duplicate = Two groups had the same id. One of them was dropped.
+azworkspace-groups-heal-cap = { $count } groups over the limit of { $max } were dropped.
+azworkspace-groups-heal-parent = { $count } groups had no valid parent. They are on the top level now.
+azworkspace-groups-heal-members = { $count } memberships of people or groups that are gone were dropped.
+azworkspace-groups-heal-cap-members = { $count } memberships over the limit of { $max } were dropped.
+
 ## Problems of the install and of the mailboxes
 azworkspace-install-blocked = The install cannot start. Look at the line "{ $why }" first.
 azworkspace-install-failed = The step "{ $step }" stopped with code { $code }. { $detail }
