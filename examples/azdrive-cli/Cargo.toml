@@ -25,7 +25,7 @@ serde_json = "1"
 # The HTTP client under the drive without libazul: exactly the features azul-bridge builds it with
 # (rustls, the pure-Rust RustCrypto provider, the Mozilla roots), so no crate enters Cargo.lock.
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.0" }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.2" }
 
 [lib]
 name = "azdrive_cli"
