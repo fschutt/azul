@@ -28,8 +28,21 @@ fn page(active: usize) -> StyledDom {
         .with_on_click(RefAny::new(0usize), on_click as TabOnClickCallbackType);
     let content = Dom::create_div().with_css("height: 300px;");
     let mut dom = Dom::create_body().with_child(TabContent::new(content).with_flip_of(&bar).dom());
+    // The arrow of the chip is an icon, and an icon has a glyph and a size once it is resolved. A shell resolves the icons of
+    // the document with the provider of its window before the cascade; this document is styled here, so the same step is here.
+    azul_core::icon::resolve_icons_in_dom(&mut dom, &material_icons(), &azul_css::system::SystemStyle::default());
     let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; }");
     StyledDom::create(&mut dom, css)
+}
+
+/// The provider of the default resolver with the Material Icons font azul embeds, as the shells set it.
+fn material_icons() -> azul_core::icon::SharedIconProvider {
+    let mut provider = crate::icon::create_default_icon_provider();
+    assert!(
+        crate::icon::register_embedded_material_icons(&mut provider, material_icons::FONT),
+        "the embedded Material Icons font parses"
+    );
+    azul_core::icon::SharedIconProvider::from_handle(provider)
 }
 
 fn frame() -> serde_json::Value {
