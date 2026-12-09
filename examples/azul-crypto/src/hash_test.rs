@@ -69,3 +69,31 @@ fn a_digest_is_well_formed_when_its_length_matches() {
     assert!(!Digest { alg: AlgId(77), bytes: vec![0; 65] }.well_formed());
     let _ = decode_hex("00");
 }
+
+#[test]
+fn a_stream_in_pieces_equals_the_hash_of_the_whole_for_every_algorithm() {
+    let data: Vec<u8> = (0..70_000u32).map(|i| (i * 7 + 3) as u8).collect();
+    for alg in [HashAlg::Sha256, HashAlg::Sha384, HashAlg::Sha512, HashAlg::Sha3_512, HashAlg::Blake3] {
+        let mut stream = HashStream::new(alg);
+        for piece in data.chunks(65_536) {
+            stream.update(piece);
+        }
+        assert_eq!(stream.finalize(), hash(alg, &data), "{alg:?}");
+        let mut odd = HashStream::new(alg);
+        for piece in data.chunks(997) {
+            odd.update(piece);
+        }
+        assert_eq!(odd.finalize(), hash(alg, &data), "{alg:?} in odd pieces");
+    }
+}
+
+#[test]
+fn an_empty_stream_is_the_empty_digest_and_a_role_stream_uses_the_role_algorithm() {
+    let empty = HashStream::new(HashAlg::Sha256).finalize();
+    assert_eq!(empty, hash(HashAlg::Sha256, b""));
+    let mut stream = HashStream::for_role(HashRole::Content);
+    stream.update(b"abc");
+    let digest = stream.finalize();
+    assert_eq!(digest.alg, HashAlg::Sha384.id());
+    assert_eq!(digest, hash_role(HashRole::Content, b"abc"));
+}

@@ -170,6 +170,66 @@ pub fn hash_parts(alg: HashAlg, parts: &[&[u8]]) -> Digest {
     Digest { alg: alg.id(), bytes }
 }
 
+/// A hash of data that arrives in pieces: a file read in blocks, a download. The result equals
+/// [`hash`] over the concatenation of the pieces. It holds one block of state, never the data.
+pub struct HashStream {
+    state: StreamState,
+}
+
+enum StreamState {
+    Sha256(sha2::Sha256),
+    Sha384(sha2::Sha384),
+    Sha512(sha2::Sha512),
+    Sha3_512(sha3::Sha3_512),
+    Blake3(Box<blake3::Hasher>),
+}
+
+impl HashStream {
+    /// A new stream for `alg`.
+    #[must_use]
+    pub fn new(alg: HashAlg) -> HashStream {
+        let state = match alg {
+            HashAlg::Sha256 => StreamState::Sha256(sha2::Sha256::new()),
+            HashAlg::Sha384 => StreamState::Sha384(sha2::Sha384::new()),
+            HashAlg::Sha512 => StreamState::Sha512(sha2::Sha512::new()),
+            HashAlg::Sha3_512 => StreamState::Sha3_512(sha3::Sha3_512::new()),
+            HashAlg::Blake3 => StreamState::Blake3(Box::new(blake3::Hasher::new())),
+        };
+        HashStream { state }
+    }
+
+    /// A new stream for the algorithm of `role`.
+    #[must_use]
+    pub fn for_role(role: HashRole) -> HashStream {
+        HashStream::new(role.alg())
+    }
+
+    /// Adds the next piece.
+    pub fn update(&mut self, piece: &[u8]) {
+        match &mut self.state {
+            StreamState::Sha256(h) => h.update(piece),
+            StreamState::Sha384(h) => h.update(piece),
+            StreamState::Sha512(h) => h.update(piece),
+            StreamState::Sha3_512(h) => h.update(piece),
+            StreamState::Blake3(h) => {
+                h.update(piece);
+            }
+        }
+    }
+
+    /// The digest of everything added.
+    #[must_use]
+    pub fn finalize(self) -> Digest {
+        match self.state {
+            StreamState::Sha256(h) => Digest { alg: SHA256, bytes: h.finalize().to_vec() },
+            StreamState::Sha384(h) => Digest { alg: SHA384, bytes: h.finalize().to_vec() },
+            StreamState::Sha512(h) => Digest { alg: SHA512, bytes: h.finalize().to_vec() },
+            StreamState::Sha3_512(h) => Digest { alg: SHA3_512, bytes: h.finalize().to_vec() },
+            StreamState::Blake3(h) => Digest { alg: BLAKE3_256, bytes: h.finalize().as_bytes().to_vec() },
+        }
+    }
+}
+
 /// The digest of `data` for `role`.
 #[must_use]
 pub fn hash_role(role: HashRole, data: &[u8]) -> Digest {
