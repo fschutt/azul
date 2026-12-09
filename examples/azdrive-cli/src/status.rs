@@ -1,11 +1,11 @@
-//! `azdrive-status.json`: what the Mail page shows of the upload. Written after every pass.
+//! `sync-status.json`: what the Mail page shows of the upload. Written after every pass.
 
 use std::{fs, io::Write, path::Path};
 
 use serde::{Deserialize, Serialize};
 
 /// The name of the file in the state folder.
-pub static FILE_NAME: &str = "azdrive-status.json";
+pub static FILE_NAME: &str = "sync-status.json";
 /// The most bytes of a status file that are read.
 pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 

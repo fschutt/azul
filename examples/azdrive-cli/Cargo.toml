@@ -1,19 +1,22 @@
 [package]
 name = "azdrive-cli"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    azdrive: the headless program that runs next to azlin-deliver on the user's own server. It
-    watches the spool folder for sealed mail files, uploads each one to the team drive under
-    .azlin/drop/<name> with azul-storage (resumable, multipart for big files), reads the object
-    back and compares it with its own file, and only then writes the ack that lets azlin-deliver
-    delete the mail. Plain Rust without libazul; the library part is shared with the desktop app.
+    azdrive: the one program that runs on the user's own mail server, with two sides that run as two
+    units under two users. `azdrive deliver` (the azlin-deliver library) reads new mail from
+    Stalwart, seals it and hands it over through a spool folder. `azdrive sync` watches the spool
+    folder, uploads each sealed file to the team drive under .azlin/drop/<name> with azul-storage
+    (resumable, multipart for big files), reads the object back and compares it with its own file,
+    and only then writes the ack that lets the deliver side delete the mail. Plain Rust without
+    libazul; the library part is shared with the desktop app.
 """
 publish = false
 
 [dependencies]
+azlin-deliver = { path = "../azlin-deliver" }
 azlin-drop = { path = "../azlin-drop" }
 azul-storage = { path = "../azul-storage" }
 serde = { version = "1", features = ["derive"] }

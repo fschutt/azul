@@ -1,4 +1,4 @@
-//! `azdrive check`: looks at the link and the credentials (and, with `--online`, at the storage)
+//! `azdrive sync check`: looks at the link and the credentials (and, with `--online`, at the storage)
 //! and says whether the server is as the Workspace app wants it. The output is `KEY=value` lines
 //! that end with `AZ-STATE=unchanged|needed|drift`.
 

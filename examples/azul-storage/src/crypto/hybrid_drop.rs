@@ -1,5 +1,5 @@
-//! Incoming mail from the drive's own mail server: `azlin-deliver` seals each message to the
-//! drive's hybrid drop key (X25519 and ML-KEM-1024, `azlin-drop` suite 5) and `azdrive` uploads it
+//! Incoming mail from the drive's own mail server: `azdrive deliver` seals each message to the
+//! drive's hybrid drop key (X25519 and ML-KEM-1024, `azlin-drop` suite 5) and `azdrive sync` uploads it
 //! to `.azlin/drop/<name>`. A device of the drive opens it here, files it into the encrypted mail
 //! folders and deletes the drop. The server never holds the secret half.
 //!
@@ -8,7 +8,7 @@
 //! each opener leaves the other's alone.
 //!
 //! - The hybrid drop key is one key pair per drive. The public half goes into the server's
-//!   `drive.json` ([`public_record`]); the secret half stays in the bucket sealed under a key
+//!   `drop.json` ([`public_record`]); the secret half stays in the bucket sealed under a key
 //!   derived from the drive key, `.azlin/keys/_drop-hybrid.key` ([`azlin_drop::KeyFile`]). The name
 //!   starts with `_`, which no member id can.
 //! - A drive-key change makes a NEW pair ([`rotate`], a step of `drops::rotate_drop_key`): the old
@@ -195,7 +195,7 @@ pub fn load_previous_keys(
     Ok(keys)
 }
 
-/// The public half of the drive's hybrid drop key as `drive.json` of the mail server holds it;
+/// The public half of the drive's hybrid drop key as `drop.json` of the mail server holds it;
 /// `None` when the drive has none.
 pub fn public_record(
     bucket: &dyn Drive,
@@ -224,7 +224,7 @@ fn new_pair() -> Result<DropSecret, DriveError> {
 
 /// Turns the mail server's drops on for an encrypted drive: the drive's hybrid drop key (the
 /// bucket's, else a new one sealed under `drive_key` into the bucket). Returns its public half for
-/// the server's `drive.json`.
+/// the server's `drop.json`.
 ///
 /// A file that `drive_key` cannot open is never written over: `KeyRefused` for one sealed under
 /// another drive key, `Corrupt` for one that names this key and does not open. A new key is written

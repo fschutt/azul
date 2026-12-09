@@ -1,7 +1,7 @@
-//! The engine: one pass of what `azlin-deliver` does, and the loop around it.
+//! The engine: one pass of what `azdrive deliver` does, and the loop around it.
 //!
-//! A pass reads the rule file and the drive link again, then for each mailbox: reads the acks of
-//! `azdrive` (a message is `verified` only when the ack and the program's own hash of its file
+//! A pass reads the rule file and the drop key file again, then for each mailbox: reads the acks of
+//! the sync side (a message is `verified` only when the ack and the program's own hash of its file
 //! agree), notices new mail, notices old mail when the user chose to copy it, seals what is
 //! noticed, and deletes what is verified when the rule says so and the delay has passed.
 //! Every step is written to the journal before the next one starts, so a crash at any point
@@ -26,7 +26,7 @@ use crate::{
     disk,
     jmap::{self, EmailInfo, Folders, Jmap, JmapConnect, JmapError, When},
     journal::{Event, Item, Journal, Step, DEFAULT_ROTATE_BYTES},
-    link,
+    dropfile,
     rules::{self, mailbox_id, Backlog, Loaded, MailboxRule, Rules},
     spool::Spool,
     status::{self, MailboxStatus, Status},
@@ -58,7 +58,7 @@ pub static HOLD_FILE: &str = "hold";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
     pub rules: PathBuf,
-    pub link: PathBuf,
+    pub drop_file: PathBuf,
     pub spool: PathBuf,
     pub state: PathBuf,
 }
@@ -69,7 +69,7 @@ impl Paths {
     pub fn standard() -> Paths {
         Paths {
             rules: PathBuf::from("/etc/azlin/rules.json"),
-            link: PathBuf::from("/etc/azlin/drive.json"),
+            drop_file: PathBuf::from("/etc/azlin/drop.json"),
             spool: PathBuf::from("/var/lib/azlin/spool"),
             state: PathBuf::from("/var/lib/azlin/state"),
         }
@@ -304,13 +304,13 @@ impl Engine {
     }
 
     fn load_drop(&self) -> Result<DropPublic, String> {
-        let bytes = match read_capped(&self.paths.link, link::MAX_FILE_BYTES) {
+        let bytes = match read_capped(&self.paths.drop_file, dropfile::MAX_FILE_BYTES) {
             Ok(Some(bytes)) => bytes,
-            Ok(None) => return Err("link-missing".to_string()),
-            Err(e) if e == "too-large" => return Err("link-bad:size".to_string()),
-            Err(_) => return Err("link-bad:unreadable".to_string()),
+            Ok(None) => return Err("drop-file-missing".to_string()),
+            Err(e) if e == "too-large" => return Err("drop-file-bad:size".to_string()),
+            Err(_) => return Err("drop-file-bad:unreadable".to_string()),
         };
-        link::load_drop(&bytes)
+        dropfile::load_drop(&bytes)
     }
 
     fn finish_waiting(

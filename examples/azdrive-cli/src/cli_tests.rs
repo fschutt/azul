@@ -54,31 +54,26 @@ impl Setup {
 #[test]
 fn the_arguments_are_read_and_a_mistake_is_a_sentence() {
     let args = |t: &str| t.split_whitespace().map(str::to_string).collect::<Vec<_>>();
-    assert_eq!(parse(&args("version")), Ok(Command::Version));
     let Ok(Command::Check(Flags { online, .. })) = parse(&args("check --online")) else {
         panic!()
     };
     assert!(online);
-    for bad in ["", "frobnicate", "check --link", "check --rules x"] {
+    for bad in ["", "frobnicate", "version", "check --link", "check --rules x"] {
         assert!(parse(&args(bad)).is_err(), "{bad}");
     }
 }
 
 #[test]
-fn version_and_print_unit_say_what_the_install_step_needs() {
+fn version_line_and_print_unit_say_what_the_install_step_needs() {
     let s = setup();
-    let version = s.run("version");
-    assert!(
-        version.stdout.starts_with("azdrive 0.1.0\n") && version.stdout.contains("LINK=1\n"),
-        "{}",
-        version.stdout
-    );
+    assert_eq!(crate::cli::version_lines(), "LINK=1\n");
     let unit = s.run("print-unit");
-    assert_eq!(unit.stdout, crate::units::AZDRIVE);
+    assert_eq!(unit.stdout, crate::units::SYNC);
     assert!(
         unit.stdout
             .contains("ConditionPathExists=/etc/azlin/drive.json")
-            && unit.stdout.contains("ExecStart=/usr/local/bin/azdrive run")
+            && unit.stdout.contains("ExecStart=/usr/local/bin/azdrive sync run\n")
+            && unit.stdout.contains("User=azlin-sync\n")
     );
 }
 
@@ -142,9 +137,8 @@ fn once_uploads_and_exits_by_what_happened_and_status_reads_it_back() {
         "{}",
         status.stdout
     );
-    let both: Value = serde_json::from_str(&s.run("status --json").stdout).unwrap();
-    assert_eq!(both["azdrive"]["acked"], 1);
-    assert!(both["deliver"].is_null());
+    let json: Value = serde_json::from_str(&s.run("status --json").stdout).unwrap();
+    assert_eq!(json["acked"], 1);
     fs::write(
         s.dir.join(&format!("spool/{}.azx", "cd".repeat(16))),
         vec![8u8; 3000],

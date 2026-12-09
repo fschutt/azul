@@ -1,10 +1,11 @@
-# .github/workflows/server-tools.yml: build azlin-deliver and azdrive as static musl binaries and put them on a PRERELEASE.
+# .github/workflows/server-tools.yml: build azdrive as a static musl binary (one file per CPU) and put it on a PRERELEASE.
 #
 #   gh workflow run server-tools.yml --ref master                     a dry run: tests, builds, lists; uploads nothing
 #   gh workflow run server-tools.yml --ref master -f dry_run=false    also uploads them to the prerelease `server-tools-<version>`
 #
-# These are the two programs the AzWorkspace app installs next to Stalwart on the user's mail server (examples/azlin-deliver/CONTRACT.md).
-# The release is its own: a new tag `server-tools-<version>` (the version of the azlin-deliver crate), marked as a prerelease. It is not
+# This is the one program the AzWorkspace app installs next to Stalwart on the user's mail server (examples/azlin-deliver/CONTRACT.md):
+# `azdrive deliver` and `azdrive sync` run from the same file as two units under two users.
+# The release is its own: a new tag `server-tools-<version>` (the version of the azdrive-cli crate), marked as a prerelease. It is not
 # an Azul release, it is never the latest release, and it changes no Azul version. A new version of the programs is a new tag.
 #
 # The run writes `server-binaries.json` (examples/azlin-deliver/build-server-binaries.sh): for every file its https address on that
@@ -80,8 +81,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' examples/azlin-deliver/Cargo.toml | head -1)"
-          case "$version" in *[!0-9.]*|'') echo "::error::no version in examples/azlin-deliver/Cargo.toml"; exit 1;; esac
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' examples/azdrive-cli/Cargo.toml | head -1)"
+          case "$version" in *[!0-9.]*|'') echo "::error::no version in examples/azdrive-cli/Cargo.toml"; exit 1;; esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=server-tools-$version" >> "$GITHUB_OUTPUT"
           echo "the commit: $(git rev-parse HEAD), the release: server-tools-$version"
@@ -93,7 +94,7 @@ jobs:
 
       # A dry run lists the files for the local path mode (no address, `local_path` is the file next to the list); a real run lists
       # their addresses on the release.
-      - name: Build the four static binaries and list them
+      - name: Build the two static binaries and list them
         shell: bash
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -105,6 +106,30 @@ jobs:
           examples/azlin-deliver/build-server-binaries.sh "${args[@]}"
           file server-tools/* | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l server-tools
+
+      # The two units as systemd reads them: the text the program prints, installed on the runner (not started).
+      # `verify` checks the syntax and the paths; `security` scores the sandbox of each unit.
+      - name: The two units, as systemd reads them
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -m 0755 server-tools/azdrive-x86_64-unknown-linux-musl /usr/local/bin/azdrive
+          mkdir -p units
+          /usr/local/bin/azdrive deliver print-unit > units/azlin-deliver.service
+          /usr/local/bin/azdrive sync print-unit > units/azlin-sync.service
+          sudo install -m 0644 units/azlin-deliver.service units/azlin-sync.service /etc/systemd/system/
+          sudo systemctl daemon-reload
+          systemd-analyze --version | head -1
+          systemd-analyze verify /etc/systemd/system/azlin-deliver.service /etc/systemd/system/azlin-sync.service
+          for unit in azlin-deliver azlin-sync; do
+            {
+              echo "#### systemd-analyze security $unit.service"
+              echo '```'
+              systemd-analyze security --no-pager "$unit.service" || true
+              echo '```'
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+          done
 
       - name: No published file changes its hash
         if: ${{ !inputs.dry_run }}
@@ -122,7 +147,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | "\(.name) \(.digest // "")"' > published.txt
           cat published.txt
           bad=0
-          for path in server-tools/azlin-deliver-* server-tools/azdrive-*; do
+          for path in server-tools/azdrive-*; do
             name="$(basename "$path")"
             have="$(awk -v n="$name" '$1 == n { print $2 }' published.txt)"
             want="sha256:$(sha256sum "$path" | awk '{ print $1 }')"
@@ -132,7 +157,7 @@ jobs:
             fi
           done
           if [ "$bad" = 1 ] && [ "$REPLACE" != true ]; then
-            echo "::error::a file of $TAG would change its hash: raise the version of azlin-deliver, or run with replace=true"
+            echo "::error::a file of $TAG would change its hash: raise the version of azdrive-cli, or run with replace=true"
             exit 1
           fi
 
@@ -146,8 +171,8 @@ jobs:
         run: |
           set -euo pipefail
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$(git rev-parse HEAD)" \
-            --title "Azlin server tools $VERSION" \
-            --notes "Static musl builds of azlin-deliver and azdrive for the mail server of a team drive. They are installed by the AzWorkspace app, which pins the sha256 of every file (server-binaries.json is the list). This is not an Azul release."
+            --title "Azlin server tools $VERSION (azdrive)" \
+            --notes "Static musl builds of azdrive, the one program on the mail server of a team drive (azdrive deliver and azdrive sync run from it as two units). The AzWorkspace app installs it and pins the sha256 of every file (server-binaries.json is the list). This is not an Azul release."
           # staged under a name of their own and swapped after (never `gh release upload --clobber`: scripts/ci/release_upload.py)
           python3 scripts/ci/release_upload.py --repo "$GITHUB_REPOSITORY" --tag "$TAG" --dir server-tools | tee -a "$GITHUB_STEP_SUMMARY"
 

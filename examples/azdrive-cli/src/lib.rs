@@ -1,23 +1,27 @@
-//! `azdrive`: the headless program next to `azlin-deliver` on the user's server.
+//! `azdrive`: the one program of the user's own mail server, with two sides (`azdrive deliver` and
+//! `azdrive sync`, see [`app`]). This crate is the sync side and the program's entry; the deliver
+//! side is the library of `azlin-deliver`.
 //!
-//! It watches the spool folder for sealed mail files (`<name>.azx`), uploads each to the team
+//! The sync side watches the spool folder for sealed mail files (`<name>.azx`), uploads each to the team
 //! drive under `.azlin/drop/<name>` with azul-storage (a big file in resumable parts), reads the
 //! object back and compares it byte for byte with its own file, and only then writes
-//! `<name>.ack`, the file that lets `azlin-deliver` delete the mail from Stalwart. It never
+//! `<name>.ack`, the file that lets the deliver side delete the mail from Stalwart. It never
 //! deletes a sealed file and never opens one: it holds no key.
 //!
 //! | module | what it holds |
 //! |---|---|
+//! | [`app`] | the program: `deliver`, `sync` and `version`, and which side runs |
 //! | [`link`] | `/etc/azlin/drive.json`: the endpoint, the bucket, the credentials |
 //! | [`transport`] | the HTTP client under the drive (ureq, rustls, no libazul) |
 //! | [`upload`] | one pass: upload, read back, ack, notes, backoff |
-//! | [`status`] | `azdrive-status.json` |
-//! | [`check`] | `azdrive check` |
-//! | [`cli`] | the commands and their output |
+//! | [`status`] | `sync-status.json` |
+//! | [`check`] | `azdrive sync check` |
+//! | [`cli`] | the commands of the sync side and their output |
 //! | [`units`] | the text of the systemd unit |
 //!
 //! No global state: the clock and the opener of the drive are handed in.
 
+pub mod app;
 pub mod check;
 pub mod cli;
 pub mod link;
@@ -27,6 +31,8 @@ pub mod transport;
 pub mod units;
 pub mod upload;
 
+#[cfg(test)]
+mod app_tests;
 #[cfg(test)]
 mod cli_tests;
 #[cfg(test)]

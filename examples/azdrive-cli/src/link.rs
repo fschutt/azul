@@ -1,5 +1,6 @@
 //! `/etc/azlin/drive.json`: where the team drive is and how this server signs in. The `drop`
-//! member (the public drop key) is `azlin-deliver`'s and is not read here.
+//! member (the public drop key) is not in this file: it is `drop.json`, which the deliver side
+//! reads. This file holds the credentials, so the deliver side cannot read it.
 
 use std::{fs, io::Read, path::Path};
 

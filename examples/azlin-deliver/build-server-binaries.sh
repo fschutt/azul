@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds azlin-deliver and azdrive as static musl binaries for both server CPUs and writes the list
+# Builds azdrive (the one program of the mail server: `azdrive deliver` and `azdrive sync`) as a static musl binary for both server CPUs and writes the list
 # of them (server-binaries.json) that the AzWorkspace app pins.
 #
 #   examples/azlin-deliver/build-server-binaries.sh <out-dir> [<base-url>]
@@ -8,7 +8,7 @@
 # for aarch64 the cross linker gcc-aarch64-linux-gnu (a Linux runner: apt-get install musl-tools
 # gcc-aarch64-linux-gnu). Both programs are plain Rust without a C dependency.
 #
-# <out-dir> gets `<name>-<target>` for every program and CPU, and server-binaries.json. With a
+# <out-dir> gets `azdrive-<target>` for every CPU, and server-binaries.json. With a
 # <base-url> every entry has the address `<base-url>/<name>-<target>` and `published` is true.
 # Without one `url` stays empty, `published` is false, and every entry has `local_path`, the
 # name of its file in <out-dir> (the local path mode of CONTRACT.md section 9: the app reads the file
@@ -18,7 +18,7 @@ set -euo pipefail
 out="${1:?usage: build-server-binaries.sh <out-dir> [<base-url>]}"
 base="${2:-}"
 targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl)
-programs=(azlin-deliver azdrive)
+programs=(azdrive)
 mkdir -p "$out"
 
 # No debug information and no symbols: the file is what a server downloads.
@@ -27,7 +27,7 @@ export CARGO_PROFILE_RELEASE_STRIP=symbols
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER:-aarch64-linux-gnu-gcc}"
 
 for target in "${targets[@]}"; do
-  cargo build --release --target "$target" -p azlin-deliver -p azdrive-cli
+  cargo build --release --target "$target" -p azdrive-cli
   for program in "${programs[@]}"; do
     cp "target/$target/release/$program" "$out/$program-$target"
   done
@@ -40,12 +40,10 @@ import hashlib, json, os, sys, re
 out, base, commit = sys.argv[1], sys.argv[2], sys.argv[3]
 def crate_version(path):
     return re.search(r'^version = "([^"]+)"', open(path).read(), re.M).group(1)
-version = crate_version("examples/azlin-deliver/Cargo.toml")
-if crate_version("examples/azdrive-cli/Cargo.toml") != version:
-    sys.exit("azlin-deliver and azdrive-cli have different versions: the list has one version for both")
+version = crate_version("examples/azdrive-cli/Cargo.toml")
 entries = []
 for target in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
-    for name in ("azlin-deliver", "azdrive"):
+    for name in ("azdrive",):
         path = os.path.join(out, f"{name}-{target}")
         data = open(path, "rb").read()
         entry = {

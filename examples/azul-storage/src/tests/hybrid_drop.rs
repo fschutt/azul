@@ -32,7 +32,7 @@ fn permit(bucket: &dyn Drive, key: &DriveKey) -> Permit {
         .expect("the permit of a device that holds the key")
 }
 
-/// What `azlin-deliver` does: a message sealed to the drive's public record, for the object `name`.
+/// What `azdrive deliver` does: a message sealed to the drive's public record, for the object `name`.
 fn sealed_for(
     record: &DropPublicRecord,
     name: &str,

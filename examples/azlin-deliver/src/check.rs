@@ -1,4 +1,4 @@
-//! `azlin-deliver check`: looks at the files (and, with `--online`, at Stalwart) and says whether
+//! `azdrive deliver check`: looks at the files (and, with `--online`, at Stalwart) and says whether
 //! the server is as the Workspace app wants it. The output is `KEY=value` lines that end with
 //! `AZ-STATE=unchanged|needed|drift`.
 
@@ -7,7 +7,7 @@ use std::path::Path;
 use crate::{
     engine::{read_password, Paths},
     jmap::JmapConnect,
-    link,
+    dropfile,
     rules::{self, mailbox_id, Rules},
     spool::Spool,
 };
@@ -29,7 +29,7 @@ pub struct CheckReport {
     pub state: CheckState,
     /// The lines before the verdict.
     pub info: Vec<String>,
-    /// Files that are not there (`rules-missing`, `link-missing`).
+    /// Files that are not there (`rules-missing`, `drop-file-missing`).
     pub missing: Vec<String>,
     /// Every problem, as a stable code.
     pub drift: Vec<String>,
@@ -112,11 +112,11 @@ pub fn check(paths: &Paths, online: Option<&dyn JmapConnect>, free: Option<u64>)
             Err(code) => drift.push(code),
         },
     }
-    match read(&paths.link, link::MAX_FILE_BYTES) {
-        Ok(None) => missing.push("link-missing".to_string()),
-        Err(e) if e == "too-large" => drift.push("link-bad:size".to_string()),
-        Err(_) => drift.push("link-bad:unreadable".to_string()),
-        Ok(Some(bytes)) => match link::load_drop(&bytes) {
+    match read(&paths.drop_file, dropfile::MAX_FILE_BYTES) {
+        Ok(None) => missing.push("drop-file-missing".to_string()),
+        Err(e) if e == "too-large" => drift.push("drop-file-bad:size".to_string()),
+        Err(_) => drift.push("drop-file-bad:unreadable".to_string()),
+        Ok(Some(bytes)) => match dropfile::load_drop(&bytes) {
             Ok(drop) => {
                 info.push(format!("DROP_SUITE={}", drop.suite()));
                 info.push(format!("DROP_KEY_ID={}", drop.key_id_hex()));

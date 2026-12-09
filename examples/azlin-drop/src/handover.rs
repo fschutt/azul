@@ -1,7 +1,7 @@
 //! The files two programs pass to each other, and the record that names a drive's public drop key.
 //!
-//! `azlin-deliver` writes `<name>.azx` into the spool. `azdrive` uploads it to `.azlin/drop/<name>`,
-//! reads it back and writes `<name>.ack` (or `<name>.err`). `azlin-deliver` reads the ack, compares
+//! The deliver side (`azdrive deliver`) writes `<name>.azx` into the spool. The sync side (`azdrive sync`) uploads it to `.azlin/drop/<name>`,
+//! reads it back and writes `<name>.ack` (or `<name>.err`). The deliver side reads the ack, compares
 //! it with its own file and only then removes both.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -103,7 +103,7 @@ pub fn name_of_sealed(file_name: &str) -> Option<&str> {
     valid_name(stem).then_some(stem)
 }
 
-/// What `azdrive` writes when an upload is read back and matches.
+/// What the sync side writes when an upload is read back and matches.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ack {
     /// The object key it was uploaded to.
@@ -154,7 +154,7 @@ impl Ack {
     }
 }
 
-/// What `azdrive` writes when a file is not done: a stable code, when, how many tries.
+/// What the sync side writes when a file is not done: a stable code, when, how many tries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrNote {
     pub code: String,
@@ -182,8 +182,8 @@ impl ErrNote {
     }
 }
 
-/// The `drop` member of the drive link: the drive's public drop key as it is written in
-/// `drive.json`.
+/// The `drop` member of the drop file: the drive's public drop key as it is written in
+/// `/etc/azlin/drop.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropPublicRecord {
     pub suite: u16,

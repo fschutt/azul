@@ -1,5 +1,5 @@
-//! The spool folder: where sealed messages wait for `azdrive`. `azlin-deliver` writes `<name>.azx`
-//! (a temp file, flushed, then renamed, so `azdrive` never sees half a file), reads `<name>.ack` and
+//! The spool folder: where sealed messages wait for the sync side. The deliver side writes `<name>.azx`
+//! (a temp file, flushed, then renamed, so the sync side never sees half a file), reads `<name>.ack` and
 //! removes what is done.
 
 use std::{
@@ -51,19 +51,24 @@ impl Spool {
         &self.dir
     }
 
-    /// Makes the folder (private to its owner) if it is not there.
+    /// Makes the folder if it is not there. The install step makes it for the two sides (owner the
+    /// deliver user, group `azlin`, mode 2770); a folder that is there is left as it is. One that
+    /// this program makes (a test, a first start without the install step) is private to its owner
+    /// and the group.
     ///
     /// # Errors
     ///
     /// The reason it cannot be made.
     pub fn ensure(&self) -> Result<(), String> {
+        let existed = self.dir.is_dir();
         fs::create_dir_all(&self.dir).map_err(|e| text(&e))?;
         #[cfg(unix)]
-        {
+        if !existed {
             use std::os::unix::fs::PermissionsExt;
-            // The folder may belong to someone else (a test, a shared mount): that is not an error.
-            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700));
+            let _ = fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o770));
         }
+        #[cfg(not(unix))]
+        let _ = existed;
         Ok(())
     }
 
@@ -81,7 +86,8 @@ impl Spool {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
+                // The sync side (another user in the group `azlin`) reads it; nobody else.
+                options.mode(0o640);
             }
             let mut file = options.open(&temp)?;
             file.write_all(bytes)?;
@@ -148,7 +154,7 @@ impl Spool {
         }
     }
 
-    /// Removes the ack of `name` (so `azdrive` uploads and checks it again).
+    /// Removes the ack of `name` (so the sync side uploads and checks it again).
     pub fn remove_ack(&self, name: &str) {
         let _ = fs::remove_file(self.dir.join(ack_file(name)));
     }

@@ -1,13 +1,14 @@
-//! The commands of `azdrive` and what they print. `main.rs` only calls [`parse`], [`execute`] and
-//! [`run_forever`], so tests run the same code against a stand-in for the storage.
+//! The commands of `azdrive sync` and what they print. The program hands the arguments after `sync`
+//! to [`parse`], then calls [`execute`] or [`run_forever`], so tests run the same code against a
+//! stand-in for the storage.
 //!
 //! Output is `KEY=value` lines on stdout; the Workspace app maps the codes to its own words.
 //! Exit codes: 0 done, 1 failed while running, 2 a file is missing or refused, 64 usage, 75 the
 //! storage did not answer.
 
-use std::{fs, path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::Duration};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::{
     check::check,
@@ -18,8 +19,6 @@ use crate::{
     upload::{Opener, PassReport, Paths, S3Opener, Uploader},
 };
 
-/// The program's version line.
-pub static VERSION: &str = "azdrive 0.1.0";
 
 /// What a command is given.
 pub struct Parts {
@@ -76,10 +75,9 @@ pub enum Command {
     Check(Flags),
     Status(Flags),
     PrintUnit,
-    Version,
 }
 
-const USAGE: &str = "usage: azdrive run|once|check|status|print-unit|version [--link F] [--spool D] [--state D] [--online] [--json]";
+const USAGE: &str = "usage: azdrive sync run|once|check|status|print-unit [--link F] [--spool D] [--state D] [--online] [--json]";
 
 /// Reads the arguments (without the program name).
 ///
@@ -113,9 +111,14 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "check" => Ok(Command::Check(flags)),
         "status" => Ok(Command::Status(flags)),
         "print-unit" => Ok(Command::PrintUnit),
-        "version" => Ok(Command::Version),
         other => Err(format!("unknown command {other}. {USAGE}")),
     }
+}
+
+/// The line of `azdrive version` that belongs to the sync side: the version of the drive link file.
+#[must_use]
+pub fn version_lines() -> String {
+    format!("LINK={LINK_VERSION}\n")
 }
 
 fn out(code: i32, stdout: String) -> Output {
@@ -180,22 +183,21 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
             out(report.exit_code(), report.text())
         }
         Command::Status(flags) => status_output(flags),
-        Command::PrintUnit => out(0, units::AZDRIVE.to_string()),
-        Command::Version => out(0, format!("{VERSION}\nLINK={LINK_VERSION}\n")),
+        Command::PrintUnit => out(0, units::SYNC.to_string()),
     }
 }
 
 fn status_output(flags: &Flags) -> Output {
     let paths = flags.paths();
-    let azdrive = status::read(&paths.state);
+    let sync = status::read(&paths.state);
     if flags.json {
-        let deliver: Option<Value> = fs::read(paths.state.join("deliver-status.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
-        let value = json!({ "deliver": deliver, "azdrive": azdrive.as_ref().and_then(|s| serde_json::to_value(s).ok()) });
+        let value = sync
+            .as_ref()
+            .and_then(|s| serde_json::to_value(s).ok())
+            .unwrap_or(Value::Null);
         return out(0, format!("{value}\n"));
     }
-    let Some(status) = azdrive else {
+    let Some(status) = sync else {
         return out(0, "STATE=none\n".to_string());
     };
     out(0, status_lines(&status))
@@ -250,10 +252,10 @@ pub fn run_forever(flags: &Flags, parts: Parts) -> i32 {
         now.dedup();
         if now != last {
             if now.is_empty() {
-                eprintln!("azdrive: all well");
+                eprintln!("azdrive sync: all well");
             }
             for code in &now {
-                eprintln!("azdrive: problem {code}");
+                eprintln!("azdrive sync: problem {code}");
             }
             last = now;
         }

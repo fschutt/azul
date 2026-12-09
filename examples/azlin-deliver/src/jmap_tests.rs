@@ -212,7 +212,7 @@ fn the_engine_runs_end_to_end_over_the_http_client() {
     let dir = TestDir::new("jmap-engine");
     let paths = Paths {
         rules: dir.join("rules.json"),
-        link: dir.join("drive.json"),
+        drop_file: dir.join("drop.json"),
         spool: dir.join("spool"),
         state: dir.join("state"),
     };
@@ -230,7 +230,7 @@ fn the_engine_runs_end_to_end_over_the_http_client() {
     fs::write(&paths.rules, rules.to_json()).unwrap();
     let (secret, public) = DropSecret::generate(&mut Seeded::new(b"drive")).unwrap();
     fs::write(
-        &paths.link,
+        &paths.drop_file,
         json!({ "version": 1, "drop": DropPublicRecord::of(&public) }).to_string(),
     )
     .unwrap();

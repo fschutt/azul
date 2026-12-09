@@ -1,4 +1,4 @@
-//! The part of JMAP (RFC 8620 and 8621) that `azlin-deliver` needs, behind a trait so the engine
+//! The part of JMAP (RFC 8620 and 8621) that `azdrive deliver` needs, behind a trait so the engine
 //! runs against a stand-in. [`HttpJmap`] speaks it to Stalwart on this computer.
 //!
 //! Stalwart is the source of truth: the program reads, and only destroys a message when the rules

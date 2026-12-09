@@ -1300,8 +1300,9 @@ dependencies = [
 
 [[package]]
 name = "azdrive-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "azlin-deliver",
  "azlin-drop",
  "azul-storage",
  "rustls-rustcrypto-azul",
@@ -1380,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "azlin-deliver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "azlin-drop",
  "base64 0.22.1",

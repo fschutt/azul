@@ -1,54 +1,81 @@
-# azlin-deliver and azdrive: the contract
+# azdrive: the contract
 
-Two plain Rust programs (no libazul, static musl on Linux) that run next to Stalwart on the user's server.
-`azlin-deliver` reads new mail from Stalwart over JMAP and seals each message. `azdrive` uploads the sealed files to the team drive and reads them back.
-Crates: `examples/azlin-drop` (the sealed file), `examples/azlin-deliver` (lib + bin `azlin-deliver`), `examples/azdrive-cli` (lib + bin `azdrive`).
-Written 2026-12-09. Everything here is agreed with the backend lane before code (`Deliver`, `Drive`, `SyncRule` steps of brief section 9.8).
+One plain Rust program (no libazul, static musl on Linux) runs on the user's own mail server next to Stalwart. It is ONE file, `/usr/local/bin/azdrive`, with two sides that run as two systemd units under two users:
+
+- `azdrive deliver` (the unit `azlin-deliver.service`, the user `azlin-deliver`) reads new mail from Stalwart over JMAP and seals each message. It sees the plain mail and holds the Stalwart passwords. It holds no storage credential and cannot reach the network (`IPAddressDeny=any`, `IPAddressAllow=localhost`), although the TLS code of the other side is linked into the file.
+- `azdrive sync` (the unit `azlin-sync.service`, the user `azlin-sync`) uploads the sealed files to the team drive and reads them back. It holds the storage credentials and sees only sealed bytes. It cannot read the Stalwart passwords, the rule file or the journal.
+
+The separation that matters is the privilege, and it is made by the two units and their users, not by two files. One file costs one download, one checksum and one install step, and the two sides of the hand-over cannot be of different versions.
+
+Crates: `examples/azlin-drop` (the sealed file), `examples/azlin-deliver` (a library: the deliver side), `examples/azdrive-cli` (the library of the sync side and the one `[[bin]]`, `azdrive`). There is no other entry and no alias: `azdrive` is the only name of the program.
+Written 2026-12-09, changed the same day to one program. Everything here is agreed with the backend lane before code (`Deliver`, `Drive`, `SyncRule` steps of brief section 9.8).
 
 ## 1. What the install step puts on the server
 
 | What | Where | Owner and mode |
 |---|---|---|
-| the two programs | `/usr/local/bin/azlin-deliver`, `/usr/local/bin/azdrive` | root, 0755 |
-| two units, installed, not started | `/etc/systemd/system/azlin-deliver.service`, `azdrive.service` | root, 0644 |
-| the user | system user and group `azlin`, no login | |
-| the folders | `/etc/azlin` (0700), `/var/lib/azlin/spool` (0700), `/var/lib/azlin/state` (0700) | `azlin` |
-| the mailbox secrets | `/etc/azlin/mailboxes/<address>.secret` (the `Mailbox` step) | `azlin`, 0600 |
-| the drive link | `/etc/azlin/drive.json` (the `Drive` step) | `azlin`, 0600 |
-| the rule file | `/etc/azlin/rules.json` (the `SyncRule` step) | `azlin`, 0600 |
+| the program | `/usr/local/bin/azdrive` | root, 0755 |
+| two units, installed, not started | `/etc/systemd/system/azlin-deliver.service`, `azlin-sync.service` | root, 0644 |
+| the users | system users `azlin-deliver` and `azlin-sync`, no login, and the group `azlin` that both are members of | |
+| the folders | `/etc/azlin` (0755, root), `/etc/azlin/mailboxes` (0700, `azlin-deliver`), `/var/lib/azlin` (0755, root), `/var/lib/azlin/spool` (2770, `azlin-deliver:azlin`), `/var/lib/azlin/state` (0700, `azlin-deliver`), `/var/lib/azlin/sync` (0700, `azlin-sync`) | |
+| the mailbox secrets | `/etc/azlin/mailboxes/<address>.secret` (the `Mailbox` step) | `azlin-deliver`, 0600 |
+| the rule file | `/etc/azlin/rules.json` (the `SyncRule` step) | `azlin-deliver`, 0600 |
+| the drop key file | `/etc/azlin/drop.json` (the `Drive` step): the drive's PUBLIC drop key | `azlin-deliver`, 0600 |
+| the drive link | `/etc/azlin/drive.json` (the `Drive` step): endpoint, bucket and storage credentials | `azlin-sync`, 0600 |
+| the credentials file | `/etc/azlin/drive.credentials.json` (the `Drive` step, when the link names one) | `azlin-sync`, 0600 |
 
-The text of each unit is `azlin-deliver print-unit` and `azdrive print-unit` (and `azlin_deliver::units::DELIVER`, `azdrive_cli::units::AZDRIVE` in Rust). The `Deliver` check compares the file with that text.
-Both units carry `ConditionPathExists=/etc/azlin/drive.json`, so a server without storage never starts them. Without storage the two programs are installed and nothing runs.
+The text of each unit is `azdrive deliver print-unit` and `azdrive sync print-unit` (and `azlin_deliver::units::DELIVER`, `azdrive_cli::units::SYNC` in Rust). The `Deliver` check compares the file with that text.
+`azlin-deliver.service` starts only when `/etc/azlin/drop.json` is there, `azlin-sync.service` only when `/etc/azlin/drive.json` is there. The `Drive` step writes both files together, so a server without storage never starts either unit. Without storage the program and the units are installed and nothing runs.
 Every flag below has a default that is the path in this table; tests pass their own.
+
+The sandbox of the two units (the units say it; a test in `azdrive-cli` pins the words):
+
+| | `azlin-deliver.service` | `azlin-sync.service` |
+|---|---|---|
+| user | `azlin-deliver`, group `azlin-deliver`, supplementary group `azlin` | `azlin-sync`, group `azlin-sync`, supplementary group `azlin` |
+| network | `IPAddressDeny=any`, `IPAddressAllow=localhost`, `RestrictAddressFamilies=AF_INET AF_INET6` | `RestrictAddressFamilies=AF_INET AF_INET6` (the storage) |
+| writes | `/var/lib/azlin/spool`, `/var/lib/azlin/state` | `/var/lib/azlin/spool`, `/var/lib/azlin/sync` |
+| cannot see | `/etc/azlin/drive.json`, `/etc/azlin/drive.credentials.json`, `/var/lib/azlin/sync` (`InaccessiblePaths`) | `/etc/azlin/mailboxes`, `/etc/azlin/rules.json`, `/var/lib/azlin/state`, and the data of Stalwart if it is in `/var/lib/stalwart-mail` or `/opt/stalwart-mail` |
+| both | `NoNewPrivileges`, empty `CapabilityBoundingSet` and `AmbientCapabilities`, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, the `ProtectKernel*`, `ProtectControlGroups`, `ProtectClock`, `RestrictNamespaces`, `RestrictSUIDSGID`, `LockPersonality`, `UMask=0027`, `/etc/azlin` read-only | |
+
+The CI job `server-tools` prints `systemd-analyze security` for both unit files (its summary shows the exposure level). The units are not started there.
 
 ## 2. Commands, output, exit codes
 
 ```text
-azlin-deliver run | once      [--rules F] [--link F] [--spool D] [--state D]     run forever / one pass
-azlin-deliver check           [--rules F] [--link F] [--online]                   look at the files (and, online, at Stalwart)
-azlin-deliver status          [--state D] [--json]                                 counts, as the Mail page shows them
-azlin-deliver journal         [--state D] [--tail N] [--all]                       the log lines (default the last 50)
-azlin-deliver backlog         [--rules F] [--mailbox ADDRESS]                      what is on the server now (JSON line)
-azlin-deliver hold | release  [--state D] [--mailbox ADDRESS]                      "Stop deleting" and back
-azlin-deliver print-unit | version
+azdrive deliver run | once      [--rules F] [--drop F] [--spool D] [--state D]     run forever / one pass
+azdrive deliver check           [--rules F] [--drop F] [--online]                  look at the files (and, online, at Stalwart)
+azdrive deliver status          [--state D] [--json]                               counts, as the Mail page shows them
+azdrive deliver journal         [--state D] [--tail N] [--all]                     the log lines (default the last 50)
+azdrive deliver backlog         [--rules F] [--mailbox ADDRESS]                    what is on the server now (JSON line)
+azdrive deliver hold | release  [--state D] [--mailbox ADDRESS]                    "Stop deleting" and back
+azdrive deliver print-unit
 
-azdrive run | once            [--link F] [--spool D] [--state D]
-azdrive check                 [--link F] [--online]
-azdrive status                [--state D] [--json]
-azdrive print-unit | version
+azdrive sync run | once         [--link F] [--spool D] [--state D]
+azdrive sync check              [--link F] [--online]
+azdrive sync status             [--state D] [--json]
+azdrive sync print-unit
+
+azdrive version
 ```
 
-- Output is `KEY=value` lines on stdout. Diagnostics for an operator go to stderr as `azdrive: <sentence>`. The app never shows stderr: it maps `AZ-ERROR` codes to its own words.
-- `version` prints `azlin-deliver 0.1.0` (first line) and `SUITES=5` `RULES=1`. `azdrive version` prints `azdrive 0.1.0` and `LINK=1`.
+- Output is `KEY=value` lines on stdout. Diagnostics for an operator go to stderr as `azdrive deliver: <sentence>` or `azdrive sync: <sentence>`. The app never shows stderr: it maps `AZ-ERROR` codes to its own words.
+- `azdrive version` prints `azdrive 0.2.0` (first line), then `SUITES=5`, `RULES=1`, `DROP_FILE=1` (the deliver side) and `LINK=1` (the sync side). The first line carries the version of the one file; the app compares it with the pinned one.
+- `status --json` prints the status object of that side (`null` before the first pass). The app asks both sides.
 - Exit: `0` done. `1` failed while running. `2` a file is refused (nothing changed). `64` usage. `75` try later (the storage or Stalwart did not answer; `once` only).
 - `run` never exits because a file is missing or refused. The units start before `rules.json` exists, so waiting is the normal first minute: the status says `waiting` and the code, and the program looks again after the poll time (20 seconds).
-- `once` prints `NOTICED SEALED VERIFIED DELETED SKIPPED` (`azdrive`: `UPLOADED ACKED FAILED`) and then `AZ-WAITING=<code>` or one `AZ-ERROR=<code>` per problem.
+- `once` prints `NOTICED SEALED VERIFIED DELETED SKIPPED` for `deliver` and `UPLOADED ACKED FAILED` for `sync`, and then `AZ-WAITING=<code>` or one `AZ-ERROR=<code>` per problem.
 - `status` prints `STATE=none` before the first pass. The keys of a mailbox are `MBX.<mbx8>.<KEY>`.
 - `check` ends with one of `AZ-STATE=unchanged` (files valid, and with `--online` everything answers), `AZ-STATE=needed` (the file is not there) or `AZ-STATE=drift` followed by one `AZ-DRIFT=<code>` line per problem. Exit `0` for `unchanged`, `2` otherwise.
 - `check` prints `AZ-MISSING=<code>` for every file that is not there yet, then the verdict. A file that is there and wrong is `drift`, even when another file is missing.
-- Codes (stable, the app owns the words). Files: `rules-missing`, `rules-too-big`, `rules-bad:<field>`, `link-missing`, `link-bad:<field>`, `drop-suite-unknown:<n>`, `drop-key-bad`, `delete-without-rule`, `credentials-missing`, `credentials-expired`. Stalwart: `jmap-down:<mbx>`, `jmap-denied:<mbx>`, `jmap-refused:<mbx>:<type>`, `jmap-protocol:<why>:<mbx>`, `password-missing:<mbx>`, `password-bad:<mbx>`. Storage: `storage-down`, `storage-denied`, `storage-full`, `storage-readonly`, `clock-skew`. Files of the spool: `readback-mismatch`, `readback-size`, `file-too-large`, `file-empty`, `spool-read`, `spool-write`, `ack-bad:<name>`, `ack-mismatch:<name>`, `ack-without-file:<name>`. Limits: `spool-full`, `disk-low`, `message-too-large`, `download-failed:<mbx>`, `download-size:<mbx>`. `<mbx>` is the first 8 hex digits of SHA-256 of the address (the journal and the codes never hold an address).
+- A word that is no command of its side (`azdrive deliver version`, `azdrive run`) is a usage error, exit 64.
+- Codes (stable, the app owns the words). Files of the deliver side: `rules-missing`, `rules-too-big`, `rules-bad:<field>`, `drop-file-missing`, `drop-file-bad:<field>`, `drop-suite-unknown:<n>`, `drop-key-bad`, `delete-without-rule`. Files of the sync side: `link-missing`, `link-bad:<field>`, `credentials-missing`, `credentials-expired`. Stalwart: `jmap-down:<mbx>`, `jmap-denied:<mbx>`, `jmap-refused:<mbx>:<type>`, `jmap-protocol:<why>:<mbx>`, `password-missing:<mbx>`, `password-bad:<mbx>`. Storage: `storage-down`, `storage-denied`, `storage-full`, `storage-readonly`, `clock-skew`. Files of the spool: `readback-mismatch`, `readback-size`, `file-too-large`, `file-empty`, `spool-read`, `spool-write`, `ack-bad:<name>`, `ack-mismatch:<name>`, `ack-without-file:<name>`. Limits: `spool-full`, `disk-low`, `message-too-large`, `download-failed:<mbx>`, `download-size:<mbx>`. `<mbx>` is the first 8 hex digits of SHA-256 of the address (the journal and the codes never hold an address).
 
-## 3. `/etc/azlin/drive.json` (the `Drive` step writes it)
+## 3. The two files of the drive: `/etc/azlin/drive.json` and `/etc/azlin/drop.json` (the `Drive` step writes both)
+
+The drive is two files, so that each side reads only what it needs. The storage credentials are in the file of the sync side; the deliver side reads only the public drop key.
+
+`drive.json` (read by `azdrive sync`, owner `azlin-sync`, 0600):
 
 ```json
 { "version": 1,
@@ -56,15 +83,22 @@ azdrive print-unit | version
   "endpoint": "https://storage.azlin.io", "region": "auto", "bucket": "d-1234", "path_style": true,
   "credentials": { "access_key_id": "...", "secret_access_key": "...", "session_token": null },
   "credentials_file": null,
-  "credentials_expire": 1765324800,
+  "credentials_expire": 1765324800 }
+```
+
+`drop.json` (read by `azdrive deliver`, owner `azlin-deliver`, 0600; it holds nothing secret):
+
+```json
+{ "version": 1,
+  "drive": "d_1234",
   "drop": { "suite": 5, "key_id": "<32 hex>", "public": "<base64 of the 1600-byte public bundle>" } }
 ```
 
-- `drop` is the drive's PUBLIC drop key (the audit's header, suite 5 today). The server never holds the secret half and never holds the team key. `key_id` is the first 16 bytes of SHA-384 over the suite id (2 bytes, big endian) and the bundle. A file with another `key_id` is refused (`link-bad:drop.key_id`).
-- The credential is the drive's own. `credentials` may be `null` when `credentials_file` is set. The file has the shape of `credentials` and may carry its own `expire`. It is read again before every pass, so whoever refreshes the 12 hour credentials rewrites one file. `expire` of the file, else `credentials_expire`, makes `status` and `check` say `credentials-expired` before the storage does. `azdrive` then waits and goes on when the file is new.
+- `drop` is the drive's PUBLIC drop key (the audit's header, suite 5 today). The server never holds the secret half and never holds the team key. `key_id` is the first 16 bytes of SHA-384 over the suite id (2 bytes, big endian) and the bundle. A file with another `key_id` is refused (`drop-file-bad:drop.key_id`).
+- The credential is the drive's own. `credentials` may be `null` when `credentials_file` is set. The file has the shape of `credentials` and may carry its own `expire`. It is read again before every pass, so whoever refreshes the 12 hour credentials rewrites one file (owner `azlin-sync`). `expire` of the file, else `credentials_expire`, makes `status` and `check` say `credentials-expired` before the storage does. `azdrive sync` then waits and goes on when the file is new.
 - `endpoint` is `https://...`, or `http://` on this computer (tests). Anything else is `link-bad:endpoint`: a signed request never goes over plain text.
-- A `version` above what the build reads is refused (`link-bad:version`, `rules-bad:version`). The program does not guess.
-- Unknown keys are kept by the app and ignored by the programs. A suite the program does not know is `drop-suite-unknown:<n>`: `azlin-deliver` seals nothing and deletes nothing (fail closed).
+- A `version` above what the build reads is refused (`link-bad:version`, `drop-file-bad:version`, `rules-bad:version`). The program does not guess.
+- Unknown keys are kept by the app and ignored by the program. A suite the program does not know is `drop-suite-unknown:<n>`: `azdrive deliver` seals nothing and deletes nothing (fail closed).
 
 ## 4. `/etc/azlin/rules.json` (the `SyncRule` step writes it)
 
@@ -93,27 +127,27 @@ azdrive print-unit | version
 
 ## 5. The hand-over: the spool
 
-`azlin-deliver` writes, `azdrive` uploads, `azlin-deliver` deletes. Files in `/var/lib/azlin/spool/`, `<name>` is 32 lowercase hex digits (128 random bits, also the object name):
+The deliver side writes, the sync side uploads, the deliver side deletes. Files in `/var/lib/azlin/spool/` (owner `azlin-deliver`, group `azlin`, mode 2770, so every file is of the group `azlin`: both users can read and remove each other's files and nobody else can see them), `<name>` is 32 lowercase hex digits (128 random bits, also the object name):
 
 | File | Written by | Meaning |
 |---|---|---|
-| `<name>.azx` | azlin-deliver (temp file, fsync, rename) | one sealed message, the format of `azlin-drop` |
-| `<name>.ack` | azdrive | JSON `{"object","size","sha256","at"}`: uploaded to `.azlin/drop/<name>` and READ BACK, the hash of what was read equals the hash of the file |
-| `<name>.err` | azdrive | JSON `{"code","at","tries"}`: why it is not done (informational) |
+| `<name>.azx` | deliver (temp file, fsync, rename; mode 0640) | one sealed message, the format of `azlin-drop` |
+| `<name>.ack` | sync (mode 0640) | JSON `{"object","size","sha256","at"}`: uploaded to `.azlin/drop/<name>` and READ BACK, the hash of what was read equals the hash of the file |
+| `<name>.err` | sync (mode 0640) | JSON `{"code","at","tries"}`: why it is not done (informational) |
 
-- `azdrive` never deletes a `.azx`. `azlin-deliver` reads an `.ack`, hashes its own `.azx` again, compares size and sha256, writes `verified` to the journal and only then removes both files.
-- An ack whose hash or size differs from the program's own hash of its file is not believed: the ack is removed, `azdrive` uploads and checks again, and `ack-mismatch` is reported.
+- The sync side never deletes a `.azx`. The deliver side reads an `.ack`, hashes its own `.azx` again, compares size and sha256, writes `verified` to the journal and only then removes both files.
+- An ack whose hash or size differs from the program's own hash of its file is not believed: the ack is removed, the sync side uploads and checks again, and `ack-mismatch` is reported.
 - A message is deleted from Stalwart only if: the journal shows `verified`, the delay since then has passed, the rule says so (the backlog rule for old mail), no `hold` flag is set, and `drive.json` still names a suite this version knows. A message that is not verified is never deleted.
 - Without `delete_after_sync` a verified message stays on the server and counts as `kept`. When the user turns the rule on later, the messages that are already verified are deleted after their delay.
 - A sealed file that the journal knows and the spool lost (someone removed it) is sealed again under a new name when the program starts. An ack that no journal line knows is counted (`foreign_acks`) and removed after 7 days.
 - The same message sealed twice (a lost journal) gets two names; the device files both under the same name (`<received>-<hash>.eml`), so there is no duplicate in the mail folder.
-- Limits: the spool is capped by `spool_max_bytes` and by `min_free_bytes` of free disk. At the cap `azlin-deliver` stops reading and the mail stays in Stalwart (`spool-full` / `disk-low` in `status`). `azdrive` skips a file over 64 MiB (`.err`) and sweeps temp files older than one day.
+- Limits: the spool is capped by `spool_max_bytes` and by `min_free_bytes` of free disk. At the cap the deliver side stops reading and the mail stays in Stalwart (`spool-full` / `disk-low` in `status`). The sync side skips a file over 64 MiB (`.err`) and sweeps temp files older than one day.
 
-## 6. State files (read by the app over SSH)
+## 6. State files (read by the app over SSH, with sudo)
 
-- `/var/lib/azlin/state/journal.jsonl`: one line per step of a message (and, for a mailbox, `baseline`, `cursor`, `bpos`, `bdone`): `{"t":unix,"m":"<mbx8>","e":"<jmap id>","h":"<hash8>","s":"seen|sealing|sealed|verified|deleted|skipped|failed","o":"<name>"}`. No subject, no address. Rotates at 32 MiB (the old file is kept as `journal-<unix>.jsonl`, the new one starts with the open items).
-- `deliver-status.json` and `azdrive-status.json`, rewritten every pass: counts per mailbox (`seen sealed verified deleted kept skipped failed`: `verified` waits for its delay, `kept` is verified and stays), `spool_files`, `spool_bytes`, `oldest_unverified_age`, `next_delete_at`, `held`, `jmap` (`ok|denied|down`), `drop_suite`, `drop_key_id`, `unreachable_since` (storage), `last_error` (a code), `credentials_expire`. `status --json` prints both as one object. The Health line "storage not reachable for N hours" is `now - unreachable_since`.
-- `hold` (all mailboxes) or `hold.<mbx8>`: while the file exists nothing is deleted. `azlin-deliver hold` and `release` make and remove it.
+- `/var/lib/azlin/state/journal.jsonl` (the deliver side, 0600): one line per step of a message (and, for a mailbox, `baseline`, `cursor`, `bpos`, `bdone`): `{"t":unix,"m":"<mbx8>","e":"<jmap id>","h":"<hash8>","s":"seen|sealing|sealed|verified|deleted|skipped|failed","o":"<name>"}`. No subject, no address. Rotates at 32 MiB (the old file is kept as `journal-<unix>.jsonl`, the new one starts with the open items).
+- `/var/lib/azlin/state/deliver-status.json` and `/var/lib/azlin/sync/sync-status.json`, each rewritten every pass by its own side: counts per mailbox (deliver: `seen sealed verified deleted kept skipped failed`: `verified` waits for its delay, `kept` is verified and stays), `spool_files`, `spool_bytes`, `oldest_unverified_age`, `next_delete_at`, `held`, `jmap` (`ok|denied|down`), `drop_suite`, `drop_key_id`; sync: `unreachable_since` (storage), `credentials_expire`; both: `last_error` (a code). `azdrive deliver status --json` and `azdrive sync status --json` print them. The Health line "storage not reachable for N hours" is `now - unreachable_since`.
+- `hold` (all mailboxes) or `hold.<mbx8>` in the state folder of the deliver side: while the file exists nothing is deleted. `azdrive deliver hold` and `release` make and remove it.
 
 ## 7. The device side: opening the drops
 
@@ -128,24 +162,25 @@ The program on the server never opens a drop. A device of the drive does (AzMail
 
 ## 8. What the loopback tests and the end-to-end prove
 
-`azlin-drop`, `azlin-deliver` and `azdrive-cli` have unit tests and a loopback test (a JMAP stand-in on a TCP port, an S3 stand-in on a TCP port, the real HTTP clients, the real engine). The real server run (steps 3 to 16 twice, hashes equal) is WS-20.
+`azlin-drop`, `azlin-deliver` and `azdrive-cli` (the three crates of the program) have unit tests and a loopback test (a JMAP stand-in on a TCP port, an S3 stand-in on a TCP port, the real HTTP clients, the real engine). The real server run (steps 3 to 16 twice, hashes equal) is WS-20.
 
-## 9. Where the two programs come from
+## 9. Where the program comes from
 
-`build-server-binaries.sh <out-dir> [<base-url>]` builds `azlin-deliver` and `azdrive` as static musl binaries, once for `x86_64-unknown-linux-musl` and once for `aarch64-unknown-linux-musl`. The files have no debug information and no symbols. It writes `server-binaries.json` next to them.
+`build-server-binaries.sh <out-dir> [<base-url>]` builds `azdrive` as a static musl binary, once for `x86_64-unknown-linux-musl` and once for `aarch64-unknown-linux-musl`. The files have no debug information and no symbols. It writes `server-binaries.json` next to them. There are two files, one per CPU; `azlin-deliver` is no file of its own any more.
 
-`binaries` in that file is a list in the shape of `ServerBinary` in `azul-workspace-core`: `name`, `version`, `target`, `url`, `sha256`, `size`, and for the local path mode `local_path`. The checksum is the one of the file, so the list belongs to exactly these files. The script publishes nothing.
+`binaries` in that file is a list in the shape of `ServerBinary` in `azul-workspace-core`: `name` (always `azdrive`), `version`, `target`, `url`, `sha256`, `size`, and for the local path mode `local_path`. The checksum is the one of the file, so the list belongs to exactly these files. The script publishes nothing.
 
 ### 9.1 The published files
 
-- The workflow `.github/workflows/server-tools.yml` builds and tests the programs on a runner and uploads the files to the PRERELEASE `server-tools-<version>` of `fschutt/azul`. The version is the one of the `azlin-deliver` crate. The release is its own: it is not an Azul release, it is not the latest release, and it changes no Azul version. A new version of the programs is a new tag.
-- The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/<name>-<target>`. The checked-in `server-binaries.json` is the list of the run that uploaded the files. The run downloads every file again from its address and compares the hash before it ends.
+- The workflow `.github/workflows/server-tools.yml` builds and tests the program on a runner and uploads the files to the PRERELEASE `server-tools-<version>` of `fschutt/azul`. The version is the one of the `azdrive-cli` crate. The release is its own: it is not an Azul release, it is not the latest release, and it changes no Azul version. A new version of the program is a new tag. The release `server-tools-0.1.0` (two programs) stays on GitHub for the record; nothing reads it.
+- The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/azdrive-<target>`. The checked-in `server-binaries.json` is the list of the run that uploaded the files. The run downloads every file again from its address and compares the hash before it ends.
 - A file that is on the release is never replaced by a file of another hash, unless the run is told to (`replace`). The apps that pinned the old hash would refuse the new file.
 - A second build need not give the same bytes. So the files of one run and the list of the same run belong together.
+- The run also writes the two unit files with `azdrive deliver print-unit` and `azdrive sync print-unit` on the runner, checks them with `systemd-analyze verify`, and puts `systemd-analyze security` of both into its summary.
 
 ### 9.2 The local path mode (no publication)
 
-For a test on a local VM, the files need not be published. An entry with `local_path` and no `url` is installed like this:
+For a test on a local VM, the file need not be published. An entry with `local_path` and no `url` is installed like this:
 
 1. `local_path` is a file on the machine of the app. A relative path is read from the folder of the list. A dry run of the workflow (the default) and `build-server-binaries.sh <out-dir>` without an address both write such a list, with the file name as `local_path`.
 2. The app reads the file and compares its size and its sha256 with the entry. A file that differs is refused (`azworkspace-deliver-binary-bad`, field `local_path`), and nothing is sent.

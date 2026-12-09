@@ -560,7 +560,7 @@ fn a_configured_s3_endpoint_is_the_one_the_keys_go_to() {
 }
 
 #[test]
-fn the_mail_server_gets_a_hybrid_drop_key_whose_public_half_goes_into_its_drive_json() {
+fn the_mail_server_gets_a_hybrid_drop_key_whose_public_half_goes_into_its_drop_json() {
     let s3 = FakeS3::new();
     let transports = cloud(&s3);
     let dir = TempDir::new("azcloud-enc-server-drop");

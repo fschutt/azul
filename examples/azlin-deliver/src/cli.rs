@@ -1,5 +1,6 @@
-//! The commands of `azlin-deliver` and what they print. `main.rs` only calls [`parse`],
-//! [`execute`] and [`run_forever`], so tests run the same code with a stand-in for Stalwart.
+//! The commands of `azdrive deliver` and what they print. The program (`azdrive`, crate
+//! `azdrive-cli`) hands the arguments after `deliver` to [`parse`], then calls [`execute`] or
+//! [`run_forever`], so tests run the same code with a stand-in for Stalwart.
 //!
 //! Output is `KEY=value` lines on stdout. A word for a person is never printed: the Workspace app
 //! maps the codes (`AZ-ERROR=<code>`) to its own words. Exit codes: 0 done, 1 failed while running,
@@ -26,8 +27,6 @@ use crate::{
     units,
 };
 
-/// The program's version line.
-pub static VERSION: &str = "azlin-deliver 0.1.0";
 /// The most lines `journal --all` prints.
 pub const MAX_JOURNAL_LINES: usize = 1_000_000;
 /// The lines `journal` prints without `--tail`.
@@ -64,7 +63,7 @@ pub struct Output {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
     pub rules: Option<PathBuf>,
-    pub link: Option<PathBuf>,
+    pub drop_file: Option<PathBuf>,
     pub spool: Option<PathBuf>,
     pub state: Option<PathBuf>,
     pub online: bool,
@@ -80,7 +79,7 @@ impl Flags {
         let standard = Paths::standard();
         Paths {
             rules: self.rules.clone().unwrap_or(standard.rules),
-            link: self.link.clone().unwrap_or(standard.link),
+            drop_file: self.drop_file.clone().unwrap_or(standard.drop_file),
             spool: self.spool.clone().unwrap_or(standard.spool),
             state: self.state.clone().unwrap_or(standard.state),
         }
@@ -99,10 +98,9 @@ pub enum Command {
     Hold(Flags),
     Release(Flags),
     PrintUnit,
-    Version,
 }
 
-const USAGE: &str = "usage: azlin-deliver run|once|check|status|journal|backlog|hold|release|print-unit|version [--rules F] [--link F] [--spool D] [--state D] [--online] [--json] [--tail N] [--all] [--mailbox ADDRESS]";
+const USAGE: &str = "usage: azdrive deliver run|once|check|status|journal|backlog|hold|release|print-unit [--rules F] [--drop F] [--spool D] [--state D] [--online] [--json] [--tail N] [--all] [--mailbox ADDRESS]";
 
 /// Reads the arguments (without the program name).
 ///
@@ -123,7 +121,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         };
         match arg.as_str() {
             "--rules" => flags.rules = Some(PathBuf::from(value("--rules")?)),
-            "--link" => flags.link = Some(PathBuf::from(value("--link")?)),
+            "--drop" => flags.drop_file = Some(PathBuf::from(value("--drop")?)),
             "--spool" => flags.spool = Some(PathBuf::from(value("--spool")?)),
             "--state" => flags.state = Some(PathBuf::from(value("--state")?)),
             "--mailbox" => flags.mailbox = Some(value("--mailbox")?),
@@ -150,9 +148,20 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "hold" => Ok(Command::Hold(flags)),
         "release" => Ok(Command::Release(flags)),
         "print-unit" => Ok(Command::PrintUnit),
-        "version" => Ok(Command::Version),
         other => Err(format!("unknown command {other}. {USAGE}")),
     }
+}
+
+/// The lines of `azdrive version` that belong to the deliver side: the suites it seals under, the
+/// version of the rule file and of the drop file it reads.
+#[must_use]
+pub fn version_lines() -> String {
+    let suites: Vec<String> = SUITES.iter().map(|s| s.id.to_string()).collect();
+    format!(
+        "SUITES={}\nRULES={RULES_VERSION}\nDROP_FILE={}\n",
+        suites.join(","),
+        crate::dropfile::DROP_FILE_VERSION
+    )
 }
 
 fn out(code: i32, stdout: String) -> Output {
@@ -183,7 +192,7 @@ fn yes(flag: bool) -> &'static str {
 pub fn engine_for(flags: &Flags, parts: Parts) -> Result<Engine, Output> {
     Engine::new(flags.paths(), parts.clock, parts.connect, parts.entropy).map_err(|why| Output {
         stdout: error_line("state-unusable"),
-        stderr: format!("azlin-deliver: the state folder cannot be used: {why}\n"),
+        stderr: format!("azdrive deliver: the state folder cannot be used: {why}\n"),
         code: 1,
     })
 }
@@ -258,17 +267,6 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
         Command::Hold(flags) => hold_output(flags, true),
         Command::Release(flags) => hold_output(flags, false),
         Command::PrintUnit => out(0, units::DELIVER.to_string()),
-        Command::Version => {
-            let suites: Vec<String> = SUITES.iter().map(|s| s.id.to_string()).collect();
-            out(
-                0,
-                format!(
-                    "{VERSION}\nSUITES={}\nRULES={RULES_VERSION}\nLINK={}\n",
-                    suites.join(","),
-                    crate::link::LINK_VERSION
-                ),
-            )
-        }
     }
 }
 
@@ -276,10 +274,10 @@ fn status_output(flags: &Flags) -> Output {
     let paths = flags.paths();
     let deliver = status::read(&paths.state);
     if flags.json {
-        let azdrive: Option<Value> = fs::read(paths.state.join("azdrive-status.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
-        let value = json!({ "deliver": deliver.as_ref().and_then(|s| serde_json::to_value(s).ok()), "azdrive": azdrive });
+        let value = deliver
+            .as_ref()
+            .and_then(|s| serde_json::to_value(s).ok())
+            .unwrap_or(Value::Null);
         return out(0, format!("{value}\n"));
     }
     let Some(status) = deliver else {
@@ -392,7 +390,7 @@ fn hold_output(flags: &Flags, on: bool) -> Output {
         {
             return Output {
                 stdout: error_line("state-unusable"),
-                stderr: format!("azlin-deliver: cannot write the flag: {why}\n"),
+                stderr: format!("azdrive deliver: cannot write the flag: {why}\n"),
                 code: 1,
             };
         }
@@ -428,10 +426,10 @@ pub fn run_forever(flags: &Flags, parts: Parts) -> i32 {
         }
         if now != last {
             if now.is_empty() {
-                eprintln!("azlin-deliver: all well");
+                eprintln!("azdrive deliver: all well");
             }
             for code in &now {
-                eprintln!("azlin-deliver: problem {code}");
+                eprintln!("azdrive deliver: problem {code}");
             }
             last = now;
         }

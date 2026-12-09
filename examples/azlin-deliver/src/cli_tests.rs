@@ -39,7 +39,7 @@ impl Setup {
         let mut line = args(command);
         for (flag, value) in [
             ("--rules", self.flags.rules.as_ref()),
-            ("--link", self.flags.link.as_ref()),
+            ("--drop", self.flags.drop_file.as_ref()),
             ("--spool", self.flags.spool.as_ref()),
             ("--state", self.flags.state.as_ref()),
         ] {
@@ -72,7 +72,7 @@ fn setup() -> Setup {
     }]);
     let flags = Flags {
         rules: Some(dir.join("rules.json")),
-        link: Some(dir.join("drive.json")),
+        drop_file: Some(dir.join("drop.json")),
         spool: Some(dir.join("spool")),
         state: Some(dir.join("state")),
         ..Flags::default()
@@ -80,7 +80,7 @@ fn setup() -> Setup {
     fs::write(dir.join("rules.json"), rules.to_json()).unwrap();
     let (_, public) = DropSecret::generate(&mut Seeded::new(b"drive")).unwrap();
     fs::write(
-        dir.join("drive.json"),
+        dir.join("drop.json"),
         json!({ "version": 1, "drop": DropPublicRecord::of(&public) }).to_string(),
     )
     .unwrap();
@@ -89,7 +89,6 @@ fn setup() -> Setup {
 
 #[test]
 fn the_arguments_are_read_and_a_mistake_is_a_sentence() {
-    assert_eq!(parse(&args("version")), Ok(Command::Version));
     assert_eq!(parse(&args("print-unit")), Ok(Command::PrintUnit));
     let Ok(Command::Check(flags)) = parse(&args("check --rules /a/r.json --online")) else {
         panic!()
@@ -109,6 +108,7 @@ fn the_arguments_are_read_and_a_mistake_is_a_sentence() {
         "",
         "frobnicate",
         "check --rules",
+        "version",
         "journal --tail many",
         "check --nonsense",
     ] {
@@ -117,20 +117,21 @@ fn the_arguments_are_read_and_a_mistake_is_a_sentence() {
 }
 
 #[test]
-fn version_and_print_unit_say_what_the_install_step_needs() {
+fn version_lines_and_print_unit_say_what_the_install_step_needs() {
     let s = setup();
-    let version = s.run("version");
-    assert_eq!(version.code, 0);
-    assert!(version.stdout.starts_with("azlin-deliver 0.1.0\n"));
-    assert!(version.stdout.contains("SUITES=5\n") && version.stdout.contains("RULES=1\n"));
+    assert_eq!(
+        crate::cli::version_lines(),
+        "SUITES=5\nRULES=1\nDROP_FILE=1\n"
+    );
     let unit = s.run("print-unit");
     assert_eq!(unit.stdout, crate::units::DELIVER);
     assert!(unit
         .stdout
-        .contains("ConditionPathExists=/etc/azlin/drive.json"));
+        .contains("ConditionPathExists=/etc/azlin/drop.json"));
     assert!(unit
         .stdout
-        .contains("ExecStart=/usr/local/bin/azlin-deliver run"));
+        .contains("ExecStart=/usr/local/bin/azdrive deliver run\n"));
+    assert!(unit.stdout.contains("User=azlin-deliver\n"));
     assert!(unit.stdout.contains("IPAddressAllow=localhost"));
 }
 
@@ -168,12 +169,12 @@ fn check_says_unchanged_needed_or_drift_and_exits_zero_only_for_unchanged() {
         bad.stdout
     );
     fs::remove_file(s.flags.rules.as_ref().unwrap()).unwrap();
-    fs::remove_file(s.flags.link.as_ref().unwrap()).unwrap();
+    fs::remove_file(s.flags.drop_file.as_ref().unwrap()).unwrap();
     let missing = s.run("check");
     assert_eq!(missing.code, 2);
     assert!(
         missing.stdout.contains("AZ-MISSING=rules-missing\n")
-            && missing.stdout.contains("AZ-MISSING=link-missing\n")
+            && missing.stdout.contains("AZ-MISSING=drop-file-missing\n")
     );
     assert!(
         missing.stdout.ends_with("AZ-STATE=needed\n"),
@@ -186,7 +187,7 @@ fn check_says_unchanged_needed_or_drift_and_exits_zero_only_for_unchanged() {
 fn check_finds_a_drop_key_it_cannot_use_and_a_delete_rule_without_a_choice() {
     let s = setup();
     fs::write(
-        s.flags.link.as_ref().unwrap(),
+        s.flags.drop_file.as_ref().unwrap(),
         json!({ "version": 1, "drop": { "suite": 9, "key_id": "00", "public": "AA" } }).to_string(),
     )
     .unwrap();
@@ -225,10 +226,10 @@ fn once_prints_counts_and_exits_by_what_happened() {
     assert_eq!(out.code, 75, "{}", out.stdout);
     assert!(out.stdout.contains("AZ-ERROR=jmap-down:"));
     s.stand.set_down(false);
-    fs::remove_file(s.flags.link.as_ref().unwrap()).unwrap();
+    fs::remove_file(s.flags.drop_file.as_ref().unwrap()).unwrap();
     let out = s.run("once");
     assert_eq!(out.code, 2);
-    assert!(out.stdout.contains("AZ-WAITING=link-missing\n"));
+    assert!(out.stdout.contains("AZ-WAITING=drop-file-missing\n"));
     assert_eq!(
         exit_of(&PassReport {
             errors: vec!["ack-bad:x".to_string()],
@@ -253,8 +254,7 @@ fn status_journal_and_backlog_read_what_the_pass_left() {
         .stdout
         .contains(&format!("MBX.{}.JMAP=ok\n", mailbox_id("anna@example.org"))));
     let json: Value = serde_json::from_str(&s.run("status --json").stdout).unwrap();
-    assert_eq!(json["deliver"]["state"], "running");
-    assert!(json["azdrive"].is_null());
+    assert_eq!(json["state"], "running");
     let journal = s.run("journal --tail 5");
     assert!(
         journal.stdout.contains("\"s\":\"baseline\""),

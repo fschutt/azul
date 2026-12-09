@@ -1,5 +1,5 @@
 //! The sealed drop: one message sealed to a team drive's PUBLIC drop key by a program that never
-//! holds the secret half (the mail server's `azlin-deliver`), and opened by a device of the drive.
+//! holds the secret half (the mail server's `azdrive deliver`), and opened by a device of the drive.
 //!
 //! | module | what it holds |
 //! |---|---|

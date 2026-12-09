@@ -67,8 +67,8 @@ impl Harness {
     }
 
     fn write_link(&self, suite: u16, key_id: &str, public: &str) {
-        let link = json!({ "version": 1, "drive": "d_1", "drop": { "suite": suite, "key_id": key_id, "public": public } });
-        fs::write(&self.paths.link, link.to_string()).unwrap();
+        let drop_file = json!({ "version": 1, "drive": "d_1", "drop": { "suite": suite, "key_id": key_id, "public": public } });
+        fs::write(&self.paths.drop_file, drop_file.to_string()).unwrap();
     }
 
     fn sealed_names(&self) -> Vec<String> {
@@ -146,7 +146,7 @@ fn harness_with(old_mails: usize, backlog: Backlog, delete: bool, delay: u64) ->
     }
     let paths = Paths {
         rules: dir.join("rules.json"),
-        link: dir.join("drive.json"),
+        drop_file: dir.join("drop.json"),
         spool: dir.join("spool"),
         state: dir.join("state"),
     };
@@ -166,7 +166,7 @@ fn harness_with(old_mails: usize, backlog: Backlog, delete: bool, delay: u64) ->
         DropSecret::generate(&mut Seeded::new(b"drop key of the drive")).unwrap();
     let record = DropPublicRecord::of(&public);
     fs::write(
-        &paths.link,
+        &paths.drop_file,
         json!({ "version": 1, "drive": "d_1", "drop": record }).to_string(),
     )
     .unwrap();
@@ -548,7 +548,7 @@ fn an_unknown_suite_in_the_link_seals_nothing_and_deletes_nothing() {
     let first = h.deliver(b"Subject: first\r\n\r\ny\r\n");
     h.pass();
     h.azdrive();
-    // The link changes to a suite this build does not know, before the verified message is deleted.
+    // The drop file changes to a suite this build does not know, before the verified message is deleted.
     h.write_link(9, &"00".repeat(16), "AAAA");
     h.clock.advance(5);
     let second = h.deliver(b"Subject: second\r\n\r\ny\r\n");
@@ -572,8 +572,8 @@ fn a_missing_rule_file_makes_the_program_wait_and_it_goes_on_when_the_file_comes
     let report = h.pass();
     assert_eq!(report.waiting, None);
     assert_eq!(h.status().state, "running");
-    fs::remove_file(&h.paths.link).unwrap();
-    assert_eq!(h.pass().waiting.as_deref(), Some("link-missing"));
+    fs::remove_file(&h.paths.drop_file).unwrap();
+    assert_eq!(h.pass().waiting.as_deref(), Some("drop-file-missing"));
 }
 
 #[test]

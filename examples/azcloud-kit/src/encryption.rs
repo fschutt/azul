@@ -23,7 +23,7 @@
 //!   (set there with the customer's own Cloudflare token: [`crate::cloudflare`]).
 //! - [`Account::enable_server_mail_drop`]: the same for the drive's own mail server - its hybrid
 //!   drop key (azul-storage's `crypto::hybrid_drop`), whose public half goes into the server's
-//!   `drive.json`.
+//!   `drop.json`.
 //!
 //! `keyring` is the OS keyring in the apps (azul-storage's `AzulKeyring`) and the state
 //! folder's secrets file on the command line ([`crate::secrets::FileSecrets`]). Blocking: call
@@ -526,9 +526,9 @@ impl Account {
         Ok(drops::load_drop_key(&bucket, &drive_key, &self.record().id)?.map(|secret| secret.public()))
     }
 
-    /// Turns incoming mail on for the drive's own mail server (`azlin-deliver` on the user's server, its
-    /// uploads by `azdrive`): the drive's hybrid drop key (the bucket's, else a new one sealed with the
-    /// drive key). Returns the public half as the server's `drive.json` holds it (`drop`).
+    /// Turns incoming mail on for the drive's own mail server (`azdrive` on the user's server: its deliver
+    /// side seals, its sync side uploads): the drive's hybrid drop key (the bucket's, else a new one sealed with the
+    /// drive key). Returns the public half as the server's `drop.json` holds it (`drop`).
     ///
     /// The key permit's `DropKey` cell asks first, as for [`Account::enable_mail_drop`]: a key change
     /// that is not over, or a hybrid drop key file sealed under another drive key than this device holds,

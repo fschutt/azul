@@ -56,7 +56,7 @@ impl Paths {
         Paths {
             link: PathBuf::from("/etc/azlin/drive.json"),
             spool: PathBuf::from("/var/lib/azlin/spool"),
-            state: PathBuf::from("/var/lib/azlin/state"),
+            state: PathBuf::from("/var/lib/azlin/sync"),
         }
     }
 
@@ -253,13 +253,14 @@ fn read_capped(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Writes a file of the spool: the owner writes it, the group (`azlin`, which the deliver side is in) reads it.
+fn write_shared(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
     options.create(true).write(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o640);
     }
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
@@ -504,7 +505,7 @@ impl Uploader {
             .paths
             .spool
             .join(format!("{TEMP_PREFIX}{}", ack_file(name)));
-        write_private(&temp, ack.to_json().as_bytes()).map_err(|_| Failure::file("spool-write"))?;
+        write_shared(&temp, ack.to_json().as_bytes()).map_err(|_| Failure::file("spool-write"))?;
         fs::rename(&temp, self.paths.spool.join(ack_file(name)))
             .map_err(|_| Failure::file("spool-write"))?;
         Ok(())
