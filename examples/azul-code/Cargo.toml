@@ -39,6 +39,12 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 # The workspace folder and the sample tree are read and written through the Drive (LocalDrive).
 azul-storage = { path = "../azul-storage" }
+# The system keyring and the HTTP client through azul (the forge doors' keys and requests).
+azul-storage-azul = { path = "../azul-storage-azul" }
+# The Repository page: the forge's views of the folder's repository (azul-forge-ui's place) over the accounts, the
+# keyring and the doors of azul-forge. The words of the views are azul-forge-ui's own (`azul_forge_ui::register`).
+azul-forge = { path = "../azul-forge" }
+azul-forge-ui = { path = "../azul-forge-ui" }
 # Find in files: the Azlin apps' one search engine (ripgrep's walker and searcher), AzDrive's too.
 azul-search = { path = "../azul-search" }
 # The terminal panel: a shell on a PTY and its screen, the TerminalView glue (AzTerm's, shared).

@@ -851,7 +851,7 @@ fn run_command(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: &st
 }
 
 /// `text` given to the clipboard (cut at [`CLIPBOARD_MAX`] bytes, which the notice says).
-fn to_clipboard(st: &mut AppState, info: &mut CallbackInfo, text: &str) {
+pub(crate) fn to_clipboard(st: &mut AppState, info: &mut CallbackInfo, text: &str) {
     let mut end = text.len().min(CLIPBOARD_MAX);
     while !text.is_char_boundary(end) {
         end -= 1;

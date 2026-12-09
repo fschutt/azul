@@ -12,3 +12,30 @@ fn every_command_has_a_label_a_category_and_a_name_of_its_own() {
     assert_eq!(Action::OpenFolder.keys(), "Mod+K Mod+O", "VSCode's chord");
     assert_eq!(Action::ToggleTerminal.keys(), "Ctrl+`");
 }
+
+#[test]
+fn the_commands_that_act_on_the_file_in_front_are_the_ones_the_repository_page_holds_back() {
+    for action in [
+        Action::Undo,
+        Action::Find,
+        Action::GoToLine,
+        Action::KillRegion,
+        Action::FormatFile,
+        Action::Text(TextCommand::KillLine),
+        Action::Pane(PaneCommand::SplitRight),
+        Action::Nav(NavCommand::GoToDefinition),
+    ] {
+        assert!(acts_on_file(action), "{action:?}");
+    }
+    for action in [
+        Action::OpenFolder,
+        Action::QuickOpen,
+        Action::ShowExplorer,
+        Action::Save,
+        Action::ToggleTerminal,
+        Action::Repo(RepoCommand::Hide),
+        Action::Nav(NavCommand::GoToSymbol),
+    ] {
+        assert!(!acts_on_file(action), "{action:?}");
+    }
+}

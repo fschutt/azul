@@ -19,7 +19,7 @@ use azul_appkit::l10n::{self, t_args, Arg};
 
 use crate::{
     app::{AppState, Doc, PanelTab, Side},
-    commands, explorer, find_in_files, git_panel, ids, keyrow, palette, panel, popup_view, run_panel, terminal,
+    commands, explorer, find_in_files, git_panel, ids, keyrow, palette, panel, popup_view, repo, run_panel, terminal,
     ui::{self, clickable, column, icon_button_sized, label, with_state, RULE},
 };
 
@@ -73,6 +73,8 @@ pub fn window(app: &RefAny, st: &AppState) -> Dom {
 /// The editor: the find and go-to bars over the code view of the file in front, or the welcome page.
 fn editor_area(app: &RefAny, st: &AppState) -> Dom {
     let body = match st.tabs.active() {
+        // The Repository page takes the editor's place; its title row has the way back.
+        _ if repo::visible(st) => repo::page(app, st),
         Some(doc) => {
             let mut kids = Vec::new();
             if st.find.open {

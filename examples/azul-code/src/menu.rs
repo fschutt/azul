@@ -24,6 +24,7 @@ use crate::{
     commands,
     nav::NavCommand,
     panes::PaneCommand,
+    repo::RepoCommand,
     ui,
     workspace::RECENT_MAX,
 };
@@ -146,6 +147,29 @@ pane_callbacks! {
     on_only_this_window => OnlyThisWindow,
 }
 
+/// One callback per command of the Repository page the View menu has.
+macro_rules! repo_callbacks {
+    ($($name:ident => $command:ident),* $(,)?) => {
+        $(
+            extern "C" fn $name(mut data: RefAny, mut info: CallbackInfo) -> Update {
+                run_from_menu(&mut data, &mut info, Action::Repo(RepoCommand::$command))
+            }
+        )*
+
+        /// The callback of `command`, when the View menu has an item for it.
+        fn repo_callback_of(command: RepoCommand) -> CallbackType {
+            match command {
+                $(RepoCommand::$command => $name,)*
+                _ => on_not_in_menu,
+            }
+        }
+    };
+}
+
+repo_callbacks! {
+    on_show_repository => Show,
+}
+
 /// One callback per place in the recent list.
 macro_rules! recent_callbacks {
     ($($name:ident => $index:literal),* $(,)?) => {
@@ -178,6 +202,7 @@ fn item(app: &RefAny, action: Action) -> MenuItem {
     let callback = match action {
         Action::Nav(command) => nav_callback_of(command),
         Action::Pane(command) => pane_callback_of(command),
+        Action::Repo(command) => repo_callback_of(command),
         other => callback_of(other),
     };
     MenuItem::string(StringMenuItem::create(label(action.label())).with_callback(app.clone(), callback))
@@ -242,6 +267,7 @@ pub fn menu_bar(app: &RefAny, st: &AppState) -> Menu {
                 item(app, Action::ShowExplorer),
                 item(app, Action::FindInFiles),
                 item(app, Action::ShowSourceControl),
+                item(app, Action::Repo(RepoCommand::Show)),
                 item(app, Action::ShowRun),
                 item(app, Action::ToggleSideBar),
                 MenuItem::separator(),

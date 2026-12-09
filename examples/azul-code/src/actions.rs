@@ -17,6 +17,7 @@ use crate::{
     navigate,
     panel,
     panes::{self, PaneCommand},
+    repo::{self, RepoCommand},
     textops::{self, TextCommand},
     terminal,
 };
@@ -95,6 +96,8 @@ pub enum Action {
     RepeatCommand,
     /// A command on the two editor panes: split, the other one, only this one, a file in the other one.
     Pane(PaneCommand),
+    /// A command of the Repository page (the forge's views of the folder's repository): show, hide, reload.
+    Repo(RepoCommand),
 }
 
 /// Every command, in the order the command palette lists them.
@@ -160,6 +163,7 @@ pub fn extras() -> Vec<Action> {
     all.extend(nav::ALL.iter().copied().map(Action::Nav));
     all.push(Action::RepeatCommand);
     all.extend(panes::ALL.iter().copied().map(Action::Pane));
+    all.extend(repo::ALL.iter().copied().map(Action::Repo));
     all
 }
 
@@ -225,6 +229,7 @@ impl Action {
             Action::Nav(command) => command.label(),
             Action::RepeatCommand => "azcode-action-repeat-command",
             Action::Pane(command) => command.label(),
+            Action::Repo(command) => command.label(),
         }
     }
 
@@ -264,7 +269,7 @@ impl Action {
             | Action::KillRegion
             | Action::FormatFile => "azcode-menu-edit",
             Action::RevertFile => "azcode-menu-file",
-            Action::Pane(_) => "azcode-menu-view",
+            Action::Pane(_) | Action::Repo(_) => "azcode-menu-view",
             Action::RepeatCommand => "azcode-menu-edit",
             Action::UseKeymap(_) | Action::ReloadKeymap | Action::OpenKeymapFile => "azcode-category-preferences",
             Action::Run(_)
@@ -313,7 +318,7 @@ impl Action {
             Action::Nav(NavCommand::ShowHover) => "Mod+K Mod+I",
             Action::Nav(NavCommand::ItemStart | NavCommand::ItemEnd | NavCommand::TestAtCaret | NavCommand::TestPackage) => "",
             Action::Pane(PaneCommand::SplitRight) => "Mod+\\",
-            Action::Pane(_) => "",
+            Action::Pane(_) | Action::Repo(_) => "",
             Action::OpenFile
             | Action::OpenSample
             | Action::CloseFolder
@@ -397,6 +402,7 @@ impl Action {
             Action::Nav(command) => command.name(),
             Action::RepeatCommand => "repeat-last-command",
             Action::Pane(command) => command.name(),
+            Action::Repo(command) => command.name(),
         }
     }
 
@@ -444,6 +450,7 @@ impl Action {
             Action::NextError => "navigate_next",
             Action::Nav(command) => command.icon(),
             Action::Pane(command) => command.icon(),
+            Action::Repo(command) => command.icon(),
         }
     }
 
@@ -539,6 +546,17 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
     let has_file = st.tabs.active().is_some();
     // Any command puts the popup away; the one that opens it opens it again below.
     st.popup.dismiss();
+    // The editor is not in front while the Repository page is: Close Editor closes the page, and what acts on the file
+    // behind it waits (a key must not change a file nobody sees).
+    if repo::visible(st) {
+        if action == Action::CloseEditor {
+            st.repo.shown = false;
+            return;
+        }
+        if acts_on_file(action) {
+            return;
+        }
+    }
     match action {
         Action::OpenFolder => commands::ask_folder(app),
         Action::OpenFile => commands::ask_file(app),
@@ -612,7 +630,29 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         Action::NextError => commands::walk_places(st, info, app, Walk::Next),
         Action::Nav(command) => navigate::run(st, info, app, command),
         Action::Pane(command) => commands::run_pane(st, info, app, command),
+        Action::Repo(command) => repo::run(st, info, app, command),
         Action::RepeatCommand => {}
+    }
+}
+
+/// Whether `action` changes or reads the file in front (the editor's own commands).
+fn acts_on_file(action: Action) -> bool {
+    match action {
+        Action::Undo
+        | Action::Redo
+        | Action::Find
+        | Action::Replace
+        | Action::GoToLine
+        | Action::Text(_)
+        | Action::SetMark
+        | Action::ExchangeMark
+        | Action::CopyRegion
+        | Action::KillRegion
+        | Action::FormatFile
+        | Action::RevertFile
+        | Action::Pane(_) => true,
+        Action::Nav(command) => command.needs_file(),
+        _ => false,
     }
 }
 
@@ -620,7 +660,8 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
 /// on - Close Folder without a folder - is left out).
 #[must_use]
 pub fn available(st: &AppState) -> Vec<Action> {
-    let has_file = st.tabs.active().is_some();
+    // The editor's own commands wait while the Repository page is in front.
+    let has_file = st.tabs.active().is_some() && !repo::visible(st);
     let has_folder = st.workspace.is_some();
     let has_shell = !st.panel.terminals.is_empty();
     ACTIONS
@@ -654,6 +695,7 @@ pub fn available(st: &AppState) -> Vec<Action> {
             Action::SwitchBuffer => !st.tabs.docs.is_empty(),
             Action::Nav(command) => has_file || !command.needs_file(),
             Action::Pane(command) => has_file || !command.needs_file(),
+            Action::Repo(RepoCommand::Hide | RepoCommand::Reload) => repo::visible(st),
             Action::RepeatCommand => st.last_action.is_some(),
             _ => true,
         })

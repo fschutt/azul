@@ -1,0 +1,188 @@
+[
+  {
+    "name": "azul_code_repo",
+    "description": "AzCode's Repository page on the sample, given a remote on a host that does not answer: Show Repository makes the place of forge.invalid/acme/widgets and asks for its files on a thread, the failure page says why (the page is in front under its own tab), Back to the Editor and a file opened both bring the editor back; Show Accounts puts the forge's accounts pages in the page's place and Show Repository brings the views back. Pictures: 1 the page after the failed load, 2 the editor after a file was opened, 3 the accounts page.",
+    "steps": [
+      {
+        "op": "set_display_preset",
+        "preset": "off"
+      },
+      {
+        "op": "resize",
+        "width": 1280.0,
+        "height": 800.0
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "azcode_command",
+        "command": "open-sample"
+      },
+      {
+        "op": "azcode_wait_index"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.index",
+        "equals": "ready"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azcode_open",
+        "key": "src/main.rs"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.file",
+        "equals": "src/main.rs"
+      },
+      {
+        "op": "azcode_write",
+        "key": ".git/config",
+        "text": "[remote \"origin\"]\n\turl = https://forge.invalid/acme/widgets.git\n"
+      },
+      {
+        "op": "azcode_command",
+        "command": "show-repository"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo_remote",
+        "equals": "forge.invalid/acme/widgets"
+      },
+      {
+        "op": "azcode_wait_repo"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo_jobs",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo",
+        "equals": "problem"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_command",
+        "command": "hide-repository"
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo",
+        "equals": "none"
+      },
+      {
+        "op": "azcode_command",
+        "command": "show-repository"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo_remote",
+        "equals": "forge.invalid/acme/widgets"
+      },
+      {
+        "op": "azcode_wait_repo"
+      },
+      {
+        "op": "azcode_open",
+        "key": "Cargo.toml"
+      },
+      {
+        "op": "wait",
+        "ms": 800,
+        "real": true
+      },
+      {
+        "op": "azcode_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo",
+        "equals": "none"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_command",
+        "command": "show-repository-accounts"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo",
+        "equals": "accounts"
+      },
+      {
+        "op": "azcode_wait_repo"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo_jobs",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo",
+        "equals": "accounts"
+      },
+      {
+        "op": "wait_settled"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azcode_command",
+        "command": "show-repository"
+      },
+      {
+        "op": "azcode_wait_repo"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.repo",
+        "equals": "problem"
+      }
+    ]
+  }
+]

@@ -12,8 +12,9 @@ pub(crate) const EN: &str = include_str!("../resources/en.ftl");
 /// AzCode's words in German.
 pub(crate) const DE: &str = include_str!("../resources/de.ftl");
 
-/// AzCode's resources per language.
-static RESOURCES: [(&str, &str); 2] = [("en", EN), ("de", DE)];
+/// AzCode's resources per language, then the forge views' (the Repository page's words are azul-forge-ui's own; the engine
+/// joins the resources of one language).
+static RESOURCES: [(&str, &str); 4] = [("en", EN), ("de", DE), ("en", azul_forge_ui::EN), ("de", azul_forge_ui::DE)];
 
 /// Every resource the engine gets, per language: appkit's, then AzCode's (what the tests read: the app hands
 /// the same list to the engine in [`register`]).

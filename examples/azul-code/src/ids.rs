@@ -131,6 +131,22 @@ pub const GIT_PANEL: AzString = AzString::from_const_str("__azcode_git-panel");
 pub const GIT_REFRESH: AzString = AzString::from_const_str("__azcode_git-refresh");
 /// The source control view's line when there is nothing to list (no repository, no git, no changes).
 pub const GIT_EMPTY: AzString = AzString::from_const_str("__azcode_git-empty");
+/// The source control view's button that shows the repository on its forge.
+pub const GIT_REPOSITORY: AzString = AzString::from_const_str("__azcode_git-repository");
+/// The Repository page (the forge's views of the workspace's repository, in the editor's place).
+pub const REPO_PAGE: AzString = AzString::from_const_str("__azcode_repo-page");
+/// The Repository page's tab in the strip over the editor.
+pub const REPO_TAB: AzString = AzString::from_const_str("__azcode_repo-tab");
+/// The Repository page's Reload button.
+pub const REPO_RELOAD: AzString = AzString::from_const_str("__azcode_repo-reload");
+/// The Repository page's Accounts button (the accounts pages in its place).
+pub const REPO_ACCOUNTS: AzString = AzString::from_const_str("__azcode_repo-accounts");
+/// The accounts pages' Back button (the repository's views again).
+pub const REPO_BACK: AzString = AzString::from_const_str("__azcode_repo-back");
+/// The Repository page's Close button.
+pub const REPO_CLOSE: AzString = AzString::from_const_str("__azcode_repo-close");
+/// The line the Repository page says when it has no repository to show.
+pub const REPO_WHY: AzString = AzString::from_const_str("__azcode_repo-why");
 /// The run view in the side bar.
 pub const RUN_PANEL: AzString = AzString::from_const_str("__azcode_run-panel");
 /// The run view's line when the workspace has no tasks.

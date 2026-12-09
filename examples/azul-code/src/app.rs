@@ -866,6 +866,8 @@ pub struct AppState {
     pub last_action: Option<crate::actions::Action>,
     /// The second editor pane, the one that does not have the focus (the file in front is in the other).
     pub panes: Option<crate::panes::Panes<CodeViewView>>,
+    /// The Repository page: the forge's views of the folder's repository.
+    pub repo: crate::repo::RepoState,
     /// How long the start, a folder, a file, a search and a key took (the audit's lines on stdout).
     pub timing: crate::timing::Timing,
     /// The completion under way: the file it is in and the words to cycle through.
@@ -945,6 +947,7 @@ impl AppState {
             back: crate::nav::Back::default(),
             last_action: None,
             panes: None,
+            repo: crate::repo::RepoState::default(),
             timing: crate::timing::Timing::new(),
             complete: None,
             popup: crate::popup::State::default(),

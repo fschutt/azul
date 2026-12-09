@@ -60,19 +60,15 @@ pub fn openable_key(change: &Change, prefix: &str) -> Option<String> {
     git::workspace_key(&change.path, prefix).map(str::to_string)
 }
 
-/// The source control view: its title row (with Refresh), then what git said.
+/// The source control view: its title row (with the repository on its forge, and Refresh), then what git said.
 #[must_use]
 pub fn git_panel(app: &RefAny, st: &AppState) -> Dom {
     let compact = st.compact;
     let button = if compact { phone::TOUCH } else { 22.0 };
-    let actions = vec![ui::icon_button_sized(
-        ids::GIT_REFRESH,
-        "refresh",
-        "azcode-action-refresh-git",
-        app.clone(),
-        on_refresh,
-        button,
-    )];
+    let actions = vec![
+        ui::icon_button_sized(ids::GIT_REPOSITORY, "cloud", "azcode-repo-show", app.clone(), on_repository, button),
+        ui::icon_button_sized(ids::GIT_REFRESH, "refresh", "azcode-action-refresh-git", app.clone(), on_refresh, button),
+    ];
     let body = body(app, st, compact);
     column(vec![side_title(&t("azcode-action-git").to_uppercase(), actions), body]).with_id(ids::GIT_PANEL)
 }
@@ -279,6 +275,13 @@ extern "C" fn on_change(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 extern "C" fn on_refresh(mut data: RefAny, mut info: CallbackInfo) -> Update {
     ui::with_state(&mut data, &mut info, commands::refresh_git)
+}
+
+/// The repository's forge pages shown in the editor's place.
+extern "C" fn on_repository(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    ui::with_state(&mut data, &mut info, |st, info, app| {
+        crate::actions::run(st, info, app, crate::actions::Action::Repo(crate::repo::RepoCommand::Show));
+    })
 }
 
 #[cfg(test)]

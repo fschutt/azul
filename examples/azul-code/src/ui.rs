@@ -54,6 +54,7 @@ use crate::{
     app::{doc_line, AppState, Doc, PanelTab, Side},
     commands, explorer, find_in_files, git_panel, ids, palette, panel,
     panes::Panes,
+    repo,
     navigate, phone, popup_ops, popup_view, run_panel, terminal,
 };
 
@@ -89,8 +90,18 @@ pub fn with_state(
     let Some(mut guard) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
+    // The Repository page stays only while the tab it was opened over is in front: before a callback acts (a tab picked
+    // is in front when the page is judged) and after it (a file it opened).
+    settle_repo(&mut guard);
     f(&mut guard, info, &handle);
+    settle_repo(&mut guard);
     Update::RefreshDom
+}
+
+/// The Repository page goes when the file tab it was opened over is not in front any more.
+fn settle_repo(st: &mut AppState) {
+    let active = st.tabs.active().map(|d| d.ident.clone());
+    st.repo.settle(active.as_deref());
 }
 
 /// A line of text in a row (the find bar's count): a key of the resources, or words as they
@@ -432,6 +443,10 @@ pub(crate) fn find_input(app: &RefAny, st: &AppState, id: AzString) -> Dom {
 /// The editor: the tabs, the path, the bars, the code view of the file in
 /// front; the welcome page while no file is open.
 fn editor(app: &RefAny, st: &AppState) -> Dom {
+    // The Repository page takes the editor's place under the tab strip.
+    if repo::visible(st) {
+        return column(vec![tab_strip(app, st), repo::page(app, st)]);
+    }
     let Some(doc) = st.tabs.active() else {
         return welcome(app, st);
     };
@@ -488,8 +503,13 @@ fn tab_strip(app: &RefAny, st: &AppState) -> Dom {
         "display: flex; flex-direction: row; align-items: stretch; height: 35px; flex-shrink: 0; \
          min-width: 0px; overflow: hidden;",
     );
+    // The Repository page has a tab of its own, first, while it is in front; no file's tab is then.
+    let page = repo::visible(st);
+    if page {
+        strip.add_child(repo::tab(app));
+    }
     for (i, doc) in st.tabs.docs.iter().enumerate() {
-        strip.add_child(tab(app, i, doc, i == st.tabs.active));
+        strip.add_child(tab(app, i, doc, !page && i == st.tabs.active));
     }
     strip.add_child(Dom::create_div().with_css(format!(
         "flex-grow: 1; background: {RECESSED}; border-bottom: 1px solid {RULE};"
@@ -1148,6 +1168,8 @@ pub(crate) extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo) 
     };
     with_state(&mut app, &mut info, |st, info, _| {
         if index < st.tabs.docs.len() {
+            // A file's tab brings the editor back, the one in front included.
+            st.repo.shown = false;
             st.tabs.active = index;
             st.refresh_find();
             commands::focus_soon(info, ids::EDITOR.as_str());

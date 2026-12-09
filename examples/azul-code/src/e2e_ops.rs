@@ -52,6 +52,10 @@ pub const WAIT_INDEX_OP: &str = "azcode_wait_index";
 pub const WAIT_RUN_OP: &str = "azcode_wait_run";
 /// The op that waits for the formatters to be done.
 pub const WAIT_FORMAT_OP: &str = "azcode_wait_format";
+/// The op that writes a file in the workspace's folder (a `.git/config` for the Repository page's scenario).
+pub const WRITE_OP: &str = "azcode_write";
+/// The op that waits for the Repository page's jobs to come back.
+pub const WAIT_REPO_OP: &str = "azcode_wait_repo";
 
 /// Adds the debug server's ops to `config`.
 pub fn register_ops(config: &mut AppConfig) {
@@ -59,7 +63,7 @@ pub fn register_ops(config: &mut AppConfig) {
         (
             STATE_OP,
             "what the window holds: the folder, the file in front and its caret, the palette, the code index, the run",
-            "Answers one JSON object: workspace, file, line, column, lines, dirty, text_first_line, line_text (the text of the caret's line), notice, palette (none, files, commands, buffers, places or symbols), rows (the places listed), first_row, index (none, opening or ready), index_done, index_total, back, tabs, run (none, running or ended), run_exit, run_errors, run_warnings, run_command, problems, popup (none, completion or hover), popup_rows, popup_selected, popup_text (the selected name, or the signature of the card), frames, frame_work_us, layout_us (the last frame's timings), search (running or idle), search_hits, search_files.",
+            "Answers one JSON object: workspace, file, line, column, lines, dirty, text_first_line, line_text (the text of the caret's line), notice, palette (none, files, commands, buffers, places or symbols), rows (the places listed), first_row, index (none, opening or ready), index_done, index_total, back, tabs, run (none, running or ended), run_exit, run_errors, run_warnings, run_command, problems, popup (none, completion or hover), popup_rows, popup_selected, popup_text (the selected name, or the signature of the card), frames, frame_work_us, layout_us (the last frame's timings), search (running or idle), search_hits, search_files, repo (none, why:<id>, loading, loaded, problem or ask), repo_remote (host/owner/name), repo_jobs.",
             "[]",
         ),
         (
@@ -134,6 +138,18 @@ pub fn register_ops(config: &mut AppConfig) {
             "Answers pending while a formatter runs.",
             "[]",
         ),
+        (
+            WRITE_OP,
+            "write a file in the workspace's folder",
+            "key: the file's path below the folder (.git/config); text: its content. Folders on the way are made. A path outside the folder is refused.",
+            "[{\"name\":\"key\",\"type\":\"string\"},{\"name\":\"text\",\"type\":\"string\"}]",
+        ),
+        (
+            WAIT_REPO_OP,
+            "wait until the Repository page's jobs are back",
+            "Answers pending while a job of the page runs on its thread (the answer's repo is then loaded or problem).",
+            "[]",
+        ),
     ] {
         let def = format!(
             "{{\"name\":\"{name}\",\"summary\":\"{summary}\",\"description\":\"{description}\",\"args\":{args},\"examples\":[]}}"
@@ -141,6 +157,21 @@ pub fn register_ops(config: &mut AppConfig) {
         let json = Json::parse(AzString::from(def.as_str())).into_result().unwrap_or_else(|_| Json::null());
         config.add_e2e_command(AzString::from(name), json, on_op);
     }
+}
+
+/// `text` written to `key` below the workspace's folder (a scenario makes a `.git/config` of its own).
+fn write_in_folder(st: &AppState, key: &str, text: &str) -> Result<(), String> {
+    let Some(folder) = st.workspace.as_ref().map(|w| w.root.folder()) else {
+        return Err("no folder is open".to_string());
+    };
+    if key.is_empty() || key.starts_with('/') || key.contains('\\') || key.split('/').any(|s| s == "..") {
+        return Err(format!("{key} is not a path below the folder"));
+    }
+    let path = folder.join(key);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn answer(json: &serde_json::Value) -> CustomE2eOpResult {
@@ -222,7 +253,7 @@ fn state_json(st: &AppState, info: &CallbackInfo) -> serde_json::Value {
         Some(r) if r.running => "running",
         Some(_) => "ended",
     };
-    serde_json::json!({
+    let mut state = serde_json::json!({
         "success": true,
         "workspace": st.workspace.as_ref().map(|w| w.root.name.clone()).unwrap_or_default(),
         "file": file,
@@ -259,10 +290,20 @@ fn state_json(st: &AppState, info: &CallbackInfo) -> serde_json::Value {
         "frames": frames.frame_count,
         "frame_work_us": frames.frame_work_us,
         "layout_us": frames.layout_us,
+    });
+    // The rest in a second object: one `json!` of every field is past the macro's recursion limit.
+    let more = serde_json::json!({
         "search": if st.search.running { "running" } else { "idle" },
         "search_hits": st.search.hit_count(),
         "search_files": st.search.results.len(),
-    })
+        "repo": st.repo.status(st.tabs.active().map(|d| d.ident.as_str())),
+        "repo_remote": st.repo.remote(),
+        "repo_jobs": st.repo.jobs,
+    });
+    if let (Some(all), serde_json::Value::Object(more)) = (state.as_object_mut(), more) {
+        all.extend(more);
+    }
+    state
 }
 
 /// The state as the answer; it is on stdout too (`AZCODE_STATE {...}`), for the audit's log.
@@ -281,7 +322,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
     let op = name.as_str();
     if ![
         STATE_OP, COMMAND_OP, OPEN_OP, CARET_OP, SET_TEXT_OP, QUERY_OP, PICK_OP, WAIT_INDEX_OP, WAIT_RUN_OP, WAIT_FORMAT_OP, OPEN_FOLDER_OP,
-        SEARCH_OP, WAIT_SEARCH_OP,
+        SEARCH_OP, WAIT_SEARCH_OP, WRITE_OP, WAIT_REPO_OP,
     ].contains(&op) {
         return CustomE2eOpResult { handled: false, json: AzString::from("") };
     }
@@ -319,6 +360,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
         WAIT_FORMAT_OP => {
             return if st.format.jobs.is_empty() { state_answer(st, &info) } else { pending() };
         }
+        WAIT_REPO_OP => {
+            return if st.repo.jobs == 0 { state_answer(st, &info) } else { pending() };
+        }
+        WRITE_OP => write_in_folder(st, text_of(&args, "key"), text_of(&args, "text")),
         COMMAND_OP => match Action::from_name(text_of(&args, "command")) {
             Some(action) => {
                 let began = std::time::Instant::now();
