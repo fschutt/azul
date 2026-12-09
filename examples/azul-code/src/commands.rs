@@ -1289,6 +1289,9 @@ pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: Call
                     ],
                 );
                 st.diag.say(&summary);
+                let root = st.workspace.as_ref().map(|w| w.root.clone());
+                let found = compile::problems_of(run, &|path| root.as_ref().and_then(|r| key_of_path(r, path)));
+                st.diag.replace_run_problems(found);
             }
         }
     }
@@ -1664,7 +1667,7 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                 let found = tasks::detect(&files);
                 println!("AZCODE_TASKS {}", found.len());
                 // A cap is told: a source with this many may have had more (a package.json of thousands of scripts).
-                for source in [tasks::Source::Cargo, tasks::Source::Npm, tasks::Source::Make] {
+                for source in tasks::ALL {
                     if found.iter().filter(|t| t.source == source).count() >= tasks::MAX_TASKS {
                         st.diag.say(&t_args(
                             "azcode-tasks-capped",
@@ -1745,6 +1748,8 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
     if let Some(e) = reply.outcomes.iter().find_map(|o| o.error()) {
         st.fail(sample_failed(&e), None);
     }
+    // The sample's files are there now: the code index reads them.
+    navigate::open_index(st, &mut info, &handle);
     if let Some(root) = st.workspace.as_ref().map(|w| w.root.clone()) {
         // The tasks were asked for when the folder was still empty (the sample's Cargo.toml was not there yet).
         storage::spawn_drive_jobs(

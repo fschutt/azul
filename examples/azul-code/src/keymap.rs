@@ -273,6 +273,7 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Ctrl+C Ctrl+L", "cargo-clean"),
     ("Ctrl+C Ctrl+U", "cargo-update"),
     ("Ctrl+C Ctrl+C", "repeat-last-task"),
+    ("Meta+Shift+3", "repeat-last-command"),
     ("Ctrl+C Ctrl+Q", "stop-run"),
     // Go: Ctrl+Shift+G builds, and Ctrl+C Ctrl+G is the prefix of the rest.
     ("Ctrl+Shift+G", "go-build"),

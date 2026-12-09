@@ -825,6 +825,8 @@ pub struct AppState {
     pub places_hint: &'static str,
     /// The places the jumps started from (navigate back).
     pub back: crate::nav::Back,
+    /// The command run last (Repeat Last Command runs it again).
+    pub last_action: Option<crate::actions::Action>,
     /// The completion under way: the file it is in and the words to cycle through.
     pub complete: Option<(String, crate::complete::Cycle)>,
     /// The session kept in the settings.
@@ -897,6 +899,7 @@ impl AppState {
             places: Vec::new(),
             places_hint: "azcode-nav-outline",
             back: crate::nav::Back::default(),
+            last_action: None,
             complete: None,
             keeping: SessionKeeping::default(),
             index: Vec::new(),

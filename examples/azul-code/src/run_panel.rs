@@ -13,7 +13,7 @@ use azul_appkit::l10n::{self, t, t_args, Arg};
 use crate::{
     app::AppState,
     ids, phone,
-    tasks::{Source, Task},
+    tasks::{Task, ALL as SOURCES},
     terminal,
     ui::{self, column, label, side_title},
 };
@@ -54,7 +54,7 @@ fn body(app: &RefAny, st: &AppState, compact: bool) -> Dom {
     let mut list = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;")
         .with_accessibility_info(AccessibilityInfo::named(l10n::label("azcode-action-run"), AccessibilityRole::List));
-    for source in [Source::Cargo, Source::Npm, Source::Make] {
+    for source in SOURCES {
         let rows: Vec<(usize, &Task)> = st.tasks.tasks.iter().enumerate().filter(|(_, task)| task.source == source).collect();
         if rows.is_empty() {
             continue;

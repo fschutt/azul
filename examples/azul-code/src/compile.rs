@@ -5,6 +5,7 @@
 //! The tools are the owner's cargo chords (`cargo-process`) and the Go ones for his services: `cargo check`
 //! from the nearest `Cargo.toml`, `go build ./...` from the nearest `go.mod`.
 
+use crate::diagnostics::{Problem, Severity as ProblemSeverity};
 use azul_codeindex::diag::{Event, Format, LineParser, Severity};
 use std::{
     collections::VecDeque,
@@ -687,6 +688,26 @@ pub fn resolve_place(folder: &Path, file: &str) -> PathBuf {
     first
 }
 
+/// The errors and the warnings `run` found, as the Problems list holds them, in the order the run printed them:
+/// the file as `key_of` names it (a workspace key), or, for a place outside the workspace, by its path.
+#[must_use]
+pub fn problems_of(run: &Run, key_of: &dyn Fn(&Path) -> Option<String>) -> Vec<Problem> {
+    run.results
+        .items
+        .iter()
+        .filter_map(|item| {
+            let severity = match item.level {
+                Level::Error => ProblemSeverity::Error,
+                Level::Warning => ProblemSeverity::Warning,
+                Level::Info => return None,
+            };
+            let path = resolve_place(&run.folder, &item.file);
+            let file = key_of(&path).unwrap_or_else(|| path.display().to_string());
+            Some(Problem { severity, message: item.text.clone(), file: Some(file), line: Some(item.line), column: Some(item.column), from_run: true })
+        })
+        .collect()
+}
+
 /// The compile loop's state in the window.
 #[derive(Debug)]
 pub struct State {
@@ -794,3 +815,7 @@ impl State {
 #[cfg(test)]
 #[path = "compile_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "compile_problems_test.rs"]
+mod problems_tests;

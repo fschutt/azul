@@ -381,3 +381,6 @@ azcode-nav-no-word = There is no word before the caret to complete.
 azcode-nav-no-completion = No word starts with { $word }.
 azcode-nav-no-project = This file is not part of a Cargo or Go project.
 azcode-nav-no-test = The caret is not inside a test.
+azcode-action-repeat-command = Repeat Last Command
+azcode-nothing-to-repeat = No command has been run yet.
+azcode-task-go = Go

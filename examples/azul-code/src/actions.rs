@@ -89,6 +89,8 @@ pub enum Action {
     NextError,
     /// A command that asks the code index: go to definition, back, symbols, usages, hover, a word completed.
     Nav(NavCommand),
+    /// The command run last, run again.
+    RepeatCommand,
 }
 
 /// Every command, in the order the command palette lists them.
@@ -152,6 +154,7 @@ pub fn extras() -> Vec<Action> {
         Action::NextError,
     ]);
     all.extend(nav::ALL.iter().copied().map(Action::Nav));
+    all.push(Action::RepeatCommand);
     all
 }
 
@@ -215,6 +218,7 @@ impl Action {
             Action::PreviousError => "azcode-action-previous-error",
             Action::NextError => "azcode-action-next-error",
             Action::Nav(command) => command.label(),
+            Action::RepeatCommand => "azcode-action-repeat-command",
         }
     }
 
@@ -254,6 +258,7 @@ impl Action {
             | Action::KillRegion
             | Action::FormatFile => "azcode-menu-edit",
             Action::RevertFile => "azcode-menu-file",
+            Action::RepeatCommand => "azcode-menu-edit",
             Action::UseKeymap(_) | Action::ReloadKeymap | Action::OpenKeymapFile => "azcode-category-preferences",
             Action::Run(_)
             | Action::ShowCompile
@@ -322,7 +327,8 @@ impl Action {
             | Action::SwitchBuffer
             | Action::FirstError
             | Action::PreviousError
-            | Action::NextError => "",
+            | Action::NextError
+            | Action::RepeatCommand => "",
             Action::FormatFile => "Shift+Alt+F",
         }
     }
@@ -379,6 +385,7 @@ impl Action {
             Action::PreviousError => "previous-error",
             Action::NextError => "next-error",
             Action::Nav(command) => command.name(),
+            Action::RepeatCommand => "repeat-last-command",
         }
     }
 
@@ -417,7 +424,7 @@ impl Action {
             Action::UseKeymap(_) | Action::ReloadKeymap => "keyboard",
             Action::OpenKeymapFile => "file_open",
             Action::Run(_) | Action::ShowCompile => "build",
-            Action::RepeatTask => "replay",
+            Action::RepeatTask | Action::RepeatCommand => "replay",
             Action::SwitchBuffer => "tab",
             Action::FormatFile => "format_align_left",
             Action::StopRun => "stop",
@@ -502,6 +509,21 @@ fn text_label(command: TextCommand) -> &'static str {
 
 /// Runs `action` (from the menu, the palette or a key).
 pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Action) {
+    // Repeat Last Command runs what ran last; every other command (but the palette) is the one to repeat next.
+    let action = if action == Action::RepeatCommand {
+        match st.last_action {
+            Some(last) => last,
+            None => {
+                st.notice = azul_appkit::l10n::t_args("azcode-nothing-to-repeat", &[]);
+                return;
+            }
+        }
+    } else {
+        action
+    };
+    if action != Action::CommandPalette {
+        st.last_action = Some(action);
+    }
     let has_file = st.tabs.active().is_some();
     match action {
         Action::OpenFolder => commands::ask_folder(app),
@@ -575,6 +597,7 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         Action::PreviousError => commands::walk_places(st, info, app, Walk::Previous),
         Action::NextError => commands::walk_places(st, info, app, Walk::Next),
         Action::Nav(command) => navigate::run(st, info, app, command),
+        Action::RepeatCommand => {}
     }
 }
 
@@ -615,6 +638,7 @@ pub fn available(st: &AppState) -> Vec<Action> {
             Action::RepeatTask => st.compile.last.is_some(),
             Action::SwitchBuffer => !st.tabs.docs.is_empty(),
             Action::Nav(command) => has_file || !command.needs_file(),
+            Action::RepeatCommand => st.last_action.is_some(),
             _ => true,
         })
         .collect()
@@ -627,3 +651,7 @@ mod tests;
 #[cfg(test)]
 #[path = "actions_keys_test.rs"]
 mod keys_tests;
+
+#[cfg(test)]
+#[path = "actions_repeat_test.rs"]
+mod repeat_tests;

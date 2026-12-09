@@ -1205,7 +1205,12 @@ extern "C" fn on_goto_key(mut data: RefAny, mut info: CallbackInfo, state: TextI
         Some(VirtualKeyCode::Return) => {
             info.prevent_default();
             with_state(&mut data, &mut info, |st, info, _| {
+                let before = crate::navigate::place_now(st);
                 if st.go_to(&typed) {
+                    // The line the caret was on is a place to navigate back to.
+                    if let Some(place) = before {
+                        st.back.push(place);
+                    }
                     st.goto = None;
                     commands::focus_soon(info, ids::EDITOR.as_str());
                 } else {

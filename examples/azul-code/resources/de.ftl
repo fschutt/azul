@@ -381,3 +381,6 @@ azcode-nav-no-word = Vor dem Cursor steht kein Wort zum Vervollständigen.
 azcode-nav-no-completion = Kein Wort beginnt mit { $word }.
 azcode-nav-no-project = Diese Datei gehört zu keinem Cargo- oder Go-Projekt.
 azcode-nav-no-test = Der Cursor steht in keinem Test.
+azcode-action-repeat-command = Letzten Befehl wiederholen
+azcode-nothing-to-repeat = Es wurde noch kein Befehl ausgeführt.
+azcode-task-go = Go
