@@ -14,7 +14,10 @@
 //! * Nothing here decides that text may leave the device. The app asks the person per provider and per use ([`crate::remote_settings`])
 //!   and builds an engine only after a yes.
 
-use std::fmt;
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+};
 
 use azul_storage::{CallLimits, HttpCall, Method, Transport};
 use serde_json::{json, Value};
@@ -178,6 +181,8 @@ pub enum RemoteError {
     Status(u16),
     /// The answer is no answer of this protocol.
     Format,
+    /// The keyring of this device could not be read.
+    Keyring,
     /// `cancel` said stop.
     Cancelled,
 }
@@ -195,16 +200,26 @@ impl RemoteError {
             RemoteError::Limit => "ai-remote-error-limit",
             RemoteError::Status(_) => "ai-remote-error-status",
             RemoteError::Format => "ai-remote-error-format",
+            RemoteError::Keyring => "ai-remote-error-keyring",
             RemoteError::Cancelled => "ai-error-cancelled",
         }
     }
 }
 
 impl fmt::Display for RemoteError {
+    /// A short English sentence for a log or a console. The app says the person's own words by [`RemoteError::key`].
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            RemoteError::NoKey => f.write_str("no key is saved for this provider"),
+            RemoteError::BadUrl => f.write_str("the address is not a web address"),
+            RemoteError::InsecureUrl => f.write_str("a server on another computer must be reached with https"),
+            RemoteError::Network => f.write_str("the provider could not be reached"),
+            RemoteError::Rejected => f.write_str("the provider did not accept the key"),
+            RemoteError::Limit => f.write_str("too many requests or no credit left at the provider"),
             RemoteError::Status(code) => write!(f, "the provider answered with status {code}"),
-            other => f.write_str(other.key()),
+            RemoteError::Format => f.write_str("the answer of the provider could not be read"),
+            RemoteError::Keyring => f.write_str("the keyring of this device could not be read"),
+            RemoteError::Cancelled => f.write_str("cancelled"),
         }
     }
 }
@@ -345,6 +360,10 @@ pub struct RemoteEngine<'a> {
     remote: Remote,
     key: Option<Secret>,
     version: String,
+    /// How many requests were sent: the text of the person left the device that many times.
+    sent: Cell<u64>,
+    /// The last error of a request, for an app that wants to say it in the person's language (the traits carry a text).
+    last_error: RefCell<Option<RemoteError>>,
 }
 
 impl fmt::Debug for RemoteEngine<'_> {
@@ -357,7 +376,19 @@ impl<'a> RemoteEngine<'a> {
     #[must_use]
     pub fn new(transport: &'a dyn Transport, remote: Remote, key: Option<Secret>) -> Self {
         let version = format!("remote:{}:{}", remote.provider, remote.model);
-        Self { transport, remote, key, version }
+        Self { transport, remote, key, version, sent: Cell::new(0), last_error: RefCell::new(None) }
+    }
+
+    /// How many requests this engine sent. A request that failed on the way counts: it left the device.
+    #[must_use]
+    pub fn requests_sent(&self) -> u64 {
+        self.sent.get()
+    }
+
+    /// What the last failed request said, if one failed.
+    #[must_use]
+    pub fn last_error(&self) -> Option<RemoteError> {
+        self.last_error.borrow().clone()
     }
 
     /// The provider's name, for the badge "sent to <provider>".
@@ -372,10 +403,19 @@ impl<'a> RemoteEngine<'a> {
     ///
     /// [`RemoteError`].
     pub fn chat(&self, system: &str, user: &str, max_tokens: usize, cancel: &dyn Fn() -> bool) -> Result<String, RemoteError> {
+        let result = self.send_chat(system, user, max_tokens, cancel);
+        if let Err(e) = &result {
+            *self.last_error.borrow_mut() = Some(e.clone());
+        }
+        result
+    }
+
+    fn send_chat(&self, system: &str, user: &str, max_tokens: usize, cancel: &dyn Fn() -> bool) -> Result<String, RemoteError> {
         if cancel() {
             return Err(RemoteError::Cancelled);
         }
         let request = build_request(&self.remote, self.key.as_ref(), system, user, max_tokens)?;
+        self.sent.set(self.sent.get().saturating_add(1));
         let call = HttpCall {
             method: Method::Post,
             url: request.url,

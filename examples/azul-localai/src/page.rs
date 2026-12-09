@@ -162,6 +162,23 @@ pub struct Row {
     pub too_big: Option<Note>,
     /// How long the notes of a meeting take with this model, as a sentence of the page (a writer only).
     pub time_key: Option<&'static str>,
+    /// One honest line on how good the model is, from what was measured on the shipped test sets.
+    pub quality_key: Option<&'static str>,
+}
+
+/// The quality line of a model of the catalog. Mail sorting: Kev answers invoices, newsletters and meetings at an AUC of 1.0 and
+/// "needs a reply" and "personal" at 0.75. Summaries: of six AMI meetings the 1.7B finds 57 percent of the decisions and 36 percent of
+/// the actions and names 4 people per summary who are not in the transcript; the 4B finds 54 and 54 percent and names 2; the 0.6B
+/// is below a list of key sentences.
+#[must_use]
+pub fn quality_key_of(spec: &ModelSpec) -> Option<&'static str> {
+    match spec.id {
+        "kev-0.6b" => Some("ai-quality-kev-0-6b"),
+        "qwen3-0.6b" => Some("ai-quality-qwen3-0-6b"),
+        "qwen3-1.7b" => Some("ai-quality-qwen3-1-7b"),
+        "qwen3-4b" => Some("ai-quality-qwen3-4b"),
+        _ => None,
+    }
 }
 
 /// The time class of a model: what it takes to write the notes of a meeting of an hour on a computer with 4 cores.
@@ -232,6 +249,7 @@ fn row_of(spec: &'static ModelSpec, status: &Status, active: &[Active], availabl
         buttons,
         too_big: available_ram_mb.and_then(|free| ram_fits(spec.ram_mb, free)),
         time_key: time_key_of(spec),
+        quality_key: quality_key_of(spec),
     }
 }
 
@@ -249,6 +267,10 @@ static PAGE_KEYS: &[&str] = &[
     "ai-page-nothing-leaves",
     "ai-page-uses-disk",
     "ai-page-time-phones",
+    "ai-quality-kev-0-6b",
+    "ai-quality-qwen3-0-6b",
+    "ai-quality-qwen3-1-7b",
+    "ai-quality-qwen3-4b",
     "ai-time-short",
     "ai-time-minutes",
     "ai-time-long",

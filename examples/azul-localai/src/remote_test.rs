@@ -214,7 +214,8 @@ fn the_classifier_asks_all_questions_in_one_request_and_reads_the_chances() {
     let mut engine = RemoteEngine::new(&t, remote("openai"), Some(secret()));
     let out = Classifier::ask(&mut engine, "Invoice 4711, 120 EUR due", &["Is it an invoice?", "Is it a newsletter?", "Is it personal?"], &never).unwrap();
     assert_eq!(t.count(), 1, "one request for the mail");
-    assert_eq!(out, vec![Some(0.92), Some(0.035), None]);
+    let thousandths: Vec<Option<i32>> = out.iter().map(|c| c.map(|c| (c * 1000.0).round() as i32)).collect();
+    assert_eq!(thousandths, vec![Some(920), Some(35), None]);
     let (_, _, body, _) = t.last();
     assert!(body.contains("Invoice 4711") && body.contains("1. Is it an invoice?") && body.contains("3. Is it personal?"));
     assert_eq!(Classifier::version(&engine), "remote:openai:gpt-4o-mini", "a cached verdict names the provider and the model");
@@ -250,4 +251,56 @@ fn the_generator_writes_one_answer_and_the_caller_may_stop_it() {
     assert!(stopped.cut_short);
     let (_, _, body, _) = t.last();
     assert!(body.contains("\"max_tokens\":300"));
+}
+
+#[test]
+fn the_engine_counts_the_requests_that_left_the_device() {
+    let t = Provider::new(200, &openai_answer("{\"answers\": [50]}"));
+    let mut engine = RemoteEngine::new(&t, remote("openai"), Some(secret()));
+    assert_eq!((engine.requests_sent(), engine.last_error()), (0, None));
+    Classifier::ask(&mut engine, "mail one", &["Is it an invoice?"], &never).unwrap();
+    Classifier::ask(&mut engine, "mail two", &["Is it an invoice?"], &never).unwrap();
+    assert_eq!(engine.requests_sent(), 2);
+    assert_eq!(t.count(), 2);
+    assert_eq!(engine.last_error(), None);
+}
+
+#[test]
+fn a_request_that_was_never_built_or_was_cancelled_is_not_counted() {
+    let t = Provider::new(200, &openai_answer("ok"));
+    let no_key = RemoteEngine::new(&t, remote("openai"), None);
+    assert_eq!(no_key.test(), Err(RemoteError::NoKey));
+    assert_eq!((no_key.requests_sent(), no_key.last_error()), (0, Some(RemoteError::NoKey)));
+    let engine = RemoteEngine::new(&t, remote("openai"), Some(secret()));
+    assert_eq!(engine.chat("s", "u", 10, &|| true), Err(RemoteError::Cancelled));
+    assert_eq!(engine.requests_sent(), 0);
+}
+
+#[test]
+fn a_refused_request_is_counted_and_its_error_is_kept_for_the_page() {
+    let t = Provider::new(401, "{}");
+    let mut engine = RemoteEngine::new(&t, remote("openai"), Some(secret()));
+    let asked = Classifier::ask(&mut engine, "mail", &["Is it an invoice?"], &never);
+    assert!(matches!(asked, Err(AiError::Backend(_))));
+    assert_eq!((engine.requests_sent(), engine.last_error()), (1, Some(RemoteError::Rejected)));
+}
+
+#[test]
+fn the_english_sentence_of_an_error_is_a_sentence_and_never_a_key_of_the_resources() {
+    for e in [
+        RemoteError::NoKey,
+        RemoteError::BadUrl,
+        RemoteError::InsecureUrl,
+        RemoteError::Network,
+        RemoteError::Rejected,
+        RemoteError::Limit,
+        RemoteError::Status(502),
+        RemoteError::Format,
+        RemoteError::Keyring,
+        RemoteError::Cancelled,
+    ] {
+        let said = e.to_string();
+        assert!(said.contains(' ') && !said.starts_with("ai-"), "{said}");
+    }
+    assert!(RemoteError::Status(502).to_string().contains("502"));
 }
