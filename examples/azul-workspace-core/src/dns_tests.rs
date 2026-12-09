@@ -1,246 +1,17 @@
-//! The DNS reader: answer packets built by hand, including the ones a hostile or broken server
-//! could send. No network (a local TCP listener stands in for a server that cuts its answers).
+//! The DNS adapter: names, the stand-in resolver, and the mapping of what microdns answers to the
+//! values and words of the seam. The packet reader is microdns 0.2's own now; its answers over a
+//! real socket are tested in `azul-workspace-testbeds` against the test DNS server.
 
-use std::{
-    io::{Read, Write},
-    net::TcpListener,
-    time::Duration,
-};
+use microdns::{Error, RecordType};
 
 use crate::{
-    dns::{self, decode, normalize_name, DnsLookup, Kind, StaticDns},
+    dns::{cut_text, error_words, record_type, normalize_name, DnsLookup, Kind, MicroDns, StaticDns},
     limits::Limits,
 };
 
-/// The name in wire form.
-fn name_bytes(name: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    for label in name.split('.') {
-        out.push(u8::try_from(label.len()).unwrap());
-        out.extend_from_slice(label.as_bytes());
-    }
-    out.push(0);
-    out
-}
-
-/// One resource record: the owner as written (a name or a pointer), the type, the data.
-struct Rr {
-    owner: Vec<u8>,
-    kind: u16,
-    data: Vec<u8>,
-}
-
-fn rr(owner: &str, kind: u16, data: Vec<u8>) -> Rr {
-    Rr { owner: name_bytes(owner), kind, data }
-}
-
-/// An answer packet for the question `qname` / `qtype`.
-fn packet_with(rcode: u8, truncated: bool, qname: &str, qtype: u16, answers: &[Rr]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&1u16.to_be_bytes());
-    let mut flags: u16 = 0x8180 | u16::from(rcode);
-    if truncated {
-        flags |= 0x0200;
-    }
-    out.extend_from_slice(&flags.to_be_bytes());
-    out.extend_from_slice(&1u16.to_be_bytes());
-    out.extend_from_slice(&u16::try_from(answers.len()).unwrap().to_be_bytes());
-    out.extend_from_slice(&[0, 0, 0, 0]);
-    out.extend_from_slice(&name_bytes(qname));
-    out.extend_from_slice(&qtype.to_be_bytes());
-    out.extend_from_slice(&1u16.to_be_bytes());
-    for answer in answers {
-        out.extend_from_slice(&answer.owner);
-        out.extend_from_slice(&answer.kind.to_be_bytes());
-        out.extend_from_slice(&1u16.to_be_bytes());
-        out.extend_from_slice(&60u32.to_be_bytes());
-        out.extend_from_slice(&u16::try_from(answer.data.len()).unwrap().to_be_bytes());
-        out.extend_from_slice(&answer.data);
-    }
-    out
-}
-
-fn packet(qname: &str, qtype: u16, answers: &[Rr]) -> Vec<u8> {
-    packet_with(0, false, qname, qtype, answers)
-}
-
-/// TXT data from strings (each at most 255 bytes).
-fn txt(strings: &[&str]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for s in strings {
-        out.push(u8::try_from(s.len()).unwrap());
-        out.extend_from_slice(s.as_bytes());
-    }
-    out
-}
 
 fn limits() -> Limits {
     Limits::default()
-}
-
-#[test]
-fn an_a_record_is_read_as_an_address() {
-    let p = packet("mail.example.org", 1, &[rr("mail.example.org", 1, vec![203, 0, 113, 7])]);
-    let got = decode(&p, Kind::A, Some("mail.example.org"), &limits()).unwrap();
-    assert_eq!(got.records, vec!["203.0.113.7"]);
-    assert!(!got.truncated && !got.nxdomain);
-}
-
-#[test]
-fn an_aaaa_record_is_read_as_an_address() {
-    let mut octets = vec![0x20, 0x01, 0x0d, 0xb8];
-    octets.extend_from_slice(&[0; 11]);
-    octets.push(1);
-    let p = packet("example.org", 28, &[rr("example.org", 28, octets)]);
-    let got = decode(&p, Kind::Aaaa, Some("example.org"), &limits()).unwrap();
-    assert_eq!(got.records, vec!["2001:db8::1"]);
-}
-
-#[test]
-fn the_strings_of_a_txt_record_are_joined() {
-    let p = packet("sel._domainkey.example.org", 16, &[rr("sel._domainkey.example.org", 16, txt(&["v=DKIM1; k=rsa; ", "p=ABCD"]))]);
-    let got = decode(&p, Kind::Txt, Some("sel._domainkey.example.org"), &limits()).unwrap();
-    assert_eq!(got.records, vec!["v=DKIM1; k=rsa; p=ABCD"]);
-}
-
-#[test]
-fn an_mx_record_is_read_with_its_preference() {
-    let mut data = 10u16.to_be_bytes().to_vec();
-    data.extend_from_slice(&name_bytes("Mail.Example.org"));
-    let p = packet("example.org", 15, &[rr("example.org", 15, data)]);
-    let got = decode(&p, Kind::Mx, Some("example.org"), &limits()).unwrap();
-    assert_eq!(got.records, vec!["10 mail.example.org"]);
-}
-
-#[test]
-fn a_cname_in_front_of_the_txt_record_is_skipped_when_the_txt_record_is_asked() {
-    // GoDaddy: _domainconnect.<zone> is a CNAME to a name that holds the TXT record.
-    let answers = [
-        rr("_domainconnect.example.org", 5, name_bytes("_domainconnect.gd.domaincontrol.com")),
-        rr("_domainconnect.gd.domaincontrol.com", 16, txt(&["domainconnect.api.godaddy.com"])),
-    ];
-    let p = packet("_domainconnect.example.org", 16, &answers);
-    let got = decode(&p, Kind::Txt, Some("_domainconnect.example.org"), &limits()).unwrap();
-    assert_eq!(got.records, vec!["domainconnect.api.godaddy.com"]);
-    let cname = decode(&p, Kind::Cname, Some("_domainconnect.example.org"), &limits()).unwrap();
-    assert_eq!(cname.records, vec!["_domainconnect.gd.domaincontrol.com"]);
-}
-
-#[test]
-fn names_that_use_compression_pointers_are_followed() {
-    // The question's name starts at byte 12; the owner and the NS data point into it.
-    let mut p = packet("example.org", 2, &[]);
-    let ns_data = [3, b'n', b's', b'1', 0xC0, 12];
-    p[6..8].copy_from_slice(&1u16.to_be_bytes());
-    p.extend_from_slice(&[0xC0, 12]);
-    p.extend_from_slice(&2u16.to_be_bytes());
-    p.extend_from_slice(&1u16.to_be_bytes());
-    p.extend_from_slice(&60u32.to_be_bytes());
-    p.extend_from_slice(&u16::try_from(ns_data.len()).unwrap().to_be_bytes());
-    p.extend_from_slice(&ns_data);
-    let got = decode(&p, Kind::Ns, Some("example.org"), &limits()).unwrap();
-    assert_eq!(got.records, vec!["ns1.example.org"]);
-}
-
-#[test]
-fn a_pointer_that_points_to_itself_is_an_error_and_ends() {
-    let mut p = packet("example.org", 16, &[]);
-    p[6..8].copy_from_slice(&1u16.to_be_bytes());
-    let here = u16::try_from(p.len()).unwrap();
-    p.extend_from_slice(&(0xC000 | here).to_be_bytes());
-    p.extend_from_slice(&16u16.to_be_bytes());
-    p.extend_from_slice(&1u16.to_be_bytes());
-    p.extend_from_slice(&60u32.to_be_bytes());
-    p.extend_from_slice(&0u16.to_be_bytes());
-    let got = decode(&p, Kind::Txt, Some("example.org"), &limits());
-    assert_eq!(got.unwrap_err().key, "azworkspace-dns-answer-malformed");
-}
-
-#[test]
-fn two_pointers_that_point_to_each_other_end_too() {
-    let mut p = packet("example.org", 16, &[]);
-    p[6..8].copy_from_slice(&1u16.to_be_bytes());
-    let first = u16::try_from(p.len()).unwrap();
-    p.extend_from_slice(&(0xC000 | (first + 2)).to_be_bytes());
-    p.extend_from_slice(&(0xC000 | first).to_be_bytes());
-    let got = decode(&p, Kind::Txt, Some("example.org"), &limits());
-    assert!(got.is_err());
-}
-
-#[test]
-fn a_length_that_runs_past_the_packet_is_an_error() {
-    let mut p = packet("example.org", 16, &[rr("example.org", 16, txt(&["v=spf1 mx"]))]);
-    let cut = p.len() - 4;
-    p.truncate(cut);
-    assert!(decode(&p, Kind::Txt, Some("example.org"), &limits()).is_err());
-}
-
-#[test]
-fn a_txt_string_longer_than_its_record_is_an_error() {
-    let p = packet("example.org", 16, &[rr("example.org", 16, vec![50, b'a', b'b'])]);
-    assert!(decode(&p, Kind::Txt, Some("example.org"), &limits()).is_err());
-}
-
-#[test]
-fn a_packet_shorter_than_its_header_is_an_error() {
-    for len in 0..12 {
-        assert!(decode(&vec![0u8; len], Kind::A, None, &limits()).is_err(), "{len} bytes");
-    }
-}
-
-#[test]
-fn every_prefix_of_an_answer_is_read_without_a_panic() {
-    let answers = [
-        rr("example.org", 5, name_bytes("x.example.org")),
-        rr("example.org", 16, txt(&["v=spf1 mx -all"])),
-        rr("example.org", 1, vec![1, 2, 3, 4]),
-    ];
-    let whole = packet("example.org", 16, &answers);
-    for cut in 0..whole.len() {
-        let _ = decode(&whole[..cut], Kind::Txt, Some("example.org"), &limits());
-    }
-}
-
-#[test]
-fn no_such_name_is_an_empty_answer_and_a_server_failure_is_an_error() {
-    let missing = packet_with(3, false, "nothing.example.org", 1, &[]);
-    let got = decode(&missing, Kind::A, Some("nothing.example.org"), &limits()).unwrap();
-    assert!(got.records.is_empty() && got.nxdomain);
-    let failed = packet_with(2, false, "example.org", 1, &[]);
-    let error = decode(&failed, Kind::A, Some("example.org"), &limits()).unwrap_err();
-    assert_eq!(error.key, "azworkspace-dns-server-error");
-    assert_eq!(error.get("code"), Some("2"));
-}
-
-#[test]
-fn the_cut_bit_is_reported() {
-    let p = packet_with(0, true, "example.org", 16, &[]);
-    assert!(decode(&p, Kind::Txt, Some("example.org"), &limits()).unwrap().truncated);
-}
-
-#[test]
-fn an_answer_to_another_question_is_refused() {
-    let p = packet("other.example.org", 1, &[rr("other.example.org", 1, vec![1, 2, 3, 4])]);
-    let got = decode(&p, Kind::A, Some("mail.example.org"), &limits());
-    assert_eq!(got.unwrap_err().key, "azworkspace-dns-answer-malformed");
-}
-
-#[test]
-fn an_answer_with_many_records_is_cut_at_the_cap() {
-    let many: Vec<Rr> = (0..10u8).map(|n| rr("example.org", 1, vec![10, 0, 0, n])).collect();
-    let p = packet("example.org", 1, &many);
-    let small = Limits { dns_records_per_answer: 3, ..Limits::default() };
-    let got = decode(&p, Kind::A, Some("example.org"), &small).unwrap();
-    assert_eq!(got.records.len(), 3);
-}
-
-#[test]
-fn a_txt_record_over_the_cap_is_cut() {
-    let long = "a".repeat(250);
-    let p = packet("example.org", 16, &[rr("example.org", 16, txt(&[&long, &long, &long, &long]))]);
-    let small = Limits { dns_txt_bytes: 300, ..Limits::default() };
-    let got = decode(&p, Kind::Txt, Some("example.org"), &small).unwrap();
-    assert_eq!(got.records[0].len(), 300);
 }
 
 #[test]
@@ -262,39 +33,6 @@ fn a_name_over_the_cap_is_refused_and_the_cap_can_be_raised() {
     let tight = Limits { domain_chars: 40, ..Limits::default() };
     assert!(normalize_name(&name, &tight).is_err());
     assert!(normalize_name(&name, &Limits::default()).is_ok());
-}
-
-#[test]
-fn an_answer_over_tcp_comes_back_whole() {
-    let query = microdns::build_dns_query("example.org", 16).unwrap();
-    let answer = packet("example.org", 16, &[rr("example.org", 16, txt(&["v=spf1 mx -all"]))]);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let served = answer.clone();
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut size = [0u8; 2];
-        stream.read_exact(&mut size).unwrap();
-        let mut asked = vec![0u8; usize::from(u16::from_be_bytes(size))];
-        stream.read_exact(&mut asked).unwrap();
-        stream.write_all(&u16::try_from(served.len()).unwrap().to_be_bytes()).unwrap();
-        stream.write_all(&served).unwrap();
-        asked
-    });
-    let got = dns::tcp_exchange(address, &query, Duration::from_secs(5)).unwrap();
-    assert_eq!(got, answer);
-    assert_eq!(server.join().unwrap(), query);
-    let decoded = decode(&got, Kind::Txt, Some("example.org"), &limits()).unwrap();
-    assert_eq!(decoded.records, vec!["v=spf1 mx -all"]);
-}
-
-#[test]
-fn a_tcp_server_that_is_not_there_is_an_error_not_a_hang() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let error = dns::tcp_exchange(address, &[0u8; 12], Duration::from_millis(500)).unwrap_err();
-    assert_eq!(error.key, "azworkspace-dns-unreachable");
 }
 
 #[test]
@@ -321,4 +59,74 @@ fn a_kind_has_its_wire_number_and_its_zone_file_name() {
     for (kind, code, label) in table {
         assert_eq!((kind.code(), kind.label()), (code, label));
     }
+}
+
+
+#[test]
+fn every_kind_has_its_type_in_microdns() {
+    let table = [
+        (Kind::A, RecordType::A),
+        (Kind::Aaaa, RecordType::AAAA),
+        (Kind::Ns, RecordType::NS),
+        (Kind::Cname, RecordType::CNAME),
+        (Kind::Ptr, RecordType::PTR),
+        (Kind::Mx, RecordType::MX),
+        (Kind::Txt, RecordType::TXT),
+    ];
+    for (kind, wanted) in table {
+        assert_eq!(record_type(kind), wanted);
+        assert_eq!(record_type(kind).code(), kind.code());
+    }
+}
+
+#[test]
+fn text_is_cut_at_a_character_boundary() {
+    assert_eq!(cut_text("abcdef", 3), "abc");
+    assert_eq!(cut_text("abc", 10), "abc");
+    // "ä" is two bytes: a cut inside it goes back to the byte before.
+    assert_eq!(cut_text("aä", 2), "a");
+    assert_eq!(cut_text("aä", 3), "aä");
+    assert_eq!(cut_text("ä", 0), "");
+}
+
+#[test]
+fn an_error_of_microdns_becomes_its_words() {
+    let servers = "1.1.1.1, 9.9.9.9";
+    let key = |error: Error| error_words(&error, "example.org", servers).key;
+    assert_eq!(key(Error::Timeout), "azworkspace-dns-unreachable");
+    assert_eq!(key(Error::NoServers), "azworkspace-dns-unreachable");
+    assert_eq!(key(Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused))), "azworkspace-dns-unreachable");
+    assert_eq!(key(Error::MalformedPacket), "azworkspace-dns-answer-malformed");
+    assert_eq!(key(Error::Mismatch), "azworkspace-dns-answer-malformed");
+    assert_eq!(key(Error::CnameLoop), "azworkspace-dns-answer-malformed");
+    assert_eq!(key(Error::CnameChainTooLong), "azworkspace-dns-answer-malformed");
+    assert_eq!(key(Error::ServFail), "azworkspace-dns-server-error");
+    assert_eq!(key(Error::ServerError(5)), "azworkspace-dns-server-error");
+    assert_eq!(key(Error::Truncated), "azworkspace-dns-truncated");
+    assert_eq!(key(Error::InvalidName), "azworkspace-dns-name-invalid");
+}
+
+#[test]
+fn a_missing_name_is_not_an_error_of_the_seam() {
+    // `lookup` turns exactly these two into an empty answer; every other error stays an error.
+    assert!(Error::NxDomain.is_missing());
+    assert!(Error::NoRecordsFound.is_missing());
+    assert!(!Error::ServFail.is_missing());
+    assert!(!Error::Timeout.is_missing());
+}
+
+#[test]
+fn servers_that_are_no_address_are_left_out_and_a_port_is_kept() {
+    let dns = MicroDns::with_servers(vec!["1.1.1.1".into(), "127.0.0.1:5353".into(), "not an address".into(), "[::1]".into()]);
+    let ports: Vec<u16> = dns.addresses().iter().map(|a| a.port()).collect();
+    assert_eq!(ports, vec![53, 5353, 53]);
+}
+
+#[test]
+fn no_usable_server_is_no_answer() {
+    let dns = MicroDns::with_servers(vec!["nonsense".into()]);
+    let error = dns.lookup("example.org", Kind::Txt).unwrap_err();
+    assert_eq!(error.key, "azworkspace-dns-unreachable");
+    let bad = dns.lookup("exa mple.org", Kind::Txt).unwrap_err();
+    assert_eq!(bad.key, "azworkspace-dns-name-invalid");
 }

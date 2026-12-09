@@ -1,29 +1,23 @@
-//! DNS lookups through the `microdns` crate, behind the [`DnsLookup`] seam.
+//! DNS lookups through the `microdns` crate (0.2), behind the [`DnsLookup`] seam.
 //!
-//! microdns sends the query over UDP and hands back the raw answer packet; it reads A, AAAA and
-//! MX records only. This module reads the rest (TXT, NS, CNAME, PTR) out of the same packet with
-//! a reader of its own: every name read follows compression pointers at most [`MAX_JUMPS`] times,
-//! every length is checked against the packet, and nothing in an answer can make it panic or loop.
-//! When a server cuts its answer to fit UDP (the TC bit), the question is asked again over TCP.
+//! microdns 0.2 sends the query over UDP with a random id and EDNS0, ignores every answer that
+//! does not repeat the id and the question, asks again over TCP when an answer is cut, follows
+//! CNAME chains and reads A, AAAA, NS, CNAME, PTR, MX and TXT records. This module only maps its
+//! answers to the text values of the seam and its errors to words, and cuts what an answer may
+//! hold to the caps of [`Limits`].
 //!
 //! `Ok(vec![])` means "asked, and the name has no such record" (NXDOMAIN or an empty answer).
 //! `Err(..)` means "could not ask": a caller must not call a record missing then.
 
-use std::{
-    io::{Read, Write},
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs},
-    time::Duration,
-};
+use std::{net::SocketAddr, time::Duration};
 
+use microdns::{RecordType, Resolver, ResolverConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     limits::Limits,
     words::{Outcome, Words},
 };
-
-/// How many compression pointers one name may follow.
-pub const MAX_JUMPS: usize = 16;
 
 /// The record types the workspace asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -102,183 +96,77 @@ pub fn normalize_name(name: &str, limits: &Limits) -> Outcome<String> {
     Ok(cleaned)
 }
 
-/// What one answer packet says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Decoded {
-    /// The values of the wanted type.
-    pub records: Vec<String>,
-    /// The server cut the answer (TC): ask again over TCP.
-    pub truncated: bool,
-    /// The name does not exist.
-    pub nxdomain: bool,
-}
-
-fn malformed() -> Words {
-    Words::new("azworkspace-dns-answer-malformed")
-}
-
-/// Reads the name at `start`: the name in lower case and the position after it in the packet
-/// (after the first pointer, when there is one).
-fn read_name(buf: &[u8], start: usize) -> Option<(String, usize)> {
-    let mut pos = start;
-    let mut after: Option<usize> = None;
-    let mut jumps = 0usize;
-    let mut name = String::new();
-    loop {
-        let len = usize::from(*buf.get(pos)?);
-        if len == 0 {
-            return Some((name, after.unwrap_or(pos + 1)));
-        }
-        if len & 0xC0 == 0xC0 {
-            let low = usize::from(*buf.get(pos + 1)?);
-            if after.is_none() {
-                after = Some(pos + 2);
-            }
-            jumps += 1;
-            if jumps > MAX_JUMPS {
-                return None;
-            }
-            pos = ((len & 0x3F) << 8) | low;
-            continue;
-        }
-        if len & 0xC0 != 0 {
-            return None;
-        }
-        let label = buf.get(pos + 1..pos + 1 + len)?;
-        if !name.is_empty() {
-            name.push('.');
-        }
-        name.push_str(&String::from_utf8_lossy(label).to_ascii_lowercase());
-        if name.len() > 255 {
-            return None;
-        }
-        pos += 1 + len;
-    }
-}
-
-fn be16(buf: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes([*buf.get(at)?, *buf.get(at + 1)?]))
-}
-
-/// The value of one record's data (`start..end` of the packet), as text.
-fn read_rdata(buf: &[u8], start: usize, end: usize, kind: Kind, limits: &Limits) -> Option<String> {
-    let data = buf.get(start..end)?;
+/// The type of microdns that asks for `kind`.
+pub(crate) const fn record_type(kind: Kind) -> RecordType {
     match kind {
-        Kind::A => {
-            let octets: [u8; 4] = data.try_into().ok()?;
-            Some(Ipv4Addr::from(octets).to_string())
-        }
-        Kind::Aaaa => {
-            let octets: [u8; 16] = data.try_into().ok()?;
-            Some(Ipv6Addr::from(octets).to_string())
-        }
-        Kind::Ns | Kind::Cname | Kind::Ptr => read_name(buf, start).map(|(name, _)| name),
-        Kind::Mx => {
-            if data.len() < 3 {
-                return None;
-            }
-            let preference = be16(buf, start)?;
-            let (exchange, _) = read_name(buf, start + 2)?;
-            Some(format!("{preference} {exchange}"))
-        }
-        Kind::Txt => {
-            let mut joined = Vec::new();
-            let mut at = 0usize;
-            while at < data.len() {
-                let len = usize::from(data[at]);
-                let piece = data.get(at + 1..at + 1 + len)?;
-                joined.extend_from_slice(piece);
-                at += 1 + len;
-                if joined.len() > limits.dns_txt_bytes {
-                    joined.truncate(limits.dns_txt_bytes);
-                    break;
-                }
-            }
-            Some(String::from_utf8_lossy(&joined).into_owned())
-        }
+        Kind::A => RecordType::A,
+        Kind::Aaaa => RecordType::AAAA,
+        Kind::Ns => RecordType::NS,
+        Kind::Cname => RecordType::CNAME,
+        Kind::Ptr => RecordType::PTR,
+        Kind::Mx => RecordType::MX,
+        Kind::Txt => RecordType::TXT,
     }
 }
 
-/// Reads an answer packet for a question of `kind` about `asked` (when given: an answer to
-/// another name is refused).
-///
-/// # Errors
-///
-/// `azworkspace-dns-answer-malformed` for a packet that is cut or lies about its lengths, a
-/// question that is not the one asked, or a server error other than "no such name".
-pub fn decode(packet: &[u8], kind: Kind, asked: Option<&str>, limits: &Limits) -> Outcome<Decoded> {
-    let truncated = packet.get(2).is_some_and(|flags| flags & 0x02 != 0);
-    let header = match microdns::parse_dns_header(packet) {
-        Ok(header) => header,
-        Err(microdns::Error::ServerError(3)) => {
-            return Ok(Decoded { records: Vec::new(), truncated, nxdomain: true });
+/// `text` cut to at most `cap` bytes, at a character boundary.
+pub(crate) fn cut_text(text: &str, cap: usize) -> String {
+    if text.len() <= cap {
+        return text.to_string();
+    }
+    let mut end = cap;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// The words for an error of microdns that is not "the name is not there".
+pub(crate) fn error_words(error: &microdns::Error, name: &str, servers: &str) -> Words {
+    use microdns::Error;
+    match error {
+        Error::InvalidName => Words::new("azworkspace-dns-name-invalid").arg("name", name),
+        Error::MalformedPacket | Error::Mismatch | Error::CnameLoop | Error::CnameChainTooLong => {
+            Words::new("azworkspace-dns-answer-malformed")
         }
-        Err(microdns::Error::ServerError(code)) => {
-            return Err(Words::new("azworkspace-dns-server-error").arg("code", code));
-        }
-        Err(_) => return Err(malformed()),
+        Error::ServFail => Words::new("azworkspace-dns-server-error").arg("code", 2u16),
+        Error::ServerError(code) => Words::new("azworkspace-dns-server-error").arg("code", *code),
+        Error::Truncated => Words::new("azworkspace-dns-truncated").arg("name", name),
+        // A timeout, a refused connection, an empty list of servers: nobody answered.
+        _ => Words::new("azworkspace-dns-unreachable").arg("server", servers),
+    }
+}
+
+/// The values of one answer as the seam wants them: addresses, lower-case names without the
+/// trailing dot, `10 mail.example.org` for MX, the joined strings of a TXT record.
+fn values_of(found: &microdns::Lookup, kind: Kind, limits: &Limits) -> Vec<String> {
+    let mut values: Vec<String> = match kind {
+        Kind::Txt => found.txt().iter().map(|text| cut_text(text, limits.dns_txt_bytes)).collect(),
+        Kind::A | Kind::Aaaa => found.values(),
+        // The lowest preference first: the order a mail server tries them in.
+        Kind::Mx => found
+            .mx()
+            .into_iter()
+            .map(|mx| format!("{} {}", mx.priority, mx.server.trim_end_matches('.').to_ascii_lowercase()))
+            .collect(),
+        Kind::Ns | Kind::Cname | Kind::Ptr => found
+            .values()
+            .into_iter()
+            .map(|value| value.trim_end_matches('.').to_ascii_lowercase())
+            .collect(),
     };
-    let mut pos = 12usize;
-    for index in 0..header.questions.min(8) {
-        let (name, next) = read_name(packet, pos).ok_or_else(malformed)?;
-        if next + 4 > packet.len() {
-            return Err(malformed());
-        }
-        if index == 0 {
-            if let Some(asked) = asked {
-                if name != asked {
-                    return Err(malformed());
-                }
-            }
-        }
-        pos = next + 4;
-    }
-    let mut records = Vec::new();
-    for _ in 0..header.answers.min(1024) {
-        let (_, next) = read_name(packet, pos).ok_or_else(malformed)?;
-        let rr_kind = be16(packet, next).ok_or_else(malformed)?;
-        let class = be16(packet, next + 2).ok_or_else(malformed)?;
-        let length = usize::from(be16(packet, next + 8).ok_or_else(malformed)?);
-        let start = next + 10;
-        let end = start + length;
-        if end > packet.len() {
-            return Err(malformed());
-        }
-        if rr_kind == kind.code() && class == 1 && records.len() < limits.dns_records_per_answer {
-            records.push(read_rdata(packet, start, end, kind, limits).ok_or_else(malformed)?);
-        }
-        pos = end;
-    }
-    Ok(Decoded { records, truncated, nxdomain: false })
-}
-
-/// One question over TCP to `server` (two length bytes, then the packet, both ways).
-///
-/// # Errors
-///
-/// `azworkspace-dns-unreachable` when the server cannot be reached or answers nothing.
-pub fn tcp_exchange(server: SocketAddr, query: &[u8], timeout: Duration) -> Outcome<Vec<u8>> {
-    let unreachable = || Words::new("azworkspace-dns-unreachable").arg("server", server);
-    let mut stream = TcpStream::connect_timeout(&server, timeout).map_err(|_| unreachable())?;
-    stream.set_read_timeout(Some(timeout)).map_err(|_| unreachable())?;
-    stream.set_write_timeout(Some(timeout)).map_err(|_| unreachable())?;
-    let length = u16::try_from(query.len()).map_err(|_| malformed())?;
-    stream.write_all(&length.to_be_bytes()).map_err(|_| unreachable())?;
-    stream.write_all(query).map_err(|_| unreachable())?;
-    let mut size = [0u8; 2];
-    stream.read_exact(&mut size).map_err(|_| unreachable())?;
-    let mut answer = vec![0u8; usize::from(u16::from_be_bytes(size))];
-    stream.read_exact(&mut answer).map_err(|_| unreachable())?;
-    Ok(answer)
+    values.truncate(limits.dns_records_per_answer);
+    values
 }
 
 /// The resolvers of microdns: the public ones by default, or the list the owner of the
 /// workspace names.
 #[derive(Clone, Debug)]
 pub struct MicroDns {
-    /// The servers to ask, in order: IP addresses (`1.1.1.1`, `[2606:4700:4700::1111]`), port 53.
+    /// The servers to ask, in order: IP addresses (`1.1.1.1`, `[2606:4700:4700::1111]`), port 53
+    /// unless one is written (`127.0.0.1:5353`). An entry that is no address is left out.
     pub servers: Vec<String>,
-    /// Seconds to wait for one server.
+    /// Seconds to wait for one attempt; a server is asked twice before the next one.
     pub timeout_secs: u64,
     /// The caps of what an answer may hold.
     pub limits: Limits,
@@ -288,7 +176,7 @@ impl Default for MicroDns {
     fn default() -> MicroDns {
         MicroDns {
             servers: microdns::DEFAULT_DNS_SERVERS.iter().map(|s| (*s).to_string()).collect(),
-            timeout_secs: 4,
+            timeout_secs: 3,
             limits: Limits::default(),
         }
     }
@@ -301,36 +189,28 @@ impl MicroDns {
         MicroDns { servers, ..MicroDns::default() }
     }
 
-    /// The same question over TCP, to the first server that answers.
-    fn ask_over_tcp(&self, name: &str, kind: Kind) -> Option<Outcome<Decoded>> {
-        let query = microdns::build_dns_query(name, kind.code()).ok()?;
-        let timeout = Duration::from_secs(self.timeout_secs.max(1));
-        for server in &self.servers {
-            let Some(address) = format!("{server}:53").to_socket_addrs().ok().and_then(|mut a| a.next()) else {
-                continue;
-            };
-            if let Ok(packet) = tcp_exchange(address, &query, timeout) {
-                return Some(decode(&packet, kind, Some(name), &self.limits));
-            }
-        }
-        None
+    /// The servers as socket addresses; the ones that are no address are left out.
+    #[must_use]
+    pub fn addresses(&self) -> Vec<SocketAddr> {
+        self.servers.iter().filter_map(|server| microdns::parse_server_address(server)).collect()
+    }
+
+    /// The resolver of microdns for this list of servers.
+    #[must_use]
+    pub fn resolver(&self) -> Resolver {
+        let mut config = ResolverConfig::new(self.addresses());
+        config.timeout = Duration::from_secs(self.timeout_secs.max(1));
+        Resolver::new(config)
     }
 }
 
 impl DnsLookup for MicroDns {
     fn lookup(&self, name: &str, kind: Kind) -> Outcome<Vec<String>> {
         let name = normalize_name(name, &self.limits)?;
-        let config = microdns::DnsConfig { servers: self.servers.clone(), timeout: self.timeout_secs };
-        let packet = microdns::lookup_dns_records(&name, kind.code(), Some(config))
-            .map_err(|_| Words::new("azworkspace-dns-unreachable").arg("server", self.servers.join(", ")))?;
-        let decoded = decode(&packet, kind, Some(&name), &self.limits)?;
-        if !decoded.truncated {
-            return Ok(decoded.records);
-        }
-        match self.ask_over_tcp(&name, kind) {
-            Some(Ok(whole)) => Ok(whole.records),
-            _ if !decoded.records.is_empty() => Ok(decoded.records),
-            _ => Err(Words::new("azworkspace-dns-truncated").arg("name", name)),
+        match self.resolver().lookup(&name, record_type(kind)) {
+            Ok(found) => Ok(values_of(&found, kind, &self.limits)),
+            Err(error) if error.is_missing() => Ok(Vec::new()),
+            Err(error) => Err(error_words(&error, &name, &self.servers.join(", "))),
         }
     }
 }

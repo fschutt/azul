@@ -26,7 +26,7 @@ base64 = "0.22"
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 getrandom = "0.2"
 # The owner's crate: the DNS queries go through it.
-microdns = "0.1"
+microdns = "0.2"
 sha2 = "0.10"
 
 [dev-dependencies]

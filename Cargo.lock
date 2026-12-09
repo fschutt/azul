@@ -152,7 +152,7 @@ dependencies = [
  "imap-proto",
  "lettre",
  "mail-parser",
- "microdns",
+ "microdns 0.1.0",
  "micromail",
  "rsa 0.9.10",
  "rustls",
@@ -2023,7 +2023,7 @@ dependencies = [
  "chrono",
  "lettre",
  "mail-parser",
- "microdns",
+ "microdns 0.1.0",
  "micromail",
  "rsa 0.9.10",
  "rustls",
@@ -2213,7 +2213,7 @@ dependencies = [
  "base64 0.22.1",
  "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",
- "microdns",
+ "microdns 0.2.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8303,6 +8303,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19341fa84c1ef1c7da6a873178de38b7a19daf03ee62133870a222a56e7c0397"
 
 [[package]]
+name = "microdns"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca3ab636eca9acb564d3c007230c4204a1d792ce8397839d2e1a786844264852"
+
+[[package]]
 name = "micromail"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8312,7 +8318,7 @@ dependencies = [
  "bytes",
  "chrono",
  "log",
- "microdns",
+ "microdns 0.1.0",
  "mini-mail-auth",
  "rand 0.8.8",
  "rand_core 0.6.4",
