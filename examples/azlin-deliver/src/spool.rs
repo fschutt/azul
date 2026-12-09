@@ -41,7 +41,9 @@ fn text(e: &std::io::Error) -> String {
 impl Spool {
     #[must_use]
     pub fn new(dir: &Path) -> Spool {
-        Spool { dir: dir.to_path_buf() }
+        Spool {
+            dir: dir.to_path_buf(),
+        }
     }
 
     #[must_use]
@@ -112,7 +114,9 @@ impl Spool {
     pub fn read_sealed(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
         let file = File::open(self.dir.join(sealed_file(name))).map_err(|e| text(&e))?;
         let mut bytes = Vec::new();
-        file.take(max.saturating_add(1)).read_to_end(&mut bytes).map_err(|e| text(&e))?;
+        file.take(max.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| text(&e))?;
         if bytes.len() as u64 > max {
             return Err("too-large".to_string());
         }
@@ -131,7 +135,9 @@ impl Spool {
             Err(e) => return Err(text(&e)),
         };
         let mut bytes = Vec::new();
-        file.take(MAX_RECORD_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| text(&e))?;
+        file.take(MAX_RECORD_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| text(&e))?;
         Ok(Some(bytes))
     }
 
@@ -165,7 +171,9 @@ impl Spool {
         let mut names = Vec::new();
         for entry in entries.flatten().take(MAX_ENTRIES) {
             let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else { continue };
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
             if let Some(stem) = file_name.strip_suffix(".ack") {
                 if azlin_drop::handover::valid_name(stem) {
                     names.push(stem.to_string());
@@ -179,8 +187,14 @@ impl Spool {
     /// How many seconds ago the ack of `name` was written; `None` when there is none.
     #[must_use]
     pub fn ack_age(&self, name: &str, now: u64) -> Option<u64> {
-        let modified = fs::metadata(self.dir.join(ack_file(name))).ok()?.modified().ok()?;
-        let at = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        let modified = fs::metadata(self.dir.join(ack_file(name)))
+            .ok()?
+            .modified()
+            .ok()?;
+        let at = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
         Some(now.saturating_sub(at))
     }
 
@@ -197,7 +211,9 @@ impl Spool {
                 break;
             }
             let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else { continue };
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
             if name_of_sealed(file_name).is_some() {
                 usage.files += 1;
                 usage.bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -210,10 +226,14 @@ impl Spool {
 
     /// Removes the temp files that a crash left, when they are older than `older_than` seconds.
     pub fn sweep_temp(&self, now: u64, older_than: u64) {
-        let Ok(entries) = fs::read_dir(&self.dir) else { return };
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
         for entry in entries.flatten().take(MAX_ENTRIES) {
             let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else { continue };
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
             if !file_name.starts_with(TEMP_PREFIX) {
                 continue;
             }

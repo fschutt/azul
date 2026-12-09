@@ -150,7 +150,10 @@ pub struct Loaded {
 /// the journal, the status and the codes, which never hold an address.
 #[must_use]
 pub fn mailbox_id(address: &str) -> String {
-    sha256_hex(address.trim().to_ascii_lowercase().as_bytes()).chars().take(8).collect()
+    sha256_hex(address.trim().to_ascii_lowercase().as_bytes())
+        .chars()
+        .take(8)
+        .collect()
 }
 
 fn address_ok(address: &str) -> bool {
@@ -182,7 +185,8 @@ impl Rules {
         if bytes.len() > MAX_FILE_BYTES {
             return Err("rules-too-big".to_string());
         }
-        let mut rules: Rules = serde_json::from_slice(bytes).map_err(|_| "rules-bad:json".to_string())?;
+        let mut rules: Rules =
+            serde_json::from_slice(bytes).map_err(|_| "rules-bad:json".to_string())?;
         if rules.version == 0 || rules.version > RULES_VERSION {
             return Err("rules-bad:version".to_string());
         }
@@ -191,9 +195,27 @@ impl Rules {
         }
         let mut notes = Vec::new();
         let mut drift = Vec::new();
-        rules.poll_seconds = cut(rules.poll_seconds, MIN_POLL_SECONDS, MAX_POLL_SECONDS, "poll_seconds", &mut notes);
-        rules.spool_max_bytes = cut(rules.spool_max_bytes, MIN_SPOOL_MAX_BYTES, MAX_SPOOL_MAX_BYTES, "spool_max_bytes", &mut notes);
-        rules.max_message_bytes = cut(rules.max_message_bytes, 1, MAX_MESSAGE_BYTES, "max_message_bytes", &mut notes);
+        rules.poll_seconds = cut(
+            rules.poll_seconds,
+            MIN_POLL_SECONDS,
+            MAX_POLL_SECONDS,
+            "poll_seconds",
+            &mut notes,
+        );
+        rules.spool_max_bytes = cut(
+            rules.spool_max_bytes,
+            MIN_SPOOL_MAX_BYTES,
+            MAX_SPOOL_MAX_BYTES,
+            "spool_max_bytes",
+            &mut notes,
+        );
+        rules.max_message_bytes = cut(
+            rules.max_message_bytes,
+            1,
+            MAX_MESSAGE_BYTES,
+            "max_message_bytes",
+            &mut notes,
+        );
         if rules.mailboxes.len() > MAX_MAILBOXES {
             rules.mailboxes.truncate(MAX_MAILBOXES);
             notes.push("rules-cut:mailboxes".to_string());
@@ -209,17 +231,33 @@ impl Rules {
                 return Err("rules-bad:mailboxes.address".to_string());
             }
             seen.push(id);
-            if mailbox.login.is_empty() || mailbox.login.chars().count() > MAX_ADDRESS_CHARS || mailbox.login.chars().any(char::is_control) {
+            if mailbox.login.is_empty()
+                || mailbox.login.chars().count() > MAX_ADDRESS_CHARS
+                || mailbox.login.chars().any(char::is_control)
+            {
                 return Err("rules-bad:mailboxes.login".to_string());
             }
-            if !mailbox.password_file.starts_with('/') || mailbox.password_file.chars().count() > MAX_PATH_CHARS || mailbox.password_file.contains('\0') {
+            if !mailbox.password_file.starts_with('/')
+                || mailbox.password_file.chars().count() > MAX_PATH_CHARS
+                || mailbox.password_file.contains('\0')
+            {
                 return Err("rules-bad:mailboxes.password_file".to_string());
             }
-            mailbox.delay_seconds = cut(mailbox.delay_seconds, 0, MAX_DELAY_SECONDS, "delay_seconds", &mut notes);
+            mailbox.delay_seconds = cut(
+                mailbox.delay_seconds,
+                0,
+                MAX_DELAY_SECONDS,
+                "delay_seconds",
+                &mut notes,
+            );
             if mailbox.backlog == Backlog::CopyDelete && !mailbox.delete_after_sync {
                 drift.push("delete-without-rule".to_string());
             }
         }
-        Ok(Loaded { rules, notes, drift })
+        Ok(Loaded {
+            rules,
+            notes,
+            drift,
+        })
     }
 }

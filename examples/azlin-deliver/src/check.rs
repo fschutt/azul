@@ -79,7 +79,9 @@ fn read(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let mut bytes = Vec::new();
-    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    file.take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() > max {
         return Err("too-large".to_string());
     }
@@ -145,7 +147,9 @@ pub fn check(paths: &Paths, online: Option<&dyn JmapConnect>, free: Option<u64>)
                 Err(crate::jmap::JmapError::Down(_)) => drift.push(format!("jmap-down:{id}")),
                 Err(other) => drift.push(format!("{}:{id}", other.code())),
                 Ok(mut jmap) => match jmap.folders() {
-                    Ok(folders) if folders.inbox.is_none() && folders.junk.is_none() => drift.push(format!("jmap-protocol:no-folders:{id}")),
+                    Ok(folders) if folders.inbox.is_none() && folders.junk.is_none() => {
+                        drift.push(format!("jmap-protocol:no-folders:{id}"))
+                    }
                     Ok(_) => {}
                     Err(crate::jmap::JmapError::Denied) => drift.push(format!("jmap-denied:{id}")),
                     Err(crate::jmap::JmapError::Down(_)) => drift.push(format!("jmap-down:{id}")),
@@ -161,5 +165,10 @@ pub fn check(paths: &Paths, online: Option<&dyn JmapConnect>, free: Option<u64>)
     } else {
         CheckState::Unchanged
     };
-    CheckReport { state, info, missing, drift }
+    CheckReport {
+        state,
+        info,
+        missing,
+        drift,
+    }
 }

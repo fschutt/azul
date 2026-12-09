@@ -31,7 +31,10 @@ impl Parts {
     /// The real clock and the real bucket client.
     #[must_use]
     pub fn system() -> Parts {
-        Parts { clock: Box::new(SystemClock), opener: Box::new(S3Opener::default()) }
+        Parts {
+            clock: Box::new(SystemClock),
+            opener: Box::new(S3Opener::default()),
+        }
     }
 }
 
@@ -84,11 +87,17 @@ const USAGE: &str = "usage: azdrive run|once|check|status|print-unit|version [--
 ///
 /// A sentence that names the mistake, for stderr (exit 64).
 pub fn parse(args: &[String]) -> Result<Command, String> {
-    let Some(name) = args.first() else { return Err(USAGE.to_string()) };
+    let Some(name) = args.first() else {
+        return Err(USAGE.to_string());
+    };
     let mut flags = Flags::default();
     let mut rest = args.iter().skip(1);
     while let Some(arg) = rest.next() {
-        let mut value = |what: &str| -> Result<String, String> { rest.next().cloned().ok_or_else(|| format!("{what} needs a value")) };
+        let mut value = |what: &str| -> Result<String, String> {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| format!("{what} needs a value"))
+        };
         match arg.as_str() {
             "--link" => flags.link = Some(PathBuf::from(value("--link")?)),
             "--spool" => flags.spool = Some(PathBuf::from(value("--spool")?)),
@@ -110,7 +119,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 fn out(code: i32, stdout: String) -> Output {
-    Output { stdout, stderr: String::new(), code }
+    Output {
+        stdout,
+        stderr: String::new(),
+        code,
+    }
 }
 
 fn yes(flag: bool) -> &'static str {
@@ -136,7 +149,10 @@ pub fn exit_of(report: &PassReport) -> i32 {
 }
 
 fn pass_text(report: &PassReport) -> String {
-    let mut text = format!("UPLOADED={}\nACKED={}\nFAILED={}\n", report.uploaded, report.acked, report.failed);
+    let mut text = format!(
+        "UPLOADED={}\nACKED={}\nFAILED={}\n",
+        report.uploaded, report.acked, report.failed
+    );
     if let Some(code) = &report.waiting {
         text.push_str(&format!("AZ-WAITING={code}\n"));
     }
@@ -156,7 +172,11 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
             out(exit_of(&report), pass_text(&report))
         }
         Command::Check(flags) => {
-            let report = check(&flags.paths(), parts.clock.now(), flags.online.then_some(parts.opener.as_ref()));
+            let report = check(
+                &flags.paths(),
+                parts.clock.now(),
+                flags.online.then_some(parts.opener.as_ref()),
+            );
             out(report.exit_code(), report.text())
         }
         Command::Status(flags) => status_output(flags),
@@ -169,11 +189,15 @@ fn status_output(flags: &Flags) -> Output {
     let paths = flags.paths();
     let azdrive = status::read(&paths.state);
     if flags.json {
-        let deliver: Option<Value> = fs::read(paths.state.join("deliver-status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let deliver: Option<Value> = fs::read(paths.state.join("deliver-status.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
         let value = json!({ "deliver": deliver, "azdrive": azdrive.as_ref().and_then(|s| serde_json::to_value(s).ok()) });
         return out(0, format!("{value}\n"));
     }
-    let Some(status) = azdrive else { return out(0, "STATE=none\n".to_string()) };
+    let Some(status) = azdrive else {
+        return out(0, "STATE=none\n".to_string());
+    };
     out(0, status_lines(&status))
 }
 
@@ -205,7 +229,10 @@ fn status_lines(status: &Status) -> String {
     if let Some(code) = &status.last_error {
         line("LAST_ERROR", code.clone());
     }
-    line("ONLINE", yes(status.unreachable_since.is_none() && status.waiting.is_none()).to_string());
+    line(
+        "ONLINE",
+        yes(status.unreachable_since.is_none() && status.waiting.is_none()).to_string(),
+    );
     text
 }
 

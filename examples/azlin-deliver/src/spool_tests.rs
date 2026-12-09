@@ -16,7 +16,11 @@ fn a_sealed_file_is_written_whole_under_its_final_name() {
     assert!(spool.has_sealed(A) && !spool.has_sealed(B));
     assert_eq!(spool.read_sealed(A, 100).unwrap(), b"sealed bytes");
     assert_eq!(spool.read_sealed(A, 5).err().as_deref(), Some("too-large"));
-    let names: Vec<String> = std::fs::read_dir(spool.dir()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let names: Vec<String> = std::fs::read_dir(spool.dir())
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(names, vec![sealed_file(A)], "no temp file is left");
 }
 
@@ -31,7 +35,10 @@ fn the_usage_counts_sealed_files_and_acks_and_nothing_else() {
     std::fs::write(dir.join("notes.txt"), "x").unwrap();
     std::fs::write(dir.join("short.azx"), "x").unwrap();
     let usage = spool.usage();
-    assert_eq!((usage.files, usage.bytes, usage.acks, usage.capped), (2, 150, 1, false));
+    assert_eq!(
+        (usage.files, usage.bytes, usage.acks, usage.capped),
+        (2, 150, 1, false)
+    );
     assert_eq!(spool.acked_names(), vec![A.to_string()]);
 }
 
@@ -53,7 +60,10 @@ fn an_ack_is_read_with_a_cap_and_a_missing_one_is_none() {
     let spool = Spool::new(dir.path());
     assert_eq!(spool.read_ack(A).unwrap(), None);
     std::fs::write(dir.join(&ack_file(A)), vec![b'x'; 10_000]).unwrap();
-    assert_eq!(spool.read_ack(A).unwrap().unwrap().len(), azlin_drop::handover::MAX_RECORD_BYTES + 1);
+    assert_eq!(
+        spool.read_ack(A).unwrap().unwrap().len(),
+        azlin_drop::handover::MAX_RECORD_BYTES + 1
+    );
     spool.remove_ack(A);
     assert_eq!(spool.read_ack(A).unwrap(), None);
 }
@@ -64,9 +74,15 @@ fn old_temp_files_are_swept_and_young_ones_are_not() {
     let spool = Spool::new(dir.path());
     std::fs::write(dir.join(".tmp-old"), "x").unwrap();
     std::fs::write(dir.join("keep.txt"), "x").unwrap();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     spool.sweep_temp(now, 86_400);
-    assert!(dir.join(".tmp-old").exists(), "a young temp file may be one that is being written");
+    assert!(
+        dir.join(".tmp-old").exists(),
+        "a young temp file may be one that is being written"
+    );
     spool.sweep_temp(now + 2 * 86_400, 86_400);
     assert!(!dir.join(".tmp-old").exists());
     assert!(dir.join("keep.txt").exists());

@@ -25,9 +25,7 @@ use azlin_drop::{keyfile::KeyFile, plain, DropError, DropSecret, OsEntropy};
 use zeroize::Zeroizing;
 
 use super::{
-    drops::{
-        is_drop_key, permitted, DropFolder, Dropped, IngestReport, DROP_PREFIX, MAX_DROP_LEN,
-    },
+    drops::{is_drop_key, permitted, DropFolder, Dropped, IngestReport, DROP_PREFIX, MAX_DROP_LEN},
     keystate::Permit,
     CryptoError, DriveKey, KeyId,
 };
@@ -78,7 +76,8 @@ fn refused(e: &DropError, at: &str) -> DriveError {
 fn unreadable(e: &DropError, at: &str) -> Option<DriveError> {
     match e {
         DropError::UnknownSuite(_) | DropError::BadRecord("key file version") => Some(
-            CryptoError::Unsupported(format!("the hybrid drop key file ({})", e.code())).for_key(at),
+            CryptoError::Unsupported(format!("the hybrid drop key file ({})", e.code()))
+                .for_key(at),
         ),
         _ => None,
     }
@@ -206,7 +205,9 @@ pub fn public_record(
     let Some(secret) = load_key(bucket, drive_key, drive)? else {
         return Ok(None);
     };
-    let public = secret.public().map_err(|e| refused(&e, HYBRID_DROP_KEY_FILE))?;
+    let public = secret
+        .public()
+        .map_err(|e| refused(&e, HYBRID_DROP_KEY_FILE))?;
     Ok(Some(DropPublicRecord::of(&public)))
 }
 
@@ -409,9 +410,15 @@ pub fn ingest(
         if !is_drop_key(&object.key) {
             continue;
         }
-        let name = object.key.strip_prefix(DROP_PREFIX).unwrap_or_default().to_string();
+        let name = object
+            .key
+            .strip_prefix(DROP_PREFIX)
+            .unwrap_or_default()
+            .to_string();
         if object.size > MAX_DROP_LEN {
-            report.left.push((object.key, String::from("bigger than a message can be")));
+            report
+                .left
+                .push((object.key, String::from("bigger than a message can be")));
             continue;
         }
         let bytes = match bucket.get_limited(

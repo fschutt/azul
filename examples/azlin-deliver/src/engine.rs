@@ -165,7 +165,9 @@ fn read_capped(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let mut bytes = Vec::new();
-    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    file.take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() > max {
         return Err("too-large".to_string());
     }
@@ -175,7 +177,9 @@ fn read_capped(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
 pub(crate) fn read_password(path: &str) -> Result<String, &'static str> {
     let file = fs::File::open(path).map_err(|_| "password-missing")?;
     let mut bytes = Vec::new();
-    file.take(MAX_PASSWORD_BYTES + 1).read_to_end(&mut bytes).map_err(|_| "password-missing")?;
+    file.take(MAX_PASSWORD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "password-missing")?;
     if bytes.len() as u64 > MAX_PASSWORD_BYTES {
         return Err("password-bad");
     }
@@ -225,7 +229,12 @@ impl Engine {
     /// # Errors
     ///
     /// The reason the journal cannot be used.
-    pub fn new(paths: Paths, clock: Box<dyn Clock>, connect: Box<dyn JmapConnect>, entropy: Box<dyn Entropy>) -> Result<Engine, String> {
+    pub fn new(
+        paths: Paths,
+        clock: Box<dyn Clock>,
+        connect: Box<dyn JmapConnect>,
+        entropy: Box<dyn Entropy>,
+    ) -> Result<Engine, String> {
         let journal = Journal::open(&paths.state)?;
         let spool = Spool::new(&paths.spool);
         let started = clock.now();
@@ -279,7 +288,9 @@ impl Engine {
     }
 
     fn log(&mut self, ev: &Event) -> Result<(), Stop> {
-        self.journal.append(ev).map_err(|_| Stop::Pass("journal-write".to_string()))
+        self.journal
+            .append(ev)
+            .map_err(|_| Stop::Pass("journal-write".to_string()))
     }
 
     fn load_rules(&self) -> Result<Loaded, String> {
@@ -302,7 +313,12 @@ impl Engine {
         link::load_drop(&bytes)
     }
 
-    fn finish_waiting(&mut self, mut status: Status, mut report: PassReport, code: String) -> PassReport {
+    fn finish_waiting(
+        &mut self,
+        mut status: Status,
+        mut report: PassReport,
+        code: String,
+    ) -> PassReport {
         self.poll = rules::DEFAULT_POLL_SECONDS;
         status.state = "waiting".to_string();
         status.waiting = Some(code.clone());
@@ -351,8 +367,18 @@ impl Engine {
         }
         self.collect_acks(&mut report, &mut status);
         let usage = self.spool.usage();
-        let mut gate = Gate { bytes: usage.bytes, cap: rules.spool_max_bytes, min_free: rules.min_free_bytes, full: false, low: false };
-        let cx = Cx { drop, max_message: usize::try_from(rules.max_message_bytes).unwrap_or(usize::MAX), base: rules.jmap.clone() };
+        let mut gate = Gate {
+            bytes: usage.bytes,
+            cap: rules.spool_max_bytes,
+            min_free: rules.min_free_bytes,
+            full: false,
+            low: false,
+        };
+        let cx = Cx {
+            drop,
+            max_message: usize::try_from(rules.max_message_bytes).unwrap_or(usize::MAX),
+            base: rules.jmap.clone(),
+        };
         for rule in &rules.mailboxes {
             let id = mailbox_id(&rule.address);
             let result = self.mailbox_work(&cx, rule, &id, &mut gate, &mut report);
@@ -386,7 +412,9 @@ impl Engine {
             if let Some(code) = &last_error {
                 report.errors.push(code.clone());
             }
-            status.mailboxes.push(self.mailbox_status(rule, &id, jmap_state, last_error, now));
+            status
+                .mailboxes
+                .push(self.mailbox_status(rule, &id, jmap_state, last_error, now));
             if stop_pass {
                 break;
             }
@@ -395,7 +423,8 @@ impl Engine {
         status.spool_files = usage.files;
         status.spool_bytes = usage.bytes;
         status.spool_full = gate.full || usage.bytes >= rules.spool_max_bytes;
-        status.disk_low = gate.low || (self.free)(self.spool.dir()).is_some_and(|f| f < rules.min_free_bytes);
+        status.disk_low =
+            gate.low || (self.free)(self.spool.dir()).is_some_and(|f| f < rules.min_free_bytes);
         if status.spool_full {
             report.errors.push("spool-full".to_string());
         }
@@ -420,15 +449,35 @@ impl Engine {
         }
     }
 
-    fn mailbox_status(&self, rule: &MailboxRule, id: &str, jmap_state: &str, last_error: Option<String>, now: u64) -> MailboxStatus {
+    fn mailbox_status(
+        &self,
+        rule: &MailboxRule,
+        id: &str,
+        jmap_state: &str,
+        last_error: Option<String>,
+        now: u64,
+    ) -> MailboxStatus {
         let mut counts = self.journal.counts(id);
         let (fresh, old) = self.journal.verified_split(id);
-        let waiting = if rule.delete_after_sync { fresh + if rule.backlog == Backlog::CopyDelete { old } else { 0 } } else { 0 };
+        let waiting = if rule.delete_after_sync {
+            fresh
+                + if rule.backlog == Backlog::CopyDelete {
+                    old
+                } else {
+                    0
+                }
+        } else {
+            0
+        };
         counts.kept += (fresh + old).saturating_sub(waiting);
         counts.verified = waiting;
         let state = self.journal.mailbox(id);
         let (oldest_verified, oldest_unverified) = self.journal.oldest(id);
-        let next_delete_at = if waiting > 0 { oldest_verified.map(|at| at.saturating_add(rule.delay_seconds)) } else { None };
+        let next_delete_at = if waiting > 0 {
+            oldest_verified.map(|at| at.saturating_add(rule.delay_seconds))
+        } else {
+            None
+        };
         MailboxStatus {
             id: id.to_string(),
             address: rule.address.clone(),
@@ -452,7 +501,13 @@ impl Engine {
         let spool = self.spool.clone();
         for rule in &rules.mailboxes {
             let id = mailbox_id(&rule.address);
-            let lost = self.journal.items_where(&id, &[Step::Sealed], usize::MAX, |item| item.object.as_ref().is_some_and(|name| !spool.has_sealed(name)));
+            let lost = self
+                .journal
+                .items_where(&id, &[Step::Sealed], usize::MAX, |item| {
+                    item.object
+                        .as_ref()
+                        .is_some_and(|name| !spool.has_sealed(name))
+                });
             for (email, item) in lost {
                 let Ok(name) = handover::new_name(&mut *self.entropy) else {
                     report.errors.push("entropy-failed".to_string());
@@ -462,7 +517,15 @@ impl Engine {
                     spool.remove_all(old);
                 }
                 let now = self.clock.now();
-                if self.log(&Event::new(now, &id, Step::Sealing).email(&email).hash(&item.hash).object(&name)).is_err() {
+                if self
+                    .log(
+                        &Event::new(now, &id, Step::Sealing)
+                            .email(&email)
+                            .hash(&item.hash)
+                            .object(&name),
+                    )
+                    .is_err()
+                {
                     report.errors.push("journal-write".to_string());
                     return;
                 }
@@ -474,10 +537,17 @@ impl Engine {
     fn collect_acks(&mut self, report: &mut PassReport, status: &mut Status) {
         let now = self.clock.now();
         for name in self.spool.acked_names() {
-            let owner = self.journal.by_object(&name).map(|(m, e)| (m.to_string(), e.to_string()));
+            let owner = self
+                .journal
+                .by_object(&name)
+                .map(|(m, e)| (m.to_string(), e.to_string()));
             let Some((mailbox, email)) = owner else {
                 status.foreign_acks += 1;
-                if self.spool.ack_age(&name, now).is_some_and(|age| age > FOREIGN_ACK_SECONDS) {
+                if self
+                    .spool
+                    .ack_age(&name, now)
+                    .is_some_and(|age| age > FOREIGN_ACK_SECONDS)
+                {
                     self.spool.remove_all(&name);
                 }
                 continue;
@@ -492,7 +562,10 @@ impl Engine {
             }
             match self.verify_ack(&name) {
                 Ok(hash) => {
-                    let ev = Event::new(self.clock.now(), &mailbox, Step::Verified).email(&email).hash(&hash8(&hash)).object(&name);
+                    let ev = Event::new(self.clock.now(), &mailbox, Step::Verified)
+                        .email(&email)
+                        .hash(&hash8(&hash))
+                        .object(&name);
                     if self.log(&ev).is_err() {
                         report.errors.push("journal-write".to_string());
                         return;
@@ -510,8 +583,15 @@ impl Engine {
 
     /// The hash of the sealed file when the ack says what the file is.
     fn verify_ack(&self, name: &str) -> Result<String, &'static str> {
-        let sealed = self.spool.read_sealed(name, MAX_SEALED as u64).map_err(|_| "ack-without-file")?;
-        let raw = self.spool.read_ack(name).map_err(|_| "ack-unreadable")?.ok_or("ack-gone")?;
+        let sealed = self
+            .spool
+            .read_sealed(name, MAX_SEALED as u64)
+            .map_err(|_| "ack-without-file")?;
+        let raw = self
+            .spool
+            .read_ack(name)
+            .map_err(|_| "ack-unreadable")?
+            .ok_or("ack-gone")?;
         let ack = Ack::parse(&raw).map_err(|_| "ack-bad")?;
         let key = handover::object_key(name).map_err(|_| "ack-bad")?;
         let hash = sha256_hex(&sealed);
@@ -521,8 +601,16 @@ impl Engine {
         Ok(hash)
     }
 
-    fn mailbox_work(&mut self, cx: &Cx, rule: &MailboxRule, id: &str, gate: &mut Gate, report: &mut PassReport) -> Result<(), Stop> {
-        let password = read_password(&rule.password_file).map_err(|code| Stop::Mailbox(format!("{code}:{id}")))?;
+    fn mailbox_work(
+        &mut self,
+        cx: &Cx,
+        rule: &MailboxRule,
+        id: &str,
+        gate: &mut Gate,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
+        let password = read_password(&rule.password_file)
+            .map_err(|code| Stop::Mailbox(format!("{code}:{id}")))?;
         let mut jmap = self.connect.connect(&cx.base, &rule.login, &password)?;
         let folders = jmap.folders()?;
         if folders.inbox.is_none() && folders.junk.is_none() {
@@ -542,10 +630,18 @@ impl Engine {
     }
 
     /// Mail that arrived after the first look: `Email/changes` from the cursor.
-    fn notice_new(&mut self, jmap: &mut dyn Jmap, id: &str, folders: &Folders, report: &mut PassReport) -> Result<(), Stop> {
+    fn notice_new(
+        &mut self,
+        jmap: &mut dyn Jmap,
+        id: &str,
+        folders: &Folders,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
         for _ in 0..MAX_CHANGE_PAGES {
             let state = self.journal.mailbox(id);
-            let Some(cursor) = state.cursor.clone() else { return Ok(()) };
+            let Some(cursor) = state.cursor.clone() else {
+                return Ok(());
+            };
             match jmap.changes(&cursor, jmap::PAGE) {
                 Ok(changes) => {
                     self.notice_created(jmap, id, folders, &changes.created, report)?;
@@ -561,7 +657,10 @@ impl Engine {
                     // The new state is read BEFORE the folders are listed, so mail that arrives
                     // while they are listed is found by the next `changes`.
                     let fresh = jmap.email_state()?;
-                    let window = When { after: Some(state.baseline_at.unwrap_or(0)), before: None };
+                    let window = When {
+                        after: Some(state.baseline_at.unwrap_or(0)),
+                        before: None,
+                    };
                     self.notice_window(jmap, id, folders, window, false, usize::MAX, report)?;
                     let now = self.clock.now();
                     self.log(&Event::new(now, id, Step::Cursor).value(&fresh))?;
@@ -574,10 +673,27 @@ impl Engine {
     }
 
     /// New messages out of a list of created ids (any folder: only the two read are kept).
-    fn notice_created(&mut self, jmap: &mut dyn Jmap, id: &str, folders: &Folders, created: &[String], report: &mut PassReport) -> Result<(), Stop> {
-        let wanted = |info: &EmailInfo| folders.inbox.iter().chain(folders.junk.iter()).any(|f| info.mailbox_ids.contains(f));
+    fn notice_created(
+        &mut self,
+        jmap: &mut dyn Jmap,
+        id: &str,
+        folders: &Folders,
+        created: &[String],
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
+        let wanted = |info: &EmailInfo| {
+            folders
+                .inbox
+                .iter()
+                .chain(folders.junk.iter())
+                .any(|f| info.mailbox_ids.contains(f))
+        };
         for chunk in created.chunks(jmap::PAGE) {
-            let fresh: Vec<String> = chunk.iter().filter(|e| self.journal.item(id, e).is_none()).cloned().collect();
+            let fresh: Vec<String> = chunk
+                .iter()
+                .filter(|e| self.journal.item(id, e).is_none())
+                .cloned()
+                .collect();
             if fresh.is_empty() {
                 continue;
             }
@@ -649,13 +765,23 @@ impl Engine {
     }
 
     /// Mail that was on the server before the first look, when the user chose to copy it.
-    fn notice_backlog(&mut self, jmap: &mut dyn Jmap, id: &str, folders: &Folders, report: &mut PassReport) -> Result<(), Stop> {
+    fn notice_backlog(
+        &mut self,
+        jmap: &mut dyn Jmap,
+        id: &str,
+        folders: &Folders,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
         let state = self.journal.mailbox(id);
         if state.bdone {
             return Ok(());
         }
-        let window = When { after: None, before: Some(state.baseline_at.unwrap_or(0)) };
-        let (totals, complete) = self.notice_window(jmap, id, folders, window, true, self.notice_budget, report)?;
+        let window = When {
+            after: None,
+            before: Some(state.baseline_at.unwrap_or(0)),
+        };
+        let (totals, complete) =
+            self.notice_window(jmap, id, folders, window, true, self.notice_budget, report)?;
         if complete {
             let now = self.clock.now();
             for (folder, total) in totals {
@@ -666,7 +792,13 @@ impl Engine {
         Ok(())
     }
 
-    fn skip(&mut self, id: &str, email: &str, code: &str, report: &mut PassReport) -> Result<(), Stop> {
+    fn skip(
+        &mut self,
+        id: &str,
+        email: &str,
+        code: &str,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
         let now = self.clock.now();
         self.log(&Event::new(now, id, Step::Skipped).email(email).code(code))?;
         report.skipped += 1;
@@ -674,18 +806,38 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn seal_pending(&mut self, jmap: &mut dyn Jmap, cx: &Cx, rule: &MailboxRule, id: &str, folders: &Folders, gate: &mut Gate, report: &mut PassReport) -> Result<(), Stop> {
+    fn seal_pending(
+        &mut self,
+        jmap: &mut dyn Jmap,
+        cx: &Cx,
+        rule: &MailboxRule,
+        id: &str,
+        folders: &Folders,
+        gate: &mut Gate,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
         let steps = [Step::Seen, Step::Sealing];
-        let mut work = self.journal.items_where(id, &steps, MAX_SEAL_PER_PASS, |item| !item.backlog);
+        let mut work = self
+            .journal
+            .items_where(id, &steps, MAX_SEAL_PER_PASS, |item| !item.backlog);
         if work.len() < MAX_SEAL_PER_PASS && rule.backlog != Backlog::Undecided {
-            let more = self.journal.items_where(id, &steps, MAX_SEAL_PER_PASS - work.len(), |item| item.backlog);
+            let more =
+                self.journal
+                    .items_where(id, &steps, MAX_SEAL_PER_PASS - work.len(), |item| {
+                        item.backlog
+                    });
             work.extend(more);
         }
         for chunk in work.chunks(jmap::PAGE) {
             let mut need: Vec<(String, Item)> = Vec::new();
             for (email, item) in chunk {
                 // A crash between the file and its journal line: the file is there.
-                if item.step == Step::Sealing && item.object.as_ref().is_some_and(|name| self.spool.has_sealed(name)) {
+                if item.step == Step::Sealing
+                    && item
+                        .object
+                        .as_ref()
+                        .is_some_and(|name| self.spool.has_sealed(name))
+                {
                     let now = self.clock.now();
                     self.log(&Event::new(now, id, Step::Sealed).email(email))?;
                     report.sealed += 1;
@@ -713,7 +865,18 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn seal_one(&mut self, jmap: &mut dyn Jmap, cx: &Cx, id: &str, folders: &Folders, email: &str, item: &Item, info: &EmailInfo, gate: &mut Gate, report: &mut PassReport) -> Result<(), Stop> {
+    fn seal_one(
+        &mut self,
+        jmap: &mut dyn Jmap,
+        cx: &Cx,
+        id: &str,
+        folders: &Folders,
+        email: &str,
+        item: &Item,
+        info: &EmailInfo,
+        gate: &mut Gate,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
         if info.size > cx.max_message as u64 {
             return self.skip(id, email, "message-too-large", report);
         }
@@ -730,22 +893,40 @@ impl Engine {
         let hash = sha256_hex(&bytes);
         let name = match (&item.object, item.step) {
             (Some(name), Step::Sealing) => name.clone(),
-            _ => handover::new_name(&mut *self.entropy).map_err(|_| Stop::Pass("entropy-failed".to_string()))?,
+            _ => handover::new_name(&mut *self.entropy)
+                .map_err(|_| Stop::Pass("entropy-failed".to_string()))?,
         };
         let now = self.clock.now();
-        self.log(&Event::new(now, id, Step::Sealing).email(email).hash(&hash8(&hash)).object(&name))?;
-        let in_junk = folders.junk.as_ref().is_some_and(|junk| info.mailbox_ids.contains(junk));
-        let meta = DropMeta::new(info.received_at, if in_junk { Folder::Spam } else { Folder::Inbox }, &info.keywords);
-        let plain = plain::encode(&meta, &bytes).map_err(|e| Stop::Mailbox(format!("{}:{id}", e.code())))?;
+        self.log(
+            &Event::new(now, id, Step::Sealing)
+                .email(email)
+                .hash(&hash8(&hash))
+                .object(&name),
+        )?;
+        let in_junk = folders
+            .junk
+            .as_ref()
+            .is_some_and(|junk| info.mailbox_ids.contains(junk));
+        let meta = DropMeta::new(
+            info.received_at,
+            if in_junk { Folder::Spam } else { Folder::Inbox },
+            &info.keywords,
+        );
+        let plain = plain::encode(&meta, &bytes)
+            .map_err(|e| Stop::Mailbox(format!("{}:{id}", e.code())))?;
         drop(bytes);
         let ctx = format!("drop:{name}");
         let sealed = match seal::seal(&cx.drop, ctx.as_bytes(), &plain, &mut *self.entropy) {
             Ok(sealed) => sealed,
-            Err(DropError::TooLarge { .. }) => return self.skip(id, email, "message-too-large", report),
+            Err(DropError::TooLarge { .. }) => {
+                return self.skip(id, email, "message-too-large", report)
+            }
             Err(DropError::Entropy) => return Err(Stop::Pass("entropy-failed".to_string())),
             Err(e) => return Err(Stop::Mailbox(format!("{}:{id}", e.code()))),
         };
-        self.spool.write_sealed(&name, &sealed).map_err(|_| Stop::Pass("spool-write".to_string()))?;
+        self.spool
+            .write_sealed(&name, &sealed)
+            .map_err(|_| Stop::Pass("spool-write".to_string()))?;
         let now = self.clock.now();
         self.log(&Event::new(now, id, Step::Sealed).email(email))?;
         gate.bytes = gate.bytes.saturating_add(sealed.len() as u64);
@@ -755,8 +936,17 @@ impl Engine {
 
     /// A download that came back wrong: tried again in the next pass, given up after
     /// [`MAX_ATTEMPTS`] (the message stays on the server).
-    fn attempt_failed(&mut self, id: &str, email: &str, code: &str, report: &mut PassReport) -> Result<(), Stop> {
-        let tries = self.attempts.entry((id.to_string(), email.to_string())).or_insert(0);
+    fn attempt_failed(
+        &mut self,
+        id: &str,
+        email: &str,
+        code: &str,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
+        let tries = self
+            .attempts
+            .entry((id.to_string(), email.to_string()))
+            .or_insert(0);
         *tries += 1;
         if *tries < MAX_ATTEMPTS {
             return Ok(());
@@ -768,16 +958,27 @@ impl Engine {
         Ok(())
     }
 
-    fn delete_verified(&mut self, jmap: &mut dyn Jmap, rule: &MailboxRule, id: &str, report: &mut PassReport) -> Result<(), Stop> {
+    fn delete_verified(
+        &mut self,
+        jmap: &mut dyn Jmap,
+        rule: &MailboxRule,
+        id: &str,
+        report: &mut PassReport,
+    ) -> Result<(), Stop> {
         if !rule.delete_after_sync || self.held(id) {
             return Ok(());
         }
         let now = self.clock.now();
         let with_old = rule.backlog == Backlog::CopyDelete;
         let delay = rule.delay_seconds;
-        let due = self.journal.items_where(id, &[Step::Verified], MAX_DELETE_PER_PASS, |item| {
-            (!item.backlog || with_old) && item.verified_at.is_some_and(|at| at.saturating_add(delay) <= now)
-        });
+        let due = self
+            .journal
+            .items_where(id, &[Step::Verified], MAX_DELETE_PER_PASS, |item| {
+                (!item.backlog || with_old)
+                    && item
+                        .verified_at
+                        .is_some_and(|at| at.saturating_add(delay) <= now)
+            });
         let mut refusal = None;
         for chunk in due.chunks(jmap::PAGE) {
             if self.held(id) {
@@ -810,7 +1011,15 @@ impl Engine {
         let mut out = Vec::new();
         for rule in &rules.mailboxes {
             let id = mailbox_id(&rule.address);
-            let mut row = BacklogCount { id: id.clone(), address: rule.address.clone(), inbox: 0, junk: 0, old: 0, backlog: rule.backlog, error: None };
+            let mut row = BacklogCount {
+                id: id.clone(),
+                address: rule.address.clone(),
+                inbox: 0,
+                junk: 0,
+                old: 0,
+                backlog: rule.backlog,
+                error: None,
+            };
             match self.count_mailbox(&rules.jmap, rule, &id) {
                 Ok((inbox, junk, old)) => {
                     row.inbox = inbox;
@@ -824,9 +1033,17 @@ impl Engine {
         Ok(out)
     }
 
-    fn count_mailbox(&mut self, base: &str, rule: &MailboxRule, id: &str) -> Result<(u64, u64, u64), String> {
+    fn count_mailbox(
+        &mut self,
+        base: &str,
+        rule: &MailboxRule,
+        id: &str,
+    ) -> Result<(u64, u64, u64), String> {
         let password = read_password(&rule.password_file).map_err(|code| format!("{code}:{id}"))?;
-        let mut jmap = self.connect.connect(base, &rule.login, &password).map_err(|e| jmap_code(&e, id))?;
+        let mut jmap = self
+            .connect
+            .connect(base, &rule.login, &password)
+            .map_err(|e| jmap_code(&e, id))?;
         let folders = jmap.folders().map_err(|e| jmap_code(&e, id))?;
         let baseline = self.journal.mailbox(id).baseline_at;
         let mut count = |folder: &Option<String>, when: When| -> Result<u64, String> {
@@ -834,7 +1051,9 @@ impl Engine {
             let mut total = 0u64;
             let mut position = 0usize;
             for _ in 0..MAX_QUERY_PAGES {
-                let page = jmap.query(folder, when, position, jmap::QUERY_PAGE).map_err(|e| jmap_code(&e, id))?;
+                let page = jmap
+                    .query(folder, when, position, jmap::QUERY_PAGE)
+                    .map_err(|e| jmap_code(&e, id))?;
                 total += page.ids.len() as u64;
                 if page.ids.len() < jmap::QUERY_PAGE {
                     break;
@@ -844,10 +1063,17 @@ impl Engine {
             Ok(total)
         };
         let everything = When::default();
-        let before = When { after: None, before: baseline };
+        let before = When {
+            after: None,
+            before: baseline,
+        };
         let inbox = count(&folders.inbox, everything)?;
         let junk = count(&folders.junk, everything)?;
-        let old = if baseline.is_some() { count(&folders.inbox, before)? + count(&folders.junk, before)? } else { inbox + junk };
+        let old = if baseline.is_some() {
+            count(&folders.inbox, before)? + count(&folders.junk, before)?
+        } else {
+            inbox + junk
+        };
         Ok((inbox, junk, old))
     }
 }

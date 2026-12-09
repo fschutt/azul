@@ -72,11 +72,15 @@ pub fn check(paths: &Paths, now: u64, online: Option<&dyn Opener>) -> CheckRepor
     let mut drift = Vec::new();
     let mut found = None;
     match fs::File::open(&paths.link) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push("link-missing".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            missing.push("link-missing".to_string())
+        }
         Err(_) => drift.push("link-bad:unreadable".to_string()),
         Ok(file) => {
             let mut bytes = Vec::new();
-            let _ = file.take(crate::link::MAX_FILE_BYTES as u64 + 1).read_to_end(&mut bytes);
+            let _ = file
+                .take(crate::link::MAX_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes);
             match crate::link::DriveLink::parse(&bytes) {
                 Ok(link) => {
                     info.push(format!("DRIVE={}", link.drive));
@@ -115,5 +119,10 @@ pub fn check(paths: &Paths, now: u64, online: Option<&dyn Opener>) -> CheckRepor
     } else {
         CheckState::Unchanged
     };
-    CheckReport { state, info, missing, drift }
+    CheckReport {
+        state,
+        info,
+        missing,
+        drift,
+    }
 }

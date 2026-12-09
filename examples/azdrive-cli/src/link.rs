@@ -37,7 +37,9 @@ pub struct Creds {
 
 impl std::fmt::Debug for Creds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Creds").field("expire", &self.expire).finish_non_exhaustive()
+        f.debug_struct("Creds")
+            .field("expire", &self.expire)
+            .finish_non_exhaustive()
     }
 }
 
@@ -64,16 +66,23 @@ pub struct DriveLink {
 }
 
 fn host_of(endpoint: &str) -> &str {
-    let rest = endpoint.split_once("://").map_or(endpoint, |(_, rest)| rest);
+    let rest = endpoint
+        .split_once("://")
+        .map_or(endpoint, |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if let Some(inner) = authority.strip_prefix('[') {
         return inner.split(']').next().unwrap_or("");
     }
-    authority.rsplit_once(':').map_or(authority, |(host, _)| host)
+    authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host)
 }
 
 fn is_loopback(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 impl DriveLink {
@@ -88,24 +97,40 @@ impl DriveLink {
         if bytes.len() > MAX_FILE_BYTES {
             return Err("link-bad:size".to_string());
         }
-        let link: DriveLink = serde_json::from_slice(bytes).map_err(|_| "link-bad:json".to_string())?;
+        let link: DriveLink =
+            serde_json::from_slice(bytes).map_err(|_| "link-bad:json".to_string())?;
         if link.version == 0 || link.version > LINK_VERSION {
             return Err("link-bad:version".to_string());
         }
-        let secure = link.endpoint.starts_with("https://") || (link.endpoint.starts_with("http://") && is_loopback(host_of(&link.endpoint)));
-        if !secure || link.endpoint.chars().count() > MAX_FIELD_CHARS || link.endpoint.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        let secure = link.endpoint.starts_with("https://")
+            || (link.endpoint.starts_with("http://") && is_loopback(host_of(&link.endpoint)));
+        if !secure
+            || link.endpoint.chars().count() > MAX_FIELD_CHARS
+            || link
+                .endpoint
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
             return Err("link-bad:endpoint".to_string());
         }
         if link.region.trim().is_empty() || link.region.chars().count() > MAX_FIELD_CHARS {
             return Err("link-bad:region".to_string());
         }
-        if link.bucket.is_empty() || link.bucket.chars().count() > 255 || link.bucket.chars().any(|c| c.is_control() || c.is_whitespace() || c == '/') {
+        if link.bucket.is_empty()
+            || link.bucket.chars().count() > 255
+            || link
+                .bucket
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '/')
+        {
             return Err("link-bad:bucket".to_string());
         }
         if link.credentials.is_none() && link.credentials_file.is_none() {
             return Err("link-bad:credentials".to_string());
         }
-        if link.credentials_file.as_ref().is_some_and(|p| !p.starts_with('/') || p.chars().count() > MAX_FIELD_CHARS || p.contains('\0')) {
+        if link.credentials_file.as_ref().is_some_and(|p| {
+            !p.starts_with('/') || p.chars().count() > MAX_FIELD_CHARS || p.contains('\0')
+        }) {
             return Err("link-bad:credentials".to_string());
         }
         Ok(link)
@@ -120,7 +145,10 @@ impl DriveLink {
     pub fn credentials(&self, now: u64) -> Result<(Credentials, Option<u64>), String> {
         let creds = match &self.credentials_file {
             Some(path) => read_creds(Path::new(path))?,
-            None => self.credentials.clone().ok_or_else(|| "link-bad:credentials".to_string())?,
+            None => self
+                .credentials
+                .clone()
+                .ok_or_else(|| "link-bad:credentials".to_string())?,
         };
         if creds.access_key_id.is_empty() || creds.secret_access_key.is_empty() {
             return Err("link-bad:credentials".to_string());
@@ -140,7 +168,9 @@ impl DriveLink {
 fn read_creds(path: &Path) -> Result<Creds, String> {
     let file = fs::File::open(path).map_err(|_| "credentials-missing".to_string())?;
     let mut bytes = Vec::new();
-    file.take(MAX_CREDENTIALS_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| "credentials-missing".to_string())?;
+    file.take(MAX_CREDENTIALS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "credentials-missing".to_string())?;
     if bytes.len() > MAX_CREDENTIALS_BYTES {
         return Err("link-bad:credentials".to_string());
     }

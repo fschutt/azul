@@ -28,7 +28,8 @@ fn message(n: u32) -> Vec<u8> {
 fn permit(bucket: &dyn Drive, key: &DriveKey) -> Permit {
     let keyring = MemoryKeyring::new();
     store_drive_key(&keyring, DRIVE, key).unwrap();
-    drop_key_permit(bucket, &keyring, DRIVE, key).expect("the permit of a device that holds the key")
+    drop_key_permit(bucket, &keyring, DRIVE, key)
+        .expect("the permit of a device that holds the key")
 }
 
 /// What `azlin-deliver` does: a message sealed to the drive's public record, for the object `name`.
@@ -41,17 +42,31 @@ fn sealed_for(
 ) -> Vec<u8> {
     let public = record.to_public().unwrap();
     let plain = plain::encode(meta, raw).unwrap();
-    seal::seal(&public, &context_of(name), &plain, &mut Seeded::new(seed.as_bytes())).unwrap()
+    seal::seal(
+        &public,
+        &context_of(name),
+        &plain,
+        &mut Seeded::new(seed.as_bytes()),
+    )
+    .unwrap()
 }
 
 fn drop_name(seed: &str) -> String {
     handover::new_name(&mut Seeded::new(seed.as_bytes())).unwrap()
 }
 
-fn put_drop(bucket: &MemBucket, record: &DropPublicRecord, seed: &str, meta: &DropMeta, raw: &[u8]) -> String {
+fn put_drop(
+    bucket: &MemBucket,
+    record: &DropPublicRecord,
+    seed: &str,
+    meta: &DropMeta,
+    raw: &[u8],
+) -> String {
     let name = drop_name(seed);
     let key = handover::object_key(&name).unwrap();
-    bucket.put(&key, &sealed_for(record, &name, meta, raw, seed)).unwrap();
+    bucket
+        .put(&key, &sealed_for(record, &name, meta, raw, seed))
+        .unwrap();
     key
 }
 
@@ -66,22 +81,41 @@ fn the_hybrid_key_lives_in_the_bucket_sealed_with_the_drive_key() {
         "the same key again"
     );
     assert_eq!(record.suite, 5);
-    assert!(bucket.object(DROP_KEY_FILE).is_none(), "the Worker's drop key file is not made");
+    assert!(
+        bucket.object(DROP_KEY_FILE).is_none(),
+        "the Worker's drop key file is not made"
+    );
     let file_bytes = bucket.object(HYBRID_DROP_KEY_FILE).unwrap();
     let secret = load_key(&bucket, &k1, DRIVE).unwrap().unwrap();
     assert_eq!(DropPublicRecord::of(&secret.public().unwrap()), record);
-    assert_eq!(public_record(&bucket, &k1, DRIVE).unwrap(), Some(record.clone()));
+    assert_eq!(
+        public_record(&bucket, &k1, DRIVE).unwrap(),
+        Some(record.clone())
+    );
     let text = String::from_utf8(file_bytes.clone()).unwrap();
-    assert!(!text.contains(&handover::to_hex(secret.expose())), "no secret in the clear");
+    assert!(
+        !text.contains(&handover::to_hex(secret.expose())),
+        "no secret in the clear"
+    );
 
     // Another drive key is NOT "no key here, make one": the file is not its to read.
     let k2 = DriveKey::generate().unwrap();
     let refused = load_key(&bucket, &k2, DRIVE);
-    assert!(matches!(refused, Err(DriveError::KeyRefused { .. })), "{refused:?}");
-    assert_eq!(bucket.object(HYBRID_DROP_KEY_FILE).unwrap(), file_bytes, "nothing was written");
+    assert!(
+        matches!(refused, Err(DriveError::KeyRefused { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        bucket.object(HYBRID_DROP_KEY_FILE).unwrap(),
+        file_bytes,
+        "nothing was written"
+    );
     // Another drive does not open it either (the context of the file).
     let moved = load_key(&bucket, &k1, "d_other");
-    assert!(matches!(moved, Err(DriveError::Corrupt { .. })), "{moved:?}");
+    assert!(
+        matches!(moved, Err(DriveError::Corrupt { .. })),
+        "{moved:?}"
+    );
 
     disable(&permit(&bucket, &k1), &bucket, &k1, DRIVE).unwrap();
     assert!(load_key(&bucket, &k1, DRIVE).unwrap().is_none());
@@ -94,7 +128,13 @@ fn a_key_change_makes_a_new_pair_and_keeps_the_old_one_for_the_waiting_mail() {
     let bucket = MemBucket::new();
     let (k1, k2) = (DriveKey::generate().unwrap(), DriveKey::generate().unwrap());
     let first = enable(&permit(&bucket, &k1), &bucket, &k1, DRIVE).unwrap();
-    let waiting = put_drop(&bucket, &first, "waiting", &DropMeta::new(100, Folder::Inbox, &[]), &message(1));
+    let waiting = put_drop(
+        &bucket,
+        &first,
+        "waiting",
+        &DropMeta::new(100, Folder::Inbox, &[]),
+        &message(1),
+    );
 
     // The step of the drive key's change: no result for the Worker's key (there is none), the hybrid one is
     // changed with it.
@@ -109,7 +149,10 @@ fn a_key_change_makes_a_new_pair_and_keeps_the_old_one_for_the_waiting_mail() {
     // The old drive key opens nothing any more, and never writes over what the new one sealed.
     let before = bucket.object(HYBRID_DROP_KEY_FILE).unwrap();
     let refused = enable(&permit(&MemBucket::new(), &k1), &bucket, &k1, DRIVE);
-    assert!(matches!(refused, Err(DriveError::KeyRefused { .. })), "{refused:?}");
+    assert!(
+        matches!(refused, Err(DriveError::KeyRefused { .. })),
+        "{refused:?}"
+    );
     let keyring = MemoryKeyring::new();
     store_drive_key(&keyring, DRIVE, &k1).unwrap();
     let asked = drop_key_permit(&bucket, &keyring, DRIVE, &k1);
@@ -160,10 +203,17 @@ fn a_drive_keeps_at_most_eight_previous_hybrid_keys() {
     let previous = load_previous_keys(&bucket, &key, DRIVE).unwrap();
     assert_eq!(previous.len(), MAX_PREVIOUS);
     // Newest first: the pair before the current one is first.
-    let ids: Vec<DropPublicRecord> =
-        previous.iter().map(|k| DropPublicRecord::of(&k.public().unwrap())).collect();
-    let expected: Vec<DropPublicRecord> =
-        records.iter().rev().skip(1).take(MAX_PREVIOUS).cloned().collect();
+    let ids: Vec<DropPublicRecord> = previous
+        .iter()
+        .map(|k| DropPublicRecord::of(&k.public().unwrap()))
+        .collect();
+    let expected: Vec<DropPublicRecord> = records
+        .iter()
+        .rev()
+        .skip(1)
+        .take(MAX_PREVIOUS)
+        .cloned()
+        .collect();
     assert_eq!(ids, expected);
     assert!(bucket.object(&previous_file(MAX_PREVIOUS + 1)).is_none());
 }
@@ -178,16 +228,30 @@ fn a_damaged_file_is_never_replaced_and_junk_is() {
     // One byte of the sealed secret changed: the file names this key and does not open.
     let mut text = String::from_utf8(good.clone()).unwrap();
     let at = text.find("\"sealed\": \"").unwrap() + "\"sealed\": \"".len();
-    let flipped = if text.as_bytes()[at] == b'A' { "B" } else { "A" };
+    let flipped = if text.as_bytes()[at] == b'A' {
+        "B"
+    } else {
+        "A"
+    };
     text.replace_range(at..at + 1, flipped);
     bucket.set(HYBRID_DROP_KEY_FILE, text.clone().into_bytes());
     let loaded = load_key(&bucket, &k1, DRIVE);
-    assert!(matches!(loaded, Err(DriveError::Corrupt { .. })), "{loaded:?}");
+    assert!(
+        matches!(loaded, Err(DriveError::Corrupt { .. })),
+        "{loaded:?}"
+    );
     let enabled = enable(&permit(&MemBucket::new(), &k1), &bucket, &k1, DRIVE);
-    assert!(matches!(enabled, Err(DriveError::Corrupt { .. })), "{enabled:?}");
+    assert!(
+        matches!(enabled, Err(DriveError::Corrupt { .. })),
+        "{enabled:?}"
+    );
     let off = disable(&permit(&MemBucket::new(), &k1), &bucket, &k1, DRIVE);
     assert!(matches!(off, Err(DriveError::Corrupt { .. })), "{off:?}");
-    assert_eq!(bucket.object(HYBRID_DROP_KEY_FILE).unwrap(), text.into_bytes(), "never written over");
+    assert_eq!(
+        bucket.object(HYBRID_DROP_KEY_FILE).unwrap(),
+        text.into_bytes(),
+        "never written over"
+    );
 
     // A file that is no hybrid drop key file at all is no key, and a new one takes its place.
     bucket.set(HYBRID_DROP_KEY_FILE, b"planted".to_vec());
@@ -202,7 +266,10 @@ fn a_damaged_file_is_never_replaced_and_junk_is() {
     bucket.set(HYBRID_DROP_KEY_FILE, newer.clone().into_bytes());
     assert!(load_key(&bucket, &k1, DRIVE).is_err());
     assert!(enable(&permit(&MemBucket::new(), &k1), &bucket, &k1, DRIVE).is_err());
-    assert_eq!(bucket.object(HYBRID_DROP_KEY_FILE).unwrap(), newer.into_bytes());
+    assert_eq!(
+        bucket.object(HYBRID_DROP_KEY_FILE).unwrap(),
+        newer.into_bytes()
+    );
 }
 
 #[test]
@@ -213,18 +280,45 @@ fn ingest_files_every_hybrid_drop_once_and_leaves_what_it_cannot_open() {
     let secret = load_key(&bucket, &k1, DRIVE).unwrap().unwrap();
 
     let seen = vec![String::from("$seen"), String::from("$flagged")];
-    let one = put_drop(&bucket, &record, "one", &DropMeta::new(100, Folder::Inbox, &seen), &message(1));
-    let two = put_drop(&bucket, &record, "two", &DropMeta::new(101, Folder::Spam, &[]), &message(2));
+    let one = put_drop(
+        &bucket,
+        &record,
+        "one",
+        &DropMeta::new(100, Folder::Inbox, &seen),
+        &message(1),
+    );
+    let two = put_drop(
+        &bucket,
+        &record,
+        "two",
+        &DropMeta::new(101, Folder::Spam, &[]),
+        &message(2),
+    );
     // Sealed to another key, moved to another name, and plain junk that starts like one.
-    let other_record =
-        DropPublicRecord::of(&azlin_drop::DropSecret::generate(&mut Seeded::new(b"other")).unwrap().1);
-    let foreign = put_drop(&bucket, &other_record, "foreign", &DropMeta::new(5, Folder::Inbox, &[]), &message(3));
+    let other_record = DropPublicRecord::of(
+        &azlin_drop::DropSecret::generate(&mut Seeded::new(b"other"))
+            .unwrap()
+            .1,
+    );
+    let foreign = put_drop(
+        &bucket,
+        &other_record,
+        "foreign",
+        &DropMeta::new(5, Folder::Inbox, &[]),
+        &message(3),
+    );
     let moved_from = drop_name("moved");
     let moved_to = handover::object_key(&drop_name("moved-to")).unwrap();
     bucket
         .put(
             &moved_to,
-            &sealed_for(&record, &moved_from, &DropMeta::new(6, Folder::Inbox, &[]), &message(4), "moved"),
+            &sealed_for(
+                &record,
+                &moved_from,
+                &DropMeta::new(6, Folder::Inbox, &[]),
+                &message(4),
+                "moved",
+            ),
         )
         .unwrap();
     let junk = handover::object_key(&drop_name("junk")).unwrap();
@@ -233,9 +327,22 @@ fn ingest_files_every_hybrid_drop_once_and_leaves_what_it_cannot_open() {
     let worker = drops::new_drop_key().unwrap();
     let worker_public = DropSecret::generate().unwrap().public();
     bucket
-        .put(&worker, &drops::seal_drop(&worker_public, DRIVE, &worker, 9, DropFolder::Inbox, &message(5)).unwrap())
+        .put(
+            &worker,
+            &drops::seal_drop(
+                &worker_public,
+                DRIVE,
+                &worker,
+                9,
+                DropFolder::Inbox,
+                &message(5),
+            )
+            .unwrap(),
+        )
         .unwrap();
-    bucket.put(".azlin/drop/notes.txt", b"not a drop name").unwrap();
+    bucket
+        .put(".azlin/drop/notes.txt", b"not a drop name")
+        .unwrap();
 
     let mut delivered = Vec::new();
     let report = ingest(&bucket, &secret, &mut |dropped| {
@@ -266,20 +373,31 @@ fn ingest_files_every_hybrid_drop_once_and_leaves_what_it_cannot_open() {
     ];
     expected.sort();
     assert_eq!(left, expected);
-    assert!(bucket.object(&one).is_none() && bucket.object(&two).is_none(), "an ingested drop is deleted");
+    assert!(
+        bucket.object(&one).is_none() && bucket.object(&two).is_none(),
+        "an ingested drop is deleted"
+    );
     for kept in [&foreign, &moved_to, &junk, &worker] {
         assert!(bucket.object(kept).is_some(), "{kept} stays");
     }
 
     // The Worker's opener leaves the hybrid drops where they are, too.
     let worker_secret = DropSecret::generate().unwrap();
-    let one_more = put_drop(&bucket, &record, "three", &DropMeta::new(7, Folder::Inbox, &[]), &message(6));
+    let one_more = put_drop(
+        &bucket,
+        &record,
+        "three",
+        &DropMeta::new(7, Folder::Inbox, &[]),
+        &message(6),
+    );
     let report = drops::ingest(&bucket, &worker_secret, DRIVE, &mut |_| Ok(())).unwrap();
     assert_eq!(report.delivered, 0);
     assert!(bucket.object(&one_more).is_some());
 
     // A delivery that fails stops the run and keeps the drop for the next one.
-    let failed = ingest(&bucket, &secret, &mut |_| Err(DriveError::Io(String::from("the drive is offline"))));
+    let failed = ingest(&bucket, &secret, &mut |_| {
+        Err(DriveError::Io(String::from("the drive is offline")))
+    });
     assert!(matches!(failed, Err(DriveError::Io(_))));
     assert!(bucket.object(&one_more).is_some());
     let again = ingest(&bucket, &secret, &mut |_| Ok(())).unwrap();
@@ -294,11 +412,16 @@ fn a_drop_over_the_size_a_message_can_be_is_left_unread() {
     enable(&permit(&bucket, &k1), &bucket, &k1, DRIVE).unwrap();
     let secret = load_key(&bucket, &k1, DRIVE).unwrap().unwrap();
     let key = handover::object_key(&drop_name("big")).unwrap();
-    bucket.put(&key, &vec![b'A'; (drops::MAX_DROP_LEN + 1) as usize]).unwrap();
+    bucket
+        .put(&key, &vec![b'A'; (drops::MAX_DROP_LEN + 1) as usize])
+        .unwrap();
     let gets = bucket.gets();
     let report = ingest(&bucket, &secret, &mut |_| Ok(())).unwrap();
     assert_eq!(report.delivered, 0);
-    assert_eq!(report.left, vec![(key.clone(), String::from("bigger than a message can be"))]);
+    assert_eq!(
+        report.left,
+        vec![(key.clone(), String::from("bigger than a message can be"))]
+    );
     assert_eq!(bucket.gets(), gets, "the object is not even fetched");
     assert!(bucket.object(&key).is_some());
 }

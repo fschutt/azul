@@ -61,7 +61,11 @@ fn aad(suite_id: u16, key_id: &[u8; 16], wrapped_by: &[u8; 16], context: &[u8]) 
     out.extend_from_slice(&suite_id.to_be_bytes());
     out.extend_from_slice(key_id);
     out.extend_from_slice(wrapped_by);
-    out.extend_from_slice(&u32::try_from(context.len()).unwrap_or(u32::MAX).to_be_bytes());
+    out.extend_from_slice(
+        &u32::try_from(context.len())
+            .unwrap_or(u32::MAX)
+            .to_be_bytes(),
+    );
     out.extend_from_slice(context);
     out
 }
@@ -78,8 +82,16 @@ fn from_hex16(text: &str) -> Result<[u8; 16], DropError> {
     };
     let mut out = [0u8; 16];
     for (slot, pair) in out.iter_mut().zip(bytes.chunks(2)) {
-        let hi = pair.first().copied().and_then(digit).ok_or(DropError::BadRecord("key file hex"))?;
-        let lo = pair.get(1).copied().and_then(digit).ok_or(DropError::BadRecord("key file hex"))?;
+        let hi = pair
+            .first()
+            .copied()
+            .and_then(digit)
+            .ok_or(DropError::BadRecord("key file hex"))?;
+        let lo = pair
+            .get(1)
+            .copied()
+            .and_then(digit)
+            .ok_or(DropError::BadRecord("key file hex"))?;
         *slot = (hi << 4) | lo;
     }
     Ok(out)
@@ -124,7 +136,11 @@ impl KeyFile {
     ///
     /// [`DropError::UnknownSuite`], [`DropError::WrongKey`], [`DropError::BadSecretKey`],
     /// [`DropError::BadRecord`] when the secret is not the one the file names.
-    pub fn open(&self, wrapping_key: &[u8; WRAP_KEY_LEN], context: &[u8]) -> Result<DropSecret, DropError> {
+    pub fn open(
+        &self,
+        wrapping_key: &[u8; WRAP_KEY_LEN],
+        context: &[u8],
+    ) -> Result<DropSecret, DropError> {
         suite::suite(self.suite)?;
         let plain = suite::unwrap(
             wrapping_key,
@@ -193,24 +209,36 @@ impl KeyFile {
     /// or a key id that is not the bundle's, [`DropError::UnknownSuite`], [`DropError::BadPublicKey`].
     pub fn parse(bytes: &[u8]) -> Result<KeyFile, DropError> {
         if bytes.len() > MAX_FILE_BYTES {
-            return Err(DropError::TooLarge { max: MAX_FILE_BYTES });
+            return Err(DropError::TooLarge {
+                max: MAX_FILE_BYTES,
+            });
         }
-        let json: Json = serde_json::from_slice(bytes).map_err(|_| DropError::BadRecord("key file json"))?;
+        let json: Json =
+            serde_json::from_slice(bytes).map_err(|_| DropError::BadRecord("key file json"))?;
         if json.format != FORMAT {
             return Err(DropError::BadRecord("key file format"));
         }
         if json.version != FILE_VERSION {
             return Err(DropError::BadRecord("key file version"));
         }
-        let bundle = STANDARD.decode(json.public.trim()).map_err(|_| DropError::BadRecord("key file public"))?;
+        let bundle = STANDARD
+            .decode(json.public.trim())
+            .map_err(|_| DropError::BadRecord("key file public"))?;
         let public = DropPublic::from_bundle(json.suite, &bundle)?;
         let key_id = from_hex16(&json.key_id)?;
         if public.key_id() != key_id {
             return Err(DropError::BadRecord("key file key_id"));
         }
-        let nonce_bytes = STANDARD.decode(json.nonce.trim()).map_err(|_| DropError::BadRecord("key file nonce"))?;
-        let nonce: [u8; NONCE_LEN] = nonce_bytes.as_slice().try_into().map_err(|_| DropError::BadRecord("key file nonce"))?;
-        let sealed = STANDARD.decode(json.sealed.trim()).map_err(|_| DropError::BadRecord("key file sealed"))?;
+        let nonce_bytes = STANDARD
+            .decode(json.nonce.trim())
+            .map_err(|_| DropError::BadRecord("key file nonce"))?;
+        let nonce: [u8; NONCE_LEN] = nonce_bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| DropError::BadRecord("key file nonce"))?;
+        let sealed = STANDARD
+            .decode(json.sealed.trim())
+            .map_err(|_| DropError::BadRecord("key file sealed"))?;
         Ok(KeyFile {
             suite: json.suite,
             key_id,

@@ -57,7 +57,10 @@ impl Reply {
     /// The first header of this name (compared without case).
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -100,7 +103,10 @@ pub fn parse_url(url: &str) -> Result<Target, HttpError> {
         };
         (host, port)
     } else if let Some((host, port)) = authority.rsplit_once(':') {
-        (host, port.parse::<u16>().map_err(|_| HttpError::NotLoopback)?)
+        (
+            host,
+            port.parse::<u16>().map_err(|_| HttpError::NotLoopback)?,
+        )
     } else {
         (authority, 80)
     };
@@ -112,7 +118,11 @@ pub fn parse_url(url: &str) -> Result<Target, HttpError> {
     if !ip.is_loopback() {
         return Err(HttpError::NotLoopback);
     }
-    Ok(Target { addr: SocketAddr::new(ip, port), host: authority.to_string(), path })
+    Ok(Target {
+        addr: SocketAddr::new(ip, port),
+        host: authority.to_string(),
+        path,
+    })
 }
 
 /// Whether `url` names a loopback address (for the rule file's check).
@@ -132,7 +142,11 @@ fn read_line(reader: &mut impl BufRead, max: usize) -> Result<Option<String>, Ht
         let (done, used) = {
             let buf = reader.fill_buf().map_err(|e| io_error(&e))?;
             if buf.is_empty() {
-                return if line.is_empty() { Ok(None) } else { Err(HttpError::Protocol("eof-in-line")) };
+                return if line.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(HttpError::Protocol("eof-in-line"))
+                };
             }
             match buf.iter().position(|b| *b == b'\n') {
                 Some(at) => {
@@ -156,16 +170,25 @@ fn read_line(reader: &mut impl BufRead, max: usize) -> Result<Option<String>, Ht
     if line.last() == Some(&b'\r') {
         line.pop();
     }
-    String::from_utf8(line).map(Some).map_err(|_| HttpError::Protocol("head-not-utf8"))
+    String::from_utf8(line)
+        .map(Some)
+        .map_err(|_| HttpError::Protocol("head-not-utf8"))
 }
 
 /// `count` bytes into `out`, at most `limit` in total.
-fn read_exact_capped(reader: &mut impl Read, count: usize, out: &mut Vec<u8>, limit: usize) -> Result<(), HttpError> {
+fn read_exact_capped(
+    reader: &mut impl Read,
+    count: usize,
+    out: &mut Vec<u8>,
+    limit: usize,
+) -> Result<(), HttpError> {
     if out.len().saturating_add(count) > limit {
         return Err(HttpError::TooLarge(limit));
     }
     let before = out.len();
-    let mut taken = reader.by_ref().take(u64::try_from(count).unwrap_or(u64::MAX));
+    let mut taken = reader
+        .by_ref()
+        .take(u64::try_from(count).unwrap_or(u64::MAX));
     taken.read_to_end(out).map_err(|e| io_error(&e))?;
     if out.len() - before != count {
         return Err(HttpError::Protocol("short-body"));
@@ -187,10 +210,18 @@ pub fn send(
     max_body: usize,
     timeout: Duration,
 ) -> Result<Reply, HttpError> {
-    let mut stream = TcpStream::connect_timeout(&target.addr, CONNECT_TIMEOUT).map_err(|e| HttpError::Connect(e.to_string()))?;
-    stream.set_read_timeout(Some(timeout)).map_err(|e| io_error(&e))?;
-    stream.set_write_timeout(Some(timeout)).map_err(|e| io_error(&e))?;
-    let mut head = format!("{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: */*\r\n", target.path, target.host);
+    let mut stream = TcpStream::connect_timeout(&target.addr, CONNECT_TIMEOUT)
+        .map_err(|e| HttpError::Connect(e.to_string()))?;
+    stream
+        .set_read_timeout(Some(timeout))
+        .map_err(|e| io_error(&e))?;
+    stream
+        .set_write_timeout(Some(timeout))
+        .map_err(|e| io_error(&e))?;
+    let mut head = format!(
+        "{method} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: */*\r\n",
+        target.path, target.host
+    );
     for (name, value) in headers {
         if name.contains(['\r', '\n', ':']) || value.contains(['\r', '\n']) {
             return Err(HttpError::Protocol("bad-request-header"));
@@ -201,7 +232,9 @@ pub fn send(
         head.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes()).map_err(|e| io_error(&e))?;
+    stream
+        .write_all(head.as_bytes())
+        .map_err(|e| io_error(&e))?;
     stream.write_all(body).map_err(|e| io_error(&e))?;
     stream.flush().map_err(|e| io_error(&e))?;
     let mut reader = BufReader::new(stream);
@@ -213,7 +246,11 @@ pub fn send(
 /// # Errors
 ///
 /// [`HttpError`].
-pub fn read_reply(reader: &mut impl BufRead, head_only: bool, max_body: usize) -> Result<Reply, HttpError> {
+pub fn read_reply(
+    reader: &mut impl BufRead,
+    head_only: bool,
+    max_body: usize,
+) -> Result<Reply, HttpError> {
     let mut used = 0usize;
     let status_line = read_line(reader, MAX_HEAD_BYTES)?.ok_or(HttpError::Protocol("no-answer"))?;
     used += status_line.len();
@@ -222,7 +259,10 @@ pub fn read_reply(reader: &mut impl BufRead, head_only: bool, max_body: usize) -
     if !version.starts_with("HTTP/1.") {
         return Err(HttpError::Protocol("not-http"));
     }
-    let status: u16 = parts.next().and_then(|s| s.parse().ok()).ok_or(HttpError::Protocol("status-code"))?;
+    let status: u16 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or(HttpError::Protocol("status-code"))?;
     let mut headers = Vec::new();
     loop {
         let line = read_line(reader, MAX_HEAD_BYTES)?.ok_or(HttpError::Protocol("eof-in-head"))?;
@@ -237,16 +277,23 @@ pub fn read_reply(reader: &mut impl BufRead, head_only: bool, max_body: usize) -
             headers.push((name.trim().to_string(), value.trim().to_string()));
         }
     }
-    let mut reply = Reply { status, headers, body: Vec::new() };
+    let mut reply = Reply {
+        status,
+        headers,
+        body: Vec::new(),
+    };
     if head_only || status == 204 || status == 304 || (100..200).contains(&status) {
         return Ok(reply);
     }
-    let chunked = reply.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let chunked = reply
+        .header("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
     if chunked {
         loop {
             let size_line = read_line(reader, 1024)?.ok_or(HttpError::Protocol("eof-in-chunks"))?;
             let size_text = size_line.split(';').next().unwrap_or("").trim();
-            let size = usize::from_str_radix(size_text, 16).map_err(|_| HttpError::Protocol("chunk-size"))?;
+            let size = usize::from_str_radix(size_text, 16)
+                .map_err(|_| HttpError::Protocol("chunk-size"))?;
             if size == 0 {
                 // The trailers, up to the empty line.
                 while let Some(trailer) = read_line(reader, MAX_HEAD_BYTES)? {
@@ -263,12 +310,21 @@ pub fn read_reply(reader: &mut impl BufRead, head_only: bool, max_body: usize) -
             }
         }
     } else if let Some(length) = reply.header("content-length") {
-        let length: usize = length.trim().parse().map_err(|_| HttpError::Protocol("content-length"))?;
+        let length: usize = length
+            .trim()
+            .parse()
+            .map_err(|_| HttpError::Protocol("content-length"))?;
         read_exact_capped(reader, length, &mut reply.body, max_body)?;
     } else {
         // No length: the answer ends where the connection ends.
-        let mut limited = reader.by_ref().take(u64::try_from(max_body).unwrap_or(u64::MAX).saturating_add(1));
-        limited.read_to_end(&mut reply.body).map_err(|e| io_error(&e))?;
+        let mut limited = reader.by_ref().take(
+            u64::try_from(max_body)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1),
+        );
+        limited
+            .read_to_end(&mut reply.body)
+            .map_err(|e| io_error(&e))?;
         if reply.body.len() > max_body {
             return Err(HttpError::TooLarge(max_body));
         }

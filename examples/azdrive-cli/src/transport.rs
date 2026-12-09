@@ -42,7 +42,9 @@ impl UreqTransport {
             .timeout_global(Some(TIMEOUT))
             .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
             .build();
-        UreqTransport { agent: ureq::Agent::new_with_config(config) }
+        UreqTransport {
+            agent: ureq::Agent::new_with_config(config),
+        }
     }
 }
 
@@ -94,13 +96,27 @@ impl Transport for UreqTransport {
         let headers: Vec<(String, String)> = response
             .headers()
             .iter()
-            .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str().to_string(), v.to_string())))
+            .filter_map(|(name, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|v| (name.as_str().to_string(), v.to_string()))
+            })
             .collect();
         let body = if call.method == Method::Head {
             Vec::new()
         } else {
-            response.into_body().into_with_config().limit(MAX_BODY.min(budget.max_answer)).read_to_vec().map_err(|e| e.to_string())?
+            response
+                .into_body()
+                .into_with_config()
+                .limit(MAX_BODY.min(budget.max_answer))
+                .read_to_vec()
+                .map_err(|e| e.to_string())?
         };
-        Ok(HttpReply { status, headers, body })
+        Ok(HttpReply {
+            status,
+            headers,
+            body,
+        })
     }
 }

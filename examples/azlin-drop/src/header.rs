@@ -34,7 +34,13 @@ impl Header {
     /// The header of an envelope under `suite` for the key `key_id`.
     #[must_use]
     pub fn envelope(suite: u16, key_id: [u8; 16]) -> Header {
-        Header { kind: KIND_ENVELOPE, fmt_ver: FMT_VER, suite, key_id, flags: 0 }
+        Header {
+            kind: KIND_ENVELOPE,
+            fmt_ver: FMT_VER,
+            suite,
+            key_id,
+            flags: 0,
+        }
     }
 
     /// The 24 bytes.
@@ -80,6 +86,12 @@ impl Header {
         if flags != 0 {
             return Err(DropError::UnknownFlags(flags));
         }
-        Ok(Header { kind, fmt_ver, suite: u16::from_be_bytes(suite_bytes), key_id, flags })
+        Ok(Header {
+            kind,
+            fmt_ver,
+            suite: u16::from_be_bytes(suite_bytes),
+            key_id,
+            flags,
+        })
     }
 }

@@ -45,11 +45,18 @@ impl DropMeta {
     pub fn new(received: u64, folder: Folder, keywords: &[String]) -> DropMeta {
         let keywords = keywords
             .iter()
-            .filter(|k| !k.is_empty() && k.chars().count() <= MAX_KEYWORD_CHARS && !k.contains(['\n', '\r']))
+            .filter(|k| {
+                !k.is_empty() && k.chars().count() <= MAX_KEYWORD_CHARS && !k.contains(['\n', '\r'])
+            })
             .take(MAX_KEYWORDS)
             .cloned()
             .collect();
-        DropMeta { v: 1, received, folder, keywords }
+        DropMeta {
+            v: 1,
+            received,
+            folder,
+            keywords,
+        }
     }
 }
 
@@ -74,7 +81,9 @@ pub fn encode(meta: &DropMeta, message: &[u8]) -> Result<Vec<u8>, DropError> {
 /// [`DropError::BadPlain`] with the reason: no line feed in the first [`MAX_META_LINE`] bytes, not
 /// JSON, a layout other than 1, or a folder that is none of the two.
 pub fn decode(plain: &[u8]) -> Result<(DropMeta, &[u8]), DropError> {
-    let window = plain.get(..plain.len().min(MAX_META_LINE + 1)).unwrap_or(plain);
+    let window = plain
+        .get(..plain.len().min(MAX_META_LINE + 1))
+        .unwrap_or(plain);
     let Some(end) = window.iter().position(|b| *b == b'\n') else {
         return Err(DropError::BadPlain("no-line"));
     };

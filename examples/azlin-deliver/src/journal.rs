@@ -62,13 +62,19 @@ impl Step {
     /// Whether nothing happens to the message after this.
     #[must_use]
     pub fn is_end(self) -> bool {
-        matches!(self, Step::Deleted | Step::Kept | Step::Skipped | Step::Failed)
+        matches!(
+            self,
+            Step::Deleted | Step::Kept | Step::Skipped | Step::Failed
+        )
     }
 
     /// Whether the line is about a message (and not about a mailbox).
     #[must_use]
     pub fn is_message(self) -> bool {
-        !matches!(self, Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone)
+        !matches!(
+            self,
+            Step::Baseline | Step::Cursor | Step::Bpos | Step::Bdone
+        )
     }
 }
 
@@ -97,7 +103,18 @@ pub struct Event {
 impl Event {
     #[must_use]
     pub fn new(t: u64, mailbox: &str, step: Step) -> Event {
-        Event { t, m: mailbox.to_string(), e: String::new(), h: String::new(), s: step, o: None, c: None, v: None, n: None, b: None }
+        Event {
+            t,
+            m: mailbox.to_string(),
+            e: String::new(),
+            h: String::new(),
+            s: step,
+            o: None,
+            c: None,
+            v: None,
+            n: None,
+            b: None,
+        }
     }
 
     /// For the message with this Stalwart id.
@@ -204,7 +221,9 @@ impl Index {
                 }
                 Step::Cursor => state.cursor = ev.v.clone(),
                 Step::Bpos => {
-                    state.bpos.insert(ev.v.clone().unwrap_or_default(), ev.n.unwrap_or(0));
+                    state
+                        .bpos
+                        .insert(ev.v.clone().unwrap_or_default(), ev.n.unwrap_or(0));
                 }
                 _ => state.bdone = true,
             }
@@ -280,7 +299,14 @@ impl Journal {
     pub fn open(state_dir: &Path) -> Result<Journal, String> {
         fs::create_dir_all(state_dir).map_err(|e| text(&e))?;
         let path = state_dir.join(FILE_NAME);
-        let mut journal = Journal { path, file: None, index: Index::default(), bytes: 0, floor: 0, damaged: 0 };
+        let mut journal = Journal {
+            path,
+            file: None,
+            index: Index::default(),
+            bytes: 0,
+            floor: 0,
+            damaged: 0,
+        };
         journal.read_all()?;
         Ok(journal)
     }
@@ -359,19 +385,28 @@ impl Journal {
     /// The message of this mailbox with this id.
     #[must_use]
     pub fn item(&self, mailbox: &str, email: &str) -> Option<&Item> {
-        self.index.items.get(&(mailbox.to_string(), email.to_string()))
+        self.index
+            .items
+            .get(&(mailbox.to_string(), email.to_string()))
     }
 
     /// The mailbox and message a spool name was given to, while the message is not at its end.
     #[must_use]
     pub fn by_object(&self, name: &str) -> Option<(&str, &str)> {
-        self.index.objects.get(name).map(|(m, e)| (m.as_str(), e.as_str()))
+        self.index
+            .objects
+            .get(name)
+            .map(|(m, e)| (m.as_str(), e.as_str()))
     }
 
     /// What the journal knows of a mailbox.
     #[must_use]
     pub fn mailbox(&self, mailbox: &str) -> MailboxState {
-        self.index.mailboxes.get(mailbox).cloned().unwrap_or_default()
+        self.index
+            .mailboxes
+            .get(mailbox)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Up to `limit` messages of the mailbox that are at one of `steps`, oldest id first.
@@ -383,7 +418,13 @@ impl Journal {
     /// Up to `limit` messages of the mailbox that are at one of `steps` and that `keep` accepts,
     /// oldest id first.
     #[must_use]
-    pub fn items_where(&self, mailbox: &str, steps: &[Step], limit: usize, keep: impl Fn(&Item) -> bool) -> Vec<(String, Item)> {
+    pub fn items_where(
+        &self,
+        mailbox: &str,
+        steps: &[Step],
+        limit: usize,
+        keep: impl Fn(&Item) -> bool,
+    ) -> Vec<(String, Item)> {
         self.index
             .items
             .range((mailbox.to_string(), String::new())..)
@@ -398,7 +439,12 @@ impl Journal {
     #[must_use]
     pub fn counts(&self, mailbox: &str) -> Counts {
         let mut counts = Counts::default();
-        for (_, item) in self.index.items.range((mailbox.to_string(), String::new())..).take_while(|((m, _), _)| m == mailbox) {
+        for (_, item) in self
+            .index
+            .items
+            .range((mailbox.to_string(), String::new())..)
+            .take_while(|((m, _), _)| m == mailbox)
+        {
             match item.step {
                 Step::Seen => counts.seen += 1,
                 Step::Sealing | Step::Sealed => counts.sealed += 1,
@@ -418,7 +464,12 @@ impl Journal {
     pub fn verified_split(&self, mailbox: &str) -> (u64, u64) {
         let mut fresh = 0;
         let mut old = 0;
-        for (_, item) in self.index.items.range((mailbox.to_string(), String::new())..).take_while(|((m, _), _)| m == mailbox) {
+        for (_, item) in self
+            .index
+            .items
+            .range((mailbox.to_string(), String::new())..)
+            .take_while(|((m, _), _)| m == mailbox)
+        {
             if item.step == Step::Verified {
                 if item.backlog {
                     old += 1;
@@ -436,14 +487,21 @@ impl Journal {
     pub fn oldest(&self, mailbox: &str) -> (Option<u64>, Option<u64>) {
         let mut verified: Option<u64> = None;
         let mut unverified: Option<u64> = None;
-        for (_, item) in self.index.items.range((mailbox.to_string(), String::new())..).take_while(|((m, _), _)| m == mailbox) {
+        for (_, item) in self
+            .index
+            .items
+            .range((mailbox.to_string(), String::new())..)
+            .take_while(|((m, _), _)| m == mailbox)
+        {
             match item.step {
                 Step::Verified => {
                     if let Some(at) = item.verified_at {
                         verified = Some(verified.map_or(at, |v| v.min(at)));
                     }
                 }
-                Step::Seen | Step::Sealing | Step::Sealed => unverified = Some(unverified.map_or(item.seen_at, |v| v.min(item.seen_at))),
+                Step::Seen | Step::Sealing | Step::Sealed => {
+                    unverified = Some(unverified.map_or(item.seen_at, |v| v.min(item.seen_at)))
+                }
                 _ => {}
             }
         }
@@ -486,7 +544,11 @@ impl Journal {
         if self.bytes <= max_bytes.max(self.floor.saturating_mul(2)) {
             return Ok(false);
         }
-        let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let dir = self
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
         let fresh = dir.join(format!("{FILE_NAME}.new"));
         let mut lines = Vec::new();
         let mut mailbox_ids: Vec<&String> = self.index.mailboxes.keys().collect();
@@ -494,7 +556,8 @@ impl Journal {
         for id in mailbox_ids {
             let state = self.index.mailboxes.get(id).cloned().unwrap_or_default();
             if let Some(v) = &state.baseline_state {
-                let mut ev = Event::new(state.baseline_at.unwrap_or(now), id, Step::Baseline).value(v);
+                let mut ev =
+                    Event::new(state.baseline_at.unwrap_or(now), id, Step::Baseline).value(v);
                 ev.t = state.baseline_at.unwrap_or(now);
                 lines.push(ev);
             }
@@ -520,14 +583,20 @@ impl Journal {
             }
             lines.push(seen);
             if matches!(item.step, Step::Sealing | Step::Sealed | Step::Verified) {
-                let mut ev = Event::new(item.seen_at, m, Step::Sealing).email(e).hash(&item.hash);
+                let mut ev = Event::new(item.seen_at, m, Step::Sealing)
+                    .email(e)
+                    .hash(&item.hash);
                 if let Some(name) = &item.object {
                     ev = ev.object(name);
                 }
                 lines.push(ev);
             }
             if item.step != Step::Seen && item.step != Step::Sealing {
-                let at = if item.step == Step::Verified { item.verified_at.unwrap_or(now) } else { item.seen_at };
+                let at = if item.step == Step::Verified {
+                    item.verified_at.unwrap_or(now)
+                } else {
+                    item.seen_at
+                };
                 let mut ev = Event::new(at, m, item.step).email(e);
                 if item.step.is_end() {
                     if let Some(code) = &item.code {

@@ -49,7 +49,8 @@ fn plaintext() -> Vec<u8> {
 
 #[test]
 fn the_seeds_make_the_pinned_key_pair_and_the_pinned_file() {
-    let (secret, public) = DropSecret::generate(&mut Seeded::new(field("seed_key").as_bytes())).unwrap();
+    let (secret, public) =
+        DropSecret::generate(&mut Seeded::new(field("seed_key").as_bytes())).unwrap();
     assert_eq!(to_hex(secret.expose()), field("secret"));
     assert_eq!(to_hex(public.bundle()), field("public"));
     assert_eq!(public.key_id_hex(), field("key_id"));
@@ -73,7 +74,13 @@ fn the_three_pinned_draws_make_the_pinned_file_without_any_seed() {
     draws.extend_from_slice(&bytes("kem"));
     draws.extend_from_slice(&bytes("nonce"));
     assert_eq!(draws.len(), 32 + 32 + 24);
-    let sealed = seal::seal(&public, field("ctx").as_bytes(), &plaintext(), &mut Fixed(draws)).unwrap();
+    let sealed = seal::seal(
+        &public,
+        field("ctx").as_bytes(),
+        &plaintext(),
+        &mut Fixed(draws),
+    )
+    .unwrap();
     assert_eq!(to_hex(&sealed), field("sealed"));
 }
 
@@ -81,9 +88,20 @@ fn the_three_pinned_draws_make_the_pinned_file_without_any_seed() {
 fn the_pinned_file_opens_with_the_pinned_secret_and_only_in_its_context() {
     let secret = DropSecret::from_bytes(SUITE_HYBRID_1024, &bytes("secret")).unwrap();
     let sealed = bytes("sealed");
-    let opened = seal::open(&secret, &[SUITE_HYBRID_1024], field("ctx").as_bytes(), &sealed).unwrap();
+    let opened = seal::open(
+        &secret,
+        &[SUITE_HYBRID_1024],
+        field("ctx").as_bytes(),
+        &sealed,
+    )
+    .unwrap();
     assert_eq!(opened.as_slice(), plaintext().as_slice());
-    let moved = seal::open(&secret, &[SUITE_HYBRID_1024], b"drop:ffffffffffffffffffffffffffffffff", &sealed);
+    let moved = seal::open(
+        &secret,
+        &[SUITE_HYBRID_1024],
+        b"drop:ffffffffffffffffffffffffffffffff",
+        &sealed,
+    );
     assert!(moved.is_err(), "another context does not open it");
     assert_eq!(sealed.len(), plaintext().len() + seal::OVERHEAD);
 }

@@ -47,23 +47,43 @@ impl MemDrive {
 
 impl Drive for MemDrive {
     fn list(&self, _request: &ListRequest) -> Result<ListPage, DriveError> {
-        Ok(ListPage { folders: Vec::new(), objects: Vec::new(), next: None })
+        Ok(ListPage {
+            folders: Vec::new(),
+            objects: Vec::new(),
+            next: None,
+        })
     }
 
     fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
-        self.with(|s| s.objects.get(key).cloned().ok_or_else(|| DriveError::NotFound { key: key.to_string() }))
+        self.with(|s| {
+            s.objects
+                .get(key)
+                .cloned()
+                .ok_or_else(|| DriveError::NotFound {
+                    key: key.to_string(),
+                })
+        })
     }
 
     fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
         self.with(|s| {
             s.range_reads += 1;
             let corrupt = s.faults.corrupt_reads;
-            let bytes = s.objects.get(key).ok_or_else(|| DriveError::NotFound { key: key.to_string() })?;
+            let bytes = s.objects.get(key).ok_or_else(|| DriveError::NotFound {
+                key: key.to_string(),
+            })?;
             let start = usize::try_from(range.start).unwrap_or(usize::MAX);
             if start >= bytes.len() {
-                return Err(DriveError::InvalidRange { key: key.to_string() });
+                return Err(DriveError::InvalidRange {
+                    key: key.to_string(),
+                });
             }
-            let end = range.end.map_or(bytes.len(), |e| usize::try_from(e).unwrap_or(usize::MAX).saturating_add(1)).min(bytes.len());
+            let end = range
+                .end
+                .map_or(bytes.len(), |e| {
+                    usize::try_from(e).unwrap_or(usize::MAX).saturating_add(1)
+                })
+                .min(bytes.len());
             let mut out = bytes[start..end].to_vec();
             if corrupt {
                 out[0] ^= 1;
@@ -93,8 +113,15 @@ impl Drive for MemDrive {
     fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
         self.with(|s| {
             let short = s.faults.short_head;
-            let bytes = s.objects.get(key).ok_or_else(|| DriveError::NotFound { key: key.to_string() })?;
-            Ok(ObjectInfo { key: key.to_string(), size: (bytes.len() - usize::from(short)) as u64, modified: None, etag: None })
+            let bytes = s.objects.get(key).ok_or_else(|| DriveError::NotFound {
+                key: key.to_string(),
+            })?;
+            Ok(ObjectInfo {
+                key: key.to_string(),
+                size: (bytes.len() - usize::from(short)) as u64,
+                modified: None,
+                etag: None,
+            })
         })
     }
 }
@@ -115,8 +142,16 @@ pub struct MemOpener {
 }
 
 impl Opener for MemOpener {
-    fn open(&self, _link: &DriveLink, credentials: Credentials, _resume_dir: &Path) -> Result<Box<dyn Handle>, String> {
-        self.keys.lock().unwrap().push(credentials.access_key_id.clone());
+    fn open(
+        &self,
+        _link: &DriveLink,
+        credentials: Credentials,
+        _resume_dir: &Path,
+    ) -> Result<Box<dyn Handle>, String> {
+        self.keys
+            .lock()
+            .unwrap()
+            .push(credentials.access_key_id.clone());
         Ok(Box::new(MemHandle(self.drive.clone())))
     }
 }

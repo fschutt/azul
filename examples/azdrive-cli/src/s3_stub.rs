@@ -24,7 +24,9 @@ pub struct State {
 
 pub type Shared = Arc<Mutex<State>>;
 
-fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+fn read_request(
+    stream: &mut TcpStream,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
     let mut data = Vec::new();
     let mut buf = [0u8; 16384];
     let (head_end, length) = loop {
@@ -35,7 +37,11 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<(String, 
         data.extend_from_slice(&buf[..n]);
         if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
-            let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
             break (end + 4, length);
         }
     };
@@ -52,11 +58,26 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<(String, 
     let mut parts = first.split(' ');
     let method = parts.next()?.to_string();
     let target = parts.next()?.to_string();
-    let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
-    Some((method, target, headers, data[head_end..head_end + length].to_vec()))
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    Some((
+        method,
+        target,
+        headers,
+        data[head_end..head_end + length].to_vec(),
+    ))
 }
 
-fn reply(stream: &mut TcpStream, status: u16, headers: &str, body: &[u8], head_only: bool, length: usize) {
+fn reply(
+    stream: &mut TcpStream,
+    status: u16,
+    headers: &str,
+    body: &[u8],
+    head_only: bool,
+    length: usize,
+) {
     let text = match status {
         200 => "OK",
         204 => "No Content",
@@ -74,13 +95,31 @@ fn reply(stream: &mut TcpStream, status: u16, headers: &str, body: &[u8], head_o
 
 fn handle(state: &Shared, mut stream: TcpStream, bucket: &str) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let Some((method, target, headers, body)) = read_request(&mut stream) else { return };
+    let Some((method, target, headers, body)) = read_request(&mut stream) else {
+        return;
+    };
     let path = target.split('?').next().unwrap_or("");
     let Some(key) = path.strip_prefix(&format!("/{bucket}/")) else {
-        return reply(&mut stream, 404, "", b"<Error><Code>NoSuchBucket</Code></Error>", false, 41);
+        return reply(
+            &mut stream,
+            404,
+            "",
+            b"<Error><Code>NoSuchBucket</Code></Error>",
+            false,
+            41,
+        );
     };
-    let auth = headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.clone()).unwrap_or_default();
-    let access_key = auth.split("Credential=").nth(1).and_then(|c| c.split('/').next()).unwrap_or("").to_string();
+    let auth = headers
+        .iter()
+        .find(|(k, _)| k == "authorization")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let access_key = auth
+        .split("Credential=")
+        .nth(1)
+        .and_then(|c| c.split('/').next())
+        .unwrap_or("")
+        .to_string();
     let mut s = state.lock().unwrap();
     s.last_key = access_key;
     s.log.push(format!("{method} {key}"));
@@ -90,16 +129,37 @@ fn handle(state: &Shared, mut stream: TcpStream, bucket: &str) {
                 return reply(&mut stream, 503, "", b"", false, 0);
             }
             s.objects.insert(key.to_string(), body);
-            reply(&mut stream, 200, "ETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\n", b"", false, 0);
+            reply(
+                &mut stream,
+                200,
+                "ETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\n",
+                b"",
+                false,
+                0,
+            );
         }
         "HEAD" => match s.objects.get(key) {
-            Some(bytes) => reply(&mut stream, 200, "ETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\n", b"", true, bytes.len()),
+            Some(bytes) => reply(
+                &mut stream,
+                200,
+                "ETag: \"d41d8cd98f00b204e9800998ecf8427e\"\r\n",
+                b"",
+                true,
+                bytes.len(),
+            ),
             None => reply(&mut stream, 404, "", b"", true, 0),
         },
         "GET" => match s.objects.get(key) {
             Some(bytes) => {
-                let range = headers.iter().find(|(k, _)| k == "range").map(|(_, v)| v.clone());
-                match range.as_deref().and_then(|r| r.strip_prefix("bytes=")).and_then(|r| r.split_once('-')) {
+                let range = headers
+                    .iter()
+                    .find(|(k, _)| k == "range")
+                    .map(|(_, v)| v.clone());
+                match range
+                    .as_deref()
+                    .and_then(|r| r.strip_prefix("bytes="))
+                    .and_then(|r| r.split_once('-'))
+                {
                     Some((from, to)) => {
                         let from: usize = from.parse().unwrap_or(0);
                         let to: usize = to.parse().unwrap_or(bytes.len() - 1).min(bytes.len() - 1);
@@ -110,7 +170,14 @@ fn handle(state: &Shared, mut stream: TcpStream, bucket: &str) {
                     None => reply(&mut stream, 200, "", bytes, false, bytes.len()),
                 }
             }
-            None => reply(&mut stream, 404, "", b"<Error><Code>NoSuchKey</Code></Error>", false, 37),
+            None => reply(
+                &mut stream,
+                404,
+                "",
+                b"<Error><Code>NoSuchKey</Code></Error>",
+                false,
+                37,
+            ),
         },
         "DELETE" => {
             s.objects.remove(key);

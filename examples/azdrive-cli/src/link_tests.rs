@@ -21,7 +21,10 @@ fn a_good_link_is_read_and_unknown_keys_are_ignored() {
     value["drop"] = json!({ "suite": 5, "key_id": "x", "public": "y" });
     value["something_new"] = json!(true);
     let link = parse(&value).unwrap();
-    assert_eq!((link.bucket.as_str(), link.region.as_str(), link.path_style), ("d-1", "auto", true));
+    assert_eq!(
+        (link.bucket.as_str(), link.region.as_str(), link.path_style),
+        ("d-1", "auto", true)
+    );
 }
 
 #[test]
@@ -50,7 +53,12 @@ fn a_version_above_this_builds_is_refused_and_the_caps_hold() {
     assert_eq!(parse(&value).err().as_deref(), Some("link-bad:version"));
     value["version"] = json!(0);
     assert_eq!(parse(&value).err().as_deref(), Some("link-bad:version"));
-    assert_eq!(DriveLink::parse(&vec![b' '; 2 * 1024 * 1024]).err().as_deref(), Some("link-bad:size"));
+    assert_eq!(
+        DriveLink::parse(&vec![b' '; 2 * 1024 * 1024])
+            .err()
+            .as_deref(),
+        Some("link-bad:size")
+    );
     let mut value = base();
     value["credentials_file"] = json!("relative/path");
     assert_eq!(parse(&value).err().as_deref(), Some("link-bad:credentials"));
@@ -65,14 +73,40 @@ fn credentials_come_from_the_file_when_there_is_one_and_never_show_in_debug() {
     value["credentials_file"] = json!(path.to_string_lossy());
     let link = parse(&value).unwrap();
     let (credentials, expire) = link.credentials(1000).unwrap();
-    assert_eq!((credentials.access_key_id.as_str(), credentials.session_token.as_deref(), expire), ("FILEKEY", Some("TOKEN"), Some(2000)));
-    assert_eq!(link.credentials(2000).err().as_deref(), Some("credentials-expired"));
+    assert_eq!(
+        (
+            credentials.access_key_id.as_str(),
+            credentials.session_token.as_deref(),
+            expire
+        ),
+        ("FILEKEY", Some("TOKEN"), Some(2000))
+    );
+    assert_eq!(
+        link.credentials(2000).err().as_deref(),
+        Some("credentials-expired")
+    );
     let shown = format!("{link:?} {credentials:?}");
-    assert!(!shown.contains("FILESECRET") && !shown.contains("SK") && !shown.contains("TOKEN"), "{shown}");
+    assert!(
+        !shown.contains("FILESECRET") && !shown.contains("SK") && !shown.contains("TOKEN"),
+        "{shown}"
+    );
     fs::write(&path, "{}").unwrap();
-    assert_eq!(link.credentials(1).err().as_deref(), Some("link-bad:credentials"));
-    fs::write(&path, json!({ "access_key_id": "", "secret_access_key": "s" }).to_string()).unwrap();
-    assert_eq!(link.credentials(1).err().as_deref(), Some("link-bad:credentials"));
+    assert_eq!(
+        link.credentials(1).err().as_deref(),
+        Some("link-bad:credentials")
+    );
+    fs::write(
+        &path,
+        json!({ "access_key_id": "", "secret_access_key": "s" }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        link.credentials(1).err().as_deref(),
+        Some("link-bad:credentials")
+    );
     fs::write(&path, vec![b' '; 100_000]).unwrap();
-    assert_eq!(link.credentials(1).err().as_deref(), Some("link-bad:credentials"));
+    assert_eq!(
+        link.credentials(1).err().as_deref(),
+        Some("link-bad:credentials")
+    );
 }

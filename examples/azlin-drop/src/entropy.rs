@@ -40,13 +40,22 @@ impl Seeded {
     /// A source for this seed.
     #[must_use]
     pub fn new(seed: &[u8]) -> Seeded {
-        Seeded { seed: seed.to_vec(), counter: 0, block: [0; 32], used: 32, budget: None }
+        Seeded {
+            seed: seed.to_vec(),
+            counter: 0,
+            block: [0; 32],
+            used: 32,
+            budget: None,
+        }
     }
 
     /// A source that fails after `bytes` bytes (a test of a failing random source).
     #[must_use]
     pub fn failing_after(seed: &[u8], bytes: usize) -> Seeded {
-        Seeded { budget: Some(bytes), ..Seeded::new(seed) }
+        Seeded {
+            budget: Some(bytes),
+            ..Seeded::new(seed)
+        }
     }
 }
 

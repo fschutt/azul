@@ -24,9 +24,24 @@ fn open(stand: &Stand, base: &str) -> HttpJmap {
 fn stand_with_mail() -> (Stand, String) {
     let stand = Stand::new();
     stand.add_account("anna@example.org", "pw");
-    stand.deliver("anna@example.org", Where::Inbox, b"Subject: one\r\n\r\n1\r\n", 1_765_300_000);
-    stand.deliver("anna@example.org", Where::Inbox, b"Subject: two\r\n\r\n2\r\n", 1_765_300_100);
-    stand.deliver("anna@example.org", Where::Junk, b"Subject: junk\r\n\r\n3\r\n", 1_765_300_200);
+    stand.deliver(
+        "anna@example.org",
+        Where::Inbox,
+        b"Subject: one\r\n\r\n1\r\n",
+        1_765_300_000,
+    );
+    stand.deliver(
+        "anna@example.org",
+        Where::Inbox,
+        b"Subject: two\r\n\r\n2\r\n",
+        1_765_300_100,
+    );
+    stand.deliver(
+        "anna@example.org",
+        Where::Junk,
+        b"Subject: junk\r\n\r\n3\r\n",
+        1_765_300_200,
+    );
     let (base, _) = serve(&stand);
     (stand, base)
 }
@@ -46,13 +61,24 @@ fn a_wrong_password_is_denied_and_a_stopped_server_is_down() {
     let (stand, base) = stand_with_mail();
     let mut wrong = HttpJmap::new(&base, "anna@example.org", "nope").unwrap();
     assert_eq!(wrong.open_session(), Err(JmapError::Denied));
-    assert_eq!(HttpConnect.connect(&base, "nobody@example.org", "pw").err(), Some(JmapError::Denied));
+    assert_eq!(
+        HttpConnect.connect(&base, "nobody@example.org", "pw").err(),
+        Some(JmapError::Denied)
+    );
     let closed = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}", listener.local_addr().unwrap())
     };
-    assert!(matches!(HttpConnect.connect(&closed, "anna@example.org", "pw").err(), Some(JmapError::Down(_))));
-    assert!(matches!(HttpConnect.connect("http://192.0.2.1:8080", "anna@example.org", "pw").err(), Some(JmapError::Protocol(_))));
+    assert!(matches!(
+        HttpConnect.connect(&closed, "anna@example.org", "pw").err(),
+        Some(JmapError::Down(_))
+    ));
+    assert!(matches!(
+        HttpConnect
+            .connect("http://192.0.2.1:8080", "anna@example.org", "pw")
+            .err(),
+        Some(JmapError::Protocol(_))
+    ));
     drop(stand);
 }
 
@@ -61,21 +87,66 @@ fn query_get_and_download_over_http() {
     let (stand, base) = stand_with_mail();
     let mut jmap = open(&stand, &base);
     let page = jmap.query("mb-inbox", When::default(), 0, 10).unwrap();
-    assert_eq!(page.ids, vec!["m0002".to_string(), "m0001".to_string()], "newest first");
-    let later = jmap.query("mb-inbox", When { after: Some(1_765_300_050), before: None }, 0, 10).unwrap();
+    assert_eq!(
+        page.ids,
+        vec!["m0002".to_string(), "m0001".to_string()],
+        "newest first"
+    );
+    let later = jmap
+        .query(
+            "mb-inbox",
+            When {
+                after: Some(1_765_300_050),
+                before: None,
+            },
+            0,
+            10,
+        )
+        .unwrap();
     assert_eq!(later.ids, vec!["m0002".to_string()]);
-    let earlier = jmap.query("mb-inbox", When { after: None, before: Some(1_765_300_050) }, 0, 10).unwrap();
+    let earlier = jmap
+        .query(
+            "mb-inbox",
+            When {
+                after: None,
+                before: Some(1_765_300_050),
+            },
+            0,
+            10,
+        )
+        .unwrap();
     assert_eq!(earlier.ids, vec!["m0001".to_string()]);
     let second = jmap.query("mb-inbox", When::default(), 1, 10).unwrap();
     assert_eq!(second.ids, vec!["m0001".to_string()]);
-    let infos = jmap.get(&["m0001".to_string(), "m9999".to_string()]).unwrap();
+    let infos = jmap
+        .get(&["m0001".to_string(), "m9999".to_string()])
+        .unwrap();
     assert_eq!(infos.len(), 1, "an id that is not there is left out");
-    assert_eq!((infos[0].received_at, infos[0].size, infos[0].keywords.clone()), (1_765_300_000, 19, vec!["$seen".to_string()]));
+    assert_eq!(
+        (
+            infos[0].received_at,
+            infos[0].size,
+            infos[0].keywords.clone()
+        ),
+        (1_765_300_000, 19, vec!["$seen".to_string()])
+    );
     assert_eq!(infos[0].mailbox_ids, vec!["mb-inbox".to_string()]);
-    assert_eq!(jmap.download(&infos[0].blob_id, 1000).unwrap(), b"Subject: one\r\n\r\n1\r\n");
-    assert_eq!(jmap.download(&infos[0].blob_id, 5), Err(JmapError::TooLarge));
-    assert!(matches!(jmap.download("../etc/passwd", 100), Err(JmapError::Protocol(_))));
-    assert!(matches!(jmap.download("b9999", 100), Err(JmapError::Protocol(_))));
+    assert_eq!(
+        jmap.download(&infos[0].blob_id, 1000).unwrap(),
+        b"Subject: one\r\n\r\n1\r\n"
+    );
+    assert_eq!(
+        jmap.download(&infos[0].blob_id, 5),
+        Err(JmapError::TooLarge)
+    );
+    assert!(matches!(
+        jmap.download("../etc/passwd", 100),
+        Err(JmapError::Protocol(_))
+    ));
+    assert!(matches!(
+        jmap.download("b9999", 100),
+        Err(JmapError::Protocol(_))
+    ));
 }
 
 #[test]
@@ -83,24 +154,41 @@ fn changes_and_cannot_calculate_changes_over_http() {
     let (stand, base) = stand_with_mail();
     let mut jmap = open(&stand, &base);
     let changes = jmap.changes("s1", 50).unwrap();
-    assert_eq!(changes.created, vec!["m0002".to_string(), "m0003".to_string()]);
-    assert_eq!((changes.new_state.as_str(), changes.has_more), ("s3", false));
+    assert_eq!(
+        changes.created,
+        vec!["m0002".to_string(), "m0003".to_string()]
+    );
+    assert_eq!(
+        (changes.new_state.as_str(), changes.has_more),
+        ("s3", false)
+    );
     let page = jmap.changes("s0", 2).unwrap();
-    assert_eq!((page.created.len(), page.has_more, page.new_state.as_str()), (2, true, "s2"));
+    assert_eq!(
+        (page.created.len(), page.has_more, page.new_state.as_str()),
+        (2, true, "s2")
+    );
     stand.forget_changes("anna@example.org");
-    assert_eq!(jmap.changes("s1", 50), Err(JmapError::CannotCalculateChanges));
+    assert_eq!(
+        jmap.changes("s1", 50),
+        Err(JmapError::CannotCalculateChanges)
+    );
 }
 
 #[test]
 fn destroy_over_http_says_what_is_gone_and_what_is_refused() {
     let (stand, base) = stand_with_mail();
     let mut jmap = open(&stand, &base);
-    let out = jmap.destroy(&["m0001".to_string(), "m7777".to_string()]).unwrap();
+    let out = jmap
+        .destroy(&["m0001".to_string(), "m7777".to_string()])
+        .unwrap();
     assert!(out.gone.contains(&"m0001".to_string()));
     assert!(!stand.has("anna@example.org", "m0001"));
     stand.with(|s| s.faults.refuse_destroy = true);
     let out = jmap.destroy(&["m0002".to_string()]).unwrap();
-    assert_eq!(out.refused, vec![("m0002".to_string(), "forbidden".to_string())]);
+    assert_eq!(
+        out.refused,
+        vec![("m0002".to_string(), "forbidden".to_string())]
+    );
     assert!(stand.has("anna@example.org", "m0002"));
 }
 
@@ -111,14 +199,23 @@ fn a_download_that_is_cut_short_is_an_error_and_not_a_short_message() {
     stand.with(|s| s.faults.cut_downloads = 1);
     let infos = jmap.get(&["m0001".to_string()]).unwrap();
     assert!(jmap.download(&infos[0].blob_id, 1000).is_err());
-    assert_eq!(jmap.download(&infos[0].blob_id, 1000).unwrap().len(), 19, "the next try works");
+    assert_eq!(
+        jmap.download(&infos[0].blob_id, 1000).unwrap().len(),
+        19,
+        "the next try works"
+    );
 }
 
 #[test]
 fn the_engine_runs_end_to_end_over_the_http_client() {
     let (stand, base) = stand_with_mail();
     let dir = TestDir::new("jmap-engine");
-    let paths = Paths { rules: dir.join("rules.json"), link: dir.join("drive.json"), spool: dir.join("spool"), state: dir.join("state") };
+    let paths = Paths {
+        rules: dir.join("rules.json"),
+        link: dir.join("drive.json"),
+        spool: dir.join("spool"),
+        state: dir.join("state"),
+    };
     let password_file = dir.join("anna.secret");
     fs::write(&password_file, "pw\n").unwrap();
     let mut rules = Rules::with_mailboxes(vec![MailboxRule {
@@ -132,18 +229,31 @@ fn the_engine_runs_end_to_end_over_the_http_client() {
     rules.jmap = base;
     fs::write(&paths.rules, rules.to_json()).unwrap();
     let (secret, public) = DropSecret::generate(&mut Seeded::new(b"drive")).unwrap();
-    fs::write(&paths.link, json!({ "version": 1, "drop": DropPublicRecord::of(&public) }).to_string()).unwrap();
+    fs::write(
+        &paths.link,
+        json!({ "version": 1, "drop": DropPublicRecord::of(&public) }).to_string(),
+    )
+    .unwrap();
     let clock = FixedClock::new(1_765_400_000);
-    let mut engine = Engine::new(paths.clone(), Box::new(clock.clone()), Box::new(HttpConnect), Box::new(Seeded::new(b"run"))).unwrap();
+    let mut engine = Engine::new(
+        paths.clone(),
+        Box::new(clock.clone()),
+        Box::new(HttpConnect),
+        Box::new(Seeded::new(b"run")),
+    )
+    .unwrap();
     engine.set_free(Box::new(|_| Some(u64::MAX)));
     let report = engine.pass();
     assert_eq!((report.noticed, report.sealed), (3, 3), "{report:?}");
     // The drive's side: every sealed file is opened with the secret and the ack is written.
     for entry in fs::read_dir(&paths.spool).unwrap().flatten() {
         let file_name = entry.file_name().to_string_lossy().to_string();
-        let Some(name) = azlin_drop::handover::name_of_sealed(&file_name) else { continue };
+        let Some(name) = azlin_drop::handover::name_of_sealed(&file_name) else {
+            continue;
+        };
         let bytes = fs::read(entry.path()).unwrap();
-        let plain = azlin_drop::open(&secret, &[5], format!("drop:{name}").as_bytes(), &bytes).unwrap();
+        let plain =
+            azlin_drop::open(&secret, &[5], format!("drop:{name}").as_bytes(), &bytes).unwrap();
         let (_, message) = azlin_drop::plain::decode(&plain).unwrap();
         assert!(message.starts_with(b"Subject: "));
         let ack = azlin_drop::Ack {

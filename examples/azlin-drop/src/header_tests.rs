@@ -32,7 +32,11 @@ fn a_header_reads_back_and_the_bytes_after_it_do_not_matter() {
 fn a_short_file_is_truncated_at_every_length() {
     let bytes = sample().encode();
     for len in 0..HEADER_LEN {
-        assert_eq!(Header::decode(&bytes[..len]), Err(DropError::Truncated), "length {len}");
+        assert_eq!(
+            Header::decode(&bytes[..len]),
+            Err(DropError::Truncated),
+            "length {len}"
+        );
     }
 }
 
@@ -56,5 +60,8 @@ fn another_magic_kind_version_or_flag_is_refused_with_its_number() {
 #[test]
 fn the_suite_is_read_as_it_is_even_when_no_one_knows_it() {
     let header = Header::envelope(0xffff, [0u8; 16]);
-    assert_eq!(Header::decode(&header.encode()).map(|h| h.suite), Ok(0xffff));
+    assert_eq!(
+        Header::decode(&header.encode()).map(|h| h.suite),
+        Ok(0xffff)
+    );
 }

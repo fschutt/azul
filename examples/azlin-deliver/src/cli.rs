@@ -44,7 +44,11 @@ impl Parts {
     /// The real clock, the real HTTP client, the operating system's random source.
     #[must_use]
     pub fn system() -> Parts {
-        Parts { clock: Box::new(SystemClock), connect: Box::new(HttpConnect), entropy: Box::new(OsEntropy) }
+        Parts {
+            clock: Box::new(SystemClock),
+            connect: Box::new(HttpConnect),
+            entropy: Box::new(OsEntropy),
+        }
     }
 }
 
@@ -106,18 +110,30 @@ const USAGE: &str = "usage: azlin-deliver run|once|check|status|journal|backlog|
 ///
 /// A sentence that names the mistake, for stderr (exit 64).
 pub fn parse(args: &[String]) -> Result<Command, String> {
-    let Some(name) = args.first() else { return Err(USAGE.to_string()) };
+    let Some(name) = args.first() else {
+        return Err(USAGE.to_string());
+    };
     let mut flags = Flags::default();
     let mut rest = args.iter().skip(1);
     while let Some(arg) = rest.next() {
-        let mut value = |what: &str| -> Result<String, String> { rest.next().cloned().ok_or_else(|| format!("{what} needs a value")) };
+        let mut value = |what: &str| -> Result<String, String> {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| format!("{what} needs a value"))
+        };
         match arg.as_str() {
             "--rules" => flags.rules = Some(PathBuf::from(value("--rules")?)),
             "--link" => flags.link = Some(PathBuf::from(value("--link")?)),
             "--spool" => flags.spool = Some(PathBuf::from(value("--spool")?)),
             "--state" => flags.state = Some(PathBuf::from(value("--state")?)),
             "--mailbox" => flags.mailbox = Some(value("--mailbox")?),
-            "--tail" => flags.tail = Some(value("--tail")?.parse::<usize>().map_err(|_| "--tail needs a number".to_string())?),
+            "--tail" => {
+                flags.tail = Some(
+                    value("--tail")?
+                        .parse::<usize>()
+                        .map_err(|_| "--tail needs a number".to_string())?,
+                )
+            }
             "--online" => flags.online = true,
             "--json" => flags.json = true,
             "--all" => flags.all = true,
@@ -140,7 +156,11 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
 }
 
 fn out(code: i32, stdout: String) -> Output {
-    Output { stdout, stderr: String::new(), code }
+    Output {
+        stdout,
+        stderr: String::new(),
+        code,
+    }
 }
 
 fn error_line(code: &str) -> String {
@@ -240,7 +260,14 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
         Command::PrintUnit => out(0, units::DELIVER.to_string()),
         Command::Version => {
             let suites: Vec<String> = SUITES.iter().map(|s| s.id.to_string()).collect();
-            out(0, format!("{VERSION}\nSUITES={}\nRULES={RULES_VERSION}\nLINK={}\n", suites.join(","), crate::link::LINK_VERSION))
+            out(
+                0,
+                format!(
+                    "{VERSION}\nSUITES={}\nRULES={RULES_VERSION}\nLINK={}\n",
+                    suites.join(","),
+                    crate::link::LINK_VERSION
+                ),
+            )
         }
     }
 }
@@ -249,11 +276,15 @@ fn status_output(flags: &Flags) -> Output {
     let paths = flags.paths();
     let deliver = status::read(&paths.state);
     if flags.json {
-        let azdrive: Option<Value> = fs::read(paths.state.join("azdrive-status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let azdrive: Option<Value> = fs::read(paths.state.join("azdrive-status.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
         let value = json!({ "deliver": deliver.as_ref().and_then(|s| serde_json::to_value(s).ok()), "azdrive": azdrive });
         return out(0, format!("{value}\n"));
     }
-    let Some(status) = deliver else { return out(0, "STATE=none\n".to_string()) };
+    let Some(status) = deliver else {
+        return out(0, "STATE=none\n".to_string());
+    };
     out(0, status_lines(&status))
 }
 
@@ -298,7 +329,10 @@ fn status_lines(status: &Status) -> String {
         line(&key("FAILED"), m.counts.failed.to_string());
         line(&key("JMAP"), m.jmap.clone());
         line(&key("HELD"), yes(m.held).to_string());
-        line(&key("DELETE_AFTER_SYNC"), yes(m.delete_after_sync).to_string());
+        line(
+            &key("DELETE_AFTER_SYNC"),
+            yes(m.delete_after_sync).to_string(),
+        );
         line(&key("DELAY_SECONDS"), m.delay_seconds.to_string());
         line(&key("BACKLOG_DONE"), yes(m.backlog_done).to_string());
         line(&key("BACKLOG_TOTAL"), m.backlog_total.to_string());
@@ -321,7 +355,11 @@ fn journal_output(flags: &Flags) -> Output {
         Ok(journal) => journal,
         Err(_) => return out(1, error_line("state-unusable")),
     };
-    let count = if flags.all { MAX_JOURNAL_LINES } else { flags.tail.unwrap_or(DEFAULT_TAIL) };
+    let count = if flags.all {
+        MAX_JOURNAL_LINES
+    } else {
+        flags.tail.unwrap_or(DEFAULT_TAIL)
+    };
     match journal.tail(count) {
         Ok(lines) => out(0, lines.iter().map(|l| format!("{l}\n")).collect()),
         Err(_) => out(1, error_line("state-unusable")),
@@ -329,10 +367,17 @@ fn journal_output(flags: &Flags) -> Output {
 }
 
 fn hold_files(state: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = fs::read_dir(state) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(state) else {
+        return Vec::new();
+    };
     entries
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n == crate::engine::HOLD_FILE || n.starts_with(&format!("{}.", crate::engine::HOLD_FILE))))
+        .filter(|e| {
+            e.file_name().to_str().is_some_and(|n| {
+                n == crate::engine::HOLD_FILE
+                    || n.starts_with(&format!("{}.", crate::engine::HOLD_FILE))
+            })
+        })
         .map(|e| e.path())
         .collect()
 }
@@ -342,12 +387,22 @@ fn hold_output(flags: &Flags, on: bool) -> Output {
     let id = flags.mailbox.as_ref().map(|a| mailbox_id(a));
     let flag = paths.hold(id.as_deref());
     if on {
-        if let Err(why) = fs::create_dir_all(&paths.state).and_then(|()| fs::write(&flag, b"held\n")) {
-            return Output { stdout: error_line("state-unusable"), stderr: format!("azlin-deliver: cannot write the flag: {why}\n"), code: 1 };
+        if let Err(why) =
+            fs::create_dir_all(&paths.state).and_then(|()| fs::write(&flag, b"held\n"))
+        {
+            return Output {
+                stdout: error_line("state-unusable"),
+                stderr: format!("azlin-deliver: cannot write the flag: {why}\n"),
+                code: 1,
+            };
         }
         return out(0, "HOLD=on\n".to_string());
     }
-    let targets = if id.is_some() { vec![flag] } else { hold_files(&paths.state) };
+    let targets = if id.is_some() {
+        vec![flag]
+    } else {
+        hold_files(&paths.state)
+    };
     for target in targets {
         let _ = fs::remove_file(target);
     }

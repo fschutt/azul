@@ -149,7 +149,13 @@ pub trait Jmap {
     /// # Errors
     ///
     /// [`JmapError`].
-    fn query(&mut self, folder: &str, when: When, position: usize, limit: usize) -> Result<QueryPage, JmapError>;
+    fn query(
+        &mut self,
+        folder: &str,
+        when: When,
+        position: usize,
+        limit: usize,
+    ) -> Result<QueryPage, JmapError>;
 
     /// The messages with these ids (at most [`PAGE`]); one that does not exist is left out.
     ///
@@ -208,13 +214,22 @@ pub struct HttpJmap {
 }
 
 fn string_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-    value.get(key).and_then(Value::as_str).filter(|s| !s.is_empty() && s.chars().count() <= MAX_ID_CHARS)
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.chars().count() <= MAX_ID_CHARS)
 }
 
 fn strings_of(value: &Value) -> Vec<String> {
     value
         .as_array()
-        .map(|list| list.iter().filter_map(Value::as_str).filter(|s| !s.is_empty() && s.chars().count() <= MAX_ID_CHARS).map(str::to_string).collect())
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .filter(|s| !s.is_empty() && s.chars().count() <= MAX_ID_CHARS)
+                .map(str::to_string)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -222,7 +237,11 @@ fn strings_of(value: &Value) -> Vec<String> {
 /// (`https://mail.example.org/jmap/`) is reached at the loopback address instead.
 fn path_of(url: &str) -> String {
     let rest = url.split_once("://").map_or(url, |(_, after)| after);
-    let start = if url.contains("://") { rest.find('/').unwrap_or(rest.len()) } else { 0 };
+    let start = if url.contains("://") {
+        rest.find('/').unwrap_or(rest.len())
+    } else {
+        0
+    };
     let tail = rest.get(start..).unwrap_or("");
     if tail.is_empty() {
         "/".to_string()
@@ -238,7 +257,8 @@ impl HttpJmap {
     ///
     /// [`JmapError::Protocol`] when `base` is not a loopback address.
     pub fn new(base: &str, login: &str, password: &str) -> Result<HttpJmap, JmapError> {
-        let target = http::parse_url(base).map_err(|_| JmapError::Protocol("not-loopback".to_string()))?;
+        let target =
+            http::parse_url(base).map_err(|_| JmapError::Protocol("not-loopback".to_string()))?;
         Ok(HttpJmap {
             base: target,
             base_text: base.trim_end_matches('/').to_string(),
@@ -250,10 +270,20 @@ impl HttpJmap {
         })
     }
 
-    fn send(&self, method: &str, path: &str, body: &[u8], max_body: usize) -> Result<Reply, JmapError> {
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        max_body: usize,
+    ) -> Result<Reply, JmapError> {
         let mut path = path.to_string();
         for _ in 0..=MAX_REDIRECTS {
-            let target = Target { addr: self.base.addr, host: self.base.host.clone(), path: path.clone() };
+            let target = Target {
+                addr: self.base.addr,
+                host: self.base.host.clone(),
+                path: path.clone(),
+            };
             let mut headers = vec![("Authorization".to_string(), self.auth.clone())];
             if method == "POST" {
                 headers.push(("Content-Type".to_string(), "application/json".to_string()));
@@ -281,16 +311,26 @@ impl HttpJmap {
     pub fn open_session(&mut self) -> Result<(), JmapError> {
         let reply = self.send("GET", "/.well-known/jmap", &[], MAX_JSON_BYTES)?;
         if reply.status != 200 {
-            return Err(JmapError::Protocol(format!("session-status-{}", reply.status)));
+            return Err(JmapError::Protocol(format!(
+                "session-status-{}",
+                reply.status
+            )));
         }
-        let session: Value = serde_json::from_slice(&reply.body).map_err(|_| JmapError::Protocol("session-json".to_string()))?;
+        let session: Value = serde_json::from_slice(&reply.body)
+            .map_err(|_| JmapError::Protocol("session-json".to_string()))?;
         let account = session
             .get("primaryAccounts")
             .and_then(|a| string_at(a, MAIL))
             .ok_or_else(|| JmapError::Protocol("no-mail-account".to_string()))?;
         self.account_id = account.to_string();
-        self.api_path = path_of(string_at(&session, "apiUrl").ok_or_else(|| JmapError::Protocol("no-api-url".to_string()))?);
-        self.download_template = path_of(string_at(&session, "downloadUrl").ok_or_else(|| JmapError::Protocol("no-download-url".to_string()))?);
+        self.api_path = path_of(
+            string_at(&session, "apiUrl")
+                .ok_or_else(|| JmapError::Protocol("no-api-url".to_string()))?,
+        );
+        self.download_template = path_of(
+            string_at(&session, "downloadUrl")
+                .ok_or_else(|| JmapError::Protocol("no-download-url".to_string()))?,
+        );
         self.max_get = session
             .get("capabilities")
             .and_then(|c| c.get(CORE))
@@ -303,12 +343,14 @@ impl HttpJmap {
     /// One method call; the answer is its arguments.
     fn call(&self, name: &str, args: Value) -> Result<Value, JmapError> {
         let body = json!({ "using": [CORE, MAIL], "methodCalls": [[name, args, "c1"]] });
-        let bytes = serde_json::to_vec(&body).map_err(|_| JmapError::Protocol("request".to_string()))?;
+        let bytes =
+            serde_json::to_vec(&body).map_err(|_| JmapError::Protocol("request".to_string()))?;
         let reply = self.send("POST", &self.api_path, &bytes, MAX_JSON_BYTES)?;
         if reply.status != 200 {
             return Err(JmapError::Protocol(format!("status-{}", reply.status)));
         }
-        let answer: Value = serde_json::from_slice(&reply.body).map_err(|_| JmapError::Protocol("json".to_string()))?;
+        let answer: Value = serde_json::from_slice(&reply.body)
+            .map_err(|_| JmapError::Protocol("json".to_string()))?;
         let first = answer
             .get("methodResponses")
             .and_then(Value::as_array)
@@ -321,7 +363,10 @@ impl HttpJmap {
             return Err(match arguments.get("type").and_then(Value::as_str) {
                 Some("cannotCalculateChanges") => JmapError::CannotCalculateChanges,
                 Some("forbidden" | "unauthorized") => JmapError::Denied,
-                Some(other) => JmapError::Protocol(format!("error:{}", other.chars().take(40).collect::<String>())),
+                Some(other) => JmapError::Protocol(format!(
+                    "error:{}",
+                    other.chars().take(40).collect::<String>()
+                )),
                 None => JmapError::Protocol("error".to_string()),
             });
         }
@@ -334,10 +379,21 @@ impl HttpJmap {
 
 impl Jmap for HttpJmap {
     fn folders(&mut self) -> Result<Folders, JmapError> {
-        let answer = self.call("Mailbox/get", json!({ "accountId": self.account_id, "properties": ["id", "role"] }))?;
+        let answer = self.call(
+            "Mailbox/get",
+            json!({ "accountId": self.account_id, "properties": ["id", "role"] }),
+        )?;
         let mut folders = Folders::default();
-        for mailbox in answer.get("list").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
-            let (Some(id), Some(role)) = (string_at(mailbox, "id"), string_at(mailbox, "role")) else { continue };
+        for mailbox in answer
+            .get("list")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let (Some(id), Some(role)) = (string_at(mailbox, "id"), string_at(mailbox, "role"))
+            else {
+                continue;
+            };
             match role {
                 "inbox" => folders.inbox = Some(id.to_string()),
                 "junk" => folders.junk = Some(id.to_string()),
@@ -348,20 +404,39 @@ impl Jmap for HttpJmap {
     }
 
     fn email_state(&mut self) -> Result<String, JmapError> {
-        let answer = self.call("Email/get", json!({ "accountId": self.account_id, "ids": [], "properties": ["id"] }))?;
-        string_at(&answer, "state").map(str::to_string).ok_or_else(|| JmapError::Protocol("no-state".to_string()))
+        let answer = self.call(
+            "Email/get",
+            json!({ "accountId": self.account_id, "ids": [], "properties": ["id"] }),
+        )?;
+        string_at(&answer, "state")
+            .map(str::to_string)
+            .ok_or_else(|| JmapError::Protocol("no-state".to_string()))
     }
 
     fn changes(&mut self, since: &str, max: usize) -> Result<Changes, JmapError> {
-        let answer = self.call("Email/changes", json!({ "accountId": self.account_id, "sinceState": since, "maxChanges": max.max(1) }))?;
+        let answer = self.call(
+            "Email/changes",
+            json!({ "accountId": self.account_id, "sinceState": since, "maxChanges": max.max(1) }),
+        )?;
         Ok(Changes {
-            new_state: string_at(&answer, "newState").ok_or_else(|| JmapError::Protocol("no-new-state".to_string()))?.to_string(),
+            new_state: string_at(&answer, "newState")
+                .ok_or_else(|| JmapError::Protocol("no-new-state".to_string()))?
+                .to_string(),
             created: answer.get("created").map(strings_of).unwrap_or_default(),
-            has_more: answer.get("hasMoreChanges").and_then(Value::as_bool).unwrap_or(false),
+            has_more: answer
+                .get("hasMoreChanges")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
-    fn query(&mut self, folder: &str, when: When, position: usize, limit: usize) -> Result<QueryPage, JmapError> {
+    fn query(
+        &mut self,
+        folder: &str,
+        when: When,
+        position: usize,
+        limit: usize,
+    ) -> Result<QueryPage, JmapError> {
         let mut filter = json!({ "inMailbox": folder });
         if let Some(map) = filter.as_object_mut() {
             if let Some(at) = when.before {
@@ -381,7 +456,9 @@ impl Jmap for HttpJmap {
                 "limit": limit.clamp(1, QUERY_PAGE),
             }),
         )?;
-        Ok(QueryPage { ids: answer.get("ids").map(strings_of).unwrap_or_default() })
+        Ok(QueryPage {
+            ids: answer.get("ids").map(strings_of).unwrap_or_default(),
+        })
     }
 
     fn get(&mut self, ids: &[String]) -> Result<Vec<EmailInfo>, JmapError> {
@@ -398,26 +475,59 @@ impl Jmap for HttpJmap {
             }),
         )?;
         let mut out = Vec::new();
-        for item in answer.get("list").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]) {
-            let (Some(id), Some(blob_id)) = (string_at(item, "id"), string_at(item, "blobId")) else { continue };
-            let received_at = item.get("receivedAt").and_then(Value::as_str).and_then(parse_utc).unwrap_or(0);
+        for item in answer
+            .get("list")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let (Some(id), Some(blob_id)) = (string_at(item, "id"), string_at(item, "blobId"))
+            else {
+                continue;
+            };
+            let received_at = item
+                .get("receivedAt")
+                .and_then(Value::as_str)
+                .and_then(parse_utc)
+                .unwrap_or(0);
             let keywords = item
                 .get("keywords")
                 .and_then(Value::as_object)
-                .map(|map| map.iter().filter(|(_, v)| v.as_bool() == Some(true)).map(|(k, _)| k.clone()).collect())
+                .map(|map| {
+                    map.iter()
+                        .filter(|(_, v)| v.as_bool() == Some(true))
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
                 .unwrap_or_default();
             let mailbox_ids = item
                 .get("mailboxIds")
                 .and_then(Value::as_object)
-                .map(|map| map.iter().filter(|(_, v)| v.as_bool() == Some(true)).map(|(k, _)| k.clone()).collect())
+                .map(|map| {
+                    map.iter()
+                        .filter(|(_, v)| v.as_bool() == Some(true))
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                })
                 .unwrap_or_default();
-            out.push(EmailInfo { id: id.to_string(), blob_id: blob_id.to_string(), size: item.get("size").and_then(Value::as_u64).unwrap_or(0), received_at, keywords, mailbox_ids });
+            out.push(EmailInfo {
+                id: id.to_string(),
+                blob_id: blob_id.to_string(),
+                size: item.get("size").and_then(Value::as_u64).unwrap_or(0),
+                received_at,
+                keywords,
+                mailbox_ids,
+            });
         }
         Ok(out)
     }
 
     fn download(&mut self, blob_id: &str, max: usize) -> Result<Vec<u8>, JmapError> {
-        if blob_id.is_empty() || blob_id.chars().any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))) {
+        if blob_id.is_empty()
+            || blob_id
+                .chars()
+                .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        {
             return Err(JmapError::Protocol("blob-id".to_string()));
         }
         let path = self
@@ -428,7 +538,10 @@ impl Jmap for HttpJmap {
             .replace("{name}", "message.eml");
         let reply = self.send("GET", &path, &[], max)?;
         if reply.status != 200 {
-            return Err(JmapError::Protocol(format!("download-status-{}", reply.status)));
+            return Err(JmapError::Protocol(format!(
+                "download-status-{}",
+                reply.status
+            )));
         }
         Ok(reply.body)
     }
@@ -438,11 +551,21 @@ impl Jmap for HttpJmap {
         if ids.is_empty() {
             return Ok(Destroyed::default());
         }
-        let answer = self.call("Email/set", json!({ "accountId": self.account_id, "destroy": ids }))?;
-        let mut out = Destroyed { gone: answer.get("destroyed").map(strings_of).unwrap_or_default(), refused: Vec::new() };
+        let answer = self.call(
+            "Email/set",
+            json!({ "accountId": self.account_id, "destroy": ids }),
+        )?;
+        let mut out = Destroyed {
+            gone: answer.get("destroyed").map(strings_of).unwrap_or_default(),
+            refused: Vec::new(),
+        };
         if let Some(map) = answer.get("notDestroyed").and_then(Value::as_object) {
             for (id, why) in map {
-                let kind = why.get("type").and_then(Value::as_str).unwrap_or("unknown").to_string();
+                let kind = why
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string();
                 if kind == "notFound" {
                     out.gone.push(id.clone());
                 } else {

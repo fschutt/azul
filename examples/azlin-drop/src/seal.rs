@@ -25,7 +25,12 @@ pub const MAX_PLAINTEXT: usize = MAX_SEALED - OVERHEAD;
 /// [`DropError::TooLarge`] before any random byte is drawn, then [`DropError::Entropy`],
 /// [`DropError::NonContributory`], [`DropError::BadPublicKey`] and the errors of the cipher. On an
 /// error nothing is returned.
-pub fn seal(to: &DropPublic, ctx: &[u8], plaintext: &[u8], ent: &mut dyn Entropy) -> Result<Vec<u8>, DropError> {
+pub fn seal(
+    to: &DropPublic,
+    ctx: &[u8],
+    plaintext: &[u8],
+    ent: &mut dyn Entropy,
+) -> Result<Vec<u8>, DropError> {
     if plaintext.len() > MAX_PLAINTEXT {
         return Err(DropError::TooLarge { max: MAX_PLAINTEXT });
     }
@@ -55,7 +60,12 @@ pub fn peek_header(sealed: &[u8]) -> Result<Header, DropError> {
 /// [`DropError::UnknownSuite`] for a suite this crate does not know and [`DropError::Refused`]
 /// for one the caller did not list, [`DropError::WrongKey`] when the file names another key,
 /// [`DropError::Auth`] when a byte, the context or the key is not the one it was sealed with.
-pub fn open(secret: &DropSecret, accepted: &[u16], ctx: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, DropError> {
+pub fn open(
+    secret: &DropSecret,
+    accepted: &[u16],
+    ctx: &[u8],
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, DropError> {
     if sealed.len() > MAX_SEALED {
         return Err(DropError::TooLarge { max: MAX_SEALED });
     }

@@ -20,7 +20,12 @@ pub struct DropPublic {
 
 impl fmt::Debug for DropPublic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DropPublic(suite {}, key id {})", self.suite, self.key_id_hex())
+        write!(
+            f,
+            "DropPublic(suite {}, key id {})",
+            self.suite,
+            self.key_id_hex()
+        )
     }
 }
 
@@ -34,7 +39,10 @@ impl DropPublic {
     pub fn from_bundle(suite_id: u16, bundle: &[u8]) -> Result<DropPublic, DropError> {
         suite::suite(suite_id)?;
         suite::check_bundle(bundle)?;
-        Ok(DropPublic { suite: suite_id, bundle: bundle.to_vec() })
+        Ok(DropPublic {
+            suite: suite_id,
+            bundle: bundle.to_vec(),
+        })
     }
 
     #[must_use]
@@ -81,7 +89,10 @@ impl DropSecret {
     /// [`DropError::Entropy`].
     pub fn generate(ent: &mut dyn Entropy) -> Result<(DropSecret, DropPublic), DropError> {
         let (bytes, bundle) = suite::keygen(ent)?;
-        let secret = DropSecret { suite: suite::SUITE_HYBRID_1024, bytes };
+        let secret = DropSecret {
+            suite: suite::SUITE_HYBRID_1024,
+            bytes,
+        };
         let public = DropPublic::from_bundle(suite::SUITE_HYBRID_1024, &bundle)?;
         Ok((secret, public))
     }
@@ -96,7 +107,10 @@ impl DropSecret {
         if bytes.len() != SECRET_LEN {
             return Err(DropError::BadSecretKey);
         }
-        Ok(DropSecret { suite: suite_id, bytes: Zeroizing::new(bytes.to_vec()) })
+        Ok(DropSecret {
+            suite: suite_id,
+            bytes: Zeroizing::new(bytes.to_vec()),
+        })
     }
 
     #[must_use]

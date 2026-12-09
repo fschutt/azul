@@ -100,7 +100,13 @@ impl Stand {
         self.with(|s| {
             s.accounts.insert(
                 login.to_string(),
-                Account { password: password.to_string(), inbox: "mb-inbox".to_string(), junk: "mb-junk".to_string(), other: "mb-other".to_string(), ..Account::default() },
+                Account {
+                    password: password.to_string(),
+                    inbox: "mb-inbox".to_string(),
+                    junk: "mb-junk".to_string(),
+                    other: "mb-other".to_string(),
+                    ..Account::default()
+                },
             );
         });
     }
@@ -117,7 +123,14 @@ impl Stand {
                 Where::Junk => account.junk.clone(),
                 Where::Other => account.other.clone(),
             };
-            account.mails.push(Mail { id: id.clone(), blob_id: format!("b{:04}", account.next), bytes: bytes.to_vec(), received, keywords: vec!["$seen".to_string()], folders: vec![folder] });
+            account.mails.push(Mail {
+                id: id.clone(),
+                blob_id: format!("b{:04}", account.next),
+                bytes: bytes.to_vec(),
+                received,
+                keywords: vec!["$seen".to_string()],
+                folders: vec![folder],
+            });
             account.log.push((account.state, id.clone()));
             id
         })
@@ -132,7 +145,11 @@ impl Stand {
     /// Whether the message is still on the server.
     #[must_use]
     pub fn has(&self, login: &str, id: &str) -> bool {
-        self.with(|s| s.accounts.get(login).is_some_and(|a| a.mails.iter().any(|m| m.id == id)))
+        self.with(|s| {
+            s.accounts
+                .get(login)
+                .is_some_and(|a| a.mails.iter().any(|m| m.id == id))
+        })
     }
 
     /// From now on a state before this one cannot be asked about.
@@ -149,12 +166,17 @@ impl Stand {
 }
 
 fn parse_state(text: &str) -> Result<u64, JmapError> {
-    text.strip_prefix('s').and_then(|n| n.parse().ok()).ok_or_else(|| JmapError::Protocol("bad-state".to_string()))
+    text.strip_prefix('s')
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| JmapError::Protocol("bad-state".to_string()))
 }
 
 impl Account {
     fn folders(&self) -> Folders {
-        Folders { inbox: Some(self.inbox.clone()), junk: Some(self.junk.clone()) }
+        Folders {
+            inbox: Some(self.inbox.clone()),
+            junk: Some(self.junk.clone()),
+        }
     }
 
     fn changes(&self, since: &str, max: usize) -> Result<Changes, JmapError> {
@@ -165,8 +187,16 @@ impl Account {
         let newer: Vec<&(u64, String)> = self.log.iter().filter(|(s, _)| *s > since).collect();
         let taken: Vec<&&(u64, String)> = newer.iter().take(max.max(1)).collect();
         let has_more = newer.len() > taken.len();
-        let new_state = if has_more { taken.last().map_or(self.state, |(s, _)| *s) } else { self.state };
-        Ok(Changes { new_state: format!("s{new_state}"), created: taken.iter().map(|(_, id)| id.clone()).collect(), has_more })
+        let new_state = if has_more {
+            taken.last().map_or(self.state, |(s, _)| *s)
+        } else {
+            self.state
+        };
+        Ok(Changes {
+            new_state: format!("s{new_state}"),
+            created: taken.iter().map(|(_, id)| id.clone()).collect(),
+            has_more,
+        })
     }
 
     fn query(&self, folder: &str, when: When, position: usize, limit: usize) -> QueryPage {
@@ -178,13 +208,27 @@ impl Account {
             .filter(|m| when.before.is_none_or(|b| m.received < b))
             .collect();
         hits.sort_by(|a, b| b.received.cmp(&a.received).then(b.id.cmp(&a.id)));
-        QueryPage { ids: hits.into_iter().skip(position).take(limit).map(|m| m.id.clone()).collect() }
+        QueryPage {
+            ids: hits
+                .into_iter()
+                .skip(position)
+                .take(limit)
+                .map(|m| m.id.clone())
+                .collect(),
+        }
     }
 
     fn get(&self, ids: &[String]) -> Vec<EmailInfo> {
         ids.iter()
             .filter_map(|id| self.mails.iter().find(|m| &m.id == id))
-            .map(|m| EmailInfo { id: m.id.clone(), blob_id: m.blob_id.clone(), size: m.bytes.len() as u64, received_at: m.received, keywords: m.keywords.clone(), mailbox_ids: m.folders.clone() })
+            .map(|m| EmailInfo {
+                id: m.id.clone(),
+                blob_id: m.blob_id.clone(),
+                size: m.bytes.len() as u64,
+                received_at: m.received,
+                keywords: m.keywords.clone(),
+                mailbox_ids: m.folders.clone(),
+            })
             .collect()
     }
 
@@ -213,7 +257,10 @@ pub struct FakeJmap {
 }
 
 impl FakeJmap {
-    fn account<R>(&self, f: impl FnOnce(&mut Account, &mut Faults) -> Result<R, JmapError>) -> Result<R, JmapError> {
+    fn account<R>(
+        &self,
+        f: impl FnOnce(&mut Account, &mut Faults) -> Result<R, JmapError>,
+    ) -> Result<R, JmapError> {
         self.stand.with(|s| {
             if s.faults.down {
                 return Err(JmapError::Down("down".to_string()));
@@ -237,7 +284,13 @@ impl Jmap for FakeJmap {
         self.account(|a, _| a.changes(since, max))
     }
 
-    fn query(&mut self, folder: &str, when: When, position: usize, limit: usize) -> Result<QueryPage, JmapError> {
+    fn query(
+        &mut self,
+        folder: &str,
+        when: When,
+        position: usize,
+        limit: usize,
+    ) -> Result<QueryPage, JmapError> {
         self.account(|a, _| Ok(a.query(folder, when, position, limit)))
     }
 
@@ -255,7 +308,11 @@ impl Jmap for FakeJmap {
                 faults.cut_downloads -= 1;
                 return Err(JmapError::Down("io".to_string()));
             }
-            let mail = a.mails.iter().find(|m| m.blob_id == blob_id).ok_or_else(|| JmapError::Protocol("download-status-404".to_string()))?;
+            let mail = a
+                .mails
+                .iter()
+                .find(|m| m.blob_id == blob_id)
+                .ok_or_else(|| JmapError::Protocol("download-status-404".to_string()))?;
             if mail.bytes.len() > max {
                 return Err(JmapError::TooLarge);
             }
@@ -279,7 +336,12 @@ pub struct FakeConnect {
 }
 
 impl JmapConnect for FakeConnect {
-    fn connect(&self, _base: &str, login: &str, password: &str) -> Result<Box<dyn Jmap>, JmapError> {
+    fn connect(
+        &self,
+        _base: &str,
+        login: &str,
+        password: &str,
+    ) -> Result<Box<dyn Jmap>, JmapError> {
         self.stand.with(|s| {
             if s.faults.down {
                 return Err(JmapError::Down("down".to_string()));
@@ -289,13 +351,18 @@ impl JmapConnect for FakeConnect {
                 _ => Err(JmapError::Denied),
             }
         })?;
-        Ok(Box::new(FakeJmap { stand: self.stand.clone(), login: login.to_string() }))
+        Ok(Box::new(FakeJmap {
+            stand: self.stand.clone(),
+            login: login.to_string(),
+        }))
     }
 }
 
 // ---- the same state over HTTP ----
 
-fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+fn read_request(
+    stream: &mut TcpStream,
+) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
     let mut data = Vec::new();
     let mut buf = [0u8; 8192];
     let (head_end, length) = loop {
@@ -306,7 +373,11 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<(String, 
         data.extend_from_slice(&buf[..n]);
         if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
-            let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
             break (end + 4, length);
         }
     };
@@ -323,8 +394,16 @@ fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<(String, 
     let mut parts = first.split(' ');
     let method = parts.next()?.to_string();
     let path = parts.next()?.to_string();
-    let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
-    Some((method, path, headers, data[head_end..head_end + length].to_vec()))
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    Some((
+        method,
+        path,
+        headers,
+        data[head_end..head_end + length].to_vec(),
+    ))
 }
 
 fn reply(stream: &mut TcpStream, status: u16, extra: &str, body: &[u8]) {
@@ -334,14 +413,32 @@ fn reply(stream: &mut TcpStream, status: u16, extra: &str, body: &[u8]) {
         401 => "Unauthorized",
         _ => "Error",
     };
-    let head = format!("HTTP/1.1 {status} {text}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n", body.len());
+    let head = format!(
+        "HTTP/1.1 {status} {text}\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",
+        body.len()
+    );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body);
 }
 
 fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Value) -> Value {
-    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").to_string();
-    let ids = |value: Option<&Value>| -> Vec<String> { value.and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default() };
+    let text = |key: &str| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let ids = |value: Option<&Value>| -> Vec<String> {
+        value
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let answer = match name {
         "Mailbox/get" => json!({ "list": [
             { "id": account.inbox, "role": "inbox" },
@@ -361,19 +458,42 @@ fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Va
                 .collect();
             json!({ "state": format!("s{}", account.state), "list": list, "notFound": [] })
         }
-        "Email/changes" => match account.changes(&text("sinceState"), args.get("maxChanges").and_then(Value::as_u64).map_or(50, |n| usize::try_from(n).unwrap_or(50))) {
-            Ok(c) => json!({ "oldState": text("sinceState"), "newState": c.new_state, "hasMoreChanges": c.has_more, "created": c.created, "updated": [], "destroyed": [] }),
+        "Email/changes" => match account.changes(
+            &text("sinceState"),
+            args.get("maxChanges")
+                .and_then(Value::as_u64)
+                .map_or(50, |n| usize::try_from(n).unwrap_or(50)),
+        ) {
+            Ok(c) => {
+                json!({ "oldState": text("sinceState"), "newState": c.new_state, "hasMoreChanges": c.has_more, "created": c.created, "updated": [], "destroyed": [] })
+            }
             Err(_) => return json!(["error", { "type": "cannotCalculateChanges" }, "c1"]),
         },
         "Email/query" => {
             let filter = args.get("filter").cloned().unwrap_or(Value::Null);
             let when = When {
-                after: filter.get("after").and_then(Value::as_str).and_then(parse_utc),
-                before: filter.get("before").and_then(Value::as_str).and_then(parse_utc),
+                after: filter
+                    .get("after")
+                    .and_then(Value::as_str)
+                    .and_then(parse_utc),
+                before: filter
+                    .get("before")
+                    .and_then(Value::as_str)
+                    .and_then(parse_utc),
             };
-            let folder = filter.get("inMailbox").and_then(Value::as_str).unwrap_or("").to_string();
-            let position = args.get("position").and_then(Value::as_u64).map_or(0, |n| usize::try_from(n).unwrap_or(0));
-            let limit = args.get("limit").and_then(Value::as_u64).map_or(50, |n| usize::try_from(n).unwrap_or(50));
+            let folder = filter
+                .get("inMailbox")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let position = args
+                .get("position")
+                .and_then(Value::as_u64)
+                .map_or(0, |n| usize::try_from(n).unwrap_or(0));
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map_or(50, |n| usize::try_from(n).unwrap_or(50));
             json!({ "ids": account.query(&folder, when, position, limit).ids })
         }
         "Email/set" => {
@@ -381,7 +501,11 @@ fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Va
             let wanted = ids(args.get("destroy"));
             let (out, gone) = account.destroy(&wanted, faults.refuse_destroy);
             faults.destroyed.extend(gone);
-            let refused: serde_json::Map<String, Value> = out.refused.iter().map(|(id, kind)| (id.clone(), json!({ "type": kind }))).collect();
+            let refused: serde_json::Map<String, Value> = out
+                .refused
+                .iter()
+                .map(|(id, kind)| (id.clone(), json!({ "type": kind })))
+                .collect();
             json!({ "destroyed": out.gone, "notDestroyed": refused })
         }
         _ => return json!(["error", { "type": "unknownMethod" }, "c1"]),
@@ -391,13 +515,27 @@ fn method_call(account: &mut Account, faults: &mut Faults, name: &str, args: &Va
 
 fn handle(stand: &Stand, mut stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let Some((method, path, headers, body)) = read_request(&mut stream) else { return };
-    let auth = headers.iter().find(|(k, _)| k == "authorization").map(|(_, v)| v.clone()).unwrap_or_default();
-    let Some(credentials) = auth.strip_prefix("Basic ").and_then(|b| STANDARD.decode(b).ok()).and_then(|b| String::from_utf8(b).ok()) else {
+    let Some((method, path, headers, body)) = read_request(&mut stream) else {
+        return;
+    };
+    let auth = headers
+        .iter()
+        .find(|(k, _)| k == "authorization")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    let Some(credentials) = auth
+        .strip_prefix("Basic ")
+        .and_then(|b| STANDARD.decode(b).ok())
+        .and_then(|b| String::from_utf8(b).ok())
+    else {
         return reply(&mut stream, 401, "", b"");
     };
     let (login, password) = credentials.split_once(':').unwrap_or(("", ""));
-    let allowed = stand.with(|s| s.accounts.get(login).is_some_and(|a| a.password == password));
+    let allowed = stand.with(|s| {
+        s.accounts
+            .get(login)
+            .is_some_and(|a| a.password == password)
+    });
     if !allowed {
         return reply(&mut stream, 401, "", b"");
     }
@@ -406,7 +544,12 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
         return;
     }
     if method == "GET" && path == "/.well-known/jmap" {
-        reply(&mut stream, 302, "Location: http://stalwart.example/jmap/session\r\n", b"");
+        reply(
+            &mut stream,
+            302,
+            "Location: http://stalwart.example/jmap/session\r\n",
+            b"",
+        );
     } else if method == "GET" && path == "/jmap/session" {
         let session = json!({
             "capabilities": { "urn:ietf:params:jmap:core": { "maxObjectsInGet": 50 } },
@@ -414,20 +557,47 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
             "apiUrl": "http://stalwart.example/jmap/api",
             "downloadUrl": "http://stalwart.example/jmap/download/{accountId}/{blobId}/{name}?accept={type}",
         });
-        reply(&mut stream, 200, "Content-Type: application/json\r\n", session.to_string().as_bytes());
+        reply(
+            &mut stream,
+            200,
+            "Content-Type: application/json\r\n",
+            session.to_string().as_bytes(),
+        );
     } else if method == "POST" && path == "/jmap/api" {
         let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        let call = request.get("methodCalls").and_then(|c| c.get(0)).cloned().unwrap_or(Value::Null);
-        let name = call.get(0).and_then(Value::as_str).unwrap_or("").to_string();
+        let call = request
+            .get("methodCalls")
+            .and_then(|c| c.get(0))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let name = call
+            .get(0)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let args = call.get(1).cloned().unwrap_or(Value::Null);
         let answer = stand.with(|s| {
             let faults = &mut s.faults;
-            s.accounts.get_mut(&login).map(|a| method_call(a, faults, &name, &args))
+            s.accounts
+                .get_mut(&login)
+                .map(|a| method_call(a, faults, &name, &args))
         });
         let answer = answer.unwrap_or(Value::Null);
-        reply(&mut stream, 200, "Content-Type: application/json\r\n", json!({ "methodResponses": [answer], "sessionState": "x" }).to_string().as_bytes());
+        reply(
+            &mut stream,
+            200,
+            "Content-Type: application/json\r\n",
+            json!({ "methodResponses": [answer], "sessionState": "x" })
+                .to_string()
+                .as_bytes(),
+        );
     } else if method == "GET" && path.starts_with("/jmap/download/a1/") {
-        let blob = path.trim_start_matches("/jmap/download/a1/").split('/').next().unwrap_or("").to_string();
+        let blob = path
+            .trim_start_matches("/jmap/download/a1/")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
         let found = stand.with(|s| {
             s.faults.downloads += 1;
             if s.faults.broken_downloads {
@@ -437,13 +607,19 @@ fn handle(stand: &Stand, mut stream: TcpStream) {
                 s.faults.cut_downloads -= 1;
                 return Err(0);
             }
-            s.accounts.get(&login).and_then(|a| a.mails.iter().find(|m| m.blob_id == blob)).map(|m| m.bytes.clone()).ok_or(404u16)
+            s.accounts
+                .get(&login)
+                .and_then(|a| a.mails.iter().find(|m| m.blob_id == blob))
+                .map(|m| m.bytes.clone())
+                .ok_or(404u16)
         });
         match found {
             Ok(bytes) => reply(&mut stream, 200, "Content-Type: message/rfc822\r\n", &bytes),
             // A cut download: the head promises more than the body holds.
             Err(0) => {
-                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nhalf");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nhalf",
+                );
             }
             Err(code) => reply(&mut stream, code, "", b""),
         }

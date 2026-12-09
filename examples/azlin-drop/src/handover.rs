@@ -48,7 +48,10 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 /// an object name, so nothing else may pass).
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
-    name.len() == NAME_LEN && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    name.len() == NAME_LEN
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// A fresh name.
@@ -130,12 +133,21 @@ impl Ack {
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(DropError::BadRecord("ack-size"));
         }
-        let ack: Ack = serde_json::from_slice(bytes).map_err(|_| DropError::BadRecord("ack-json"))?;
-        let name = ack.object.strip_prefix(DROP_PREFIX).ok_or(DropError::BadRecord("ack-object"))?;
+        let ack: Ack =
+            serde_json::from_slice(bytes).map_err(|_| DropError::BadRecord("ack-json"))?;
+        let name = ack
+            .object
+            .strip_prefix(DROP_PREFIX)
+            .ok_or(DropError::BadRecord("ack-object"))?;
         if !valid_name(name) {
             return Err(DropError::BadRecord("ack-object"));
         }
-        if ack.sha256.len() != 64 || !ack.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if ack.sha256.len() != 64
+            || !ack
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
             return Err(DropError::BadRecord("ack-hash"));
         }
         Ok(ack)
@@ -201,7 +213,9 @@ impl DropPublicRecord {
     /// is not the bundle's, [`DropError::BadPublicKey`] for a bundle that is not valid.
     pub fn to_public(&self) -> Result<DropPublic, DropError> {
         crate::suite::suite(self.suite)?;
-        let bundle = STANDARD.decode(self.public.trim()).map_err(|_| DropError::BadRecord("drop.public"))?;
+        let bundle = STANDARD
+            .decode(self.public.trim())
+            .map_err(|_| DropError::BadRecord("drop.public"))?;
         let public = DropPublic::from_bundle(self.suite, &bundle)?;
         if to_hex(&key_id(self.suite, &bundle)) != self.key_id.to_ascii_lowercase() {
             return Err(DropError::BadRecord("drop.key_id"));

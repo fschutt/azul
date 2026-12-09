@@ -13,15 +13,27 @@ impl TestDir {
     /// When the folder cannot be made: a test cannot go on.
     #[must_use]
     pub fn new(name: &str) -> TestDir {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let path = std::env::temp_dir().join(format!("azlin-deliver-{}-{stamp}-{name}", std::process::id()));
-        std::fs::create_dir_all(&path).unwrap();
-        TestDir { path }
-    }
-
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = format!("azlin-deliver-{}-{stamp}-{name}", std::process::id());
+        // `create_dir` is atomic: a test that starts in the same instant and has the same name gets
+        // the next free name, never a folder another test is writing in.
+        let mut n = 0u32;
+        loop {
+            let leaf = if n == 0 {
+                base.clone()
+            } else {
+                format!("{base}-{n}")
+            };
+            let path = std::env::temp_dir().join(leaf);
+            match std::fs::create_dir(&path) {
+                Ok(()) => return TestDir { path },
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => panic!("the test folder cannot be made: {e}"),
+            }
+        }
     }
 
     /// A path of this folder.

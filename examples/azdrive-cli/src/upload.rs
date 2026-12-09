@@ -15,7 +15,9 @@ use azlin_drop::{
     seal::MAX_SEALED,
     suite::Sha256Stream,
 };
-use azul_storage::{ctl::Quiet, AzlinError, ByteRange, Credentials, Drive, DriveError, S3Config, S3Drive};
+use azul_storage::{
+    ctl::Quiet, AzlinError, ByteRange, Credentials, Drive, DriveError, S3Config, S3Drive,
+};
 
 use crate::{
     link::DriveLink,
@@ -51,7 +53,11 @@ impl Paths {
     /// The paths the install step makes.
     #[must_use]
     pub fn standard() -> Paths {
-        Paths { link: PathBuf::from("/etc/azlin/drive.json"), spool: PathBuf::from("/var/lib/azlin/spool"), state: PathBuf::from("/var/lib/azlin/state") }
+        Paths {
+            link: PathBuf::from("/etc/azlin/drive.json"),
+            spool: PathBuf::from("/var/lib/azlin/spool"),
+            state: PathBuf::from("/var/lib/azlin/state"),
+        }
     }
 
     /// Where the state files of unfinished uploads go.
@@ -76,7 +82,12 @@ pub trait Opener {
     /// # Errors
     ///
     /// A code (`link-bad:config`).
-    fn open(&self, link: &DriveLink, credentials: Credentials, resume_dir: &Path) -> Result<Box<dyn Handle>, String>;
+    fn open(
+        &self,
+        link: &DriveLink,
+        credentials: Credentials,
+        resume_dir: &Path,
+    ) -> Result<Box<dyn Handle>, String>;
 }
 
 struct S3Handle(S3Drive);
@@ -98,10 +109,21 @@ pub struct S3Opener {
 }
 
 impl Opener for S3Opener {
-    fn open(&self, link: &DriveLink, credentials: Credentials, resume_dir: &Path) -> Result<Box<dyn Handle>, String> {
+    fn open(
+        &self,
+        link: &DriveLink,
+        credentials: Credentials,
+        resume_dir: &Path,
+    ) -> Result<Box<dyn Handle>, String> {
         fs::create_dir_all(resume_dir).map_err(|_| "state-unusable".to_string())?;
-        let config = S3Config { endpoint: link.endpoint.clone(), region: link.region.clone(), bucket: link.bucket.clone(), path_style: link.path_style };
-        let drive = S3Drive::new(config, credentials, Box::new(self.transport.clone())).map_err(|_| "link-bad:config".to_string())?;
+        let config = S3Config {
+            endpoint: link.endpoint.clone(),
+            region: link.region.clone(),
+            bucket: link.bucket.clone(),
+            path_style: link.path_style,
+        };
+        let drive = S3Drive::new(config, credentials, Box::new(self.transport.clone()))
+            .map_err(|_| "link-bad:config".to_string())?;
         Ok(Box::new(S3Handle(drive.with_resume_dir(resume_dir))))
     }
 }
@@ -128,7 +150,10 @@ pub struct Failure {
 
 impl Failure {
     fn file(code: &str) -> Failure {
-        Failure { kind: Kind::File, code: code.to_string() }
+        Failure {
+            kind: Kind::File,
+            code: code.to_string(),
+        }
     }
 }
 
@@ -137,17 +162,32 @@ impl Failure {
 pub fn classify(e: &DriveError) -> Failure {
     let (kind, code) = match e {
         DriveError::Transport(_) => (Kind::Down, "storage-down"),
-        DriveError::Denied { .. } | DriveError::Locked { .. } | DriveError::KeyRefused { .. } => (Kind::Denied, "storage-denied"),
+        DriveError::Denied { .. } | DriveError::Locked { .. } | DriveError::KeyRefused { .. } => {
+            (Kind::Denied, "storage-denied")
+        }
         DriveError::Service(service) => match service.azlin_error {
             Some(AzlinError::QuotaExceeded) => (Kind::Full, "storage-full"),
-            Some(AzlinError::ReadOnlyUnpaid | AzlinError::ReadOnlyLockdown | AzlinError::ReadOnlyOperator | AzlinError::ReadOnlyMoving | AzlinError::DriveBanned | AzlinError::DriveArchived) => {
-                (Kind::Denied, "storage-readonly")
-            }
+            Some(
+                AzlinError::ReadOnlyUnpaid
+                | AzlinError::ReadOnlyLockdown
+                | AzlinError::ReadOnlyOperator
+                | AzlinError::ReadOnlyMoving
+                | AzlinError::DriveBanned
+                | AzlinError::DriveArchived,
+            ) => (Kind::Denied, "storage-readonly"),
             Some(AzlinError::CredentialsRevoked) => (Kind::Denied, "storage-denied"),
-            Some(AzlinError::SessionExpired | AzlinError::CredentialsStale) => (Kind::Denied, "credentials-expired"),
+            Some(AzlinError::SessionExpired | AzlinError::CredentialsStale) => {
+                (Kind::Denied, "credentials-expired")
+            }
             Some(AzlinError::ClockSkew) => (Kind::Denied, "clock-skew"),
             Some(AzlinError::ObjectTooLarge) => (Kind::File, "file-too-large"),
-            Some(AzlinError::Unavailable | AzlinError::Maintenance | AzlinError::Internal | AzlinError::MapStale | AzlinError::WrongBlock) => (Kind::Down, "storage-down"),
+            Some(
+                AzlinError::Unavailable
+                | AzlinError::Maintenance
+                | AzlinError::Internal
+                | AzlinError::MapStale
+                | AzlinError::WrongBlock,
+            ) => (Kind::Down, "storage-down"),
             _ => match service.status {
                 401 | 403 => (Kind::Denied, "storage-denied"),
                 404 => (Kind::Denied, "link-bad:bucket"),
@@ -161,7 +201,10 @@ pub fn classify(e: &DriveError) -> Failure {
         DriveError::Protocol(_) => (Kind::Down, "storage-down"),
         _ => (Kind::File, "upload-failed"),
     };
-    Failure { kind, code: code.to_string() }
+    Failure {
+        kind,
+        code: code.to_string(),
+    }
 }
 
 /// What one pass did.
@@ -201,7 +244,9 @@ fn read_capped(path: &Path, max: usize) -> Result<Option<Vec<u8>>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let mut bytes = Vec::new();
-    file.take(max as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    file.take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
     if bytes.len() > max {
         return Err("too-large".to_string());
     }
@@ -225,7 +270,18 @@ impl Uploader {
     #[must_use]
     pub fn new(paths: Paths, clock: Box<dyn Clock>, opener: Box<dyn Opener>) -> Uploader {
         let started = clock.now();
-        Uploader { paths, clock, opener, started, pid: std::process::id(), tries: HashMap::new(), unreachable_since: None, uploaded: 0, acked: 0, poll: POLL_SECONDS }
+        Uploader {
+            paths,
+            clock,
+            opener,
+            started,
+            pid: std::process::id(),
+            tries: HashMap::new(),
+            unreachable_since: None,
+            uploaded: 0,
+            acked: 0,
+            poll: POLL_SECONDS,
+        }
     }
 
     fn load_link(&self) -> Result<DriveLink, String> {
@@ -254,11 +310,15 @@ impl Uploader {
 
     /// The sealed files without an ack, by name.
     fn pending(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.paths.spool) else { return Vec::new() };
+        let Ok(entries) = fs::read_dir(&self.paths.spool) else {
+            return Vec::new();
+        };
         let mut names = Vec::new();
         for entry in entries.flatten().take(crate::upload::MAX_ENTRIES) {
             let file_name = entry.file_name();
-            let Some(name) = file_name.to_str().and_then(name_of_sealed) else { continue };
+            let Some(name) = file_name.to_str().and_then(name_of_sealed) else {
+                continue;
+            };
             if !self.paths.spool.join(ack_file(name)).exists() {
                 names.push(name.to_string());
             }
@@ -274,7 +334,11 @@ impl Uploader {
             status.pending_files += 1;
             if let Ok(meta) = fs::metadata(self.paths.spool.join(format!("{name}.azx"))) {
                 status.pending_bytes += meta.len();
-                let at = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+                let at = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs());
                 if let Some(at) = at {
                     oldest = Some(oldest.map_or(at, |o| o.min(at)));
                 }
@@ -303,10 +367,15 @@ impl Uploader {
             Err(code) => return self.waiting(status, report, code),
         };
         status.credentials_expire = expire;
-        if fs::create_dir_all(&self.paths.spool).is_err() || fs::create_dir_all(&self.paths.state).is_err() {
+        if fs::create_dir_all(&self.paths.spool).is_err()
+            || fs::create_dir_all(&self.paths.state).is_err()
+        {
             return self.waiting(status, report, "spool-unusable".to_string());
         }
-        let handle = match self.opener.open(&link, credentials, &self.paths.resume_dir()) {
+        let handle = match self
+            .opener
+            .open(&link, credentials, &self.paths.resume_dir())
+        {
             Ok(handle) => handle,
             Err(code) => return self.waiting(status, report, code),
         };
@@ -340,7 +409,11 @@ impl Uploader {
                 }
             }
         }
-        self.poll = if report.down { DOWN_POLL_SECONDS } else { POLL_SECONDS };
+        self.poll = if report.down {
+            DOWN_POLL_SECONDS
+        } else {
+            POLL_SECONDS
+        };
         let _ = handle.abort_stale();
         self.fill_pending(&mut status);
         status.uploaded = self.uploaded;
@@ -372,19 +445,32 @@ impl Uploader {
             let backoff = (5u64.saturating_mul(1u64 << entry.0.min(20))).min(MAX_BACKOFF_SECONDS);
             entry.1 = now.saturating_add(backoff);
         }
-        let note = ErrNote { code: failure.code.clone(), at: now, tries: entry.0 };
+        let note = ErrNote {
+            code: failure.code.clone(),
+            at: now,
+            tries: entry.0,
+        };
         let _ = fs::write(self.paths.spool.join(err_file(name)), note.to_json());
     }
 
     fn sweep_temp(&self, now: u64) {
-        let Ok(entries) = fs::read_dir(&self.paths.spool) else { return };
+        let Ok(entries) = fs::read_dir(&self.paths.spool) else {
+            return;
+        };
         for entry in entries.flatten().take(MAX_ENTRIES) {
             let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else { continue };
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
             if !file_name.starts_with(TEMP_PREFIX) {
                 continue;
             }
-            let at = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+            let at = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs());
             if at.is_some_and(|at| now.saturating_sub(at) > TEMP_SWEEP_SECONDS) {
                 let _ = fs::remove_file(entry.path());
             }
@@ -394,7 +480,9 @@ impl Uploader {
     /// Uploads the file, reads it back, writes the ack.
     fn send_one(&self, drive: &dyn Drive, name: &str) -> Result<(), Failure> {
         let path = self.paths.spool.join(format!("{name}.azx"));
-        let len = fs::metadata(&path).map_err(|_| Failure::file("spool-read"))?.len();
+        let len = fs::metadata(&path)
+            .map_err(|_| Failure::file("spool-read"))?
+            .len();
         if len == 0 {
             return Err(Failure::file("file-empty"));
         }
@@ -402,12 +490,23 @@ impl Uploader {
             return Err(Failure::file("file-too-large"));
         }
         let key = object_key(name).map_err(|_| Failure::file("name-bad"))?;
-        drive.put_file(&key, &path, &Quiet).map_err(|e| classify(&e))?;
+        drive
+            .put_file(&key, &path, &Quiet)
+            .map_err(|e| classify(&e))?;
         let hash = read_back(drive, &key, &path, len)?;
-        let ack = Ack { object: key, size: len, sha256: hash, at: self.clock.now() };
-        let temp = self.paths.spool.join(format!("{TEMP_PREFIX}{}", ack_file(name)));
+        let ack = Ack {
+            object: key,
+            size: len,
+            sha256: hash,
+            at: self.clock.now(),
+        };
+        let temp = self
+            .paths
+            .spool
+            .join(format!("{TEMP_PREFIX}{}", ack_file(name)));
         write_private(&temp, ack.to_json().as_bytes()).map_err(|_| Failure::file("spool-write"))?;
-        fs::rename(&temp, self.paths.spool.join(ack_file(name))).map_err(|_| Failure::file("spool-write"))?;
+        fs::rename(&temp, self.paths.spool.join(ack_file(name)))
+            .map_err(|_| Failure::file("spool-write"))?;
         Ok(())
     }
 }
@@ -427,9 +526,13 @@ fn read_back(drive: &dyn Drive, key: &str, path: &Path, len: u64) -> Result<Stri
     let mut start = 0u64;
     while start < len {
         let end = (start + READ_BACK_CHUNK - 1).min(len - 1);
-        let got = drive.get_range(key, ByteRange::new(start, Some(end))).map_err(|e| classify(&e))?;
-        let mut local = vec![0u8; usize::try_from(end - start + 1).map_err(|_| Failure::file("spool-read"))?];
-        file.read_exact(&mut local).map_err(|_| Failure::file("spool-read"))?;
+        let got = drive
+            .get_range(key, ByteRange::new(start, Some(end)))
+            .map_err(|e| classify(&e))?;
+        let mut local =
+            vec![0u8; usize::try_from(end - start + 1).map_err(|_| Failure::file("spool-read"))?];
+        file.read_exact(&mut local)
+            .map_err(|_| Failure::file("spool-read"))?;
         if got != local {
             return Err(Failure::file("readback-mismatch"));
         }
