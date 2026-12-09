@@ -88,3 +88,24 @@ fn a_refusal_names_its_code_and_cap() {
     assert_eq!(r.to_string(), "too-many-series (at most 5)");
     assert_eq!(Refusal::NotFinite.max(), None);
 }
+
+#[test]
+fn a_value_is_written_in_the_units_a_person_reads() {
+    use crate::Unit;
+    assert_eq!(Unit::Percent.format(93.4), "93 %");
+    assert_eq!(Unit::Percent.format(4.26), "4.3 %");
+    assert_eq!(Unit::Bytes.format(512.0), "512 B");
+    assert_eq!(Unit::Bytes.format(1536.0), "1.5 KiB");
+    assert_eq!(Unit::Bytes.format(5.0 * 1_073_741_824.0), "5 GiB");
+    assert_eq!(Unit::Seconds.format(45.0), "45 s");
+    assert_eq!(Unit::Seconds.format(5400.0), "1.5 h");
+    assert_eq!(Unit::Seconds.format(3.0 * 86_400.0), "3 d");
+    assert_eq!(Unit::Milliseconds.format(35.0), "35 ms");
+    assert_eq!(Unit::Milliseconds.format(2500.0), "2.5 s");
+    assert_eq!(Unit::Days.format(13.6), "14 d");
+    assert_eq!(Unit::Count.format(7.0), "7");
+    assert_eq!(Unit::Ratio.format(0.42), "0.42");
+    assert_eq!(Unit::None.format(-3.0), "-3");
+    // no locale: always a point
+    assert!(!Unit::Ratio.format(1.5).contains(','));
+}

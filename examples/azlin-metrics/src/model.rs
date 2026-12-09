@@ -99,6 +99,52 @@ impl Unit {
             Unit::Days => " d",
         }
     }
+
+    /// A value written the way a panel shows it, in the units a person reads: bytes scaled to KiB
+    /// to TiB, seconds to minutes, hours and days. The text has no locale: a point is the decimal
+    /// mark, as in a file name or a command.
+    #[must_use]
+    pub fn format(self, v: f64) -> String {
+        let plain = |v: f64| {
+            if (v - v.round()).abs() < 0.005 {
+                format!("{}", v.round() as i64)
+            } else if v.abs() < 100.0 {
+                format!("{v:.2}")
+            } else {
+                format!("{v:.0}")
+            }
+        };
+        let scaled = |v: f64, steps: &[(f64, &str)]| {
+            let (divisor, name) = steps.iter().rev().find(|(d, _)| v.abs() >= *d).copied().unwrap_or(steps[0]);
+            let x = v / divisor;
+            if x.abs() >= 100.0 || (x - x.round()).abs() < 0.05 {
+                format!("{x:.0} {name}")
+            } else {
+                format!("{x:.1} {name}")
+            }
+        };
+        match self {
+            Unit::None | Unit::Count | Unit::Ratio => plain(v),
+            Unit::Percent => {
+                if v.abs() >= 10.0 {
+                    format!("{v:.0} %")
+                } else {
+                    format!("{v:.1} %")
+                }
+            }
+            Unit::Bytes => scaled(v, &[(1.0, "B"), (1024.0, "KiB"), (1_048_576.0, "MiB"), (1_073_741_824.0, "GiB"), (1_099_511_627_776.0, "TiB")]),
+            Unit::BytesPerSecond => scaled(v, &[(1.0, "B/s"), (1024.0, "KiB/s"), (1_048_576.0, "MiB/s"), (1_073_741_824.0, "GiB/s")]),
+            Unit::Seconds => scaled(v, &[(1.0, "s"), (60.0, "min"), (3600.0, "h"), (86_400.0, "d")]),
+            Unit::Milliseconds => {
+                if v.abs() >= 1000.0 {
+                    format!("{:.1} s", v / 1000.0)
+                } else {
+                    format!("{v:.0} ms")
+                }
+            }
+            Unit::Days => format!("{v:.0} d"),
+        }
+    }
 }
 
 /// Why something was refused or cut. The codes are stable: the app owns the words.
@@ -314,12 +360,11 @@ pub static CATALOG: &[Info] = &[
     Info { name: "server.reach.ms", kind: Kind::Gauge, unit: Unit::Milliseconds },
     Info { name: "server.reach.down", kind: Kind::State, unit: Unit::None },
     Info { name: "mail.queue.length", kind: Kind::Gauge, unit: Unit::Count },
-    Info { name: "mail.queue.oldest.seconds", kind: Kind::Gauge, unit: Unit::Seconds },
     Info { name: "mail.port.closed", kind: Kind::State, unit: Unit::None },
     Info { name: "mail.cert.days", kind: Kind::Gauge, unit: Unit::Days },
     Info { name: "mail.dns.drift", kind: Kind::State, unit: Unit::None },
     Info { name: "mail.delivered.count", kind: Kind::Counter, unit: Unit::Count },
-    Info { name: "mail.failed.count", kind: Kind::Counter, unit: Unit::Count },
+    Info { name: "mail.failed.count", kind: Kind::Gauge, unit: Unit::Count },
     Info { name: "drive.spool.bytes", kind: Kind::Gauge, unit: Unit::Bytes },
     Info { name: "drive.spool.files", kind: Kind::Gauge, unit: Unit::Count },
     Info { name: "drive.unsynced.oldest.seconds", kind: Kind::Gauge, unit: Unit::Seconds },
@@ -343,13 +388,9 @@ pub static CATALOG: &[Info] = &[
     Info { name: "storage.plan.bytes", kind: Kind::Gauge, unit: Unit::Bytes },
     Info { name: "storage.used.pct", kind: Kind::Gauge, unit: Unit::Percent },
     Info { name: "storage.bill.days", kind: Kind::Gauge, unit: Unit::Days },
-    Info { name: "storage.sync.lag.seconds", kind: Kind::Gauge, unit: Unit::Seconds },
     Info { name: "workspace.members.count", kind: Kind::Gauge, unit: Unit::Count },
-    Info { name: "workspace.groups.count", kind: Kind::Gauge, unit: Unit::Count },
     Info { name: "workspace.servers.count", kind: Kind::Gauge, unit: Unit::Count },
     Info { name: "workspace.domains.count", kind: Kind::Gauge, unit: Unit::Count },
-    Info { name: "workspace.pages.count", kind: Kind::Gauge, unit: Unit::Count },
-    Info { name: "workspace.runners.count", kind: Kind::Gauge, unit: Unit::Count },
 ];
 
 /// What is known of the metric `name`.

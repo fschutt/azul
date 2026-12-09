@@ -486,6 +486,9 @@ pub struct Workspace {
     pub onboarding: Onboarding,
     /// The next number for an id.
     pub counter: u64,
+    /// What the monitor keeps: settings, the user's dashboards, the alert state. Left out of the file while it holds nothing.
+    #[serde(default, skip_serializing_if = "crate::metrics::saved::Monitor::is_default")]
+    pub monitor: crate::metrics::saved::Monitor,
 }
 
 /// The header of the saved workspace: a plain file, nothing secret in it.
@@ -496,7 +499,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), onboarding: Onboarding::default(), counter: 1 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), onboarding: Onboarding::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
     }
 }
 

@@ -24,7 +24,7 @@ struct Printed(String, std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl Runner for Printed {
     fn run(&self, script: &str) -> Result<String, String> {
-        assert!(script.contains("AZ-BEGIN stat1"));
+        assert!(script.contains("p stat1;"), "the script of the look at the machine");
         self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.0.clone())
     }

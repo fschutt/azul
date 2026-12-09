@@ -53,7 +53,7 @@ pub fn script(units: &[&str]) -> String {
          p dfi; df -P -i -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null; q dfi\n\
          p reboot; if [ -e /var/run/reboot-required ]; then echo 1; else echo 0; fi; q reboot\n\
          p failed; systemctl list-units --state=failed --no-legend --plain 2>/dev/null | wc -l; q failed\n\
-         p units; for u in {list}; do printf '%s %s\\n' \"$u\" \"$(systemctl is-active \"$u\" 2>/dev/null || true)\"; done; q units\n\
+         p units; for u in {list}; do if [ \"$(systemctl show -p LoadState --value \"$u\" 2>/dev/null)\" = loaded ] && [ \"$(systemctl show -p ConditionResult --value \"$u\" 2>/dev/null)\" != no ]; then printf '%s %s\\n' \"$u\" \"$(systemctl is-active \"$u\" 2>/dev/null || true)\"; else printf '%s unknown\\n' \"$u\"; fi; done; q units\n\
          p ss; ss -H -ltn 2>/dev/null; q ss\n\
          p journal; journalctl -p err --since '-1 min' -q --no-pager 2>/dev/null | wc -l; q journal\n"
     )
@@ -351,11 +351,18 @@ pub fn parse(output: &str, options: &Options, limits: &Limits) -> Vec<Sample> {
         put(&mut out, limits, "server.units.failed", &[], Kind::Gauge, count);
     }
     for (unit, state) in unit_states(part("units")) {
-        // an unknown unit is not looked at: a server without the unit has no such service
+        // an unknown unit is not looked at: a server without the unit has no such service, and a
+        // unit whose condition is not met (the drive is not linked) is not meant to run
         if state == "unknown" {
             continue;
         }
-        put(&mut out, limits, "server.unit.failed", &[("unit", &unit)], Kind::State, if state == "active" { 0.0 } else { 2.0 });
+        let problem = match state.as_str() {
+            "active" => 0.0,
+            // on its way up or down: look at it, it is not broken yet
+            "activating" | "reloading" => 1.0,
+            _ => 2.0,
+        };
+        put(&mut out, limits, "server.unit.failed", &[("unit", &unit)], Kind::State, problem);
     }
     if options.mail && parts.contains_key("ss") {
         let listening = listening_ports(part("ss"));

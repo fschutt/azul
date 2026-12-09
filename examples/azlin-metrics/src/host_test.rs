@@ -137,7 +137,7 @@ fn the_sections_are_found_even_when_a_name_starts_another() {
 
 #[test]
 fn a_whole_run_gives_the_samples() {
-    let text = output(SS, "1", "stalwart-mail active\nnginx inactive\nunknown-thing unknown\n");
+    let text = output(SS, "1", "stalwart-mail active\nnginx inactive\nunknown-thing unknown\nslow-one activating\n");
     let s = host::parse(&text, &Options { mail: true }, &Limits::default());
     let cpu = find(&s, "server.cpu.pct", None).unwrap();
     assert_eq!((cpu.kind, cpu.value), (Kind::Gauge, 37.5));
@@ -160,6 +160,7 @@ fn a_whole_run_gives_the_samples() {
     assert_eq!(find(&s, "server.unit.failed", Some(("unit", "stalwart-mail"))).unwrap().value, 0.0);
     assert_eq!(find(&s, "server.unit.failed", Some(("unit", "nginx"))).unwrap().value, 2.0);
     assert!(find(&s, "server.unit.failed", Some(("unit", "unknown-thing"))).is_none());
+    assert_eq!(find(&s, "server.unit.failed", Some(("unit", "slow-one"))).unwrap().value, 1.0);
     // the mail ports: 25, 465 and 993 listen, 443 does not
     let closed = |port: &str| find(&s, "mail.port.closed", Some(("port", port))).unwrap().value;
     assert_eq!((closed("25"), closed("465"), closed("993"), closed("443")), (0.0, 0.0, 0.0, 1.0));
@@ -207,6 +208,8 @@ fn the_script_changes_nothing_and_asks_for_no_privilege() {
     for banned in ["sudo", "rm ", "kill", "systemctl restart", "systemctl start", "systemctl stop", "> /", ">>", "curl", "wget", "nc "] {
         assert!(!script.contains(banned), "the script holds {banned:?}");
     }
+    // a unit that is not installed, or whose condition is not met, is "unknown", never "inactive"
+    assert!(script.contains("LoadState") && script.contains("ConditionResult"));
     // every part is opened and closed
     for part in ["stat1", "stat2", "loadavg", "meminfo", "uptime", "netdev", "df", "dfi", "reboot", "failed", "units", "ss", "journal"] {
         assert!(script.contains(&format!("p {part};")) && script.contains(&format!("q {part}\n")), "{part}");

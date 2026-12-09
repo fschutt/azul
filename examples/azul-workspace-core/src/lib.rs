@@ -61,6 +61,7 @@
 //! | [`pages`] | the pages: Link or Proxy, address, Pages VMs, versions, rolling back, pausing, the DNS lines of a Proxy page |
 //! | [`page_link`] | a pasted share link read into what the workspace keeps and the part that opens the page, which it does not |
 //! | [`pages_sample`] | a workspace with pages and Pages VMs, for the pictures and the tests of the screens |
+//! | [`metrics`] | monitoring: the sources, the dashboards, the alerts, what the workspace file keeps of them |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
@@ -91,6 +92,7 @@ pub mod page_link;
 pub mod pages;
 pub mod pages_sample;
 pub mod provider_epik;
+pub mod metrics;
 pub mod provider_godaddy;
 pub mod provider_gandi;
 pub mod provider_hetzner;
