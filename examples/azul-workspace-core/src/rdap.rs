@@ -286,7 +286,10 @@ impl<'a> Rdap<'a> {
     /// answers with another status, or its answer cannot be read.
     pub fn domain(&self, name: &str) -> Outcome<Answer> {
         let name = normalize_name(name, &self.limits)?;
-        if !name.contains('.') {
+        // A name that can be registered: two labels or more, each of letters, digits and inner hyphens.
+        let registrable = name.contains('.')
+            && name.split('.').all(|label| !label.starts_with('-') && !label.ends_with('-') && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+        if !registrable {
             return Err(Words::new("azworkspace-dns-name-invalid").arg("name", name));
         }
         let tld = name.rsplit('.').next().unwrap_or_default();
