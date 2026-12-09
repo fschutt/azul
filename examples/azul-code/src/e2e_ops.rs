@@ -57,7 +57,7 @@ pub fn register_ops(config: &mut AppConfig) {
         (
             STATE_OP,
             "what the window holds: the folder, the file in front and its caret, the palette, the code index, the run",
-            "Answers one JSON object: workspace, file, line, column, lines, dirty, text_first_line, line_text (the text of the caret's line), notice, palette (none, files, commands, buffers, places or symbols), rows (the places listed), first_row, index (none, opening or ready), index_done, index_total, back, tabs, run (none, running or ended), run_exit, run_errors, run_warnings, run_command, problems, frames, frame_work_us, layout_us (the last frame's timings), search (running or idle), search_hits, search_files.",
+            "Answers one JSON object: workspace, file, line, column, lines, dirty, text_first_line, line_text (the text of the caret's line), notice, palette (none, files, commands, buffers, places or symbols), rows (the places listed), first_row, index (none, opening or ready), index_done, index_total, back, tabs, run (none, running or ended), run_exit, run_errors, run_warnings, run_command, problems, popup (none, completion or hover), popup_rows, popup_selected, popup_text (the selected name, or the signature of the card), frames, frame_work_us, layout_us (the last frame's timings), search (running or idle), search_hits, search_files.",
             "[]",
         ),
         (
@@ -231,6 +231,10 @@ fn state_json(st: &AppState, info: &CallbackInfo) -> serde_json::Value {
         "run_warnings": run.map_or(0, |r| r.results.warnings()),
         "run_command": run.map(|r| r.command.clone()).unwrap_or_default(),
         "problems": st.diag.problems().len(),
+        "popup": st.popup.kind(),
+        "popup_rows": st.popup.rows(),
+        "popup_selected": st.popup.selected(),
+        "popup_text": st.popup.text(),
         "frames": frames.frame_count,
         "frame_work_us": frames.frame_work_us,
         "layout_us": frames.layout_us,

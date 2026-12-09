@@ -842,6 +842,8 @@ pub struct AppState {
     pub timing: crate::timing::Timing,
     /// The completion under way: the file it is in and the words to cycle through.
     pub complete: Option<(String, crate::complete::Cycle)>,
+    /// The popup at the caret: the list of completions or the card of a hover.
+    pub popup: crate::popup::State,
     /// The session kept in the settings.
     pub keeping: SessionKeeping,
     /// The workspace's files (keys) for quick open.
@@ -917,6 +919,7 @@ impl AppState {
             panes: None,
             timing: crate::timing::Timing::new(),
             complete: None,
+            popup: crate::popup::State::default(),
             keeping: SessionKeeping::default(),
             index: Vec::new(),
             index_state: IndexState::None,

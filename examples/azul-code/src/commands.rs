@@ -41,7 +41,7 @@ use crate::{
     keyrow,
     nav::NavCommand,
     panes::{PaneCommand, Panes},
-    navigate, procrun, sample,
+    navigate, popup_ops, procrun, sample,
     search::Found,
     session::{Session, SESSION_KEY},
     storage::{self, DriveJob, DriveOutcome, SearchJob, INDEX_MAX_FILES},
@@ -676,6 +676,7 @@ pub fn command_of(key: VirtualKeyCode, m: KeyModifiers, has_file: bool) -> Optio
         K::T if primary => Action::Nav(NavCommand::GoToSymbol),
         K::Minus if m.ctrl && !shift => Action::Nav(NavCommand::NavigateBack),
         K::Slash if m.alt && has_file => Action::Nav(NavCommand::CompleteWord),
+        K::Space if m.ctrl && !m.alt && !shift && has_file => Action::Nav(NavCommand::Complete),
         K::F8 if shift => Action::PreviousError,
         K::F8 => Action::NextError,
         K::Backslash if primary && has_file => Action::Pane(PaneCommand::SplitRight),
@@ -712,6 +713,10 @@ pub fn handle_key(
 ) -> bool {
     if modifier_alone(key) {
         return false;
+    }
+    // An open list takes its keys (the arrows, Tab, Return, Escape) before anything else; a card goes at any key.
+    if popup_ops::on_key(st, info, key, m) {
+        return true;
     }
     st.sync_keymap();
     let has_file = st.tabs.active().is_some();
@@ -949,6 +954,8 @@ pub fn revert_file(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     };
     let (root, key, ident, (_, head)) = (doc.root.clone(), doc.key.clone(), doc.ident.clone(), doc.selection());
     st.tabs.close(index);
+    // The index goes back to the file on the disk (it was given the buffer that is dropped now).
+    navigate::file_saved(st, &root.folder().join(&key));
     st.reveal = Some((
         ident,
         Found {
