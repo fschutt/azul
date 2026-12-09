@@ -1,7 +1,7 @@
 [
  {
   "name": "azdrive_bar_popup_phone_covers_at_most_half_the_window",
-  "description": "a phone window of 412 x 915: the popup of the bar is at most half the window (457 px) tall, whatever is typed. A search shows no popup.",
+  "description": "a phone window of 412 x 915: the popup of the bar is at most half the window (457 px) tall, whatever is typed. A search shows its results in a popover of the same limit.",
   "only_on": [
    "linux",
    "windows",
@@ -733,7 +733,32 @@
    {
     "op": "assert_response",
     "path": "popup_count",
-    "equals": 0
+    "equals": 1
+   },
+   {
+    "op": "assert_response",
+    "path": "popups[0].rect.height",
+    "at_most": 457.5
+   },
+   {
+    "op": "assert_response",
+    "path": "popups[0].rect.height",
+    "at_least": 36
+   },
+   {
+    "op": "assert_response",
+    "path": "popups[0].content_size.height",
+    "at_most": 457.5
+   },
+   {
+    "op": "assert_response",
+    "path": "popups[0].content_size.height",
+    "at_least": 36
+   },
+   {
+    "op": "assert_response",
+    "path": "popups[0].covers_window",
+    "equals": false
    },
    {
     "op": "key_down",

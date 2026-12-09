@@ -27,7 +27,7 @@ step build bash scripts/ci/desktop_e2e_build.sh linux AzDrive
 mkdir -p demo-out/cmdbar-shots demo-out/cmdbar-logs
 bin=demo-out/apps/AzDrive-e2e-linux
 step scenarios env AZ_E2E_SHOT_DIR="$PWD/demo-out/cmdbar-shots" AZDRIVE_E2E_LOGS="$PWD/demo-out/cmdbar-logs" \
-  sh examples/azul-drive/scripts/e2e_redesign.sh "$bin" cmdbar.json cmdbar_phone.json cmdbar_text_size.json cmdbar_enter.json cmdbar_enter_phone.json cmdbar_popup.json cmdbar_popup_phone.json
+  sh examples/azul-drive/scripts/e2e_redesign.sh "$bin" cmdbar.json cmdbar_phone.json cmdbar_text_size.json cmdbar_enter.json cmdbar_enter_phone.json cmdbar_popup.json cmdbar_popup_phone.json cmdbar_results.json cmdbar_results_phone.json cmdbar_escape.json cmdbar_escape_phone.json
 step redesign env AZ_E2E_SHOT_DIR="$PWD/demo-out/cmdbar-shots" AZDRIVE_E2E_LOGS="$PWD/demo-out/cmdbar-logs" \
   sh examples/azul-drive/scripts/e2e_redesign.sh "$bin" redesign.json redesign_sizes.json
 
