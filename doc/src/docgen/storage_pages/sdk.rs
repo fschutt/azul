@@ -1,10 +1,11 @@
 //! The use case blocks of the Sync SDK page.
 //!
-//! Every use case becomes one feature block of the product page, drawn as the example blocks of
-//! /ui are: the title and the sentence on the left, and on the right the tabs of all languages with
-//! the panel of the code (`docgen::example_block`). A tab that has no real example shows an empty
-//! panel. The SDK is not in api.json yet, so no example is made up: [`real_examples`] lists the
-//! examples that are files of the repository, and every other panel stays empty.
+//! Every use case becomes one feature block of the product page. A use case that has a real
+//! example is drawn as the example blocks of /ui are: the title and the sentence on the left, and
+//! on the right the tabs of all languages with the panel of the code (`docgen::example_block`). A
+//! use case without one is the title and the sentence alone, with no box beside them. The SDK is
+//! not in api.json yet, so no example is made up: [`real_examples`] lists the examples that are
+//! files of the repository.
 
 use crate::docgen::example_block::{self, Example};
 use crate::docgen::sync_sdk::Snippets;
@@ -18,8 +19,8 @@ pub const DEFAULT_LANG: &str = "rust";
 pub struct Block {
     pub name: String,
     pub text: String,
-    /// The right column of the block, as HTML.
-    pub code: String,
+    /// The right column of the block, as HTML. A use case without a real example has none.
+    pub code: Option<String>,
 }
 
 /// The use case that has a real example.
@@ -88,33 +89,27 @@ pub fn blocks(snips: &Snippets, examples: &[Example], tabs: &str) -> Vec<Block> 
             Block {
                 name: case.title.clone(),
                 text: case.text.clone(),
-                // The SDK has no install lines yet, so the place of the lines stays hidden.
-                code: example_block::code_column_html(
-                    tabs,
-                    &case.id,
-                    &example_block::esc(first_program(example)),
-                    "display:none;",
-                ),
+                // The SDK has no install lines yet, so the place of the lines stays hidden. A use
+                // case without a program has no panel: an empty box would say nothing.
+                code: example.map(|e| {
+                    example_block::code_column_html(
+                        tabs,
+                        &case.id,
+                        &example_block::esc(first_program(Some(e))),
+                        "display:none;",
+                    )
+                }),
             }
         })
         .collect()
 }
 
-/// The data of the page for the script: the programs of the real examples, and an empty entry for
-/// every other use case so that its panel is found.
+/// The data of the page for the script: the programs of the real examples, one entry for each use
+/// case that has a panel. A use case without a panel has no entry.
 pub fn examples_for_page(snips: &Snippets, examples: &[Example]) -> Vec<Example> {
     snips
         .cases
         .iter()
-        .map(|case| {
-            examples
-                .iter()
-                .find(|e| e.id == case.id)
-                .cloned()
-                .unwrap_or_else(|| Example {
-                    id: case.id.clone(),
-                    programs: Vec::new(),
-                })
-        })
+        .filter_map(|case| examples.iter().find(|e| e.id == case.id).cloned())
         .collect()
 }

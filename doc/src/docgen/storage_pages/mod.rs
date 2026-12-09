@@ -91,7 +91,7 @@ pub fn check_languages(installation: &Installation) -> Result<(), String> {
 }
 
 /// The use cases as features of the product page. A block has no label: the beta bar at the top of
-/// the page says that the product is not shipped, and a panel without code is empty.
+/// the page says that the product is not shipped. A block without a real example has no code box.
 pub fn sdk_features(snippets: &Snippets, examples: &[Example], tabs: &str) -> Vec<Feature> {
     sdk::blocks(snippets, examples, tabs)
         .into_iter()
@@ -100,15 +100,15 @@ pub fn sdk_features(snippets: &Snippets, examples: &[Example], tabs: &str) -> Ve
             text: b.text,
             status: None,
             image: None,
-            code: Some(b.code),
+            code: b.code,
             ..Feature::default()
         })
         .collect()
 }
 
 /// The page of the Sync SDK: the blocks that say what it is (`features`, from
-/// `doc/product_pages.toml`), then the use cases with the tabs of all languages. The panels hold
-/// the real examples (`sdk::real_examples`) and are empty where there is none.
+/// `doc/product_pages.toml`), then the use cases. The use cases that have a real example
+/// (`sdk::real_examples`) show it with the tabs of all languages. The others are words alone.
 #[cfg(test)]
 pub fn sdk_page(
     product: &Product,

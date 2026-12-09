@@ -57,18 +57,26 @@ fn use_cases_part(html: &str) -> &str {
 }
 
 #[test]
-fn the_sdk_page_has_a_block_with_the_tabs_and_a_panel_for_every_use_case() {
+fn the_sdk_page_has_a_block_for_every_use_case_and_tabs_with_a_panel_only_where_a_program_is() {
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let product = map.product(SDK_PRODUCT).unwrap();
     let html = sdk_page(product, &snippets, &installation(), &[]).unwrap();
     let part = use_cases_part(&html);
+    let real = sdk::real_examples();
     for case in &snippets.cases {
-        assert!(part.contains(&format!("id=\"example-code-{}\"", case.id)), "{}", case.id);
-        assert!(part.contains(&case.title), "{}", case.id);
+        assert!(part.contains(&esc(&case.title)), "{}", case.id);
+        assert!(part.contains(&esc(&case.text)), "{}", case.id);
+        let has_program = real.iter().any(|e| e.id == case.id);
+        assert_eq!(
+            part.contains(&format!("id=\"example-code-{}\"", case.id)),
+            has_program,
+            "{}: a panel exactly where a program is",
+            case.id
+        );
     }
-    let n = snippets.cases.len();
-    assert_eq!(part.matches("class=\"tab-bar example-toolbar\"").count(), n, "tabs in every block");
+    let n = real.len();
+    assert_eq!(part.matches("class=\"tab-bar example-toolbar\"").count(), n, "tabs only beside a program");
     assert_eq!(part.matches("class=\"code-panel\"").count(), n);
     assert_eq!(part.matches("data-lang=\"python\"").count(), n);
     assert_eq!(part.matches("data-lang=\"rust\"").count(), n);
@@ -77,20 +85,24 @@ fn the_sdk_page_has_a_block_with_the_tabs_and_a_panel_for_every_use_case() {
 }
 
 #[test]
-fn a_use_case_without_a_real_example_has_an_empty_panel_and_no_label() {
+fn a_use_case_without_a_real_example_has_no_code_box_and_no_label() {
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let html =
         sdk_page_with(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[], &[]).unwrap();
-    let part = use_cases_part(&html);
-    assert!(!part.contains("Status:"), "no label on a use case");
-    assert!(!part.contains("copy-btn"), "nothing to copy");
-    assert_eq!(part.matches("<pre></pre>").count(), snippets.cases.len(), "every panel is empty");
+    for case in &snippets.cases {
+        assert!(html.contains(&esc(&case.title)), "{}", case.id);
+        assert!(html.contains(&esc(&case.text)), "{}", case.id);
+    }
+    assert!(!html.contains("Status:"), "no label on a use case");
+    assert!(!html.contains("id=\"example-code-"), "no panel");
+    assert!(!html.contains("class=\"code-panel\"") && !html.contains("class=\"tab-bar example-toolbar\""));
+    assert!(!html.contains("<pre></pre>"), "no empty code box");
     assert!(!html.contains("sp-code") && !html.contains("sp-snippets"), "the old panel is gone");
 }
 
 #[test]
-fn a_use_case_with_a_real_example_shows_it_and_the_other_blocks_stay_empty() {
+fn a_use_case_with_a_real_example_shows_it_and_the_other_blocks_have_no_code_box() {
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let first = snippets.cases[0].id.clone();
@@ -101,8 +113,10 @@ fn a_use_case_with_a_real_example_shows_it_and_the_other_blocks_stay_empty() {
     let html = sdk_page_with(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[], &[example]).unwrap();
     let part = use_cases_part(&html);
     assert_eq!(part.matches("<pre>fn main() { a &lt; b; }</pre>").count(), 1);
-    assert_eq!(part.matches("<pre></pre>").count(), snippets.cases.len() - 1);
+    assert!(!part.contains("<pre></pre>"), "no empty code box");
+    assert_eq!(part.matches("id=\"example-code-").count(), 1, "one panel");
     assert!(html.contains("\"code_rust\":\"fn main() { a < b; }\""), "the script has the program");
+    assert!(!html.contains(&format!("\"{}\":{{}}", snippets.cases[1].id)), "no empty entry for the others");
 }
 
 #[test]
@@ -118,7 +132,35 @@ fn the_first_block_of_the_page_is_the_use_case_with_the_real_example_and_shows_i
     assert!(first.contains(&format!("id=\"example-code-{}\"", real.id)), "{first}");
     assert!(!first.contains("<pre></pre>"), "the page does not open on an empty panel: {first}");
     assert!(first.contains("<pre>//! "), "the Rust program shows first: {first}");
-    assert_eq!(rest.matches("<pre></pre>").count(), snippets.cases.len() - 1, "the other blocks are empty panels");
+    assert!(!rest.contains("<pre"), "the other blocks have no code box");
+}
+
+#[test]
+fn the_use_cases_without_a_program_are_words_alone_beside_the_one_with_a_program() {
+    // A block with a program is a pair: the words and the code box. A block without one is the
+    // title and the sentence alone, on the same page, in the same band.
+    let snippets = sync_sdk::embedded().unwrap();
+    let map = SiteMap::embedded();
+    let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
+    let real = sdk::real_examples();
+    let mut alone = 0;
+    for case in &snippets.cases {
+        let start = html
+            .find(&format!("<section class=\"feature-section\" aria-label=\"{}\"", esc(&case.title)))
+            .unwrap_or_else(|| panic!("{}: no section", case.id));
+        let section = &html[start..start + html[start..].find("</section>").unwrap()];
+        assert!(section.contains(&esc(&case.text)), "{}", case.id);
+        if real.iter().any(|e| e.id == case.id) {
+            assert!(section.contains("ui-example-grid") && section.contains("feature-code"), "{}", case.id);
+        } else {
+            alone += 1;
+            assert!(!section.contains("ui-example-grid"), "{}: a grid for words alone", case.id);
+            assert!(!section.contains("feature-code") && !section.contains("code-panel"), "{}: a box", case.id);
+            assert!(!section.contains("<pre"), "{}: a code element", case.id);
+        }
+    }
+    assert_eq!(alone, snippets.cases.len() - real.len());
+    assert!(alone >= 1);
 }
 
 #[test]
