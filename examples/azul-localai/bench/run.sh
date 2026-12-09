@@ -80,6 +80,9 @@ candle-parity)
   cpuinfo
   REPO="$(cd "$B/../../.." && pwd)"
   CT="$REPO/examples/azul-localai-candle"
+  step unit bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo test --release 2>&1 | tail -80"
+  step clippy bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo clippy --release --all-targets -- -D warnings 2>&1 | tail -80"
+  step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -60"
   step pip pip_needs tokenizers numpy
   step llama llama_bins
   step tok fetch Qwen/Qwen3-0.6B main tokenizer.json "$M/qwen3"
@@ -90,7 +93,6 @@ candle-parity)
   step ami bash -c "curl -sL -o '$M/ami.zip' https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip && echo 'b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d  $M/ami.zip' | sha256sum -c -"
   step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
   step prompts python3 "$B/py/gen_ref.py" prompts "$M/qwen3/tokenizer.json" "$OUT/mail_synth.jsonl" "$M/ami" "$OUT/parity_prompts.json"
-  step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -60"
   CB="$CT/target/release/parity_gen"
   for g in Qwen3-0.6B-Q4_K_M Qwen3-0.6B-Q8_0 Qwen3-1.7B-Q4_K_M; do
     step "ref $g" python3 "$B/py/gen_ref.py" llama "$OUT/parity_prompts.json" "$M/llama/llama-server" "$M/gguf/$g.gguf" 32 "$OUT/ref_$g.json"
