@@ -60,7 +60,7 @@ azdrive version
 ```
 
 - Output is `KEY=value` lines on stdout. Diagnostics for an operator go to stderr as `azdrive deliver: <sentence>` or `azdrive sync: <sentence>`. The app never shows stderr: it maps `AZ-ERROR` codes to its own words.
-- `azdrive version` prints `azdrive 0.2.0` (first line), then `SUITES=5`, `RULES=1`, `DROP_FILE=1` (the deliver side) and `LINK=1` (the sync side). The first line carries the version of the one file; the app compares it with the pinned one.
+- `azdrive version` prints `azdrive 0.3.0` (first line), then `SUITES=5`, `RULES=1`, `DROP_FILE=1` (the deliver side) and `LINK=1` (the sync side). The first line carries the version of the one file; the app compares it with the pinned one.
 - `status --json` prints the status object of that side (`null` before the first pass). The app asks both sides.
 - Exit: `0` done. `1` failed while running. `2` a file is refused (nothing changed). `64` usage. `75` try later (the storage or Stalwart did not answer; `once` only).
 - `run` never exits because a file is missing or refused. The units start before `rules.json` exists, so waiting is the normal first minute: the status says `waiting` and the code, and the program looks again after the poll time (20 seconds).

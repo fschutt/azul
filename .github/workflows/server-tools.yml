@@ -103,7 +103,7 @@ jobs:
           set -euo pipefail
           args=(server-tools)
           [ "$DRY_RUN" = true ] || args+=("https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG")
-          examples/azlin-deliver/build-server-binaries.sh "${args[@]}"
+          examples/azlin-deliver/build-server-binaries.sh "${args[@]}" | tee build-server-binaries.log
           file server-tools/* | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l server-tools
           {
@@ -113,6 +113,17 @@ jobs:
               echo "- $(basename "$f"): $bytes bytes ($((bytes / 1024)) KiB)"
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The command line must be in the file that is published: the help of the built program lists every verb (put, get, backup,
+      # restore, hook, ...), and the log of the build has the size line of each file. A published file without a verb would send a user
+      # to a command the download does not have.
+      - name: The built program has the verbs of the command line, and the size line is printed
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          examples/azlin-deliver/check-server-binaries.sh server-tools "$VERSION" build-server-binaries.log | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The two units as systemd reads them: the text the program prints, installed on the runner (not started).
       # `verify` checks the syntax and the paths; `security` scores the sandbox of each unit.
@@ -179,7 +190,7 @@ jobs:
           set -euo pipefail
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$(git rev-parse HEAD)" \
             --title "Azlin server tools $VERSION (azdrive)" \
-            --notes "Static musl builds of azdrive, the one program on the mail server of a team drive (azdrive deliver and azdrive sync run from it as two units). The AzWorkspace app installs it and pins the sha256 of every file (server-binaries.json is the list). This is not an Azul release."
+            --notes "Static musl builds of azdrive, one program with two jobs. On the mail server of a team drive, azdrive deliver and azdrive sync run from it as two units. On any server, azdrive put, get, backup, restore and hook seal files and database backups to a public key and send them to the drive. The AzWorkspace app installs it and pins the sha256 of every file (server-binaries.json is the list). This is not an Azul release."
           # staged under a name of their own and swapped after (never `gh release upload --clobber`: scripts/ci/release_upload.py)
           python3 scripts/ci/release_upload.py --repo "$GITHUB_REPOSITORY" --tag "$TAG" --dir server-tools | tee -a "$GITHUB_STEP_SUMMARY"
 
