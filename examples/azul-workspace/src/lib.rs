@@ -18,18 +18,27 @@
 //! `AZWORKSPACE_STORAGE server=<address or -> drive=<id or ->`, `AZWORKSPACE_FINISHED show_apps=<bool>`, `AZWORKSPACE_ROW <key> <installed> <available>
 //! <status>`, `AZWORKSPACE_REQUESTED <key> <version or error>`.
 
+pub mod admin_model;
+#[cfg(test)]
+mod admin_tests;
 mod apps;
+mod console;
+mod domains_ui;
 mod jobs;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod model;
+mod pages_ui;
+mod runners_ui;
+#[cfg(test)]
+mod sample_tests;
+mod servers_ui;
 mod settings;
 mod storage;
 #[cfg(test)]
-mod sample_tests;
-#[cfg(test)]
 mod storage_tests;
+mod team_ui;
 mod wizard;
 
 use std::path::PathBuf;
@@ -63,8 +72,20 @@ use crate::{
 };
 
 /// The names `--screen` takes: `auto` (the wizard until an app is installed, then the apps),
-/// the wizard, the installed apps, the update settings.
-pub const SCREENS: [&str; 4] = ["auto", "wizard", "apps", "settings"];
+/// the wizard, overview monitoring, installed apps, update settings, servers, domains & DNS,
+/// ShareDot links & pages, company WASM CI runners, and teams & permissions.
+pub const SCREENS: [&str; 10] = [
+    "auto",
+    "wizard",
+    "overview",
+    "apps",
+    "settings",
+    "servers",
+    "domains",
+    "pages",
+    "runners",
+    "team",
+];
 
 /// What azul-appkit's switches know about AzWorkspace.
 pub const SPEC: AppSpec = AppSpec {
@@ -103,8 +124,14 @@ const CHECK_EVERY_SECS: u64 = 6 * 3600;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
     Wizard,
+    Overview,
     Apps,
     Settings,
+    Servers,
+    Domains,
+    Pages,
+    Runners,
+    Team,
 }
 
 impl Screen {
@@ -112,8 +139,14 @@ impl Screen {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Screen::Wizard => "wizard",
+            Screen::Overview => "overview",
             Screen::Apps => "apps",
             Screen::Settings => "settings",
+            Screen::Servers => "servers",
+            Screen::Domains => "domains",
+            Screen::Pages => "pages",
+            Screen::Runners => "runners",
+            Screen::Team => "team",
         }
     }
 }
@@ -160,6 +193,10 @@ pub(crate) struct Manager {
     pub(crate) checking: bool,
     /// When every app was last checked (the periodic check waits [`CHECK_EVERY_SECS`]).
     pub(crate) last_check_unix: u64,
+    /// Workspace administration model (servers, DNS/DomainConnect, pages, runners, teams, alerts).
+    pub(crate) admin: admin_model::WorkspaceAdmin,
+    /// True in `--sample` or test runs so UI edits do not touch disk unless testing persistence.
+    pub(crate) sample_mode: bool,
 }
 
 impl Manager {
@@ -204,6 +241,8 @@ impl Manager {
             confirm_uninstall: None,
             checking: false,
             last_check_unix: 0,
+            admin: admin_model::WorkspaceAdmin::sample(),
+            sample_mode: true,
         }
     }
 }
@@ -311,8 +350,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let m = &*guard;
     let (title, content) = match m.screen {
         Screen::Wizard => (t("azworkspace-wizard-title"), wizard::wizard(m, &app)),
-        Screen::Apps => (t("azworkspace-title"), apps::screen(m, &app)),
-        Screen::Settings => (t("azworkspace-settings"), settings::screen(m, &app)),
+        _ => (t("azworkspace-title"), console::shell(m, &app)),
     };
     let shell = UtilityShell::create(content)
         .with_title_row(kit::title_row(&title))
@@ -605,18 +643,29 @@ pub fn start() {
         }
     }
     let apps = model::installed(&AzulEngine, &places, &updates);
-    // The screenshots of the website: `--sample --screen apps` shows invented installed apps in
-    // the table, so a picture does not depend on the machine it is taken on.
-    let apps = if args.sample && args.screen.as_deref() == Some("apps") && apply.is_none() {
+    // The screenshots of the website: `--sample` on any management screen shows invented installed
+    // apps in the table and counters, so a picture does not depend on the machine it is taken on.
+    let apps = if args.sample && args.screen.as_deref() != Some("wizard") && apply.is_none() {
         model::sample_installed(update::unix_now())
     } else {
         apps
     };
+    let admin = if args.sample {
+        admin_model::WorkspaceAdmin::sample()
+    } else {
+        admin_model::WorkspaceAdmin::load_or_default(&places.azlin_dir, &storage)
+    };
     let any_app = apps.iter().any(|a| !a.entry.is_runtime());
     let screen = match args.screen.as_deref() {
         Some("wizard") => Screen::Wizard,
+        Some("overview") => Screen::Overview,
         Some("apps") => Screen::Apps,
         Some("settings") => Screen::Settings,
+        Some("servers") => Screen::Servers,
+        Some("domains") => Screen::Domains,
+        Some("pages") => Screen::Pages,
+        Some("runners") => Screen::Runners,
+        Some("team") => Screen::Team,
         _ if any_app || apply.is_some() => Screen::Apps,
         _ => Screen::Wizard,
     };
@@ -645,6 +694,8 @@ pub fn start() {
         checking: false,
         // An app's "Update now" first: the periodic check waits its turn.
         last_check_unix: if apply.is_some() { update::unix_now() } else { 0 },
+        admin,
+        sample_mode: args.sample,
     };
     if screen == Screen::Wizard {
         println!("{}", model::step_line(&state.wizard.steps, state.wizard.step));
@@ -655,7 +706,7 @@ pub fn start() {
             (WizardLayoutSize::Compact.width(), WizardLayoutSize::Compact.height() + 34.0),
         )
     } else {
-        ((960.0, 620.0), (720.0, 420.0))
+        ((1180.0, 740.0), (760.0, 480.0))
     };
     // The install wizard's pages are laid out for the classic size: it is never maximized.
     if screen == Screen::Wizard {

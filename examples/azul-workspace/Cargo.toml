@@ -23,9 +23,16 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 # The shared app skeleton (switches, data root, settings, About) and the update protocol the apps
 # and the manager share (`update`: current.json, staged.json, request.json, the engine calls).
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
-# Already in the tree (azul-appkit, azul-storage): the registry and request files.
+azul-storage = { path = "../azul-storage", features = ["azul"] }
+# Already in the tree (azul-appkit, azul-storage, azcloud-kit): JSON state, Domain Connect HTTP,
+# and pure-Rust OpenSSH Ed25519 key generation + SHA-256 host-key fingerprints.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
+getrandom = "0.2"
+microdns = "0.1"
+sha2 = "0.10"
 
 [features]
 default = []

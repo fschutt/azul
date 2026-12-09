@@ -2,6 +2,8 @@
 //! and the apps' "Update now". No callback waits on the network or the disk: each step's outcome
 //! comes back to the window as a write-back ([`Progress`], `crate::on_progress`).
 
+use std::time::Duration;
+
 use azul::{
     prelude::*,
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
@@ -10,8 +12,19 @@ use azul_appkit::{
     azlin_config::{AzlinConfig, Channel},
     update::{unix_now, AzulEngine, Registration, Release, UpdateEngine},
 };
+use azul_storage::azul_transport::AzulTransport;
 
-use crate::model::{self, AppEntry, Fetching, Installed, PackageManager, Status, StorageAnswer};
+use crate::{
+    admin_model::VmRole,
+    domain_connect::{
+        self, DomainConnectSettings, DomainDiscovery, ExpectedDnsRecord, UdpDnsResolver,
+    },
+    model::{self, AppEntry, Fetching, Installed, PackageManager, Status, StorageAnswer},
+    stalwart_ssh::{
+        self, HealthLine, HostCheckReport, InstallStepStatus, OpenSshTransport, SshEndpoint,
+        SshKeyChoice, SshTransport, StalwartInstallOutcome,
+    },
+};
 
 /// One piece of work.
 pub(crate) enum Job {
@@ -46,6 +59,60 @@ pub(crate) enum Job {
     ThroughManager {
         manager: PackageManager,
         runs: Vec<Vec<String>>,
+    },
+    /// Generate a fresh Ed25519 SSH keypair in `<azlin_dir>/keys/`.
+    GenerateSshKey { label: String },
+    /// Import an existing SSH private key file or pasted PEM into `<azlin_dir>/keys/` (`0600`).
+    ImportSshKey { label: String, input: String },
+    /// Probe the server's SSH host key (TOFU confirmation on first contact) and run `check_host`.
+    ConnectAndCheckHost {
+        endpoint: SshEndpoint,
+        domain: String,
+        trust_host_key_line: Option<String>,
+    },
+    /// Run the 7-step idempotent Stalwart 1.x installer over SSH.
+    InstallStalwart {
+        endpoint: SshEndpoint,
+        domain: String,
+    },
+    /// Stop and remove `stalwart.service` over SSH (leaving `/var/lib/stalwart` data intact).
+    UndoStalwart { endpoint: SshEndpoint },
+    /// Discover `_domainconnect` TXT + `/v2/<domain>/settings` + template support and check DNS.
+    DiscoverDomain {
+        domain: String,
+        service_id: String,
+        records: Vec<ExpectedDnsRecord>,
+    },
+    /// Launch Domain Connect synchronous browser apply, wait for local callback, then verify DNS.
+    ApplyDomainConnect {
+        settings: DomainConnectSettings,
+        service_id: String,
+        domain: String,
+        host_sub: Option<String>,
+        params: Vec<(String, String)>,
+        records: Vec<ExpectedDnsRecord>,
+    },
+    /// Re-query live DNS for every expected record.
+    VerifyDns { records: Vec<ExpectedDnsRecord> },
+    /// Run live server & DNS health checks.
+    CheckServerHealth {
+        endpoint: SshEndpoint,
+        records: Vec<ExpectedDnsRecord>,
+        ptr_matches: bool,
+        storage_configured: bool,
+    },
+    /// Create a mailbox on Stalwart over SSH (when a server is connected).
+    CreateMailbox {
+        endpoint: SshEndpoint,
+        domain: String,
+        local_part: String,
+        password: String,
+    },
+    /// Check an `AzPageProxy` Pages VM or `azcid` Runner VM over SSH.
+    CheckManagedVm {
+        role: VmRole,
+        index: usize,
+        endpoint: SshEndpoint,
     },
 }
 
@@ -159,6 +226,47 @@ pub(crate) enum Progress {
     RanManager {
         command: String,
         result: Result<Vec<String>, String>,
+    },
+    SshKeyReady {
+        result: Result<SshKeyChoice, String>,
+    },
+    HostKeyPrompt {
+        known_hosts_line: String,
+        fingerprint: String,
+    },
+    HostChecked {
+        result: Result<(String, HostCheckReport), String>,
+    },
+    StalwartStep {
+        index: usize,
+        status: InstallStepStatus,
+        detail: String,
+    },
+    StalwartInstalled {
+        result: Result<StalwartInstallOutcome, String>,
+    },
+    StalwartUndone {
+        result: Result<(), String>,
+    },
+    DomainDiscovered {
+        result: Result<(DomainDiscovery, Vec<ExpectedDnsRecord>), String>,
+    },
+    DnsVerified {
+        records: Vec<ExpectedDnsRecord>,
+        applied_note: Result<String, String>,
+    },
+    ServerHealthChecked {
+        records: Vec<ExpectedDnsRecord>,
+        lines: Vec<HealthLine>,
+    },
+    MailboxCreated {
+        address: String,
+        result: Result<(), String>,
+    },
+    ManagedVmChecked {
+        role: VmRole,
+        index: usize,
+        result: Result<HostCheckReport, String>,
     },
     /// The job is done.
     Finished { kind: JobKind },
@@ -289,6 +397,196 @@ pub(crate) fn run(
                 });
                 send(Progress::RanManager { command, result });
             }
+        }
+        Job::GenerateSshKey { label } => {
+            let result = stalwart_ssh::generate_and_store_key(&fetching.places.azlin_dir, &label);
+            send(Progress::SshKeyReady { result });
+        }
+        Job::ImportSshKey { label, input } => {
+            let result =
+                stalwart_ssh::import_provided_ssh_key(&fetching.places.azlin_dir, &label, &input);
+            send(Progress::SshKeyReady { result });
+        }
+        Job::ConnectAndCheckHost {
+            mut endpoint,
+            domain,
+            trust_host_key_line,
+        } => {
+            let ssh = OpenSshTransport;
+            let dns = UdpDnsResolver::default();
+            if let Some(trusted_line) = trust_host_key_line {
+                match stalwart_ssh::trust_and_pin_host_key(&fetching.places.azlin_dir, &trusted_line)
+                {
+                    Ok((path, fp)) => {
+                        endpoint.known_hosts_path = path.to_string_lossy().into_owned();
+                        endpoint.pinned_fingerprint = Some(fp);
+                    }
+                    Err(why) => {
+                        send(Progress::HostChecked { result: Err(why) });
+                        return;
+                    }
+                }
+            }
+            match ssh.scan_host_key(&endpoint.host, endpoint.port) {
+                Ok((line, fp)) => match &endpoint.pinned_fingerprint {
+                    None => {
+                        send(Progress::HostKeyPrompt {
+                            known_hosts_line: line,
+                            fingerprint: fp,
+                        });
+                        return;
+                    }
+                    Some(pinned) if pinned != &fp => {
+                        send(Progress::HostChecked {
+                            result: Err(format!(
+                                "Server SSH host key changed (expected {pinned}, saw {fp}). Refusing connection."
+                            )),
+                        });
+                        return;
+                    }
+                    Some(pinned) => {
+                        let fp_copy = pinned.clone();
+                        let result = stalwart_ssh::check_host(&ssh, &dns, &endpoint, &domain)
+                            .map(|report| (fp_copy, report));
+                        send(Progress::HostChecked { result });
+                    }
+                },
+                Err(why) => send(Progress::HostChecked { result: Err(why) }),
+            }
+        }
+        Job::InstallStalwart { endpoint, domain } => {
+            let ssh = OpenSshTransport;
+            let dns = UdpDnsResolver::default();
+            let result = stalwart_ssh::install_stalwart_over_ssh(
+                &ssh,
+                &dns,
+                &fetching.places.azlin_dir,
+                &endpoint,
+                &domain,
+                &mut |index, status, detail| {
+                    send(Progress::StalwartStep {
+                        index,
+                        status,
+                        detail: detail.to_string(),
+                    });
+                },
+            );
+            send(Progress::StalwartInstalled { result });
+        }
+        Job::UndoStalwart { endpoint } => {
+            let result = stalwart_ssh::undo_stalwart_over_ssh(&OpenSshTransport, &endpoint);
+            send(Progress::StalwartUndone { result });
+        }
+        Job::DiscoverDomain {
+            domain,
+            service_id,
+            mut records,
+        } => {
+            let dns = UdpDnsResolver::default();
+            let http = AzulTransport::foreign("AzWorkspace");
+            let result =
+                domain_connect::discover_domain(&dns, &http, &domain, &service_id).map(|disc| {
+                    domain_connect::verify_records(&dns, &mut records);
+                    (disc, records)
+                });
+            send(Progress::DomainDiscovered { result });
+        }
+        Job::ApplyDomainConnect {
+            settings,
+            service_id,
+            domain,
+            host_sub,
+            params,
+            mut records,
+        } => {
+            let borrowed: Vec<(&str, &str)> = params
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let applied_note = domain_connect::launch_sync_apply_in_browser(
+                &settings,
+                &service_id,
+                &domain,
+                host_sub.as_deref(),
+                &borrowed,
+                Duration::from_secs(45),
+            );
+            let dns = UdpDnsResolver::default();
+            domain_connect::verify_records(&dns, &mut records);
+            send(Progress::DnsVerified {
+                records,
+                applied_note,
+            });
+        }
+        Job::VerifyDns { mut records } => {
+            let dns = UdpDnsResolver::default();
+            domain_connect::verify_records(&dns, &mut records);
+            send(Progress::DnsVerified {
+                records,
+                applied_note: Ok(String::new()),
+            });
+        }
+        Job::CheckServerHealth {
+            endpoint,
+            mut records,
+            ptr_matches,
+            storage_configured,
+        } => {
+            let dns = UdpDnsResolver::default();
+            if !records.is_empty() {
+                domain_connect::verify_records(&dns, &mut records);
+            }
+            let matched = records
+                .iter()
+                .filter(|r| r.state == domain_connect::DnsCheckState::Found)
+                .count();
+            let lines = stalwart_ssh::check_server_health(
+                &OpenSshTransport,
+                &endpoint,
+                matched,
+                records.len(),
+                ptr_matches,
+                storage_configured,
+            );
+            send(Progress::ServerHealthChecked { records, lines });
+        }
+        Job::CreateMailbox {
+            endpoint,
+            domain,
+            local_part,
+            password,
+        } => {
+            let address = format!("{local_part}@{domain}");
+            let result = if endpoint.host.trim().is_empty() || endpoint.private_key_path.is_empty() {
+                Ok(())
+            } else {
+                stalwart_ssh::create_mailbox_over_ssh(
+                    &OpenSshTransport,
+                    &fetching.places.azlin_dir,
+                    &endpoint,
+                    &domain,
+                    &local_part,
+                    &password,
+                )
+            };
+            send(Progress::MailboxCreated { address, result });
+        }
+        Job::CheckManagedVm {
+            role,
+            index,
+            endpoint,
+        } => {
+            let result = stalwart_ssh::check_host(
+                &OpenSshTransport,
+                &UdpDnsResolver::default(),
+                &endpoint,
+                "",
+            );
+            send(Progress::ManagedVmChecked {
+                role,
+                index,
+                result,
+            });
         }
     }
 }
