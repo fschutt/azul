@@ -632,6 +632,22 @@ fn every_line_of_the_printed_sessions_of_wasm_ci_fits_the_code_column() {
     }
 }
 
+#[test]
+fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
+    let svg = sharedot_hero_svg();
+    assert!(svg.contains(">DNS lines to copy,</text>") && svg.contains(">or a Cloudflare token</text>"), "{svg}");
+    for gone in ["maps the public link", "to your domain and DNS", "sets up the public link"] {
+        assert!(!svg.contains(gone), "`{gone}` promised a set-up that no provider offers yet");
+    }
+    let html = written("pages");
+    assert!(html.contains("you copy the DNS lines"), "the custom domain box names the real path");
+    assert!(!html.contains("DNS managed in AzWorkspace"));
+    let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
+    for promise in ["one-click domain", "one click domain", "Domain Connect"] {
+        assert!(!body.to_lowercase().contains(&promise.to_lowercase()), "{promise}");
+    }
+}
+
 // ---- what the product is, under the title -------------------------------------------------------
 
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at

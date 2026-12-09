@@ -583,9 +583,9 @@ fn pg_arrow(class: &str, x1: f64, y1: f64, x2: f64, y2: f64) -> String {
 /// `templates/logo.svg` in the colors of the products. Many green AzDrive orbs sync a `.sdt`
 /// file through the small red Sync SDK orb into a ring of three rose Storage Server orbs. The
 /// public link goes from there through another Sync SDK orb to many black AzPageProxy orbs, which
-/// serve the page to the internet. The green AzWorkspace orb stands outside: it sets up the
-/// public link, the domain and the DNS. The text is at least 13 units, so it is readable at the
-/// width of a phone. The words and the shapes are in flora.css (`.pg-*`).
+/// serve the page to the internet. The green AzWorkspace orb stands outside: it gives the DNS
+/// lines of the domain to copy, or sets them with a Cloudflare token. The text is at least 13
+/// units, so it is readable at the width of a phone. The words and the shapes are in flora.css (`.pg-*`).
 pub fn sharedot_hero_svg() -> String {
     let mut defs = String::new();
     for accent in ["green", "pink", "red", "black"] {
@@ -623,17 +623,18 @@ pub fn sharedot_hero_svg() -> String {
     body.push_str(&pg_arrow("pg-arrow", 300.0, 272.0, 300.0, 297.0));
     body.push_str("<rect class=\"pg-net\" x=\"212\" y=\"300\" width=\"176\" height=\"34\" rx=\"6\"/>\n");
     body.push_str(&pg_text(300, 322, "pg-label", "middle", "The internet (HTTPS)"));
-    // AzWorkspace stands outside: it sets up the public link, the domain and the DNS.
+    // AzWorkspace stands outside: you copy its DNS lines, or give it a Cloudflare token. No domain
+    // is set up in one click, because no provider has the template yet.
     body.push_str(&place_orb("green", 84.0, 232.0, 36.0));
     body.push_str(&pg_text(84, 268, "pg-label", "middle", "AzWorkspace"));
-    body.push_str(&pg_text(84, 286, "pg-note", "middle", "maps the public link"));
-    body.push_str(&pg_text(84, 303, "pg-note", "middle", "to your domain and DNS"));
+    body.push_str(&pg_text(84, 286, "pg-note", "middle", "DNS lines to copy,"));
+    body.push_str(&pg_text(84, 303, "pg-note", "middle", "or a Cloudflare token"));
     body.push_str(&pg_arrow("pg-arrow pg-dash", 108.0, 232.0, 230.0, 232.0));
     body.push_str(&pg_text(170, 224, "pg-note pg-gold", "middle", "domain / DNS"));
 
     let alt = "How a ShareDot page gets online. Many AzDrive devices sync a page.sdt file through the Sync SDK \
-               into a ring of three Storage Servers. Many AzPageProxy VMs sync the public link from there and \
-               serve the page to the internet over HTTPS. AzWorkspace sets up the public link, the domain and the DNS.";
+               into a ring of three Storage Servers. Many AzPageProxy VMs sync the public link and \
+               serve the page to the internet over HTTPS. AzWorkspace gives you the DNS lines of your domain to copy, or sets them with a Cloudflare token.";
     format!(
         "<svg class=\"pages-hero-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 346\" \
          role=\"img\" aria-label=\"{alt}\">\n<title>{alt}</title>\n<defs>\n{defs}</defs>\n{body}</svg>"
