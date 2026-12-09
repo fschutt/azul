@@ -354,3 +354,37 @@ azworkspace-ssh-kex-refused = { $host } bietet keinen Schlüsselaustausch an, de
 azworkspace-ssh-local-no-pq-kex = Das Programm ssh auf diesem Computer kennt keinen Schlüsselaustausch, der Quantencomputern standhält. Aktualisieren Sie es, oder erlauben Sie bewusst einen schwächeren Austausch.
 azworkspace-check-kex-strong = Die Verbindung zum Server nutzt { $kex }, das Quantencomputern standhält.
 azworkspace-check-kex-weak = Die Verbindung zum Server nutzt { $kex }, das Quantencomputern nicht standhält. Eine Regel von Ihnen erlaubt es.
+
+# Prüfmodus der Installationsschritte: was ein Blick auf den Server ergeben hat
+azworkspace-check-no-answer = Der Server hat nicht gesagt, ob der Schritt „{ $step }“ erledigt ist.
+azworkspace-install-step-has-no-script = Der Schritt „{ $step }“ hat auf dem Server kein Skript dieser Art.
+azworkspace-drift-file = Die Datei { $what } weicht von dem ab, was Azlin schreiben würde.
+azworkspace-drift-dir = Der Ordner { $what } hat andere Rechte oder einen anderen Besitzer, als Azlin setzt.
+azworkspace-drift-binary = Das Programm { $what } ist nicht das, das Azlin installiert hat.
+azworkspace-drift-unit = Die Dienstdatei { $what } weicht von dem ab, was Azlin schreiben würde.
+azworkspace-drift-version = Es ist eine andere Version installiert: { $what }.
+azworkspace-drift-checksum = Die Datei { $what } wurde nach der Installation geändert.
+azworkspace-drift-listener = Der Mailserver hat keinen Listener „{ $what }“ mehr.
+azworkspace-drift-domain = Die Domain { $what } ist nicht mehr auf dem Mailserver.
+azworkspace-drift-dkim = Der Mailserver hat keine DKIM-Schlüssel.
+azworkspace-drift-drive = Die Verbindung zum Laufwerk weicht ab: { $what }.
+azworkspace-drift-rules = Die Sync-Regeln weichen ab: { $what }.
+azworkspace-drift-credentials = Die Zugangsdaten des Laufwerks brauchen Aufmerksamkeit: { $what }.
+azworkspace-drift-other = Der Server weicht von dem ab, was Azlin will: { $code }.
+azworkspace-missing-file = Die Datei { $what } fehlt.
+azworkspace-missing-dir = Der Ordner { $what } fehlt.
+azworkspace-missing-user = Der Benutzer { $what } existiert nicht.
+azworkspace-missing-port = Port { $what } ist in der Firewall nicht offen.
+azworkspace-missing-binary = Das Programm { $what } ist nicht installiert.
+azworkspace-missing-unit = Der Dienst { $what } ist nicht installiert.
+azworkspace-missing-running = Der Dienst { $what } läuft nicht.
+azworkspace-missing-other = Etwas fehlt: { $code }.
+azworkspace-drift-action-apply = Diesen Schritt ausführen
+azworkspace-drift-action-put-back = Zurücksetzen
+azworkspace-drift-action-keep = So lassen
+azworkspace-drift-action-check-again = Erneut prüfen
+# Die vier Schritte nach dem Mailserver; jeder sagt im letzten Satz, wie er rückgängig gemacht wird
+azworkspace-install-step-deliver = Die Programme installieren, die Ihre Mail ins Laufwerk bringen. Sie werden installiert und nicht gestartet. Rückgängig: beide Dienste stoppen, beide Programme entfernen. Mail, die in ihrem Ordner wartet, bleibt.
+azworkspace-install-step-names = Die Einträge Ihrer Domain in die Zone schreiben. Rückgängig: die Einträge entfernen, die Azlin geschrieben hat. Die App listet sie mit ihren Werten auf.
+azworkspace-install-step-drive = Den Server mit Ihrem Laufwerk verbinden und die beiden Dienste starten. Rückgängig: die Dienste stoppen und die Verbindung entfernen. Mail, die schon im Laufwerk ist, bleibt dort.
+azworkspace-install-step-sync-rule = Die Regeln für den Mail-Sync schreiben: was gelöscht wird, nachdem es im Laufwerk ist, und wann. Rückgängig: die alten Regeln zurückschreiben.

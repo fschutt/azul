@@ -69,11 +69,15 @@ pub struct Install {
     pub release: Release,
     /// The version the server reports.
     pub version: Option<String>,
+    /// Differences the user chose to keep ("Keep it"): the codes of the look, per step. A look that
+    /// shows only these is not drift any more; a new difference is.
+    #[serde(default)]
+    pub accepted: Vec<(StepId, Vec<String>)>,
 }
 
 impl Default for Install {
     fn default() -> Install {
-        Install { steps: StepId::ALL.iter().map(|&s| (s, StepStatus::Pending)).collect(), release: Release::default(), version: None }
+        Install { steps: StepId::ALL.iter().map(|&s| (s, StepStatus::Pending)).collect(), release: Release::default(), version: None, accepted: Vec::new() }
     }
 }
 
@@ -90,6 +94,24 @@ impl Install {
             Some(entry) => entry.1 = status,
             None => self.steps.push((step, status)),
         }
+    }
+
+    /// Keeps the differences of `step` that a look found: they are the wanted state from now on.
+    /// The codes are the sorted `AZ-DRIFT=` lines; an empty list forgets the choice.
+    pub fn accept_drift(&mut self, step: StepId, codes: &[String]) {
+        let mut sorted = codes.to_vec();
+        sorted.sort();
+        sorted.dedup();
+        self.accepted.retain(|(s, _)| *s != step);
+        if !sorted.is_empty() {
+            self.accepted.push((step, sorted));
+        }
+    }
+
+    /// The differences kept for `step`.
+    #[must_use]
+    pub fn accepted_for(&self, step: StepId) -> &[String] {
+        self.accepted.iter().find(|(s, _)| *s == step).map_or(&[], |(_, codes)| codes.as_slice())
     }
 
     /// The first step that is not done, in order: where a resumed install goes on.

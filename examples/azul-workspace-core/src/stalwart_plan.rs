@@ -26,7 +26,7 @@ use crate::{
     dns::normalize_name,
     dns_records::{mail_host, DkimAlgorithm, DkimKey},
     limits::Limits,
-    words::{Outcome, Words},
+    words::{redact_hex_runs, Outcome, Words},
 };
 
 /// The server version the install uses unless the caller names another. 1.2.4 is the first one
@@ -155,6 +155,16 @@ pub enum StepId {
     Firewall,
     /// Look whether it all works, and read the DKIM keys the server made.
     Verify,
+    /// Install `azlin-deliver` and `azdrive` (mail to the drive) with pinned checksums. The units are
+    /// installed and not started.
+    Deliver,
+    /// Write the DNS records of the domain through a DNS writer (Cloudflare, Domain Connect, or rows to copy). Not a script
+    /// on the server: the rows are read back from the zone's own name servers.
+    Names,
+    /// Write the link to the drive on the server (`/etc/azlin/drive.json`) and start the two units.
+    Drive,
+    /// Write the rules of the mail sync (`/etc/azlin/rules.json`).
+    SyncRule,
 }
 
 impl StepId {
@@ -169,6 +179,23 @@ impl StepId {
         StepId::Verify,
     ];
 
+    /// Every step of the set-up in the order it runs: the seven of the Stalwart install, then the
+    /// mail to the drive. Certificate and mailboxes are not steps of this list (they are asked for
+    /// when the names resolve, and per address).
+    pub const FLOW: [StepId; 11] = [
+        StepId::Connect,
+        StepId::HostCheck,
+        StepId::Download,
+        StepId::Service,
+        StepId::Configure,
+        StepId::Firewall,
+        StepId::Verify,
+        StepId::Deliver,
+        StepId::Names,
+        StepId::Drive,
+        StepId::SyncRule,
+    ];
+
     /// A stable name (for the saved progress and for the tests).
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -180,6 +207,10 @@ impl StepId {
             StepId::Configure => "configure",
             StepId::Firewall => "firewall",
             StepId::Verify => "verify",
+            StepId::Deliver => "deliver",
+            StepId::Names => "names",
+            StepId::Drive => "drive",
+            StepId::SyncRule => "sync-rule",
         }
     }
 
@@ -194,6 +225,11 @@ impl StepId {
             StepId::Configure => "azworkspace-install-step-configure",
             StepId::Firewall => "azworkspace-install-step-firewall",
             StepId::Verify => "azworkspace-install-step-verify",
+            // these four say in a second sentence how the step is undone
+            StepId::Deliver => "azworkspace-install-step-deliver",
+            StepId::Names => "azworkspace-install-step-names",
+            StepId::Drive => "azworkspace-install-step-drive",
+            StepId::SyncRule => "azworkspace-install-step-sync-rule",
         })
     }
 }
@@ -307,9 +343,27 @@ const DOWNLOAD: &str = r#"@@PRELUDE@@VER=@@VERSION@@
 CLI_VER=@@CLI_VERSION@@
 TRIPLE=@@TRIPLE@@
 DIR="/opt/stalwart/releases/$VER-$CLI_VER"
-if [ -x "$DIR/stalwart" ] && [ -x "$DIR/stalwart-cli" ] && [ "$(readlink /opt/stalwart/bin 2>/dev/null || true)" = "$DIR" ]; then
+CUR=$(readlink /opt/stalwart/bin 2>/dev/null || true)
+# the checksums of the two files, written when they were installed; a file that was changed since is drift
+BAD=''
+if [ "$CUR" = "$DIR" ] && [ -f "$DIR/SHA256SUMS" ]; then
+  BAD=$( (cd "$DIR" && sha256sum -c SHA256SUMS 2>/dev/null | sed -n 's/: FAILED.*$//p') || true )
+fi
+if [ -x "$DIR/stalwart" ] && [ -x "$DIR/stalwart-cli" ] && [ "$CUR" = "$DIR" ] && [ -z "$BAD" ]; then
   echo "VERSION=$("$DIR/stalwart" --version | head -1)"
   echo 'AZ-STATE=unchanged'
+  exit 0
+fi
+if [ "${MODE:-apply}" = check ]; then
+  if [ -n "$BAD" ]; then
+    for f in $BAD; do echo "AZ-DRIFT=checksum:$f"; done
+    echo 'AZ-STATE=drift'
+  elif [ -n "$CUR" ]; then
+    echo "AZ-DRIFT=version:${CUR##*/}"
+    echo 'AZ-STATE=drift'
+  else
+    echo 'AZ-STATE=needed'
+  fi
   exit 0
 fi
 MISSING=''
@@ -345,6 +399,7 @@ if [ -z "$S" ] || [ -z "$C" ]; then echo 'AZ-ERROR=archive' >&2; exit 22; fi
 $SUDO mkdir -p "$DIR"
 $SUDO install -m 0755 "$S" "$DIR/stalwart"
 $SUDO install -m 0755 "$C" "$DIR/stalwart-cli"
+(cd "$DIR" && sha256sum stalwart stalwart-cli) | $SUDO tee "$DIR/SHA256SUMS" >/dev/null
 $SUDO ln -sfn "$DIR" /opt/stalwart/bin
 echo "VERSION=$("$DIR/stalwart" --version | head -1)"
 echo 'AZ-STATE=changed'
@@ -358,36 +413,78 @@ if $SUDO test -r /etc/stalwart/cli.env; then
   SECRET=$($SUDO sed -n 's/^STALWART_PASSWORD=//p' /etc/stalwart/cli.env | head -n 1)
 fi
 if [ -z "$SECRET" ]; then
-  SECRET=$(make_secret)
+  # a look makes no secret: the stand-in is never written anywhere
+  if [ "${MODE:-apply}" = check ]; then SECRET=$(printf '%032d' 0); else SECRET=$(make_secret); fi
 fi
 if [ "${#SECRET}" -lt 32 ]; then echo 'AZ-ERROR=no-random' >&2; exit 1; fi
 CHANGED=0
+MISSING=0
+DRIFT=0
 if ! id -u stalwart >/dev/null 2>&1; then
-  NOLOGIN=$(command -v nologin || echo /bin/false)
-  $SUDO useradd --system --home-dir /var/lib/stalwart --shell "$NOLOGIN" stalwart
+  if [ "${MODE:-apply}" = check ]; then
+    echo 'AZ-MISSING=user:stalwart'
+    MISSING=$((MISSING + 1))
+  else
+    NOLOGIN=$(command -v nologin || echo /bin/false)
+    $SUDO useradd --system --home-dir /var/lib/stalwart --shell "$NOLOGIN" stalwart
+  fi
   CHANGED=1
 fi
-$SUDO install -d -m 0750 -o stalwart -g stalwart /var/lib/stalwart /var/lib/stalwart/data
-$SUDO install -d -m 0750 -o root -g stalwart /etc/stalwart /etc/stalwart/tls
+want_dir() {
+  # want_dir <mode> <owner> <group> <path>...: a folder with that mode and owner; a look only reports
+  mode=$1; owner=$2; group=$3; shift 3
+  for d in "$@"; do
+    if [ "${MODE:-apply}" = check ]; then
+      if ! $SUDO test -d "$d"; then
+        echo "AZ-MISSING=dir:$d"; MISSING=$((MISSING + 1))
+      elif [ "$($SUDO stat -c '%a %U:%G' "$d" 2>/dev/null || true)" != "${mode#0} $owner:$group" ]; then
+        echo "AZ-DRIFT=dir:$d"; DRIFT=$((DRIFT + 1))
+      fi
+    else
+      $SUDO install -d -m "$mode" -o "$owner" -g "$group" "$d"
+    fi
+  done
+}
+want_dir 0750 stalwart stalwart /var/lib/stalwart /var/lib/stalwart/data
+want_dir 0750 root stalwart /etc/stalwart /etc/stalwart/tls
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 put() {
   # put <mode> <owner:group> <file>: the new text is on the standard input; the file is written only when it differs
   cat > "$TMP/new"
-  if [ ! -f "$3" ] || ! $SUDO cmp -s "$TMP/new" "$3"; then
-    $SUDO install -m "$1" -o "${2%%:*}" -g "${2##*:}" "$TMP/new" "$3"
-    CHANGED=1
+  if ! $SUDO test -f "$3"; then
+    if [ "${MODE:-apply}" = check ]; then
+      echo "AZ-MISSING=file:$3"; MISSING=$((MISSING + 1))
+    else
+      $SUDO install -m "$1" -o "${2%%:*}" -g "${2##*:}" "$TMP/new" "$3"
+      CHANGED=1
+    fi
+  elif ! $SUDO cmp -s "$TMP/new" "$3" || [ "$($SUDO stat -c '%a %U:%G' "$3" 2>/dev/null || true)" != "${1#0} $2" ]; then
+    if [ "${MODE:-apply}" = check ]; then
+      echo "AZ-DRIFT=file:$3"; DRIFT=$((DRIFT + 1))
+    else
+      $SUDO install -m "$1" -o "${2%%:*}" -g "${2##*:}" "$TMP/new" "$3"
+      CHANGED=1
+    fi
   fi
 }
-printf '%s\n' '{"@type":"RocksDb","path":"/var/lib/stalwart/data"}' | put 0640 root:stalwart /etc/stalwart/config.json
-printf 'STALWART_RECOVERY_ADMIN=admin:%s\nSTALWART_PUBLIC_URL=https://%s\n' "$SECRET" "$MAIL_HOST" | put 0640 root:stalwart /etc/stalwart/stalwart.env
-printf 'STALWART_URL=http://127.0.0.1:8080\nSTALWART_USER=admin\nSTALWART_PASSWORD=%s\n' "$SECRET" | put 0600 root:root /etc/stalwart/cli.env
-if [ ! -s /etc/stalwart/tls/cert.pem ]; then
-  $SUDO openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 90 \
-    -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -subj "/CN=$MAIL_HOST" -addext "subjectAltName=DNS:$MAIL_HOST" >/dev/null 2>&1
-  $SUDO install -m 0644 -o root -g stalwart "$TMP/cert.pem" /etc/stalwart/tls/cert.pem
-  $SUDO install -m 0640 -o root -g stalwart "$TMP/key.pem" /etc/stalwart/tls/key.pem
-  CHANGED=1
+# put reads its text from a file, not from a pipe: a pipe runs it in a subshell and the counters would be lost
+printf '%s\n' '{"@type":"RocksDb","path":"/var/lib/stalwart/data"}' > "$TMP/text"
+put 0640 root:stalwart /etc/stalwart/config.json < "$TMP/text"
+printf 'STALWART_RECOVERY_ADMIN=admin:%s\nSTALWART_PUBLIC_URL=https://%s\n' "$SECRET" "$MAIL_HOST" > "$TMP/text"
+put 0640 root:stalwart /etc/stalwart/stalwart.env < "$TMP/text"
+printf 'STALWART_URL=http://127.0.0.1:8080\nSTALWART_USER=admin\nSTALWART_PASSWORD=%s\n' "$SECRET" > "$TMP/text"
+put 0600 root:root /etc/stalwart/cli.env < "$TMP/text"
+if ! $SUDO test -s /etc/stalwart/tls/cert.pem; then
+  if [ "${MODE:-apply}" = check ]; then
+    echo 'AZ-MISSING=file:/etc/stalwart/tls/cert.pem'; MISSING=$((MISSING + 1))
+  else
+    $SUDO openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 90 \
+      -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -subj "/CN=$MAIL_HOST" -addext "subjectAltName=DNS:$MAIL_HOST" >/dev/null 2>&1
+    $SUDO install -m 0644 -o root -g stalwart "$TMP/cert.pem" /etc/stalwart/tls/cert.pem
+    $SUDO install -m 0640 -o root -g stalwart "$TMP/key.pem" /etc/stalwart/tls/key.pem
+    CHANGED=1
+  fi
 fi
 put 0644 root:root /etc/systemd/system/stalwart.service <<'UNIT'
 [Unit]
@@ -414,6 +511,12 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 UNIT
+if [ "${MODE:-apply}" = check ]; then
+  if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'
+  elif [ "$MISSING" -gt 0 ]; then echo 'AZ-STATE=needed'
+  else echo 'AZ-STATE=unchanged'; fi
+  exit 0
+fi
 if [ "$CHANGED" = 1 ]; then
   $SUDO systemctl daemon-reload
   $SUDO systemctl enable stalwart.service >/dev/null 2>&1
@@ -423,9 +526,25 @@ else
 fi
 "#;
 
-const CONFIGURE: &str = r#"@@PRELUDE@@@@CLI@@
+const CONFIGURE: &str = r#"@@PRELUDE@@@@CLI@@DOMAIN=@@DOMAIN@@
 if [ "$($SUDO systemctl is-active stalwart.service 2>/dev/null || true)" = active ] && cli query NetworkListener --json --fields name 2>/dev/null | grep -q '"https"'; then
+  if [ "${MODE:-apply}" = check ]; then
+    # done; the rest of the plan is read back, so that a listener or the domain taken away is seen
+    LISTENERS=$(cli query NetworkListener --json --fields name 2>/dev/null || true)
+    DRIFT=0
+    for n in @@LISTENER_NAMES@@; do
+      if ! printf '%s\n' "$LISTENERS" | grep -q "\"$n\""; then echo "AZ-DRIFT=listener:$n"; DRIFT=$((DRIFT + 1)); fi
+    done
+    if ! cli query Domain --json --fields name 2>/dev/null | grep -q "\"$DOMAIN\""; then echo "AZ-DRIFT=domain:$DOMAIN"; DRIFT=$((DRIFT + 1)); fi
+    if [ -z "$(cli query DkimSignature --json --fields selector 2>/dev/null || true)" ]; then echo 'AZ-DRIFT=dkim:none'; DRIFT=$((DRIFT + 1)); fi
+    if [ "$DRIFT" -gt 0 ]; then echo 'AZ-STATE=drift'; else echo 'AZ-STATE=unchanged'; fi
+    exit 0
+  fi
   echo 'AZ-STATE=unchanged'
+  exit 0
+fi
+if [ "${MODE:-apply}" = check ]; then
+  echo 'AZ-STATE=needed'
   exit 0
 fi
 TMP=$(mktemp -d)
@@ -443,19 +562,38 @@ echo 'AZ-STATE=changed'
 "#;
 
 const FIREWALL: &str = r#"@@PRELUDE@@PORTS='@@PORTS@@'
-STATE=unchanged
+FW=none
 if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q 'Status: active'; then
-  for p in $PORTS; do $SUDO ufw allow "$p/tcp" >/dev/null; done
-  STATE=changed
-  echo 'FIREWALL=ufw'
+  FW=ufw
 elif command -v firewall-cmd >/dev/null 2>&1 && $SUDO firewall-cmd --state >/dev/null 2>&1; then
-  for p in $PORTS; do $SUDO firewall-cmd --permanent --add-port="$p/tcp" >/dev/null; done
-  $SUDO firewall-cmd --reload >/dev/null
-  STATE=changed
-  echo 'FIREWALL=firewalld'
-else
-  echo 'FIREWALL=none'
+  FW=firewalld
 fi
+echo "FIREWALL=$FW"
+port_open() {
+  case "$FW" in
+    ufw) $SUDO ufw status 2>/dev/null | grep -Eq "^$1/tcp[[:space:]]+ALLOW" ;;
+    firewalld) $SUDO firewall-cmd --query-port="$1/tcp" >/dev/null 2>&1 ;;
+    *) return 0 ;;
+  esac
+}
+STATE=unchanged
+RELOAD=0
+for p in $PORTS; do
+  if port_open "$p"; then continue; fi
+  if [ "${MODE:-apply}" = check ]; then
+    echo "AZ-MISSING=port:$p"
+    STATE=needed
+    continue
+  fi
+  if [ "$FW" = ufw ]; then
+    $SUDO ufw allow "$p/tcp" >/dev/null
+  else
+    $SUDO firewall-cmd --permanent --add-port="$p/tcp" >/dev/null
+    RELOAD=1
+  fi
+  STATE=changed
+done
+if [ "$RELOAD" = 1 ]; then $SUDO firewall-cmd --reload >/dev/null; fi
 echo "AZ-STATE=$STATE"
 "#;
 
@@ -603,44 +741,206 @@ fn secured(id: StepId, script: String) -> StepScript {
     StepScript { id, shown: script.clone(), script }
 }
 
+/// Whether a script changes the server or only looks at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Mode {
+    /// Does the step (what the install runs).
+    Apply,
+    /// Changes nothing and ends with `AZ-STATE=unchanged`, `needed` or `drift`: the question "is it
+    /// done?", asked of the real server.
+    Check,
+}
+
+/// The first lines of a script for `mode`. A look sets `MODE=check`; the scripts read
+/// `${MODE:-apply}`, so the text of an apply script is the same as it always was.
+fn prelude(mode: Mode) -> String {
+    match mode {
+        Mode::Apply => PRELUDE.to_string(),
+        Mode::Check => format!("{PRELUDE}MODE=check\n"),
+    }
+}
+
 /// The script of one step. `triple` comes from the host check ([`triple_for`]).
 ///
 /// # Errors
 ///
 /// A text that cannot be put into a script.
 pub fn script_for(step: StepId, spec: &Spec, triple: &str) -> Outcome<StepScript> {
+    script_for_mode(step, spec, triple, Mode::Apply)
+}
+
+/// The script of one step, as an apply or as a look. In a look the step changes nothing on the
+/// server (no file, no user, no secret, no firewall rule) and prints `AZ-STATE=` with
+/// `unchanged` (done and as wanted), `needed` (not done) or `drift` (done, but different), and one
+/// `AZ-DRIFT=<code>:<detail>` line for each difference and `AZ-MISSING=<code>:<detail>` line for
+/// each part that is not there. The lines name files, folders, ports and versions, never a value.
+///
+/// # Errors
+///
+/// A text that cannot be put into a script, or a step that has no script on the server
+/// (`azworkspace-install-step-has-no-script`): `Deliver`, `Drive` and `SyncRule` need what the
+/// caller has ([`crate::server_files`]), `Names` is not on the server.
+pub fn script_for_mode(step: StepId, spec: &Spec, triple: &str, mode: Mode) -> Outcome<StepScript> {
     let plan_with = config_plan(spec, true);
     let plan_without = config_plan(spec, false);
     if !heredoc_safe(&plan_with) || !heredoc_safe(&plan_without) {
         return Err(Words::new("azworkspace-install-script-unsafe"));
     }
+    let prelude = prelude(mode);
+    let looks = matches!(mode, Mode::Check);
+    // a step that only reads says so in a look
+    let unchanged = if looks { "echo 'AZ-STATE=unchanged'\n" } else { "" };
     let script = match step {
         StepId::Connect => "echo 'AZ-STATE=unchanged'\n".to_string(),
-        StepId::HostCheck => probe_script(),
+        StepId::HostCheck => format!("{}{unchanged}", probe_script()),
         StepId::Download => fill(
             DOWNLOAD,
             &[
-                ("PRELUDE", PRELUDE),
+                ("PRELUDE", &prelude),
                 ("VERSION", &sh_quote(&spec.release.stalwart)),
                 ("CLI_VERSION", &sh_quote(&spec.release.cli)),
                 ("TRIPLE", &sh_quote(triple)),
             ],
         ),
-        StepId::Service => fill(SERVICE, &[("PRELUDE", PRELUDE), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET)]),
+        StepId::Service => fill(SERVICE, &[("PRELUDE", &prelude), ("MAIL_HOST", &sh_quote(&spec.mail_host)), ("MAKE_SECRET", MAKE_SECRET)]),
         StepId::Configure => fill(
             CONFIGURE,
             &[
-                ("PRELUDE", PRELUDE),
+                ("PRELUDE", &prelude),
                 ("CLI", CLI_FUNCTION),
+                ("DOMAIN", &sh_quote(&spec.domain)),
+                ("LISTENER_NAMES", &listener_names()),
                 ("RECOVERY", RECOVERY_SESSION),
                 ("PLAN_WITH_CERTIFICATE", &plan_with),
                 ("PLAN_WITHOUT_CERTIFICATE", &plan_without),
             ],
         ),
-        StepId::Firewall => fill(FIREWALL, &[("PRELUDE", PRELUDE), ("PORTS", &public_ports())]),
-        StepId::Verify => health_script(spec, true),
+        StepId::Firewall => fill(FIREWALL, &[("PRELUDE", &prelude), ("PORTS", &public_ports())]),
+        StepId::Verify => format!("{}{unchanged}", health_script(spec, true)),
+        StepId::Deliver | StepId::Names | StepId::Drive | StepId::SyncRule => {
+            return Err(Words::new("azworkspace-install-step-has-no-script").arg("step", step.name()));
+        }
     };
     Ok(secured(step, script))
+}
+
+/// What a look at one step found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CheckState {
+    /// Done and as wanted.
+    Unchanged,
+    /// Not done.
+    Needed,
+    /// Done, but different from what this version of the app would write.
+    Drift,
+}
+
+/// What a look at one step says: the state, what is different, and what is not there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckReport {
+    /// `None` when the server printed no state (a failed look is no answer, not "unchanged").
+    pub state: Option<CheckState>,
+    /// The `AZ-DRIFT=` codes, in order (`file:/etc/stalwart/config.json`).
+    pub drift: Vec<String>,
+    /// The `AZ-MISSING=` codes, in order (`port:25`).
+    pub missing: Vec<String>,
+}
+
+impl CheckReport {
+    /// The step is done and as wanted.
+    #[must_use]
+    pub fn is_unchanged(&self) -> bool {
+        self.state == Some(CheckState::Unchanged)
+    }
+
+    /// The words of every difference, one line each.
+    #[must_use]
+    pub fn drift_words(&self) -> Vec<Words> {
+        self.drift.iter().map(|code| drift_word(code)).collect()
+    }
+
+    /// The words of every missing part, one line each.
+    #[must_use]
+    pub fn missing_words(&self) -> Vec<Words> {
+        self.missing.iter().map(|code| missing_word(code)).collect()
+    }
+}
+
+/// Reads what a look printed. Codes are cut to `limits.name_chars * 2` characters and at most
+/// `limits.dns_records_per_answer` of each kind are kept (a server must not make the app hold a
+/// megabyte).
+#[must_use]
+pub fn parse_check(stdout: &str, limits: &Limits) -> CheckReport {
+    let state = stdout.lines().rev().find_map(|l| l.trim().strip_prefix("AZ-STATE=")).and_then(|state| match state.trim() {
+        "unchanged" => Some(CheckState::Unchanged),
+        "needed" => Some(CheckState::Needed),
+        "drift" => Some(CheckState::Drift),
+        _ => None,
+    });
+    let keep = |key: &str| -> Vec<String> {
+        values(stdout, key, limits.name_chars * 2).into_iter().take(limits.dns_records_per_answer).map(|v| redact_codes(v.trim())).collect()
+    };
+    CheckReport { state, drift: keep("AZ-DRIFT"), missing: keep("AZ-MISSING") }
+}
+
+/// A code from a server, blanked of anything that looks like a secret.
+fn redact_codes(code: &str) -> String {
+    redact_hex_runs(code)
+}
+
+/// `kind:detail` of a code.
+fn split_code(code: &str) -> (&str, &str) {
+    code.split_once(':').unwrap_or((code, ""))
+}
+
+/// The words of one `AZ-DRIFT=` code. A code this version does not know is shown as it is.
+#[must_use]
+pub fn drift_word(code: &str) -> Words {
+    let (kind, detail) = split_code(code);
+    let key = match kind {
+        "file" => "azworkspace-drift-file",
+        "dir" => "azworkspace-drift-dir",
+        "binary" => "azworkspace-drift-binary",
+        "unit" => "azworkspace-drift-unit",
+        "version" => "azworkspace-drift-version",
+        "checksum" => "azworkspace-drift-checksum",
+        "listener" => "azworkspace-drift-listener",
+        "domain" => "azworkspace-drift-domain",
+        "dkim" => "azworkspace-drift-dkim",
+        "drive" => "azworkspace-drift-drive",
+        "rules" => "azworkspace-drift-rules",
+        "credentials" => "azworkspace-drift-credentials",
+        _ => return Words::new("azworkspace-drift-other").arg("code", code),
+    };
+    Words::new(key).arg("what", detail)
+}
+
+/// The words of one `AZ-MISSING=` code.
+#[must_use]
+pub fn missing_word(code: &str) -> Words {
+    let (kind, detail) = split_code(code);
+    let key = match kind {
+        "file" => "azworkspace-missing-file",
+        "dir" => "azworkspace-missing-dir",
+        "user" => "azworkspace-missing-user",
+        "port" => "azworkspace-missing-port",
+        "binary" => "azworkspace-missing-binary",
+        "unit" => "azworkspace-missing-unit",
+        "running" => "azworkspace-missing-running",
+        _ => return Words::new("azworkspace-missing-other").arg("code", code),
+    };
+    Words::new(key).arg("what", detail)
+}
+
+/// The first step of `reports` (in the order given) whose look is not `Unchanged`: where a resumed
+/// set-up goes on. A step with no answer counts as not done.
+#[must_use]
+pub fn resume_point(reports: &[(StepId, CheckReport)]) -> Option<StepId> {
+    reports.iter().find(|(_, report)| !report.is_unchanged()).map(|(step, _)| *step)
+}
+
+fn listener_names() -> String {
+    LISTENERS.iter().map(|l| l.name).collect::<Vec<_>>().join(" ")
 }
 
 /// The script of the host check: it only looks.

@@ -22,8 +22,8 @@ use crate::{
     ssh::{Output, SshTransport, Target},
     stalwart_plan::{
         acme_plan, apply_script, domain_id, domains_script, health_checks, health_script, host_checks, keys_of, mailbox_plan,
-        mailbox_script, parse_acme_providers, parse_domains, parse_health, parse_probe, parse_secret, parse_state, probe_script, restart_script, reveal_script, script_for, triple_for, undo_script,
-        values, HealthReport, HostReport, Secret, Spec, StepId, StepState, MAIL_PORTS,
+        mailbox_script, parse_acme_providers, parse_check, parse_domains, parse_health, parse_probe, parse_secret, parse_state, probe_script, restart_script, reveal_script, script_for,
+        script_for_mode, triple_for, undo_script, values, CheckReport, CheckState, HealthReport, HostReport, Mode, Secret, Spec, StepId, StepState, MAIL_PORTS,
     },
     words::{redact, redact_hex_runs, Outcome, Words},
 };
@@ -241,6 +241,153 @@ fn run_install_step(
     let checks = health_checks(&report);
     let version = report.version.clone();
     Ok((StepState::Changed, Some(Installed { health: report, checks, domain_id: id, keys, version })))
+}
+
+/// The steps a look is asked of: the ones that change the server. The three that only read
+/// (connect, host check, verify) are always "unchanged".
+pub const LOOKED_AT: [StepId; 4] = [StepId::Download, StepId::Service, StepId::Configure, StepId::Firewall];
+
+/// Looks at one step of the install on the real server. Nothing is changed: the script is the
+/// step's own in check mode.
+///
+/// # Errors
+///
+/// The connection fails, the script fails (its words), or the server prints no state
+/// (`azworkspace-check-no-answer`: a look that failed is never "unchanged").
+pub fn check_step(ssh: &dyn SshTransport, target: &Target, spec: &Spec, step: StepId, triple: &str, limits: &Limits) -> Outcome<CheckReport> {
+    let script = script_for_mode(step, spec, triple, Mode::Check)?;
+    let output = run_step(ssh, target, step, &script.script, 120, &[], limits)?;
+    let report = parse_check(&output.stdout, limits);
+    if report.state.is_none() {
+        return Err(Words::new("azworkspace-check-no-answer").arg("step", step.name()));
+    }
+    Ok(report)
+}
+
+/// Looks at every step in [`LOOKED_AT`], in order. One step that cannot be looked at does not hide
+/// the others: each answer is its own outcome.
+pub fn check_install(ssh: &dyn SshTransport, target: &Target, spec: &Spec, triple: &str, limits: &Limits) -> Vec<(StepId, Outcome<CheckReport>)> {
+    LOOKED_AT.iter().map(|&step| (step, check_step(ssh, target, spec, step, triple, limits))).collect()
+}
+
+/// Does one step (the "Apply this step" and "Put it back" of the set-up page) and says what it
+/// did. The step is safe to run again.
+///
+/// # Errors
+///
+/// The connection fails or the step fails (its words).
+pub fn apply_step(ssh: &dyn SshTransport, target: &Target, spec: &Spec, step: StepId, triple: &str, limits: &Limits) -> Outcome<StepState> {
+    let script = script_for_mode(step, spec, triple, Mode::Apply)?;
+    let seconds = if step == StepId::Verify { 180 } else { limits.command_seconds };
+    let output = run_step(ssh, target, step, &script.script, seconds, &[], limits)?;
+    Ok(parse_state(&output.stdout))
+}
+
+/// What a resumed install found and did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resumed {
+    /// The real state of the server after the steps.
+    pub installed: Installed,
+    /// The steps that are done but differ from what this version would write, left as they are
+    /// (the app never fixes a difference without a press).
+    pub drift: Vec<(StepId, CheckReport)>,
+}
+
+/// What a resumed install needs: the connection, the wanted state and the choice about drift.
+pub struct Resume<'a> {
+    pub ssh: &'a dyn SshTransport,
+    pub target: &'a Target,
+    pub spec: &'a Spec,
+    /// What [`check_host`] found.
+    pub host: &'a HostCheck,
+    /// Do a step that has drift ("Put it back"). Off: such a step is left and returned.
+    pub put_back: bool,
+    pub limits: &'a Limits,
+}
+
+impl Resume<'_> {
+    /// Resumes the install by asking the SERVER, not the saved progress: every step is looked at
+    /// first and done only when it is `needed`. A step that is `unchanged` is not touched. A step
+    /// with `drift` is done only when `put_back` says so; otherwise it stays as it is, stays
+    /// `Pending` in `install`, and is returned in [`Resumed::drift`]. A difference the user kept
+    /// (`Install::accept_drift`) is not drift. Run twice, the second run does nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`install`], and `azworkspace-check-no-answer` for a step whose look printed no state.
+    pub fn run(&self, install: &mut Install, on_event: &mut dyn FnMut(StepId, &Event)) -> Outcome<Resumed> {
+        let Resume { ssh, target, spec, host, limits, .. } = *self;
+        if let Some(blocker) = host.checks.iter().find(|c| c.level == Level::Fail) {
+            return Err(Words::new("azworkspace-install-blocked").arg("why", &blocker.id));
+        }
+        let triple = triple_for(&host.report.arch)?;
+        install.release = spec.release.clone();
+        install.set(StepId::Connect, StepStatus::Done(StepState::Unchanged));
+        install.set(StepId::HostCheck, StepStatus::Done(StepState::Unchanged));
+        let mut drift = Vec::new();
+        for step in LOOKED_AT {
+            install.set(step, StepStatus::Running);
+            on_event(step, &Event::Started);
+            let outcome = self.look_and_do(step, triple, install.accepted_for(step));
+            match outcome {
+                Ok(Step::Done(state)) => {
+                    install.set(step, StepStatus::Done(state));
+                    on_event(step, &Event::Done(state));
+                }
+                Ok(Step::Differs(report)) => {
+                    install.set(step, StepStatus::Pending);
+                    drift.push((step, report));
+                }
+                Err(words) => {
+                    install.set(step, StepStatus::Failed(words.clone()));
+                    on_event(step, &Event::Failed(words.clone()));
+                    return Err(words);
+                }
+            }
+        }
+        install.set(StepId::Verify, StepStatus::Running);
+        on_event(StepId::Verify, &Event::Started);
+        match run_install_step(ssh, target, spec, StepId::Verify, triple, limits) {
+            Ok((state, Some(installed))) => {
+                install.set(StepId::Verify, StepStatus::Done(state));
+                on_event(StepId::Verify, &Event::Done(state));
+                install.version = Some(installed.version.clone());
+                Ok(Resumed { installed, drift })
+            }
+            Ok((_, None)) => Err(Words::new("azworkspace-install-not-running")),
+            Err(words) => {
+                install.set(StepId::Verify, StepStatus::Failed(words.clone()));
+                on_event(StepId::Verify, &Event::Failed(words.clone()));
+                Err(words)
+            }
+        }
+    }
+}
+
+/// What looking at a step and doing it, when it must be done, came to.
+enum Step {
+    Done(StepState),
+    Differs(CheckReport),
+}
+
+impl Resume<'_> {
+    /// Looks at `step`; does it when it is needed (or has drift and `put_back`); leaves it when it
+    /// has drift that was not kept.
+    fn look_and_do(&self, step: StepId, triple: &str, kept: &[String]) -> Outcome<Step> {
+        let Resume { ssh, target, spec, put_back, limits, .. } = *self;
+        let report = check_step(ssh, target, spec, step, triple, limits)?;
+        match report.state {
+            Some(CheckState::Unchanged) => Ok(Step::Done(StepState::Unchanged)),
+            Some(CheckState::Drift) if !put_back => {
+                if !report.drift.is_empty() && report.drift.iter().all(|code| kept.contains(code)) {
+                    Ok(Step::Done(StepState::Unchanged))
+                } else {
+                    Ok(Step::Differs(report))
+                }
+            }
+            _ => apply_step(ssh, target, spec, step, triple, limits).map(Step::Done),
+        }
+    }
 }
 
 /// Looks at a running server: from inside (the service, its ports, the disk, the certificate) and

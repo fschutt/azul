@@ -9,6 +9,7 @@
 //! | [`dns`] | DNS lookups through the `microdns` crate, behind the [`dns::DnsLookup`] seam |
 //! | [`dns_records`] | the records a domain has to hold, and the check that they are there |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
+//! | [`drift`] | what a look at the server found, as rows: done, needed, different, and the buttons |
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
@@ -27,6 +28,7 @@ pub mod checks;
 pub mod dns;
 pub mod dns_records;
 pub mod domain_connect;
+pub mod drift;
 pub mod limits;
 pub mod policy;
 pub mod record;
@@ -45,6 +47,8 @@ mod dns_tests;
 #[cfg(test)]
 mod domain_connect_tests;
 #[cfg(test)]
+mod drift_tests;
+#[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
 mod policy_tests;
@@ -54,6 +58,8 @@ mod record_tests;
 mod ssh_keys_tests;
 #[cfg(test)]
 mod ssh_tests;
+#[cfg(test)]
+mod stalwart_check_tests;
 #[cfg(test)]
 mod stalwart_plan_tests;
 #[cfg(test)]

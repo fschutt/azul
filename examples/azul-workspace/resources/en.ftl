@@ -354,3 +354,37 @@ azworkspace-ssh-kex-refused = { $host } offers no key exchange that resists quan
 azworkspace-ssh-local-no-pq-kex = The ssh program on this computer knows no key exchange that resists quantum computers. Update it, or allow a weaker exchange on purpose.
 azworkspace-check-kex-strong = The connection to the server uses { $kex }, which resists quantum computers.
 azworkspace-check-kex-weak = The connection to the server uses { $kex }, which does not resist quantum computers. A rule you made allows it.
+
+# Check mode of the install steps: what a look at the server found
+azworkspace-check-no-answer = The server did not say whether the step "{ $step }" is done.
+azworkspace-install-step-has-no-script = The step "{ $step }" has no script of this kind on the server.
+azworkspace-drift-file = The file { $what } is different from what Azlin would write.
+azworkspace-drift-dir = The folder { $what } has other rights or another owner than Azlin sets.
+azworkspace-drift-binary = The program { $what } is not the one Azlin installed.
+azworkspace-drift-unit = The service file { $what } is different from what Azlin would write.
+azworkspace-drift-version = Another version is installed: { $what }.
+azworkspace-drift-checksum = The file { $what } was changed after it was installed.
+azworkspace-drift-listener = The mail server has no listener "{ $what }" any more.
+azworkspace-drift-domain = The domain { $what } is not on the mail server any more.
+azworkspace-drift-dkim = The mail server has no DKIM keys.
+azworkspace-drift-drive = The link to the drive is different: { $what }.
+azworkspace-drift-rules = The sync rules are different: { $what }.
+azworkspace-drift-credentials = The drive's credentials need attention: { $what }.
+azworkspace-drift-other = The server differs from what Azlin wants: { $code }.
+azworkspace-missing-file = The file { $what } is not there.
+azworkspace-missing-dir = The folder { $what } is not there.
+azworkspace-missing-user = The user { $what } does not exist.
+azworkspace-missing-port = Port { $what } is not open in the firewall.
+azworkspace-missing-binary = The program { $what } is not installed.
+azworkspace-missing-unit = The service { $what } is not installed.
+azworkspace-missing-running = The service { $what } is not running.
+azworkspace-missing-other = Something is missing: { $code }.
+azworkspace-drift-action-apply = Apply this step
+azworkspace-drift-action-put-back = Put it back
+azworkspace-drift-action-keep = Keep it
+azworkspace-drift-action-check-again = Check again
+# The four steps after the mail server; each says in its last sentence how it is undone
+azworkspace-install-step-deliver = Install the programs that move your mail to the drive. They are installed and not started. To undo: stop and remove both services and both programs. Mail that waits in their folder stays.
+azworkspace-install-step-names = Put the records of your domain in the zone. To undo: remove the records Azlin wrote. The app lists them with their values.
+azworkspace-install-step-drive = Link the server to your drive and start the two services. To undo: stop the services and remove the link. Mail that is already in the drive stays there.
+azworkspace-install-step-sync-rule = Write the rules for the mail sync: what is deleted after it is in the drive, and when. To undo: write the old rules back.
