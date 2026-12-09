@@ -102,7 +102,7 @@ struct Common {
     post: Option<String>,
 }
 
-fn folder_of(parsed: &Parsed) -> Result<String, Failure> {
+pub(super) fn folder_of(parsed: &Parsed) -> Result<String, Failure> {
     let folder = parsed.value("folder").unwrap_or(FOLDER_DEFAULT).trim_matches('/').to_string();
     if folder.is_empty() {
         return Err(Failure::usage("--folder is not empty"));
@@ -131,7 +131,7 @@ fn set_base(settings: &Settings, folder: &str, set: &str) -> Result<String, Fail
     session::remote_key(settings, &format!("{folder}/{set}"))
 }
 
-fn tool_missing(program: &str, error: &io::Error) -> Failure {
+pub(super) fn tool_missing(program: &str, error: &io::Error) -> Failure {
     if error.kind() == io::ErrorKind::NotFound {
         Failure::new(
             exit::REFUSED,
@@ -182,7 +182,7 @@ fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[(&str, &str
     ))
 }
 
-fn tool_version(cx: &Ctx<'_, '_>, probe: &ProcSpec) -> Result<String, Failure> {
+pub(super) fn tool_version(cx: &Ctx<'_, '_>, probe: &ProcSpec) -> Result<String, Failure> {
     let captured = cx.parts.runner.capture(probe).map_err(|e| tool_missing(&probe.program, &e))?;
     let out = String::from_utf8_lossy(&captured.stdout).to_string();
     let first = out
@@ -198,20 +198,20 @@ fn tool_version(cx: &Ctx<'_, '_>, probe: &ProcSpec) -> Result<String, Failure> {
 /// A private folder for the files of one run: the password files of the tool and the file a tool
 /// writes first (sqlite, redis). It is removed when the run ends, and one that a crash left is
 /// removed by the next run after a day.
-struct WorkDir {
-    path: PathBuf,
+pub(super) struct WorkDir {
+    pub(super) path: PathBuf,
     made: bool,
 }
 
 impl WorkDir {
-    fn new(state_dir: &Path, now: u64) -> WorkDir {
+    pub(super) fn new(state_dir: &Path, now: u64) -> WorkDir {
         WorkDir {
             path: state_dir.join("tmp").join(format!("run-{}-{now}", std::process::id())),
             made: false,
         }
     }
 
-    fn make(&mut self, now: u64) -> Result<(), Failure> {
+    pub(super) fn make(&mut self, now: u64) -> Result<(), Failure> {
         if self.made {
             return Ok(());
         }
@@ -539,7 +539,7 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, track: &Track, record: &Ru
     }
 }
 
-fn read_password(path: &Path) -> Result<Zeroizing<String>, Failure> {
+pub(super) fn read_password(path: &Path) -> Result<Zeroizing<String>, Failure> {
     perm::check_private(path, "it holds the password")?;
     let bytes = Zeroizing::new(perm::read_capped(path, PASSWORD_FILE_MAX)?);
     let text = Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(|_| {
@@ -558,7 +558,7 @@ fn read_password(path: &Path) -> Result<Zeroizing<String>, Failure> {
     Ok(Zeroizing::new(trimmed.to_string()))
 }
 
-fn port_of(parsed: &Parsed) -> Result<Option<u16>, Failure> {
+pub(super) fn port_of(parsed: &Parsed) -> Result<Option<u16>, Failure> {
     match parsed.value("port") {
         None => Ok(None),
         Some(text) => text
@@ -780,6 +780,28 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The object a word names: a name ending in `.azb` is the object, anything else is a set and
+/// means its newest backup.
+///
+/// # Errors
+///
+/// 64 for a word that is not a name, 66 for a set without a backup.
+pub(super) fn find_backup(cx: &Ctx<'_, '_>, drive: &dyn azul_storage::Drive, target: &str, what: &str) -> Result<String, Failure> {
+    if target.ends_with(".azb") {
+        return session::remote_key(cx.settings, target);
+    }
+    if !status::valid_set(target) {
+        return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
+    }
+    let base = set_base(cx.settings, &folder_of(cx.parsed)?, target)?;
+    retention::list_backups(drive, &base)
+        .map_err(|e| from_ops(&e, what))?
+        .into_iter()
+        .max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)))
+        .map(|c| c.key)
+        .ok_or_else(|| Failure::new(exit::NOT_FOUND, "not-found", format!("{what}: there is no backup of {target}")))
+}
+
 /// `azdrive backup verify <set|object>`
 ///
 /// # Errors
@@ -794,20 +816,7 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let secret = keys::load_secret(&secret_path)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
-    let key = if target.ends_with(".azb") {
-        session::remote_key(cx.settings, &target)?
-    } else {
-        if !status::valid_set(&target) {
-            return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
-        }
-        let base = set_base(cx.settings, &folder_of(cx.parsed)?, &target)?;
-        retention::list_backups(drive, &base)
-            .map_err(|e| from_ops(&e, "backup verify"))?
-            .into_iter()
-            .max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)))
-            .map(|c| c.key)
-            .ok_or_else(|| Failure::new(exit::NOT_FOUND, "not-found", format!("backup verify: there is no backup of {target}")))?
-    };
+    let key = find_backup(cx, drive, &target, "backup verify")?;
     let report = verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "backup verify"))?;
     if cx.settings.json {
         cx.print_json(&json!({ "ok": report.ok, "command": "backup verify", "report": report }))?;

@@ -1,0 +1,428 @@
+//! `restore db` through the program's own entry: backups made by `backup db` with pretend dump
+//! tools, then put back with pretend restore tools that keep what they were fed.
+
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use crate::tools_harness::{mode_of, Effect, Program, World};
+
+fn dump() -> Vec<u8> {
+    let mut data = Vec::new();
+    for row in 0..3000u32 {
+        data.extend_from_slice(format!("INSERT INTO orders VALUES ({row}, 'row {row}');\n").as_bytes());
+    }
+    data
+}
+
+fn tool(stdout: &[u8], version: &str) -> Program {
+    Program {
+        stdout: stdout.to_vec(),
+        version: version.to_string(),
+        ..Program::default()
+    }
+}
+
+/// A world with a login and a key pair, and pretend dump tools for every engine.
+fn world(name: &str) -> World {
+    let mut w = World::new(name);
+    w.keygen("backups");
+    w.program("pg_dump", tool(&dump(), "pg_dump (PostgreSQL) 16.4"));
+    w.program("mysqldump", tool(&dump(), "mysqldump  Ver 8.0.36"));
+    let rdb: Effect = Arc::new(|spec| {
+        let at = spec.args.iter().position(|a| a == "--rdb").unwrap();
+        fs::write(&spec.args[at + 1], b"REDIS0011 pretend snapshot").unwrap();
+    });
+    w.program("redis-cli", Program { effect: Some(rdb), ..tool(b"", "redis-cli 7.2.4") });
+    w
+}
+
+fn backup(w: &mut World, args: &[&str]) {
+    let mut all = vec!["backup", "db"];
+    all.extend_from_slice(args);
+    let out = w.run(&all, b"");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
+
+/// The restore tools of postgres: `psql` answers the question whether the database is there.
+fn pg_tools(w: &World, there: bool) {
+    w.program("psql", tool(if there { b"1\n" } else { b"" }, "psql (PostgreSQL) 16.4"));
+    w.program("createdb", tool(b"", "createdb (PostgreSQL) 16.4"));
+    w.program("pg_restore", tool(b"", "pg_restore (PostgreSQL) 16.4"));
+}
+
+fn started(w: &World) -> Vec<String> {
+    w.starts().iter().map(|s| format!("{} {}", s.program, s.args.join(" "))).collect()
+}
+
+fn restore(w: &mut World, args: &[&str]) -> crate::tools_harness::Out {
+    let mut all = vec!["restore", "db"];
+    all.extend_from_slice(args);
+    w.run(&all, b"")
+}
+
+#[cfg(unix)]
+fn private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn private(_path: &Path) {}
+
+#[test]
+fn a_postgres_backup_goes_into_a_new_database_through_pg_restore() {
+    let mut w = world("restore-pg");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, false);
+    let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "shop_restored"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("restore db: backups/postgres-shop/20261209T100000Z.pgdump.azb into postgres database shop_restored (") && out.stderr.contains("with pg_restore (PostgreSQL) 16.4)"),
+        "{}",
+        out.stderr
+    );
+    let starts: Vec<String> = started(&w).into_iter().skip(1).collect();
+    assert_eq!(
+        starts,
+        [
+            "psql --no-password --no-psqlrc --tuples-only --no-align --dbname=postgres --command=SELECT 1 FROM pg_database WHERE datname = 'shop_restored'",
+            "createdb --no-password shop_restored",
+            "pg_restore --no-owner --exit-on-error --no-password --dbname=shop_restored",
+        ]
+    );
+    let fed = w.fed();
+    assert_eq!(fed.len(), 1);
+    assert_eq!(fed[0].0.program, "pg_restore");
+    assert_eq!(fed[0].1, dump(), "the tool got exactly what pg_dump printed");
+}
+
+#[test]
+fn the_connection_flags_come_before_the_name_that_createdb_takes() {
+    let mut w = world("restore-pg-conn");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, false);
+    let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy", "--host", "db2", "--port", "5433", "--user", "admin"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let starts = started(&w);
+    assert!(starts.contains(&"createdb --no-password --host=db2 --port=5433 --username=admin copy".to_string()), "{starts:?}");
+    assert!(
+        starts.contains(&"pg_restore --no-owner --exit-on-error --no-password --dbname=copy --host=db2 --port=5433 --username=admin".to_string()),
+        "{starts:?}"
+    );
+}
+
+#[test]
+fn a_database_that_is_there_is_never_overwritten_by_accident() {
+    let mut w = world("restore-pg-exists");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, true);
+    let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "shop"]);
+    assert_eq!(out.code, 73, "{}", out.stderr);
+    assert!(out.stderr.contains("postgres database shop is there already. Nothing is overwritten"), "{}", out.stderr);
+    assert!(out.stderr.contains("--overwrite-confirm shop"), "{}", out.stderr);
+    assert!(w.fed().is_empty(), "nothing was given to a tool");
+    assert!(!started(&w).iter().any(|s| s.starts_with("createdb") || s.starts_with("pg_restore")), "{:?}", started(&w));
+
+    let wrong = restore(&mut w, &["postgres", "postgres-shop", "--to", "shop", "--overwrite-confirm", "sho"]);
+    assert_eq!(wrong.code, 64, "{}", wrong.stderr);
+    assert!(wrong.stderr.contains("typed in full"), "{}", wrong.stderr);
+
+    let confirmed = restore(&mut w, &["postgres", "postgres-shop", "--to", "shop", "--overwrite-confirm", "shop"]);
+    assert_eq!(confirmed.code, 0, "{}", confirmed.stderr);
+    let starts = started(&w);
+    assert!(
+        starts.contains(&"pg_restore --no-owner --exit-on-error --no-password --dbname=shop --clean --if-exists".to_string()),
+        "{starts:?}"
+    );
+    assert!(!starts.iter().any(|s| s.starts_with("createdb")), "a database that is there is not made again");
+    assert_eq!(w.fed().len(), 1);
+}
+
+#[test]
+fn only_the_owner_with_the_secret_key_restores_and_only_a_good_backup_is_used() {
+    let mut w = world("restore-keys");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, false);
+    let before = w.starts().len();
+    let secret = w.parts.vars.remove("AZDRIVE_SECRET_FILE").unwrap();
+    let none = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy"]);
+    assert_eq!(none.code, 78, "a backup host holds no secret key: {}", none.stderr);
+    assert!(none.stderr.contains("secret key"), "{}", none.stderr);
+    assert_eq!(w.starts().len(), before, "no tool was started");
+
+    w.set("AZDRIVE_SECRET_FILE", &secret);
+    let key = "backups/postgres-shop/20261209T100000Z.pgdump.azb";
+    let object = w.bucket.join(key);
+    let good = fs::read(&object).unwrap();
+    let mut bad = good.clone();
+    let middle = bad.len() / 2;
+    bad[middle] ^= 0x01;
+    fs::write(&object, &bad).unwrap();
+    let changed = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy"]);
+    assert_eq!(changed.code, 65, "{}", changed.stderr);
+    assert_eq!(w.starts().len(), before, "a backup that does not check out reaches no tool: {:?}", w.starts());
+    assert!(w.fed().is_empty());
+
+    fs::write(&object, &good).unwrap();
+    let missing = restore(&mut w, &["postgres", "nothing-here", "--to", "copy"]);
+    assert_eq!(missing.code, 66, "{}", missing.stderr);
+}
+
+#[test]
+fn the_arguments_are_checked_before_anything_starts() {
+    let mut w = world("restore-usage");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, false);
+    let before = w.starts().len();
+    let cases: &[(&[&str], &str)] = &[
+        (&["postgres"], "name the engine"),
+        (&["postgres", "postgres-shop"], "--to says where"),
+        (&["oracle", "postgres-shop", "--to", "x"], "not an engine"),
+        (&["mysql", "postgres-shop", "--to", "x"], "is a postgres backup, not a mysql backup"),
+        (&["postgres", "postgres-shop", "--to=-x"], "does not start with a dash"),
+        (&["postgres", "postgres-shop", "--to", "a b"], "space"),
+        (&["postgres", "postgres-shop", "--to", "1abc"], "does not start with a digit"),
+        (&["postgres", "postgres-shop", "--to", "x;drop"], "letters, digits"),
+        (&["mongodb", "postgres-shop", "--to", "x"], "is a postgres backup"),
+    ];
+    for (args, word) in cases {
+        let out = restore(&mut w, args);
+        assert_eq!(out.code, 64, "{args:?}: {}", out.stderr);
+        assert!(out.stderr.contains(word), "{args:?} should say {word:?}: {}", out.stderr);
+    }
+    assert!(w.fed().is_empty());
+    assert_eq!(started(&w).len(), before, "nothing was started: {:?}", started(&w));
+}
+
+#[test]
+fn a_tool_that_fails_is_reported_with_its_words_and_the_state_it_left() {
+    let mut w = world("restore-fail");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, false);
+    w.program(
+        "pg_restore",
+        Program {
+            code: 1,
+            stderr: "pg_restore: error: could not execute query: ERROR: role \"x\" does not exist".to_string(),
+            ..tool(b"", "pg_restore (PostgreSQL) 16.4")
+        },
+    );
+    let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy"]);
+    assert_eq!(out.code, 10, "{}", out.stderr);
+    assert!(out.stderr.contains("role \"x\" does not exist"), "{}", out.stderr);
+    assert!(out.stderr.contains("The postgres database copy that was made is left as it is"), "{}", out.stderr);
+
+    let mut w = world("restore-missing");
+    backup(&mut w, &["postgres", "shop"]);
+    w.program("psql", tool(b"", "psql 16"));
+    w.program("pg_restore", tool(b"", "pg_restore 16"));
+    let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy"]);
+    assert_eq!(out.code, 2, "createdb is not installed: {}", out.stderr);
+    assert!(out.stderr.contains("createdb is not installed"), "{}", out.stderr);
+}
+
+#[test]
+fn a_password_goes_in_a_private_file_for_every_tool_and_is_gone_afterwards() {
+    let mut w = world("restore-password");
+    backup(&mut w, &["postgres", "shop"]);
+    let seen: Arc<Mutex<Vec<(String, String, u32)>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    let effect: Effect = Arc::new(move |spec| {
+        if let Some((_, path)) = spec.env.iter().find(|(name, _)| name == "PGPASSFILE") {
+            let text = fs::read_to_string(path).unwrap();
+            sink.lock().unwrap().push((spec.program.clone(), text, mode_of(Path::new(path))));
+        }
+    });
+    for name in ["psql", "createdb", "pg_restore"] {
+        w.program(name, Program { effect: Some(effect.clone()), ..tool(b"", name) });
+    }
+    let pw = w.write("db.pw", b"s3cret-pw\n");
+    private(&pw);
+    let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy", "--user", "admin", "--password-file", &pw.display().to_string()]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>(), ["psql", "createdb", "pg_restore"]);
+    for (program, text, mode) in seen.iter() {
+        assert_eq!(text, "*:*:*:admin:s3cret-pw\n", "{program} read the password from the file");
+        assert_eq!(*mode, 0o600, "{program}");
+    }
+    for start in w.starts() {
+        assert!(start.args.iter().all(|a| !a.contains("s3cret-pw")), "{start:?}");
+    }
+    assert!(!out.out().contains("s3cret-pw") && !out.stderr.contains("s3cret-pw"));
+    assert!(fs::read_dir(w.path("state/tmp")).map(|d| d.count()).unwrap_or(0) == 0, "the folder with the password file is removed");
+}
+
+#[test]
+fn a_dry_run_says_what_would_be_started_and_starts_nothing() {
+    let mut w = world("restore-dry");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, false);
+    let before = w.starts().len();
+    let out = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy", "--dry-run"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let text = out.out();
+    assert!(text.contains("dry run, nothing is changed"), "{text}");
+    assert!(text.contains("backup     backups/postgres-shop/20261209T100000Z.pgdump.azb\n"), "{text}");
+    assert!(text.contains("into       postgres database copy\n"), "{text}");
+    assert!(text.contains("run        createdb --no-password copy\n"), "{text}");
+    assert!(text.contains("run        pg_restore --no-owner --exit-on-error --no-password --dbname=copy\n"), "{text}");
+    assert_eq!(w.starts().len(), before, "a dry run starts nothing");
+
+    let json = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy", "--dry-run", "--json"]).json();
+    assert_eq!((json["dry_run"].as_bool(), json["engine"].as_str()), (Some(true), Some("postgres")));
+    assert_eq!(json["steps"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn json_names_what_was_done() {
+    let mut w = world("restore-json");
+    backup(&mut w, &["postgres", "shop"]);
+    pg_tools(&w, false);
+    let v = restore(&mut w, &["postgres", "postgres-shop", "--to", "copy", "--json"]).json();
+    assert_eq!((v["ok"].as_bool(), v["engine"].as_str(), v["target"].as_str()), (Some(true), Some("postgres"), Some("copy")));
+    assert_eq!((v["created"].as_bool(), v["overwritten"].as_bool()), (Some(true), Some(false)));
+    assert_eq!(v["bytes"].as_u64(), Some(dump().len() as u64));
+    assert_eq!(v["tool"], "pg_restore (PostgreSQL) 16.4");
+}
+
+#[test]
+fn mysql_restores_into_one_database_and_ignores_the_statements_of_the_others() {
+    let mut w = world("restore-mysql");
+    backup(&mut w, &["mysql", "--all"]);
+    w.program("mysql", tool(b"", "mysql  Ver 8.0.36"));
+    let out = restore(&mut w, &["mysql", "mysql-all", "--to", "shop", "--host", "db", "--user", "root"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let starts: Vec<String> = started(&w).into_iter().filter(|s| s.starts_with("mysql ") && !s.ends_with("--version")).collect();
+    assert_eq!(
+        starts,
+        [
+            "mysql --host=db --user=root --batch --skip-column-names --execute=SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'shop'",
+            "mysql --host=db --user=root --execute=CREATE DATABASE `shop`",
+            "mysql --host=db --user=root --batch --one-database shop",
+        ]
+    );
+    assert_eq!(w.fed().len(), 1);
+    assert_eq!(w.fed()[0].1, dump());
+
+    w.program("mysql", tool(b"shop\n", "mysql  Ver 8.0.36"));
+    let there = restore(&mut w, &["mysql", "mysql-all", "--to", "shop"]);
+    assert_eq!(there.code, 73, "{}", there.stderr);
+    assert_eq!(w.fed().len(), 1, "nothing more was fed");
+}
+
+#[test]
+fn the_password_file_of_mysql_is_the_first_argument() {
+    let mut w = world("restore-mysql-pw");
+    backup(&mut w, &["mysql", "shop"]);
+    w.program("mysql", tool(b"", "mysql  Ver 8.0.36"));
+    let pw = w.write("db.pw", b"s3cret-pw\n");
+    private(&pw);
+    let out = restore(&mut w, &["mysql", "mysql-shop", "--to", "copy", "--password-file", &pw.display().to_string()]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    for start in w.starts().iter().filter(|s| s.program == "mysql" && s.args != ["--version"]) {
+        assert!(start.args[0].starts_with("--defaults-extra-file="), "{start:?}");
+        assert!(start.args.iter().all(|a| !a.contains("s3cret-pw")), "{start:?}");
+    }
+}
+
+fn sqlite_backup(w: &mut World, content: &'static [u8]) -> String {
+    let effect: Effect = Arc::new(move |spec| {
+        let command = spec.args.iter().find(|a| a.starts_with(".backup '")).unwrap();
+        let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
+        fs::write(path, content).unwrap();
+    });
+    w.program("sqlite3", Program { effect: Some(effect), ..tool(b"", "3.45.1") });
+    let db = w.write("app.db", b"the live file");
+    backup(w, &["sqlite", &db.display().to_string(), "--set", "app"]);
+    w.program("sqlite3", tool(b"ok\n", "3.45.1"));
+    "app".to_string()
+}
+
+#[test]
+fn a_sqlite_file_is_written_whole_checked_and_never_replaced_by_accident() {
+    let mut w = world("restore-sqlite");
+    let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages pretend pages");
+    let target = w.path("restored/app.db");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let to = target.display().to_string();
+    let out = restore(&mut w, &["sqlite", &set, "--to", &to]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(fs::read(&target).unwrap(), b"SQLite format 3\0 pretend pages pretend pages");
+    assert_eq!(mode_of(&target), 0o600);
+    assert!(out.stderr.contains("PRAGMA integrity_check says ok"), "{}", out.stderr);
+    assert!(started(&w).iter().any(|s| s == &format!("sqlite3 -readonly {to} PRAGMA integrity_check")), "{:?}", started(&w));
+
+    fs::write(&target, b"the file that was there").unwrap();
+    let refused = restore(&mut w, &["sqlite", &set, "--to", &to]);
+    assert_eq!(refused.code, 73, "{}", refused.stderr);
+    assert_eq!(fs::read(&target).unwrap(), b"the file that was there", "a file that is there stays as it is");
+    let dir = w.path("restored").display().to_string();
+    let folder = restore(&mut w, &["sqlite", &set, "--to", &dir]);
+    assert_eq!(folder.code, 64, "{}", folder.stderr);
+
+    let confirmed = restore(&mut w, &["sqlite", &set, "--to", &to, "--overwrite-confirm", &to]);
+    assert_eq!(confirmed.code, 0, "{}", confirmed.stderr);
+    assert_eq!(fs::read(&target).unwrap(), b"SQLite format 3\0 pretend pages pretend pages");
+    assert!(json_of(&mut w, &set, &to).get("overwritten").is_some());
+}
+
+fn json_of(w: &mut World, set: &str, to: &str) -> serde_json::Value {
+    restore(w, &["sqlite", set, "--to", to, "--overwrite-confirm", to, "--json"]).json()
+}
+
+#[test]
+fn a_restored_sqlite_file_that_is_not_whole_is_said_and_left_in_place() {
+    let mut w = world("restore-sqlite-bad");
+    let set = sqlite_backup(&mut w, b"SQLite format 3\0 pretend pages");
+    w.program("sqlite3", tool(b"*** in database main ***\nPage 2: never used\n", "3.45.1"));
+    let to = w.path("copy.db").display().to_string();
+    let out = restore(&mut w, &["sqlite", &set, "--to", &to]);
+    assert_eq!(out.code, 65, "{}", out.stderr);
+    assert!(out.stderr.contains("fails PRAGMA integrity_check"), "{}", out.stderr);
+    assert!(Path::new(&to).is_file(), "the file is left for the owner to look at");
+}
+
+#[test]
+fn sql_text_goes_into_a_new_sqlite_file_only() {
+    let mut w = world("restore-sqlite-sql");
+    w.program("sqlite3", tool(b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n", "3.45.1"));
+    let db = w.write("app.db", b"x");
+    backup(&mut w, &["sqlite", &db.display().to_string(), "--method", "dump"]);
+    w.program("sqlite3", tool(b"ok\n", "3.45.1"));
+    let to = w.path("new.db").display().to_string();
+    let out = restore(&mut w, &["sqlite", "sqlite-app", "--to", &to]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let fed = w.fed();
+    assert_eq!(fed.len(), 1);
+    assert_eq!(fed[0].0.args, ["-bail".to_string(), to.clone()]);
+    assert_eq!(fed[0].1, b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n");
+
+    fs::write(&to, b"exists").unwrap();
+    let there = restore(&mut w, &["sqlite", "sqlite-app", "--to", &to]);
+    assert_eq!(there.code, 73, "{}", there.stderr);
+    let confirmed = restore(&mut w, &["sqlite", "sqlite-app", "--to", &to, "--overwrite-confirm", &to]);
+    assert_eq!(confirmed.code, 64, "SQL is not poured into a file that is there: {}", confirmed.stderr);
+    assert!(confirmed.stderr.contains("new file only"), "{}", confirmed.stderr);
+    assert_eq!(w.fed().len(), 1);
+}
+
+#[test]
+fn a_redis_dump_is_written_as_a_file_and_mongodb_says_what_to_do() {
+    let mut w = world("restore-redis");
+    backup(&mut w, &["redis"]);
+    let to = w.path("dump.rdb").display().to_string();
+    let out = restore(&mut w, &["redis", "redis-server", "--to", &to]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(fs::read(&to).unwrap(), b"REDIS0011 pretend snapshot");
+    assert_eq!(restore(&mut w, &["redis", "redis-server", "--to", &to]).code, 73);
+
+    w.program("mongodump", tool(b"mongo archive bytes", "mongodump 100.9.4"));
+    backup(&mut w, &["mongodb", "shop"]);
+    let mongo = restore(&mut w, &["mongodb", "mongodb-shop", "--to", "shop"]);
+    assert_eq!(mongo.code, 64, "{}", mongo.stderr);
+    assert!(mongo.stderr.contains("azdrive get BACKUP - --secret-file FILE"), "{}", mongo.stderr);
+}

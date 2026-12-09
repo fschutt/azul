@@ -21,7 +21,7 @@ use crate::{
         self, perm,
         ping::Pinger,
         platform::{Os, Platform},
-        proc::{Captured, ExitInfo, ProcSpec, Runner, Running},
+        proc::{Captured, ExitInfo, Feeding, ProcSpec, Runner, Running},
         Io, Parts,
     },
     upload::{Handle, Opener},
@@ -82,6 +82,43 @@ pub struct Program {
 pub struct FakeRunner {
     pub table: Arc<Mutex<BTreeMap<String, Program>>>,
     pub calls: Arc<Mutex<Vec<ProcSpec>>>,
+    /// What each started program was fed on its standard input, in the order of the starts.
+    pub fed: Arc<Mutex<Vec<(ProcSpec, Bytes)>>>,
+}
+
+/// Bytes that a pretend program was given, shared with the test.
+pub type Bytes = Arc<Mutex<Vec<u8>>>;
+
+/// The standard input of a pretend program: it keeps what it is given.
+struct FedSink(Bytes);
+
+impl io::Write for FedSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct FakeFeeding {
+    sink: Option<Bytes>,
+    exit: ExitInfo,
+}
+
+impl Feeding for FakeFeeding {
+    fn take_stdin(&mut self) -> Box<dyn io::Write + Send> {
+        match self.sink.take() {
+            Some(sink) => Box::new(FedSink(sink)),
+            None => Box::new(io::sink()),
+        }
+    }
+
+    fn wait(&mut self) -> io::Result<ExitInfo> {
+        Ok(self.exit.clone())
+    }
 }
 
 struct FakeRunning {
@@ -126,6 +163,23 @@ impl Runner for FakeRunner {
         let code = program.code_for(spec);
         Ok(Box::new(FakeRunning {
             out: Some(Cursor::new(program.stdout)),
+            exit: ExitInfo {
+                code: Some(code),
+                stderr_tail: program.stderr,
+            },
+        }))
+    }
+
+    fn start_feeding(&self, spec: &ProcSpec) -> io::Result<Box<dyn Feeding>> {
+        let program = self.program(spec)?;
+        if let Some(effect) = &program.effect {
+            effect(spec);
+        }
+        let code = program.code_for(spec);
+        let sink: Bytes = Arc::default();
+        self.fed.lock().unwrap().push((spec.clone(), Arc::clone(&sink)));
+        Ok(Box::new(FakeFeeding {
+            sink: Some(sink),
             exit: ExitInfo {
                 code: Some(code),
                 stderr_tail: program.stderr,
@@ -224,6 +278,17 @@ pub struct World {
     pub runner: FakeRunner,
     pub pinger: FakePinger,
     pub clock: FixedClock,
+    /// The ports of this computer that answer.
+    pub ports: Arc<Mutex<Vec<u16>>>,
+}
+
+/// A network where the ports of the list answer.
+struct FakeNet(Arc<Mutex<Vec<u16>>>);
+
+impl tools::net::Net for FakeNet {
+    fn tcp_open(&self, _host: &str, port: u16, _timeout: std::time::Duration) -> bool {
+        self.0.lock().unwrap().contains(&port)
+    }
 }
 
 impl World {
@@ -239,6 +304,7 @@ impl World {
         fs::create_dir_all(dir.join("home")).unwrap();
         let runner = FakeRunner::default();
         let pinger = FakePinger::default();
+        let ports: Arc<Mutex<Vec<u16>>> = Arc::default();
         let clock = FixedClock::new(NOW);
         let mut parts = Parts {
             clock: Box::new(clock.clone()),
@@ -246,6 +312,7 @@ impl World {
             entropy: Box::new(Seeded::new(b"tools tests")),
             runner: Box::new(runner.clone()),
             pinger: Box::new(pinger.clone()),
+            net: Box::new(FakeNet(Arc::clone(&ports))),
             platform: Platform {
                 os: Os::Linux,
                 root_dir: dir.join("root"),
@@ -263,6 +330,7 @@ impl World {
             runner,
             pinger,
             clock,
+            ports,
         }
     }
 
@@ -313,6 +381,11 @@ impl World {
     /// The starts of the pretend runner so far, without the version probes.
     pub fn starts(&self) -> Vec<ProcSpec> {
         self.runner.calls.lock().unwrap().iter().filter(|s| s.args != ["--version"]).cloned().collect()
+    }
+
+    /// The programs that were fed on their standard input, with what they were fed.
+    pub fn fed(&self) -> Vec<(ProcSpec, Vec<u8>)> {
+        self.runner.fed.lock().unwrap().iter().map(|(spec, sink)| (spec.clone(), sink.lock().unwrap().clone())).collect()
     }
 
     /// The pings sent so far.

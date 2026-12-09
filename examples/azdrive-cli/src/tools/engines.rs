@@ -110,13 +110,13 @@ pub fn engine_list() -> String {
     ENGINES.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
 }
 
-fn refuse(what: &str, why: &str) -> Failure {
+pub(super) fn refuse(what: &str, why: &str) -> Failure {
     Failure::new(exit::USAGE, "bad-argument", format!("{what}: {why}"))
 }
 
 /// A name that goes into an argument: not empty, not long, no control character, no leading `-`,
 /// no space, no `@` (a URI with a user and a password).
-fn plain_name(what: &str, value: &str) -> Result<(), Failure> {
+pub(super) fn plain_name(what: &str, value: &str) -> Result<(), Failure> {
     if value.is_empty() || value.chars().count() > NAME_CHARS_MAX {
         return Err(refuse(what, &format!("it is at most {NAME_CHARS_MAX} characters and not empty")));
     }
@@ -150,26 +150,26 @@ fn check_extra(extra: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
-fn port_text(port: Option<u16>) -> Option<String> {
+pub(super) fn port_text(port: Option<u16>) -> Option<String> {
     port.map(|p| p.to_string())
 }
 
-fn secret_file(dir: &Path, name: &str, text: String) -> SecretFile {
+pub(super) fn secret_file(dir: &Path, name: &str, text: String) -> SecretFile {
     SecretFile {
         path: dir.join(name),
         bytes: Zeroizing::new(text.into_bytes()),
     }
 }
 
-fn path_text(path: &Path) -> String {
+pub(super) fn path_text(path: &Path) -> String {
     path.display().to_string()
 }
 
-fn quoted_ini(value: &str) -> String {
+pub(super) fn quoted_ini(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn pgpass_escape(value: &str) -> String {
+pub(super) fn pgpass_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace(':', "\\:")
 }
 

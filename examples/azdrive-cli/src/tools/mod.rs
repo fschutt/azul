@@ -13,7 +13,10 @@
 //! | [`keys`] | the key files and `keygen` |
 //! | [`files`] | `put`, `get`, `ls`, `rm` |
 //! | [`backup`] | `backup db`, `backup command`, `backup list`, `backup prune`, `backup verify`, `backup run` |
+//! | [`detect`], [`net`] | `backup detect`: what database tools, services and containers this computer has |
 //! | [`engines`] | the database engines: the dump tool of each and how it is started |
+//! | [`restore`], [`restore_plan`] | `restore db`: the restore tool of each engine, and the rule that nothing is overwritten |
+//! | [`snippets`] | the snippets for containers that `hook print` prints |
 //! | [`proc`], [`ping`], [`status`] | starting programs, the monitoring ping, the status files of a run |
 //! | [`hook`], [`schedule`], [`units`], [`platform`] | `hook install`, `hook status`, `hook uninstall`, `hook print`: the schedule, the text of the units and cron lines, and this computer |
 //! | [`login`] | `login`, `logout`, `whoami` |
@@ -41,6 +44,7 @@ pub mod args;
 pub mod backup;
 pub mod completions;
 pub mod config;
+pub mod detect;
 pub mod engines;
 pub mod exit;
 pub mod files;
@@ -49,10 +53,13 @@ pub mod hook;
 pub mod keys;
 pub mod login;
 pub mod man;
+pub mod net;
 pub mod perm;
 pub mod ping;
 pub mod platform;
 pub mod proc;
+pub mod restore;
+pub mod restore_plan;
 pub mod schedule;
 pub mod session;
 pub mod snippets;
@@ -75,6 +82,8 @@ pub struct Parts {
     pub runner: Box<dyn proc::Runner>,
     /// Calls the monitoring URL.
     pub pinger: Box<dyn ping::Pinger>,
+    /// Asks whether a port of this computer answers.
+    pub net: Box<dyn net::Net>,
     /// This computer: its system, this program, the root of its files.
     pub platform: platform::Platform,
     /// The variables of the environment this program reads.
@@ -111,6 +120,7 @@ impl Parts {
             entropy: Box::new(OsEntropy),
             runner: Box::new(runner),
             pinger: Box::new(ping::UreqPinger::new()),
+            net: Box::new(net::SystemNet),
             platform: platform::Platform::system(),
             vars,
             host,
@@ -180,6 +190,8 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("backup list", backup::list),
     ("backup prune", backup::prune),
     ("backup verify", backup::verify),
+    ("backup detect", detect::run),
+    ("restore db", restore::db),
     ("backup run", backup::run_job),
     ("hook install", hook::install),
     ("hook status", hook::status),

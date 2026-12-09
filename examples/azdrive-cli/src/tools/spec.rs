@@ -509,6 +509,106 @@ Opening needs the secret key, so run it on the computer that holds it. Nothing i
         examples: &["azdrive backup verify postgres-shop --secret-file backups.key"],
     },
     CommandSpec {
+        name: "restore db",
+        summary: "put a database backup into a new database or file",
+        usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME]",
+        details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
+engine: pg_restore for postgres, mysql for mysql and mariadb, sqlite3 for an SQL dump of sqlite. A \
+sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
+a set name for its newest backup.\n\n\
+The backup is read and checked first (every chunk opened, the SHA-256 compared). Nothing reaches a \
+database from a backup that does not check out.\n\n\
+Nothing is overwritten. A database or file that is there is refused with exit 73. To restore into it \
+anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes \
+into a new database or new file only. A database this command made is left as it is when the tool \
+fails, and the message says so.\n\n\
+Restoring needs the secret key, which belongs on the owner's computer, not on the backup host. A \
+mysql dump of every database is restored with --one-database, so only the statements of the \
+database named by --to are applied. The restore of mongodb is not in this version: read the backup \
+with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archive.",
+        flags: &[
+            FlagSpec {
+                long: "to",
+                short: None,
+                value: Some("NAME|PATH"),
+                help: "where it goes: a new database (postgres, mysql), or the path of a new file (sqlite, redis)",
+            },
+            FlagSpec {
+                long: "overwrite-confirm",
+                short: None,
+                value: Some("NAME"),
+                help: "restore into a target that is there. Must be the --to text, typed in full",
+            },
+            FlagSpec {
+                long: "secret-file",
+                short: None,
+                value: Some("FILE"),
+                help: "the secret key that opens the backup (a file written by azdrive keygen)",
+            },
+            FlagSpec {
+                long: "host",
+                short: None,
+                value: Some("HOST"),
+                help: "the database server; default what the tool and its environment say",
+            },
+            FlagSpec {
+                long: "port",
+                short: None,
+                value: Some("PORT"),
+                help: "the port of the database server",
+            },
+            FlagSpec {
+                long: "user",
+                short: None,
+                value: Some("USER"),
+                help: "the database user",
+            },
+            FlagSpec {
+                long: "password-file",
+                short: None,
+                value: Some("FILE"),
+                help: "a file (mode 0600) with the password of the user; it is never an argument",
+            },
+            FlagSpec {
+                long: "folder",
+                short: None,
+                value: Some("DIR"),
+                help: "the remote folder of all backups; default backups",
+            },
+            FlagSpec {
+                long: "dry-run",
+                short: None,
+                value: None,
+                help: "print what would be started and change nothing",
+            },
+        ],
+        examples: &[
+            "azdrive restore db postgres postgres-shop --to shop_restored --secret-file backups.key",
+            "azdrive restore db sqlite backups/app/20261209T031500Z.sqlite.azb --to /var/lib/app/app.db --secret-file backups.key",
+            "azdrive restore db mysql mysql-shop --to shop --overwrite-confirm shop --secret-file backups.key",
+        ],
+    },
+    CommandSpec {
+        name: "backup detect",
+        summary: "show the databases of this computer and the lines that back them up",
+        usage: "backup detect [--scan DIR]",
+        details: "Looks at what this computer has and changes nothing: the dump tools on the search \
+path (pg_dump, mysqldump, mariadb-dump, sqlite3, mongodump, redis-cli), the running services of \
+systemd, the containers of docker and podman that run a database image, and whether the default \
+port of each engine answers on 127.0.0.1 (one connect, nothing sent). For each engine it prints the \
+azdrive backup db line and the azdrive hook install line that would back it up. A word in capitals \
+in a line is yours to replace.\n\n\
+--scan DIR also looks at the first bytes of the files below DIR to find SQLite databases. It does not \
+follow links and stops after 200000 files.",
+        flags: &[FlagSpec {
+            long: "scan",
+            short: None,
+            value: Some("DIR"),
+            help: "also look for SQLite files below this folder",
+        }],
+        examples: &["azdrive backup detect", "azdrive backup detect --scan /var/lib --json"],
+    },
+    CommandSpec {
         name: "backup run",
         summary: "run a saved backup job",
         usage: "backup run <job>",
@@ -815,7 +915,7 @@ pub static GROUPS: &[(&str, &[&str])] = &[
     ("Files and streams", &["put", "get", "ls", "rm"]),
     (
         "Backups",
-        &["backup db", "backup command", "backup list", "backup prune", "backup verify", "backup run"],
+        &["backup db", "backup command", "backup list", "backup prune", "backup verify", "backup run", "backup detect", "restore db"],
     ),
     ("Schedules", &["hook install", "hook status", "hook uninstall", "hook print"]),
     ("Login and keys", &["login", "logout", "whoami", "keygen"]),

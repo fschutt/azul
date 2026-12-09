@@ -50,6 +50,8 @@ mod testdir;
 #[cfg(test)]
 mod tools_backup_tests;
 #[cfg(test)]
+mod tools_detect_tests;
+#[cfg(test)]
 mod tools_engine_tests;
 #[cfg(test)]
 mod tools_files_tests;
@@ -61,6 +63,8 @@ mod tools_hook_tests;
 mod tools_snippet_tests;
 #[cfg(test)]
 mod tools_login_tests;
+#[cfg(test)]
+mod tools_restore_tests;
 #[cfg(test)]
 mod tools_spec_tests;
 #[cfg(test)]

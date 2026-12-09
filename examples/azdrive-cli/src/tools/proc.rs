@@ -8,9 +8,9 @@
 //! running when the reader is dropped is stopped.
 
 use std::{
-    io::{self, Read},
+    io::{self, Read, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex},
     thread::JoinHandle,
 };
@@ -85,6 +85,18 @@ pub trait Running {
     fn wait(&mut self) -> io::Result<ExitInfo>;
 }
 
+/// A child whose standard input the caller writes: a restore tool that reads the dump.
+pub trait Feeding {
+    /// The standard input. Taken once. Dropping it ends the input, and the tool then ends.
+    fn take_stdin(&mut self) -> Box<dyn Write + Send>;
+    /// Waits for the end of the child. Call it after the standard input is dropped.
+    ///
+    /// # Errors
+    ///
+    /// A read error of the system.
+    fn wait(&mut self) -> io::Result<ExitInfo>;
+}
+
 /// Starts programs.
 pub trait Runner {
     /// Starts the program with standard input closed and standard output piped.
@@ -93,6 +105,13 @@ pub trait Runner {
     ///
     /// `NotFound` when the program is not there, `PermissionDenied` when it cannot be run.
     fn start(&self, spec: &ProcSpec) -> io::Result<Box<dyn Running>>;
+
+    /// Starts the program with standard input piped to the caller and standard output thrown away.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::start`].
+    fn start_feeding(&self, spec: &ProcSpec) -> io::Result<Box<dyn Feeding>>;
 
     /// Runs the program to its end and keeps the first [`CAPTURE_MAX`] bytes of its output.
     ///
@@ -227,6 +246,62 @@ impl Drop for SystemChild {
     }
 }
 
+struct SystemFeeding {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    tail: Arc<Mutex<Vec<u8>>>,
+    drain: Option<JoinHandle<()>>,
+}
+
+impl Feeding for SystemFeeding {
+    fn take_stdin(&mut self) -> Box<dyn Write + Send> {
+        match self.stdin.take() {
+            Some(stdin) => Box::new(stdin),
+            None => Box::new(io::sink()),
+        }
+    }
+
+    fn wait(&mut self) -> io::Result<ExitInfo> {
+        // The input is closed here too, so a tool that waits for the end of it can end.
+        self.stdin = None;
+        let status = self.child.wait()?;
+        if let Some(drain) = self.drain.take() {
+            let _ = drain.join();
+        }
+        let tail = self.tail.lock().map(|t| clean(&t)).unwrap_or_default();
+        Ok(ExitInfo {
+            code: status.code(),
+            stderr_tail: tail,
+        })
+    }
+}
+
+impl Drop for SystemFeeding {
+    fn drop(&mut self) {
+        self.stdin = None;
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Keeps the tail of a standard error in the background, so a full pipe never stops the child.
+fn drain_stderr(child: &mut Child, tail: &Arc<Mutex<Vec<u8>>>) -> Option<JoinHandle<()>> {
+    child.stderr.take().map(|mut stderr| {
+        let tail = Arc::clone(tail);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                keep_tail(&tail, buf.get(..n).unwrap_or(&[]));
+            }
+        })
+    })
+}
+
 impl SystemRunner {
     fn command(&self, spec: &ProcSpec) -> Command {
         let mut command = Command::new(&spec.program);
@@ -246,21 +321,25 @@ impl Runner for SystemRunner {
         let mut child = command.spawn()?;
         let stdout: Option<Box<dyn Read + Send>> = child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
         let tail = Arc::new(Mutex::new(Vec::new()));
-        let drain = child.stderr.take().map(|mut stderr| {
-            let tail = Arc::clone(&tail);
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = stderr.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    keep_tail(&tail, buf.get(..n).unwrap_or(&[]));
-                }
-            })
-        });
+        let drain = drain_stderr(&mut child, &tail);
         Ok(Box::new(SystemChild {
             child,
             stdout,
+            tail,
+            drain,
+        }))
+    }
+
+    fn start_feeding(&self, spec: &ProcSpec) -> io::Result<Box<dyn Feeding>> {
+        let mut command = self.command(spec);
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take();
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let drain = drain_stderr(&mut child, &tail);
+        Ok(Box::new(SystemFeeding {
+            child,
+            stdin,
             tail,
             drain,
         }))
