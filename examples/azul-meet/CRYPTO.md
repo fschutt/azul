@@ -379,9 +379,9 @@ was decided for version 2 and is written down here.
 |---|---|
 | a sealed field (a sealed name, a sealed copy) | 4,096 characters (was 1,024) |
 | members in a room | 100 (was 50), a setting |
-| body of a member record, an admission, an announcement | 32 KiB |
-| body of a message request | 32 KiB |
-| body of a key upload | 1 MiB (was 32 KiB) |
+| body of a member record, an admission, an announcement | 32 KiB (was 4 KiB) |
+| body of a message request | 32 KiB (was 16 KiB) |
+| body of a key upload | 1 MiB (was 64 KiB) |
 | the identity secret in the keyring | 94 bytes, unchanged |
 
 A key upload holds one envelope for each member, about 2,570 bytes each with the recipient and the
@@ -403,6 +403,8 @@ The chat's wire version is 6 (`chatroom::WIRE_VERSION_V2`), and the iroh protoco
 setting `REQUIRE_KEM` makes the service refuse a record that has no `kem` with 426
 `upgrade_required`. A device of version 2 reads records of version 1 as known members that it does
 not seal to, so an old room still opens its history. A device of version 1 does not read version 2.
+A device of version 2 that meets a service from before suite 3 (it answers `invalid_dh`) stops with a
+notice that the service is too old. It does not ask again.
 
 ### What replaced what
 

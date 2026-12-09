@@ -18,3 +18,4 @@ azmeet-request-too-large = A request of { $size } bytes would be larger than the
 azmeet-request-too-large-service = The meeting server refused the request as too large. It accepts { $limit } bytes.
 azmeet-room-too-many-members = This room has { $members } members. The meeting server allows { $limit }, so no new room key can be made.
 azmeet-room-full-limit = This room is full. The meeting server allows { $limit } members.
+azmeet-service-too-old = This meeting server is older than this app and cannot hold its keys. Ask whoever runs it to update it.

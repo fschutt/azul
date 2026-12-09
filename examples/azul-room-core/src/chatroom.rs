@@ -1646,6 +1646,10 @@ impl ChatRoom {
             (403, "bad_proof") => self.close(changes, Text::key("azmeet-link-wrong-room")),
             (409, "not_encrypted") => self.close(changes, Text::key("azmeet-room-not-encrypted")),
             (409, "room_full") => self.close(changes, refused_error(status, error)),
+            // A service from before suite 3 asks for a `dh` and knows no `kem`: it cannot hold this
+            // device's keys, and asking again would not change that. Only a device of version 2
+            // sends no `dh`, so only it gets this answer.
+            (400, "invalid_dh") => self.close(changes, Text::key("azmeet-service-too-old")),
             (401, "stale_request") | (409, "stale_record") => {
                 // The clock was corrected from the answer's time: again, with a newer record.
                 self.last_record_ts = self.last_record_ts.max(self.server_now(now_ms));

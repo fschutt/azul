@@ -23,10 +23,23 @@ use std::path::{Path, PathBuf};
 
 use azul_srcgate::{Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
-const ROOTS: &[Root] = &[Root {
-    dir: "examples",
-    min_files: 500,
-}];
+/// The programs that use `azul-room-core`: the crate, AzMeet and AzCalendar (which includes `invite.rs`
+/// by path). Other crates have their own `seal_key` and are not read. A program that starts to use
+/// `azul-room-core` is added here: the second test fails until it is.
+const ROOTS: &[Root] = &[
+    Root {
+        dir: "examples/azul-room-core",
+        min_files: 10,
+    },
+    Root {
+        dir: "examples/azul-meet",
+        min_files: 40,
+    },
+    Root {
+        dir: "examples/azul-calendar",
+        min_files: 20,
+    },
+];
 
 const IDENTITY_V1: &str = "azmeet-identity-v1-made";
 const SEALER_V1: &str = "azmeet-room-key-v1-sealer-called";
@@ -126,6 +139,55 @@ fn gate(roots: &'static [Root], allowed: &'static [Allow]) -> Gate<'static> {
 #[test]
 fn no_shipped_code_makes_an_azmeet_identity_or_a_sealed_room_key_of_version_1() {
     gate(ROOTS, ALLOWED).run();
+}
+
+/// The manifests below `examples` that name `azul-room-core` on a line that is no comment.
+fn users_of_room_core(base: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(dirs) = std::fs::read_dir(base.join("examples")) else {
+        return found;
+    };
+    for dir in dirs.flatten() {
+        let Ok(text) = std::fs::read_to_string(dir.path().join("Cargo.toml")) else {
+            continue;
+        };
+        let names_it = text.lines().any(|line| {
+            let line = line.trim_start();
+            !line.starts_with('#') && line.contains("azul-room-core")
+        });
+        if names_it {
+            found.push(format!("examples/{}", dir.file_name().to_string_lossy()));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn every_program_that_depends_on_azul_room_core_is_read_by_this_gate() {
+    let users = users_of_room_core(&azul_srcgate::workspace());
+    assert!(users.len() >= 2, "AzMeet and the crate itself at least: {users:?}");
+    for user in &users {
+        assert!(
+            ROOTS.iter().any(|root| root.dir == user.as_str()),
+            "{user} depends on azul-room-core and is not a root of `azmeet_v1_gate`: add it to ROOTS"
+        );
+    }
+}
+
+/// A manifest that names the crate is found, a comment is not, and a tree without one has none.
+#[test]
+fn a_planted_dependent_is_found_and_a_comment_that_names_the_crate_is_not() {
+    let base = base_with(
+        "users",
+        &[
+            ("examples/uses/Cargo.toml", "[dependencies]\nazul-room-core = { path = \"../azul-room-core\" }\n"),
+            ("examples/mentions/Cargo.toml", "[dependencies]\n# azul-room-core is not used here\nserde = \"1\"\n"),
+            ("examples/other/Cargo.toml", "[dependencies]\nserde = \"1\"\n"),
+        ],
+    );
+    assert_eq!(users_of_room_core(&base), vec!["examples/uses".to_string()]);
+    let _ = std::fs::remove_dir_all(base);
 }
 
 /// A tree on disk below a fresh base: (path below the base, text).

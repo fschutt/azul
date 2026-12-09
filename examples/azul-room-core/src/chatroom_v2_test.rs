@@ -48,6 +48,8 @@ struct Service {
     enforce: ServiceLimits,
     /// Refuse a record of version 1 (the setting `REQUIRE_KEM`).
     require_kem: bool,
+    /// A service from before suite 3: it asks for a `dh` and knows no `kem`.
+    before_suite_3: bool,
 }
 
 impl Service {
@@ -65,6 +67,7 @@ impl Service {
             advertised: None,
             enforce: ServiceLimits::default(),
             require_kem: true,
+            before_suite_3: false,
         }
     }
 
@@ -113,6 +116,9 @@ impl Service {
         let kem = text_of(body, "kem").unwrap_or_default();
         let sig_pk = text_of(body, "sig_pk").unwrap_or_default();
         let dh = text_of(body, "dh").unwrap_or_default();
+        if self.before_suite_3 && dh.is_empty() {
+            return reply(400, json!({ "error": "invalid_dh", "message": "dh is an X25519 public key: 64 hex digits" }));
+        }
         let sealed_name = text_of(body, "sealed_name");
         let name = text_of(body, "name");
         let ts = body["ts"].as_u64().unwrap();
@@ -786,4 +792,17 @@ fn the_limits_of_a_service_are_the_defaults_until_its_room_view_names_others() {
     assert_eq!(ada.room.limits.key_body_bytes, 2_000_000);
     assert_eq!(ada.room.limits.body_bytes, ServiceLimits::default().body_bytes, "0 is no limit");
     assert_eq!(ada.room.limits.message_body_bytes, ServiceLimits::default().message_body_bytes);
+}
+
+#[test]
+fn a_service_from_before_suite_3_closes_the_room_with_a_notice_that_says_it_is_too_old() {
+    let (id, invite) = room();
+    let mut s = Service::new(&id, &invite);
+    s.before_suite_3 = true;
+    let mut ada = device(1, "Ada", &id, Some(invite.clone()));
+    ada.room.join();
+    let refused = settle(&mut ada, &mut s);
+    assert_eq!(ada.room.state, Membership::Closed, "asking again would not change it");
+    assert_eq!(refused.problem.expect("a notice").keys(), vec!["azmeet-service-too-old"]);
+    assert!(s.rows.is_empty());
 }

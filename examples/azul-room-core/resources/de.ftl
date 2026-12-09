@@ -18,3 +18,4 @@ azmeet-request-too-large = Eine Anfrage mit { $size } Byte wäre größer als de
 azmeet-request-too-large-service = Der Besprechungsserver hat die Anfrage als zu groß abgelehnt. Er nimmt { $limit } Byte an.
 azmeet-room-too-many-members = Dieser Raum hat { $members } Mitglieder. Der Besprechungsserver erlaubt { $limit }, daher kann kein neuer Raumschlüssel erstellt werden.
 azmeet-room-full-limit = Dieser Raum ist voll. Der Besprechungsserver erlaubt { $limit } Mitglieder.
+azmeet-service-too-old = Dieser Besprechungsserver ist älter als diese App und kann ihre Schlüssel nicht speichern. Bitte den Betreiber, ihn zu aktualisieren.
