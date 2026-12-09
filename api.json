@@ -150330,7 +150330,7 @@
                     },
                     "CodeViewLine": {
                         "doc": [
-                            "Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`)."
+                            "Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`), and a gutter `mark`."
                         ],
                         "external": "azul_layout::widgets::code_view::CodeViewLine",
                         "custom_impls": [
@@ -150353,6 +150353,12 @@
                                     "type": "CodeViewSpanVec",
                                     "doc": [
                                         "The coloured runs."
+                                    ]
+                                },
+                                "mark": {
+                                    "type": "CodeViewMark",
+                                    "doc": [
+                                        "The mark in the line's gutter (default: none)."
                                     ]
                                 }
                             }
@@ -150422,6 +150428,99 @@
                                 "fn_body": "azul_layout::widgets::code_view::CodeViewLine::empty()"
                             }
                         },
+                        "functions": {
+                            "set_mark": {
+                                "doc": [
+                                    "Sets the mark in the line's gutter."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "refmut"
+                                    },
+                                    {
+                                        "mark": "CodeViewMark"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "mark": [
+                                        "The mark (`CodeViewMark::Error`, `Warning`, `Info`, `Hint`, or `None` for no mark)."
+                                    ]
+                                },
+                                "fn_body": "object.set_mark(mark)"
+                            },
+                            "with_mark": {
+                                "doc": [
+                                    "Builder method for `set_mark`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "mark": "CodeViewMark"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "mark": [
+                                        "The mark in the line's gutter."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "CodeViewLine",
+                                    "doc": [
+                                        "The line with the mark set."
+                                    ]
+                                },
+                                "fn_body": "object.with_mark(mark)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "CodeViewMark": {
+                        "doc": [
+                            "A mark in a line's gutter: how bad the problem is that a compiler or a linter found in the line. The gutter draws a bar in the mark's colour at the left edge of the line number."
+                        ],
+                        "external": "azul_layout::widgets::code_view::CodeViewMark",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No mark."
+                                    ]
+                                },
+                                "Hint": {
+                                    "doc": [
+                                        "A hint (the faintest bar)."
+                                    ]
+                                },
+                                "Info": {
+                                    "doc": [
+                                        "A note."
+                                    ]
+                                },
+                                "Warning": {
+                                    "doc": [
+                                        "A warning."
+                                    ]
+                                },
+                                "Error": {
+                                    "doc": [
+                                        "An error."
+                                    ]
+                                }
+                            }
+                        ],
                         "repr": "C"
                     },
                     "CodeViewSpan": {

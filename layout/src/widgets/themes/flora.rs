@@ -11194,6 +11194,14 @@ const CODE_VIEW_INKS: [(ColorU, ColorU); crate::widgets::code_view::CODE_TOKEN_K
     (ColorU::new(242, 139, 130, 255), ColorU::new(242, 139, 130, 255)),
 ];
 
+/// The ink of the gutter marks (day, night): hint, note, warning, error, in the code view's warm palette.
+static CODE_VIEW_MARKS: [(ColorU, ColorU); 4] = [
+    (ColorU::new(150, 144, 126, 255), ColorU::new(140, 140, 140, 255)),
+    (ColorU::new(138, 180, 248, 255), ColorU::new(138, 180, 248, 255)),
+    (ColorU::new(226, 184, 99, 255), ColorU::new(226, 184, 99, 255)),
+    (ColorU::new(242, 139, 130, 255), ColorU::new(242, 139, 130, 255)),
+];
+
 /// Flora's code-view look.
 #[must_use]
 pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
@@ -11220,6 +11228,7 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
         selection: decl::themed_fill(ColorU::new(86, 76, 58, 255), ColorU::new(66, 66, 76, 255)).to_vec(),
         caret: decl::themed_fill(CODE_VIEW_FG.0, CODE_VIEW_FG.1).to_vec(),
         bracket,
+        marks: CODE_VIEW_MARKS.map(|(day, night)| decl::themed_fill(day, night).to_vec()),
         track: decl::themed_fill(ColorU::new(40, 38, 33, 255), ColorU::new(28, 28, 28, 255)).to_vec(),
         thumb,
         tokens: CODE_VIEW_INKS

@@ -531,6 +531,7 @@ pub(crate) static API_MODULES: &[(&str, &str)] = &[
     ("CodeViewEvent", "widgets"),
     ("CodeViewEventKind", "widgets"),
     ("CodeViewLine", "widgets"),
+    ("CodeViewMark", "widgets"),
     ("CodeViewOnEvent", "widgets"),
     ("CodeViewOnEventCallback", "dom"),
     ("CodeViewOnEventCallbackType", "callbacks"),

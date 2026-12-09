@@ -7305,6 +7305,14 @@ const CODE_VIEW_INKS: [(ColorU, ColorU); crate::widgets::code_view::CODE_TOKEN_K
     (ColorU::new(205, 49, 49, 255), ColorU::new(244, 71, 71, 255)),
 ];
 
+/// The ink of the gutter marks (day, night): hint, note, warning, error (VS Code's problem colours).
+static CODE_VIEW_MARKS: [(ColorU, ColorU); 4] = [
+    (ColorU::new(107, 107, 107, 255), ColorU::new(133, 133, 133, 255)),
+    (ColorU::new(26, 133, 255, 255), ColorU::new(55, 148, 255, 255)),
+    (ColorU::new(191, 136, 3, 255), ColorU::new(204, 167, 0, 255)),
+    (ColorU::new(205, 49, 49, 255), ColorU::new(244, 71, 71, 255)),
+];
+
 /// Flat's code-view look.
 #[must_use]
 pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
@@ -7331,6 +7339,7 @@ pub(crate) fn code_view_look() -> crate::widgets::code_view::CodeViewLook {
         selection: decl::themed_fill(TILE_SELECTED_LIGHT, TILE_SELECTED_DARK).to_vec(),
         caret: decl::themed_fill(LIGHT_INK, DARK_INK).to_vec(),
         bracket,
+        marks: CODE_VIEW_MARKS.map(|(day, night)| decl::themed_fill(day, night).to_vec()),
         track: decl::themed_fill(LIGHT_SUR, DARK_SUR).to_vec(),
         thumb,
         tokens: CODE_VIEW_INKS

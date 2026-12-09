@@ -850,6 +850,41 @@ fn the_view_builds_its_lines_with_the_kind_classes_and_the_caret() {
     assert!(tc::find(lines[1], CURRENT_LINE_CLASS_NAME).is_some() || tc::has_class(lines[1], CURRENT_LINE_CLASS_NAME));
 }
 
+/// Line 1 carries an error mark, line 2 a warning, the others none.
+extern "C" fn marked_line(_data: RefAny, line: u32) -> CodeViewLine {
+    let mark = match line {
+        1 => CodeViewMark::Error,
+        2 => CodeViewMark::Warning,
+        _ => CodeViewMark::None,
+    };
+    CodeViewLine::create_plain(AzString::from(format!("line {line}"))).with_mark(mark)
+}
+
+#[test]
+fn a_marked_line_has_a_bar_in_its_gutter_and_an_unmarked_one_has_none() {
+    for theme in [UiTheme::Flat, UiTheme::Flora] {
+        let cv = CodeView::create(4)
+            .with_viewport(600.0, 400.0)
+            .with_theme(theme)
+            .with_data_source(RefAny::new(0u8), marked_line as CodeViewDataSourceCallbackType);
+        let dom = lines_dom(resolve(cv));
+        let lines = tc::find_all(&dom, LINE_CLASS_NAME);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(tc::find_all(&dom, MARK_CLASS_NAME).len(), 2, "two marked lines, two bars");
+        assert!(tc::find(lines[0], MARK_CLASS_NAME).is_none(), "an unmarked line has no bar");
+        assert!(tc::find(lines[1], MARK_CLASS_NAME).is_some(), "the error's bar");
+        assert!(tc::find(lines[2], MARK_CLASS_NAME).is_some(), "the warning's bar");
+        assert!(tc::find(lines[3], MARK_CLASS_NAME).is_none());
+        assert_eq!(text_of(lines[1]), "2line 1", "the bar adds no text to the number");
+    }
+    assert_eq!(CodeViewMark::None.slot(), None);
+    assert_eq!(
+        [CodeViewMark::Hint, CodeViewMark::Info, CodeViewMark::Warning, CodeViewMark::Error].map(CodeViewMark::slot),
+        [Some(0), Some(1), Some(2), Some(3)]
+    );
+    assert!(CodeViewMark::Error > CodeViewMark::Warning, "the worse mark is the greater");
+}
+
 #[test]
 fn the_scroll_bar_says_how_far_the_view_is_scrolled() {
     // A scroll bar without its value is announced as "slider" and never how far along it is.

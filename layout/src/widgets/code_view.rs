@@ -395,7 +395,38 @@ impl_vec_debug!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_mut!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_partialeq!(CodeViewSpan, CodeViewSpanVec);
 
-/// Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`).
+/// A mark in a line's gutter: how bad the problem is that a compiler or a linter found in the line. The gutter draws a bar in the mark's colour at the left edge of the line number.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum CodeViewMark {
+    /// No mark.
+    #[default]
+    None,
+    /// A hint (the faintest bar).
+    Hint,
+    /// A note.
+    Info,
+    /// A warning.
+    Warning,
+    /// An error.
+    Error,
+}
+
+impl CodeViewMark {
+    /// The look's skin of this mark: its place in `CodeViewLook::marks` (`None` for no mark).
+    #[must_use]
+    pub(crate) const fn slot(self) -> Option<usize> {
+        match self {
+            Self::None => None,
+            Self::Hint => Some(0),
+            Self::Info => Some(1),
+            Self::Warning => Some(2),
+            Self::Error => Some(3),
+        }
+    }
+}
+
+/// Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`), and a gutter `mark`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeViewLine {
@@ -403,6 +434,8 @@ pub struct CodeViewLine {
     pub text: AzString,
     /// The coloured runs.
     pub spans: CodeViewSpanVec,
+    /// The mark in the line's gutter (default: none).
+    pub mark: CodeViewMark,
 }
 
 impl CodeViewLine {
@@ -418,7 +451,7 @@ impl CodeViewLine {
     /// A newly constructed `CodeViewLine` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString, spans: CodeViewSpanVec) -> Self {
-        Self { text, spans }
+        Self { text, spans, mark: CodeViewMark::None }
     }
 
     /// A plain line of `text` (no colors).
@@ -435,7 +468,32 @@ impl CodeViewLine {
         Self {
             text,
             spans: CodeViewSpanVec::from_const_slice(&[]),
+            mark: CodeViewMark::None,
         }
+    }
+
+    /// Sets the mark in the line's gutter.
+    ///
+    /// # Arguments
+    ///
+    /// * `mark` - The mark (`CodeViewMark::Error`, `Warning`, `Info`, `Hint`, or `None` for no mark).
+    pub const fn set_mark(&mut self, mark: CodeViewMark) {
+        self.mark = mark;
+    }
+
+    /// Builder method for `set_mark`.
+    ///
+    /// # Arguments
+    ///
+    /// * `mark` - The mark in the line's gutter.
+    ///
+    /// # Returns
+    ///
+    /// The line with the mark set.
+    #[must_use]
+    pub const fn with_mark(mut self, mark: CodeViewMark) -> Self {
+        self.set_mark(mark);
+        self
     }
 
     /// An empty line.
@@ -3178,6 +3236,8 @@ pub(crate) const TEXT_CLASS_NAME: &str = "__azul-native-code-view-text";
 pub(crate) const TOKEN_CLASS_NAME: &str = "__azul-native-code-view-token";
 /// A caret.
 pub(crate) const CARET_CLASS_NAME: &str = "__azul-native-code-view-caret";
+/// A line's gutter mark.
+pub(crate) const MARK_CLASS_NAME: &str = "__azul-native-code-view-mark";
 /// The selected line break at the end of a line.
 pub(crate) const EOL_CLASS_NAME: &str = "__azul-native-code-view-eol";
 /// The scroll bar's track.
@@ -3295,6 +3355,8 @@ pub(crate) struct CodeViewLook {
     pub caret: Vec<CssPropertyWithConditions>,
     /// Added to the bracket at the caret and its partner (`CodeView::match_brackets`).
     pub bracket: Vec<CssPropertyWithConditions>,
+    /// The bar of a gutter mark, by [`CodeViewMark::slot`]: hint, note, warning, error.
+    pub marks: [Vec<CssPropertyWithConditions>; 4],
     /// The scroll bar's track.
     pub track: Vec<CssPropertyWithConditions>,
     /// The scroll bar's thumb.
@@ -3389,6 +3451,9 @@ pub(crate) static CODE_VIEW_OVERLAY_BASE: &[CssPropertyWithConditions] = &[
 /// The caret's bar's width, px.
 pub(crate) const CARET_PX: f32 = 2.0;
 
+/// A gutter mark's bar's width, px.
+pub(crate) const MARK_PX: f32 = 3.0;
+
 /// The view node's `VirtualView`, the box its lines are rendered into: all
 /// of the view, a flex item of the view's column (as the explorer of a file
 /// tree places its view).
@@ -3420,6 +3485,7 @@ static CURRENT_LINE_CLASS: &[IdOrClass] = &[
 static GUTTER_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(GUTTER_CLASS_NAME))];
 static TEXT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TEXT_CLASS_NAME))];
 static CARET_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(CARET_CLASS_NAME))];
+static MARK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(MARK_CLASS_NAME))];
 static EOL_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(EOL_CLASS_NAME))];
 static TRACK_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TRACK_CLASS_NAME))];
 static THUMB_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(THUMB_CLASS_NAME))];
@@ -3535,14 +3601,26 @@ pub(crate) fn build_lines(resolved: CodeViewResolved, look: &CodeViewLook) -> Do
                 g.extend(look.gutter_current.iter().cloned());
             }
             g.push(px_width(geo.gutter_width));
+            let mut gutter = Dom::create_div()
+                .with_child(text_run(
+                    AzString::from(alloc::format!("{}", index.saturating_add(1))),
+                    CODE_VIEW_TOKEN_BASE.to_vec(),
+                ));
+            // A mark: a bar at the gutter's left edge, as tall as the line, over the number's place.
+            if let Some(skin) = resolved_line.line.mark.slot().and_then(|slot| look.marks.get(slot)) {
+                g.push(simple(CssProperty::const_position(LayoutPosition::Relative)));
+                let mut bar = part(CODE_VIEW_OVERLAY_BASE, skin);
+                bar.extend(place(0.0, 0.0, MARK_PX, lh));
+                gutter = gutter.with_child(
+                    Dom::create_div()
+                        .with_ids_and_classes(IdOrClassVec::from_const_slice(MARK_CLASS))
+                        .with_css_props(CssPropertyWithConditionsVec::from_vec(bar)),
+                );
+            }
             line_children.push(
-                Dom::create_div()
+                gutter
                     .with_ids_and_classes(IdOrClassVec::from_const_slice(GUTTER_CLASS))
-                    .with_css_props(CssPropertyWithConditionsVec::from_vec(g))
-                    .with_child(text_run(
-                        AzString::from(alloc::format!("{}", index.saturating_add(1))),
-                        CODE_VIEW_TOKEN_BASE.to_vec(),
-                    )),
+                    .with_css_props(CssPropertyWithConditionsVec::from_vec(g)),
             );
         }
         let mut runs: Vec<Dom> = Vec::with_capacity(built.pieces.len() + 1);
