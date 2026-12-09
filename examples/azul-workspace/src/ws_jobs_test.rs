@@ -1,9 +1,11 @@
 use azworkspace_core::{
     admin_model::{sample, ConnectPath, NewServer, ServerRole, Workspace},
+    advanced::{PtrSpec, RowKind},
     dns_records::State,
     ssh::HostKey,
     ssh_keys::KeyRef,
     stalwart_plan::StepId,
+    zone_net::CheckSource,
 };
 
 use std::sync::Arc;
@@ -84,37 +86,54 @@ fn case_four_a_provider_nobody_knows_has_the_checklist_and_no_name() {
 }
 
 #[test]
-fn case_five_the_companys_own_name_servers_are_each_asked_by_the_check() {
-    let ws = discovered(CASE_OWN_NS, Services::sample());
-    let found = ws.domain_view_of(CASE_OWN_NS).expect("a view").discovery.clone().expect("what was found");
-    assert_eq!(found.name_servers, vec!["ns1.ownns.example".to_string(), "ns2.ownns.example".to_string()]);
+fn case_five_the_zones_own_name_servers_are_each_asked_by_the_check() {
     let records = sample().domains[0].records.clone();
     let services = Services { sample_dns: Some(3), ..Services::sample() };
     let answer = run(
-        WsJob::Look { domain: CASE_OWN_NS.to_string(), records, name_servers: Some(found.name_servers.clone()), services },
+        WsJob::Look { domain: CASE_OWN_NS.to_string(), records, source: CheckSource::ZoneServers, ptr: None, services },
         &Limits::default(),
     );
     match answer {
-        WsResult::Looked { records, answered, .. } => {
-            assert_eq!(
-                answered,
-                vec![("ns1.ownns.example".to_string(), true), ("ns2.ownns.example".to_string(), true)],
-                "each name server of the zone is asked by itself"
-            );
+        WsResult::Looked { records, view, .. } => {
+            let who: Vec<(&str, bool)> = view.servers.iter().map(|s| (s.host.as_str(), s.answered)).collect();
+            assert_eq!(who, vec![("ns1.ownns.example", true), ("ns2.ownns.example", false)], "each name server of the zone is asked by itself");
             assert_eq!(records.iter().filter(|r| r.state == State::Found).count(), 3);
+            assert!(view.problem.is_none(), "one server answered: that is no problem");
         }
         other => panic!("a look answers with Looked, not {other:?}"),
     }
 }
 
 #[test]
-fn a_look_without_named_servers_asks_the_public_resolvers_once() {
+fn a_look_of_the_public_resolvers_asks_one_and_holds_every_line_when_the_sample_does() {
     let records = sample().domains[0].records.clone();
     let services = Services { sample_dns: Some(99), ..Services::sample() };
-    match run(WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), name_servers: None, services }, &Limits::default()) {
-        WsResult::Looked { records: looked, answered, .. } => {
-            assert_eq!(answered, vec![("-".to_string(), true)]);
+    let job = WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), source: CheckSource::PublicResolvers, ptr: None, services };
+    match run(job, &Limits::default()) {
+        WsResult::Looked { records: looked, view, .. } => {
+            assert_eq!(view.servers.len(), 1);
+            assert!(view.servers[0].answered);
             assert_eq!(looked.iter().filter(|r| r.state == State::Found).count(), records.len());
+            assert!(view.ready, "every required line is there");
+        }
+        other => panic!("a look answers with Looked, not {other:?}"),
+    }
+}
+
+#[test]
+fn an_old_spf_line_is_a_line_in_the_way_and_the_reverse_name_is_a_row_of_its_own() {
+    let records = sample().domains[0].records.clone();
+    let services = Services { sample_dns: Some(0), ..Services::sample() };
+    let ptr = Some(PtrSpec::new("203.0.113.10", "mail.example.org"));
+    let job = WsJob::Look { domain: CASE_CONNECT.to_string(), records: records.clone(), source: CheckSource::ZoneServers, ptr, services };
+    match run(job, &Limits::default()) {
+        WsResult::Looked { records: looked, view, .. } => {
+            let in_the_way: Vec<_> = view.rows.iter().filter(|r| r.new_line.is_some()).collect();
+            assert_eq!(in_the_way.len(), 1, "only the SPF line is in the way");
+            assert_eq!(in_the_way[0].old_lines, vec![crate::ws_fakes::OLD_SPF.to_string()]);
+            assert_eq!(view.rows.iter().filter(|r| r.kind == RowKind::Reverse).count(), 1);
+            let spf = looked.iter().find(|r| r.value.starts_with("v=spf1")).expect("an SPF line");
+            assert!(matches!(spf.state, State::Wrong(_)), "the line in the way is a line with another value");
         }
         other => panic!("a look answers with Looked, not {other:?}"),
     }
@@ -334,15 +353,15 @@ fn a_look_at_the_install_becomes_the_rows_of_the_health_page_one_per_server() {
         (StepId::Service, Ok(CheckReport { state: Some(CheckState::Drift), drift: vec!["unit:/etc/systemd/system/stalwart.service".to_string()], missing: Vec::new() })),
         (StepId::Firewall, Err(Words::new("azworkspace-ssh-timeout").arg("host", "203.0.113.10"))),
     ];
-    apply(&mut ws, WsResult::InstallLooked { server: id.clone(), domain: CASE_CONNECT.to_string(), result: Ok(reports.clone()), at: 100 });
-    apply(&mut ws, WsResult::InstallLooked { server: id.clone(), domain: CASE_CONNECT.to_string(), result: Ok(reports), at: 200 });
+    apply(&mut ws, WsResult::InstallLooked { server: id.clone(), result: Ok(reports.clone()), at: 100 });
+    apply(&mut ws, WsResult::InstallLooked { server: id.clone(), result: Ok(reports), at: 200 });
     assert_eq!(ws.drift.len(), 1, "a new look replaces the old one");
     let look = &ws.drift[0];
     assert_eq!(look.at, 200);
     assert_eq!(look.rows[0].state, RowState::Done);
     assert_eq!(look.rows[1].state, RowState::Differs);
     assert!(matches!(look.rows[2].state, RowState::Unknown(_)));
-    apply(&mut ws, WsResult::InstallLooked { server: id, domain: CASE_CONNECT.to_string(), result: Err(Words::new("azworkspace-ssh-unreachable").arg("host", "x")), at: 300 });
+    apply(&mut ws, WsResult::InstallLooked { server: id, result: Err(Words::new("azworkspace-ssh-unreachable").arg("host", "x")), at: 300 });
     assert!(ws.drift[0].failed.is_some());
     assert!(ws.drift[0].rows.is_empty());
 }
@@ -357,4 +376,20 @@ fn a_step_done_again_is_looked_at_again_and_one_that_failed_says_why() {
     assert!(bad.jobs.is_empty());
     assert!(matches!(ws.workspace.server(&id).expect("the server").install.status(StepId::Service), StepStatus::Failed(_)));
     assert!(ws.notice.is_some());
+}
+
+#[test]
+fn a_health_look_that_cannot_connect_says_so_on_the_server_and_saves() {
+    let mut ws = window_with(CASE_CONNECT, Services::sample());
+    let id = ws
+        .workspace
+        .add_server(NewServer { name: "Mail".to_string(), host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] }, &Limits::default())
+        .expect("a server")
+        .id;
+    let next = apply(&mut ws, WsResult::Healthy { server: id.clone(), result: Err(Words::new("azworkspace-ssh-unreachable").arg("host", "203.0.113.10")), at: 500 });
+    assert!(next.save);
+    let server = ws.workspace.server(&id).expect("the server");
+    assert_eq!(server.checked_at, 500);
+    assert_eq!(server.checks.len(), 1);
+    assert_eq!(server.checks[0].level, azworkspace_core::checks::Level::Fail);
 }

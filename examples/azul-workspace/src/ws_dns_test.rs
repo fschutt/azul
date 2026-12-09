@@ -32,7 +32,7 @@ fn a_line_with_another_value_needs_a_change_and_shows_what_was_found() {
 fn one_row_is_four_columns_and_all_rows_are_one_line_each() {
     let all = records();
     assert_eq!(row_text(&all[0]).split('\t').count(), 4);
-    assert_eq!(table_text(&all).lines().count(), all.len());
+    assert_eq!(table_text("example.org", &all).lines().count(), all.len());
 }
 
 #[test]

@@ -15,14 +15,18 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azworkspace_core::checks::Level;
+use azworkspace_core::{
+    advanced::{AdvancedRow, AdvancedView, Dot},
+    checks::Level,
+    zone_net::CheckSource,
+};
 
 use crate::{
     ws::{Ask, DomainView, Lines, Ws},
     ws_actions::{current_domain, Act},
     ws_dns::{self, Row},
     ws_lines::{Line, Place},
-    ws_look::{self, button, card, code, code_block, controls, dot, field, heading, icon_button, idle_button, muted, frame_page, plain, pressable, primary},
+    ws_look::{self, button, card, code, code_block, controls, dot, field, frame_page, grey_dot, heading, icon_button, idle_button, muted, plain, pressable, primary},
     ws_nav::Section,
     ws::Field,
     Manager,
@@ -142,8 +146,17 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
             ],
         ));
     } else if view.advanced && view.lines == Lines::Zone {
-        children.push(code_block("workspace-zone-text", &ws_dns::zone_file(domain, &records)));
+        let (text, hint) = match &view.adv {
+            Some(adv) => (adv.zone_text.clone(), t(&adv.zone_hint.key)),
+            None => (ws_dns::zone_file(domain, &records), t("azworkspace-adv-zone-hint")),
+        };
+        children.push(code_block("workspace-zone-text", &text));
+        children.push(muted(&hint));
         children.push(muted(&t("azworkspace-adv-zone-note")));
+    } else if let (true, Some(adv)) = (view.advanced, &view.adv) {
+        children.push(adv_table(ws, app, adv));
+        children.push(muted(&ws_look::say(&adv.summary)));
+        children.push(muted(&t("azworkspace-adv-ttl-note")));
     } else {
         children.push(table(ws, app, domain, &records));
         children.extend(wrong_cards(app, domain, &records));
@@ -160,10 +173,10 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
     if view.advanced {
         children.push(heading(&t("azworkspace-adv-title")));
         children.push(muted(&t("azworkspace-adv-intro")));
-        if let Some(found) = &view.discovery {
-            if !found.name_servers.is_empty() {
-                children.push(muted(&t_args("azworkspace-adv-servers", &[("servers", Arg::from(found.name_servers.join(", ")))])));
-            }
+        children.push(muted(&t("azworkspace-adv-calm")));
+        let servers = servers_of(view);
+        if !servers.is_empty() {
+            children.push(muted(&t_args("azworkspace-adv-servers", &[("servers", Arg::from(servers.join(", ")))])));
         }
         children.push(controls(vec![
             toggle(app, "azworkspace-adv-table", "workspace-adv-table", Act::LinesAs(domain.to_string(), Lines::Table), view.lines == Lines::Table),
@@ -234,27 +247,37 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
     card("workspace-names-header", children)
 }
 
-/// "Last look 12 seconds ago. ns1 answered."
+/// The name servers to name on the page: the ones the last look asked, else the ones the discovery read.
+fn servers_of(view: &DomainView) -> Vec<String> {
+    match (&view.adv, &view.discovery) {
+        (Some(adv), _) if !adv.servers.is_empty() && adv.source == CheckSource::ZoneServers => adv.servers.iter().map(|s| s.host.clone()).collect(),
+        (_, Some(found)) => found.name_servers.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// "Last look 12 seconds ago. ns1 answered. ns2 did not answer."
 fn look_line(view: &DomainView) -> String {
     let mut parts = vec![t_args("azworkspace-adv-last-look", &[("ago", Arg::from(ago(view.looked_at)))])];
-    for (server, answered) in &view.answered {
-        if server == "-" {
-            continue;
+    if let Some(adv) = &view.adv {
+        for server in &adv.servers {
+            let key = if server.answered { "azworkspace-adv-answered" } else { "azworkspace-adv-silent" };
+            parts.push(t_args(key, &[("server", Arg::from(server.host.as_str()))]));
         }
-        let key = if *answered { "azworkspace-adv-answered" } else { "azworkspace-adv-silent" };
-        parts.push(t_args(key, &[("server", Arg::from(server.as_str()))]));
+        if let Some(problem) = &adv.problem {
+            parts.push(ws_look::say(problem));
+        }
     }
     parts.join(" ")
 }
 
 /// A button that is pressed or not (the choice among a few).
 fn toggle(app: &RefAny, label: &str, id: &str, act: Act, on: bool) -> Dom {
-    let inner = if on {
+    if on {
         primary(app, label, id, act)
     } else {
         button(app, label, id, act)
-    };
-    inner
+    }
 }
 
 fn primary_label(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
@@ -265,9 +288,9 @@ fn primary_label(app: &RefAny, text: &str, id: &str, act: Act) -> Dom {
 /// Check now, or the same button waiting while a look runs.
 fn check_button(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
     if ws.running > 0 {
-        idle_button(app, "azworkspace-adv-check", "workspace-check-names", Act::LookNow(domain.to_string()), "azworkspace-busy")
+        idle_button(app, "azworkspace-adv-check", "workspace-check-names", Act::CheckLines(domain.to_string()), "azworkspace-busy")
     } else {
-        primary(app, "azworkspace-adv-check", "workspace-check-names", Act::LookNow(domain.to_string()))
+        primary(app, "azworkspace-adv-check", "workspace-check-names", Act::CheckLines(domain.to_string()))
     }
 }
 
@@ -335,6 +358,93 @@ fn table_row(ws: &Ws, app: &RefAny, domain: &str, index: usize, row: &Row) -> Do
             pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", value),
             pieces::block("width: 120px; flex-shrink: 0;", state_pill(row)),
             pieces::block("width: 70px; flex-shrink: 0;", copy),
+        ],
+    )
+    .with_id(id.as_str())
+}
+
+/// The mark of a row's dot.
+fn row_dot(dot_of: Dot) -> Dom {
+    match dot_of {
+        Dot::Green => dot(Level::Ok),
+        Dot::Yellow => dot(Level::Warn),
+        Dot::Red => dot(Level::Fail),
+        Dot::Grey => grey_dot(),
+    }
+}
+
+/// The rows of the last look, as the core crate made them: one per line, the reverse name last.
+fn adv_table(ws: &Ws, app: &RefAny, adv: &AdvancedView) -> Dom {
+    let mut children = Vec::new();
+    if !ws.phone {
+        children.push(
+            pieces::flex_row(
+                "gap: 10px; padding: 2px 10px; font-size: 11px; opacity: 0.7;",
+                vec![
+                    pieces::block("width: 170px; flex-shrink: 0;", pieces::text(t("azworkspace-col-name"))),
+                    pieces::block("width: 56px; flex-shrink: 0;", pieces::text(t("azworkspace-col-type"))),
+                    pieces::block("flex-grow: 1; min-width: 0px;", pieces::text(t("azworkspace-col-should"))),
+                    pieces::block("width: 150px; flex-shrink: 0;", pieces::text(t("azworkspace-col-state"))),
+                    pieces::block("width: 110px; flex-shrink: 0;", Dom::create_div()),
+                ],
+            ),
+        );
+    }
+    for (i, row) in adv.rows.iter().enumerate() {
+        children.push(adv_row(ws, app, i, row));
+    }
+    pieces::column("gap: 6px;", children).with_id("workspace-names-table")
+}
+
+/// What stands in a row under its value: the line that is in the way and the one that should be
+/// there, or the exact line for the server company.
+fn adv_notes(app: &RefAny, index: usize, row: &AdvancedRow) -> Vec<Dom> {
+    let mut notes = Vec::new();
+    if let Some(new_line) = &row.new_line {
+        notes.push(muted(&t("azworkspace-wrong-now")));
+        for old in &row.old_lines {
+            notes.push(code(old));
+        }
+        notes.push(muted(&t("azworkspace-wrong-after")));
+        notes.push(code(new_line));
+        notes.push(controls(vec![button(app, "azworkspace-wrong-copy", &format!("workspace-wrong-{index}-copy"), Act::CopyText(new_line.clone()))]));
+    }
+    if let Some(line) = &row.exact_line {
+        notes.push(code(line));
+        notes.push(controls(vec![button(app, "azworkspace-adv-copy-line", &format!("workspace-row-{index}-copy-line"), Act::CopyText(line.clone()))]));
+    }
+    notes
+}
+
+/// One row: the dot, the name, the type, the value, the state in words, and what is copied.
+fn adv_row(ws: &Ws, app: &RefAny, index: usize, row: &AdvancedRow) -> Dom {
+    let id = format!("workspace-row-{index}");
+    let frame = "padding: 6px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px; min-width: 0px;";
+    let state = pieces::flex_row("gap: 6px;", vec![row_dot(row.dot), pieces::block("font-size: 12px;", pieces::text(ws_look::say(&row.state)))]);
+    let copy_value = button(app, "azworkspace-copy-value", &format!("{id}-copy"), Act::CopyText(row.copy_value.clone()));
+    let name = row.name.clone();
+    let mut value = vec![code(&row.value)];
+    value.extend(adv_notes(app, index, row));
+    if ws.phone {
+        // one Copy on the row copies the value; the name copies when it is pressed
+        let name_dom = pressable(app, pieces::block("font-weight: bold; flex-grow: 1;", pieces::text(name.as_str())), &name, Act::CopyText(row.copy_name.clone()));
+        let inside = vec![
+            pieces::flex_row("gap: 8px;", vec![name_dom, pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(row.type_label))]),
+            pieces::column("gap: 2px;", value),
+            state,
+            controls(vec![copy_value]),
+        ];
+        return pieces::column(&format!("gap: 4px; {frame}"), inside).with_id(id.as_str());
+    }
+    let copy_name = button(app, "azworkspace-copy-name", &format!("{id}-copy-name"), Act::CopyText(row.copy_name.clone()));
+    pieces::flex_row(
+        &format!("gap: 10px; {frame}"),
+        vec![
+            pieces::block("width: 170px; flex-shrink: 0; font-weight: bold; font-size: 13px;", pieces::text(name.as_str())),
+            pieces::block("width: 56px; flex-shrink: 0; font-size: 12px;", pieces::text(row.type_label)),
+            pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", value),
+            pieces::block("width: 150px; flex-shrink: 0;", state),
+            pieces::column("width: 110px; flex-shrink: 0; gap: 4px;", vec![copy_name, copy_value]),
         ],
     )
     .with_id(id.as_str())

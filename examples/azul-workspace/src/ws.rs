@@ -11,6 +11,7 @@ use std::{path::PathBuf, sync::Arc};
 use azul_storage::transport::Transport;
 use azworkspace_core::{
     admin_model::{self, Workspace},
+    advanced::AdvancedView,
     dns::{DnsLookup, MicroDns},
     dns_records::Expected,
     domain_connect::{Discovery, Route, UrlSigner},
@@ -19,6 +20,7 @@ use azworkspace_core::{
     ssh_keys::KeyRef,
     stalwart_ssh::{Reach, TcpReach},
     words::Words,
+    zone_net::{MicroNet, ZoneNet},
 };
 
 use crate::{
@@ -71,12 +73,11 @@ impl Services {
         }
     }
 
-    /// The DNS that reads the lines of a zone back: the zone's own name servers when they are named.
-    pub(crate) fn zone_dns(&self, servers: &[String], records: &[Expected]) -> Box<dyn DnsLookup> {
+    /// The network that reads the lines of a zone back from the zone's own name servers.
+    pub(crate) fn zone_net_for(&self, records: &[Expected]) -> Box<dyn ZoneNet> {
         match self.sample_dns {
-            Some(found) => Box::new(ws_fakes::dns_answering(records, found)),
-            None if servers.is_empty() => Box::new(MicroDns::default()),
-            None => Box::new(MicroDns::with_servers(servers.to_vec())),
+            Some(found) => Box::new(ws_fakes::SampleZone::new(records, found)),
+            None => Box::new(MicroNet::default()),
         }
     }
 
@@ -101,7 +102,6 @@ pub(crate) enum Field {
     FirstAddress,
     PersonName,
     PersonLocal,
-    Mailbox,
 }
 
 /// The drafts, one per field.
@@ -123,6 +123,7 @@ pub(crate) struct Drafts {
 
 impl Drafts {
     /// The draft of `field`.
+    #[cfg(test)]
     pub(crate) fn get(&self, field: &Field) -> &str {
         match field {
             Field::None => "",
@@ -135,7 +136,7 @@ impl Drafts {
             Field::NameServer => &self.name_server,
             Field::FirstAddress => &self.first_address,
             Field::PersonName => &self.person_name,
-            Field::PersonLocal | Field::Mailbox => &self.person_local,
+            Field::PersonLocal => &self.person_local,
         }
     }
 
@@ -152,7 +153,7 @@ impl Drafts {
             Field::NameServer => &mut self.name_server,
             Field::FirstAddress => &mut self.first_address,
             Field::PersonName => &mut self.person_name,
-            Field::PersonLocal | Field::Mailbox => &mut self.person_local,
+            Field::PersonLocal => &mut self.person_local,
         };
         *slot = text.to_string();
     }
@@ -190,8 +191,9 @@ pub(crate) struct DomainView {
     pub(crate) advanced: bool,
     pub(crate) lines: Lines,
     pub(crate) ask: Ask,
-    /// Which servers answered the last look: `(name server, answered)`.
-    pub(crate) answered: Vec<(String, bool)>,
+    /// What the last look found, as the Advanced page shows it (the rows, which servers answered,
+    /// the texts to copy); `None` before the first look.
+    pub(crate) adv: Option<Box<AdvancedView>>,
     /// When the last look was made (seconds since 1970; 0: none).
     pub(crate) looked_at: u64,
 }
@@ -206,7 +208,7 @@ impl DomainView {
             advanced: false,
             lines: Lines::Table,
             ask: Ask::ZoneServers,
-            answered: Vec::new(),
+            adv: None,
             looked_at: 0,
         }
     }
@@ -241,6 +243,8 @@ pub(crate) enum Sheet {
     Connect { domain: String, url: String },
     /// A text to copy or save: the lines of the Advanced page.
     Text { title: &'static str, text: String, name: String },
+    /// "Check now" on a phone: whom is asked, what each one said, what is not green yet.
+    Check { domain: String },
     /// A mailbox password shown once.
     Password { address: String, password: String },
 }

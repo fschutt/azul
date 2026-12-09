@@ -12,17 +12,21 @@
 //!
 //! "The signing service cannot be reached" is not a domain but a [`SampleSigner`] that fails.
 
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
+
 use azul_storage::transport::{HttpCall, HttpReply, Transport};
 use azworkspace_core::{
-    dns::{Kind, StaticDns},
+    dns::{DnsLookup, Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
     ssh::{HostKey, SshTransport, Target},
     stalwart_ssh::Reach,
     words::{Outcome, Words},
+    zone_net::{ServerEntry, ZoneNet},
 };
-
-use std::time::Duration;
 
 /// The domain whose provider takes our template.
 pub(crate) const CASE_CONNECT: &str = "example.org";
@@ -56,6 +60,61 @@ pub(crate) fn dns_answering(records: &[Expected], found: usize) -> StaticDns {
         dns.set(&record.fqdn, record.kind, &[record.value.as_str()]);
     }
     dns
+}
+
+/// The old SPF line a sample zone holds while our own is not there: what the page shows as a line
+/// that is in the way.
+pub(crate) const OLD_SPF: &str = "v=spf1 mx include:_spf.google.com ~all";
+
+/// The address of the sample zone's second name server, the one that does not answer.
+const SILENT_SERVER: [u8; 4] = [192, 0, 2, 54];
+
+/// The zone check of a sample run: the zone has two name servers. The first answers with what the
+/// sample DNS holds (the first `found` of the lines, and an old SPF line while ours is not there);
+/// the second does not answer. A public resolver answers the same.
+#[derive(Clone, Debug)]
+pub(crate) struct SampleZone {
+    records: Vec<Expected>,
+    found: usize,
+}
+
+impl SampleZone {
+    pub(crate) fn new(records: &[Expected], found: usize) -> SampleZone {
+        SampleZone { records: records.to_vec(), found }
+    }
+
+    /// What the answering server holds.
+    fn dns(&self) -> StaticDns {
+        let mut dns = dns_answering(&self.records, self.found);
+        if let Some(spf) = self.records.iter().find(|r| r.kind == Kind::Txt && r.value.starts_with("v=spf1")) {
+            if dns.lookup(&spf.fqdn, Kind::Txt).map_or(true, |found| found.is_empty()) {
+                dns.set(&spf.fqdn, Kind::Txt, &[OLD_SPF]);
+            }
+        }
+        dns
+    }
+}
+
+impl ZoneNet for SampleZone {
+    fn name_servers(&self, zone: &str) -> Outcome<Vec<ServerEntry>> {
+        Ok(vec![
+            ServerEntry { host: format!("ns1.{zone}"), addresses: vec![SocketAddr::from(([192, 0, 2, 53], 53))] },
+            ServerEntry { host: format!("ns2.{zone}"), addresses: vec![SocketAddr::from((SILENT_SERVER, 53))] },
+        ])
+    }
+
+    fn ask(&self, addresses: &[SocketAddr], _recursion: bool) -> Box<dyn DnsLookup> {
+        if addresses.iter().any(|a| a.ip() == IpAddr::from(SILENT_SERVER)) {
+            let mut down = StaticDns::new();
+            down.down = true;
+            return Box::new(down);
+        }
+        Box::new(self.dns())
+    }
+
+    fn public_servers(&self) -> Vec<ServerEntry> {
+        vec![ServerEntry { host: "203.0.113.250".to_string(), addresses: vec![SocketAddr::from(([203, 0, 113, 250], 53))] }]
+    }
 }
 
 /// The web of a sample run: the Domain Connect settings of the two providers and the probe of

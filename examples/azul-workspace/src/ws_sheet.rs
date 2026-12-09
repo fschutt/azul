@@ -6,13 +6,17 @@
 //! content is built once here and the frame puts it where the form wants it.
 
 use azul::{prelude::*, str::String as AzString};
-use azul_appkit::{l10n::t, pieces};
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    pieces,
+};
+use azworkspace_core::advanced::Dot;
 
 use crate::{
-    ws::{Sheet, Ws},
+    ws::{Ask, Sheet, Ws},
     ws_actions::Act,
     ws_frame,
-    ws_look::{button, code, code_block, controls, heading, muted, primary},
+    ws_look::{button, code, code_block, controls, heading, muted, plain, primary},
 };
 
 fn s(text: &str) -> AzString {
@@ -27,6 +31,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::HostKey { .. } if ws.onboarding_open => None,
         Sheet::Text { title, text, name } => Some((*title, text_sheet(app, title, text, name))),
         Sheet::Connect { domain, url } => Some(("azworkspace-connect-title", connect_sheet(ws, app, domain, url))),
+        Sheet::Check { domain } => Some(("azworkspace-adv-check-title", check_sheet(ws, app, domain))),
         Sheet::AddServer | Sheet::HostKey { .. } | Sheet::Key | Sheet::Password { .. } => crate::ws_servers::sheet(ws, app),
     }
 }
@@ -39,7 +44,7 @@ fn text_sheet(app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
     if zone {
         row.push(button(app, "azworkspace-adv-save", "workspace-sheet-save", Act::SaveZone(name.to_string())));
     }
-    row.push(button(app, "azworkspace-adv-check", "workspace-sheet-check", Act::LookNow(name.to_string())));
+    row.push(button(app, "azworkspace-adv-check", "workspace-sheet-check", Act::CheckLines(name.to_string())));
     row.push(button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet));
     pieces::column(
         "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
@@ -51,6 +56,57 @@ fn text_sheet(app: &RefAny, title: &str, text: &str, name: &str) -> Dom {
             muted(&t(if zone { "azworkspace-adv-zone-note" } else { "azworkspace-adv-table-note" })),
         ],
     )
+}
+
+/// "Check now" on a phone: whom is asked, what each server said, and the rows that are not green.
+fn check_sheet(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
+    let view = ws.domain_view_of(domain);
+    let mut children = vec![heading(&t("azworkspace-adv-check-title"))];
+    children.push(controls(vec![
+        toggle(app, "azworkspace-adv-ask-zone", "workspace-ask-zone", Act::AskWho(domain.to_string(), Ask::ZoneServers), view.is_some_and(|v| v.ask == Ask::ZoneServers)),
+        toggle(app, "azworkspace-adv-ask-public", "workspace-ask-public", Act::AskWho(domain.to_string(), Ask::Public), view.is_some_and(|v| v.ask == Ask::Public)),
+        toggle(app, "azworkspace-adv-ask-one", "workspace-ask-one", Act::AskWho(domain.to_string(), Ask::OneServer), view.is_some_and(|v| v.ask == Ask::OneServer)),
+    ]));
+    if let Some(adv) = view.and_then(|v| v.adv.as_ref()) {
+        for server in &adv.servers {
+            let line = if server.answered {
+                t_args(
+                    "azworkspace-adv-server-found",
+                    &[("server", Arg::from(server.host.as_str())), ("found", Arg::from(server.found)), ("total", Arg::from(server.total))],
+                )
+            } else {
+                t_args("azworkspace-adv-silent", &[("server", Arg::from(server.host.as_str()))])
+            };
+            children.push(plain(&line));
+        }
+        if let Some(problem) = &adv.problem {
+            children.push(muted(&crate::ws_look::say(problem)));
+        }
+        let waiting: Vec<_> = adv.rows.iter().filter(|r| r.dot != Dot::Green).collect();
+        if !waiting.is_empty() {
+            children.push(heading(&t("azworkspace-adv-not-green")));
+            for row in waiting {
+                children.push(plain(&format!("{}  {}", row.name, crate::ws_look::say(&row.state))));
+            }
+        }
+    } else if ws.running > 0 {
+        children.push(muted(&t("azworkspace-busy-names")));
+    }
+    children.push(muted(&t("azworkspace-adv-silent-note")));
+    children.push(controls(vec![
+        primary(app, "azworkspace-adv-check-again", "workspace-sheet-check", Act::CheckLines(domain.to_string())),
+        button(app, "azworkspace-adv-back-to-lines", "workspace-sheet-close", Act::CloseSheet),
+    ]));
+    pieces::column("gap: 8px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
+}
+
+/// A button that is pressed or not (the choice among a few).
+fn toggle(app: &RefAny, label: &str, id: &str, act: Act, on: bool) -> Dom {
+    if on {
+        primary(app, label, id, act)
+    } else {
+        button(app, label, id, act)
+    }
 }
 
 /// The provider's page that adds the lines. A sample run does not load a page: it shows the link.

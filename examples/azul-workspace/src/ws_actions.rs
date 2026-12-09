@@ -6,10 +6,13 @@
 use azul::prelude::*;
 use azworkspace_core::{
     admin_model::{Goal, Page},
+    advanced::{self, PtrSpec},
     checks::Fix,
-    dns_records::MailSpec,
+    dns::Kind,
+    dns_records::{self, Expected, MailSpec},
     stalwart_plan::StepId,
     words::Words,
+    zone_net::{self, CheckSource},
 };
 
 use crate::{
@@ -52,6 +55,8 @@ pub(crate) enum Act {
     SaveZone(String),
     /// Reads the lines back from DNS.
     LookNow(String),
+    /// "Check now" pressed on the lines of a domain: the look, and on a phone the sheet that shows the answer.
+    CheckLines(String),
     /// The page of a link in the browser.
     OpenUrl(String),
     /// "I added them": the sheet of the provider's page closes and the lines are read.
@@ -111,7 +116,7 @@ pub(crate) enum Act {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
     /// Work for a worker; the window shows it as running.
-    Job(WsJob),
+    Job(Box<WsJob>),
     /// Write the workspace.
     Save,
     Copy(String),
@@ -133,7 +138,7 @@ pub(crate) fn current_domain(ws: &Ws) -> Option<String> {
 fn work(ws: &mut Ws, words: &str, job: WsJob, out: &mut Vec<Effect>) {
     ws.running += 1;
     ws.busy = Some(Busy { words: Words::new(words) });
-    out.push(Effect::Job(job));
+    out.push(Effect::Job(Box::new(job)));
 }
 
 /// "Next" on a page of the first setup: what the page needs is kept, then the next page opens.
@@ -269,14 +274,29 @@ fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
         let view = ws.domain_view(domain);
         (view.ask, ws.drafts.name_server.trim().to_string())
     };
-    let name_servers = match ask {
-        Ask::ZoneServers => ws.domain_view_of(domain).and_then(|v| v.discovery.as_ref()).map(|d| d.name_servers.clone()),
-        Ask::Public => None,
-        Ask::OneServer if typed.is_empty() => None,
-        Ask::OneServer => Some(vec![typed]),
+    let source = match ask {
+        Ask::ZoneServers => CheckSource::ZoneServers,
+        Ask::Public => CheckSource::PublicResolvers,
+        Ask::OneServer => {
+            let (addresses, problems) = zone_net::parse_named(&typed);
+            if addresses.is_empty() {
+                ws.notice = Some(problems.into_iter().next().unwrap_or_else(|| Words::new("azworkspace-adv-server-invalid").arg("text", &typed)));
+                return;
+            }
+            CheckSource::Named(addresses)
+        }
     };
+    let ptr = reverse_name_of(domain, &records);
     let services = ws.services.clone();
-    work(ws, "azworkspace-busy-names", WsJob::Look { domain: domain.to_string(), records, name_servers, services }, out);
+    work(ws, "azworkspace-busy-names", WsJob::Look { domain: domain.to_string(), records, source, ptr, services }, out);
+}
+
+/// The reverse name to look at with the lines: the address of the mail host, which has to point
+/// back to the mail host.
+fn reverse_name_of(domain: &str, records: &[Expected]) -> Option<PtrSpec> {
+    let host = dns_records::mail_host(domain);
+    let address = records.iter().find(|r| r.fqdn == host && matches!(r.kind, Kind::A | Kind::Aaaa))?;
+    Some(PtrSpec::new(&address.value, &host))
 }
 
 /// The text of the lines of a domain for a copy button.
@@ -319,6 +339,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             let names: Vec<String> = ws.workspace.domains.iter().map(|d| d.name.clone()).collect();
             for name in names {
                 look_at(ws, &name, &mut out);
+            }
+            let servers: Vec<String> = ws.workspace.servers.iter().map(|s| s.id.clone()).collect();
+            for id in servers {
+                if let Some(job) = crate::ws_jobs::check_job(ws, &id) {
+                    work(ws, "azworkspace-busy-server", job, &mut out);
+                }
             }
         }
         Act::CloseSheet => ws.sheet = Sheet::None,
@@ -366,7 +392,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 domain: d.name.clone(),
                 server_ip: d.mail_server.as_deref().and_then(|id| ws.workspace.server(id)).and_then(|s| s.ipv4.clone()),
                 dkim: d.dkim.clone(),
-                dmarc: d.dmarc.clone(),
+                dmarc: d.dmarc,
             });
             let found = ws.domain_view_of(&name).and_then(|v| v.discovery.clone());
             match (spec, found) {
@@ -387,7 +413,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::CopyAll(name) => {
-            let text = ws_dns::table_text(&lines_of(ws, &name));
+            let text = ws_dns::table_text(&name, &lines_of(ws, &name));
             if ws.phone {
                 ws.sheet = Sheet::Text { title: "azworkspace-adv-sheet-lines", text: text.clone(), name: name.clone() };
             }
@@ -404,10 +430,16 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         }
         Act::SaveZone(name) => {
             let text = ws_dns::zone_file(&name, &lines_of(ws, &name));
-            let path = ws.dir.join(format!("{name}.zone"));
+            let path = ws.dir.join(advanced::zone_file_name(&name));
             work(ws, "azworkspace-busy-save", WsJob::SaveText { path, text }, &mut out);
         }
         Act::LookNow(name) => look_at(ws, &name, &mut out),
+        Act::CheckLines(name) => {
+            if ws.phone && ws.domain_view(&name).advanced {
+                ws.sheet = Sheet::Check { domain: name.clone() };
+            }
+            look_at(ws, &name, &mut out);
+        }
         Act::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
         Act::AddServerSheet => {
             if ws.drafts.server_port.is_empty() {
@@ -547,7 +579,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::CheckServer(id) => {
-            if let Some(job) = crate::ws_jobs::host_check_job(ws, &id) {
+            if let Some(job) = crate::ws_jobs::check_job(ws, &id) {
                 work(ws, "azworkspace-busy-server", job, &mut out);
             }
         }
@@ -600,7 +632,7 @@ pub(crate) fn run(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> Update
     drop(guard);
     for effect in effects {
         match effect {
-            Effect::Job(job) => ws_jobs::spawn(info, &handle, job, limits.clone()),
+            Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
             Effect::Save => {}
             Effect::Copy(text) => ws_look::copy_text(info, &text),
             Effect::OpenUrl(url) => {
