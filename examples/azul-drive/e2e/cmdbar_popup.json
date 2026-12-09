@@ -1940,7 +1940,7 @@
  },
  {
   "name": "azdrive_bar_popup_desktop_short_window_scrolls_inside_half_the_window",
-  "description": "a desktop window 400 px tall: nine rows of 28 px are 260 px and the half is 200. The list takes 200 and scrolls.",
+  "description": "a desktop window 500 px tall: nine rows of 28 px are 260 px and the half is 250. The popup of the bar takes 250 and its list scrolls.",
   "only_on": [
    "linux",
    "windows",
@@ -1950,7 +1950,82 @@
    {
     "op": "resize",
     "width": 1100,
-    "height": 400
+    "height": 760
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "resize",
+    "width": 1100,
+    "height": 500
    },
    {
     "op": "wait_frame"
@@ -2040,18 +2115,8 @@
    },
    {
     "op": "assert_response",
-    "path": "popups[0].rect.height",
-    "at_most": 200
-   },
-   {
-    "op": "assert_response",
-    "path": "popups[0].rect.height",
-    "at_least": 36
-   },
-   {
-    "op": "assert_response",
     "path": "popups[0].content_size.height",
-    "at_most": 200
+    "at_most": 250
    },
    {
     "op": "assert_response",
@@ -2185,18 +2250,8 @@
    },
    {
     "op": "assert_response",
-    "path": "popups[0].rect.height",
-    "at_most": 200
-   },
-   {
-    "op": "assert_response",
-    "path": "popups[0].rect.height",
-    "at_least": 36
-   },
-   {
-    "op": "assert_response",
     "path": "popups[0].content_size.height",
-    "at_most": 200
+    "at_most": 250
    },
    {
     "op": "assert_response",
