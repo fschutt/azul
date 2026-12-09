@@ -1,0 +1,319 @@
+[
+  {
+    "name": "azworkspace_desktop_runners",
+    "description": "The Runners tab of the Runners section on a desktop window (1280 x 800, flora): the computers that build and test the company's programs, each with its state, what it does, and how many secret names and agents it has; the open runner is on the right with its switches: what it may do, whether team computers may hand it heavy runs, the secret names it may see, the agents that may send it runs, and how it stands with confidential compute. A switch changes what a runner may do. Then the same page with no runner in the workspace, and with a member of the workspace who acts: every switch is there and dim, with the reason.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runners"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-runners"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-row-2"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-runner-row-3"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Build runner 1"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Build runner 2"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Test runner"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.section",
+        "equals": "runners"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "runners"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.runners",
+        "equals": 3
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-detail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-duty-build"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-duty-test"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-offload"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-secret-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-secret-3"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-agent-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-agent-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-compute"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "What it may do"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Secrets it may see"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Pages deploy key"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Not confirmed yet"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Runners: three runners with their state, what they do and their counts; Build runner 1 is open with its switches"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runners-limited"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-row-0"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.actor",
+        "equals": "clara@example.org"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-not-allowed"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-duty-build"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Only admins and owners of the workspace may change the runners."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runners-empty"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-runners"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-add"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runners-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-runner-row-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "No runner yet. Add a computer as a runner with the button above."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.runners",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT A workspace with no runner: one sentence and the button that adds the first"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

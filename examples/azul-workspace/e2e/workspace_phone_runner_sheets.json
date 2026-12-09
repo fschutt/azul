@@ -1,0 +1,509 @@
+[
+  {
+    "name": "azworkspace_phone_runner_sheets",
+    "description": "What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name or an agent is removed, a new agent, what the compute choice means before it is turned on (the button waits for the sentence to be ticked), and the form that adds a computer as a runner.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "runner-detail"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-runner-detail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-close"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "runner"
+      },
+      {
+        "op": "print",
+        "text": "SHOT One runner in a sheet: its switches and the compute line"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-secret-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-secret-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-secret-save"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-secret-value"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Type only the name. Never type the secret itself."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "secret-new"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A new secret name: the field with a name in it, the note that only the name is typed, and Add the name"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-secret-refused"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-secret-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-notice"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "This looks like a secret itself, not like its name."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "secret-new"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.secrets",
+        "equals": 4
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-runners-looks-like-value"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A text that looks like a secret was typed: it is refused and the field is empty again, so the text does not stay in memory"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-secret-remove"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-secret-remove-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Remove Package registry token?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "secret-remove"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Remove a secret name: one question that says the name goes from every runner and the secret itself stays where it is, and a red button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-agent-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-save"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A new agent waits until you confirm it."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "agent-new"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A new agent: the name and the note that it waits until somebody confirms it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-agent-remove"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-agent-remove-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Remove Release agent?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "agent-remove"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Remove an agent: one question and a red button"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-compute-on"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-understood"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "I understand what this means."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "compute"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Turn on confidential compute: what it means, and the sentence to tick before the button works"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-compute-understood"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-understood"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-compute-go"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "compute"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The sentence is ticked: the button turns on"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-add-runner"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-role-runner"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-role-mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-role-pages"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-role-note"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-server-name"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A runner builds and tests your programs by itself."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "add-server"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Add a computer as a runner: the form of a server with Runner chosen, its name and address in it"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

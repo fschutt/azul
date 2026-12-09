@@ -2,8 +2,8 @@
 //! Plain data: no widgets, nothing to open a window for.
 //!
 //! The sidebar lists the sections, the tabs on top are the views of the section that is open
-//! (the owner's reading of "sidebar plus content", brief section 8.2). Pages and Runners come
-//! after People: they have no row yet.
+//! (the owner's reading of "sidebar plus content", brief section 8.2). Pages comes after Runners:
+//! it has no row yet.
 
 use azworkspace_core::checks::Level;
 
@@ -15,6 +15,7 @@ pub(crate) enum Section {
     Domains,
     Mail,
     People,
+    Runners,
     Updates,
     Settings,
 }
@@ -41,6 +42,10 @@ pub(crate) enum View {
     People,
     Groups,
     Permissions,
+    Runners,
+    Secrets,
+    Agents,
+    Compute,
 }
 
 /// What a section is: its words, its icon, its tabs.
@@ -56,7 +61,7 @@ pub(crate) struct SectionDef {
 }
 
 /// How many sections the sidebar has.
-pub(crate) const SECTION_COUNT: usize = 7;
+pub(crate) const SECTION_COUNT: usize = 8;
 
 /// The sections, in the order of the sidebar.
 pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
@@ -94,6 +99,13 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         icon: "group",
         id: "workspace-nav-people",
         views: &[View::People, View::Groups, View::Permissions],
+    },
+    SectionDef {
+        section: Section::Runners,
+        name: "azworkspace-section-runners",
+        icon: "memory",
+        id: "workspace-nav-runners",
+        views: &[View::Runners, View::Secrets, View::Agents, View::Compute],
     },
     SectionDef {
         section: Section::Updates,
@@ -140,6 +152,7 @@ impl Section {
             Section::Domains => "domains",
             Section::Mail => "mail",
             Section::People => "people",
+            Section::Runners => "runners",
             Section::Updates => "updates",
             Section::Settings => "settings",
         }
@@ -180,6 +193,10 @@ impl View {
             View::People => "azworkspace-view-people",
             View::Groups => "azworkspace-view-groups",
             View::Permissions => "azworkspace-view-permissions",
+            View::Runners => "azworkspace-view-runners",
+            View::Secrets => "azworkspace-view-secrets",
+            View::Agents => "azworkspace-view-agents",
+            View::Compute => "azworkspace-view-compute",
         }
     }
 
@@ -205,6 +222,10 @@ impl View {
             View::People => "person",
             View::Groups => "groups",
             View::Permissions => "lock",
+            View::Runners => "memory",
+            View::Secrets => "password",
+            View::Agents => "smart_toy",
+            View::Compute => "bolt",
         }
     }
 }

@@ -154,6 +154,46 @@ What lies over the People section on a desktop window (1280 x 800, flora), as di
 8. Delete the empty Old pilot: one question and a red button
 9. Remove Dora: every step listed before anything is done, the warning, and a red button
 
+## workspace_desktop_runners
+
+The Runners tab of the Runners section on a desktop window (1280 x 800, flora): the computers that build and test the company's programs, each with its state, what it does, and how many secret names and agents it has; the open runner is on the right with its switches: what it may do, whether team computers may hand it heavy runs, the secret names it may see, the agents that may send it runs, and how it stands with confidential compute. A switch changes what a runner may do. Then the same page with no runner in the workspace, and with a member of the workspace who acts: every switch is there and dim, with the reason.
+
+1. Runners: three runners with their state, what they do and their counts; Build runner 1 is open with its switches
+2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
+3. A workspace with no runner: one sentence and the button that adds the first
+
+## workspace_desktop_secrets
+
+The Secrets tab of the Runners section on a desktop window (1280 x 800, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.
+
+1. Secrets: four names, who sees each, and the card that says only the name is kept
+
+## workspace_desktop_agents
+
+The Agents tab of the Runners section on a desktop window (1280 x 800, flora): the agents that may send runs to the runners, who each one sends to, whether it is confirmed, Confirm for the one that waits, and Remove. A new agent waits until somebody confirms it.
+
+1. Agents: three agents, the Nightly agent waits for somebody to confirm it
+
+## workspace_desktop_compute
+
+The Compute tab of the Runners section on a desktop window (1280 x 800, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
+
+1. Compute: the explanation, and three runners, the second one taking part since 10 Mar
+
+## workspace_desktop_runner_sheets
+
+What lies over the Runners section on a desktop window (1280 x 800, flora), as dialogs: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name or an agent is removed, a new agent, what the compute choice means before it is turned on (the button waits for the sentence to be ticked), and the form that adds a computer as a runner.
+
+1. One runner in a sheet: its switches and the compute line
+2. A new secret name: the field with a name in it, the note that only the name is typed, and Add the name
+3. A text that looks like a secret was typed: it is refused and the field is empty again, so the text does not stay in memory
+4. Remove a secret name: one question that says the name goes from every runner and the secret itself stays where it is, and a red button
+5. A new agent: the name and the note that it waits until somebody confirms it
+6. Remove an agent: one question and a red button
+7. Turn on confidential compute: what it means, and the sentence to tick before the button works
+8. The sentence is ticked: the button turns on
+9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
+
 ## workspace_desktop_first_setup
 
 The first setup on a desktop window (1280 x 800, flora): thirteen pages in plain words, one idea each, the rail of the seven chapters on the left showing where you are, Back and one button at the foot, and Stop for now that keeps every answer. Then Welcome back.
@@ -324,6 +364,46 @@ What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flo
 7. The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked
 8. Delete the empty Old pilot: one question and a red button
 9. Remove Dora: every step listed before anything is done, the warning, and a red button
+
+## workspace_phone_runners
+
+The Runners tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the computers that build and test the company's programs, each with its state, what it does, and how many secret names and agents it has; tapping a runner opens it as a sheet. A switch changes what a runner may do. Then the same page with no runner in the workspace, and with a member of the workspace who acts: every switch is there and dim, with the reason.
+
+1. Runners: three runners with their state, what they do and their counts
+2. A member of the workspace who acts: the switches are dim and one line says that only admins and owners may change the runners
+3. A workspace with no runner: one sentence and the button that adds the first
+
+## workspace_phone_secrets
+
+The Secrets tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the names of the secrets the runners may see, with who sees each one, Rename and Remove. Only the name of a secret is kept: the page says so and has no field for a value.
+
+1. Secrets: four names, who sees each, and the card that says only the name is kept
+
+## workspace_phone_agents
+
+The Agents tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): the agents that may send runs to the runners, who each one sends to, whether it is confirmed, Confirm for the one that waits, and Remove. A new agent waits until somebody confirms it.
+
+1. Agents: three agents, the Nightly agent waits for somebody to confirm it
+
+## workspace_phone_compute
+
+The Compute tab of the Runners section on the phone's layout (Pixel 8, 412 x 915, flora): what confidential compute means in three sentences and the line that says the app only records the choice, then one row per runner with its state (off, or on since a day) and the button that turns it on or off. A runner that takes part has the choice to work only while it is idle.
+
+1. Compute: the explanation, and three runners, the second one taking part since 10 Mar
+
+## workspace_phone_runner_sheets
+
+What lies over the Runners section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one runner, a new secret name, a name that was refused because it looks like a secret itself, the question before a name or an agent is removed, a new agent, what the compute choice means before it is turned on (the button waits for the sentence to be ticked), and the form that adds a computer as a runner.
+
+1. One runner in a sheet: its switches and the compute line
+2. A new secret name: the field with a name in it, the note that only the name is typed, and Add the name
+3. A text that looks like a secret was typed: it is refused and the field is empty again, so the text does not stay in memory
+4. Remove a secret name: one question that says the name goes from every runner and the secret itself stays where it is, and a red button
+5. A new agent: the name and the note that it waits until somebody confirms it
+6. Remove an agent: one question and a red button
+7. Turn on confidential compute: what it means, and the sentence to tick before the button works
+8. The sentence is ticked: the button turns on
+9. Add a computer as a runner: the form of a server with Runner chosen, its name and address in it
 
 ## workspace_phone_first_setup
 

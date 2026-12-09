@@ -298,9 +298,34 @@ pub(crate) fn key_part(ws: &Ws, app: &RefAny, said_above: bool) -> Dom {
     }
 }
 
-/// The form: a name, the address, the user, and the key.
+/// The id of a role in the id of its button.
+fn role_slug(role: ServerRole) -> &'static str {
+    match role {
+        ServerRole::Mail => "mail",
+        ServerRole::Pages => "pages",
+        ServerRole::Runner => "runner",
+    }
+}
+
+/// What the server of the form is for: one choice of three, with a line that says what it is.
+fn role_choice(ws: &Ws, app: &RefAny) -> Dom {
+    let chosen = ws.drafts.server_role.unwrap_or(ServerRole::Mail);
+    let chips: Vec<Dom> = [ServerRole::Mail, ServerRole::Pages, ServerRole::Runner]
+        .into_iter()
+        .map(|role| crate::ws_groups_ui::chip(app, &t(role_words(role)), &format!("workspace-server-role-{}", role_slug(role)), Act::PickServerRole(role), role == chosen))
+        .collect();
+    let note = match chosen {
+        ServerRole::Mail => "azworkspace-server-role-note-mail",
+        ServerRole::Pages => "azworkspace-server-role-note-pages",
+        ServerRole::Runner => "azworkspace-server-role-note-runner",
+    };
+    pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(chips), muted(&t(note)).with_id("workspace-server-role-note")])
+}
+
+/// The form: what it is for, a name, the address, the user, and the key.
 fn add_form(ws: &Ws, app: &RefAny) -> Dom {
     let inputs = vec![
+        role_choice(ws, app),
         field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
         field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
         controls(vec![

@@ -5,7 +5,7 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{ConnectPath, Goal, Mailbox, Page, Role},
+    admin_model::{ConnectPath, Goal, Mailbox, Page, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     dns::Kind,
@@ -105,6 +105,10 @@ pub(crate) enum Act {
     Sync(crate::ws_sync::SyncAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
+    /// A button of the Runners section.
+    Runners(crate::ws_runners::RunnersAct),
+    /// What the server of the form is for.
+    PickServerRole(ServerRole),
     // ---- the first setup ----
     Next,
     Back,
@@ -358,6 +362,17 @@ fn key_label(ws: &Ws) -> String {
     if base.is_empty() { "server".to_string() } else { base.to_string() }
 }
 
+/// Opens the form that adds a server, with the port and the user of most servers in it.
+pub(crate) fn open_server_form(ws: &mut Ws) {
+    if ws.drafts.server_port.is_empty() {
+        ws.drafts.server_port = "22".to_string();
+    }
+    if ws.drafts.server_user.is_empty() {
+        ws.drafts.server_user = "root".to_string();
+    }
+    ws.sheet = Sheet::AddServer;
+}
+
 /// The form is full: the server is added, with its key, and the key it shows is read.
 fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
     let Some(key) = ws.pending_key.clone() else {
@@ -368,12 +383,13 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
         ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
         return;
     };
+    let role = ws.drafts.server_role.unwrap_or(ServerRole::Mail);
     let new = azworkspace_core::admin_model::NewServer {
         name: ws.drafts.server_name.clone(),
         host: ws.drafts.server_host.clone(),
         port,
         user: ws.drafts.server_user.clone(),
-        roles: vec![azworkspace_core::admin_model::ServerRole::Mail],
+        roles: vec![role],
     };
     match ws.workspace.add_server(new, &ws.limits) {
         Ok(added) => {
@@ -389,8 +405,12 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
             ws.pending_key = None;
             ws.drafts.server_name.clear();
             ws.drafts.server_host.clear();
+            ws.drafts.server_role = None;
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
+            if role == ServerRole::Runner {
+                ws.runners_ui.runner = Some(added.id.clone());
+            }
             ws.notice = added.notes.into_iter().next();
             out.push(Effect::Save);
             work(ws, "azworkspace-busy-server", WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services }, out);
@@ -499,11 +519,16 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
             }
         }
-        Act::CloseSheet => ws.sheet = Sheet::None,
+        Act::CloseSheet => {
+            ws.sheet = Sheet::None;
+            ws.drafts.server_role = None;
+        }
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
         Act::Sync(act) => crate::ws_sync::reduce(ws, act, &mut out),
         Act::People(act) => crate::ws_groups::reduce(ws, act, &mut out),
+        Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
+        Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::AddDomain => {
             let typed = ws.drafts.domain.trim().to_string();
             match ws.workspace.add_domain(&typed, &ws.limits) {
@@ -595,15 +620,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
         Act::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
-        Act::AddServerSheet => {
-            if ws.drafts.server_port.is_empty() {
-                ws.drafts.server_port = "22".to_string();
-            }
-            if ws.drafts.server_user.is_empty() {
-                ws.drafts.server_user = "root".to_string();
-            }
-            ws.sheet = Sheet::AddServer;
-        }
+        Act::AddServerSheet => open_server_form(ws),
         Act::KeySheet => ws.sheet = Sheet::Key,
         Act::UseKey => {
             let pasted = std::mem::take(&mut ws.drafts.key_text);
@@ -855,6 +872,8 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
+        Field::SecretName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveSecret)),
+        Field::AgentName => Some(Act::Runners(crate::ws_runners::RunnersAct::SaveAgent)),
         _ => None,
     };
     match act {
