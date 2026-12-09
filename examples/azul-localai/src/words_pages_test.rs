@@ -14,7 +14,7 @@ fn every_key_a_page_names_is_a_key_of_the_crate() {
             let end = tail.find('"').unwrap_or(tail.len());
             let key = &tail[..end];
             if key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-                assert!(all.iter().any(|k| *k == key), "{file} names {key}, which words::keys() lacks");
+                assert!(all.contains(&key), "{file} names {key}, which words::keys() lacks");
             }
             rest = &tail[end..];
         }
