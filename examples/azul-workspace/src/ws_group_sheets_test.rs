@@ -203,6 +203,21 @@ fn the_move_sheet_offers_the_top_level_and_marks_the_place_that_was_picked() {
 }
 
 #[test]
+fn a_move_that_would_loosen_rules_says_so_before_it_is_made() {
+    let _words = crate::l10n::in_english();
+    let mut ws = window();
+    let docs = group(&ws, "Docs team");
+    let sales = group(&ws, "Sales");
+    let eng = group(&ws, "Engineering");
+    let one = |ws: &Ws, id: &str| sheet(ws, &app(), &GroupSheet::Move { group: id.to_string() }).1;
+    assert!(!has_id(&one(&ws, &docs.id), "workspace-group-move-preview"), "no place picked yet");
+    ws.groups_ui.target = Some(None);
+    assert!(has_id(&one(&ws, &docs.id), "workspace-group-move-preview"), "out of Engineering the Docs team loses the rules Engineering holds");
+    ws.groups_ui.target = Some(Some(eng.id));
+    assert!(!has_id(&one(&ws, &sales.id), "workspace-group-move-preview"), "into a group that holds stricter rules nothing loosens");
+}
+
+#[test]
 fn the_delete_sheet_asks_once_with_a_button_that_is_red() {
     let ws = window();
     let (title, dom) = sheet(&ws, &app(), &GroupSheet::Delete { group: group(&ws, "Old pilot").id });

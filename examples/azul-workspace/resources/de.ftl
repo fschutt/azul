@@ -1499,6 +1499,12 @@ azworkspace-groups-rename-go = Umbenennen
 azworkspace-groups-move-title = { $group } verschieben
 azworkspace-groups-move-takes = Die Gruppen darin und die Personen in ihnen ziehen mit um.
 azworkspace-groups-move-into = Verschieben nach
+azworkspace-groups-move-preview = { $count ->
+    [one] Dieser Umzug lockert eine Regel in der Gruppe.
+   *[other] Dieser Umzug lockert { $count } Regeln in der Gruppe.
+}
+azworkspace-groups-move-preview-line = { $group }: { $rule }
+azworkspace-groups-move-preview-more = und { $count } weitere
 azworkspace-groups-place-top = Oberste Ebene
 azworkspace-groups-place-top-note = nur Admins des Arbeitsbereichs
 azworkspace-groups-place-here = liegt jetzt hier

@@ -292,8 +292,28 @@ fn move_to(ws: &Ws, app: &RefAny, group_id: &str) -> Vec<Dom> {
         list.push(place_row(app, &format!("workspace-group-place-{}", place.id), &group_name(place), &note, depth, picked, pick));
     }
     rows.push(pieces::column("gap: 4px;", list));
+    if let Some(target) = &chosen {
+        rows.extend(loosened(ws, group_id, target.as_deref()));
+    }
     rows.push(foot(app, Some(group_id), "azworkspace-groups-move-go", "workspace-group-move-go", act(PeopleAct::MoveGroup(group_id.to_string())), false));
     rows
+}
+
+/// What a move would loosen: the rules inside the moved group that the group it leaves held
+/// stricter. The model says it before anything moves.
+fn loosened(ws: &Ws, group_id: &str, target: Option<&str>) -> Vec<Dom> {
+    let pairs = ws.workspace.loosened_by_move(group_id, target);
+    if pairs.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![pieces::block("font-size: 13px; font-weight: bold;", pieces::text(t_args("azworkspace-groups-move-preview", &[("count", Arg::from(pairs.len()))])))];
+    for (group, field) in pairs.iter().take(SHOWN) {
+        lines.push(muted(&t_args("azworkspace-groups-move-preview-line", &[("group", Arg::from(name_of(ws, group))), ("rule", Arg::from(ws_look::say(&field.label())))])));
+    }
+    if pairs.len() > SHOWN {
+        lines.push(muted(&t_args("azworkspace-groups-move-preview-more", &[("count", Arg::from(pairs.len() - SHOWN))])));
+    }
+    vec![pieces::column("gap: 3px; padding: 8px 10px; border-radius: 6px; background: rgba(217, 164, 0, 0.18);", lines).with_id("workspace-group-move-preview")]
 }
 
 // ---- delete a group ----
