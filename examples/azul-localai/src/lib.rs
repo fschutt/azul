@@ -11,6 +11,7 @@
 //!   unloaded after a while.
 //! * [`sorter`]: the mail sorter's rules, the deterministic stage, the cascade and the cache of verdicts.
 //! * [`summary`]: a meeting transcript in, notes and a summary out.
+//! * [`tokenizer`]: the byte-level BPE tokenizer of the Qwen3 models, read from a `tokenizer.json` (with [`unicode`]: letters and NFC).
 //! * [`words`]: every key the crate speaks, so an app can check that its English and German files have them all.
 //!
 //! The crate holds no global state: a [`store::ModelStore`] is a folder, a [`sorter::VerdictCache`] is a value the caller owns.
@@ -26,8 +27,13 @@ pub mod page;
 pub mod sorter;
 pub mod store;
 pub mod summary;
+pub mod tokenizer;
 pub mod transport_fetch;
+pub mod unicode;
 pub mod words;
+
+#[rustfmt::skip]
+mod unicode_data;
 
 #[cfg(test)]
 #[path = "testdir.rs"]

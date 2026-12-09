@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run.sh <mode>: the measurements of the on-device AI design, on a GitHub runner (scripts/remote.sh run <ref> ubuntu-22.04 'bash examples/azul-localai/bench/run.sh <mode>').
-# Modes: runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
+# Modes: tokenizer | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
 # Each STEP prints "STEP <name> exit <code>"; read those, not the workflow conclusion. Results are in examples/azul-localai/bench/out.
 set -u
 B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,6 +59,21 @@ runtime-qwen-gguf)
     step "candle $g" bash -c "RAYON_NUM_THREADS=4 '$CARGO_TARGET_DIR/release/qwen_candle' '$M/gguf/$g.gguf' '$OUT/qwen_prompt.json' 32 3 | tee '$OUT/candle_$g.jsonl'"
   done
   ls -l "$CARGO_TARGET_DIR/release/qwen_candle" | tee "$OUT/qwen_candle_size.txt"
+  ;;
+tokenizer)
+  # LAI-3: the tokenizer of azul-localai against the `tokenizers` library, on the mails, the AMI transcripts, edge cases and fuzz.
+  cpuinfo
+  REPO="$(cd "$B/../../.." && pwd)"
+  step pip pip_needs tokenizers numpy
+  step tok_kev fetch jaredpalmer/kev-0.6b dece6dba8d43f0f7ded45e9f5b9df12474d90843 tokenizer.json "$M/kevtok"
+  step tok_qwen fetch Qwen/Qwen3-0.6B main tokenizer.json "$M/qwen3"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step ami bash -c "curl -sL -o '$M/ami.zip' https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip && echo 'b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d  $M/ami.zip' | sha256sum -c -"
+  step prep python3 -I "$B/py/meet_prep.py" "$M/ami.zip" 12 "$M/ami"
+  step ref_kev python3 "$B/py/tok_ref.py" "$M/kevtok/tokenizer.json" "$OUT/tok_ref_kev.json" --mails "$OUT/mail_synth.jsonl" --ami "$M/ami"
+  step ref_qwen python3 "$B/py/tok_ref.py" "$M/qwen3/tokenizer.json" "$OUT/tok_ref_qwen.json" --mails "$OUT/mail_synth.jsonl" --ami "$M/ami"
+  step parity_kev bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/kevtok/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_kev.json' cargo test -p azul-localai --release --lib tokenizer_parity -- --ignored --nocapture 2>&1 | tail -60"
+  step parity_qwen bash -c "set -o pipefail; cd '$REPO' && AZUL_LOCALAI_TOKENIZER_JSON='$M/qwen3/tokenizer.json' AZUL_LOCALAI_TOKENIZER_REF='$OUT/tok_ref_qwen.json' cargo test -p azul-localai --release --lib tokenizer_parity -- --ignored --nocapture 2>&1 | tail -60"
   ;;
 pins)
   cpuinfo
