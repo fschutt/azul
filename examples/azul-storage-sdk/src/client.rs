@@ -7,10 +7,9 @@ use azul_css::{AzString, StringVec};
 use crate::{
     backend::{check_space_name, Backend, FolderBackend},
     convert::strings,
-    handle::handle,
     limits,
     seams::Seams,
-    space::StorageSpace,
+    handles::{StorageSpace, SyncClient},
     types::{StorageAccountInfo, SyncError, SyncErrorKind},
 };
 
@@ -19,15 +18,6 @@ pub(crate) struct ClientInner {
     backend: Arc<dyn Backend>,
 }
 
-handle!(
-    /// The connection to the storage service. Make it with `connect`, open spaces with
-    /// `open_space`. Every call blocks: run it on a worker thread in a program with a window.
-    SyncClient,
-    ClientInner
-);
-
-azul_css::impl_result!(SyncClient, SyncError, ResultSyncClientSyncError, copy = false, clone = false, [Debug, Clone]);
-azul_css::impl_result!(StorageSpace, SyncError, ResultStorageSpaceSyncError, copy = false, clone = false, [Debug, Clone]);
 
 /// The folder a `folder:` service names.
 fn folder_of(service: &str) -> Option<PathBuf> {

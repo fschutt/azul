@@ -30,9 +30,8 @@ use azcloud_kit::{
 use azul_css::{AzString, StringVec};
 
 use crate::{
-    cancel::StorageCancel,
+    handles::{StorageCancel, SyncFolder},
     convert::{file_entries, held, problems},
-    handle::handle,
     limits,
     space::SpaceInner,
     types::*,
@@ -57,16 +56,6 @@ pub(crate) struct FolderInner {
     sink: Mutex<Option<EventSink>>,
 }
 
-handle!(
-    /// A folder on this computer paired with a folder of a space. `sync_now` runs one pass and
-    /// blocks until it is done. `start` runs passes in the background until `stop`. The files
-    /// are kept in the space in the sync engine's layout: `list` and `get` do not show them by
-    /// name; another synced folder of the same path does.
-    SyncFolder,
-    FolderInner
-);
-
-azul_css::impl_result!(SyncFolder, SyncError, ResultSyncFolderSyncError, copy = false, clone = false, [Debug, Clone]);
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

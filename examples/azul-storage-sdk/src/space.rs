@@ -13,10 +13,8 @@ use azul_storage::{
 };
 
 use crate::{
-    cancel::StorageCancel,
+    handles::{StorageCancel, StorageLog, StorageSpace, SyncFolder},
     convert::{objects, strings},
-    folder::SyncFolder,
-    handle::handle,
     limits,
     seams::Seams,
     types::*,
@@ -28,22 +26,8 @@ pub(crate) struct SpaceInner {
     pub(crate) seams: Seams,
 }
 
-handle!(
-    /// A part of the storage with its own files: a drive and a prefix. Put and get files, list,
-    /// delete, link and sync folders with it. Every call blocks.
-    StorageSpace,
-    SpaceInner
-);
-
-azul_css::impl_result!(StorageLog, SyncError, ResultStorageLogSyncError, copy = false, clone = false, [Debug, Clone]);
 
 pub(crate) struct LogInner;
-
-handle!(
-    /// An append-only log in a space. Planned: `open_log` answers `Unsupported` in version 1.
-    StorageLog,
-    LogInner
-);
 
 impl StorageLog {
     /// Appends a line to the log.

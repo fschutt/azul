@@ -270,19 +270,6 @@ pub enum StoragePauseReason {
     Encryption,
 }
 
-// ---- vec and option wrappers -----------------------------------------------------------------
-
-/// A Vec type with its Option wrapper and the derives every list of the SDK has.
-macro_rules! sdk_vec {
-    ($item:ident, $vec:ident, $destructor:ident, $destructor_type:ident, $slice:ident, $option:ident) => {
-        impl_vec!($item, $vec, $destructor, $destructor_type, $slice, $option);
-        impl_vec_debug!($item, $vec);
-        impl_vec_clone!($item, $vec, $destructor);
-        impl_vec_partialeq!($item, $vec);
-        impl_option!($item, $option, copy = false, [Debug, Clone, PartialEq]);
-    };
-}
-
 // ---- structs ---------------------------------------------------------------------------------
 
 /// The error of every call: a kind to branch on and a message to show.
@@ -317,14 +304,11 @@ pub struct StorageObjectInfo {
     pub is_folder: bool,
 }
 
-sdk_vec!(
-    StorageObjectInfo,
-    StorageObjectInfoVec,
-    StorageObjectInfoVecDestructor,
-    StorageObjectInfoVecDestructorType,
-    StorageObjectInfoVecSlice,
-    OptionStorageObjectInfo
-);
+impl_vec!(StorageObjectInfo, StorageObjectInfoVec, StorageObjectInfoVecDestructor, StorageObjectInfoVecDestructorType, StorageObjectInfoVecSlice, OptionStorageObjectInfo);
+impl_vec_debug!(StorageObjectInfo, StorageObjectInfoVec);
+impl_vec_clone!(StorageObjectInfo, StorageObjectInfoVec, StorageObjectInfoVecDestructor);
+impl_vec_partialeq!(StorageObjectInfo, StorageObjectInfoVec);
+impl_option!(StorageObjectInfo, OptionStorageObjectInfo, copy = false, [Debug, Clone, PartialEq]);
 
 /// Bytes read from a file.
 #[repr(C)]
@@ -497,14 +481,11 @@ pub struct StorageFileVersion {
     pub deleted: bool,
 }
 
-sdk_vec!(
-    StorageFileVersion,
-    StorageFileVersionVec,
-    StorageFileVersionVecDestructor,
-    StorageFileVersionVecDestructorType,
-    StorageFileVersionVecSlice,
-    OptionStorageFileVersion
-);
+impl_vec!(StorageFileVersion, StorageFileVersionVec, StorageFileVersionVecDestructor, StorageFileVersionVecDestructorType, StorageFileVersionVecSlice, OptionStorageFileVersion);
+impl_vec_debug!(StorageFileVersion, StorageFileVersionVec);
+impl_vec_clone!(StorageFileVersion, StorageFileVersionVec, StorageFileVersionVecDestructor);
+impl_vec_partialeq!(StorageFileVersion, StorageFileVersionVec);
+impl_option!(StorageFileVersion, OptionStorageFileVersion, copy = false, [Debug, Clone, PartialEq]);
 
 /// A link to a file.
 #[repr(C)]
@@ -520,14 +501,11 @@ pub struct StorageLink {
     pub expires: OptionI64,
 }
 
-sdk_vec!(
-    StorageLink,
-    StorageLinkVec,
-    StorageLinkVecDestructor,
-    StorageLinkVecDestructorType,
-    StorageLinkVecSlice,
-    OptionStorageLink
-);
+impl_vec!(StorageLink, StorageLinkVec, StorageLinkVecDestructor, StorageLinkVecDestructorType, StorageLinkVecSlice, OptionStorageLink);
+impl_vec_debug!(StorageLink, StorageLinkVec);
+impl_vec_clone!(StorageLink, StorageLinkVec, StorageLinkVecDestructor);
+impl_vec_partialeq!(StorageLink, StorageLinkVec);
+impl_option!(StorageLink, OptionStorageLink, copy = false, [Debug, Clone, PartialEq]);
 
 /// What the account says of itself.
 #[repr(C)]
@@ -618,6 +596,22 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
+impl StorageSyncEventResult {
+    /// Reads the `result` that a `ResumeCallback` of `SyncFolder.set_on_event` receives.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - The `RefAny` the callback was given as its result.
+    ///
+    /// # Returns
+    ///
+    /// The event, or `None` when `result` holds something else.
+    #[must_use]
+    pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionStorageSyncEventResult {
+        result.downcast_ref::<Self>().map(|r| r.clone()).into()
+    }
+}
+
 /// A file changed on both sides, waiting for an answer.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -634,14 +628,11 @@ pub struct StorageHeldConflict {
     pub there_device: AzString,
 }
 
-sdk_vec!(
-    StorageHeldConflict,
-    StorageHeldConflictVec,
-    StorageHeldConflictVecDestructor,
-    StorageHeldConflictVecDestructorType,
-    StorageHeldConflictVecSlice,
-    OptionStorageHeldConflict
-);
+impl_vec!(StorageHeldConflict, StorageHeldConflictVec, StorageHeldConflictVecDestructor, StorageHeldConflictVecDestructorType, StorageHeldConflictVecSlice, OptionStorageHeldConflict);
+impl_vec_debug!(StorageHeldConflict, StorageHeldConflictVec);
+impl_vec_clone!(StorageHeldConflict, StorageHeldConflictVec, StorageHeldConflictVecDestructor);
+impl_vec_partialeq!(StorageHeldConflict, StorageHeldConflictVec);
+impl_option!(StorageHeldConflict, OptionStorageHeldConflict, copy = false, [Debug, Clone, PartialEq]);
 
 /// A guard that paused the folder.
 #[repr(C)]
@@ -693,14 +684,11 @@ pub struct SyncProblem {
     pub more: u64,
 }
 
-sdk_vec!(
-    SyncProblem,
-    SyncProblemVec,
-    SyncProblemVecDestructor,
-    SyncProblemVecDestructorType,
-    SyncProblemVecSlice,
-    OptionSyncProblem
-);
+impl_vec!(SyncProblem, SyncProblemVec, SyncProblemVecDestructor, SyncProblemVecDestructorType, SyncProblemVecSlice, OptionSyncProblem);
+impl_vec_debug!(SyncProblem, SyncProblemVec);
+impl_vec_clone!(SyncProblem, SyncProblemVec, SyncProblemVecDestructor);
+impl_vec_partialeq!(SyncProblem, SyncProblemVec);
+impl_option!(SyncProblem, OptionSyncProblem, copy = false, [Debug, Clone, PartialEq]);
 
 /// One file of a synced folder and where it stands.
 #[repr(C)]
@@ -722,14 +710,11 @@ pub struct StorageFileEntry {
     pub error: OptionString,
 }
 
-sdk_vec!(
-    StorageFileEntry,
-    StorageFileEntryVec,
-    StorageFileEntryVecDestructor,
-    StorageFileEntryVecDestructorType,
-    StorageFileEntryVecSlice,
-    OptionStorageFileEntry
-);
+impl_vec!(StorageFileEntry, StorageFileEntryVec, StorageFileEntryVecDestructor, StorageFileEntryVecDestructorType, StorageFileEntryVecSlice, OptionStorageFileEntry);
+impl_vec_debug!(StorageFileEntry, StorageFileEntryVec);
+impl_vec_clone!(StorageFileEntry, StorageFileEntryVec, StorageFileEntryVecDestructor);
+impl_vec_partialeq!(StorageFileEntry, StorageFileEntryVec);
+impl_option!(StorageFileEntry, OptionStorageFileEntry, copy = false, [Debug, Clone, PartialEq]);
 
 /// What one pass of a synced folder did, or what it would do.
 #[repr(C)]
@@ -882,23 +867,17 @@ impl From<Result<(), SyncError>> for ResultVoidSyncError {
     }
 }
 
-macro_rules! sdk_result {
-    ($ok:ident, $name:ident) => {
-        impl_result!($ok, SyncError, $name, copy = false, clone = false, [Debug, Clone, PartialEq]);
-    };
-}
-
-sdk_result!(StorageObjectInfo, ResultStorageObjectInfoSyncError);
-sdk_result!(StorageObjectInfoVec, ResultStorageObjectInfoVecSyncError);
-sdk_result!(StorageBytes, ResultStorageBytesSyncError);
-sdk_result!(StorageListPage, ResultStorageListPageSyncError);
-sdk_result!(StorageGetReport, ResultStorageGetReportSyncError);
-sdk_result!(StorageRemoveReport, ResultStorageRemoveReportSyncError);
-sdk_result!(StorageFileVersionVec, ResultStorageFileVersionVecSyncError);
-sdk_result!(StorageLink, ResultStorageLinkSyncError);
-sdk_result!(StorageLinkVec, ResultStorageLinkVecSyncError);
-sdk_result!(StorageAccountInfo, ResultStorageAccountInfoSyncError);
-sdk_result!(StorageSyncReport, ResultStorageSyncReportSyncError);
-sdk_result!(StorageVerifyReport, ResultStorageVerifyReportSyncError);
-sdk_result!(StringVec, ResultStringVecSyncError);
-sdk_result!(AzString, ResultStringSyncError);
+impl_result!(StorageObjectInfo, SyncError, ResultStorageObjectInfoSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageObjectInfoVec, SyncError, ResultStorageObjectInfoVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageBytes, SyncError, ResultStorageBytesSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageListPage, SyncError, ResultStorageListPageSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageGetReport, SyncError, ResultStorageGetReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageRemoveReport, SyncError, ResultStorageRemoveReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageFileVersionVec, SyncError, ResultStorageFileVersionVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageLink, SyncError, ResultStorageLinkSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageLinkVec, SyncError, ResultStorageLinkVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageAccountInfo, SyncError, ResultStorageAccountInfoSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageSyncReport, SyncError, ResultStorageSyncReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageVerifyReport, SyncError, ResultStorageVerifyReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StringVec, SyncError, ResultStringVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(AzString, SyncError, ResultStringSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
