@@ -36,7 +36,7 @@ fn only_plain_refs_under_the_own_namespace_are_valid() {
         "refs/azlin/meta/issues/ab",
         "refs/azlin/meta/pulls/05",
         "refs/azlin/tmp/123-4",
-        "refs/azlin/remote/origin/meta/issues/ab",
+        "refs/azlin/numbers",
         "refs/azlin/meta",
     ] {
         assert!(valid_ref(good), "{good}");
@@ -60,6 +60,13 @@ fn only_plain_refs_under_the_own_namespace_are_valid() {
         assert!(!valid_ref(bad), "{bad:?}");
     }
     assert!(!valid_ref(&format!("refs/azlin/{}", "a".repeat(300))));
+    // The tracking copies of a remote's refs are read, never written or pushed.
+    assert!(valid_read_ref("refs/azlin-remote/origin/meta/issues/ab"));
+    assert!(valid_read_ref("refs/azlin/numbers"));
+    assert!(!valid_ref("refs/azlin-remote/origin/meta/issues/ab"));
+    assert!(!valid_read_ref("refs/heads/main"));
+    assert!(!valid_read_ref("refs/azlin-remote/"));
+    assert!(!valid_read_ref("refs/azlin-remote/../x"));
 }
 
 #[test]
@@ -524,7 +531,7 @@ fn a_fetch_names_the_tips_as_local_shard_refs() {
     spawner.push_output(
         0,
         &format!(
-            "{OID_A} refs/azlin/remote/origin/meta/issues/ab\n{OID_B} refs/azlin/remote/origin/meta/pulls/00\n"
+            "{OID_A} refs/azlin-remote/origin/meta/issues/ab\n{OID_B} refs/azlin-remote/origin/meta/pulls/00\n{OID_C} refs/azlin-remote/origin/numbers\n"
         ),
         "",
     );
@@ -550,10 +557,7 @@ fn a_fetch_names_the_tips_as_local_shard_refs() {
         Some(&"+refs/azlin/meta/*:refs/azlin/remote/origin/meta/*")
     );
     assert_eq!(jobs[0].timeout, Duration::from_secs(NETWORK_TIMEOUT_SECS));
-    assert_eq!(
-        args_of(&jobs[1]).last(),
-        Some(&"refs/azlin/remote/origin/meta")
-    );
+    assert_eq!(args_of(&jobs[1]).last(), Some(&"refs/azlin-remote/origin"));
 }
 
 #[test]

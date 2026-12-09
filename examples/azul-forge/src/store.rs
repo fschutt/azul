@@ -67,6 +67,8 @@ pub enum StoreError {
     Ops(OpsError),
     /// A race that did not end after [`MAX_ATTEMPTS`] tries.
     Busy(String),
+    /// A bound of this build: the number space is used up, a list is too long.
+    Limit(String),
 }
 
 impl StoreError {
@@ -80,6 +82,7 @@ impl StoreError {
             StoreError::Backend(_) => "store-backend",
             StoreError::Ops(_) => "store-ops",
             StoreError::Busy(_) => "store-busy",
+            StoreError::Limit(_) => "store-limit",
         }
     }
 }
@@ -93,6 +96,7 @@ impl fmt::Display for StoreError {
             StoreError::Backend(msg) => write!(f, "git said: {msg}"),
             StoreError::Ops(e) => write!(f, "{e}"),
             StoreError::Busy(what) => write!(f, "{what} kept changing"),
+            StoreError::Limit(what) => write!(f, "over a bound of this build: {what}"),
         }
     }
 }
@@ -158,8 +162,9 @@ pub trait ShardRepo {
         message: &str,
     ) -> Result<CommitId, StoreError>;
 
-    /// Moves the ref to a commit the repository already has (a fast-forward), if it still points
-    /// at `expect`.
+    /// Moves the ref to a commit the repository already has, if it still points at `expect`. The
+    /// move need not be forward: a ref that held only unpublished work is set back to the remote's
+    /// tip this way.
     ///
     /// # Errors
     ///
@@ -171,9 +176,9 @@ pub trait ShardRepo {
         to: &CommitId,
     ) -> Result<(), StoreError>;
 
-    /// Fetches the shard refs of the remote `remote` and returns them, named as the LOCAL shard
-    /// refs (`refs/azlin/meta/...`), with the remote's tips. The objects are in this repository
-    /// afterwards; no local ref moves.
+    /// Fetches the `refs/azlin/*` refs of the remote `remote` and returns them, named as the LOCAL
+    /// refs (`refs/azlin/meta/...`, `refs/azlin/numbers`, ...), with the remote's tips. The objects
+    /// are in this repository afterwards; no local ref moves.
     ///
     /// # Errors
     ///
@@ -299,7 +304,7 @@ impl<R: ShardRepo> ShardStore<R> {
         ShardStore { repo }
     }
 
-    fn files_of(&self, tip: Option<&CommitId>) -> Result<Vec<FileEntry>, StoreError> {
+    pub(crate) fn files_of(&self, tip: Option<&CommitId>) -> Result<Vec<FileEntry>, StoreError> {
         match tip {
             Some(t) => self.repo.list(t),
             None => Ok(Vec::new()),
@@ -567,6 +572,7 @@ impl<R: ShardRepo> ShardStore<R> {
         for _ in 0..MAX_SYNC_ROUNDS {
             total.rounds += 1;
             let theirs = self.repo.fetch(remote)?;
+            self.follow_numbers(&theirs)?;
             let step = self.merge(&theirs)?;
             total.fast_forwarded += step.fast_forwarded;
             total.merged += step.merged;

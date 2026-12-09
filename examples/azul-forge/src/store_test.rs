@@ -559,6 +559,7 @@ fn the_error_codes_are_distinct() {
         StoreError::Backend(String::from("x")),
         StoreError::Ops(OpsError::IdMismatch),
         StoreError::Busy(String::from("x")),
+        StoreError::Limit(String::from("x")),
     ];
     let mut codes: Vec<&str> = errors.iter().map(StoreError::code).collect();
     codes.sort_unstable();

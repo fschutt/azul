@@ -74,14 +74,14 @@ pub enum EntityKind {
 }
 
 impl EntityKind {
-    fn code(self) -> u64 {
+    pub(crate) fn code(self) -> u64 {
         match self {
             EntityKind::Issue => 1,
             EntityKind::Pull => 2,
         }
     }
 
-    fn from_code(code: u64) -> Result<Self, OpsError> {
+    pub(crate) fn from_code(code: u64) -> Result<Self, OpsError> {
         match code {
             1 => Ok(EntityKind::Issue),
             2 => Ok(EntityKind::Pull),
@@ -848,14 +848,14 @@ fn text(s: &str) -> Value {
     Value::Text(s.to_string())
 }
 
-fn hash_to_value(id: &HashId) -> Value {
+pub(crate) fn hash_to_value(id: &HashId) -> Value {
     Value::Array(vec![
         Value::Uint(u64::from(id.alg.0)),
         Value::Bytes(id.digest.clone()),
     ])
 }
 
-fn hash_from_value(v: &Value) -> Result<HashId, OpsError> {
+pub(crate) fn hash_from_value(v: &Value) -> Result<HashId, OpsError> {
     let items = v.as_array().ok_or(OpsError::BadHash)?;
     let (alg, digest) = match items {
         [alg, digest] => (alg, digest),

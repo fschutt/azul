@@ -14,7 +14,7 @@ use crate::{
     cli::{CliJob, CliOutput, SpawnError, Spawner},
     error::ForgeError,
     ops::PackHasher,
-    store::{CommitId, FileEntry, ShardRepo, StoreError, PREFIX},
+    store::{CommitId, FileEntry, ShardRepo, StoreError},
     transport::{ApiReply, ApiRequest, ApiTransport, TransportKind},
 };
 
@@ -554,7 +554,7 @@ impl ShardRepo for MemRepo {
         Ok(theirs
             .refs
             .iter()
-            .filter(|(name, _)| name.starts_with(PREFIX))
+            .filter(|(name, _)| name.starts_with("refs/azlin/"))
             .map(|(name, tip)| (name.clone(), tip.clone()))
             .collect())
     }

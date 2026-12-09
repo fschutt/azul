@@ -14,7 +14,7 @@
 //! | `is_ancestor`| `merge-base --is-ancestor`                                               |
 //! | `commit_add` | `fast-import` writes blobs, trees and the commit onto a private ref, then `update-ref <ref> <new> <old>` is the compare-and-swap, then the private ref goes |
 //! | `set_ref`    | `update-ref <ref> <to> <old>`                                            |
-//! | `fetch`      | `fetch <remote> +refs/azlin/meta/*:refs/azlin/remote/<remote>/meta/*`    |
+//! | `fetch`      | `fetch <remote> +refs/azlin/*:refs/azlin-remote/<remote>/*`              |
 //! | `push`       | `push --porcelain --no-verify <remote> <ref>:<ref>...`                   |
 //!
 //! Why `fast-import`: it takes the old tree from the parent commit and the new files inline, so no
@@ -55,8 +55,9 @@ const MAX_REF_LEN: usize = 255;
 const MAX_STDERR: usize = 16 * 1024;
 /// Where the commit of a write is built before the real ref moves.
 const TMP_PREFIX: &str = "refs/azlin/tmp/";
-/// Where the refs of a remote are kept after a fetch.
-const REMOTE_PREFIX: &str = "refs/azlin/remote/";
+/// Where the refs of a remote are kept after a fetch. NOT under `refs/azlin/`: a person who pushes
+/// `refs/azlin/*` must not carry the tracking copies of somebody else's refs along.
+const REMOTE_PREFIX: &str = "refs/azlin-remote/";
 /// The local namespace the remote's shard refs are renamed to.
 const LOCAL_PREFIX: &str = "refs/azlin/";
 /// The only refs this module writes or pushes.
@@ -257,7 +258,17 @@ impl GitRepo {
 /// characters, and nothing that git or a command line could read as something else.
 #[must_use]
 pub fn valid_ref(name: &str) -> bool {
-    if !name.starts_with(OWN_PREFIX) || name.len() > MAX_REF_LEN || name.len() <= OWN_PREFIX.len() {
+    plain_ref(name, OWN_PREFIX)
+}
+
+/// Whether `name` is a ref this module may read: [`valid_ref`], or a tracking copy of a remote's.
+#[must_use]
+pub fn valid_read_ref(name: &str) -> bool {
+    plain_ref(name, OWN_PREFIX) || plain_ref(name, REMOTE_PREFIX)
+}
+
+fn plain_ref(name: &str, prefix: &str) -> bool {
+    if !name.starts_with(prefix) || name.len() > MAX_REF_LEN || name.len() <= prefix.len() {
         return false;
     }
     if name.ends_with('/') || name.ends_with(".lock") || name.contains("..") || name.contains("//")
@@ -532,7 +543,7 @@ impl Import<'_> {
 
 impl ShardRepo for GitRepo {
     fn ref_tip(&self, name: &str) -> Result<Option<CommitId>, StoreError> {
-        if !valid_ref(name) {
+        if !valid_read_ref(name) {
             return Err(bad_ref(name));
         }
         let spec = format!("{name}^{{commit}}");
@@ -558,7 +569,7 @@ impl ShardRepo for GitRepo {
 
     fn list_refs(&self, prefix: &str) -> Result<Vec<(String, CommitId)>, StoreError> {
         let trimmed = prefix.trim_end_matches('/');
-        if !valid_ref(trimmed) {
+        if !valid_read_ref(trimmed) {
             return Err(bad_ref(prefix));
         }
         let out = self.run(&self.job(
@@ -740,7 +751,7 @@ impl ShardRepo for GitRepo {
                 cap_text(remote, 80).0
             )));
         }
-        let spec = format!("+refs/azlin/meta/*:{REMOTE_PREFIX}{remote}/meta/*");
+        let spec = format!("+refs/azlin/*:{REMOTE_PREFIX}{remote}/*");
         self.run_ok(
             &[
                 "fetch",
@@ -755,7 +766,7 @@ impl ShardRepo for GitRepo {
             true,
         )?;
         let kept = format!("{REMOTE_PREFIX}{remote}/");
-        let tips = self.list_refs(&format!("{kept}meta"))?;
+        let tips = self.list_refs(&kept)?;
         Ok(tips
             .into_iter()
             .filter_map(|(name, tip)| {

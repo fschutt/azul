@@ -36,6 +36,8 @@
 //!   content pack that does, so two devices that drain the same forge never write one comment twice.
 //! - [`store`]: the packs in a git repository, 256 shard refs per kind, each a set of immutable
 //!   files; the merge of two tips is the union of their trees. Git is reached through one seam.
+//! - [`numbers`]: `#412` for an item born here: claims on one linear chain that only a fast-forward
+//!   push can extend, so two clients never hold one number.
 //! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
 //!   through the same spawner as `gh` (a compare-and-swap on every ref, no shell, no prompt).
 //!
@@ -70,6 +72,7 @@ pub mod limits;
 pub mod link;
 pub mod mapping;
 pub mod model;
+pub mod numbers;
 pub mod ops;
 pub mod provider;
 pub mod remote_url;
