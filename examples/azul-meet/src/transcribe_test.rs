@@ -329,3 +329,39 @@ fn outside_a_call_nothing_is_shown_and_nobody_is_asked() {
     assert!(!asks(&s));
     assert!(!lets_others(&s));
 }
+
+#[test]
+fn the_setting_is_off_until_it_is_turned_on_and_the_answers_are_kept_in_the_settings_file() {
+    use azul_appkit::settings::AppSettings;
+    let fresh = store::Prefs::read(&AppSettings::default());
+    assert!(!fresh.transcribe_me, "nobody's voice is transcribed until the person says so");
+    assert!(fresh.transcribe_asked.is_empty());
+    let prefs = store::Prefs {
+        transcribe_me: true,
+        transcribe_asked: vec!["+room-1".to_string(), "-room-2".to_string()],
+        ..store::Prefs::default()
+    };
+    let mut settings = AppSettings::default();
+    prefs.write(&mut settings);
+    assert_eq!(settings.get(store::TRANSCRIBE_ME), Some("true"));
+    assert_eq!(settings.get(store::TRANSCRIBE_ASKED), Some("+room-1,-room-2"));
+    let (back, problem) = AppSettings::parse(&settings.to_json());
+    assert_eq!(problem, None);
+    assert_eq!(store::Prefs::read(&back), prefs, "through the file and back");
+    store::Prefs::default().write(&mut settings);
+    assert_eq!(settings.get(store::TRANSCRIBE_ASKED), None, "no answers, no line");
+    assert_eq!(settings.get(store::TRANSCRIBE_ME), Some("false"));
+}
+
+#[test]
+fn only_the_newest_answers_are_written_to_the_settings_file() {
+    use azul_appkit::settings::AppSettings;
+    let many: Vec<String> = (0..store::MAX_ASKED + 5).map(|i| format!("+r{i}")).collect();
+    let prefs = store::Prefs { transcribe_asked: many, ..store::Prefs::default() };
+    let mut settings = AppSettings::default();
+    prefs.write(&mut settings);
+    let back = store::Prefs::read(&settings);
+    assert_eq!(back.transcribe_asked.len(), store::MAX_ASKED);
+    assert_eq!(back.transcribe_asked.last().map(String::as_str), Some(format!("+r{}", store::MAX_ASKED + 4).as_str()));
+    assert_eq!(back.transcribe_asked.first().map(String::as_str), Some("+r5"));
+}
