@@ -33,7 +33,7 @@ chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["
 aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
 # Classical halves of the hybrids: X25519, P-384 ECDH, Ed25519.
 x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
-p384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdh"] }
+p384 = { version = "0.14", default-features = false, features = ["alloc", "arithmetic", "ecdh"] }
 ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 # Post-quantum: ML-KEM (FIPS 203), ML-DSA (FIPS 204), SLH-DSA (FIPS 205). RustCrypto, pure Rust.
 # `hazmat` gives the deterministic encapsulation the seam and the known-answer tests need.
