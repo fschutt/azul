@@ -1,0 +1,708 @@
+//! AzChat's window on azul's widget family. The frame is `ui_frame` (azul's `AppFrame`): the sidebar with the conversations
+//! (`ui_sidebar`), the ribbon whose first tab, File, names the conversation and whose Home tab holds the band (`ui_ribbon`,
+//! `ui_band`), the message pane with the composer (`ui_messages`, `ui_composer`), the thread in the Preview (`ui_thread`), the
+//! footer (`ui_status`). The screens that REPLACE the message pane while they are open (a new conversation, join by link, the
+//! people, a report, the storage) are `ui_screens`. What the plain model decides is `nav.rs` and azul-chat-core; what a command does
+//! is `actions.rs`.
+//!
+//! This file keeps the state, the start, the layout, the settings page, the keys and the callbacks of the window.
+//!
+//! On stdout, for scripts and the log of a scenario run (the scenarios themselves ask the state op, `e2e_ops.rs`):
+//! `AZCHAT_IDENTITY <device> <keyring|file|session>`, `AZCHAT_LOADED <spaces>`, `AZCHAT_OPEN <space>`, `AZCHAT_SENT <id>`,
+//! `AZCHAT_THREAD <root>`, `AZCHAT_REACTED <id> <name>`, `AZCHAT_EDITED <id>`, `AZCHAT_DELETED <id>`, `AZCHAT_CALL <link>`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use azul::{
+    callbacks::{SwitchOnToggleCallbackType, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType},
+    prelude::*,
+    str::String as AzString,
+    widgets::{FormFactor, OnTextInputReturn, SidebarState, Switch, TextInput, TextInputState, TextInputValid},
+};
+use azul_appkit::{
+    about::AboutInfo,
+    args::{AppArgs, AppSpec},
+    form::{form_from_env, initial_sidebar, touch_platform},
+    l10n::{label, t, t_args, Arg},
+    pieces::column,
+    settings::AppSettings,
+    shortcuts::Shortcut,
+    ui::{self as kit, AppSection},
+};
+use azul_chat_core::{
+    limits,
+    log::{Log, Marker, Message},
+    people::Contact,
+    record::Record,
+    sample::{self, Sample},
+    space::{Index, Person, Space, SpaceKind, SpaceState},
+    store::Store,
+};
+use azul_directory::{Directory, EmptyDirectory};
+use azul_room_core::{
+    crypto::Identity,
+    entry::{Attachment, Entry},
+    identity::Source,
+};
+
+use crate::{
+    actions::{self, Action},
+    ids,
+    nav::SpaceRow,
+    ui_frame,
+};
+
+// ==== The app's facts ====
+
+pub const SCREENS: [&str; 6] = ["conversation", "new", "join", "members", "storage", "settings"];
+
+pub const SPEC: AppSpec = AppSpec {
+    name: "AzChat",
+    binary: "AzChat",
+    summary: "team chat: channels, direct messages and groups, end-to-end encrypted",
+    screens: &SCREENS,
+    files_help: "",
+};
+
+pub const ABOUT: AboutInfo = AboutInfo {
+    name: "AzChat",
+    version: env!("CARGO_PKG_VERSION"),
+    // The About page says it by `azchat-about-summary` (l10n).
+    summary: "Team chat with channels, direct messages and groups. End-to-end encrypted, peer to peer, kept on your devices and \
+              backed up to your team drive when you are signed in. Part of the Azlin apps, built with azul.",
+    license: "MIT",
+    app_folder: "chat",
+};
+
+/// The keys (the group and what each does are keys of the resources).
+pub static SHORTCUTS: [Shortcut; 7] = [
+    Shortcut::new("azchat-chat", "Mod+N", "azchat-new-conversation"),
+    Shortcut::new("azchat-chat", "Mod+K", "azchat-shortcut-search"),
+    Shortcut::new("azchat-chat", "Enter", "azchat-shortcut-send"),
+    Shortcut::new("azchat-chat", "Escape", "azchat-shortcut-cancel"),
+    Shortcut::new("azchat-chat", "Alt+Up / Alt+Down", "azchat-shortcut-next-conversation"),
+    Shortcut::new("azchat-chat", "Mod+Shift+M", "azchat-shortcut-mute"),
+    Shortcut::new("azchat-shortcut-panes", "F6 / Shift+F6", "azchat-shortcut-panes-next"),
+];
+
+/// The app's category of the settings page (said by `azchat-category-chat`).
+static APP_CATEGORIES: [&str; 1] = ["Chat"];
+
+/// Why a report is made (the words are `azchat-reason-<n>`).
+pub(crate) const REPORT_REASONS: usize = 4;
+
+// ==== State ====
+
+/// The form of a new conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NewForm {
+    pub kind: SpaceKind,
+    pub name: String,
+    /// The people picked from the company directory.
+    pub picked: BTreeSet<String>,
+    pub query: String,
+}
+
+/// The report of a message.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReportForm {
+    pub message: String,
+    pub sender: String,
+    pub reason: usize,
+    pub block: bool,
+}
+
+/// What the main view shows: the conversation, or the screen that replaces it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Reading {
+    Conversation,
+    New(NewForm),
+    Join(String),
+    Members,
+    Report(ReportForm),
+    Storage,
+}
+
+/// Whether the team drive backup runs, and what it last did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BackupState {
+    /// A team drive is signed in.
+    pub signed_in: bool,
+    /// The person turned the backup on (it is on by default while a drive is signed in).
+    pub on: bool,
+    /// Segments waiting to be copied.
+    pub waiting: usize,
+    /// When the last copy finished, ms; 0 for never.
+    pub last_ms: u64,
+}
+
+/// The app's state.
+pub struct ChatApp {
+    pub kit: RefAny,
+    pub data_root: PathBuf,
+    pub sample: bool,
+    /// The name others see.
+    pub name: String,
+    /// This device's id.
+    pub me: String,
+    pub identity: Option<Identity>,
+    pub identity_source: Option<Source>,
+    pub store: Option<Store>,
+    pub index: Index,
+    /// The conversations that are read into memory.
+    pub logs: HashMap<String, Log>,
+    pub directory: Box<dyn Directory>,
+    /// The conversation shown.
+    pub current: Option<String>,
+    /// The message whose thread is open.
+    pub thread: Option<String>,
+    /// The message the toolbar is under.
+    pub chosen: Option<String>,
+    /// The message the composer edits.
+    pub editing: Option<String>,
+    pub draft: String,
+    pub thread_draft: String,
+    pub query: String,
+    pub reading: Reading,
+    pub reaction_picker: bool,
+    pub confirm_delete: Option<String>,
+    /// The sidebar's three sections: requests, channels, direct messages.
+    pub nav_open: [bool; 3],
+    pub notice: String,
+    pub link_copied: bool,
+    pub backup: BackupState,
+    pub notifications: bool,
+    /// The screen `--screen` asked for, applied once the conversations are loaded.
+    pub start_screen: String,
+    /// The time of the scenes: fixed, so a picture is the same every time (`None`: the clock).
+    pub fixed_now: Option<u64>,
+    /// The offset of the local time zone, seconds east of UTC.
+    pub offset_secs: i64,
+    pub(crate) form: FormFactor,
+    pub(crate) phone: bool,
+    pub(crate) form_seen: Option<bool>,
+    pub(crate) sidebar: SidebarState,
+    pub(crate) preview_open: bool,
+    pub(crate) preview_size: f32,
+    pub(crate) ribbon_tab: usize,
+    pub(crate) keyring_step: Option<crate::identity::KeyringStep>,
+}
+
+/// The time now, milliseconds since 1970.
+pub(crate) fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The offset of the local time zone now, seconds east of UTC.
+fn local_offset_secs() -> i64 {
+    use chrono::Offset;
+    i64::from(chrono::Local::now().offset().fix().local_minus_utc())
+}
+
+/// What the layout asks of the state once per frame: the sidebar's rows, the open conversation's facts.
+pub(crate) struct Facts {
+    pub requests: Vec<SpaceRow>,
+    pub channels: Vec<SpaceRow>,
+    pub direct: Vec<SpaceRow>,
+    /// Unread messages over every conversation that is not muted.
+    pub unread: usize,
+}
+
+impl Facts {
+    pub(crate) fn of(s: &ChatApp) -> Facts {
+        let row = |sp: &Space| {
+            let unread = s.logs.get(&sp.id).map(|l| l.unread(&sp.read, &s.me)).unwrap_or_default();
+            SpaceRow {
+                id: sp.id.clone(),
+                title: sp.shown_title(&s.me),
+                kind: sp.kind,
+                unread: unread.count,
+                mentions: unread.mentions,
+                muted: sp.muted,
+            }
+        };
+        let list = |state: SpaceState, kinds: &[SpaceKind]| -> Vec<SpaceRow> {
+            s.index.listed(state, kinds, &s.me).into_iter().map(row).collect()
+        };
+        let requests = list(SpaceState::Request, &[SpaceKind::Channel, SpaceKind::Direct, SpaceKind::Group]);
+        let channels = list(SpaceState::Active, &[SpaceKind::Channel]);
+        let direct = list(SpaceState::Active, &[SpaceKind::Direct, SpaceKind::Group]);
+        let unread = channels.iter().chain(direct.iter()).filter(|r| !r.muted).map(|r| r.unread).sum();
+        Facts { requests, channels, direct, unread }
+    }
+}
+
+impl ChatApp {
+    pub(crate) fn new(kit_ref: RefAny, args: &AppArgs) -> ChatApp {
+        let mut k = kit_ref.clone();
+        let (data_root, name, collapsed, notifications) = match k.downcast_ref::<kit::Kit>() {
+            Some(kit) => (
+                kit.data_root.clone(),
+                kit.settings.get("name").unwrap_or("").to_string(),
+                kit.settings.get("sidebar") == Some("rail"),
+                kit.settings.get("notifications") != Some("off"),
+            ),
+            None => (PathBuf::from("."), String::new(), false, true),
+        };
+        let form = form_from_env("AZCHAT_FORM");
+        ChatApp {
+            kit: kit_ref,
+            data_root,
+            sample: args.sample,
+            name,
+            me: String::new(),
+            identity: None,
+            identity_source: None,
+            store: None,
+            index: Index::default(),
+            logs: HashMap::new(),
+            directory: Box::new(EmptyDirectory),
+            current: None,
+            thread: None,
+            chosen: None,
+            editing: None,
+            draft: String::new(),
+            thread_draft: String::new(),
+            query: String::new(),
+            reading: Reading::Conversation,
+            reaction_picker: false,
+            confirm_delete: None,
+            nav_open: [true, true, true],
+            notice: String::new(),
+            link_copied: false,
+            backup: BackupState::default(),
+            notifications,
+            start_screen: args.screen.clone().unwrap_or_default(),
+            fixed_now: None,
+            offset_secs: local_offset_secs(),
+            form,
+            phone: form == FormFactor::Phone,
+            form_seen: Some(azul_appkit::form::starts_as_phone(form, touch_platform())),
+            sidebar: initial_sidebar(form, touch_platform(), collapsed),
+            preview_open: true,
+            preview_size: 0.0,
+            ribbon_tab: 1,
+            keyring_step: None,
+        }
+    }
+
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.fixed_now.unwrap_or_else(wall_ms)
+    }
+
+    pub(crate) fn current_space(&self) -> Option<&Space> {
+        self.current.as_deref().and_then(|id| self.index.find(id))
+    }
+
+    pub(crate) fn current_log(&self) -> Option<&Log> {
+        self.current.as_deref().and_then(|id| self.logs.get(id))
+    }
+
+    /// The name of a person of the open conversation; the name a message carries otherwise.
+    pub(crate) fn shown_name(&self, m: &Message) -> String {
+        if m.sender == self.me {
+            return t("azchat-you");
+        }
+        let (name, _) = limits::cap_name(&m.name);
+        if name.is_empty() {
+            t("azchat-someone")
+        } else {
+            name
+        }
+    }
+
+    /// What the window asks of the system now: a phone's or a desktop's (the engine's answer, kept for the event handlers).
+    pub(crate) fn set_phone(&mut self, phone: bool) {
+        self.phone = phone;
+        azul_appkit::shell::follow_form_factor(&mut self.form_seen, &mut self.sidebar, phone);
+    }
+
+    /// A phone's drawer gives way to what was chosen in it (a desktop's sidebar stays).
+    pub(crate) fn close_drawer(&mut self) {
+        self.sidebar = azul_appkit::form::after_choice(self.sidebar, self.phone);
+    }
+
+    /// Opens a conversation: it is read (its unread line stands over the first new message), the thread and the chosen message close.
+    pub(crate) fn open(&mut self, id: &str) {
+        if self.index.find(id).is_none() {
+            return;
+        }
+        self.current = Some(id.to_string());
+        self.reading = Reading::Conversation;
+        self.thread = None;
+        self.chosen = None;
+        self.editing = None;
+        self.reaction_picker = false;
+        self.confirm_delete = None;
+        self.query.clear();
+        self.draft.clear();
+        self.thread_draft.clear();
+        println!("AZCHAT_OPEN {id}");
+    }
+
+    /// Marks everything of the open conversation read (when the person leaves it, or sends into it).
+    pub(crate) fn mark_read(&mut self) {
+        let Some(id) = self.current.clone() else { return };
+        let Some(end) = self.logs.get(&id).map(Log::marker_at_end) else { return };
+        if let Some(sp) = self.index.find_mut(&id) {
+            if (end.ts, end.id.as_str()) > (sp.read.ts, sp.read.id.as_str()) {
+                sp.read = end;
+            }
+        }
+    }
+
+    /// Whether the unread line of the open conversation shows: it goes when the conversation is left (`mark_read`).
+    pub(crate) fn read_marker(&self) -> Marker {
+        self.current_space().map(|s| s.read.clone()).unwrap_or_default()
+    }
+
+    /// Writes an entry into the open conversation: applied to its log at once (it is on its way), kept in the store.
+    pub(crate) fn write(&mut self, entry: Entry) -> Option<String> {
+        let room = self.current.clone()?;
+        let mut entry = entry.limited()?;
+        entry.ts = self.now_ms();
+        entry.name = self.name_for_records();
+        let id = azul_room_core::crypto::new_message_id().ok()?;
+        let record = Record { id: id.clone(), sender: self.me.clone(), entry };
+        self.logs.entry(room.clone()).or_insert_with(Log::new).apply(&record);
+        if let Some(sp) = self.index.find_mut(&room) {
+            sp.active = sp.active.max(record.entry.ts);
+        }
+        self.keep(&room, std::slice::from_ref(&record));
+        Some(id)
+    }
+
+    fn name_for_records(&self) -> String {
+        if self.name.is_empty() {
+            t("azchat-default-name")
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Keeps records in the store (the sample keeps nothing). A store that cannot write says so in the status line.
+    pub(crate) fn keep(&mut self, room: &str, records: &[Record]) {
+        let Some(store) = self.store.as_mut() else { return };
+        match store.append(room, records) {
+            Ok(_) => {
+                if let Err(e) = store.write_index(&self.index) {
+                    self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]);
+                }
+            }
+            Err(e) => self.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]),
+        }
+    }
+
+    /// The people of the directory the picker lists.
+    pub(crate) fn contacts(&self) -> Vec<Contact> {
+        azul_chat_core::people::contacts(self.directory.as_ref(), &self.me)
+    }
+}
+
+/// Fills the app with the sample (the scenes and `--sample`): the people, the conversations and their messages, at the fixed time of
+/// the scenes.
+pub(crate) fn load_sample(s: &mut ChatApp) {
+    let now = SAMPLE_NOW_MS;
+    let Sample { me, index, records, .. } = sample::sample(now);
+    s.me = me.device;
+    if s.name.is_empty() {
+        s.name = me.name;
+    }
+    s.index = index;
+    s.logs.clear();
+    for (room, recs) in &records {
+        let mut log = Log::new();
+        for r in recs {
+            log.apply(r);
+        }
+        s.logs.insert(room.clone(), log);
+    }
+    s.fixed_now = Some(now);
+    s.offset_secs = 0;
+    s.current = Some(sample::room_id(1));
+    s.reading = Reading::Conversation;
+    println!("AZCHAT_LOADED {}", s.index.spaces.len());
+}
+
+/// The time of the sample: 2027-01-15 10:40 UTC (a Friday).
+pub(crate) const SAMPLE_NOW_MS: u64 = 1_800_009_600_000;
+
+// ==== Words ====
+
+/// The time of day of a message, `10:42`, in the local time zone.
+pub(crate) fn clock_text(ts_ms: u64, offset_secs: i64) -> String {
+    let secs = (ts_ms / 1000) as i64 + offset_secs;
+    let day_secs = secs.rem_euclid(86_400);
+    format!("{:02}:{:02}", day_secs / 3600, (day_secs % 3600) / 60)
+}
+
+/// The heading of a day: Today, Yesterday, the weekday inside a week, the date after it.
+pub(crate) fn day_text(day: i64, today: i64) -> String {
+    use chrono::{Datelike, NaiveDate};
+    match today - day {
+        0 => t("azchat-today"),
+        1 => t("azchat-yesterday"),
+        _ => {
+            let date = NaiveDate::from_num_days_from_ce_opt((day + 719_163) as i32);
+            match date {
+                Some(d) if (2..7).contains(&(today - day)) => azul_appkit::l10n::date_text(
+                    azul_appkit::l10n::DateStyle::Weekday,
+                    d.year(),
+                    d.month(),
+                    d.day(),
+                    d.weekday().num_days_from_monday(),
+                ),
+                Some(d) => azul_appkit::l10n::date_text(
+                    azul_appkit::l10n::DateStyle::Date,
+                    d.year(),
+                    d.month(),
+                    d.day(),
+                    d.weekday().num_days_from_monday(),
+                ),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+// ==== The start ====
+
+/// The app's start: switches, the kit (settings, data root), the window.
+pub fn start() {
+    let args = match AppArgs::from_env(&SPEC) {
+        Ok(a) => a,
+        Err(message) => {
+            println!("{message}");
+            std::process::exit(if message.contains("USAGE") { 0 } else { 2 });
+        }
+    };
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.clone());
+    if args.screen.as_deref() == Some("settings") {
+        kit::open_settings(&kit_ref, None);
+    }
+    let app = ChatApp::new(kit_ref.clone(), &args);
+    let mut config = kit::app_config(&kit_ref);
+    let _words = crate::l10n::register(&mut config);
+    crate::e2e_ops::register_ops(&mut config);
+    // The phone's layout asked for on a desktop (`AZCHAT_FORM=phone`: the scenarios and the pictures) is a phone's window.
+    let (size, minimum) = if app.form == FormFactor::Phone {
+        ((411.0, 760.0), (320.0, 480.0))
+    } else {
+        ((1280.0, 800.0), (800.0, 520.0))
+    };
+    // a phone's window draws under the system bars: the tab strip takes the status bar's place (`azul_appkit::shell`)
+    let window = azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, layout, size, minimum, on_window_created));
+    App::create(RefAny::new(app), config).run(window);
+}
+
+extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut s) = data.downcast_mut::<ChatApp>() else {
+        return Update::DoNothing;
+    };
+    kit::on_window_created(&s.kit, &mut info);
+    if s.sample {
+        load_sample(&mut s);
+        apply_start_screen(&mut s);
+        return Update::RefreshDom;
+    }
+    drop(s);
+    crate::identity::load_identity(&mut data, &mut info);
+    Update::RefreshDom
+}
+
+/// The screen `--screen` asked for, once the conversations are there.
+pub(crate) fn apply_start_screen(s: &mut ChatApp) {
+    s.reading = match s.start_screen.as_str() {
+        "new" => Reading::New(NewForm { kind: SpaceKind::Channel, name: String::new(), picked: BTreeSet::new(), query: String::new() }),
+        "join" => Reading::Join(String::new()),
+        "members" => Reading::Members,
+        "storage" => Reading::Storage,
+        _ => Reading::Conversation,
+    };
+}
+
+// ==== The window ====
+
+/// The body of the window: a column as tall as the window.
+const WINDOW_BODY_CSS: &str = "display: flex; flex-direction: column; height: 100%; margin: 0px;";
+
+extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    // Reading the mode makes a light / dark switch rebuild the window; the layout's language says the words.
+    let _mode = info.get_mode();
+    let app = data.clone();
+    if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+        let phone = s.form.resolved() == FormFactor::Phone;
+        s.set_phone(phone);
+    }
+    let Some(guard) = data.downcast_ref::<ChatApp>() else {
+        return Dom::create_body();
+    };
+    let s = &*guard;
+    Dom::create_body()
+        .with_css(WINDOW_BODY_CSS)
+        .with_child(ui_frame::window(s, &app, &info))
+        .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
+        .with_callback(EventFilter::Window(WindowEventFilter::KeyringResult), app, crate::identity::on_keyring_result)
+}
+
+/// Runs `f` on the app's state; the window is rebuilt afterwards.
+pub(crate) fn with_app(app: &mut RefAny, info: &mut CallbackInfo, f: impl FnOnce(&mut ChatApp, &mut CallbackInfo, &RefAny)) -> Update {
+    with_app_if(app, info, |s, info, handle| {
+        f(s, info, handle);
+        true
+    })
+}
+
+/// [`with_app`] where `f` says whether anything changed: the window is rebuilt only then.
+pub(crate) fn with_app_if(
+    app: &mut RefAny,
+    info: &mut CallbackInfo,
+    f: impl FnOnce(&mut ChatApp, &mut CallbackInfo, &RefAny) -> bool,
+) -> Update {
+    let handle = app.clone();
+    let Some(mut guard) = app.downcast_mut::<ChatApp>() else {
+        return Update::DoNothing;
+    };
+    if f(&mut guard, info, &handle) {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
+}
+
+pub(crate) fn remember_sidebar(s: &ChatApp, info: &mut CallbackInfo) {
+    if !s.phone {
+        kit::set_value(&s.kit, info, "sidebar", if s.sidebar == SidebarState::Expanded { "open" } else { "rail" });
+    }
+}
+
+/// The window's keys: the kit's first, then the chat's.
+extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(kit_ref) = data.downcast_ref::<ChatApp>().map(|s| s.kit.clone()) else {
+        return Update::DoNothing;
+    };
+    if let Some(update) = kit::handle_key(&kit_ref, &mut info) {
+        return update;
+    }
+    if kit::settings_open(&kit_ref) {
+        return Update::DoNothing;
+    }
+    let Some(key) = info.get_current_keyboard_state().current_virtual_keycode.into_option() else {
+        return Update::DoNothing;
+    };
+    let m = info.get_key_modifiers();
+    let primary = m.primary_down();
+    use azul::dom::VirtualKeyCode as K;
+    match (key, primary, m.shift, m.alt) {
+        (K::N, true, _, _) => actions::run(&mut data, &mut info, Action::NewConversation),
+        (K::M, true, true, _) => actions::run(&mut data, &mut info, Action::ToggleMute),
+        (K::Escape, false, _, _) => actions::run(&mut data, &mut info, Action::Escape),
+        (K::Up, _, _, true) => actions::run(&mut data, &mut info, Action::StepConversation(false)),
+        (K::Down, _, _, true) => actions::run(&mut data, &mut info, Action::StepConversation(true)),
+        _ => Update::DoNothing,
+    }
+}
+
+// ==== The settings page ====
+
+/// The settings page: the title row over the kit's page, the app's own sections first.
+pub(crate) fn settings_page(s: &ChatApp, app: &RefAny) -> Dom {
+    column(
+        "flex-grow: 1; min-height: 0px;",
+        vec![kit::title_row(SPEC.name), kit::settings_page_with_reload(&s.kit, settings_sections(s, app), app, reload_settings)],
+    )
+}
+
+fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
+    let switch = |on: bool, name: &str, id: AzString, cb: SwitchOnToggleCallbackType| {
+        Switch::create(on)
+            .with_accessibility_name(label(name))
+            .with_on_toggle(app.clone(), cb)
+            .dom()
+            .with_id(id)
+    };
+    let backup_note = if !s.backup.signed_in {
+        t("azchat-backup-not-signed-in")
+    } else if s.backup.waiting > 0 {
+        t_args("azchat-backup-waiting", &[("count", Arg::from(s.backup.waiting))])
+    } else {
+        t("azchat-backup-up-to-date")
+    };
+    vec![AppSection {
+        category: 0,
+        title: "azchat-settings-chat".to_string(),
+        content: column(
+            "",
+            vec![
+                kit::row(
+                    "azchat-set-name",
+                    TextInput::create()
+                        .with_text(s.name.as_str())
+                        .with_placeholder(label("azchat-name-placeholder"))
+                        .with_on_text_input(app.clone(), on_name_text as TextInputOnTextInputCallbackType)
+                        .with_on_focus_lost(app.clone(), on_name_blur as TextInputOnFocusLostCallbackType)
+                        .dom()
+                        .with_css("flex-grow: 1; min-width: 0px;")
+                        .with_id(ids::SET_NAME),
+                ),
+                kit::row("azchat-set-notifications", switch(s.notifications, "azchat-set-notifications", ids::SET_NOTIFY, on_notify as SwitchOnToggleCallbackType)),
+                kit::row("azchat-set-backup", switch(s.backup.on, "azchat-set-backup", ids::SET_BACKUP, on_backup as SwitchOnToggleCallbackType)),
+                kit::note(&backup_note),
+            ],
+        ),
+    }]
+}
+
+fn reload_settings(app: &mut RefAny, _info: &mut CallbackInfo, settings: &AppSettings) {
+    if let Some(mut s) = app.downcast_mut::<ChatApp>() {
+        s.name = settings.get("name").unwrap_or("").to_string();
+        s.notifications = settings.get("notifications") != Some("off");
+    };
+}
+
+extern "C" fn on_name_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+        s.name = limits::cap_name(state.get_text().as_str()).0;
+    }
+    typed()
+}
+
+/// The name field was left: the name is kept in the settings.
+extern "C" fn on_name_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
+    with_app_if(&mut data, &mut info, |s, info, _| {
+        s.name = limits::cap_name(state.get_text().as_str()).0;
+        kit::set_value(&s.kit, info, "name", &s.name);
+        false
+    })
+}
+
+extern "C" fn on_notify(mut data: RefAny, mut info: CallbackInfo, state: azul::widgets::SwitchState) -> Update {
+    with_app(&mut data, &mut info, |s, info, _| {
+        s.notifications = state.checked;
+        kit::set_value(&s.kit, info, "notifications", if state.checked { "on" } else { "off" });
+    })
+}
+
+extern "C" fn on_backup(mut data: RefAny, mut info: CallbackInfo, state: azul::widgets::SwitchState) -> Update {
+    with_app(&mut data, &mut info, |s, info, _| {
+        s.backup.on = state.checked;
+        kit::set_value(&s.kit, info, "backup", if state.checked { "on" } else { "off" });
+    })
+}
+
+// ==== Text fields ====
+
+/// What a field answers while it is typed in.
+pub(crate) fn typed() -> OnTextInputReturn {
+    OnTextInputReturn { update: Update::DoNothing, valid: TextInputValid::Yes }
+}
+
+/// The attachment a link into the team drive makes: its name is the last part of the path.
+pub(crate) fn drive_attachment(path: &str) -> Attachment {
+    let name = path.rsplit('/').next().unwrap_or(path).to_string();
+    Attachment { name, size: 0, link: path.to_string(), data: String::new() }
+}
