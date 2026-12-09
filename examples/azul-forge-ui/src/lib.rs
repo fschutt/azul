@@ -12,6 +12,7 @@
 //! - [`errors`]: the sentence for each way a call can fail.
 //! - `preview` (feature `preview`): a window that shows the views on the stand-in GitHub.
 //! - [`items`]: the Issues and Pull requests lists.
+//! - [`mapping`]: the Git page of the options: which account serves which repository, and why.
 //! - [`migrate`]: moving the issues and pull requests into the repository: the dry run and the copy.
 //! - [`page`]: the page of one issue or pull request.
 //! - [`loader`]: fills a view from a provider, on a worker thread.
@@ -36,6 +37,7 @@ mod l10n;
 pub mod items;
 pub mod languages;
 pub mod loader;
+pub mod mapping;
 pub mod migrate;
 pub mod page;
 #[cfg(feature = "preview")]

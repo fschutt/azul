@@ -46,6 +46,7 @@ use crate::{
     commits::{commits_dom, load_commits, CommitsRequest, CommitsView, Since},
     items::{items_dom, load_items, ItemsRequest, ItemsView},
     loader::{load_code, CodeRequest},
+    mapping::{mapping_dom, MappingView, RepoRow},
     migrate::{migrate_dom, MigrateStep, MigrateView},
     page::{load_page, page_dom, PageRequest, PageView},
     strip::Source,
@@ -53,7 +54,7 @@ use crate::{
 };
 
 /// The screens `--screen` takes; the first is the default.
-pub static SCREENS: [&str; 19] = [
+pub static SCREENS: [&str; 21] = [
     "code",
     "commits",
     "commit",
@@ -73,6 +74,8 @@ pub static SCREENS: [&str; 19] = [
     "migrate-check",
     "migrate-copy",
     "migrate-cutover",
+    "mapping",
+    "mapping-all",
 ];
 
 /// What azul-appkit's switches know about the preview.
@@ -123,6 +126,8 @@ enum Screen {
     Add,
     /// Moving the issues and pull requests into the repository.
     Migrate,
+    /// The Git page of the options: which account serves which repository.
+    Mapping,
 }
 
 /// Everything the window shows.
@@ -152,6 +157,7 @@ struct Preview {
     accounts: AccountsView,
     add: AddView,
     migrate: MigrateView,
+    mapping: MappingView,
     /// The repository the copy goes to: in memory, dropped with the window.
     store: ShardStore<MemRepo>,
     /// What was typed in the Add account dialog. Dropped with the window.
@@ -199,6 +205,38 @@ fn sample_found() -> Vec<Found> {
     }]
 }
 
+/// The made-up Git page of the options: forty repositories, four accounts, one rule.
+fn sample_mapping(now_ms: i64) -> MappingView {
+    let mut acme = Account::new(ForgeKind::Github, "github.com", "acme-dev", SignIn::GhCli, now_ms);
+    acme.orgs = vec![String::from("acme"), String::from("platform-team"), String::from("acme-labs")];
+    let mut mine = Account::new(ForgeKind::Github, "github.com", "fschutt", SignIn::Pasted, now_ms);
+    mine.orgs = vec![String::from("acme-labs")];
+    let mut gitlab = Account::new(ForgeKind::Gitlab, "gitlab.com", "felix", SignIn::Pkce, now_ms);
+    gitlab.orgs = vec![String::from("payments"), String::from("sre")];
+    let corp = Account::new(ForgeKind::Gitlab, "git.corp.example", "felix.s", SignIn::Pasted, now_ms);
+    let work = acme.id.clone();
+    let mut index = Index::default();
+    for account in [acme, mine, gitlab, corp] {
+        // Four accounts and one rule are far below the index's caps.
+        let _ = index.upsert(account);
+    }
+    let _ = index.add_pin("github.com/platform-team/*", &work);
+    let mut repos: Vec<RepoRow> = [
+        ("github.com", "acme/payments-api"),
+        ("github.com", "acme/ledger"),
+        ("github.com", "platform-team/charts"),
+        ("github.com", "fschutt/dotfiles"),
+        ("github.com", "acme-labs/experiments"),
+        ("git.corp.example", "sre/runbooks"),
+        ("gitlab.com", "payments/gateway"),
+    ]
+    .iter()
+    .map(|(host, path)| RepoRow { host: (*host).to_string(), path: (*path).to_string() })
+    .collect();
+    repos.extend((1..=33).map(|n| RepoRow { host: String::from("github.com"), path: format!("acme/service-{n:02}") }));
+    MappingView { index, repos, show_all: false }
+}
+
 fn screen_of(name: &str) -> Screen {
     match name {
         "commits" => Screen::Commits,
@@ -212,6 +250,7 @@ fn screen_of(name: &str) -> Screen {
         "accounts" => Screen::Accounts,
         "add" | "add-paste" | "add-done" => Screen::Add,
         "migrate" | "migrate-check" | "migrate-copy" | "migrate-cutover" => Screen::Migrate,
+        "mapping" | "mapping-all" => Screen::Mapping,
         _ => Screen::Code,
     }
 }
@@ -302,6 +341,7 @@ impl Preview {
                 SIGNED_IN_AS,
                 RepoPath::new("acme", "payments-api"),
             ),
+            mapping: sample_mapping(loaded_ms),
             store: ShardStore::new(MemRepo::new()),
             host: String::new(),
             token: Secret::new(""),
@@ -312,6 +352,7 @@ impl Preview {
             "pull-checks" => preview.pr_tab = PrTab::Checks,
             "add-paste" => preview.add.step = Step::Paste { choice: Choice::Github, error: None },
             "add-done" => preview.finish_add(),
+            "mapping-all" => preview.mapping.show_all = true,
             "migrate-check" => preview.migrate_check(),
             "migrate-copy" => preview.migrate_copy(),
             "migrate-cutover" => {
@@ -408,7 +449,7 @@ impl Preview {
                 // The folds the person flipped stay while the same job is shown.
                 self.actions.toggled = toggled;
             }
-            Screen::Accounts | Screen::Add | Screen::Migrate => {}
+            Screen::Accounts | Screen::Add | Screen::Migrate | Screen::Mapping => {}
         }
     }
 
@@ -486,6 +527,20 @@ fn handle(app: &mut RefAny, action: Action, info: &mut CallbackInfo) -> Update {
             preview.migrate.step = step;
         }
         Action::StartCopy => preview.migrate_copy(),
+        Action::OpenMapping => preview.screen = Screen::Mapping,
+        Action::PinRule(pattern, account) => {
+            // A rule the index refuses (too many) leaves the page as it was.
+            let _ = preview.mapping.pin(&pattern, &account);
+            return Update::RefreshDom;
+        }
+        Action::RemovePin(pattern) => {
+            preview.mapping.unpin(&pattern);
+            return Update::RefreshDom;
+        }
+        Action::ToggleAllRepos => {
+            preview.mapping.show_all = !preview.mapping.show_all;
+            return Update::RefreshDom;
+        }
         Action::OpenCommits => preview.screen = Screen::Commits,
         Action::OpenCommit(sha) => {
             preview.commit_sha = sha;
@@ -643,7 +698,7 @@ fn tab_of(screen: Screen) -> Option<RepoTab> {
         Screen::Issues | Screen::Issue(_) => Some(RepoTab::Issues),
         Screen::Pulls | Screen::Pull(_) => Some(RepoTab::Pulls),
         Screen::Actions => Some(RepoTab::Actions),
-        Screen::Accounts | Screen::Add => None,
+        Screen::Accounts | Screen::Add | Screen::Mapping => None,
     }
 }
 
@@ -668,6 +723,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         Screen::Issue(_) | Screen::Pull(_) => (String::from("acme / payments-api"), page_dom(&guard.page, now, wide, &bound)),
         Screen::Actions => (String::from("acme / payments-api"), actions_dom(&guard.actions, now, wide, &bound)),
         Screen::Migrate => (String::from("acme / payments-api"), migrate_dom(&guard.migrate, now, wide, &bound)),
+        Screen::Mapping => (t("azforge-preview-options"), mapping_dom(&guard.mapping, wide, &bound)),
         Screen::Accounts => (t("azforge-preview-options"), accounts_dom(&guard.accounts, wide, &bound)),
         Screen::Add => (
             t("azforge-preview-options"),
