@@ -21,11 +21,12 @@ use std::{fs, path::PathBuf, process::ExitCode, time::Duration};
 
 use azworkspace_core::{
     admin_model::Install,
+    checks::Level,
     limits::Limits,
     ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
     ssh_keys::generate_and_store,
     stalwart_plan::{Release, Secret, Spec, StepId, StepState},
-    stalwart_ssh::{check_host, create_mailbox, install, Event},
+    stalwart_ssh::{check_host, create_mailbox, health, install, Event, TcpReach},
 };
 
 const HELP: &str = "usage:
@@ -215,6 +216,11 @@ fn run(options: &Options) -> Result<bool, String> {
     let second = pass(&ssh, &target, &spec, &limits, "second run")?;
     create_mailbox(&ssh, &target, &options.domain, &options.mailbox, Some(&Secret::new(&password)), &limits).map_err(|w| format!("mailbox (second run): {w}"))?;
     let after = snapshot(&ssh, &target, &address, &password)?;
+    // the health of the running server, as the Health page reads it
+    let looked = health(&ssh, &target, &spec, &TcpReach::default(), &limits).map_err(|w| format!("health: {w}"))?;
+    for check in &looked.checks {
+        println!("health {} {:?}", check.id, check.level);
+    }
 
     // the verdict
     let mut ok = true;
@@ -241,6 +247,8 @@ fn run(options: &Options) -> Result<bool, String> {
             println!("  only after:  {line}");
         }
     }
+    say(looked.report.service == "active", format!("the health reads the service as {:?}", looked.report.service));
+    say(looked.checks.iter().all(|c| c.level != Level::Fail), "no check of the health is a failure".to_string());
     say(before.1 == after.1 && before.1 != "unknown", format!("the mail count is {} before and {} after", before.1, after.1));
     Ok(ok)
 }
