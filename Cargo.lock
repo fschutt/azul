@@ -1784,6 +1784,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azul-chat-core"
+version = "0.1.0"
+dependencies = [
+ "azul-crypto",
+ "azul-directory",
+ "azul-room-core",
+ "azul-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "azul-codeindex"
 version = "0.1.0"
 dependencies = [
