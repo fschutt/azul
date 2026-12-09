@@ -118,6 +118,14 @@ pub struct ChangedFile {
     pub patch: Option<String>,
 }
 
+/// The log of a job as text: the bytes read (cut at [`crate::limits::MAX_REPLY_BYTES`] and at the
+/// provider's own log cap) and whether anything was left out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct JobLog {
+    pub text: String,
+    pub truncated: bool,
+}
+
 /// A branch or tag name with the commit it points at.
 pub type Refs = Vec<RefEntry>;
 
@@ -273,6 +281,14 @@ pub trait Provider {
     ///
     /// As above.
     fn run_jobs(&mut self, repo: &RepoPath, run_id: &str) -> Result<Vec<Job>, ForgeError>;
+
+    /// The log of a job (GitHub: the host answers with a redirect to a signed address, which the
+    /// door follows; the address carries no token of ours).
+    ///
+    /// # Errors
+    ///
+    /// As above; a log that has expired is [`ForgeError::NotFound`].
+    fn job_log(&mut self, repo: &RepoPath, job_id: &str) -> Result<JobLog, ForgeError>;
 
     /// What was capped so far (long texts cut, pages cut).
     fn notes(&self) -> Notes;

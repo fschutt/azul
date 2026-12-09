@@ -9,7 +9,7 @@
 //! of folders and files (JSON and raw), languages, releases, commits (with a path filter), the
 //! issues list (pull requests inside it), issues, the pulls list, one pull request, conversation
 //! comments, the files of a pull request, reviews, review comments, check runs of a commit,
-//! workflow runs and the jobs of a run. Lists page with `per_page` / `page` and a `Link` header; an
+//! workflow runs, the jobs of a run and a job's log. Lists page with `per_page` / `page` and a `Link` header; an
 //! answer carries the rate-limit headers and a weak `ETag`, and a repeated request with that tag
 //! gets a 304.
 //!
@@ -821,9 +821,52 @@ impl StandIn {
                 Some(v) => json_reply(&v),
                 None => not_found("Not Found"),
             },
+            ["actions", "jobs", id, "logs"] => match number(id).and_then(job_log) {
+                Some(text) => reply(200, &[("Content-Type", "text/plain")], text.into_bytes()),
+                None => not_found("Not Found"),
+            },
             _ => not_found("Not Found"),
         }
     }
+}
+
+/// The log of a job (`run id * 10 + the job's place`): GitHub's timestamps, its `##[group]`
+/// lines, and for the failing job of run 9893 the failure of the pictures.
+fn job_log(job_id: u64) -> Option<String> {
+    let (run_id, place) = (job_id / 10, usize::try_from(job_id % 10).ok()?);
+    let row = RUNS.iter().find(|r| r.0 == run_id)?;
+    let (name, _) = CHECKS.iter().take(5).nth(place)?;
+    let at = |second: u32| format!("2026-12-09T12:04:{second:02}.1234567Z");
+    let mut lines = vec![
+        format!("{} ##[group]Set up job", at(8)),
+        format!("{} Current runner version: '2.321.0'", at(8)),
+        format!("{} ##[endgroup]", at(9)),
+        format!("{} ##[group]Run actions/checkout@v4", at(9)),
+        format!("{} Syncing repository: acme/payments-api", at(10)),
+        format!("{} ##[endgroup]", at(10)),
+        format!("{} ##[group]Run go test ./...", at(11)),
+        format!("{} === RUN   TestClientRetry", at(11)),
+        format!("{} --- PASS: TestClientRetry (0.00s)", at(11)),
+        format!("{} === RUN   TestClientBackoffCap", at(12)),
+    ];
+    if row.8 == "failure" && place == 1 {
+        lines.extend([
+            format!("{} client_test.go:88: delay 41s exceeds cap 30s", at(14)),
+            format!("{} --- FAIL: TestClientBackoffCap (1.92s)", at(14)),
+            format!("{} FAIL", at(14)),
+            format!("{} FAIL\tacme/payments-api/internal/ledger\t2.113s", at(14)),
+            format!("{} ##[error]Process completed with exit code 1.", at(15)),
+        ]);
+    } else {
+        lines.extend([
+            format!("{} --- PASS: TestClientBackoffCap (0.31s)", at(12)),
+            format!("{} PASS", at(13)),
+            format!("{} ok  \tacme/payments-api/internal/ledger\t0.402s", at(13)),
+            format!("{} ##[endgroup]", at(13)),
+        ]);
+    }
+    lines.push(format!("{} job: {name}", at(15)));
+    Some(lines.join("\n") + "\n")
 }
 
 fn reply(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> ApiReply {

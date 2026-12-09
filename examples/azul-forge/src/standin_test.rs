@@ -340,3 +340,33 @@ fn the_commit_count_comes_from_the_stand_in_too() {
     let (mut p, _) = setup();
     assert_eq!(p.commit_count(&repo(), "main"), Ok(Some(11)));
 }
+
+#[test]
+fn the_log_of_the_failing_job_has_the_failure_of_the_pictures() {
+    let (mut p, _) = setup();
+    let jobs = p.run_jobs(&repo(), "9893").expect("jobs");
+    let failing = jobs.iter().find(|j| j.state == CheckState::Failure).expect("a failing job");
+    let log = p.job_log(&repo(), &failing.id).expect("log");
+    assert!(!log.truncated);
+    assert!(log.text.contains("client_test.go:88: delay 41s exceeds cap 30s"), "{}", log.text);
+    assert!(log.text.contains("##[error]Process completed with exit code 1."));
+    assert!(log.text.lines().all(|l| l.starts_with("2026-12-09T12:04:")), "every line has GitHub's timestamp");
+}
+
+#[test]
+fn a_passing_job_has_a_short_passing_log_and_an_unknown_job_is_not_found() {
+    let (mut p, _) = setup();
+    let log = p.job_log(&repo(), "98930").expect("log");
+    assert!(log.text.contains("PASS") && !log.text.contains("FAIL"));
+    assert_eq!(p.job_log(&repo(), "1"), Err(ForgeError::NotFound));
+    assert_eq!(p.job_log(&repo(), "98935"), Err(ForgeError::NotFound), "a run has five jobs");
+}
+
+#[test]
+fn a_job_id_that_is_no_number_never_reaches_the_wire() {
+    let (mut p, standin) = setup();
+    let before = standin.asked().len();
+    assert!(matches!(p.job_log(&repo(), "1/../x"), Err(ForgeError::Limit(_))));
+    assert!(matches!(p.job_log(&repo(), ""), Err(ForgeError::Limit(_))));
+    assert_eq!(standin.asked().len(), before);
+}

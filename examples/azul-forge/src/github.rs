@@ -27,7 +27,7 @@ use crate::model::{
     Anchor, Stage, Step, Thread, TreeEntry, TreeKind, User,
 };
 use crate::provider::{
-    ChangedFile, FileContent, FileStatus, ItemFilter, Page, Provider, RepoPath, SortBy,
+    ChangedFile, FileContent, FileStatus, ItemFilter, JobLog, Page, Provider, RepoPath, SortBy,
     StateFilter,
 };
 use crate::time::parse_iso8601_ms;
@@ -38,6 +38,8 @@ use crate::urlenc::{encode_component, encode_path};
 pub const PER_PAGE: u32 = 30;
 /// A file longer than this is cut when it is read for a view (2 MiB).
 pub const MAX_FILE_VIEW: usize = 2 * 1024 * 1024;
+/// The most bytes of a job's log one view keeps.
+pub const MAX_LOG_VIEW: usize = 1024 * 1024;
 /// A diff longer than this is cut per file (256 KiB).
 pub const MAX_PATCH: usize = 256 * 1024;
 
@@ -931,6 +933,27 @@ impl Provider for GithubProvider {
             .and_then(Value::as_array)
             .map(|l| l.iter().filter_map(job_from).collect())
             .unwrap_or_default())
+    }
+
+    fn job_log(&mut self, repo: &RepoPath, job_id: &str) -> Result<JobLog, ForgeError> {
+        if job_id.is_empty() || !job_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ForgeError::Limit(String::from("a job id is a number")));
+        }
+        let request = ApiRequest::get(&format!("{}/actions/jobs/{job_id}/logs", Self::base(repo)))
+            .with_header("Accept", "application/vnd.github+json")
+            .listing();
+        let reply = self.session.get(&request)?;
+        let size = reply.body.len() as u64;
+        let truncated = reply.body.len() > MAX_LOG_VIEW;
+        let mut bytes = reply.body;
+        if truncated {
+            self.notes.add("log bytes", MAX_LOG_VIEW as u64, size);
+            bytes.truncate(MAX_LOG_VIEW);
+        }
+        Ok(JobLog {
+            text: String::from_utf8_lossy(&bytes).into_owned(),
+            truncated,
+        })
     }
 
     fn notes(&self) -> Notes {

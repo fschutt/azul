@@ -420,6 +420,19 @@ pub struct Run {
     pub extra: Extra,
 }
 
+impl Run {
+    /// What a list shows as the run's title: the title of the commit or pull request it is for
+    /// when the host said it (GitHub's `display_title`), else the workflow's name.
+    #[must_use]
+    pub fn title(&self) -> &str {
+        self.extra
+            .get("display_title")
+            .and_then(serde_json::Value::as_str)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(&self.name)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Asset {
     pub name: String,
