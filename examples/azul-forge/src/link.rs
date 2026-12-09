@@ -52,7 +52,8 @@ pub fn parse(header: &str) -> Links {
 fn rels(params: &str) -> Vec<String> {
     let mut out = Vec::new();
     for part in params.split(';') {
-        let part = part.trim();
+        // The last parameter of a link is followed by the comma that separates it from the next.
+        let part = part.trim().trim_end_matches(',').trim();
         if let Some(value) = part.strip_prefix("rel=") {
             for rel in value.trim_matches('"').split_whitespace() {
                 out.push(rel.to_ascii_lowercase());

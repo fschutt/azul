@@ -37,6 +37,20 @@ pub const MAX_HEADERS: usize = 200;
 pub const MAX_BODY_LEN: usize = 1024 * 1024;
 /// A title.
 pub const MAX_TITLE_LEN: usize = 1024;
+/// One signature. ML-DSA-87 signs in 4,627 bytes and SLH-DSA-SHAKE-256s in 29,792; the cap leaves
+/// room for a later set. Nothing in a record is a fixed-size array.
+pub const MAX_SIGNATURE_BYTES: usize = 128 * 1024;
+/// One public key (ML-DSA-87: 2,592 bytes).
+pub const MAX_KEY_BYTES: usize = 128 * 1024;
+/// A key id (the hex of 16 bytes today; room for a longer id).
+pub const MAX_KEY_ID_LEN: usize = 256;
+/// A digest (SHA-384: 48; the longest registered: 64).
+pub const MAX_DIGEST_BYTES: usize = 1024;
+
+// The caps stay above the largest known sizes. A later change that lowers one fails the build.
+const _: () = assert!(MAX_SIGNATURE_BYTES >= 29_792);
+const _: () = assert!(MAX_KEY_BYTES >= 2_592);
+const _: () = assert!(MAX_DIGEST_BYTES >= 64);
 
 /// A cap that was applied: what, the bound, and what was seen. A diagnostic for the UI's
 /// "showing the newest 10,000" line; never an error.

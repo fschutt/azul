@@ -10,7 +10,10 @@
 //!   does not know which door answered.
 //! - [`http`]: what every call needs - the rate state, the conditional requests (ETag), the
 //!   pagination caps, and the classification of a failed answer (401, SSO, rate limit, scope).
-//! //! - [`algs`]: the algorithm ids and versions of every signature, key and hash the forge writes.
+//! - [`model`]: the neutral records (issue, pull / merge request, comment, review, thread, check,
+//!   run) that keep what GitHub and GitLab each have without loss.
+//! - [`caps`]: what a host can do, as flags; the UI hides what a host cannot do.
+//! - [`algs`]: the algorithm ids and versions of every signature, key and hash the forge writes.
 //!   Nothing here names an algorithm in a stored or wire format; a verifier takes a list.
 //!
 //! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
@@ -28,11 +31,13 @@
 )]
 
 pub mod algs;
+pub mod caps;
 pub mod cli;
 pub mod error;
 pub mod http;
 pub mod limits;
 pub mod link;
+pub mod model;
 pub mod secret;
 #[cfg(any(test, feature = "testing"))]
 pub mod testkit;
