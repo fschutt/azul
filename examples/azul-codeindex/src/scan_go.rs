@@ -45,7 +45,9 @@ impl GoScanner {
             g.out.notes |= N_LOSSY_UTF8;
         }
         g.top();
-        g.out
+        let mut out = g.out;
+        out.bloom = crate::bloom::build(src, &self.toks);
+        out
     }
 }
 

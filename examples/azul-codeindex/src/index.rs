@@ -761,7 +761,7 @@ impl Index {
                 s.uses += f.scan.uses.len();
                 s.lines += f.scan.lines as u64;
                 s.source_bytes += f.scan.bytes as u64;
-                mem += f.rel.capacity() + std::mem::size_of::<FileRec>() + f.scan.items.capacity() * std::mem::size_of::<Item>() + f.scan.uses.capacity() * std::mem::size_of::<UseRec>() + f.scan.strings.heap_bytes();
+                mem += f.rel.capacity() + std::mem::size_of::<FileRec>() + f.scan.items.capacity() * std::mem::size_of::<Item>() + f.scan.uses.capacity() * std::mem::size_of::<UseRec>() + f.scan.strings.heap_bytes() + f.scan.bloom.capacity() * 8;
             }
             mem += r.by_name.capacity() * (8 + 24 + 8);
             for v in r.by_name.values() {

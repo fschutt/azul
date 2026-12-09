@@ -62,7 +62,9 @@ impl RustScanner {
         }
         p.file_docs();
         p.items_until(0, false, NO_PARENT);
-        p.out
+        let mut out = p.out;
+        out.bloom = crate::bloom::build(src, &self.toks);
+        out
     }
 }
 

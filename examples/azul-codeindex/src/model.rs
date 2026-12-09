@@ -203,6 +203,8 @@ pub struct FileScan {
     /// The inner doc comment of the file (`//!`), the byte range; both 0 without one.
     pub file_doc_start: u32,
     pub file_doc_end: u32,
+    /// The filter of the identifiers of the file (`bloom`); empty when the file has none.
+    pub bloom: Vec<u64>,
 }
 
 impl FileScan {
@@ -218,6 +220,7 @@ impl FileScan {
             package: 0,
             file_doc_start: 0,
             file_doc_end: 0,
+            bloom: Vec::new(),
         }
     }
 

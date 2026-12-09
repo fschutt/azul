@@ -240,8 +240,10 @@ impl Index {
     }
 
     /// Where the name at the position is used, by token (comments and strings are not looked at).
-    /// Only files that can see the definition are read. The text of other unsaved buffers is not
-    /// known: those files are read from disk.
+    /// Only files that can see the definition are read, and of those only the files whose identifier
+    /// filter (`bloom`) holds the name. The filter is the one of the index: a file that changed on disk
+    /// since the last `update_file` is looked at as the index knows it. The text of other unsaved
+    /// buffers is not known: those files are read from disk.
     pub fn usages(&self, path: &Path, line: u32, col: u32, text: &str, limit: usize) -> Vec<Location> {
         let limit = cap(limit, self.opts.max_results);
         let v = self.view(path, text);
@@ -340,6 +342,16 @@ impl Index {
         }
         jobs.sort();
         jobs.dedup();
+        // a file whose identifier filter lacks the name is not read
+        jobs.retain(|(r, fl)| {
+            if *fl == u32::MAX || v.is_cur(*r, *fl) {
+                return true;
+            }
+            match self.roots.get(*r as usize).and_then(|ro| ro.files.get(*fl as usize)) {
+                Some(f) => crate::bloom::may_contain(&f.scan.bloom, name.as_bytes()),
+                None => true,
+            }
+        });
         let here_dir = crate::cargo::parent_dir_of(&v.rel).to_string();
         jobs.sort_by_key(|(r, fl)| {
             if v.is_cur(*r, *fl) {

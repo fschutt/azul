@@ -19,7 +19,7 @@ use crate::model::*;
 use crate::strings::*;
 
 /// The version of the file format. A new number drops every older cache.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 /// The version of the scanners. Bump it when a scanner changes what it finds: old caches then rescan.
 pub const SCANNER_VERSION: u32 = 1;
 
@@ -122,6 +122,10 @@ pub fn encode_files<'a>(root: &Path, limits: &Limits, written_ns: u64, files: im
                 put_u32(&mut out, s.package);
                 put_u32(&mut out, s.file_doc_start);
                 put_u32(&mut out, s.file_doc_end);
+                put_u32(&mut out, s.bloom.len() as u32);
+                for w in &s.bloom {
+                    put_u64(&mut out, *w);
+                }
                 s.strings.write(&mut out);
                 put_u32(&mut out, s.items.len() as u32);
                 for it in &s.items {
@@ -145,7 +149,8 @@ pub fn encode_files<'a>(root: &Path, limits: &Limits, written_ns: u64, files: im
                 }
             }
             None => {
-                for _ in 0..6 {
+                // lines, bytes, notes, package, the two doc offsets, the length of the filter
+                for _ in 0..7 {
                     put_u32(&mut out, 0);
                 }
                 empty_strings.write(&mut out);
@@ -248,6 +253,14 @@ pub fn decode(data: &[u8], root: &Path, limits: &Limits) -> Result<Loaded, Cache
         s.package = c.u32().ok_or(CacheDrop::Corrupt)?;
         s.file_doc_start = c.u32().ok_or(CacheDrop::Corrupt)?;
         s.file_doc_end = c.u32().ok_or(CacheDrop::Corrupt)?;
+        let nb = c.u32().ok_or(CacheDrop::Corrupt)? as usize;
+        if nb.checked_mul(8).map(|b| c.at + b > end).unwrap_or(true) {
+            return Err(CacheDrop::Corrupt);
+        }
+        s.bloom.reserve_exact(nb);
+        for _ in 0..nb {
+            s.bloom.push(c.u64().ok_or(CacheDrop::Corrupt)?);
+        }
         s.strings = Interner::read(&data[..end], &mut c.at).ok_or(CacheDrop::Corrupt)?;
         let ni = c.u32().ok_or(CacheDrop::Corrupt)? as usize;
         if ni.checked_mul(56).map(|b| c.at + b > end).unwrap_or(true) {

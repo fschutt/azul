@@ -18,7 +18,7 @@
 //! // Positions: `line` 0-based, `col` a byte offset in the line. `text` is the buffer.
 //! ix.goto_definition(path, line, col, text) -> Vec<Location>;
 //! ix.hover(path, line, col, text)           -> Option<Hover>;       // signature and doc
-//! ix.usages(path, line, col, text, limit)   -> Vec<Location>;       // by token, files that see it
+//! ix.usages(path, line, col, text, limit)   -> Vec<Location>;       // by token, files that see it and may hold the name
 //! ix.complete(path, line, col, text, limit) -> Vec<Completion>;
 //! ix.outline(path) / ix.outline_text(path, text) -> Vec<OutlineItem>;
 //! ix.symbols(query, limit)                  -> Vec<Symbol>;         // all roots, fuzzy
@@ -43,11 +43,12 @@
 //!
 //! # Modules
 //!
-//! `walk` lists files, `lex_rust`/`lex_go` and `scan_rust`/`scan_go` read them, `cache` is the
-//! file format, `index` ties them together, `cargo` and `gomod` read the manifests and build the
+//! `walk` lists files, `lex_rust`/`lex_go` and `scan_rust`/`scan_go` read them, `bloom` keeps the identifiers of a
+//! file for `usages`, `cache` is the file format, `index` ties them together, `cargo` and `gomod` read the manifests and build the
 //! module trees and packages, `locals` finds the names a function binds, `query` holds the result
 //! types, `project` the test and project lookups, `json` and `toml` are the small readers.
 
+pub mod bloom;
 pub mod cache;
 pub mod cargo;
 pub mod command;

@@ -135,3 +135,16 @@ fn the_cache_name_depends_on_the_root() {
     assert_ne!(a, b);
     assert_eq!(a, cache_path(Path::new("/c"), Path::new("/r/one")));
 }
+
+#[test]
+fn the_identifier_filter_round_trips_and_a_cut_filter_is_dropped() {
+    let scan = sample_scan();
+    assert!(!scan.bloom.is_empty());
+    let bytes = encode_one(&scan);
+    let l = decode(&bytes, Path::new("/r"), &Limits::default()).expect("decode");
+    assert_eq!(l.files[0].scan.bloom, scan.bloom);
+    assert!(crate::bloom::may_contain(&l.files[0].scan.bloom, b"S"));
+    for cut in [bytes.len() - 1, bytes.len() / 2, 40] {
+        assert!(decode(&bytes[..cut], Path::new("/r"), &Limits::default()).is_err());
+    }
+}
