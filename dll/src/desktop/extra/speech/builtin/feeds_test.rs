@@ -89,6 +89,14 @@ fn room(rate: u32, ms: u32) -> Vec<f32> {
     (0..n).map(|i| 0.0004 * (i as f32 * 0.37).sin()).collect()
 }
 
+/// `speech` after 300 ms of the room: the end-pointer takes the noise floor from the first frames, so sound that begins with a tone
+/// has no floor to rise above (a call's first sound is the room too).
+fn in_a_room(rate: u32, speech: Vec<f32>) -> Vec<f32> {
+    let mut signal = room(rate, 300);
+    signal.extend(speech);
+    signal
+}
+
 fn push(feed: &SpeechFeed, samples: Vec<f32>) {
     feed.push(F32Vec::from_vec(samples));
 }
@@ -277,7 +285,7 @@ fn a_speaker_who_goes_mute_is_given_silence_so_that_the_utterance_ends() {
     let run = run(builtin, options(), "en");
     let ana = feed("Ana", 48_000);
     run.add(&ana);
-    push(&ana, tone(48_000, 1_200, 0.05));
+    push(&ana, in_a_room(48_000, tone(48_000, 1_200, 0.05)));
     let _ = run.until(EventKind::Partial);
     // Nothing more comes, and the clock goes on: the utterance cannot end by itself.
     assert!(run.events.recv_timeout(Duration::from_millis(300)).is_err(), "no final without a pause");
@@ -302,7 +310,7 @@ fn a_burst_ahead_of_the_clock_does_not_hold_up_the_silence_of_a_speaker_who_mute
     let ana = feed("Ana", 16_000);
     run.add(&ana);
     // Ten seconds of speech delivered at once (a jitter buffer let go).
-    push(&ana, tone(16_000, 9_000, 0.05));
+    push(&ana, in_a_room(16_000, tone(16_000, 9_000, 0.05)));
     let _ = run.until(EventKind::Partial);
     // The clock moves 1.8 s: the burst is no credit beyond one second, so 0.8 s of it is a pause.
     run.clock.advance(1_800);
@@ -340,7 +348,7 @@ fn a_stop_finishes_what_goes_on_and_a_cancel_drops_it() {
     let run = run(builtin, options(), "en");
     let ana = feed("Ana", 16_000);
     run.add(&ana);
-    push(&ana, tone(16_000, 1_200, 0.05));
+    push(&ana, in_a_room(16_000, tone(16_000, 1_200, 0.05)));
     let _ = run.until(EventKind::Partial);
     let (answer, rest) = run.finish();
     assert_eq!(answer.outcome, Outcome::Heard, "{}", answer.message);
@@ -350,7 +358,7 @@ fn a_stop_finishes_what_goes_on_and_a_cancel_drops_it() {
     let run = run_cancelled(builtin);
     let ana = feed("Ana", 16_000);
     run.add(&ana);
-    push(&ana, tone(16_000, 1_200, 0.05));
+    push(&ana, in_a_room(16_000, tone(16_000, 1_200, 0.05)));
     let _ = run.until(EventKind::Partial);
     run.cancel.store(true, Ordering::SeqCst);
     run.set.wake();

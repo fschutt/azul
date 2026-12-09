@@ -105,7 +105,10 @@ fn a_feed_stream_gives_ready_then_partials_then_the_final_of_the_speaker_then_th
     let stream = session.start_feed_stream(english(), options(true));
     let ana = feed("Ana", 48_000);
     assert_eq!(stream.add_feed(&ana).as_str(), "");
-    push(&ana, speech(48_000, 1_500));
+    // The room first: the end-pointer takes its noise floor from the first frames.
+    let mut signal = room(48_000, 300);
+    signal.extend(speech(48_000, 1_500));
+    push(&ana, signal);
     let mut events = until(&stream, SpeechEventKind::Partial);
     push(&ana, room(48_000, 1_200));
     events.extend(until(&stream, SpeechEventKind::Final));
