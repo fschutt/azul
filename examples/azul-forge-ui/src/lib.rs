@@ -3,6 +3,7 @@
 //! threads and the windows. Nothing here calls a network: the data comes from `azul-forge`.
 //!
 //! - [`action`]: what a click asks the app to do, and how the app hears it.
+//! - [`actions`] and [`runlog`]: the Actions tab and a job's log as a terminal view.
 //! - [`ago`]: "2 hours ago", "yesterday", "3 weeks ago", from two times.
 //! - [`code`]: the Code tab (branch, latest commit, files, README, About).
 //! - [`errors`]: the sentence for each way a call can fail.
@@ -18,6 +19,7 @@
 
 pub mod accounts;
 pub mod action;
+pub mod actions;
 pub mod add;
 pub mod ago;
 pub mod code;
@@ -30,6 +32,7 @@ pub mod page;
 #[cfg(feature = "preview")]
 pub mod preview;
 pub mod readme;
+pub mod runlog;
 pub mod strip;
 pub mod tabs;
 

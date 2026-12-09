@@ -278,3 +278,21 @@ azforge-add-groups-found = Gefundene Gruppen
 azforge-add-clones-title = Deine Repositories auf diesem Computer
 azforge-add-clones = { $matched } von { $total } Klonen passten über ihre Remote-URL zu diesem Konto.
 azforge-preview-options = Optionen
+
+## Der Reiter Actions
+azforge-actions-runs = Workflow-Läufe
+azforge-actions-jobs = Jobs
+azforge-actions-no-runs = Es lief noch kein Workflow.
+azforge-actions-no-jobs = Dieser Lauf hat keine Jobs.
+azforge-run-subline = { $name } - { $actor }, { $when }
+azforge-run-passed = Bestanden
+azforge-run-failed = Fehlgeschlagen
+azforge-run-timed-out = Zeit überschritten
+azforge-run-action-required = Braucht dich
+azforge-run-queued = Wartet
+azforge-run-running = Läuft
+azforge-run-skipped = Übersprungen
+azforge-run-cancelled = Abgebrochen
+azforge-log-none = Es ist kein Job gewählt.
+azforge-log-expired = Der Server hält das Protokoll dieses Jobs nicht mehr vor.
+azforge-log-cut = Das Protokoll ist länger als das, was hier steht. Der Rest fehlt.

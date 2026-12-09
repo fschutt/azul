@@ -34,6 +34,7 @@ use azul_forge::{
 
 use crate::{
     accounts::{accounts_dom, helper_for, view_of, AccountsView},
+    actions::{actions_dom, load_actions, ActionsRequest, ActionsView, LogState},
     action::{Action, Bound, Field},
     add::{add_dom, AddView, Choice, Found, Step},
     code::{code_dom, parent_of, CodeView},
@@ -45,12 +46,13 @@ use crate::{
 };
 
 /// The screens `--screen` takes; the first is the default.
-pub static SCREENS: [&str; 9] = [
+pub static SCREENS: [&str; 10] = [
     "code",
     "issues",
     "pulls",
     "issue",
     "pull",
+    "actions",
     "accounts",
     "add",
     "add-paste",
@@ -96,6 +98,7 @@ enum Screen {
     Issue(u64),
     /// One pull request (its number).
     Pull(u64),
+    Actions,
     Accounts,
     Add,
 }
@@ -111,6 +114,10 @@ struct Preview {
     code: CodeView,
     items: ItemsView,
     page: PageView,
+    actions: ActionsView,
+    /// The run and job the person picked in the Actions tab.
+    run: Option<String>,
+    job: Option<String>,
     accounts: AccountsView,
     add: AddView,
     /// What was typed in the Add account dialog. Dropped with the window.
@@ -164,6 +171,7 @@ fn screen_of(name: &str) -> Screen {
         "pulls" => Screen::Pulls,
         "issue" => Screen::Issue(412),
         "pull" => Screen::Pull(431),
+        "actions" => Screen::Actions,
         "accounts" => Screen::Accounts,
         "add" | "add-paste" | "add-done" => Screen::Add,
         _ => Screen::Code,
@@ -202,6 +210,20 @@ impl Preview {
                 loading: true,
                 error: None,
             },
+            actions: ActionsView {
+                source: live_source(loaded_ms),
+                runs: Vec::new(),
+                next_page: None,
+                run: None,
+                jobs: Vec::new(),
+                job: None,
+                log: LogState::None,
+                toggled: Vec::new(),
+                loading: true,
+                error: None,
+            },
+            run: None,
+            job: None,
             accounts: sample_accounts(loaded_ms),
             add: AddView::new(sample_found()),
             host: String::new(),
@@ -250,6 +272,22 @@ impl Preview {
                     &mut provider,
                     &PageRequest { repo, kind, number, source: live_source(self.loaded_ms), now_ms: self.loaded_ms },
                 );
+            }
+            Screen::Actions => {
+                let toggled = std::mem::take(&mut self.actions.toggled);
+                self.actions = load_actions(
+                    &mut provider,
+                    &ActionsRequest {
+                        repo,
+                        branch: None,
+                        run: self.run.clone(),
+                        job: self.job.clone(),
+                        source: live_source(self.loaded_ms),
+                        now_ms: self.loaded_ms,
+                    },
+                );
+                // The folds the person flipped stay while the same job is shown.
+                self.actions.toggled = toggled;
             }
             Screen::Accounts | Screen::Add => {}
         }
@@ -309,7 +347,25 @@ fn handle(app: &mut RefAny, action: Action, _info: &mut CallbackInfo) -> Update 
         Action::Tab(RepoTab::Code) => preview.screen = Screen::Code,
         Action::Tab(RepoTab::Issues) => preview.screen = Screen::Issues,
         Action::Tab(RepoTab::Pulls) => preview.screen = Screen::Pulls,
+        Action::Tab(RepoTab::Actions) => preview.screen = Screen::Actions,
         Action::Tab(_) => return Update::DoNothing,
+        Action::SelectRun(id) => {
+            preview.run = Some(id);
+            preview.job = None;
+            preview.actions.toggled.clear();
+        }
+        Action::SelectJob(id) => {
+            preview.job = Some(id);
+            preview.actions.toggled.clear();
+        }
+        Action::ToggleGroup(group) => {
+            preview.actions.toggle(group);
+            return Update::RefreshDom;
+        }
+        Action::MoreRuns => {
+            // The stand-in's five runs fit one page, so there is no next page to fetch.
+            return Update::DoNothing;
+        }
         Action::OpenFolder(path) => preview.path = path,
         Action::GoUp => {
             let up = parent_of(&preview.path).to_string();
@@ -392,6 +448,7 @@ fn tab_of(screen: Screen) -> Option<RepoTab> {
         Screen::Code => Some(RepoTab::Code),
         Screen::Issues | Screen::Issue(_) => Some(RepoTab::Issues),
         Screen::Pulls | Screen::Pull(_) => Some(RepoTab::Pulls),
+        Screen::Actions => Some(RepoTab::Actions),
         Screen::Accounts | Screen::Add => None,
     }
 }
@@ -413,6 +470,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         ),
         Screen::Issues | Screen::Pulls => (String::from("acme / payments-api"), items_dom(&guard.items, now, wide, &bound)),
         Screen::Issue(_) | Screen::Pull(_) => (String::from("acme / payments-api"), page_dom(&guard.page, now, wide, &bound)),
+        Screen::Actions => (String::from("acme / payments-api"), actions_dom(&guard.actions, now, wide, &bound)),
         Screen::Accounts => (t("azforge-preview-options"), accounts_dom(&guard.accounts, wide, &bound)),
         Screen::Add => (
             t("azforge-preview-options"),

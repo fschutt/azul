@@ -54,6 +54,14 @@ pub enum Action {
     CloseItem,
     /// The next page of the list.
     MoreItems,
+    /// A workflow run (its id).
+    SelectRun(String),
+    /// A job of the selected run (its id).
+    SelectJob(String),
+    /// Fold or unfold a step of the log (its number in the log).
+    ToggleGroup(usize),
+    /// The next page of runs.
+    MoreRuns,
     /// The form for a new issue or pull request.
     NewItem,
     /// The text of a field after a key press. The handler keeps it in the app's state and does
