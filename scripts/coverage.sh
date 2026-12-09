@@ -64,7 +64,10 @@ export LLVM_PROFILE_FILE="${PROFRAW_DIR}/azul-%p-%m.profraw"
 
 # Use custom 'coverage' profile (release + debug symbols, no strip/lto)
 PROFILE="coverage"
-TARGET_DIR="./target/${PROFILE}/deps"
+# grcov searches this directory recursively for the instrumented binaries. Cargo of the 1.100 line keeps the
+# intermediate files of a build in `target/<profile>/build/<package>/<hash>/` and no longer in `target/<profile>/deps`
+# (grcov: "Failed to open directory ./target/coverage/deps"), so the directory of the profile is the one to give.
+TARGET_DIR="./target/${PROFILE}"
 
 # Lib + integration tests. Doctests are deliberately NOT run: `cargo test --doc`
 # does not work under `-C instrument-coverage` in any useful way (each doctest is
