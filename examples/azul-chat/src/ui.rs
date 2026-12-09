@@ -36,6 +36,7 @@ use azul_appkit::{
     ui::{self as kit, AppSection},
 };
 use azul_chat_core::{
+    backup::HistoryKey,
     limits,
     log::{Log, Marker, Message},
     people::Contact,
@@ -157,6 +158,14 @@ pub(crate) struct BackupState {
     pub waiting: usize,
     /// When the last copy finished, ms; 0 for never.
     pub last_ms: u64,
+    /// The history key is here (kept in the keyring, or made from the identity file).
+    pub has_key: bool,
+    /// A copy or a restore runs.
+    pub busy: bool,
+    /// The person is typing the key of another device: the text so far (none: not asking).
+    pub entering: Option<String>,
+    /// The key is written out on the storage screen (it is hidden until the person asks).
+    pub reveal: bool,
 }
 
 /// The app's state.
@@ -173,6 +182,8 @@ pub struct ChatApp {
     pub store: Option<Store>,
     /// The conversations kept up to date with the meeting service.
     pub(crate) net: Net,
+    /// The key the backup is sealed under (`backup_run`).
+    pub(crate) history: Option<HistoryKey>,
     pub index: Index,
     /// The conversations that are read into memory.
     pub logs: HashMap<String, Log>,
@@ -280,6 +291,15 @@ impl ChatApp {
             None => (PathBuf::from("."), String::new(), false, true),
         };
         let form = form_from_env("AZCHAT_FORM");
+        let (drive_setting, backup_on) = match k.downcast_ref::<kit::Kit>() {
+            Some(kit) => (kit.settings.get("drive_dir").unwrap_or("").to_string(), kit.settings.get("backup") != Some("off")),
+            None => (String::new(), true),
+        };
+        // the variable outranks the settings
+        let drive_dir = std::env::var_os("AZCHAT_DRIVE_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| Some(drive_setting).filter(|d| !d.trim().is_empty()).map(PathBuf::from));
         ChatApp {
             kit: kit_ref,
             data_root,
@@ -290,6 +310,7 @@ impl ChatApp {
             identity_source: None,
             store: None,
             net: Net::new(""),
+            history: None,
             index: Index::default(),
             logs: HashMap::new(),
             directory: Box::new(EmptyDirectory),
@@ -306,8 +327,8 @@ impl ChatApp {
             nav_open: [true, true, true],
             notice: String::new(),
             link_copied: false,
-            drive_dir: std::env::var_os("AZCHAT_DRIVE_DIR").filter(|v| !v.is_empty()).map(PathBuf::from),
-            backup: BackupState::default(),
+            drive_dir,
+            backup: BackupState { on: backup_on, ..BackupState::default() },
             notifications,
             start_screen: args.screen.clone().unwrap_or_default(),
             fixed_now: None,
@@ -550,6 +571,7 @@ pub fn start() {
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
     crate::net_http::start_tick(&mut info, &data);
+    crate::backup_run::start_timer(&mut info, &data);
     let Some(mut s) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
@@ -727,6 +749,17 @@ fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
                         .with_css("flex-grow: 1; min-width: 0px;")
                         .with_id(ids::SET_NAME),
                 ),
+                kit::row(
+                    "azchat-set-drive-dir",
+                    TextInput::create()
+                        .with_text(s.drive_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default().as_str())
+                        .with_placeholder(label("azchat-drive-dir-placeholder"))
+                        .with_on_text_input(app.clone(), on_drive_dir_text as TextInputOnTextInputCallbackType)
+                        .with_on_focus_lost(app.clone(), on_drive_dir_blur as TextInputOnFocusLostCallbackType)
+                        .dom()
+                        .with_css("flex-grow: 1; min-width: 0px;")
+                        .with_id(ids::SET_DRIVE_DIR),
+                ),
                 kit::row("azchat-set-notifications", switch(s.notifications, "azchat-set-notifications", ids::SET_NOTIFY, on_notify as SwitchOnToggleCallbackType)),
                 kit::row("azchat-set-backup", switch(s.backup.on, "azchat-set-backup", ids::SET_BACKUP, on_backup as SwitchOnToggleCallbackType)),
                 kit::note(&backup_note),
@@ -759,6 +792,25 @@ extern "C" fn on_name_blur(mut data: RefAny, mut info: CallbackInfo, state: Text
         let shown = s.name_for_records();
         s.net.rename(&shown);
         false
+    })
+}
+
+extern "C" fn on_drive_dir_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+        s.drive_dir = Some(state.get_text().as_str().trim().to_string()).filter(|d| !d.is_empty()).map(PathBuf::from);
+    }
+    typed()
+}
+
+/// The folder field was left: the folder is kept in the settings and the backup looks at it.
+extern "C" fn on_drive_dir_blur(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> Update {
+    with_app(&mut data, &mut info, |s, info, _| {
+        let text = state.get_text().as_str().trim().to_string();
+        s.drive_dir = Some(text.clone()).filter(|d| !d.is_empty()).map(PathBuf::from);
+        kit::set_value(&s.kit, info, "drive_dir", &text);
+        s.history = None;
+        s.backup.has_key = false;
+        crate::identity::start_backup(s, info);
     })
 }
 

@@ -45,3 +45,11 @@ fn the_purpose_separates_the_keys() {
     let b = SealKey::derive(b"s", "azchat/test/b").unwrap();
     assert_ne!(a.id(), b.id());
 }
+
+#[test]
+fn derived_bytes_depend_on_the_secret_and_the_purpose_and_nothing_else() {
+    let a = derive_bytes(b"s", "azchat/test/a").unwrap();
+    assert_eq!(a, derive_bytes(b"s", "azchat/test/a").unwrap());
+    assert_ne!(a, derive_bytes(b"s", "azchat/test/b").unwrap());
+    assert_ne!(a, derive_bytes(b"t", "azchat/test/a").unwrap());
+}

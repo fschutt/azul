@@ -12,7 +12,7 @@
 //! - `azchat_state`: what the window holds, as JSON (`snapshot.rs`).
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff, widgets::SidebarState};
-use azul_chat_core::{log::Log, record::Record, space::{SpaceKind, SpaceState}};
+use azul_chat_core::{backup::HistoryKey, log::Log, record::Record, space::{SpaceKind, SpaceState}};
 use azul_room_core::entry::Entry;
 
 use crate::{
@@ -31,6 +31,14 @@ pub const SHOW_TAB: &str = "azchat_show_tab";
 pub const INCOMING: &str = "azchat_incoming";
 /// The op that reports the window's state.
 pub const STATE: &str = "azchat_state";
+/// The op that sets where the backup stands.
+pub const BACKUP: &str = "azchat_backup";
+
+/// The history key the sample shows (a fixed one: a picture is the same every time).
+const SAMPLE_HISTORY_KEY: [u8; 32] = [
+    0x3f, 0x9a, 0x12, 0xbc, 0x0d, 0x4e, 0x5f, 0x60, 0x71, 0x82, 0x93, 0xa4, 0xb5, 0xc6, 0xd7, 0xe8, 0xf9, 0x0a, 0x1b, 0x2c, 0x3d,
+    0x4e, 0x5f, 0x60, 0x71, 0x82, 0x93, 0xa4, 0xb5, 0xc6, 0xd7, 0xe8,
+];
 
 /// What the server lists of an op: its name, what it does, and its arguments (`args` is the JSON of the list). No quote or backslash
 /// stands in these texts: they go into the definition as they are.
@@ -42,7 +50,7 @@ struct Op {
 }
 
 /// The ops, in the order the server lists them.
-static OPS: [Op; 5] = [
+static OPS: [Op; 6] = [
     Op {
         name: LOAD_SAMPLE,
         summary: "fill the app with the sample conversations",
@@ -72,11 +80,18 @@ static OPS: [Op; 5] = [
         args: r#"[{"name":"from","type":"string"},{"name":"text","type":"string"}]"#,
     },
     Op {
+        name: BACKUP,
+        summary: "set where the team drive backup stands",
+        description: "stage: none (no team drive), choose (a drive and no key yet) or ready (a key; waiting: the segments waiting, \
+                      default 0). The drive of the sample is a fake: nothing is copied.",
+        args: r#"[{"name":"stage","type":"string"},{"name":"waiting","type":"number"}]"#,
+    },
+    Op {
         name: STATE,
         summary: "what the window holds: the conversation, the list, the thread, the composer, the sidebar",
         description: "Answers one JSON object: spaces, current, kind, listed, unread, reading (conversation, new, join, members, \
                       report or storage), thread, thread_answers, chosen, editing, draft, query, sidebar, tab, notice, \
-                      settings, backup_waiting, phone. A scenario reads one with assert_response and a path such as \
+                      settings, backup_waiting, backup, live, phone. A scenario reads one with assert_response and a path such as \
                       result.reading.",
         args: "[]",
     },
@@ -175,6 +190,16 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
         notice: s.notice.clone(),
         settings: azul_appkit::ui::settings_open(&s.kit),
         backup_waiting: s.backup.waiting,
+        backup: if !s.backup.signed_in {
+            "off"
+        } else if s.backup.busy {
+            "busy"
+        } else if s.backup.has_key {
+            "ready"
+        } else {
+            "choose"
+        },
+        live: s.net.live_count(),
     }
 }
 
@@ -235,6 +260,17 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                 s.ribbon_tab = index_of(args.as_str()).min(ui_ribbon::TAB_COUNT - 1);
                 format!("{{\"success\":true,\"tab\":{}}}", s.ribbon_tab)
             }
+            BACKUP => match text_of(args.as_str(), "stage").as_str() {
+                stage @ ("none" | "choose" | "ready") => {
+                    s.backup.signed_in = stage != "none";
+                    s.backup.has_key = stage == "ready";
+                    s.backup.waiting = if stage == "ready" { number_of(args.as_str(), "waiting") } else { 0 };
+                    s.backup.last_ms = if stage == "ready" { s.now_ms().saturating_sub(12 * 60_000) } else { 0 };
+                    s.history = (stage == "ready").then(|| HistoryKey::from_bytes(SAMPLE_HISTORY_KEY));
+                    format!("{{\"success\":true,\"stage\":{}}}", quoted(stage))
+                }
+                other => failure(&format!("no such stage: {other}")),
+            },
             INCOMING => match deliver(s, &text_of(args.as_str(), "from"), &text_of(args.as_str(), "text")) {
                 Ok(id) => format!("{{\"success\":true,\"id\":{}}}", quoted(&id)),
                 Err(why) => failure(&why),

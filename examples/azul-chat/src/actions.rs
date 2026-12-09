@@ -13,6 +13,7 @@ use azul::{
 };
 use azul_appkit::l10n::{label, t, t_args, Arg};
 use azul_chat_core::{
+    backup::HistoryKey,
     limits,
     log::Log,
     people,
@@ -24,7 +25,8 @@ use azul_room_core::{
 };
 
 use crate::{
-    attach, ids,
+    attach, backup_run, ids,
+    identity::{KeyringStep, HISTORY_ENTRY},
     nav::{self, Group},
     ui::{self, ChatApp, NewForm, Reading, ReportForm},
 };
@@ -68,6 +70,18 @@ pub(crate) enum Action {
     PickPerson(usize),
     BackToConversation,
     Settings,
+    /// The backup starts with a new history key.
+    BackupStartNew,
+    /// The person has the history key of another device: the field for it opens.
+    BackupHaveKey,
+    /// The key typed is used: the backup is restored with it.
+    BackupUseKey,
+    BackupCopyKey,
+    BackupShowKey,
+    /// A copy into the team drive now.
+    BackupNow,
+    /// The team drive's conversations are read into this device.
+    BackupRestore,
     /// The list shows more of the older messages.
     LoadEarlier,
     /// The first conversation after the open one that has unread messages.
@@ -301,6 +315,28 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
         }
         Action::ReportSend => send_report(s),
         Action::ReportCancel => s.reading = Reading::Conversation,
+        Action::BackupStartNew => backup_start_new(s, info),
+        Action::BackupHaveKey => s.backup.entering = Some(String::new()),
+        Action::BackupUseKey => backup_use_key(s, info, _app),
+        Action::BackupCopyKey => {
+            if let Some(key) = s.history.as_ref() {
+                let text = key.text();
+                info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(&text, true));
+                azul_appkit::secret_clipboard::clipboard_forget(info, &text);
+                s.notice = t("azchat-backup-key-copied");
+            }
+        }
+        Action::BackupShowKey => s.backup.reveal = !s.backup.reveal,
+        Action::BackupNow => {
+            if !backup_run::begin(s, info, _app, backup_run::Work::Push) {
+                s.notice = t("azchat-backup-cannot");
+            }
+        }
+        Action::BackupRestore => {
+            if !backup_run::begin(s, info, _app, backup_run::Work::Restore) {
+                s.notice = t("azchat-backup-cannot");
+            }
+        }
         Action::LoadEarlier => s.visible = (s.visible + ui::PAGE_ROWS).min(limits::MAX_LISTED),
         Action::NextUnread => next_unread(s),
         Action::Attach => open_attach_dialog(s, _app),
@@ -729,4 +765,41 @@ fn attach_file(s: &mut ChatApp, path: &std::path::Path) {
         println!("AZCHAT_SENT {id}");
         s.mark_read();
     }
+}
+
+/// "Start a new backup": a new history key is made and kept in the keyring; the first copy runs on the next tick.
+fn backup_start_new(s: &mut ChatApp, info: &mut CallbackInfo) {
+    match HistoryKey::generate() {
+        Ok(key) => {
+            keep_history_key(s, info, key);
+            s.backup.entering = None;
+            s.notice = t("azchat-backup-started");
+        }
+        Err(e) => s.notice = t_args("azchat-backup-failed", &[("why", Arg::from(e.to_string()))]),
+    }
+}
+
+/// "Use this key": the key of another device is kept and the drive's conversations are read with it.
+fn backup_use_key(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny) {
+    let typed = s.backup.entering.clone().unwrap_or_default();
+    let Some(key) = HistoryKey::parse(&typed) else {
+        s.notice = t("azchat-backup-key-invalid");
+        return;
+    };
+    keep_history_key(s, info, key);
+    s.backup.entering = None;
+    if !backup_run::begin(s, info, app, backup_run::Work::Restore) {
+        s.notice = t("azchat-backup-cannot");
+    }
+}
+
+/// `key` is this device's history key from now on: it stays in the keyring (a device without one keeps it for this run).
+fn keep_history_key(s: &mut ChatApp, info: &mut CallbackInfo, key: HistoryKey) {
+    if s.keyring_step.is_none() && matches!(s.identity_source, Some(azul_room_core::identity::Source::Keyring)) {
+        info.keyring_store(HISTORY_ENTRY, key.text().as_str());
+        s.keyring_step = Some(KeyringStep::HistoryStore);
+    }
+    s.history = Some(key);
+    s.backup.has_key = true;
+    s.backup.on = true;
 }

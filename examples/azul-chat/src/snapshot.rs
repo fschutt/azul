@@ -44,6 +44,10 @@ pub(crate) struct Snapshot {
     pub settings: bool,
     /// Segments waiting for the team drive.
     pub backup_waiting: usize,
+    /// Where the backup stands: `off` (no team drive), `choose` (a drive, no key yet), `ready` (a key), `busy` (a copy runs).
+    pub backup: &'static str,
+    /// The conversations kept up to date with the meeting service.
+    pub live: usize,
 }
 
 /// `text` as a JSON string, quotes included: the quote and the backslash escaped, the control characters as `\n` / `\t` / `\r` or
@@ -91,6 +95,8 @@ impl Snapshot {
             format!("\"notice\":{}", quoted(&self.notice)),
             format!("\"settings\":{}", self.settings),
             format!("\"backup_waiting\":{}", self.backup_waiting),
+            format!("\"backup\":{}", quoted(self.backup)),
+            format!("\"live\":{}", self.live),
         ];
         format!("{{{}}}", parts.join(","))
     }

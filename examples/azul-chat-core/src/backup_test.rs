@@ -118,3 +118,41 @@ fn a_new_history_key_is_random_and_32_bytes() {
     let b = new_history_secret().unwrap();
     assert_ne!(a, b);
 }
+
+#[test]
+fn a_history_key_is_copied_as_eight_groups_and_read_back_whatever_the_spacing_and_case() {
+    let key = new_history_secret().unwrap();
+    let text = history_key_text(&key);
+    assert_eq!(text.len(), 64 + 7);
+    assert_eq!(text.split('-').count(), 8);
+    assert!(text.split('-').all(|g| g.len() == 8));
+    assert_eq!(parse_history_key(&text), Some(key));
+    assert_eq!(parse_history_key(&text.to_uppercase()), Some(key));
+    assert_eq!(parse_history_key(&format!("  {}\n", text.replace('-', " "))), Some(key));
+    assert_eq!(parse_history_key(&text.replace('-', "")), Some(key));
+}
+
+#[test]
+fn a_text_that_is_no_history_key_is_not_read_as_one() {
+    let text = history_key_text(&[7u8; 32]);
+    assert_eq!(parse_history_key(""), None);
+    assert_eq!(parse_history_key(&text[..text.len() - 2]), None, "a digit pair short");
+    assert_eq!(parse_history_key(&format!("{text}00")), None, "a pair too long");
+    assert_eq!(parse_history_key(&text.replace('0', "g")), None, "not hex");
+    assert_eq!(parse_history_key(&"é".repeat(32)), None);
+}
+
+#[test]
+fn a_history_key_of_a_device_opens_what_another_device_with_its_text_sealed() {
+    let remote = TempDir::create();
+    let drive = LocalDrive::new(&remote.0);
+    let a = HistoryKey::generate().unwrap();
+    let b = HistoryKey::parse(&a.text()).expect("the text reads back");
+    assert_eq!(a.bytes(), b.bytes());
+    assert_eq!(a.duplicate().bytes(), a.bytes());
+    let me = Backup::new(&drive, a.bytes(), "dev-a").unwrap();
+    me.push_index(&Index::default()).unwrap();
+    let other = Backup::new(&drive, b.bytes(), "dev-b").unwrap();
+    assert!(other.restore_index().is_ok());
+    assert_ne!(HistoryKey::generate().unwrap().text(), a.text(), "every key is new");
+}

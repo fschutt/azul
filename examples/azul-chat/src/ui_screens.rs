@@ -330,17 +330,6 @@ fn report_screen(s: &ChatApp, app: &RefAny, form: &ReportForm) -> Dom {
 fn storage_screen(s: &ChatApp, app: &RefAny) -> Dom {
     let place = if s.sample { t("azchat-storage-sample") } else { s.data_root.join("chat").display().to_string() };
     let drive = if s.backup.signed_in { t("azchat-drive-signed-in") } else { t("azchat-drive-not-signed-in") };
-    let last = if s.backup.last_ms == 0 {
-        t("azchat-backup-never")
-    } else {
-        t_args("azchat-backup-last", &[("time", Arg::from(ui::clock_text(s.backup.last_ms, s.offset_secs)))])
-    };
-    let state = crate::ui_status::storage_words(&s.backup);
-    let backup_switch = Switch::create(s.backup.on)
-        .with_accessibility_name(label("azchat-set-backup"))
-        .with_on_toggle(app.clone(), ui::on_backup as SwitchOnToggleCallbackType)
-        .dom()
-        .with_id(ids::STORAGE_BACKUP);
     let mut parts = vec![
         block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-device"))),
         kit::note(&t("azchat-storage-device-note")),
@@ -348,13 +337,82 @@ fn storage_screen(s: &ChatApp, app: &RefAny) -> Dom {
         block("font-size: 0.875rem; font-weight: 600; margin: 4px 0px;", text(t("azchat-storage-drive"))),
         kit::note(&drive),
     ];
-    if s.backup.signed_in {
-        parts.push(kit::row("azchat-set-backup", backup_switch));
-        parts.push(block("font-size: 0.8125rem; margin-top: 4px;", text(state)).with_id(ids::STORAGE_STATUS));
-        parts.push(block("font-size: 0.75rem; color: system:secondary-text;", text(last)));
-    } else {
+    if !s.backup.signed_in {
         parts.push(kit::note(&t("azchat-storage-no-drive-note")));
+    } else if s.backup.has_key {
+        parts.extend(backup_with_key(s, app));
+    } else {
+        parts.extend(backup_without_key(s, app));
     }
     parts.push(buttons(vec![action_button(app, "azchat-back", ids::NEW_CANCEL, Action::BackToConversation, ButtonType::Default)]));
     screen(ids::STORAGE_SCREEN, "azchat-storage-title", parts)
+}
+
+/// The backup has its key: the switch, what it did last, the key (hidden until asked for) and the commands.
+fn backup_with_key(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
+    let last = if s.backup.last_ms == 0 {
+        t("azchat-backup-never")
+    } else {
+        t_args("azchat-backup-last", &[("time", Arg::from(ui::clock_text(s.backup.last_ms, s.offset_secs)))])
+    };
+    let backup_switch = Switch::create(s.backup.on)
+        .with_accessibility_name(label("azchat-set-backup"))
+        .with_on_toggle(app.clone(), ui::on_backup as SwitchOnToggleCallbackType)
+        .dom()
+        .with_id(ids::STORAGE_BACKUP);
+    let mut parts = vec![
+        kit::row("azchat-set-backup", backup_switch),
+        block("font-size: 0.8125rem; margin-top: 4px;", text(crate::ui_status::storage_words(&s.backup))).with_id(ids::STORAGE_STATUS),
+        block("font-size: 0.75rem; color: system:secondary-text;", text(last)),
+        kit::note(&t("azchat-backup-key-note")),
+    ];
+    if s.backup.reveal {
+        if let Some(key) = s.history.as_ref() {
+            parts.push(
+                block("font-size: 0.8125rem; overflow-wrap: anywhere; margin-bottom: 8px;", text(key.text())).with_id(ids::BACKUP_KEY_TEXT),
+            );
+        }
+    }
+    parts.push(buttons(vec![
+        action_button(app, "azchat-backup-copy-key", ids::BACKUP_COPY, Action::BackupCopyKey, ButtonType::Default),
+        action_button(app, "azchat-backup-show-key", ids::BACKUP_SHOW, Action::BackupShowKey, ButtonType::Default),
+    ]));
+    parts.push(buttons(vec![
+        action_button(app, "azchat-backup-now", ids::BACKUP_NOW, Action::BackupNow, ButtonType::Default),
+        action_button(app, "azchat-backup-restore", ids::BACKUP_RESTORE, Action::BackupRestore, ButtonType::Default),
+    ]));
+    parts
+}
+
+/// The team drive is there but no key yet: start a new backup, or use the key of another device (its field opens).
+fn backup_without_key(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
+    let mut parts = vec![
+        kit::note(&t("azchat-backup-choose")),
+        buttons(vec![
+            action_button(app, "azchat-backup-start-new", ids::BACKUP_NEW, Action::BackupStartNew, ButtonType::Primary),
+            action_button(app, "azchat-backup-have-key", ids::BACKUP_HAVE, Action::BackupHaveKey, ButtonType::Default),
+        ]),
+    ];
+    if let Some(typed) = &s.backup.entering {
+        let field = TextInput::create()
+            .with_text(typed.as_str())
+            .with_placeholder(label("azchat-backup-key-placeholder"))
+            .with_accessibility_name(label("azchat-backup-key-field"))
+            .with_on_text_input(app.clone(), on_key_text as TextInputOnTextInputCallbackType)
+            .dom()
+            .with_css("flex-grow: 1; min-width: 0px;")
+            .with_id(ids::BACKUP_KEY_FIELD);
+        parts.push(kit::row("azchat-backup-key-field", field));
+        parts.push(buttons(vec![action_button(app, "azchat-backup-use-key", ids::BACKUP_USE, Action::BackupUseKey, ButtonType::Primary)]));
+    }
+    parts
+}
+
+extern "C" fn on_key_text(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+        if s.backup.entering.is_some() {
+            s.backup.entering = Some(state.get_text().as_str().to_string());
+        }
+    }
+    ui::typed()
 }

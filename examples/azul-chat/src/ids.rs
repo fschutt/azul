@@ -90,12 +90,22 @@ names! {
     STORAGE_BACKUP = "storage-backup";
     STORAGE_RESTORE = "storage-restore";
     STORAGE_STATUS = "storage-status";
+    BACKUP_NEW = "backup-new";
+    BACKUP_HAVE = "backup-have";
+    BACKUP_KEY_FIELD = "backup-key-field";
+    BACKUP_USE = "backup-use";
+    BACKUP_COPY = "backup-copy";
+    BACKUP_SHOW = "backup-show";
+    BACKUP_KEY_TEXT = "backup-key-text";
+    BACKUP_NOW = "backup-now";
+    BACKUP_RESTORE = "backup-restore";
     REQUEST_BAR = "request-bar";
     REQUEST_ACCEPT = "request-accept";
     REQUEST_DELETE = "request-delete";
     REQUEST_BLOCK = "request-block";
     // ---- the settings ----
     SET_NAME = "set-name";
+    SET_DRIVE_DIR = "set-drive-dir";
     SET_BACKUP = "set-backup";
     SET_NOTIFY = "set-notify";
 }

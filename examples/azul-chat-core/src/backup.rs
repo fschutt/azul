@@ -13,6 +13,7 @@
 use std::fmt;
 
 use azul_crypto::rng::{OsRng, Rng};
+use azul_crypto::Secret;
 use azul_storage::{Drive, DriveError, ListRequest};
 
 use crate::seal::{self, SealError, SealKey};
@@ -69,6 +70,70 @@ pub fn new_history_secret() -> Result<[u8; 32], BackupError> {
     let mut bytes = [0u8; 32];
     OsRng.fill(&mut bytes).map_err(|_| BackupError::NoRandom)?;
     Ok(bytes)
+}
+
+/// A history key as a person copies it: eight groups of eight hex digits, `3f9a12bc-...`.
+#[must_use]
+pub fn history_key_text(secret: &[u8; 32]) -> String {
+    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    hex.as_bytes().chunks(8).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("-")
+}
+
+/// The history key a person typed or pasted: spaces, dashes and the case do not matter. None for anything that is not 64 hex digits.
+#[must_use]
+pub fn parse_history_key(text: &str) -> Option<[u8; 32]> {
+    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace() && *b != b'-').collect();
+    if digits.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in digits.chunks(2).enumerate() {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out[i] = (hi * 16 + lo) as u8;
+    }
+    Some(out)
+}
+
+/// The history key in memory: wiped when it is dropped. It is what the backup of a person's devices is sealed under, kept in each
+/// device's keyring and written down by the person (the key text), so a new device that is given it reads the whole history.
+pub struct HistoryKey {
+    secret: Secret<32>,
+}
+
+impl HistoryKey {
+    pub fn from_bytes(bytes: [u8; 32]) -> HistoryKey {
+        HistoryKey { secret: Secret::new(bytes) }
+    }
+
+    /// A new random key.
+    pub fn generate() -> Result<HistoryKey, BackupError> {
+        Ok(HistoryKey::from_bytes(new_history_secret()?))
+    }
+
+    /// The key a person typed or pasted (`parse_history_key`).
+    #[must_use]
+    pub fn parse(text: &str) -> Option<HistoryKey> {
+        parse_history_key(text).map(HistoryKey::from_bytes)
+    }
+
+    /// The key as the person copies it.
+    #[must_use]
+    pub fn text(&self) -> String {
+        history_key_text(self.secret.expose())
+    }
+
+    /// The key's bytes, for the backup that seals under it.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.secret.expose()
+    }
+
+    /// A second copy of the key (a thread that runs the backup holds its own).
+    #[must_use]
+    pub fn duplicate(&self) -> HistoryKey {
+        HistoryKey::from_bytes(*self.secret.expose())
+    }
 }
 
 /// What one push did.

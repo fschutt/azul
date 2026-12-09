@@ -5,8 +5,9 @@
 use azul::{error::KeyringResult, option::OptionKeyringResult, prelude::*};
 use azul_appkit::l10n::{t, t_args, Arg};
 use azul_chat_core::{
+    backup::HistoryKey,
     log::Log,
-    seal::SealKey,
+    seal::{derive_bytes, SealKey},
     store::Store,
 };
 use azul_room_core::{crypto::Identity, identity::{load_or_create, Source}};
@@ -21,10 +22,20 @@ pub(crate) const KEYRING_KEY: &str = "AzChat/identity";
 pub(crate) enum KeyringStep {
     Get,
     Store,
+    /// The history key of the backup is asked for.
+    HistoryGet,
+    /// A new history key (or the one of another device) is kept.
+    HistoryStore,
 }
 
+/// The entry name of the history key in the keyring.
+pub(crate) const HISTORY_ENTRY: &str = "AzChat/history";
+
+/// The purpose label of the history key of a device that has an identity file and no keyring (the test runs).
+const HISTORY_PURPOSE: &str = "azchat/history-file/v1";
+
 /// The purpose label of the key the store is sealed under.
-const STORE_PURPOSE: &str = "azchat/store/v1";
+pub(crate) const STORE_PURPOSE: &str = "azchat/store/v1";
 
 /// This device's identity: from the identity file at once, else the keyring is asked (its answer is the window's `KeyringResult`
 /// event: [`on_keyring_result`]).
@@ -36,7 +47,10 @@ pub(crate) fn load_identity(data: &mut RefAny, info: &mut CallbackInfo) {
     }
     match std::env::var("AZCHAT_IDENTITY_FILE").ok().filter(|p| !p.is_empty()) {
         Some(path) => match load_or_create(std::path::Path::new(&path)) {
-            Ok((me, _created)) => ready(s, me, Source::File(path)),
+            Ok((me, _created)) => {
+                ready(s, me, Source::File(path));
+                start_backup(s, info);
+            }
             Err(why) => {
                 eprintln!("[azchat] {why}");
                 session(s, t_args("azchat-identity-file-unused", &[("why", Arg::from(why))]));
@@ -124,7 +138,10 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
     let s = &mut *guard;
     match (s.keyring_step.take(), result) {
         (Some(KeyringStep::Get), KeyringResult::Retrieved(secret)) => match Identity::from_secret_json(secret.as_str()) {
-            Ok(me) => ready(s, me, Source::Keyring),
+            Ok(me) => {
+                ready(s, me, Source::Keyring);
+                start_backup(s, &mut info);
+            }
             Err(e) => session(s, t_args("azchat-keyring-unreadable", &[("why", Arg::from(e.to_string()))])),
         },
         (Some(KeyringStep::Get), KeyringResult::NotFound) => match Identity::generate() {
@@ -137,9 +154,46 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
             Err(e) => s.notice = t_args("azchat-no-device-key", &[("why", Arg::from(e.to_string()))]),
         },
         (Some(KeyringStep::Get), _) => session(s, t("azchat-keyring-unavailable")),
-        (Some(KeyringStep::Store), KeyringResult::Stored) => {}
+        (Some(KeyringStep::Store), KeyringResult::Stored) => start_backup(s, &mut info),
         (Some(KeyringStep::Store), _) => s.notice = t("azchat-keyring-not-kept"),
+        (Some(KeyringStep::HistoryGet), KeyringResult::Retrieved(text)) => match HistoryKey::parse(text.as_str()) {
+            Some(key) => {
+                s.history = Some(key);
+                s.backup.has_key = true;
+            }
+            None => s.notice = t("azchat-history-unreadable"),
+        },
+        // no key yet: the storage screen asks the person whether to start a backup or to use the key of another device
+        (Some(KeyringStep::HistoryGet), KeyringResult::NotFound) => {}
+        (Some(KeyringStep::HistoryGet), _) => s.notice = t("azchat-keyring-unavailable"),
+        (Some(KeyringStep::HistoryStore), KeyringResult::Stored) => {}
+        (Some(KeyringStep::HistoryStore), _) => s.notice = t("azchat-keyring-not-kept"),
         (None, _) => {}
     }
     Update::RefreshDom
+}
+
+/// The team drive and the history key, once the device's identity is here: a drive is signed in when its folder is. The key of a run
+/// with an identity file is made from the identity; the key of a device with a keyring is read from it (none yet: the person chooses
+/// on the storage screen); a run with a session identity keeps nothing and so has no backup.
+pub(crate) fn start_backup(s: &mut ChatApp, info: &mut CallbackInfo) {
+    s.backup.signed_in = s.drive_dir.as_ref().is_some_and(|dir| dir.is_dir());
+    if !s.backup.signed_in || s.history.is_some() {
+        return;
+    }
+    match (&s.identity_source, &s.identity) {
+        (Some(Source::File(_)), Some(me)) => match derive_bytes(me.to_secret_json().as_bytes(), HISTORY_PURPOSE) {
+            Ok(bytes) => {
+                s.history = Some(HistoryKey::from_bytes(bytes));
+                s.backup.has_key = true;
+            }
+            Err(e) => s.notice = t_args("azchat-store-failed", &[("why", Arg::from(e.to_string()))]),
+        },
+        (Some(Source::Keyring), _) if s.keyring_step.is_none() => {
+            info.keyring_get(HISTORY_ENTRY);
+            s.keyring_step = Some(KeyringStep::HistoryGet);
+        }
+        (Some(Source::Session(_)), _) => s.backup.signed_in = false,
+        _ => {}
+    }
 }

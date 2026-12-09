@@ -23,6 +23,8 @@ fn full() -> Snapshot {
         notice: "Backed up".to_string(),
         settings: false,
         backup_waiting: 2,
+        backup: "ready",
+        live: 3,
     }
 }
 
@@ -55,6 +57,8 @@ fn every_field_is_named_once_with_its_value() {
         "\"notice\":\"Backed up\"",
         "\"settings\":false",
         "\"backup_waiting\":2",
+        "\"backup\":\"ready\"",
+        "\"live\":3",
     ] {
         assert_eq!(json.matches(part).count(), 1, "{part} in {json}");
     }

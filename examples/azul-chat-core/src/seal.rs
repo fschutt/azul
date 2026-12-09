@@ -13,6 +13,14 @@ use azul_crypto::registry;
 use azul_crypto::rng::OsRng;
 use azul_crypto::{CryptoError, KeyId, Secret};
 
+/// 32 secret bytes for `purpose` from `secret`: the history key of a device that has no keyring and no other device (a test run
+/// with an identity file), where the history key cannot be kept apart from the identity.
+pub fn derive_bytes(secret: &[u8], purpose: &'static str) -> Result<[u8; 32], SealError> {
+    let mut bytes = [0u8; 32];
+    kdf(&Context(purpose), &[secret], &mut bytes)?;
+    Ok(bytes)
+}
+
 /// The newest layout of a sealed blob this build reads and writes.
 pub const FORMAT: u8 = 1;
 

@@ -100,6 +100,168 @@
         "op": "take_screenshot"
       },
       {
+        "op": "azchat_backup",
+        "stage": "choose"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.backup",
+        "equals": "choose"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-new"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-have"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A team drive is set up and no key yet: start a new backup, or use the key of another device"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_backup-have"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-key-field"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The field for the key of another device opened under the two choices"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azchat_backup",
+        "stage": "ready",
+        "waiting": 2
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.backup",
+        "equals": "ready"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.backup_waiting",
+        "equals": 2
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-copy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-show"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-now"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-restore"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azchat_backup-key-text"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The backup has its key: the switch, what waits and when the last copy ran, the key hidden, copy, back up now and restore"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_backup-show"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_backup-key-text"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "3f9a12bc-0d4e5f60-718293a4-b5c6d7e8-f90a1b2c-3d4e5f60-718293a4-b5c6d7e8"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The key written out in eight groups to be written down"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
         "op": "click",
         "selector": "#__azchat_new-cancel"
       },

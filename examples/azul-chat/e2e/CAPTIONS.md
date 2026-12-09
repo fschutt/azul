@@ -102,6 +102,10 @@ The ribbon's three tabs, each a band as tall as the others: File is the LOCATION
 The status line says where the chats are kept; a click on it opens the storage screen: sealed on this device, the team drive signed in or not. Without a drive the chat works the same.
 
 1. Storage and backup: the chats are sealed on this device, no team drive is signed in, the chat works without
+2. A team drive is set up and no key yet: start a new backup, or use the key of another device
+3. The field for the key of another device opened under the two choices
+4. The backup has its key: the switch, what waits and when the last copy ran, the key hidden, copy, back up now and restore
+5. The key written out in eight groups to be written down
 
 ## chat_phone_choose_a_message
 
