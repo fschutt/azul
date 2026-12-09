@@ -350,12 +350,11 @@ fn buffer_end(ctx: &Ctx) -> Pos {
 /// The first word at or after `from`: its start and its end (looking over at most [`SCAN_LINES`] lines).
 fn word_after(ctx: &Ctx, from: Pos) -> Option<(Pos, Pos)> {
     let last = ctx.count.saturating_sub(1);
-    let mut line = from.line;
-    let mut column = from.column;
-    for _ in 0..SCAN_LINES {
+    for line in from.line..from.line.saturating_add(SCAN_LINES) {
         if line > last {
             return None;
         }
+        let column = if line == from.line { from.column } else { 0 };
         let text = (ctx.lines)(line);
         let start_at = on_boundary(&text, column);
         let rest = &text[start_at..];
@@ -365,8 +364,6 @@ fn word_after(ctx: &Ctx, from: Pos) -> Option<(Pos, Pos)> {
             let len = tail.find(|c: char| !is_word(c)).unwrap_or(tail.len());
             return Some((Pos::new(line, begin), Pos::new(line, begin + len)));
         }
-        line += 1;
-        column = 0;
     }
     None
 }

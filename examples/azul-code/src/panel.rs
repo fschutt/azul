@@ -17,6 +17,7 @@ use azul_appkit::l10n::{self, t};
 use crate::{
     app::{AppState, PanelTab},
     commands,
+    compile::Class,
     diagnostics::Severity,
     ids, terminal, ui,
 };
@@ -33,9 +34,9 @@ pub const OUTPUT_SHOWN: usize = 300;
 #[must_use]
 pub fn tabs() -> Vec<PanelTab> {
     if terminal::AVAILABLE {
-        vec![PanelTab::Terminal, PanelTab::Problems, PanelTab::Output]
+        vec![PanelTab::Terminal, PanelTab::Compile, PanelTab::Problems, PanelTab::Output]
     } else {
-        vec![PanelTab::Problems, PanelTab::Output]
+        vec![PanelTab::Compile, PanelTab::Problems, PanelTab::Output]
     }
 }
 
@@ -44,6 +45,7 @@ pub fn tabs() -> Vec<PanelTab> {
 pub const fn tab_name(tab: PanelTab) -> &'static str {
     match tab {
         PanelTab::Terminal => "azcode-action-terminal",
+        PanelTab::Compile => "azcode-panel-compile",
         PanelTab::Problems => "azcode-panel-problems",
         PanelTab::Output => "azcode-panel-output",
     }
@@ -54,6 +56,7 @@ pub const fn tab_name(tab: PanelTab) -> &'static str {
 pub const fn tab_key(tab: PanelTab) -> &'static str {
     match tab {
         PanelTab::Terminal => "terminal",
+        PanelTab::Compile => "compile",
         PanelTab::Problems => "problems",
         PanelTab::Output => "output",
     }
@@ -63,6 +66,7 @@ pub const fn tab_key(tab: PanelTab) -> &'static str {
 fn tab_id(tab: PanelTab) -> AzString {
     match tab {
         PanelTab::Terminal => ids::PANEL_TAB_TERMINAL,
+        PanelTab::Compile => ids::PANEL_TAB_COMPILE,
         PanelTab::Problems => ids::PANEL_TAB_PROBLEMS,
         PanelTab::Output => ids::PANEL_TAB_OUTPUT,
     }
@@ -133,6 +137,18 @@ pub fn panel(app: &RefAny, st: &AppState, phone: bool) -> Dom {
                 header.add_child(action);
             }
         }
+        PanelTab::Compile => {
+            if st.compile.running() {
+                header.add_child(ui::icon_button_sized(
+                    ids::COMPILE_STOP,
+                    "stop",
+                    "azcode-compile-stop",
+                    app.clone(),
+                    on_stop,
+                    button,
+                ));
+            }
+        }
         PanelTab::Problems | PanelTab::Output => {
             header.add_child(ui::icon_button_sized(
                 ids::PANEL_CLEAR,
@@ -154,6 +170,7 @@ pub fn panel(app: &RefAny, st: &AppState, phone: bool) -> Dom {
     ));
     let body = match tab {
         PanelTab::Terminal => terminal::view(app, st),
+        PanelTab::Compile => compile_view(app, st, phone),
         PanelTab::Problems => problems_view(app, st, phone),
         PanelTab::Output => output_view(st, phone),
     };
@@ -202,6 +219,12 @@ fn tab_button(app: &RefAny, st: &AppState, tab: PanelTab, active: bool, height: 
     let mut name = l10n::t(tab_name(tab)).to_uppercase();
     if tab == PanelTab::Problems && !st.diag.problems().is_empty() {
         name = format!("{name} {}", st.diag.problems().len());
+    }
+    if tab == PanelTab::Compile {
+        let errors = st.compile.run.as_ref().map_or(0, |r| r.results.errors());
+        if errors > 0 {
+            name = format!("{name} {errors}");
+        }
     }
     let look = if active {
         // Under flora the underline is the stone (its glow at night).
@@ -316,6 +339,117 @@ fn output_view(st: &AppState, _phone: bool) -> Dom {
     list
 }
 
+/// What a line of the compile output acts on.
+struct CompileLineRef {
+    app: RefAny,
+    index: usize,
+}
+
+/// The ink of a line of output.
+const fn class_colour(class: Class) -> &'static str {
+    match class {
+        Class::Plain => "",
+        Class::Error => "color: system:danger;",
+        Class::Warning => "color: system:warning;",
+        Class::Good => "color: system:success;",
+    }
+}
+
+/// The Compile tab: a status line (what ran, where, how it ended, the place the keys are at), then the last
+/// lines of its output - errors red, warnings yellow, a line that names a place a click away from the file.
+fn compile_view(app: &RefAny, st: &AppState, phone: bool) -> Dom {
+    let Some(run) = st.compile.run.as_ref() else {
+        return empty("azcode-compile-empty", ids::COMPILE);
+    };
+    let command = run.tool.command_line();
+    let folder = run.folder.display().to_string();
+    let status = if run.running {
+        l10n::t_args("azcode-compile-running", &[("command", l10n::Arg::from(command)), ("folder", l10n::Arg::from(folder))])
+    } else if let Some(why) = &run.failure {
+        l10n::t_args("azcode-compile-failed", &[("why", l10n::Arg::from(why.as_str()))])
+    } else {
+        let key = match run.exit {
+            Some(0) => "azcode-compile-ok",
+            Some(_) => "azcode-compile-errors",
+            None => "azcode-compile-stopped",
+        };
+        l10n::t_args(
+            key,
+            &[
+                ("command", l10n::Arg::from(command)),
+                ("errors", l10n::Arg::from(run.results.errors())),
+                ("warnings", l10n::Arg::from(run.results.warnings())),
+            ],
+        )
+    };
+    let here = run.results.current().map(|item| {
+        l10n::t_args(
+            "azcode-compile-here",
+            &[
+                ("number", l10n::Arg::from(run.results.cursor().map_or(0, |i| i + 1))),
+                ("count", l10n::Arg::from(run.results.items().len())),
+                ("file", l10n::Arg::from(item.file.as_str())),
+                ("line", l10n::Arg::from(item.line + 1)),
+            ],
+        )
+    });
+    let mut list = Dom::create_div()
+        .with_id(ids::COMPILE)
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 0px 0px 4px 0px;")
+        .with_accessibility_info(AccessibilityInfo::named(l10n::label("azcode-panel-compile"), AccessibilityRole::List));
+    let status_line = match here {
+        Some(here) => format!("{status}  {here}"),
+        None => status,
+    };
+    list.add_child(
+        ui::label(&status_line, "flex-shrink: 0; font-size: 12px; opacity: 0.8; padding: 4px 16px; white-space: normal;")
+            .with_id(ids::COMPILE_STATUS),
+    );
+    let total = run.lines.len();
+    let first = total.saturating_sub(OUTPUT_SHOWN);
+    if first > 0 || run.lines.dropped() > 0 {
+        list.add_child(dropped_note(first + run.lines.dropped()));
+    }
+    let row_height = if phone { 36.0 } else { 18.0 };
+    for index in first..total {
+        let Some(line) = run.lines.get(index) else {
+            continue;
+        };
+        let css = format!(
+            "padding: 1px 16px; min-height: {row_height}px; font-size: 12px; font-family: monospace; white-space: pre-wrap; flex-shrink: 0; {}",
+            class_colour(line.class)
+        );
+        let text = Dom::create_span_with_text(line.text.as_str());
+        if line.link.is_some() {
+            list.add_child(
+                ui::clickable(
+                    ids::compile_line(index),
+                    &format!("{css} cursor: pointer; :hover {{ background: rgba(128, 128, 128, 0.15); }}"),
+                    &line.text,
+                    AccessibilityRole::ListItem,
+                    RefAny::new(CompileLineRef { app: app.clone(), index }),
+                    on_compile_line,
+                )
+                .with_child(text),
+            );
+        } else {
+            list.add_child(Dom::create_div().with_css(css).with_child(text));
+        }
+    }
+    list
+}
+
+extern "C" fn on_stop(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    ui::with_state(&mut data, &mut info, |st, _, _| st.compile.stop())
+}
+
+extern "C" fn on_compile_line(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, index)) = data.downcast_ref::<CompileLineRef>().map(|r| (r.app.clone(), r.index)) else {
+        return Update::DoNothing;
+    };
+    ui::with_state(&mut app, &mut info, |st, info, app| commands::open_compile_line(st, info, app, index))
+}
+
 extern "C" fn on_tab(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, tab)) = data.downcast_ref::<TabRef>().map(|r| (r.app.clone(), r.tab)) else {
         return Update::DoNothing;
@@ -334,7 +468,7 @@ extern "C" fn on_clear(mut data: RefAny, mut info: CallbackInfo) -> Update {
     ui::with_state(&mut data, &mut info, |st, _, _| match st.panel_tab {
         PanelTab::Problems => st.diag.clear_problems(),
         PanelTab::Output => st.diag.clear_output(),
-        PanelTab::Terminal => {}
+        PanelTab::Terminal | PanelTab::Compile => {}
     })
 }
 

@@ -61,6 +61,7 @@ pub mod app;
 pub mod args;
 pub mod buffer;
 pub mod commands;
+pub mod compile;
 pub mod diagnostics;
 pub mod explorer;
 pub mod find_in_files;
@@ -73,6 +74,7 @@ pub mod keyfile;
 pub mod keymap;
 pub mod keyrow;
 pub mod l10n;
+pub mod linereader;
 #[cfg(test)]
 mod l10n_tests;
 pub mod menu;
@@ -80,9 +82,11 @@ pub mod palette;
 pub mod panel;
 pub mod phone;
 pub mod phone_model;
+pub mod procrun;
 pub mod run_panel;
 pub mod sample;
 pub mod search;
+pub mod session;
 pub mod storage;
 pub mod tasks;
 pub mod terminal;
@@ -216,6 +220,17 @@ pub fn start() {
                 &[("path", azul_appkit::l10n::Arg::from(path.display().to_string()))],
             );
             st.fail(message, None);
+        }
+    }
+    // A start that names nothing opens what was open the last time (not on a phone, not the sample).
+    let nothing_named = st.workspace_to_open.is_none() && st.file_to_open.is_none() && !st.sample;
+    st.keeping.on = nothing_named && !cfg!(any(target_os = "android", target_os = "ios"));
+    if st.keeping.on {
+        if let Some(text) = st.setting(session::SESSION_KEY) {
+            st.keeping.saved.clone_from(&text);
+            if let Some(last) = session::Session::from_json(&text).filter(|s| !s.is_empty()) {
+                st.restore.wanted = Some(last);
+            }
         }
     }
     // A phone has no folder dialog worth the name (iOS opens a folder in place, Android's picker copies one
@@ -360,6 +375,9 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     }
     if let Some(path) = st.file_to_open.take() {
         commands::open_path(st, &mut info, &app, &path);
+    }
+    if let Some(last) = st.restore.wanted.take() {
+        commands::restore_session(st, &mut info, &app, last);
     }
     // Far jumps are coloured on a Thread; the timer starts the walks.
     let timer = Timer::create(app.clone(), commands::highlight_tick, info.get_system_time_fn())

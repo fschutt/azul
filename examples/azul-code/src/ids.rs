@@ -258,6 +258,21 @@ pub fn result_row(i: usize) -> AzString {
     AzString::from(format!("__azcode_result-{i}"))
 }
 
+/// The panel's Compile tab button.
+pub const PANEL_TAB_COMPILE: AzString = AzString::from_const_str("__azcode_panel-tab-compile");
+/// The Compile tab's list.
+pub const COMPILE: AzString = AzString::from_const_str("__azcode_compile");
+/// The Compile tab's status line.
+pub const COMPILE_STATUS: AzString = AzString::from_const_str("__azcode_compile-status");
+/// The Compile tab's stop button.
+pub const COMPILE_STOP: AzString = AzString::from_const_str("__azcode_compile-stop");
+
+/// Line `i` of the Compile tab.
+#[must_use]
+pub fn compile_line(i: usize) -> AzString {
+    AzString::from(format!("__azcode_compile-line-{i}"))
+}
+
 /// The settings page's choice of keys (VSCode's or Emacs').
 pub const SETTING_KEYMAP: AzString = AzString::from_const_str("__azcode_setting-keymap");
 /// The settings page's choice of what `Meta` is on a Mac.

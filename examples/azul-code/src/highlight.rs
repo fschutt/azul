@@ -346,7 +346,7 @@ impl Highlighter {
             self.stale.remove(0);
             return false;
         }
-        let back: Vec<(usize, LineState)> = self.stale.drain(..).collect();
+        let back: Vec<(usize, LineState)> = std::mem::take(&mut self.stale);
         self.checkpoints.retain(|(l, _)| *l < at);
         self.checkpoints.extend(back);
         true

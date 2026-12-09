@@ -11,6 +11,7 @@ use azul_appkit::ui as kit;
 use crate::{
     app::{AppState, Palette, PaletteKind, PanelTab, Side},
     commands,
+    compile::{self, Tool, Walk},
     keymap::Preset,
     panel,
     textops::{self, TextCommand},
@@ -67,6 +68,20 @@ pub enum Action {
     ReloadKeymap,
     /// The user's `keymap.json` opened in the editor.
     OpenKeymapFile,
+    /// A tool of the compile loop run in the project of the file in front.
+    Run(Tool),
+    /// The Compile tab shown.
+    ShowCompile,
+    /// The last tool run again.
+    RepeatTask,
+    /// The running tool stopped.
+    StopRun,
+    /// The first place of the last run's list opened.
+    FirstError,
+    /// The place before the current one opened.
+    PreviousError,
+    /// The place after the current one opened.
+    NextError,
 }
 
 /// Every command, in the order the command palette lists them.
@@ -117,6 +132,15 @@ pub fn extras() -> Vec<Action> {
         Action::UseKeymap(Preset::Emacs),
         Action::ReloadKeymap,
         Action::OpenKeymapFile,
+    ]);
+    all.extend(compile::TOOLS.iter().copied().map(Action::Run));
+    all.extend([
+        Action::ShowCompile,
+        Action::RepeatTask,
+        Action::StopRun,
+        Action::FirstError,
+        Action::PreviousError,
+        Action::NextError,
     ]);
     all
 }
@@ -171,6 +195,13 @@ impl Action {
             Action::UseKeymap(Preset::Emacs) => "azcode-action-use-keymap-emacs",
             Action::ReloadKeymap => "azcode-action-reload-keymap",
             Action::OpenKeymapFile => "azcode-action-open-keymap-file",
+            Action::Run(tool) => tool_label(tool),
+            Action::ShowCompile => "azcode-panel-compile",
+            Action::RepeatTask => "azcode-action-repeat-task",
+            Action::StopRun => "azcode-compile-stop",
+            Action::FirstError => "azcode-action-first-error",
+            Action::PreviousError => "azcode-action-previous-error",
+            Action::NextError => "azcode-action-next-error",
         }
     }
 
@@ -207,6 +238,13 @@ impl Action {
             | Action::KillRegion => "azcode-menu-edit",
             Action::RevertFile => "azcode-menu-file",
             Action::UseKeymap(_) | Action::ReloadKeymap | Action::OpenKeymapFile => "azcode-category-preferences",
+            Action::Run(_)
+            | Action::ShowCompile
+            | Action::RepeatTask
+            | Action::StopRun
+            | Action::FirstError
+            | Action::PreviousError
+            | Action::NextError => "azcode-category-compile",
         }
     }
 
@@ -251,7 +289,14 @@ impl Action {
             | Action::RevertFile
             | Action::UseKeymap(_)
             | Action::ReloadKeymap
-            | Action::OpenKeymapFile => "",
+            | Action::OpenKeymapFile
+            | Action::Run(_)
+            | Action::ShowCompile
+            | Action::RepeatTask
+            | Action::StopRun
+            | Action::FirstError
+            | Action::PreviousError
+            | Action::NextError => "",
         }
     }
 
@@ -297,6 +342,13 @@ impl Action {
             Action::UseKeymap(Preset::Emacs) => "use-keymap-emacs",
             Action::ReloadKeymap => "reload-keymap",
             Action::OpenKeymapFile => "open-keymap-file",
+            Action::Run(tool) => tool.name(),
+            Action::ShowCompile => "show-compile",
+            Action::RepeatTask => "repeat-last-task",
+            Action::StopRun => "stop-run",
+            Action::FirstError => "first-error",
+            Action::PreviousError => "previous-error",
+            Action::NextError => "next-error",
         }
     }
 
@@ -334,6 +386,12 @@ impl Action {
             Action::RevertFile => "refresh",
             Action::UseKeymap(_) | Action::ReloadKeymap => "keyboard",
             Action::OpenKeymapFile => "file_open",
+            Action::Run(_) | Action::ShowCompile => "build",
+            Action::RepeatTask => "replay",
+            Action::StopRun => "stop",
+            Action::FirstError => "first_page",
+            Action::PreviousError => "navigate_before",
+            Action::NextError => "navigate_next",
         }
     }
 
@@ -352,6 +410,28 @@ impl Action {
             }
             Preset::Emacs => st.keymap.keys_of(self.name()),
         }
+    }
+}
+
+/// The words of a tool: a key of the resources.
+fn tool_label(tool: Tool) -> &'static str {
+    match tool {
+        Tool::CargoCheck => "azcode-tool-cargo-check",
+        Tool::CargoBuild => "azcode-tool-cargo-build",
+        Tool::CargoRun => "azcode-tool-cargo-run",
+        Tool::CargoTest => "azcode-tool-cargo-test",
+        Tool::CargoClippy => "azcode-tool-cargo-clippy",
+        Tool::CargoFmt => "azcode-tool-cargo-fmt",
+        Tool::CargoBench => "azcode-tool-cargo-bench",
+        Tool::CargoDoc => "azcode-tool-cargo-doc",
+        Tool::CargoClean => "azcode-tool-cargo-clean",
+        Tool::CargoUpdate => "azcode-tool-cargo-update",
+        Tool::GoBuild => "azcode-tool-go-build",
+        Tool::GoVet => "azcode-tool-go-vet",
+        Tool::GoTest => "azcode-tool-go-test",
+        Tool::GoRun => "azcode-tool-go-run",
+        Tool::GoLint => "azcode-tool-go-lint",
+        Tool::GoFmt => "azcode-tool-go-fmt",
     }
 }
 
@@ -452,6 +532,13 @@ pub fn run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: Act
         Action::UseKeymap(preset) => commands::use_keymap(st, info, preset),
         Action::ReloadKeymap => commands::reload_keymap(st),
         Action::OpenKeymapFile => commands::open_keymap_file(st, info, app),
+        Action::Run(tool) => commands::run_tool(st, info, app, tool),
+        Action::ShowCompile => panel::toggle_tab(st, info, app, PanelTab::Compile),
+        Action::RepeatTask => commands::repeat_task(st, info, app),
+        Action::StopRun => st.compile.stop(),
+        Action::FirstError => commands::walk_places(st, info, app, Walk::First),
+        Action::PreviousError => commands::walk_places(st, info, app, Walk::Previous),
+        Action::NextError => commands::walk_places(st, info, app, Walk::Next),
     }
 }
 
@@ -486,6 +573,9 @@ pub fn available(st: &AppState) -> Vec<Action> {
             Action::KillTerminal => has_shell,
             Action::CommandPalette => false,
             Action::UseKeymap(preset) => *preset != st.keymap.preset(),
+            Action::Run(_) => has_folder || has_file,
+            Action::StopRun => st.compile.running(),
+            Action::RepeatTask => st.compile.last.is_some(),
             _ => true,
         })
         .collect()

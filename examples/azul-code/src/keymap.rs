@@ -233,6 +233,33 @@ pub static EMACS: &[(&str, &str)] = &[
     ("Meta+Shift+5", "replace"),
     ("Ctrl+G", "go-to-line"),
     ("Meta+,", "settings"),
+    // Compile and the list of places.
+    ("F9", "first-error"),
+    ("F10", "previous-error"),
+    ("F11", "next-error"),
+    ("Ctrl+Shift+B", "cargo-check"),
+    ("Ctrl+Alt+B", "cargo-run"),
+    ("Ctrl+C Ctrl+K", "cargo-check"),
+    ("Ctrl+C Ctrl+Shift+K", "cargo-clippy"),
+    ("Ctrl+C Ctrl+B", "cargo-build"),
+    ("Ctrl+C Ctrl+R", "cargo-run"),
+    ("Ctrl+C Ctrl+T", "cargo-test"),
+    ("Ctrl+C Ctrl+M", "cargo-fmt"),
+    ("Ctrl+C Ctrl+E", "cargo-bench"),
+    ("Ctrl+C Ctrl+D", "cargo-doc"),
+    ("Ctrl+C Ctrl+L", "cargo-clean"),
+    ("Ctrl+C Ctrl+U", "cargo-update"),
+    ("Ctrl+C Ctrl+C", "repeat-last-task"),
+    ("Ctrl+C Ctrl+Q", "stop-run"),
+    // Go: Ctrl+Shift+G builds, and Ctrl+C Ctrl+G is the prefix of the rest.
+    ("Ctrl+Shift+G", "go-build"),
+    ("Ctrl+C Ctrl+G Ctrl+B", "go-build"),
+    ("Ctrl+C Ctrl+G Ctrl+V", "go-vet"),
+    ("Ctrl+C Ctrl+G Ctrl+T", "go-test"),
+    ("Ctrl+C Ctrl+G Ctrl+R", "go-run"),
+    ("Ctrl+C Ctrl+G Ctrl+L", "go-lint"),
+    ("Ctrl+C Ctrl+G Ctrl+F", "go-fmt"),
+    ("Meta+5", "show-compile"),
     // The views and the side bar.
     ("Meta+1", "show-explorer"),
     ("Meta+2", "find-in-files"),
@@ -392,25 +419,29 @@ impl Keymap {
         all
     }
 
-    /// The first strokes of every binding the editor widget does not handle by itself, as the
-    /// `CodeView`'s `app_keys` takes them (space between; `Cmd` for the Command key): the widget
-    /// leaves those keys to the window.
+    /// The strokes of every binding the editor widget does not handle by itself, as the `CodeView`'s
+    /// `app_keys` takes them (space between; `Cmd` for the Command key): the widget leaves those keys to
+    /// the window.
     #[must_use]
     pub fn app_keys(&self) -> &str {
         &self.app_keys
     }
 }
 
-/// The first stroke of every chord that is not the widget's own (`view`), sorted, one space between.
+/// Every stroke of every chord that is not the widget's own (`view`), sorted, one space between: the later
+/// strokes of a chord too, or the widget would act on them (`Ctrl+K` deletes a line there) before the window
+/// hears them. A stroke that is itself a key of the widget (`Ctrl+V`, `Ctrl+Z`) is left to it.
 fn app_keys_of(chords: &HashMap<String, String>) -> String {
     let mut keys: Vec<&str> = Vec::new();
     for (chord, command) in chords {
         if command == VIEW {
             continue;
         }
-        let first = chord.split(' ').next().unwrap_or("");
-        if !keys.contains(&first) {
-            keys.push(first);
+        for stroke in chord.split(' ') {
+            let widgets = chords.get(stroke).is_some_and(|c| c == VIEW);
+            if !widgets && !keys.contains(&stroke) {
+                keys.push(stroke);
+            }
         }
     }
     keys.sort_unstable();

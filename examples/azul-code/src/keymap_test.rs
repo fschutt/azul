@@ -85,7 +85,7 @@ fn a_chord_waits_for_its_next_stroke() {
     let k = Keymap::new(Preset::Emacs, false, MetaKey::Command, &user);
     assert_eq!(k.lookup(&[], "Ctrl+C"), Lookup::Prefix);
     assert_eq!(k.lookup(&["Ctrl+C".to_string()], "Ctrl+B"), Lookup::Command("cargo-build".into()));
-    assert_eq!(k.lookup(&["Ctrl+C".to_string()], "Ctrl+Q"), Lookup::Unbound);
+    assert_eq!(k.lookup(&["Ctrl+C".to_string()], "Ctrl+J"), Lookup::Unbound);
 }
 
 #[test]
@@ -166,4 +166,40 @@ fn the_engines_key_names_become_the_names_of_a_stroke() {
         let mods = Mods { alt: written.starts_with("Meta"), ctrl: written.starts_with("Ctrl"), ..Mods::default() };
         assert_eq!(normalize_stroke(written, meta, false), Some(stroke(&key_token(engine), mods)), "{written}");
     }
+}
+
+#[test]
+fn the_later_strokes_of_a_chord_are_taken_from_the_widget_too_but_not_its_own_keys() {
+    let k = Keymap::new(Preset::Emacs, false, MetaKey::Command, &[]);
+    let taken: Vec<&str> = k.app_keys().split(' ').collect();
+    assert!(taken.contains(&"Ctrl+C"), "the first stroke");
+    assert!(taken.contains(&"Ctrl+Shift+K"), "a stroke that only ends a chord");
+    assert!(taken.contains(&"Ctrl+G"), "a stroke of its own chords");
+    assert!(!taken.contains(&"Ctrl+V"), "paste is the widget's, though a chord ends in it");
+    assert!(!taken.contains(&"Ctrl+Z") && !taken.contains(&"Ctrl+X"));
+}
+
+#[test]
+fn the_compile_chords_walk_a_prefix_to_their_command() {
+    let k = Keymap::new(Preset::Emacs, false, MetaKey::Command, &[]);
+    let mut pending: Vec<String> = Vec::new();
+    for (i, stroke) in ["Ctrl+C", "Ctrl+G", "Ctrl+V"].iter().enumerate() {
+        match k.lookup(&pending, stroke) {
+            Lookup::Prefix => pending.push((*stroke).to_string()),
+            Lookup::Command(c) => {
+                assert_eq!((i, c.as_str()), (2, "go-vet"));
+                return;
+            }
+            Lookup::Unbound => panic!("{stroke} is unbound"),
+        }
+    }
+    panic!("no command");
+}
+
+#[test]
+fn the_shortest_chord_is_the_one_shown_for_a_command() {
+    let k = Keymap::new(Preset::Emacs, false, MetaKey::Command, &[]);
+    assert_eq!(k.keys_of("cargo-check"), "Ctrl+Shift+B");
+    assert_eq!(k.keys_of("next-error"), "F11");
+    assert_eq!(k.keys_of("go-vet"), "Ctrl+C Ctrl+G Ctrl+V");
 }

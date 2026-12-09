@@ -29,13 +29,16 @@ use azul_appkit::l10n::{label, t_args, Arg};
 
 use crate::{
     actions::{self, Action},
-    app::{AppState, Doc, FolderSearch, GitState, IndexState, Palette, PaletteKind, PendingSave, Side, TaskState},
+    app::{AppState, Doc, FolderSearch, GitState, IndexState, Palette, PaletteKind, PanelTab, PendingSave, Side, TaskState},
+    buffer::Pos,
+    compile::{self, Step, Tool, Walk},
     git,
     highlight::HighlightJob,
     ids, keyfile,
     keymap::{self, Lookup, Preset},
-    keyrow, sample,
+    keyrow, procrun, sample,
     search::Found,
+    session::{Session, SESSION_KEY},
     storage::{self, DriveJob, DriveOutcome, SearchJob, INDEX_MAX_FILES},
     tasks,
     textops::TextCommand,
@@ -528,6 +531,8 @@ pub fn search_folder(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     let cancel = Arc::new(AtomicBool::new(false));
     st.search.cancel = Some(cancel.clone());
     st.search.running = true;
+    st.search.cursor = None;
+    st.walk_search = true;
     let job = SearchJob {
         query: st.search.query.clone(),
         how: st.search.how,
@@ -931,6 +936,244 @@ fn is_keymap_file(st: &AppState, ident: &str) -> bool {
         .is_some_and(|(root, key)| doc_ident(&root, &key) == ident)
 }
 
+// ==== The session ====
+
+/// The session of the last run opened again: its folder, then its files, each with its caret; the tab that was in
+/// front is in front again once its file is read. A folder or file that is gone is left out.
+pub fn restore_session(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, session: Session) {
+    if let Some(folder) = session.folder.as_deref().map(PathBuf::from).filter(|p| p.is_dir()) {
+        open_workspace(st, info, app, folder_root(&folder));
+    }
+    for (index, entry) in session.files.iter().enumerate() {
+        let path = PathBuf::from(&entry.path);
+        if !path.is_file() {
+            continue;
+        }
+        let target = st
+            .workspace
+            .as_ref()
+            .and_then(|w| key_of_path(&w.root, &path).map(|key| (w.root.clone(), key)))
+            .or_else(|| file_root(&path));
+        let Some((root, key)) = target else {
+            continue;
+        };
+        let ident = doc_ident(&root, &key);
+        if index == session.active {
+            st.restore.active = Some(ident.clone());
+        }
+        st.restore.positions.insert(ident, Pos::new(entry.line, entry.column));
+        open_file_in(st, info, app, root, &key);
+    }
+}
+
+/// How many ticks (a quarter second each) the window must show the same session before it is written.
+const SESSION_STEADY_TICKS: u32 = 4;
+
+/// Called every tick: the session written to the settings once it has changed and the user has stopped
+/// changing it (a caret that keeps moving writes nothing).
+pub fn keep_session(st: &mut AppState, info: &mut CallbackInfo) {
+    if !st.keeping.on {
+        return;
+    }
+    let now = st.session().to_json();
+    if now == st.keeping.saved {
+        st.keeping.stable = 0;
+        return;
+    }
+    if now != st.keeping.seen {
+        st.keeping.seen = now;
+        st.keeping.stable = 0;
+        return;
+    }
+    st.keeping.stable += 1;
+    if st.keeping.stable < SESSION_STEADY_TICKS {
+        return;
+    }
+    let kit_ref = st.kit.clone();
+    kit::set_value(&kit_ref, info, SESSION_KEY, &now);
+    st.keeping.saved = now;
+    st.keeping.stable = 0;
+}
+
+// ==== The compile loop ====
+
+/// The folder a tool runs in for the file in front (else the workspace's folder): the nearest folder above it
+/// with the tool's marker file (`Cargo.toml`, `go.mod`).
+fn tool_folder(st: &AppState, tool: Tool) -> Result<PathBuf, String> {
+    let anchor = st
+        .tabs
+        .active()
+        .map(|d| d.root.folder().join(&d.key))
+        .or_else(|| st.workspace.as_ref().map(|w| w.root.folder()));
+    let Some(anchor) = anchor else {
+        return Err(t_args("azcode-compile-no-folder", &[]));
+    };
+    compile::project_root(&anchor, tool.marker()).ok_or_else(|| {
+        t_args(
+            "azcode-compile-no-project",
+            &[("marker", Arg::from(tool.marker())), ("where", Arg::from(anchor.display().to_string()))],
+        )
+    })
+}
+
+/// A tool run in the project of the file in front: the files with changes in that project are saved first (the
+/// run starts when the writes are done), then the process starts on a Thread and the Compile tab shows it.
+pub fn run_tool(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool) {
+    match tool_folder(st, tool) {
+        Ok(folder) => run_tool_in(st, info, app, tool, folder),
+        Err(why) => st.notice = why,
+    }
+}
+
+/// The process of `tool` started in `folder` (the Compile tab in front).
+fn start_run(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool, folder: PathBuf) {
+    let (generation, cancel) = st.compile.begin(tool, folder.clone());
+    st.walk_search = false;
+    crate::terminal::show_tab(st, info, app, PanelTab::Compile);
+    let (program, args) = tool.argv();
+    let spec = procrun::Spec {
+        program: program.to_string(),
+        args: args.iter().map(|a| (*a).to_string()).collect(),
+        folder,
+        path: st.compile.shell_path.clone(),
+    };
+    println!("AZCODE_COMPILE_START {}", tool.name());
+    st.diag.say(&t_args("azcode-compile-started", &[("command", Arg::from(tool.command_line()))]));
+    procrun::spawn(info, spec, generation, cancel, app.clone(), on_compile_chunk);
+}
+
+/// The last tool run again (in the folder it ran in).
+pub fn repeat_task(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
+    let Some((tool, folder)) = st.compile.last.clone() else {
+        st.notice = t_args("azcode-compile-nothing-to-repeat", &[]);
+        return;
+    };
+    run_tool_in(st, info, app, tool, folder);
+}
+
+/// `tool` run in `folder`: the files with changes in it are written first, the run starts when that is done.
+fn run_tool_in(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, tool: Tool, folder: PathBuf) {
+    let waits = st.tabs.docs.iter().any(|d| d.dirty && d.root.folder().join(&d.key).starts_with(&folder));
+    if waits {
+        st.compile.pending = Some((tool, folder));
+        save(st, info, app);
+        if !st.is_saving() {
+            if let Some((tool, folder)) = st.compile.pending.take() {
+                start_run(st, info, app, tool, folder);
+            }
+        }
+        return;
+    }
+    start_run(st, info, app, tool, folder);
+}
+
+/// A batch of a run's output, or its end (on the UI thread).
+pub extern "C" fn on_compile_chunk(mut app: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
+    let Some((generation, chunk)) = procrun::take_reply(&mut msg) else {
+        return Update::DoNothing;
+    };
+    let Some(mut guard) = app.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    let st = &mut *guard;
+    match chunk {
+        procrun::Chunk::Path(path) => st.compile.shell_path = Some(path),
+        procrun::Chunk::Lines(lines) => {
+            let lines: Vec<(String, bool)> = lines.into_iter().map(|l| (l.text, l.stderr)).collect();
+            st.compile.take_lines(generation, &lines);
+        }
+        procrun::Chunk::Ended { code, failure } => {
+            st.compile.take_end(generation, code, failure.as_deref());
+            if let Some(run) = st.compile.run.as_ref().filter(|r| r.generation == generation) {
+                println!(
+                    "AZCODE_COMPILE_END {} {} {} {}",
+                    run.tool.name(),
+                    code.map_or_else(|| "-".to_string(), |c| c.to_string()),
+                    run.results.errors(),
+                    run.results.warnings()
+                );
+                let summary = t_args(
+                    "azcode-compile-summary",
+                    &[
+                        ("command", Arg::from(run.tool.command_line())),
+                        ("errors", Arg::from(run.results.errors())),
+                        ("warnings", Arg::from(run.results.warnings())),
+                    ],
+                );
+                st.diag.say(&summary);
+            }
+        }
+    }
+    Update::RefreshDom
+}
+
+/// A place opened in the editor: `path` with the caret at `line` and `column` (counted from 0). A file that is
+/// open comes to the front; another is read first.
+pub fn open_place(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, path: &Path, line: usize, column: usize) {
+    let target = st
+        .workspace
+        .as_ref()
+        .and_then(|w| key_of_path(&w.root, path).map(|key| (w.root.clone(), key)))
+        .or_else(|| file_root(path));
+    let Some((root, key)) = target else {
+        st.fail(t_args("azcode-not-a-file", &[("path", Arg::from(path.display().to_string()))]), None);
+        return;
+    };
+    let ident = doc_ident(&root, &key);
+    st.phone.drawer = false;
+    if let Some(i) = st.tabs.find(&ident) {
+        st.tabs.active = i;
+        st.tabs.docs[i].select(Found { line, start: column, end: column });
+        st.refresh_find();
+        reveal_active_tab(st, info);
+        focus_soon(info, ids::EDITOR.as_str());
+        return;
+    }
+    st.restore.positions.insert(ident, Pos::new(line, column));
+    open_file_in(st, info, app, root, &key);
+}
+
+/// F9, F10, F11: the first, the previous, the next place of the last list - the places of the last run, or the
+/// matches of the last search of the folder - opened in the editor.
+pub fn walk_places(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, walk: Walk) {
+    let (step, place) = if st.walk_search || st.compile.run.is_none() {
+        let mut places = st.search.places();
+        let step = places.walk(walk);
+        st.search.cursor = places.cursor();
+        let place = places.current().cloned().zip(st.workspace.as_ref().map(|w| w.root.folder()));
+        (step, place)
+    } else {
+        let Some(run) = st.compile.run.as_mut() else {
+            return;
+        };
+        let step = run.results.walk(walk);
+        let place = run.results.current().cloned().map(|item| (item, run.folder.clone()));
+        (step, place)
+    };
+    match (step, place) {
+        (Step::Empty, _) => st.notice = t_args("azcode-compile-no-places", &[]),
+        (Step::NoMore, _) => st.notice = t_args("azcode-compile-no-more", &[]),
+        (Step::At(_), Some((item, folder))) => {
+            let path = compile::join_normalized(&folder, &item.file);
+            open_place(st, info, app, &path, item.line, item.column);
+            st.notice = item.text;
+        }
+        (Step::At(_), None) => {}
+    }
+}
+
+/// A click on line `index` of the Compile tab's output: the place it names is opened.
+pub fn open_compile_line(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usize) {
+    let Some(run) = st.compile.run.as_ref() else {
+        return;
+    };
+    let Some(link) = run.lines.get(index).and_then(|l| l.link.clone()) else {
+        return;
+    };
+    let path = compile::join_normalized(&run.folder, &link.file);
+    open_place(st, info, app, &path, link.line.saturating_sub(1), link.column.saturating_sub(1));
+}
+
 /// What Escape (and the phone's BACK) closes next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closes {
@@ -1123,7 +1366,23 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                             st.reveal = Some((ident, found));
                         }
                     }
+                    // A file of the session opened again: its caret, and the tab that was in front stays in front.
+                    let restoring = match st.restore.positions.remove(&doc.ident) {
+                        Some(at) => {
+                            doc.select(Found { line: at.line, start: at.column, end: at.column });
+                            true
+                        }
+                        None => false,
+                    };
                     st.tabs.open(doc);
+                    if restoring {
+                        if let Some(i) = st.restore.active.as_deref().and_then(|ident| st.tabs.find(ident)) {
+                            st.tabs.active = i;
+                        }
+                        if st.restore.positions.is_empty() {
+                            st.restore.active = None;
+                        }
+                    }
                     st.refresh_find();
                     focus_soon(&mut info, ids::EDITOR.as_str());
                     reveal_active_tab(st, &mut info);
@@ -1238,6 +1497,12 @@ pub extern "C" fn on_drive_done(mut app: RefAny, mut msg: RefAny, mut info: Call
     if st.close_after_save && !st.is_saving() && !st.any_dirty() {
         info.close_window();
     }
+    // A tool that waited for the files to be written starts now.
+    if !st.is_saving() {
+        if let Some((tool, folder)) = st.compile.pending.take() {
+            start_run(st, &mut info, &handle, tool, folder);
+        }
+    }
     Update::RefreshDom
 }
 
@@ -1335,6 +1600,9 @@ pub extern "C" fn highlight_tick(mut app: RefAny, mut info: TimerCallbackInfo) -
     };
     for (doc, job) in jobs {
         storage::spawn_highlight(&mut info.callback_info, doc, job, handle.clone(), on_highlight_done);
+    }
+    if let Some(mut st) = app.downcast_mut::<AppState>() {
+        keep_session(&mut st, &mut info.callback_info);
     }
     TimerCallbackReturn::continue_unchanged()
 }

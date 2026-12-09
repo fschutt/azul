@@ -24,6 +24,7 @@ use crate::{
     keymap::{Keymap, MetaKey, Preset},
     keyrow::{self, KeyAction},
     search::{self, Found},
+    session::{self, Session},
     storage::FileHits,
     tasks::Task,
     terminal::Panel,
@@ -492,11 +493,12 @@ pub struct TaskState {
     pub loaded: bool,
 }
 
-/// The bottom panel's tabs (Terminal, Problems, Output).
+/// The bottom panel's tabs (Terminal, Compile, Problems, Output).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PanelTab {
     #[default]
     Terminal,
+    Compile,
     Problems,
     Output,
 }
@@ -579,9 +581,27 @@ pub struct FolderSearch {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Files whose matches are folded away in the list.
     pub folded: BTreeSet<String>,
+    /// The match the keys of the list of places are at (`next-error` through a search).
+    pub cursor: Option<usize>,
 }
 
 impl FolderSearch {
+    /// The matches as a list of places the keys step through: the file (a workspace key), the line and the
+    /// column of each, the first [`crate::compile::MAX_ITEMS`] of them.
+    #[must_use]
+    pub fn places(&self) -> crate::compile::Results {
+        let items = self.results.iter().flat_map(|file| {
+            file.hits.iter().map(|hit| crate::compile::Item {
+                file: file.key.clone(),
+                line: hit.line,
+                column: hit.start,
+                level: crate::compile::Level::Info,
+                text: hit.preview.clone(),
+            })
+        });
+        crate::compile::Results::from_items(items, self.cursor)
+    }
+
     /// Every match of every file.
     #[must_use]
     pub fn hit_count(&self) -> usize {
@@ -646,6 +666,32 @@ pub struct Kill {
     pub chain: bool,
     /// The key now is the next after a kill: its own kill adds to `text`.
     pub was_chained: bool,
+}
+
+/// A session being opened again: where each file's caret goes once it is read, and the tab to bring to the
+/// front.
+#[derive(Debug, Default)]
+pub struct Restore {
+    /// The caret of each file not yet open, by its [`Doc::ident`].
+    pub positions: std::collections::HashMap<String, Pos>,
+    /// The tab to bring to the front: a file's ident.
+    pub active: Option<String>,
+    /// The session of the last run, until the window exists and opens it.
+    pub wanted: Option<Session>,
+}
+
+/// How the session is kept: what is in the settings, what the window shows now, and for how long it has stayed
+/// that way (a write waits for the user to stop moving).
+#[derive(Debug, Default)]
+pub struct SessionKeeping {
+    /// Whether the session is kept at all (a phone, the sample and a named folder or file do not keep it).
+    pub on: bool,
+    /// What the settings hold.
+    pub saved: String,
+    /// What the window showed at the last tick.
+    pub seen: String,
+    /// The ticks it has shown that.
+    pub stable: u32,
 }
 
 /// Everything the window shows.
@@ -713,6 +759,14 @@ pub struct AppState {
     pub pending: Vec<String>,
     /// The kills' run.
     pub kill: Kill,
+    /// A session being opened again.
+    pub restore: Restore,
+    /// The compile loop: the run in the panel, the places it found.
+    pub compile: crate::compile::State,
+    /// The keys that step through places (F9 to F11) go through the last search, not the last run.
+    pub walk_search: bool,
+    /// The session kept in the settings.
+    pub keeping: SessionKeeping,
     /// The workspace's files (keys) for quick open.
     pub index: Vec<String>,
     pub index_state: IndexState,
@@ -773,6 +827,10 @@ impl AppState {
             user_keys: Vec::new(),
             pending: Vec::new(),
             kill: Kill::default(),
+            restore: Restore::default(),
+            compile: crate::compile::State::default(),
+            walk_search: false,
+            keeping: SessionKeeping::default(),
             index: Vec::new(),
             index_state: IndexState::None,
             panel: Panel::default(),
@@ -839,6 +897,30 @@ impl AppState {
         self.setting(FILL_COLUMN_KEY)
             .and_then(|v| v.trim().parse::<usize>().ok())
             .map_or(textops::FILL_COLUMN, |n| n.clamp(FILL_COLUMN_MIN, FILL_COLUMN_MAX))
+    }
+
+    /// What is open now, as the session keeps it: the folder, the files of the user's (not the sample's, which
+    /// is written by the app itself) in the tabs' order with their carets, the tab in front.
+    #[must_use]
+    pub fn session(&self) -> Session {
+        let folder = self.workspace.as_ref().filter(|w| !w.root.data_tree).map(|w| w.root.folder().display().to_string());
+        let mut files = Vec::new();
+        let mut active = 0;
+        for (index, doc) in self.tabs.docs.iter().enumerate() {
+            if doc.root.data_tree || files.len() >= session::MAX_FILES {
+                continue;
+            }
+            if index == self.tabs.active {
+                active = files.len();
+            }
+            let head = doc.view.primary().head;
+            files.push(session::Entry {
+                path: doc.root.folder().join(&doc.key).display().to_string(),
+                line: head.line as usize,
+                column: head.column as usize,
+            });
+        }
+        Session { folder, files, active }
     }
 
     /// A fresh document id.
