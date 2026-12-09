@@ -35,6 +35,8 @@ fn a_page_has_its_id() {
 #[test]
 fn how_long_ago_is_said_in_the_unit_that_reads_best() {
     let _words = crate::l10n::in_english();
+    assert_eq!(ago_seconds(0), "just now");
+    assert_eq!(ago_seconds(4), "just now");
     assert_eq!(ago_seconds(30), "30 seconds ago");
     assert_eq!(ago_seconds(10 * 60), "10 minutes ago");
     assert_eq!(ago_seconds(5 * 3600), "5 hours ago");

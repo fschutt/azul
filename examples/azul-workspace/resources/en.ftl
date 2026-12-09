@@ -447,6 +447,7 @@ azworkspace-busy-save = Saving a file
 azworkspace-busy-key = Making the key ready
 azworkspace-busy-server = Looking at the server
 azworkspace-busy-pin = Remembering the server's code
+azworkspace-ago-now = just now
 azworkspace-ago-seconds = { $count ->
     [one] a second ago
    *[other] { $count } seconds ago
@@ -871,7 +872,7 @@ azworkspace-upgrade-current = Stalwart { $installed } installed. It is the newes
 azworkspace-upgrade-ahead = Stalwart { $installed } installed. It is newer than the newest published version.
 azworkspace-upgrade-newest-unknown = Stalwart { $installed } installed. We have not found out the newest version yet.
 azworkspace-upgrade-installed-unknown = We could not read the installed version of Stalwart.
-azworkspace-upgrade-untested = Newer than the newest version Azlin tested ({ $tested }).
+azworkspace-upgrade-untested = Azlin has tested versions up to { $tested }. The newest one is not tested yet.
 azworkspace-upgrade-program = { $name } { $version } installed.
 azworkspace-upgrade-program-missing = { $name } is not installed.
 azworkspace-upgrade-updates-none = The system is up to date.

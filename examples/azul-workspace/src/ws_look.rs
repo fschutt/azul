@@ -73,7 +73,9 @@ pub(crate) fn ago_seconds(seconds: u64) -> String {
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
     const DAY: u64 = 24 * HOUR;
-    if seconds < 90 {
+    if seconds < 5 {
+        t("azworkspace-ago-now")
+    } else if seconds < 90 {
         t_args("azworkspace-ago-seconds", &[("count", Arg::from(seconds))])
     } else if seconds < 90 * MINUTE {
         t_args("azworkspace-ago-minutes", &[("count", Arg::from(seconds / MINUTE))])
