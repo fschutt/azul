@@ -123,7 +123,7 @@ fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
         ],
     );
     let act = if open { Act::BackToServers } else { Act::OpenServer(server.id.clone()) };
-    pressable(app, inside, &server.name, act).with_id(format!("workspace-server-{}", server.id).as_str().into())
+    pressable(app, inside, &server.name, act).with_id(format!("workspace-server-{}", server.id).as_str())
 }
 
 /// How long ago, in words.

@@ -132,10 +132,10 @@ pub(crate) struct SampleSigner {
 }
 
 impl UrlSigner for SampleSigner {
-    fn sign(&self, query: &str) -> Outcome<Signed> {
+    fn sign(&self, query: &str) -> Outcome<Vec<Signed>> {
         if self.works {
             // not a real signature: the length of the query stands in for one
-            Ok(Signed { signature: format!("c2FtcGxlLXNpZ25hdHVyZS17{}fQ==", query.len()), key: "_dcpubkeyv1".to_string() })
+            Ok(vec![Signed { algorithm: "rsa-sha256".to_string(), signature: format!("c2FtcGxlLXNpZ25hdHVyZS17{}fQ==", query.len()), key: "_dcpubkeyv1".to_string() }])
         } else {
             Err(Words::new("azworkspace-dc-signer-unreachable"))
         }

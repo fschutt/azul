@@ -20,7 +20,7 @@ use azworkspace_core::{
     checks::{Check, Level},
     dns::Kind,
     dns_records::{self, Expected, MailSpec, State},
-    domain_connect::{self, ApplyRequest, Discovery, Route, Service},
+    domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
     drift,
     limits::Limits,
     ssh::{self, HostKey, HostTrust, Target},
@@ -36,6 +36,7 @@ use crate::{
 };
 
 /// One piece of work.
+#[derive(Clone)]
 pub(crate) enum WsJob {
     /// Write the workspace to `dir`.
     Save { dir: PathBuf, workspace: Box<Workspace> },
@@ -220,7 +221,9 @@ fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result
         zone: &found.zone,
         host: found.host.as_deref(),
         variables: &variables,
+        groups: None,
         state: None,
+        order: SignatureOrder::default(),
     };
     domain_connect::apply_url(&request, services.signer.as_deref())
 }

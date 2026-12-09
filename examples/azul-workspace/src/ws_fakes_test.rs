@@ -1,7 +1,7 @@
 use azworkspace_core::{
     admin_model::sample,
     dns_records::{verify, State},
-    domain_connect::{apply_url, discover, ApplyRequest, Route, Service, TemplateState},
+    domain_connect::{apply_url, discover, ApplyRequest, Route, Service, SignatureOrder, TemplateState},
     limits::Limits,
 };
 
@@ -54,7 +54,9 @@ fn a_signer_that_cannot_be_reached_gives_no_link() {
         zone: &found.zone,
         host: None,
         variables: &[],
+        groups: None,
         state: None,
+        order: SignatureOrder::default(),
     };
     assert!(apply_url(&request, Some(&SampleSigner { works: true })).is_ok());
     let failed = apply_url(&request, Some(&SampleSigner { works: false })).expect_err("the signer is down");

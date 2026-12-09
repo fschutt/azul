@@ -174,6 +174,7 @@ fn a_server_cannot_be_added_without_a_key_nor_with_a_bad_port() {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: true,
     });
     ws.drafts.server_port = "99999".to_string();
@@ -193,6 +194,7 @@ fn a_server_with_a_key_is_added_saved_and_its_host_key_is_read() {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: true,
     });
     let effects = reduce(&mut ws, Act::SubmitServer);
@@ -389,6 +391,7 @@ fn with_confirmed_server() -> Ws {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: false,
     });
     ws

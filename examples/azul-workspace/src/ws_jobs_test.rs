@@ -232,6 +232,7 @@ fn a_key_that_is_ready_goes_to_the_form_and_the_pasted_text_is_let_go() {
         algorithm: "ssh-ed25519".to_string(),
         public_line: Some("ssh-ed25519 AAAA mail".to_string()),
         fingerprint: Some(SAMPLE_FINGERPRINT.to_string()),
+        key_id: None,
         generated: true,
     };
     apply(&mut ws, WsResult::KeyReady(Ok(key.clone())));
@@ -262,6 +263,7 @@ fn a_look_at_the_server_needs_its_key() {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: false,
     });
     assert!(host_check_job(&ws, &id).is_some());
@@ -278,6 +280,7 @@ fn server_with_key() -> (Ws, String) {
         algorithm: "ssh-ed25519".to_string(),
         public_line: None,
         fingerprint: None,
+        key_id: None,
         generated: false,
     });
     server.host_key = Some(SAMPLE_FINGERPRINT.to_string());

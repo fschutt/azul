@@ -72,7 +72,7 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         );
         children.push(
             pressable(app, inside, &domain.name, Act::OpenDomain(domain.name.clone()))
-                .with_id(format!("workspace-domain-{}", domain.name).as_str().into()),
+                .with_id(format!("workspace-domain-{}", domain.name).as_str()),
         );
     }
     children.push(add_card(ws, app));
@@ -292,7 +292,7 @@ fn table(ws: &Ws, app: &RefAny, domain: &str, records: &[azworkspace_core::dns_r
     for (i, row) in rows.iter().enumerate() {
         children.push(table_row(ws, app, domain, i, row));
     }
-    pieces::column("gap: 6px;", children).with_id("workspace-names-table".into())
+    pieces::column("gap: 6px;", children).with_id("workspace-names-table")
 }
 
 fn state_pill(row: &Row) -> Dom {
@@ -321,7 +321,7 @@ fn table_row(ws: &Ws, app: &RefAny, domain: &str, index: usize, row: &Row) -> Do
         ];
         inside.extend(found);
         inside.push(controls(vec![copy]));
-        return pieces::column(&format!("gap: 4px; {frame}"), inside).with_id(id.as_str().into());
+        return pieces::column(&format!("gap: 4px; {frame}"), inside).with_id(id.as_str());
     }
     let mut value = vec![code(&row.value)];
     if let Some(found) = &row.found {
@@ -337,7 +337,7 @@ fn table_row(ws: &Ws, app: &RefAny, domain: &str, index: usize, row: &Row) -> Do
             pieces::block("width: 70px; flex-shrink: 0;", copy),
         ],
     )
-    .with_id(id.as_str().into())
+    .with_id(id.as_str())
 }
 
 /// A card for every line that holds another value than ours: what it says now, what it should
