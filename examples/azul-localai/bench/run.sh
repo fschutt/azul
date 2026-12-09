@@ -12,14 +12,13 @@ fetch() { python3 -I "$B/py/hf_fetch.py" "$@" | tee -a "$OUT/fetched.jsonl"; }
 pip_needs() { python3 -m pip install --quiet --disable-pip-version-check "$@"; }
 llama_bins() {
   [ -x "$M/llama/llama-bench" ] && return 0
-  mkdir -p "$M/llama"
-  rel=$(curl -s ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} https://api.github.com/repos/ggml-org/llama.cpp/releases/latest)
-  url=$(python3 -I -c "import sys,json; d=json.load(sys.stdin); print(next(a['browser_download_url'] for a in d['assets'] if 'ubuntu-x64' in a['name'] and not any(x in a['name'] for x in ('vulkan','rocm','openvino','sycl','cuda','hip'))))" <<<"$rel") || return 1
-  echo "llama.cpp asset: $url" | tee -a "$OUT/fetched.jsonl"
-  curl -sL -o "$M/llama.pkg" "$url" || return 1
-  case "$url" in *.zip) unzip -q -o "$M/llama.pkg" -d "$M/llama-x";; *) mkdir -p "$M/llama-x"; tar -xzf "$M/llama.pkg" -C "$M/llama-x";; esac
+  mkdir -p "$M/llama" "$M/llama-x"
+  TAG=b13099   # pinned: the build of 2026-12-09 (releases/latest points to a v1.x tag without binaries)
+  curl -sL -o "$M/llama.tgz" "https://github.com/ggml-org/llama.cpp/releases/download/$TAG/llama-$TAG-bin-ubuntu-x64.tar.gz" || return 1
+  echo "llama.cpp $TAG ubuntu-x64: $(sha256sum "$M/llama.tgz")" | tee -a "$OUT/fetched.jsonl"
+  tar -xzf "$M/llama.tgz" -C "$M/llama-x" || return 1
   d=$(dirname "$(find "$M/llama-x" -name llama-bench -type f | head -1)"); cp -a "$d"/. "$M/llama/"; chmod +x "$M/llama/"*
-  "$M/llama/llama-bench" --version 2>&1 | head -2 || true
+  LD_LIBRARY_PATH="$M/llama" "$M/llama/llama-bench" --version 2>&1 | head -3 || true
 }
 qwen_gguf() { # <repo> <file>
   fetch "$1" main "$2" "$M/gguf"

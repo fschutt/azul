@@ -85,7 +85,7 @@ def score(summary, transcript_text, ref):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--meetings"); ap.add_argument("--server"); ap.add_argument("--gguf"); ap.add_argument("--count", type=int, default=12)
-    ap.add_argument("--out"); ap.add_argument("--prompts", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "prompts")); a = ap.parse_args()
+    ap.add_argument("--out"); ap.add_argument("--prompts", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "prompts")); a = ap.parse_args()
     ids = json.load(open(f"{a.meetings}/picked.json"))[: a.count]
     chunk_p = open(f"{a.prompts}/chunk_notes.txt").read(); merge_p = open(f"{a.prompts}/merge_notes.txt").read()
     L = None
