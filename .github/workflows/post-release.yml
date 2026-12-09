@@ -388,19 +388,20 @@ jobs:
           go-version: "1.22"
       # Straight from ziglang.org: the community mirrors of mlugg/setup-zig answer 502 / 503 / 404
       # and its last resort is the index of development builds, which has no release.
-      - name: Zig 0.14.1
+      # The Zig of the example is 0.16 (`std.process.Init`); 0.14 does not compile it.
+      - name: Zig 0.16.0
         if: matrix.lang == 'zig'
         shell: bash
         run: |
           set -euo pipefail
           case "${{ runner.os }}-${{ runner.arch }}" in
-            Linux-X64)     pkg=zig-x86_64-linux-0.14.1.tar.xz ;;
-            macOS-ARM64)   pkg=zig-aarch64-macos-0.14.1.tar.xz ;;
-            macOS-X64)     pkg=zig-x86_64-macos-0.14.1.tar.xz ;;
-            Windows-X64)   pkg=zig-x86_64-windows-0.14.1.zip ;;
-            *) echo "::error::no Zig 0.14.1 package for ${{ runner.os }} ${{ runner.arch }}"; exit 1 ;;
+            Linux-X64)     pkg=zig-x86_64-linux-0.16.0.tar.xz ;;
+            macOS-ARM64)   pkg=zig-aarch64-macos-0.16.0.tar.xz ;;
+            macOS-X64)     pkg=zig-x86_64-macos-0.16.0.tar.xz ;;
+            Windows-X64)   pkg=zig-x86_64-windows-0.16.0.zip ;;
+            *) echo "::error::no Zig 0.16.0 package for ${{ runner.os }} ${{ runner.arch }}"; exit 1 ;;
           esac
-          curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/$pkg" "https://ziglang.org/download/0.14.1/$pkg"
+          curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/$pkg" "https://ziglang.org/download/0.16.0/$pkg"
           mkdir -p "$RUNNER_TEMP/zig"
           case "$pkg" in
             *.zip) unzip -q "$RUNNER_TEMP/$pkg" -d "$RUNNER_TEMP/zig" ;;
@@ -441,6 +442,26 @@ jobs:
           Invoke-RestMethod get.scoop.sh -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"
           & "$env:RUNNER_TEMP\install-scoop.ps1" -RunAsAdmin
           "$env:USERPROFILE\scoop\shims" | Out-File -FilePath $env:GITHUB_PATH -Append
+      # The Scala tab documents `winget install virtuslab.scalacli`. A Windows Server runner has no winget.
+      # This stand-in answers that one command the way winget would: it puts scala-cli.exe, from the release
+      # of the package's own project, next to itself on the PATH. Any other package is refused.
+      - name: winget stand-in (Windows; the runner image has no winget)
+        if: runner.os == 'Windows' && matrix.lang == 'scala'
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\winget"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          @'
+          @echo off
+          if /i "%~1"=="install" if /i "%~2"=="virtuslab.scalacli" goto scalacli
+          echo winget stand-in: no package %~2 1>&2
+          exit /b 1
+          :scalacli
+          curl -fsSL --retry 5 -o "%~dp0scala-cli.zip" https://github.com/VirtusLab/scala-cli/releases/latest/download/scala-cli-x86_64-pc-win32.zip || exit /b 1
+          tar -xf "%~dp0scala-cli.zip" -C "%~dp0" || exit /b 1
+          exit /b 0
+          '@ | Set-Content -Path "$dir\winget.cmd" -Encoding ascii
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Fetch the published api.json
         shell: bash
