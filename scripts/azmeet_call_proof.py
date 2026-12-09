@@ -220,7 +220,8 @@ def check_sees(observer, source, report_a, report_b, label, min_fps=None):
           "%s, %sx%s, %s pictures" % (vb.get("codec"), vb.get("width"), vb.get("rows"), vb.get("pictures")))
     check("%s: %s's pictures of %s have a size" % (label, observer, source), (vb.get("width") or 0) >= 64 and (vb.get("rows") or 0) >= 36,
           "%sx%s" % (vb.get("width"), vb.get("rows")))
-    rising = va is not None and (vb.get("last_picture_ms") or 0) > (va.get("last_picture_ms") or 0)
+    # No camera stream in the first report (a peer that has just joined again) counts as time 0: the first picture is newer than none.
+    rising = (vb.get("last_picture_ms") or 0) > ((va.get("last_picture_ms") or 0) if va else 0)
     check("%s: %s's newest picture of %s gets newer" % (label, observer, source), rising,
           "%s -> %s ms" % (va.get("last_picture_ms") if va else None, vb.get("last_picture_ms")))
     check("%s: %s: no gaps or lost keyframes decoding %s" % (label, observer, source), (vb.get("dropped") or 0) <= 5,
