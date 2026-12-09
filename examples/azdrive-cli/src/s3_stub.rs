@@ -24,9 +24,10 @@ pub struct State {
 
 pub type Shared = Arc<Mutex<State>>;
 
-fn read_request(
-    stream: &mut TcpStream,
-) -> Option<(String, String, Vec<(String, String)>, Vec<u8>)> {
+/// One request as `read_request` reads it: the method, the target, the headers and the body.
+type Request = (String, String, Vec<(String, String)>, Vec<u8>);
+
+fn read_request(stream: &mut TcpStream) -> Option<Request> {
     let mut data = Vec::new();
     let mut buf = [0u8; 16384];
     let (head_end, length) = loop {

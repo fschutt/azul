@@ -436,5 +436,6 @@ fn temp_files_of_a_crash_are_swept_when_a_day_old_and_a_pass_looks_at_most_so_ma
     h.clock.set(real_now + 2 * 86_400);
     h.pass();
     assert!(!temp.exists(), "a day old");
-    assert!(MAX_FILES_PER_PASS >= 100);
+    // the limit is a constant: the compiler checks it
+    const { assert!(MAX_FILES_PER_PASS >= 100) };
 }
