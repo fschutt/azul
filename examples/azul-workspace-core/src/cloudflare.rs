@@ -32,7 +32,7 @@ use crate::{
 /// The address of the API.
 pub const API_BASE: &str = "https://api.cloudflare.com/client/v4";
 /// The comment of every record Azlin writes (at most 100 characters are allowed on a free plan).
-pub static COMMENT: &str = "azlin";
+pub const COMMENT: &str = "azlin";
 /// Operations of one batch call; a longer plan is sent as several.
 pub const BATCH_OPERATIONS: usize = 100;
 /// Pages of records that are read (of 100 each): 20, so a zone with more than 2000 records is refused.
