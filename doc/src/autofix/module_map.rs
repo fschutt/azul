@@ -801,6 +801,9 @@ const DIFFICULT_TYPE_MODULES: &[(&str, &str)] = &[
     ("SyncProblem", "storage"),
     ("SyncResolution", "storage"),
     ("SyncStatus", "storage"),
+    // Where a web view keeps its cookies, local storage and cache: a type of the window, the web view's own. The keyword
+    // "storage" of the Sync SDK's module took it, and the autofix job moved it there.
+    ("WebViewStorage", "window"),
 ];
 
 /// Module for a known-difficult type name, if it is one.
@@ -1966,6 +1969,14 @@ mod tests {
         assert!(!excluded("layout/src/hit_test.rs"));
         assert!(!excluded("dll/src/desktop/shell2/common/e2e_test.rs"));
         assert!(!excluded("core/src/a11y.rs"));
+    }
+
+    /// A web view's storage is a type of the window. The keyword "storage" of the Sync SDK's module is not for it.
+    #[test]
+    fn a_web_views_storage_stays_in_window_and_the_sync_sdk_keeps_storage() {
+        assert_eq!(determine_module("WebViewStorage").0, "window");
+        assert_eq!(determine_module("SyncFolder").0, "storage");
+        assert_eq!(determine_module("StorageFileEntry").0, "storage");
     }
 
     /// The manual override runs BEFORE the keyword heuristic, and is what
