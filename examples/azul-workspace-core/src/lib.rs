@@ -30,6 +30,8 @@
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
+//! | [`mail_relay`] | sending the mail of a domain through a relay: eight services with cited facts and "My own relay", the choice per domain, the secret in the key store, the plan for Stalwart, the SPF include as a check |
+//! | [`mail_relay_probe`] | "Test the relay": a look from the server (connect, greeting, protection, login) without sending mail, and what a reply of the relay means |
 //! | [`mail_settings`] | the settings file of the mail server in the team drive, for AzMail: `server.json` |
 //! | [`server_files`] | the programs and files of the mail to the drive: the units, `drive.json`, `rules.json` |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
@@ -87,6 +89,8 @@ pub mod provider_ovh;
 pub mod provider_porkbun;
 pub mod providers;
 pub mod policy;
+pub mod mail_relay;
+pub mod mail_relay_probe;
 pub mod mail_settings;
 pub mod presets;
 pub mod rdap;
