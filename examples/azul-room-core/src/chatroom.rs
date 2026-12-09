@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use azul_appkit::l10n::{Phrase, Text};
+use azul_appkit::phrase::{Phrase, Text};
 
 use crate::crypto::{self, Identity, Invite, Plain, RoomKey};
 

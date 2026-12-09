@@ -121,7 +121,7 @@ mod l10n_tests;
 
 /// AzMeet's invite secrets (`invite.rs`, CRYPTO.md section 4): a link made here carries one, and
 /// its room is registered with the invite key, so the meeting is end-to-end encrypted.
-#[path = "../../azul-meet/src/invite.rs"]
+#[path = "../../azul-room-core/src/invite.rs"]
 pub mod meet_invite;
 
 use std::{

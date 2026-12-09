@@ -13,6 +13,7 @@ members = [
     "examples/azul-writer",
     "examples/azul-builder", # AzWriter demo (office-2013-style document editor; bin azwriter)
     "examples/azul-meet", # azul-meet demo (SUPER_PLAN_2 P8 goal app: Udp + AudioSink + MicrophoneWidget)
+    "examples/azul-room-core", # azul-room-core: the sealed rooms AzMeet and AzChat share (identity, room keys, the room state machine, the peer records), plain Rust
     "examples/azul-calendar", # AzCalendar test app: week view, event files, mints AzMeet links
     "examples/azul-calendar-core", # azul-calendar-core: AzCalendar's events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's CalDAV
     "examples/azul-office-core", # azul-office-core: the file formats of AzWriter, AzSheets and AzShow without azul types (OOXML package limits, the report of what is not kept, Word documents read and written)

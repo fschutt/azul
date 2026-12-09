@@ -1,0 +1,36 @@
+[package]
+name = "azul-room-core"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The sealed rooms AzMeet and AzChat share, in plain Rust (no azul types, no libazul): the device
+    identity and its safety codes, the invite secret and room keys, the room state machine (members,
+    knocks, admissions, room keys and their rotation, signed sealed messages, the records and history
+    lists two peers exchange) with an in-memory meeting service for tests, the list of a device's
+    rooms, and the rule for which connection a record goes to. The rules are CRYPTO.md of AzMeet.
+"""
+publish = false
+
+[dependencies]
+# Plain Rust modules of the kit only: `phrase` (a key and its arguments), no libazul.
+azul-appkit = { path = "../azul-appkit" }
+# Base64 for the sealed pieces (`data_uri`).
+azul-pim = { path = "../azul-pim" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# A meeting's times (rooms.rs, which azul-calendar-core compiles by path too): the features azul-layout builds it with.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# ---- end-to-end encryption (CRYPTO.md of AzMeet), moved here unchanged from AzMeet: CRYPTO-43 and CRYPTO-45 move them to azul-crypto's roles ----
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+hkdf = "0.12"
+sha2 = "0.10"
+getrandom = "0.2"
+zeroize = { version = "1.8", features = ["alloc"] }
+
+[lib]
+name = "azul_room_core"
+path = "src/lib.rs"
