@@ -706,6 +706,19 @@ steps = [
   { op = "key_up", key = "Return" },
 ]
 
+# The On-device AI page of the Options window: the sample puts fake model files into the models folder (kev-0.6b installed,
+# qwen3-0.6b half way, two not downloaded). A scene never downloads: in a sample run the buttons start no job.
+[[app.scene]]
+platform = "desktop"
+name = "On-device AI"
+key = "ai"
+alt = "The Options page On-device AI with the models in rows, each with its size and state, and the five sorting rules."
+args = ["--screen", "options", "--category", "On-device AI"]
+# The Options window is a window of its own on a desktop: on a phone display it has no second surface and shows inside the window.
+preset = "pixel8"
+crop_top = 48
+crop_bottom = 24
+
 # ---------------------------------------------------------------------------------------------------
 # AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
 # The word {service} in the arguments is the address of a stand-in meetings service that the run starts, so the start
@@ -778,6 +791,24 @@ key = "settings"
 strip = false
 alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
 args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings"]
+
+[[app.scene]]
+platform = "desktop"
+name = "On-device AI"
+key = "ai"
+alt = "The settings page On-device AI with the models in rows, each with its size and state, and the line that nothing leaves the device."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+
+[[app.scene]]
+platform = "desktop"
+name = "Download a model"
+key = "ai-download"
+alt = "The question before a model is downloaded, with its size, the sentence that nothing leaves the device, and the buttons Download and Cancel."
+args = ["--identity-file", "site-screens-work/meet-identity.json", "--worker", "{service}", "--name", "Alex", "--screen", "settings", "--category", "On-device AI"]
+steps = [
+  { op = "click", selector = "#appkit-ai-qwen3-4b-ai-button-download" },
+  { op = "wait", ms = 300 },
+]
 
 # ---------------------------------------------------------------------------------------------------
 # AzCalendar's Print page and its form for a new event are windows of their own on a desktop, and the picture of the main
