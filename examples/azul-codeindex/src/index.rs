@@ -139,6 +139,10 @@ pub struct Stats {
     pub scan_ms: f64,
     pub meta_ms: f64,
     pub save_ms: f64,
+    /// Matching the walk against the cache (which files are reused), the links between crates, and the numbers of `stats`.
+    pub diff_ms: f64,
+    pub link_ms: f64,
+    pub stats_ms: f64,
     /// Files scanned in `open` (changed or new), and files taken from the cache.
     pub scanned_files: usize,
     pub reused_files: usize,
@@ -504,11 +508,15 @@ impl Index {
             let root = idx.open_root(ri, roots.len(), r, progress, &mut any_cache);
             idx.roots.push(root);
         }
+        let tl = Instant::now();
         idx.link_crates();
+        idx.stats.link_ms = tl.elapsed().as_secs_f64() * 1000.0;
         idx.stats.cold = !any_cache;
         idx.stats.roots = idx.roots.len();
-        idx.stats.open_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let ts = Instant::now();
         idx.refresh_stats();
+        idx.stats.stats_ms = ts.elapsed().as_secs_f64() * 1000.0;
+        idx.stats.open_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let last = roots.len().saturating_sub(1);
         progress(Progress { root: last, roots: roots.len(), phase: Phase::Ready, done: 0, total: 0 });
         idx
@@ -585,6 +593,7 @@ impl Index {
 
         // what to scan again: new files, files whose size or time changed, and files written so
         // soon before the cache that their time cannot tell (the timestamp has a coarse tick)
+        let td = Instant::now();
         let racy_ns = 2_000_000_000u64;
         let mut files: Vec<FileRec> = Vec::with_capacity(sources.len());
         let mut jobs: Vec<Job> = Vec::new();
@@ -616,6 +625,7 @@ impl Index {
         }
         let dropped = cached.len();
         self.stats.reused_files += reused;
+        self.stats.diff_ms += td.elapsed().as_secs_f64() * 1000.0;
 
         p(Phase::Scan, 0, jobs.len());
         let ts = Instant::now();

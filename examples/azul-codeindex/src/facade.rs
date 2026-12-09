@@ -15,6 +15,7 @@ use crate::tok::T;
 /// What a text file read for a query looks like: the bytes of files other than the buffer.
 struct Texts<'a> {
     cur: &'a str,
+    max: u64,
     cache: HashMap<(u32, u32), Option<Vec<u8>>>,
 }
 
@@ -25,7 +26,7 @@ impl<'a> Texts<'a> {
         }
         let e = self.cache.entry((root, file)).or_insert_with(|| {
             let p = v.file_path(root, file);
-            std::fs::read(p).ok()
+            read_capped(&p, self.max)
         });
         e.as_deref()
     }
@@ -81,7 +82,7 @@ impl Index {
         let v = self.view(path, text);
         let (hits, _exact, _cx) = self.lookup_hits(&v, text, line, col);
         let h = hits.first()?;
-        let mut texts = Texts { cur: text, cache: HashMap::new() };
+        let mut texts = Texts { cur: text, max: self.limits.max_file_bytes, cache: HashMap::new() };
         match h {
             Hit::Local(l) => {
                 let sig = if l.ty.is_empty() { l.name.clone() } else { format!("{}: {}", l.name, l.ty) };
@@ -94,7 +95,7 @@ impl Index {
                 let b = (it.sig_end as usize).max(a).min(src.len());
                 let sig = squeeze(&String::from_utf8_lossy(&src[a.min(src.len())..b]));
                 let sig: String = sig.chars().take(600).collect();
-                let doc = doc_text(src, it.doc_start, it.doc_end);
+                let doc: String = doc_text(src, it.doc_start, it.doc_end).chars().take(20_000).collect();
                 let loc = v.location_of(*g, true);
                 Some(Hover { signature: sig, doc, kind: loc.kind, name: loc.name, container: loc.container, path: loc.path, line: loc.line })
             }
@@ -128,14 +129,14 @@ impl Index {
             if let Some(fid) = self.roots[ri].by_rel.get(&rel).copied() {
                 let f = &self.roots[ri].files[fid as usize];
                 if !f.removed {
-                    let src = if f.overlay { None } else { std::fs::read(path).ok() };
+                    let src = if f.overlay { None } else { read_capped(path, self.limits.max_file_bytes) };
                     return outline_of(&f.scan, src.as_deref());
                 }
             }
         }
-        match std::fs::read(path) {
-            Ok(data) => self.outline_bytes(lang, &data),
-            Err(_) => Vec::new(),
+        match read_capped(path, self.limits.max_file_bytes) {
+            Some(data) => self.outline_bytes(lang, &data),
+            None => Vec::new(),
         }
     }
 
@@ -350,11 +351,12 @@ impl Index {
         });
         // the paths and the buffer are taken out of the view: threads must not share it
         let inputs: Vec<(u32, u32, PathBuf, bool)> = jobs.iter().map(|(r, fl)| (*r, *fl, v.file_path(*r, *fl), v.is_cur(*r, *fl))).collect();
+        let max_bytes = self.limits.max_file_bytes;
         let read = |p: &PathBuf, is_cur: bool| -> Option<Vec<u8>> {
             if is_cur {
                 Some(text.as_bytes().to_vec())
             } else {
-                std::fs::read(p).ok()
+                read_capped(p, max_bytes)
             }
         };
         // in batches: stop when the limit is reached; the nearest files come first

@@ -314,8 +314,8 @@ fn bench_index(root: &std::path::Path, threads: &[usize], reps: usize, queries: 
     warm.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     if let Some(s) = last {
         println!(
-            "what=index_warm threads={} ms_median={:.1} ms_min={:.1} walk_ms={:.1} load_ms={:.1} meta_ms={:.1} scanned={} reused={} memory_mb={:.1}",
-            th, warm[warm.len() / 2], warm[0], s.walk_ms / reps.max(1) as f64, s.load_ms / reps.max(1) as f64, s.meta_ms / reps.max(1) as f64, s.scanned_files, s.reused_files, s.memory_bytes as f64 / 1048576.0
+            "what=index_warm threads={} ms_median={:.1} ms_min={:.1} open_ms_last={:.1} walk_ms={:.1} load_ms={:.1} diff_ms={:.1} meta_ms={:.1} link_ms={:.1} stats_ms={:.1} scanned={} reused={} memory_mb={:.1}",
+            th, warm[warm.len() / 2], warm[0], s.open_ms, s.walk_ms, s.load_ms, s.diff_ms, s.meta_ms, s.link_ms, s.stats_ms, s.scanned_files, s.reused_files, s.memory_bytes as f64 / 1048576.0
         );
     }
     // one-file updates: the biggest Rust file of the root, as an unsaved buffer, 200 times

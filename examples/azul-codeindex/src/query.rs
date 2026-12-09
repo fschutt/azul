@@ -495,6 +495,15 @@ impl<'t> Cx<'t> {
     }
 }
 
+/// Reads a file the index looked at, unless it grew over the size cap since.
+pub(crate) fn read_capped(p: &Path, max: u64) -> Option<Vec<u8>> {
+    let m = std::fs::metadata(p).ok()?;
+    if m.len() > max {
+        return None;
+    }
+    std::fs::read(p).ok()
+}
+
 pub(crate) fn clamp_limit(limit: usize, opt: usize) -> usize {
     limit.min(opt.max(1)).min(MAX_QUERY_RESULTS)
 }
