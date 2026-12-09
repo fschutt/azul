@@ -5,7 +5,7 @@
 use azworkspace_core::{
     advanced,
     checks::Level,
-    dns_records::{self, Expected, Need, State},
+    dns_records::{Expected, Need, State},
 };
 
 /// One row of the table.
