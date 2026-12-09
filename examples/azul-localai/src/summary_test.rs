@@ -16,12 +16,11 @@ fn words(n: usize) -> String {
 
 struct Fake {
     prompts: Vec<String>,
-    stop_after: Option<usize>,
 }
 
 impl Fake {
     fn new() -> Self {
-        Self { prompts: Vec::new(), stop_after: None }
+        Self { prompts: Vec::new() }
     }
 }
 
@@ -169,7 +168,6 @@ fn many_chunks_are_merged_in_groups_so_that_no_prompt_grows_without_end() {
 fn a_cancel_stops_the_summary_with_an_error_and_no_partial_result() {
     let lines: Vec<Line> = (0..3).map(|i| line(i, "A", &words(2000))).collect();
     let mut fake = Fake::new();
-    fake.stop_after = Some(1);
     let calls = std::cell::Cell::new(0);
     let r = summarize(&mut fake, &lines, &Limits::DEFAULT, &|| {
         calls.set(calls.get() + 1);
