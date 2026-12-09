@@ -773,8 +773,8 @@ impl ProjectSession {
 // Paths
 // ===========================================================================
 
-/// The components of a project-relative path, or why it is not one.
-fn rel_components(rel: &str) -> Result<Vec<String>, String> {
+/// The components of a path relative to a root folder (the project's, the data folder `assert_file` reads under), or why it is not one.
+pub(super) fn rel_components(rel: &str) -> Result<Vec<String>, String> {
     if rel.contains('\0') {
         return Err(format!("{rel:?} contains a NUL byte"));
     }
@@ -783,7 +783,7 @@ fn rel_components(rel: &str) -> Result<Vec<String>, String> {
     let drive = bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic();
     if unified.starts_with('/') || drive || Path::new(rel).is_absolute() {
         return Err(format!(
-            "{rel:?} is an absolute path; project paths are relative to the project root"
+            "{rel:?} is an absolute path; a path is relative to the root folder it is read under"
         ));
     }
     let mut out = Vec::new();
@@ -792,7 +792,7 @@ fn rel_components(rel: &str) -> Result<Vec<String>, String> {
             "" | "." => {}
             ".." => {
                 return Err(format!(
-                    "{rel:?} contains '..'; project paths may not leave the project root"
+                    "{rel:?} contains '..'; a path may not leave the root folder it is read under"
                 ))
             }
             p => out.push(p.to_string()),
@@ -804,7 +804,7 @@ fn rel_components(rel: &str) -> Result<Vec<String>, String> {
 /// Where `path` really leads must be inside `root` (canonical), symlinks
 /// resolved: the longest existing prefix of `path` is canonicalised and
 /// checked (what does not exist yet is created under it).
-fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<(), String> {
+pub(super) fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<(), String> {
     let mut existing = path.to_path_buf();
     while std::fs::symlink_metadata(&existing).is_err() {
         if !existing.pop() {
@@ -813,11 +813,11 @@ fn ensure_inside(root: &Path, path: &Path, rel: &str) -> Result<(), String> {
     }
     let real = existing
         .canonicalize()
-        .map_err(|e| format!("{rel:?} resolves outside the project root (cannot resolve: {e})"))?;
+        .map_err(|e| format!("{rel:?} resolves outside the root folder (cannot resolve: {e})"))?;
     if real.starts_with(root) {
         Ok(())
     } else {
-        Err(format!("{rel:?} resolves outside the project root"))
+        Err(format!("{rel:?} resolves outside the root folder"))
     }
 }
 
