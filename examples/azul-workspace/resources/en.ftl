@@ -214,3 +214,50 @@ azworkspace-storage-drive = Team drive ID
 azworkspace-storage-drive-placeholder = Optional
 azworkspace-storage-server-invalid = The storage server is a web address, such as storage.example.com.
 azworkspace-storage-drive-invalid = A team drive ID has letters, digits, hyphens and underscores, at most 64.
+
+## Problems of the administration core (examples/azul-workspace-core): looking up names
+azworkspace-dns-name-invalid = "{ $name }" is not a valid name. A name has letters, digits and hyphens, in parts separated by dots.
+azworkspace-dns-unreachable = No answer from the name server { $server }.
+azworkspace-dns-server-error = The name server answered with the error code { $code }.
+azworkspace-dns-truncated = The answer for { $name } was too big to read.
+azworkspace-dns-answer-malformed = The name server's answer could not be read.
+
+## Problems of the administration core: the link to your name provider
+azworkspace-dc-no-zone = { $name } is a top-level name. Give the name of your domain, such as example.org.
+azworkspace-dc-endpoint-invalid = The provider gave an address that cannot be used.
+azworkspace-dc-url-not-https = The provider's page is not an https address. It was not opened.
+azworkspace-dc-settings-unreadable = The provider's answer could not be read.
+azworkspace-dc-settings-status = The provider answered with status { $status }.
+azworkspace-dc-settings-unreachable = { $host } did not answer.
+azworkspace-dc-probe-status = The provider answered the question about our lines with status { $status }.
+azworkspace-dc-no-sync = This provider cannot add the lines for you.
+azworkspace-dc-no-signer = The signature for the link is not available. Add the lines by hand instead.
+azworkspace-dc-variables-missing = Something is missing for the lines: { $what }.
+azworkspace-dc-why-no-provider = We could not tell who looks after the names of this domain.
+azworkspace-dc-why-unreadable = The provider did not tell us how to add lines for you.
+azworkspace-dc-why-no-sync = This provider does not add lines on a click.
+azworkspace-dc-why-no-template = This provider does not know our lines yet.
+azworkspace-dc-why-unchecked = We could not check whether this provider knows our lines.
+azworkspace-dc-why-no-signer = The signature for the link is not available yet.
+
+## Problems of the administration core: keys and the connection to a server
+azworkspace-ssh-key-invalid = This is not a private key that can be used.
+azworkspace-ssh-key-is-public = This is the public half of a key. Choose the private one.
+azworkspace-ssh-key-passphrase = This key is protected by a passphrase. Use a key without one, or let the app make a key.
+azworkspace-ssh-key-putty = This is a PuTTY key. Save it as an OpenSSH key first.
+azworkspace-ssh-key-too-big = The key is longer than { $max } bytes. A key is much shorter.
+azworkspace-ssh-key-unreadable = The key file { $path } could not be read.
+azworkspace-ssh-key-write-failed = The key could not be saved in { $folder }.
+azworkspace-ssh-random-failed = This computer gave no random numbers for a key.
+azworkspace-ssh-host-invalid = This is not an address of a server.
+azworkspace-ssh-user-invalid = This is not a user name on a server.
+azworkspace-ssh-port-invalid = The port must be a number from 1 to 65535.
+azworkspace-ssh-no-client = This computer has no ssh program. Install the OpenSSH client.
+azworkspace-ssh-auth-failed = { $host } did not accept the key for { $user }. Is the public key on the server?
+azworkspace-ssh-host-key-changed = The key of { $host } is not the one you confirmed. Do not go on until you know why.
+azworkspace-ssh-refused = { $host } refused the connection. Is the ssh service running?
+azworkspace-ssh-unreachable = { $host } did not answer.
+azworkspace-ssh-no-such-host = { $host } does not exist. Check the address.
+azworkspace-ssh-key-unusable = The key file cannot be used by ssh.
+azworkspace-ssh-timeout = { $host } took too long to answer. The command was stopped.
+azworkspace-ssh-failed = The connection to { $host } failed.
