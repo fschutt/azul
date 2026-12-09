@@ -167,6 +167,7 @@ verbs! {
     TeamLogGet = 0x0402, "team_log_get", Team;
     EntitlementPut = 0x0403, "entitlement_put", Team;
     AuditConfig = 0x0404, "audit_config", Team;
+    IsMember = 0x0405, "is_member", Team;
     Verify = 0x0501, "verify", Durability;
     LockSet = 0x0502, "lock_set", Durability;
     LockGet = 0x0503, "lock_get", Durability;
