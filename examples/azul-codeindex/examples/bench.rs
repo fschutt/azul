@@ -433,8 +433,10 @@ fn bench_queries(ix: &Index, root: &std::path::Path, n: usize, go: bool) {
         slow.push((ms, "hover", f.rel.clone(), line, name.clone()));
         if usages_ms.len() < 60 && goto_ms.len() % 20 == 0 {
             let t0 = Instant::now();
-            let _ = ix.usages(&f.path, line, col, &text, 200);
-            usages_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            let r = ix.usages(&f.path, line, col, &text, 200);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            usages_ms.push(ms);
+            slow.push((ms, "usages", f.rel.clone(), line, format!("{} hits={}", name, r.len())));
         }
     }
     let mut sym_ms = Vec::new();
