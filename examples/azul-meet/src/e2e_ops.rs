@@ -490,3 +490,7 @@ extern "C" fn on_rebuild(_data: RefAny, _info: TimerCallbackInfo) -> TimerCallba
 #[cfg(test)]
 #[path = "e2e_ops_test.rs"]
 mod e2e_ops_test;
+
+#[cfg(test)]
+#[path = "e2e_ops_transcript_test.rs"]
+mod e2e_ops_transcript_test;

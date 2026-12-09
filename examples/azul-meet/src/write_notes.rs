@@ -207,32 +207,50 @@ extern "C" fn on_done(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo)
     Update::RefreshDom
 }
 
-/// What a finished job does to the window and the files.
+/// What a finished job leaves: the line the room's view shows, the notes' first lines, and the file to write.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Finished {
+    pub status: Text,
+    pub excerpt: Vec<String>,
+    /// The key (under the data root) and the bytes of `notes.md`; `None` when nothing is to be written.
+    pub file: Option<(String, Vec<u8>)>,
+}
+
+/// What a job's result comes to for the meeting `meeting`; `keeps_files` says whether this run has a data tree.
+#[must_use]
+pub(crate) fn finished(meeting: &str, result: Result<Output, String>, keeps_files: bool) -> Finished {
+    let nothing = |status: Text| Finished { status, excerpt: Vec::new(), file: None };
+    match result {
+        Err(why) => nothing(data_tree::say("azmeet-notes-failed", &[("why", Arg::from(why))])),
+        Ok(out) if out.empty => nothing(Text::key("azmeet-notes-empty")),
+        Ok(out) => {
+            let excerpt = excerpt(&out.markdown);
+            match (keeps_files, notes::notes_key(meeting)) {
+                (true, Some(key)) => Finished {
+                    status: data_tree::say("azmeet-notes-written", &[("file", Arg::from(key.clone()))]),
+                    excerpt,
+                    file: Some((key, out.markdown.into_bytes())),
+                },
+                _ => Finished { status: Text::key("azmeet-notes-not-saved"), excerpt, file: None },
+            }
+        }
+    }
+}
+
+/// The thread is done: the file is written (on the save thread), the room's view says how it went.
 fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
     let Done { meeting, result } = done;
-    let (status, lines) = match result {
-        Err(why) => {
-            eprintln!("[azmeet] notes of {meeting}: {why}");
-            (data_tree::say("azmeet-notes-failed", &[("why", Arg::from(why))]), Vec::new())
-        }
-        Ok(out) if out.empty => {
-            println!("AZMEET_NOTES {meeting} empty");
-            (Text::key("azmeet-notes-empty"), Vec::new())
-        }
-        Ok(out) => {
-            println!("AZMEET_NOTES {meeting} {}", out.markdown.len());
-            let lines = excerpt(&out.markdown);
-            let status = match (data_tree::files_root(), notes::notes_key(&meeting)) {
-                (Some(root), Some(key)) => {
-                    store::save(info, root, vec![(key.clone(), out.markdown.into_bytes())]);
-                    data_tree::say("azmeet-notes-written", &[("file", Arg::from(key))])
-                }
-                _ => Text::key("azmeet-notes-not-saved"),
-            };
-            (status, lines)
-        }
-    };
-    s.notes.end(&meeting, status, lines);
+    match &result {
+        Err(why) => eprintln!("[azmeet] notes of {meeting}: {why}"),
+        Ok(out) if out.empty => println!("AZMEET_NOTES {meeting} empty"),
+        Ok(out) => println!("AZMEET_NOTES {meeting} {}", out.markdown.len()),
+    }
+    let root = data_tree::files_root();
+    let done = finished(&meeting, result, root.is_some());
+    if let (Some(root), Some(file)) = (root, done.file) {
+        store::save(info, root, vec![file]);
+    }
+    s.notes.end(&meeting, done.status, done.excerpt);
 }
 
 #[cfg(test)]

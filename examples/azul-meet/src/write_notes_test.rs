@@ -1,0 +1,134 @@
+//! "Write notes": which lines of the notes the room's view shows, what a finished job says and writes, and the key sentences the thread
+//! picks from a transcript and a chat.
+
+use super::*;
+
+const TRANSCRIPT: &str = concat!(
+    "{\"t0_us\":1000000,\"t1_us\":5000000,\"speaker\":\"Anna\",\"text\":\"We decided to publish the release on Thursday after the check.\"}\n",
+    "{\"t0_us\":6000000,\"t1_us\":9000000,\"speaker\":\"Bernd\",\"text\":\"I will send the sizes report before the tag today.\"}\n",
+    "{\"t0_us\":10000000,\"t1_us\":12000000,\"speaker\":\"Carla\",\"text\":\"Are the release notes in the shared folder already?\"}\n",
+);
+
+fn output(markdown: &str) -> Output {
+    Output { markdown: markdown.to_string(), empty: false }
+}
+
+#[test]
+fn the_view_keeps_the_first_lines_of_the_notes_and_cuts_what_is_long() {
+    let long = "x".repeat(EXCERPT_CHARS + 50);
+    let mut markdown = String::from("# Title\n\n## Decisions\n\n");
+    markdown.push_str(&long);
+    markdown.push('\n');
+    for i in 0..40 {
+        markdown.push_str(&format!("- line {i}\n"));
+    }
+    let lines = excerpt(&markdown);
+    assert_eq!(lines.len(), EXCERPT_LINES);
+    assert_eq!(lines[0], "# Title");
+    assert_eq!(lines[1], "## Decisions", "empty lines are left out");
+    assert_eq!(lines[2].chars().count(), EXCERPT_CHARS + 1, "cut, with the sign of a cut");
+    assert!(lines[2].ends_with('…'));
+    assert!(excerpt("").is_empty());
+    assert!(excerpt("\n \n").is_empty());
+}
+
+#[test]
+fn a_run_says_it_writes_and_then_how_it_went_and_only_in_the_room_it_is_about() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    assert_eq!(view(&s, "room-1"), View::default());
+    s.notes.begin("room-1");
+    assert!(s.notes.busy());
+    let v = view(&s, "room-1");
+    assert!(v.busy);
+    assert_eq!(v.status, "Writing the notes...");
+    assert_eq!(view(&s, "room-2"), View::default(), "another room's view says nothing of it");
+    s.notes.end("room-1", Text::key("azmeet-notes-empty"), vec!["a".to_string()]);
+    assert!(!s.notes.busy());
+    let v = view(&s, "room-1");
+    assert!(!v.busy);
+    assert_eq!(v.excerpt, vec!["a".to_string()]);
+    s.notes.clear();
+    assert_eq!(view(&s, "room-1"), View::default());
+}
+
+#[test]
+fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
+    let _words = crate::l10n::in_english();
+    let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), empty: true }), true);
+    assert_eq!(done.file, None);
+    assert!(done.excerpt.is_empty());
+    assert_eq!(t_text(&done.status), "Nothing was said in this meeting, so there are no notes.");
+}
+
+#[test]
+fn a_failed_job_says_why_and_writes_nothing() {
+    let _words = crate::l10n::in_english();
+    let done = finished("room-1", Err("the transcript is too long".to_string()), true);
+    assert_eq!(done.file, None);
+    assert_eq!(t_text(&done.status), "The notes could not be written: the transcript is too long");
+}
+
+#[test]
+fn written_notes_go_into_the_meetings_folder_and_the_line_names_the_file() {
+    let _words = crate::l10n::in_english();
+    let done = finished("room-1", Ok(output("# Title\n\nA line.\n")), true);
+    let (key, bytes) = done.file.expect("a file to write");
+    assert_eq!(key, "meet/room-1/notes.md");
+    assert_eq!(bytes, b"# Title\n\nA line.\n");
+    assert_eq!(t_text(&done.status), "Notes written: meet/room-1/notes.md");
+    assert_eq!(done.excerpt, vec!["# Title".to_string(), "A line.".to_string()]);
+}
+
+#[test]
+fn a_run_that_keeps_no_files_shows_the_notes_and_says_they_are_not_kept() {
+    let _words = crate::l10n::in_english();
+    let done = finished("room-1", Ok(output("# Title\n")), false);
+    assert_eq!(done.file, None);
+    assert_eq!(t_text(&done.status), "The notes are written, but this run keeps no files.");
+    assert_eq!(done.excerpt, vec!["# Title".to_string()]);
+}
+
+#[test]
+fn a_meeting_id_that_is_no_folder_name_writes_no_file() {
+    let _words = crate::l10n::in_english();
+    let done = finished("../outside", Ok(output("# Title\n")), true);
+    assert_eq!(done.file, None, "the key of the file is the data tree's rule, not the room's wish");
+}
+
+#[test]
+fn the_thread_picks_the_decisions_the_actions_and_the_open_questions_by_their_cue_words() {
+    let _words = crate::l10n::in_english();
+    let out = compose("Release night", TRANSCRIPT, None).expect("notes");
+    assert!(!out.empty);
+    assert!(out.markdown.starts_with("# Release night"), "{}", out.markdown);
+    assert!(out.markdown.contains("We decided to publish the release on Thursday"), "{}", out.markdown);
+    assert!(out.markdown.contains("I will send the sizes report"), "{}", out.markdown);
+    assert!(out.markdown.contains("Are the release notes in the shared folder already?"), "{}", out.markdown);
+    assert!(out.markdown.contains(&t("ai-summary-heading-decisions")), "{}", out.markdown);
+}
+
+#[test]
+fn the_links_of_the_chat_are_listed_and_nothing_is_said_of_a_meeting_nobody_spoke_in() {
+    let _words = crate::l10n::in_english();
+    let chat = "{\"id\":\"00000000000000000000000000000001\",\"name\":\"Anna\",\"text\":\"The notes: https://example.org/notes\",\"mine\":false,\"ts\":1}\n";
+    let out = compose("Release night", TRANSCRIPT, Some(chat)).expect("notes");
+    assert!(out.markdown.contains("https://example.org/notes"), "{}", out.markdown);
+    let none = compose("Release night", "", None).expect("notes");
+    assert!(none.empty);
+    let garbage = compose("Release night", "not json\n{\"t0_us\":\"x\"}\n", None).expect("notes");
+    assert!(garbage.empty, "lines that are no lines of a transcript are not one");
+}
+
+#[test]
+fn the_notes_are_written_in_the_language_of_the_thread() {
+    let _words = crate::l10n::in_english();
+    let _language = azul_appkit::l10n::set_locale("de-DE");
+    let out = compose("Release night", TRANSCRIPT, None).expect("notes");
+    assert!(out.markdown.contains(&t("ai-summary-heading-decisions")));
+    assert_ne!(t("ai-summary-heading-decisions"), {
+        let _language = azul_appkit::l10n::set_locale("en-US");
+        t("ai-summary-heading-decisions")
+    });
+    let _language = azul_appkit::l10n::set_locale("en-US");
+}

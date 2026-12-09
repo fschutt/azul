@@ -8,7 +8,7 @@
 //!
 //! The call's timer takes the events out ([`Transcription::pump`]) and the finished utterances become lines of
 //! `transcript.jsonl` ([`crate::transcript::Recorder`]). The whole file is written on the save thread after each line
-//! (`data_tree::flush_transcript`): a crash loses one line at most. Nothing here waits for the engine.
+//! ([`flush`]): a crash loses one line at most. Nothing here waits for the engine.
 //!
 //! The pieces that need no speech engine (which packets are new, what a line says, what the banner shows) are plain functions
 //! and are tested without one.
@@ -20,10 +20,7 @@ use azul::{
     speech::{HeardStatus, SpeechEvent, SpeechEventKind, SpeechFeed, SpeechSession, SpeechStream, SpeechStreamOptions},
     vec::F32Vec,
 };
-use azul_localai::{
-    limits::{Limits, Note},
-    summary::parse_transcript,
-};
+use azul_localai::{limits::Limits, summary::parse_transcript};
 
 use super::*;
 use crate::transcript::{Appended, Consent, Recorder, Utterance};
@@ -94,9 +91,10 @@ enum Ev {
 
 /// A stream and the session it belongs to (the session must outlive the stream's thread), and the meeting its lines belong to.
 struct Engine {
+    /// First, so it is let go first: the session stays until the stream is done with it.
+    stream: SpeechStream,
     #[allow(dead_code)]
     session: SpeechSession,
-    stream: SpeechStream,
     meeting: String,
 }
 
@@ -203,8 +201,9 @@ impl Transcription {
     /// A consent message of a remote voice. True when what the call shows changed. A voice that said "off" is finished: what it
     /// was saying is delivered and its feed let go.
     pub(crate) fn peer_consent(&mut self, key: u64, kind: u8) -> bool {
-        let before = self.consent.allows(Some(&key.to_string()));
-        match self.consent.apply(&key.to_string(), kind) {
+        let origin = key.to_string();
+        let before = self.consent.allows(Some(origin.as_str()));
+        match self.consent.apply(&origin, kind) {
             Ok(Some(on)) => {
                 if !on {
                     self.close_lane(Voice::Remote(key));
@@ -403,11 +402,11 @@ impl Transcription {
         if samples.is_empty() || !self.takes(voice) {
             return;
         }
-        let Some(engine) = self.engine.as_ref() else {
-            return;
-        };
         if self.lanes.get(&voice).is_none_or(|lane| lane.rate != rate) {
             self.close_lane(voice);
+            let Some(engine) = self.engine.as_ref() else {
+                return;
+            };
             let label: String = label.chars().take(MAX_LABEL_CHARS).collect();
             let feed = SpeechFeed::create(label, rate);
             let why = engine.stream.add_feed(feed.clone());
@@ -527,12 +526,6 @@ impl Transcription {
     pub(crate) fn lines(&self) -> usize {
         self.recorder.lines()
     }
-
-    /// The notes of the limits, for a test.
-    #[must_use]
-    pub(crate) fn limits(&self) -> &Limits {
-        &self.limits
-    }
 }
 
 /// A stream for a call's sound: one thread, one engine, a feed per voice. The session is made here and lives as long as the
@@ -543,7 +536,7 @@ fn start_engine(meeting: &str) -> Engine {
         String::new(),
         SpeechStreamOptions { partials: false, endpoint_ms: ENDPOINT_MS, max_ms: 0, max_utterances: 0, pre_roll_ms: 0 },
     );
-    Engine { session, stream, meeting: meeting.to_string() }
+    Engine { stream, session, meeting: meeting.to_string() }
 }
 
 /// The events a stream has now, as plain values.
@@ -732,17 +725,21 @@ pub(crate) fn banner(names: &[String], writing: bool) -> String {
 pub(crate) fn view(s: &MeetState) -> View {
     let tr = &s.transcription;
     let in_call = ui_screen(s) == ui::UiScreen::Call;
+    // This device's own voice first, then the people of the call by name.
+    let mut others: Vec<String> = Vec::new();
+    for origin in tr.consent().agreed() {
+        if let Ok(key) = origin.parse::<u64>() {
+            if s.remotes.iter().any(|r| r.key == key) {
+                others.push(name_of(s, key));
+            }
+        }
+    }
+    others.sort_by_key(|name| name.to_lowercase());
     let mut names: Vec<String> = Vec::new();
     if tr.consent().me() {
         names.push(t("azmeet-transcribe-you"));
     }
-    for origin in tr.consent().agreed() {
-        if let Ok(key) = origin.parse::<u64>() {
-            if s.remotes.iter().any(|r| r.key == key) {
-                names.push(name_of(s, key));
-            }
-        }
-    }
+    names.extend(others);
     View {
         shown: in_call,
         on: tr.wants(),
@@ -849,9 +846,10 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
     }
     s.transcription.toggle(&meeting, data_tree::wall_ms());
     eprintln!(
-        "[azmeet] {}: transcription {}",
+        "[azmeet] {}: transcription {} ({} lines so far)",
         s.name,
-        if s.transcription.wants() { "on" } else { "off" }
+        if s.transcription.wants() { "on" } else { "off" },
+        s.transcription.lines()
     );
     Update::RefreshDom
 }
