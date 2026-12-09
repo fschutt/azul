@@ -56,6 +56,7 @@ mod ws_lines;
 mod ws_look;
 mod ws_mail;
 mod ws_mail_fakes;
+mod ws_mail_relay;
 mod ws_mail_sending;
 mod ws_mail_work;
 mod ws_monitor;

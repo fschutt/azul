@@ -1,6 +1,6 @@
 //! The stand-ins of the Sending tab for a sample run, the scenes and the tests: what the server
-//! prints for the look at port 25 and what the support APIs of Linode, Vultr and OVHcloud answer to
-//! a ticket. Nothing here reaches a real provider.
+//! prints for the look at port 25 and at a relay, and what the support APIs of Linode, Vultr and
+//! OVHcloud answer to a ticket. Nothing here reaches a real provider or a real relay.
 
 use azul_storage::transport::{HttpCall, HttpReply};
 
@@ -34,6 +34,42 @@ pub(crate) fn port25_answer(sample: Port25Sample, script: &str) -> Option<String
         text.push_str(&format!("AZ-P25={host}={result}\n"));
     }
     Some(text)
+}
+
+/// What the sample server says about the look at a relay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RelaySample {
+    /// The relay answers, protects the connection and accepts the login.
+    #[default]
+    Ready,
+    /// The server cannot connect: the port is shut.
+    Blocked,
+    /// The relay refuses the login.
+    WrongPassword,
+    /// The relay does not offer to protect the connection.
+    NoTls,
+    /// The server cannot be reached: the look has no answer at all.
+    Down,
+}
+
+/// The answer of the look at a relay, or `None` when `script` is not that look or the server is down.
+pub(crate) fn relay_look_answer(sample: RelaySample, script: &str) -> Option<String> {
+    if !script.contains("AZPROBE") {
+        return None;
+    }
+    let lines: &[&str] = match sample {
+        RelaySample::Ready => &["started", "connect=ok", "banner=220", "starttls=offered", "tls=ok", "auth=ok", "code=235"],
+        RelaySample::Blocked => &["started", "connect=failed"],
+        RelaySample::WrongPassword => &["started", "connect=ok", "banner=220", "starttls=offered", "tls=ok", "auth=refused", "code=535"],
+        RelaySample::NoTls => &["started", "connect=ok", "banner=220", "starttls=not-offered"],
+        RelaySample::Down => return None,
+    };
+    Some(lines.iter().map(|line| format!("AZ-RELAY={line}\n")).collect())
+}
+
+/// Whether `script` puts a relay plan on the server (the sample server accepts it).
+pub(crate) fn is_relay_plan(script: &str) -> bool {
+    script.contains("MtaOutboundStrategy")
 }
 
 /// The number of the ticket a sample provider gives.

@@ -539,7 +539,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::CloseSheet => {
-            ws.sheet = Sheet::None;
+            ws.close_sheet();
             ws.drafts.server_role = None;
         }
         Act::Fix(id) => fix(ws, &id, &mut out),

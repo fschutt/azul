@@ -123,7 +123,7 @@ The Sending tab of Mail on a desktop window (1280 x 800, flora): can the server 
 
 1. Sending, before the first look: the question, Not checked yet, and Check now
 2. The look found port 25 open: the page says the server can send mail and offers nothing more
-3. Port 25 is shut: the calm sentence, why providers do it, and the list of providers to pick from
+3. Port 25 is shut: the calm sentence, why providers do it, the list of providers to pick from and Use a relay instead
 4. The look could not tell: one sentence and Check now, no help is offered
 5. The server could not be reached: the page says so in words and no verdict is kept
 6. Linode picked: what the provider asks for, the ticket text in English with Copy, the support page, Send this ticket for me and I filed it
@@ -139,6 +139,25 @@ The sheet Send this ticket for me on the Sending tab of Mail on a desktop window
 3. The preview: the address, the subject and the text exactly as they are sent, which key is used, and one Send now
 4. The provider took the ticket: its number, and the note that Azlin marked it as filed and looks again in four hours
 5. The answer did not come back: the sheet says the ticket may have arrived and does not offer to send it again
+
+## workspace_desktop_mail_relay
+
+The relay of a domain on the Sending tab of Mail on a desktop window (1280 x 800, flora): below the port 25 card there is one card per domain called Outgoing mail. It says in plain words what a relay is (it sees every message, it costs money, it has its own signup and its own rules for new senders), that the server sends directly now, and offers Send through a relay. With a relay on: where the mail goes, the last test, the check list, the SPF include to copy, Test the relay, Change the relay and Send directly again.
+
+1. Sending, below the port 25 card: Outgoing mail of the domain says in plain words what a relay is, that the server sends directly, and offers Send through a relay
+2. Mailgun is on: where the mail goes, the last test, the check list, the SPF include to copy, Test the relay, Change the relay and Send directly again
+
+## workspace_desktop_mail_relay_sheets
+
+The sheet Send through a relay on the Sending tab of Mail on a desktop window (1280 x 800, flora): the eight services and My own relay, then for the one chosen where to find the login, the signup and SMTP pages of the service, the region, the port, the user name and the key, which goes to the key store of the computer and to the mail server over SSH and nowhere else. Test the relay looks from the server and sends no mail. Switch on tests first and changes the server only when the test works.
+
+1. Send through a relay: what a relay is, that the signup is the user's own step, and the eight services and My own relay to choose from
+2. Mailgun chosen: where to find the login, the signup and the SMTP pages, the region and the port, the login typed, and Test the relay and Switch on
+3. My own relay: the host, the port (587, 465 or 2525), the user name and the key or password
+4. The test says the relay answered, protects the connection and accepted the login, and that no mail was sent; nothing is switched on yet
+5. The test says the server cannot reach the relay on this port and what to try; nothing is changed
+6. The test says the relay refused the login and to paste the key again; nothing is changed
+7. The server cannot be reached: the sheet says so in words, nothing was tested and nothing is changed
 
 ## workspace_desktop_people
 
@@ -392,7 +411,7 @@ The Sending tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): can t
 
 1. Sending, before the first look: the question, Not checked yet, and Check now
 2. The look found port 25 open: the page says the server can send mail and offers nothing more
-3. Port 25 is shut: the calm sentence, why providers do it, and the list of providers to pick from
+3. Port 25 is shut: the calm sentence, why providers do it, the list of providers to pick from and Use a relay instead
 4. The look could not tell: one sentence and Check now, no help is offered
 5. The server could not be reached: the page says so in words and no verdict is kept
 6. Linode picked: what the provider asks for, the ticket text in English with Copy, the support page, Send this ticket for me and I filed it
@@ -408,6 +427,25 @@ The sheet Send this ticket for me on the Sending tab of Mail on the phone's layo
 3. The preview: the address, the subject and the text exactly as they are sent, which key is used, and one Send now
 4. The provider took the ticket: its number, and the note that Azlin marked it as filed and looks again in four hours
 5. The answer did not come back: the sheet says the ticket may have arrived and does not offer to send it again
+
+## workspace_phone_mail_relay
+
+The relay of a domain on the Sending tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): below the port 25 card there is one card per domain called Outgoing mail. It says in plain words what a relay is (it sees every message, it costs money, it has its own signup and its own rules for new senders), that the server sends directly now, and offers Send through a relay. With a relay on: where the mail goes, the last test, the check list, the SPF include to copy, Test the relay, Change the relay and Send directly again.
+
+1. Sending, below the port 25 card: Outgoing mail of the domain says in plain words what a relay is, that the server sends directly, and offers Send through a relay
+2. Mailgun is on: where the mail goes, the last test, the check list, the SPF include to copy, Test the relay, Change the relay and Send directly again
+
+## workspace_phone_mail_relay_sheets
+
+The sheet Send through a relay on the Sending tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): the eight services and My own relay, then for the one chosen where to find the login, the signup and SMTP pages of the service, the region, the port, the user name and the key, which goes to the key store of the computer and to the mail server over SSH and nowhere else. Test the relay looks from the server and sends no mail. Switch on tests first and changes the server only when the test works.
+
+1. Send through a relay: what a relay is, that the signup is the user's own step, and the eight services and My own relay to choose from
+2. Mailgun chosen: where to find the login, the signup and the SMTP pages, the region and the port, the login typed, and Test the relay and Switch on
+3. My own relay: the host, the port (587, 465 or 2525), the user name and the key or password
+4. The test says the relay answered, protects the connection and accepted the login, and that no mail was sent; nothing is switched on yet
+5. The test says the server cannot reach the relay on this port and what to try; nothing is changed
+6. The test says the relay refused the login and to paste the key again; nothing is changed
+7. The server cannot be reached: the sheet says so in words, nothing was tested and nothing is changed
 
 ## workspace_phone_people
 

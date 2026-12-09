@@ -516,6 +516,13 @@ pub(crate) struct Ws {
 }
 
 impl Ws {
+    /// Closes the open sheet. A sheet that holds typed keys forgets them.
+    pub(crate) fn close_sheet(&mut self) {
+        if let Sheet::Mail(sheet) = std::mem::take(&mut self.sheet) {
+            crate::ws_mail_work::closed(self, &sheet);
+        }
+    }
+
     /// A window on the workspace in `dir`, read now (at the start, before a window exists).
     pub(crate) fn open(dir: PathBuf, services: Services) -> Ws {
         let limits = Limits::default();

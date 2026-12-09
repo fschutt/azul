@@ -317,7 +317,7 @@ pub(crate) fn bottom_sheet(content: Dom, app: &RefAny, info: &LayoutCallbackInfo
 extern "C" fn on_sheet(mut data: RefAny, _info: CallbackInfo, event: BottomSheetEvent) -> Update {
     if event.kind == BottomSheetEventKind::Settled && matches!(event.detent, SheetDetent::Collapsed) {
         if let Some(mut m) = data.downcast_mut::<Manager>() {
-            m.ws.sheet = crate::ws::Sheet::None;
+            m.ws.close_sheet();
         }
         return Update::RefreshDom;
     }
@@ -338,6 +338,6 @@ extern "C" fn on_modal_close(mut data: RefAny, _info: CallbackInfo, _state: Moda
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    m.ws.sheet = crate::ws::Sheet::None;
+    m.ws.close_sheet();
     Update::RefreshDom
 }

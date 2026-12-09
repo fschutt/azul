@@ -146,6 +146,10 @@
         "op": "wait_frame"
       },
       {
+        "op": "assert_not_exists",
+        "selector": "#workspace-port25-use-relay"
+      },
+      {
         "op": "assert_exists",
         "selector": "#workspace-port25-status"
       },
@@ -203,6 +207,10 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-port25-use-relay"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-port25-status"
       },
       {
@@ -251,7 +259,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Port 25 is shut: the calm sentence, why providers do it, and the list of providers to pick from"
+        "text": "SHOT Port 25 is shut: the calm sentence, why providers do it, the list of providers to pick from and Use a relay instead"
       },
       {
         "op": "take_screenshot"
@@ -387,6 +395,10 @@
       },
       {
         "op": "assert_exists",
+        "selector": "#workspace-port25-use-relay"
+      },
+      {
+        "op": "assert_exists",
         "selector": "#workspace-port25-provider"
       },
       {
@@ -500,6 +512,10 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-port25-use-relay"
       },
       {
         "op": "assert_exists",

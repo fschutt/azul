@@ -387,6 +387,8 @@ pub(crate) struct SampleSsh {
     held: Arc<Mutex<Vec<String>>>,
     /// What the server says about outgoing port 25.
     port25: crate::ws_mail_fakes::Port25Sample,
+    /// What the server says about the look at a relay.
+    relay: crate::ws_mail_fakes::RelaySample,
 }
 
 impl SampleSsh {
@@ -398,6 +400,11 @@ impl SampleSsh {
     /// A sample server that says `port25` about outgoing port 25.
     pub(crate) fn with_port25(port25: crate::ws_mail_fakes::Port25Sample) -> SampleSsh {
         SampleSsh { port25, ..SampleSsh::default() }
+    }
+
+    /// A sample server that says `port25` about outgoing port 25 and `relay` about the look at a relay.
+    pub(crate) fn with_relay(port25: crate::ws_mail_fakes::Port25Sample, relay: crate::ws_mail_fakes::RelaySample) -> SampleSsh {
+        SampleSsh { port25, relay, ..SampleSsh::default() }
     }
 
     /// What the look at the running server prints.
@@ -428,6 +435,12 @@ impl SshTransport for SampleSsh {
             // the test mail of a new mailbox: the server took it and the mailbox holds it
             let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
             return said(format!("AZ-TEST-SENT=1\nAZ-TEST-ARRIVED={nonce}\nAZ-TEST-WAITED=2\n"));
+        }
+        if script.contains("AZPROBE") {
+            return crate::ws_mail_fakes::relay_look_answer(self.relay, script).map_or_else(|| Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host)), said);
+        }
+        if crate::ws_mail_fakes::is_relay_plan(script) {
+            return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZ-STALWART=") {
             return said(sample_facts(azul_appkit::update::unix_now()));

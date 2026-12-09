@@ -21,14 +21,17 @@ fn the_secrets_among_the_drafts_print_as_stars_whether_filled_or_not() {
     drafts.set(MailField::OvhApp, "app-key-1234");
     drafts.set(MailField::OvhSecret, "secret-BBBB2222");
     drafts.set(MailField::OvhConsumer, "consumer-CCCC3333");
+    drafts.set(MailField::RelayHost, "smtp.example.net");
+    drafts.set(MailField::RelayUser, "sender");
+    drafts.set(MailField::RelaySecret, "relay-DDDD4444");
     let shown = format!("{drafts:?}");
-    for secret in ["token-AAAA1111", "secret-BBBB2222", "consumer-CCCC3333"] {
+    for secret in ["token-AAAA1111", "secret-BBBB2222", "consumer-CCCC3333", "relay-DDDD4444"] {
         assert!(!shown.contains(secret), "{shown}");
     }
-    assert_eq!(shown.matches("***").count(), 3, "{shown}");
-    assert!(shown.contains("Mail for my bakery") && shown.contains("app-key-1234"), "the texts that are no secret show");
+    assert_eq!(shown.matches("***").count(), 4, "{shown}");
+    assert!(shown.contains("Mail for my bakery") && shown.contains("app-key-1234") && shown.contains("smtp.example.net"), "the texts that are no secret show");
     let empty = format!("{:?}", MailDrafts::default());
-    assert_eq!(empty.matches("***").count(), 3, "{empty}");
+    assert_eq!(empty.matches("***").count(), 4, "{empty}");
 }
 
 #[test]
@@ -42,6 +45,9 @@ fn every_field_is_cut_to_what_it_may_hold_and_never_in_the_middle_of_a_character
         (MailField::OvhSecret, 256),
         (MailField::OvhConsumer, 256),
         (MailField::OvhRegion, 8),
+        (MailField::RelayHost, 253),
+        (MailField::RelayUser, 256),
+        (MailField::RelaySecret, 512),
     ] {
         let mut drafts = MailDrafts::default();
         drafts.set(field, &"ä".repeat(max + 50));
@@ -71,12 +77,36 @@ fn enter_in_a_key_field_keeps_the_key_and_enter_in_the_other_fields_does_nothing
 }
 
 #[test]
+fn enter_in_a_field_of_a_relay_tests_the_relay_and_never_switches_it_on() {
+    for field in [MailField::RelayHost, MailField::RelayUser, MailField::RelaySecret] {
+        assert!(matches!(enter(field), Some(Act::Mail(MailAct::Relay(RelayAct::Test)))), "{field:?}");
+    }
+}
+
+#[test]
+fn what_was_typed_for_a_relay_is_forgotten_together_and_what_was_typed_for_a_ticket_stays() {
+    let mut drafts = MailDrafts::default();
+    drafts.set(MailField::Purpose, "Mail for my bakery");
+    drafts.set(MailField::RelayHost, "smtp.example.net");
+    drafts.set(MailField::RelayUser, "sender");
+    drafts.set(MailField::RelaySecret, "relay-DDDD4444");
+    drafts.clear_relay();
+    for field in [MailField::RelayHost, MailField::RelayUser, MailField::RelaySecret] {
+        assert!(drafts.get(field).is_empty(), "{field:?}");
+    }
+    assert_eq!(drafts.get(MailField::Purpose), "Mail for my bakery");
+}
+
+#[test]
 fn the_sheet_has_a_name_for_the_state_op_and_a_title_that_is_a_key() {
     let _words = crate::l10n::in_english();
     assert_eq!(name(&MailSheet::Ticket), "port25-ticket");
     let ws = window();
     let (title, _dom) = sheet(&ws, &RefAny::new(()), &MailSheet::Ticket);
     assert_eq!(title, "azworkspace-port25-send-title");
+    assert_eq!(name(&MailSheet::Relay), "mail-relay");
+    let (title, _dom) = sheet(&ws, &RefAny::new(()), &MailSheet::Relay);
+    assert_eq!(title, "azworkspace-relay-sheet-title");
 }
 
 #[test]

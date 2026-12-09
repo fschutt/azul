@@ -113,3 +113,39 @@ fn a_scene_starts_over_so_one_after_another_shows_the_same_as_one_alone() {
     assert_eq!(state(&ws)["mail"], alone["mail"]);
     assert!(matches!(ws.sheet, crate::ws::Sheet::None));
 }
+
+#[test]
+fn the_scenes_of_the_relay_show_the_state_their_names_say() {
+    let (ws, on) = shown_of("mail-relay-on");
+    assert!(ws.mail_ui.relay.settings.for_domain("example.org").is_some());
+    assert_eq!(on["mail"]["relay"]["relays"][0]["preset"], "mailgun");
+    assert_eq!(on["mail"]["relay"]["looks"][0]["verdict"], "ready");
+    assert!(on["sheet"] == "none");
+    let (_, direct) = shown_of("mail-relay");
+    assert!(direct["mail"]["relay"]["relays"].as_array().is_some_and(Vec::is_empty));
+    for (name, choice, said) in [
+        ("sheet-relay", "unchosen", "nothing"),
+        ("sheet-relay-mailgun", "mailgun", "nothing"),
+        ("sheet-relay-own", "own", "nothing"),
+        ("sheet-relay-ready", "mailgun", "ready"),
+        ("sheet-relay-blocked", "own", "port-blocked"),
+        ("sheet-relay-wrong", "mailgun", "wrong-password"),
+        ("sheet-relay-failed", "mailgun", "failed"),
+    ] {
+        let (ws, state) = shown_of(name);
+        assert_eq!(state["sheet"], "mail-relay", "{name}");
+        assert!(matches!(ws.sheet, crate::ws::Sheet::Mail(crate::ws_mail_work::MailSheet::Relay)), "{name}");
+        assert_eq!(state["mail"]["relay"]["form"]["choice"], choice, "{name}");
+        assert_eq!(state["mail"]["relay"]["form"]["said"], said, "{name}");
+        assert!(ws.mail_ui.relay.settings.entries.is_empty(), "{name}: a test changes nothing");
+    }
+}
+
+#[test]
+fn no_scene_of_the_relay_shows_a_key_in_its_state() {
+    for name in SCENES.iter().filter(|n| n.contains("relay")) {
+        let mut ws = window();
+        crate::ws_e2e::scene(&mut ws, name).expect("a scene");
+        assert!(!crate::ws_e2e::state_json(&ws).contains(SAMPLE_RELAY_KEY), "{name}");
+    }
+}

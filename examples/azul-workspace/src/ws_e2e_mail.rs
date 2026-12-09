@@ -17,6 +17,15 @@
 //! | `sheet-ticket-preview` | the preview of what is sent, with a saved key |
 //! | `sheet-ticket-sent` | the answer after the press |
 //! | `sheet-ticket-failed` | the provider cannot be reached: the ticket may or may not have arrived |
+//! | `mail-relay` | the port is open and no domain has a relay: "Outgoing mail" says it sends directly |
+//! | `mail-relay-on` | Mailgun is switched on for the domain: the check list, the include to copy, the buttons |
+//! | `sheet-relay` | "Send through a relay": the list of the services |
+//! | `sheet-relay-mailgun` | Mailgun chosen, with the login typed |
+//! | `sheet-relay-own` | "My own relay" chosen, with the login typed |
+//! | `sheet-relay-ready` | the test says the relay is ready |
+//! | `sheet-relay-blocked` | the test says the server cannot reach the relay |
+//! | `sheet-relay-wrong` | the test says the relay refuses the login |
+//! | `sheet-relay-failed` | the server cannot be reached: nothing was tested |
 
 use std::sync::Arc;
 
@@ -26,14 +35,15 @@ use crate::{
     ws::Ws,
     ws_e2e::{made_key, press, reset},
     ws_fakes::{Offline, SampleSsh},
-    ws_mail_fakes::Port25Sample,
+    ws_mail_fakes::{Port25Sample, RelaySample},
+    ws_mail_relay::{self, RelayAct},
     ws_mail_work::MailField,
     ws_nav::Section,
     ws_port25::{self, Port25Act},
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 13] = [
+const SCENES: [&str; 22] = [
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",
@@ -47,6 +57,15 @@ const SCENES: [&str; 13] = [
     "sheet-ticket-preview",
     "sheet-ticket-sent",
     "sheet-ticket-failed",
+    "mail-relay",
+    "mail-relay-on",
+    "sheet-relay",
+    "sheet-relay-mailgun",
+    "sheet-relay-own",
+    "sheet-relay-ready",
+    "sheet-relay-blocked",
+    "sheet-relay-wrong",
+    "sheet-relay-failed",
 ];
 
 /// The key a scene saves: made up, and in the keyring of the sample run only.
@@ -55,6 +74,13 @@ const SAMPLE_TOKEN: &str = "sample-ticket-key-0000000000";
 /// The name in the ticket of a scene: the owner of the sample workspace.
 const SAMPLE_CONTACT: &str = "Anna Example";
 
+/// The key and the user name a relay scene types: made up.
+const SAMPLE_RELAY_KEY: &str = "sample-relay-key-0000000000";
+const SAMPLE_RELAY_USER: &str = "postmaster@mg.example.org";
+
+/// The domain of the sample workspace.
+const SAMPLE_DOMAIN: &str = "example.org";
+
 /// Whether `name` is one of them.
 pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
@@ -62,11 +88,16 @@ pub(crate) fn is_scene(name: &str) -> bool {
 
 /// The sample workspace on the Sending tab, with a server that answers `sample`.
 fn start(ws: &mut Ws, sample: Port25Sample) {
+    start_with(ws, sample, RelaySample::Ready);
+}
+
+/// The same, and the server says `relay` about the look at a relay.
+fn start_with(ws: &mut Ws, sample: Port25Sample, relay: RelaySample) {
     reset(ws, admin_model::sample());
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.services.ssh = Arc::new(SampleSsh::with_port25(sample));
+    ws.services.ssh = Arc::new(SampleSsh::with_relay(sample, relay));
     // the name a provider like Linode asks for in the ticket
     ws.drafts.mail.set(MailField::ContactName, SAMPLE_CONTACT);
     ws.open_section(Section::Mail);
@@ -88,6 +119,21 @@ fn save_key(ws: &mut Ws, id: &str) {
     if let Ok(key) = key {
         let _saved = port25_ticket::save_key(entry, &key, ws.services.keyring.as_ref());
     }
+}
+
+fn relay(ws: &mut Ws, act: RelayAct) {
+    press(ws, ws_mail_relay::act(act));
+}
+
+/// Opens the sheet, chooses a service (`None`: "My own relay") and types the login.
+fn relay_form(ws: &mut Ws, choice: Option<&str>) {
+    relay(ws, RelayAct::Open(SAMPLE_DOMAIN.to_string()));
+    relay(ws, RelayAct::Pick(choice.map(str::to_string)));
+    if choice.is_none() {
+        ws.drafts.mail.set(MailField::RelayHost, "smtp.example.net");
+    }
+    ws.drafts.mail.set(MailField::RelayUser, if choice.is_none() { "sender" } else { SAMPLE_RELAY_USER });
+    ws.drafts.mail.set(MailField::RelaySecret, SAMPLE_RELAY_KEY);
 }
 
 /// Puts the window into the scene `name`.
@@ -132,6 +178,34 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, ws_port25::act(Port25Act::OpenTicket));
             if matches!(name, "sheet-ticket-sent" | "sheet-ticket-failed") {
                 press(ws, ws_port25::act(Port25Act::Send));
+            }
+        }
+        "mail-relay" => {
+            start(ws, Port25Sample::Open);
+            look(ws);
+        }
+        "mail-relay-on" => {
+            start(ws, Port25Sample::Open);
+            look(ws);
+            relay_form(ws, Some("mailgun"));
+            relay(ws, RelayAct::SwitchOn);
+        }
+        "sheet-relay" => {
+            start(ws, Port25Sample::Open);
+            relay(ws, RelayAct::Open(SAMPLE_DOMAIN.to_string()));
+        }
+        "sheet-relay-mailgun" | "sheet-relay-own" | "sheet-relay-ready" | "sheet-relay-blocked" | "sheet-relay-wrong" | "sheet-relay-failed" => {
+            let (sample, own) = match name {
+                "sheet-relay-blocked" => (RelaySample::Blocked, true),
+                "sheet-relay-wrong" => (RelaySample::WrongPassword, false),
+                "sheet-relay-failed" => (RelaySample::Down, false),
+                "sheet-relay-own" => (RelaySample::Ready, true),
+                _ => (RelaySample::Ready, false),
+            };
+            start_with(ws, Port25Sample::Open, sample);
+            relay_form(ws, if own { None } else { Some("mailgun") });
+            if matches!(name, "sheet-relay-ready" | "sheet-relay-blocked" | "sheet-relay-wrong" | "sheet-relay-failed") {
+                relay(ws, RelayAct::Test);
             }
         }
         other => return Err(format!("no scene named {other}")),

@@ -542,13 +542,16 @@ pub(crate) fn reduce(ws: &mut Ws, what: Port25Act, out: &mut Vec<Effect>) {
             ws.mail_ui.port25.key = KeyView::Missing;
         }
         Port25Act::Send => send_now(ws, out),
-        Port25Act::CloseTicket => {
-            clear_key_drafts(ws);
-            ws.mail_ui.port25.snapshot = None;
-            ws.mail_ui.port25.step = Step::Looking;
-            ws.sheet = Sheet::None;
-        }
+        Port25Act::CloseTicket => ws.close_sheet(),
     }
+}
+
+/// The ticket sheet was closed, by its button or by the dialog: the typed key and the kept ticket
+/// are forgotten.
+pub(crate) fn closed(ws: &mut Ws) {
+    clear_key_drafts(ws);
+    ws.mail_ui.port25.snapshot = None;
+    ws.mail_ui.port25.step = Step::Looking;
 }
 
 /// Opens the sheet. The ticket is composed now and kept: what the preview shows is what is sent.
@@ -730,6 +733,7 @@ fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
         out.push(plain(&t("azworkspace-port25-which")));
         let buttons = unblock::TABLE.iter().map(|row| button_text(app, row.name, &format!("workspace-port25-pick-{}", row.id), act(Port25Act::Provider(Some(row.id.to_string()))))).collect();
         out.push(controls(buttons));
+        out.extend(crate::ws_mail_relay::instead_button(ws, app).map(|button| controls(vec![button])));
         return out;
     };
     let card = entry.card();
@@ -771,6 +775,7 @@ fn help(ws: &Ws, app: &RefAny, saved: &Saved) -> Vec<Dom> {
             Err(words) => out.push(pieces::flex_row("gap: 8px; align-items: flex-start;", vec![dot(Level::Warn), plain(&ws_look::say(&words))]).with_id("workspace-port25-ticket-missing")),
         }
     }
+    buttons.extend(crate::ws_mail_relay::instead_button(ws, app));
     out.push(controls(buttons));
     out.extend(filed_row(ws, app, saved));
     out

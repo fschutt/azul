@@ -1,0 +1,235 @@
+[
+  {
+    "name": "azworkspace_desktop_mail_relay",
+    "description": "The relay of a domain on the Sending tab of Mail on a desktop window (1280 x 800, flora): below the port 25 card there is one card per domain called Outgoing mail. It says in plain words what a relay is (it sees every message, it costs money, it has its own signup and its own rules for new senders), that the server sends directly now, and offers Send through a relay. With a relay on: where the mail goes, the last test, the check list, the SPF include to copy, Test the relay, Change the relay and Send directly again.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-relay"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-sending"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-direct-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-setup-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-relay-through-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-relay-test-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-relay-need-server-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your server sends the mail of this domain directly."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "It costs money."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "sending"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.relay.count",
+        "equals": 0
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.relay.unreadable",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT Sending, below the port 25 card: Outgoing mail of the domain says in plain words what a relay is, that the server sends directly, and offers Send through a relay"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "mail-relay-on"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-through-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-look-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-check-0-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-check-0-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-copy-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-test-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-change-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-relay-off-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-relay-direct-0"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-relay-setup-0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "goes through Mailgun"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "include:mailgun.org"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.relay.count",
+        "equals": 1
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.relay.first",
+        "equals": "mailgun"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.mail.relay.verdict",
+        "equals": "ready"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Mailgun is on: where the mail goes, the last test, the check list, the SPF include to copy, Test the relay, Change the relay and Send directly again"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

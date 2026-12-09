@@ -7,6 +7,7 @@ use std::time::Duration;
 use azul_storage::transport::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout};
 use azworkspace_core::{
     limits::Limits,
+    mail_relay_probe::{parse_probe, ProbeMode, RelayVerdict},
     port25_probe::{self, Port25Verdict},
 };
 
@@ -74,4 +75,31 @@ fn any_other_address_has_no_sample_answer_so_nothing_reaches_another_service() {
     ] {
         assert!(ticket_answer(&call(Method::Post, url)).is_none(), "{url}");
     }
+}
+
+#[test]
+fn every_sample_of_the_look_at_a_relay_reads_back_as_the_verdict_it_stands_for() {
+    let look = "timeout 30 bash <<'AZPROBE'\nHOST=smtp.example.net\nAZPROBE\n";
+    for (sample, expected) in [
+        (RelaySample::Ready, RelayVerdict::Ready),
+        (RelaySample::Blocked, RelayVerdict::PortBlocked),
+        (RelaySample::WrongPassword, RelayVerdict::WrongPassword),
+        (RelaySample::NoTls, RelayVerdict::NoTls),
+    ] {
+        let answer = relay_look_answer(sample, look).expect("an answer");
+        assert_eq!(parse_probe(&answer, &Limits::default()).verdict(ProbeMode::Starttls), expected, "{sample:?}");
+    }
+}
+
+#[test]
+fn a_relay_look_of_a_server_that_is_down_and_a_script_that_is_not_the_look_have_no_answer() {
+    assert_eq!(relay_look_answer(RelaySample::Down, "AZPROBE"), None);
+    assert_eq!(relay_look_answer(RelaySample::Ready, "echo hello"), None);
+    assert_eq!(RelaySample::default(), RelaySample::Ready);
+}
+
+#[test]
+fn only_a_script_with_the_outbound_strategy_is_taken_for_a_relay_plan() {
+    assert!(is_relay_plan("cli apply\n{\"object\":\"MtaOutboundStrategy\"}"));
+    assert!(!is_relay_plan("cli apply\n{\"object\":\"Domain\"}"));
 }
