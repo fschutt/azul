@@ -116,7 +116,8 @@ def run_route(v):
         if not win:
             # The installers of a tool (scala-cli, uv, ...) put it in one of these directories and say "log out and log
             # back in": the login shell of a user has them on its PATH, this script is not one.
-            lines += ['export PATH="$HOME/.local/share/coursier/bin:$HOME/Library/Application Support/Coursier/bin:$HOME/.local/bin:$PATH"']
+            # `COURSIER_BIN_DIR` is where a runner that set coursier up puts what `cs install` and the scala-cli script write.
+            lines += ['export PATH="${COURSIER_BIN_DIR:+$COURSIER_BIN_DIR:}$HOME/.local/share/coursier/bin:$HOME/Library/Application Support/Coursier/bin:$HOME/.local/bin:$PATH"']
         lines += [
                   # root in a container: the documented `sudo` is a no-op.
                   'sudo() { if [ "$(id -u)" = 0 ]; then "$@"; else command sudo "$@"; fi; }',
