@@ -736,6 +736,10 @@ pub struct PopupInfo {
     /// The box of an overlay in window coordinates; `None` for a popup that is a window, whose
     /// place the window manager decides.
     pub rect: Option<LogicalRect>,
+    /// The size the engine measured the content to: what the shell sizes a popup window to, and
+    /// what an overlay's box is built from. Known for every popup, also one that is a window and
+    /// has no `rect` here.
+    pub content_size: azul_core::geom::LogicalSize,
     /// The overlay is the window's whole top layer (a modal dialog's scrim).
     pub covers_window: bool,
     /// The overlay Escape and the back button close first: the one opened last. Only overlays
@@ -781,6 +785,7 @@ impl LayoutWindow {
                     shown,
                     title,
                     rect: w.overlay.map(|o| o.rect),
+                    content_size: w.content_size,
                     covers_window: w.overlay.is_some_and(|o| o.cover),
                     top: top == Some(w.source_node),
                     is_menu: root.is_some_and(|r| {
