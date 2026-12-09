@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::{self, CacheDrop, CachedFile};
+use crate::cargo::{self, FileSet, JsonTargets, RustMeta};
 use crate::hash::hash64;
 use crate::limits::*;
 use crate::model::*;
@@ -194,6 +195,12 @@ pub struct Root {
     pub manifests: Vec<FileEntry>,
     pub cache_file: PathBuf,
     pub cache_bytes: u64,
+    /// Impl blocks by the name hash of their self type.
+    pub impls: FastMap<u64, Vec<ItemRef>>,
+    /// Crates, targets and module trees of the Rust files.
+    pub rust: RustMeta,
+    /// The targets `cargo metadata` named, when the caller gave its output.
+    pub cargo_targets: JsonTargets,
 }
 
 pub struct Index {
@@ -371,6 +378,9 @@ impl Root {
             manifests: Vec::new(),
             cache_file,
             cache_bytes: 0,
+            impls: FastMap::default(),
+            rust: RustMeta::default(),
+            cargo_targets: JsonTargets::default(),
         }
     }
 
@@ -378,7 +388,14 @@ impl Root {
     pub(crate) fn map_add(&mut self, fid: u32) {
         let f = &self.files[fid as usize];
         for (i, it) in f.scan.items.iter().enumerate() {
-            if it.kind == Kind::Impl || it.name == 0 {
+            if it.kind == Kind::Impl {
+                if it.extra != 0 {
+                    let key = name_key(f.scan.strings.get(it.extra));
+                    self.impls.entry(key).or_default().push(ItemRef { file: fid, item: i as u32 });
+                }
+                continue;
+            }
+            if it.name == 0 {
                 continue;
             }
             let key = name_key(f.scan.strings.get(it.name));
@@ -390,11 +407,30 @@ impl Root {
     pub(crate) fn map_remove(&mut self, fid: u32) {
         let f = &self.files[fid as usize];
         let mut keys: Vec<u64> = Vec::new();
+        let mut impl_keys: Vec<u64> = Vec::new();
         for it in &f.scan.items {
-            if it.kind == Kind::Impl || it.name == 0 {
+            if it.kind == Kind::Impl {
+                if it.extra != 0 {
+                    impl_keys.push(name_key(f.scan.strings.get(it.extra)));
+                }
+                continue;
+            }
+            if it.name == 0 {
                 continue;
             }
             keys.push(name_key(f.scan.strings.get(it.name)));
+        }
+        impl_keys.sort_unstable();
+        impl_keys.dedup();
+        for k in impl_keys {
+            let mut empty = false;
+            if let Some(v) = self.impls.get_mut(&k) {
+                v.retain(|r| r.file != fid);
+                empty = v.is_empty();
+            }
+            if empty {
+                self.impls.remove(&k);
+            }
         }
         keys.sort_unstable();
         keys.dedup();
@@ -408,6 +444,20 @@ impl Root {
                 self.by_name.remove(&k);
             }
         }
+    }
+
+    /// Builds the crates and module trees of the Rust files. `reread` reads the manifests again.
+    pub(crate) fn rebuild_rust(&mut self, reread: bool) {
+        let (mut crates, lock) = if reread || self.rust.crates.is_empty() {
+            cargo::read_crates(&self.path, &self.manifests, &self.cargo_targets)
+        } else {
+            (std::mem::take(&mut self.rust.crates), std::mem::take(&mut self.rust.lock))
+        };
+        let meta = {
+            let fs = FileSet { files: &self.files, by_rel: &self.by_rel };
+            cargo::build_trees(&mut crates, lock, &fs)
+        };
+        self.rust = meta;
     }
 
     fn build_map(&mut self) {
@@ -595,6 +645,7 @@ impl Index {
         let tm = Instant::now();
         p(Phase::Meta, 0, 0);
         root.build_map();
+        root.rebuild_rust(true);
         self.stats.meta_ms += tm.elapsed().as_secs_f64() * 1000.0;
 
         let changed = !jobs.is_empty() || dropped > 0 || (!cache_file.as_os_str().is_empty() && root.cache_bytes == 0);
@@ -705,7 +756,10 @@ impl Index {
     /// Puts the scan of `path` into the index. `text` is the buffer (not persisted); `None` reads
     /// the file from disk, or removes it when it is gone. Takes well under a millisecond per 1000 lines.
     pub fn update_file(&mut self, path: &Path, text: Option<&str>) {
-        let Some(lang) = lang_of_path(path) else { return };
+        let Some(lang) = lang_of_path(path) else {
+            self.update_manifest(path);
+            return;
+        };
         let Some((ri, rel)) = self.locate(path) else { return };
         let (data, mtime, from_disk): (Vec<u8>, u64, bool) = match text {
             Some(t) => (t.as_bytes().to_vec(), 0, false),
@@ -726,6 +780,10 @@ impl Index {
         }
         let hash = hash64(&data, 0);
         let existing = self.roots[ri].by_rel.get(&rel).copied();
+        let old_sig = existing.and_then(|fid| {
+            let f = &self.roots[ri].files[fid as usize];
+            if f.removed { None } else { Some(cargo::mod_signature(&f.scan)) }
+        });
         if let Some(fid) = existing {
             let f = &self.roots[ri].files[fid as usize];
             if from_disk && !f.overlay && f.hash == hash && !f.removed {
@@ -760,6 +818,31 @@ impl Index {
                 root.map_add(fid);
             }
         }
+        if lang == Lang::Rust {
+            let new_sig = existing.map(|fid| cargo::mod_signature(&root.files[fid as usize].scan));
+            if old_sig.is_none() || old_sig != new_sig {
+                root.rebuild_rust(false);
+            }
+        }
+    }
+
+    /// A manifest changed on disk (`Cargo.toml`, `go.mod`, `go.work`): read the metadata again.
+    fn update_manifest(&mut self, path: &Path) {
+        let kind = match path.file_name().and_then(|n| n.to_str()) {
+            Some("Cargo.toml") => FileKind::CargoToml,
+            Some("go.mod") => FileKind::GoMod,
+            Some("go.work") => FileKind::GoWork,
+            _ => return,
+        };
+        let Some((ri, rel)) = self.locate(path) else { return };
+        let root = &mut self.roots[ri];
+        let meta = std::fs::metadata(path);
+        root.manifests.retain(|m| m.rel != rel);
+        if let Ok(m) = meta {
+            root.manifests.push(FileEntry { path: path.to_path_buf(), rel, size: m.len(), mtime_ns: walk::mtime_ns(&m), kind });
+        }
+        root.manifests.sort_by(|a, b| a.rel.cmp(&b.rel));
+        root.rebuild_rust(true);
     }
 
     fn remove_file(&mut self, ri: usize, rel: &str) {
@@ -769,8 +852,12 @@ impl Index {
                 root.map_remove(fid);
                 let f = &mut root.files[fid as usize];
                 f.removed = true;
-                f.scan = FileScan::new(f.scan.lang);
+                let lang = f.scan.lang;
+                f.scan = FileScan::new(lang);
                 f.overlay = false;
+                if lang == Lang::Rust {
+                    root.rebuild_rust(false);
+                }
             }
         }
     }
