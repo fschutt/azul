@@ -12,12 +12,14 @@
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`stalwart_plan`] | the install of Stalwart as a list of small, repeatable steps |
+//! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
 //!
 //! No global state: every owner is a struct. No network and no server in the unit tests: each
 //! seam ([`dns::DnsLookup`], [`ssh::SshTransport`], the HTTP transport of `azul-storage`) has a
 //! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
 //! saved data.
 
+pub mod admin_model;
 pub mod checks;
 pub mod dns;
 pub mod dns_records;
@@ -28,6 +30,8 @@ pub mod ssh_keys;
 pub mod stalwart_plan;
 pub mod words;
 
+#[cfg(test)]
+mod admin_tests;
 #[cfg(test)]
 mod dns_records_tests;
 #[cfg(test)]

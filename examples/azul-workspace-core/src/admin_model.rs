@@ -1,0 +1,814 @@
+//! What the workspace keeps: the servers, the domains, the people, how far the first setup got.
+//!
+//! This is the SAVED model, one JSON file (`workspace.json` in the Azlin folder). It holds nothing
+//! the user is typing right now (the app keeps those drafts itself) and nothing secret: a server
+//! names its key FILE ([`KeyRef`]), never the key; a person has no password; an install keeps the
+//! words of what went wrong, never the output of a command.
+//!
+//! The model has no clock and no network. A caller passes the time where one is needed. Every
+//! change that can be refused returns the words that say why ([`Words`]); every text is held to
+//! its cap ([`Limits`]) and a text that was cut says so.
+
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    checks::Check,
+    dns::normalize_name,
+    dns_records::{mail_records, DkimAlgorithm, DkimKey, DmarcPolicy, Expected, MailSpec, State},
+    limits::{cap_text, Limits},
+    ssh::valid_host,
+    ssh_keys::KeyRef,
+    stalwart_plan::{Release, StepId, StepState},
+    words::{Outcome, Words},
+};
+
+/// The version of the saved file's layout. A file with a higher number is not read (an older
+/// build must not write over what a newer one saved).
+pub const FORMAT: u32 = 1;
+/// The saved file.
+pub const FILE: &str = "workspace.json";
+
+/// Something the model hands out ids for.
+pub type Id = String;
+
+/// What a server is for. A server can have several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ServerRole {
+    /// Mail (Stalwart).
+    Mail,
+    /// Serves pages.
+    Pages,
+    /// Runs the company's builds.
+    Runner,
+}
+
+/// How far one install step got.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepStatus {
+    Pending,
+    Running,
+    /// Done; the step either changed something or found it as wanted.
+    Done(StepState),
+    /// Stopped, with the reason in words.
+    Failed(Words),
+}
+
+/// The state of the install of one server: one record per step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Install {
+    pub steps: Vec<(StepId, StepStatus)>,
+    /// The versions that were installed.
+    pub release: Release,
+    /// The version the server reports.
+    pub version: Option<String>,
+}
+
+impl Default for Install {
+    fn default() -> Install {
+        Install { steps: StepId::ALL.iter().map(|&s| (s, StepStatus::Pending)).collect(), release: Release::default(), version: None }
+    }
+}
+
+impl Install {
+    /// The status of `step`.
+    #[must_use]
+    pub fn status(&self, step: StepId) -> &StepStatus {
+        self.steps.iter().find(|(s, _)| *s == step).map_or(&StepStatus::Pending, |(_, status)| status)
+    }
+
+    /// Sets the status of `step`.
+    pub fn set(&mut self, step: StepId, status: StepStatus) {
+        match self.steps.iter_mut().find(|(s, _)| *s == step) {
+            Some(entry) => entry.1 = status,
+            None => self.steps.push((step, status)),
+        }
+    }
+
+    /// The first step that is not done, in order: where a resumed install goes on.
+    #[must_use]
+    pub fn next_to_run(&self) -> Option<StepId> {
+        StepId::ALL.iter().copied().find(|&s| !matches!(self.status(s), StepStatus::Done(_)))
+    }
+
+    /// Every step is done.
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.next_to_run().is_none()
+    }
+
+    /// A step that was running or failed goes back to pending (a new start after a stop).
+    pub fn reset_unfinished(&mut self) {
+        for (_, status) in &mut self.steps {
+            if matches!(status, StepStatus::Running | StepStatus::Failed(_)) {
+                *status = StepStatus::Pending;
+            }
+        }
+    }
+}
+
+/// A server of the company.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Server {
+    pub id: Id,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// The private key's file and what is known of its public half. Never the key.
+    pub key: Option<KeyRef>,
+    /// The fingerprint the user confirmed (`SHA256:...`); the server is pinned to it.
+    pub host_key: Option<String>,
+    pub roles: Vec<ServerRole>,
+    /// The server's public IPv4 address, once the host check found it.
+    pub ipv4: Option<String>,
+    pub install: Install,
+    /// What the last look found, and when (seconds since 1970; 0: never).
+    pub checks: Vec<Check>,
+    pub checked_at: u64,
+}
+
+/// What the user gives to add a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewServer {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub roles: Vec<ServerRole>,
+}
+
+/// How the domain's records get to the name provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConnectPath {
+    /// Not decided yet.
+    Undecided,
+    /// The provider's page adds the lines.
+    Connect,
+    /// The user copies the lines.
+    Checklist,
+}
+
+/// A domain of the company.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Domain {
+    pub name: String,
+    /// The mail server of the domain.
+    pub mail_server: Option<Id>,
+    /// Who looks after the domain's names, when known (`GoDaddy`, `Cloudflare`).
+    pub provider: Option<String>,
+    pub path: ConnectPath,
+    pub dmarc: DmarcPolicy,
+    /// The keys the mail server signs with.
+    pub dkim: Vec<DkimKey>,
+    /// The records the domain has to hold, with what the last look found.
+    pub records: Vec<Expected>,
+    pub checked_at: u64,
+}
+
+/// What a person may do in the workspace. One role per person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Role {
+    Guest,
+    Member,
+    Admin,
+    Owner,
+}
+
+/// Things a role may or may not do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Action {
+    /// Read the shared files and mail of the workspace.
+    Read,
+    /// Write shared files.
+    Write,
+    /// Add and remove people.
+    ManagePeople,
+    /// Add and change servers and domains.
+    ManageServers,
+    /// Change who is an owner, and remove the workspace.
+    ManageOwners,
+}
+
+/// The least role that may do an action: the permission table, read-only in the first version.
+pub static PERMISSIONS: [(Action, Role); 5] = [
+    (Action::Read, Role::Guest),
+    (Action::Write, Role::Member),
+    (Action::ManagePeople, Role::Admin),
+    (Action::ManageServers, Role::Admin),
+    (Action::ManageOwners, Role::Owner),
+];
+
+impl Role {
+    /// Whether this role may do `action`.
+    #[must_use]
+    pub fn allows(self, action: Action) -> bool {
+        PERMISSIONS.iter().any(|(a, least)| *a == action && self >= *least)
+    }
+}
+
+/// Whether the mailbox of a person exists on the mail server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mailbox {
+    /// Not made yet.
+    No,
+    /// Made.
+    Yes,
+    /// Could not be made, with the reason.
+    Failed(Words),
+}
+
+/// A person of the company.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub name: String,
+    /// The part of the address before the `@`.
+    pub local_part: String,
+    /// The domain of the address.
+    pub domain: String,
+    pub role: Role,
+    pub mailbox: Mailbox,
+}
+
+impl Person {
+    /// `anna@example.org`.
+    #[must_use]
+    pub fn address(&self) -> String {
+        format!("{}@{}", self.local_part, self.domain)
+    }
+}
+
+/// The pages of the first setup, in order. The numbers are the ones the user sees ("step 4 of 13").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Page {
+    Welcome,
+    Goal,
+    Storage,
+    WebAddress,
+    Server,
+    Key,
+    Fingerprint,
+    HostCheck,
+    Install,
+    DnsLines,
+    Waiting,
+    FirstAddress,
+    Done,
+}
+
+impl Page {
+    /// Every page, in order.
+    pub const ALL: [Page; 13] = [
+        Page::Welcome,
+        Page::Goal,
+        Page::Storage,
+        Page::WebAddress,
+        Page::Server,
+        Page::Key,
+        Page::Fingerprint,
+        Page::HostCheck,
+        Page::Install,
+        Page::DnsLines,
+        Page::Waiting,
+        Page::FirstAddress,
+        Page::Done,
+    ];
+
+    /// The number the user sees, from 1.
+    #[must_use]
+    pub fn number(self) -> usize {
+        Page::ALL.iter().position(|&p| p == self).map_or(1, |i| i + 1)
+    }
+
+    /// The page with the number `n` (1 to 13); out of range gives the nearest page.
+    #[must_use]
+    pub fn from_number(n: usize) -> Page {
+        Page::ALL[n.clamp(1, Page::ALL.len()) - 1]
+    }
+
+    /// The chapter of the left rail the page belongs to.
+    #[must_use]
+    pub const fn chapter(self) -> Chapter {
+        match self {
+            Page::Welcome | Page::Goal => Chapter::Start,
+            Page::Storage => Chapter::Storage,
+            Page::WebAddress => Chapter::Address,
+            Page::Server | Page::Key | Page::Fingerprint | Page::HostCheck => Chapter::Server,
+            Page::Install => Chapter::SetUp,
+            Page::DnsLines | Page::Waiting => Chapter::Connect,
+            Page::FirstAddress | Page::Done => Chapter::FirstMail,
+        }
+    }
+
+    /// The pages that ask one quick question (never stored as a score).
+    #[must_use]
+    pub const fn has_quick_check(self) -> bool {
+        matches!(self, Page::Storage | Page::WebAddress | Page::Key)
+    }
+}
+
+/// The chapters of the left rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Chapter {
+    Start,
+    Storage,
+    Address,
+    Server,
+    SetUp,
+    Connect,
+    FirstMail,
+}
+
+impl Chapter {
+    /// Every chapter, in order.
+    pub const ALL: [Chapter; 7] =
+        [Chapter::Start, Chapter::Storage, Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail];
+}
+
+/// What the first setup is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Goal {
+    /// Mail on the company's own address.
+    Mail,
+    /// Look at what the workspace has, nothing new.
+    Look,
+}
+
+/// The answer to the storage question. Both fields may stay empty; there is no size and no medium.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageAnswer {
+    /// The user chose to answer later.
+    pub skipped: bool,
+    pub server: String,
+    pub drive: String,
+}
+
+/// How far the first setup got, with every answer, so a stop is not a loss.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Onboarding {
+    /// The page the user is on.
+    pub page: Page,
+    /// The furthest page reached (the rail lets the user go back to every page up to it).
+    pub furthest: Page,
+    pub goal: Option<Goal>,
+    pub storage: StorageAnswer,
+    /// The web address typed on page 4.
+    pub domain: String,
+    /// The server of pages 5 to 9.
+    pub server: Option<Id>,
+    /// The first address of page 12 (the part before the `@`).
+    pub first_address: String,
+    /// The user stopped for now.
+    pub stopped: bool,
+    pub finished: bool,
+}
+
+impl Default for Onboarding {
+    fn default() -> Onboarding {
+        Onboarding {
+            page: Page::Welcome,
+            furthest: Page::Welcome,
+            goal: None,
+            storage: StorageAnswer::default(),
+            domain: String::new(),
+            server: None,
+            first_address: String::new(),
+            stopped: false,
+            finished: false,
+        }
+    }
+}
+
+impl Onboarding {
+    /// To the next page (the last page stays; it finishes the setup).
+    pub fn next(&mut self) {
+        if self.page == Page::Done {
+            self.finished = true;
+            return;
+        }
+        self.page = Page::from_number(self.page.number() + 1);
+        self.furthest = self.furthest.max(self.page);
+        self.stopped = false;
+    }
+
+    /// Back one page (the first page stays).
+    pub fn back(&mut self) {
+        self.page = Page::from_number(self.page.number().saturating_sub(1));
+        self.stopped = false;
+    }
+
+    /// To a page the user has already reached.
+    pub fn go_to(&mut self, page: Page) {
+        if page <= self.furthest {
+            self.page = page;
+            self.stopped = false;
+        }
+    }
+
+    /// "Stop for now": every answer stays.
+    pub fn stop(&mut self) {
+        self.stopped = true;
+    }
+
+    /// The page "Welcome back" offers to continue at: set when the setup was begun and not
+    /// finished.
+    #[must_use]
+    pub fn resume_page(&self) -> Option<Page> {
+        (!self.finished && (self.page > Page::Welcome || self.furthest > Page::Welcome)).then_some(self.page)
+    }
+
+    /// "Start again": the answers go; servers and domains made so far stay.
+    pub fn restart(&mut self) {
+        *self = Onboarding::default();
+    }
+}
+
+/// The whole saved workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub format: u32,
+    pub name: String,
+    pub servers: Vec<Server>,
+    pub domains: Vec<Domain>,
+    pub people: Vec<Person>,
+    pub onboarding: Onboarding,
+    /// The next number for an id.
+    pub counter: u64,
+}
+
+impl Default for Workspace {
+    fn default() -> Workspace {
+        Workspace { format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), onboarding: Onboarding::default(), counter: 1 }
+    }
+}
+
+/// The result of adding something: its id and what was cut on the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Added {
+    pub id: Id,
+    pub notes: Vec<Words>,
+}
+
+fn key_for_limit(what: &str) -> &'static str {
+    match what {
+        "servers" => "azworkspace-limit-servers",
+        "domains" => "azworkspace-limit-domains",
+        _ => "azworkspace-limit-people",
+    }
+}
+
+impl Workspace {
+    fn next_id(&mut self, prefix: &str) -> Id {
+        let id = format!("{prefix}-{}", self.counter);
+        self.counter += 1;
+        id
+    }
+
+    /// The server with the id.
+    #[must_use]
+    pub fn server(&self, id: &str) -> Option<&Server> {
+        self.servers.iter().find(|s| s.id == id)
+    }
+
+    /// The server with the id, to change.
+    pub fn server_mut(&mut self, id: &str) -> Option<&mut Server> {
+        self.servers.iter_mut().find(|s| s.id == id)
+    }
+
+    /// The domain with the name.
+    #[must_use]
+    pub fn domain(&self, name: &str) -> Option<&Domain> {
+        self.domains.iter().find(|d| d.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The domain with the name, to change.
+    pub fn domain_mut(&mut self, name: &str) -> Option<&mut Domain> {
+        self.domains.iter_mut().find(|d| d.name.eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// Adds a server.
+    ///
+    /// # Errors
+    ///
+    /// The address or user is not usable, the port is 0, the same server is there already
+    /// (`azworkspace-model-server-exists`), or there are too many (`azworkspace-limit-servers`).
+    pub fn add_server(&mut self, new: NewServer, limits: &Limits) -> Outcome<Added> {
+        if self.servers.len() >= limits.servers {
+            return Err(Words::new(key_for_limit("servers")).arg("max", limits.servers));
+        }
+        let host = new.host.trim().to_ascii_lowercase();
+        let user = new.user.trim().to_string();
+        crate::ssh::validate(
+            &crate::ssh::Target { host: host.clone(), port: new.port, user: user.clone(), key_path: PathBuf::new(), known_hosts: PathBuf::new() },
+            limits,
+        )?;
+        if self.servers.iter().any(|s| s.host == host && s.port == new.port && s.user == user) {
+            return Err(Words::new("azworkspace-model-server-exists").arg("host", &host));
+        }
+        let mut notes = Vec::new();
+        let (name, cut) = cap_text(new.name.trim(), limits.name_chars, "azworkspace-limit-name");
+        notes.extend(cut);
+        let name = if name.is_empty() { host.clone() } else { name };
+        let mut roles = new.roles;
+        roles.dedup();
+        if roles.is_empty() {
+            roles.push(ServerRole::Mail);
+        }
+        let id = self.next_id("srv");
+        self.servers.push(Server {
+            id: id.clone(),
+            name,
+            host,
+            port: new.port,
+            user,
+            key: None,
+            host_key: None,
+            roles,
+            ipv4: None,
+            install: Install::default(),
+            checks: Vec::new(),
+            checked_at: 0,
+        });
+        Ok(Added { id, notes })
+    }
+
+    /// Takes a server away. The domains that used it as their mail server lose it.
+    pub fn remove_server(&mut self, id: &str) -> bool {
+        let before = self.servers.len();
+        self.servers.retain(|s| s.id != id);
+        for domain in &mut self.domains {
+            if domain.mail_server.as_deref() == Some(id) {
+                domain.mail_server = None;
+            }
+        }
+        if self.onboarding.server.as_deref() == Some(id) {
+            self.onboarding.server = None;
+        }
+        self.servers.len() != before
+    }
+
+    /// Adds a domain.
+    ///
+    /// # Errors
+    ///
+    /// The name is no domain name or only a top-level name, the domain is there already
+    /// (`azworkspace-model-domain-exists`), or there are too many (`azworkspace-limit-domains`).
+    pub fn add_domain(&mut self, name: &str, limits: &Limits) -> Outcome<Added> {
+        if self.domains.len() >= limits.domains {
+            return Err(Words::new(key_for_limit("domains")).arg("max", limits.domains));
+        }
+        let name = normalize_name(name, limits)?;
+        if !name.contains('.') {
+            return Err(Words::new("azworkspace-dc-no-zone").arg("name", &name));
+        }
+        if self.domain(&name).is_some() {
+            return Err(Words::new("azworkspace-model-domain-exists").arg("name", &name));
+        }
+        self.domains.push(Domain {
+            name: name.clone(),
+            mail_server: None,
+            provider: None,
+            path: ConnectPath::Undecided,
+            dmarc: DmarcPolicy::Quarantine,
+            dkim: Vec::new(),
+            records: Vec::new(),
+            checked_at: 0,
+        });
+        Ok(Added { id: name, notes: Vec::new() })
+    }
+
+    /// Makes `server` the mail server of `domain` and builds the list of records the domain has
+    /// to hold from what is known (the server's address, the keys the server made). A record
+    /// that was checked before keeps its state when it is still wanted as it was.
+    ///
+    /// # Errors
+    ///
+    /// No such domain or server (`azworkspace-model-unknown`).
+    pub fn plan_mail_records(&mut self, domain: &str, server: &str) -> Outcome<()> {
+        let ipv4 = self.server(server).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", server))?.ipv4.clone();
+        let entry = self.domain_mut(domain).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", domain))?;
+        entry.mail_server = Some(server.to_string());
+        let spec = MailSpec { domain: entry.name.clone(), server_ip: ipv4, dkim: entry.dkim.clone(), dmarc: entry.dmarc };
+        let mut next = mail_records(&spec);
+        for record in &mut next {
+            if let Some(old) = entry.records.iter().find(|o| o.fqdn == record.fqdn && o.kind == record.kind && o.value == record.value) {
+                record.state = old.state.clone();
+            }
+        }
+        entry.records = next;
+        Ok(())
+    }
+
+    /// Adds a person (and so a mailbox to be made).
+    ///
+    /// # Errors
+    ///
+    /// The part before the `@` is empty, too long or has characters an address does not,
+    /// the domain is not one of the workspace's, the address is taken
+    /// (`azworkspace-model-person-exists`), or there are too many (`azworkspace-limit-people`).
+    pub fn add_person(&mut self, name: &str, local_part: &str, domain: &str, role: Role, limits: &Limits) -> Outcome<Added> {
+        if self.people.len() >= limits.users {
+            return Err(Words::new(key_for_limit("people")).arg("max", limits.users));
+        }
+        let local = local_part.trim().to_ascii_lowercase();
+        let fine = !local.is_empty()
+            && local.chars().count() <= limits.local_part_chars
+            && !local.starts_with('.')
+            && !local.ends_with('.')
+            && !local.contains("..")
+            && local.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+'));
+        if !fine {
+            return Err(Words::new("azworkspace-model-local-part").arg("max", limits.local_part_chars));
+        }
+        let domain = normalize_name(domain, limits)?;
+        if self.domain(&domain).is_none() {
+            return Err(Words::new("azworkspace-model-unknown").arg("what", &domain));
+        }
+        if self.people.iter().any(|p| p.local_part == local && p.domain == domain) {
+            return Err(Words::new("azworkspace-model-person-exists").arg("address", format!("{local}@{domain}")));
+        }
+        let mut notes = Vec::new();
+        let (name, cut) = cap_text(name.trim(), limits.name_chars, "azworkspace-limit-name");
+        notes.extend(cut);
+        let name = if name.is_empty() { local.clone() } else { name };
+        let person = Person { name, local_part: local, domain, role, mailbox: Mailbox::No };
+        let id = person.address();
+        self.people.push(person);
+        Ok(Added { id, notes })
+    }
+
+    /// Changes a person's role.
+    ///
+    /// # Errors
+    ///
+    /// No such person, or the change would leave no owner (`azworkspace-model-last-owner`).
+    pub fn set_role(&mut self, address: &str, role: Role) -> Outcome<()> {
+        let at = self.people.iter().position(|p| p.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+        let owners = self.people.iter().filter(|p| p.role == Role::Owner).count();
+        if self.people[at].role == Role::Owner && role != Role::Owner && owners <= 1 {
+            return Err(Words::new("azworkspace-model-last-owner"));
+        }
+        self.people[at].role = role;
+        Ok(())
+    }
+
+    /// Takes a person away.
+    ///
+    /// # Errors
+    ///
+    /// No such person, or it is the last owner.
+    pub fn remove_person(&mut self, address: &str) -> Outcome<()> {
+        let at = self.people.iter().position(|p| p.address().eq_ignore_ascii_case(address.trim())).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", address))?;
+        let owners = self.people.iter().filter(|p| p.role == Role::Owner).count();
+        if self.people[at].role == Role::Owner && owners <= 1 {
+            return Err(Words::new("azworkspace-model-last-owner"));
+        }
+        self.people.remove(at);
+        Ok(())
+    }
+
+    /// Whether the workspace has nothing in it (a first start).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty() && self.domains.is_empty() && self.people.is_empty()
+    }
+}
+
+/// What reading the saved file gave.
+#[derive(Debug)]
+pub struct Loaded {
+    pub workspace: Workspace,
+    /// Something the user should be told: the file was unreadable and was put aside, for example.
+    pub notice: Option<Words>,
+}
+
+/// The file the workspace is saved in.
+#[must_use]
+pub fn path_in(dir: &Path) -> PathBuf {
+    dir.join(FILE)
+}
+
+/// Reads the saved workspace from `dir`. No file is a first start (an empty workspace). A file
+/// that cannot be read is put aside as `workspace.json.broken` (never deleted) and the workspace
+/// starts empty, with a notice.
+///
+/// # Errors
+///
+/// The file was saved by a newer version (`azworkspace-model-newer`): it is left as it is and
+/// nothing is loaded.
+pub fn load(dir: &Path, limits: &Limits) -> Outcome<Loaded> {
+    let path = path_in(dir);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded { workspace: Workspace::default(), notice: None }),
+        Err(_) => return Ok(Loaded { workspace: Workspace::default(), notice: Some(Words::new("azworkspace-model-unreadable").arg("path", path.display())) }),
+    };
+    let aside = |why: &str| {
+        let broken = dir.join(format!("{FILE}.broken"));
+        let _ = fs::rename(&path, &broken);
+        Ok(Loaded { workspace: Workspace::default(), notice: Some(Words::new(why).arg("path", broken.display())) })
+    };
+    if bytes.len() > limits.saved_file_bytes {
+        return aside("azworkspace-model-too-big");
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return aside("azworkspace-model-unreadable");
+    };
+    if value.get("format").and_then(serde_json::Value::as_u64).is_some_and(|f| f > u64::from(FORMAT)) {
+        return Err(Words::new("azworkspace-model-newer").arg("path", path.display()));
+    }
+    match serde_json::from_value::<Workspace>(value) {
+        Ok(workspace) => Ok(Loaded { workspace, notice: None }),
+        Err(_) => aside("azworkspace-model-unreadable"),
+    }
+}
+
+/// Saves the workspace in `dir`: a new file next to the old one, then the rename, so a crash
+/// leaves the old file whole. The file is for its owner only.
+///
+/// # Errors
+///
+/// The folder or the file cannot be written (`azworkspace-model-save-failed`), or the workspace is
+/// bigger than the cap of a saved file (`azworkspace-model-too-big`).
+pub fn save(dir: &Path, workspace: &Workspace, limits: &Limits) -> Outcome<()> {
+    let failed = || Words::new("azworkspace-model-save-failed").arg("path", dir.display());
+    let json = serde_json::to_vec_pretty(workspace).map_err(|_| failed())?;
+    if json.len() > limits.saved_file_bytes {
+        return Err(Words::new("azworkspace-model-too-big").arg("path", dir.display()));
+    }
+    fs::create_dir_all(dir).map_err(|_| failed())?;
+    let temporary = dir.join(format!("{FILE}.new"));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary).map_err(|_| failed())?;
+    file.write_all(&json).map_err(|_| failed())?;
+    file.sync_all().map_err(|_| failed())?;
+    drop(file);
+    fs::rename(&temporary, path_in(dir)).map_err(|_| failed())
+}
+
+/// Whether `host` is an address the model accepts for a server (a name or an IP address).
+#[must_use]
+pub fn host_ok(host: &str, limits: &Limits) -> bool {
+    valid_host(host, limits)
+}
+
+/// The sample workspace the screenshots and the previews show: a company at `example.org`, with
+/// documentation addresses only (RFC 5737) and no secret of any kind.
+#[must_use]
+pub fn sample() -> Workspace {
+    let limits = Limits::default();
+    let mut workspace = Workspace { name: "example.org".to_string(), ..Workspace::default() };
+    let server = workspace
+        .add_server(NewServer { name: "Mail server".to_string(), host: "203.0.113.7".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] }, &limits)
+        .map(|a| a.id)
+        .unwrap_or_default();
+    let domain = workspace.add_domain("example.org", &limits).map(|a| a.id).unwrap_or_default();
+    if let Some(s) = workspace.server_mut(&server) {
+        s.host_key = Some("SHA256:k3Fq9vL2mN8xP1rT5wZ7cB4hJ6dY0sA9Xc2uE1vW5nM".to_string());
+        s.ipv4 = Some("203.0.113.7".to_string());
+        for step in StepId::ALL {
+            s.install.set(step, StepStatus::Done(StepState::Changed));
+        }
+        s.install.version = Some("stalwart 1.2.4".to_string());
+        s.checked_at = 1_800_000_000;
+    }
+    if let Some(d) = workspace.domain_mut(&domain) {
+        d.provider = Some("Cloudflare".to_string());
+        d.path = ConnectPath::Connect;
+        d.dkim = vec![
+            DkimKey { selector: "v1-ed25519-20261209".to_string(), algorithm: DkimAlgorithm::Ed25519, public_key: "e4EJRGw57q5WFRZ9L9ruOYs3qfbptpUx3HC8KIYjUxA=".to_string() },
+            DkimKey { selector: "v1-rsa-20261209".to_string(), algorithm: DkimAlgorithm::Rsa, public_key: "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxoifQE8pJ9KLIVa".to_string() },
+        ];
+        d.checked_at = 1_800_000_000;
+    }
+    let _ = workspace.plan_mail_records(&domain, &server);
+    if let Some(d) = workspace.domain_mut(&domain) {
+        for record in &mut d.records {
+            record.state = State::Found;
+        }
+    }
+    for (name, local, role) in [("Anna Example", "anna", Role::Owner), ("Ben Example", "ben", Role::Member)] {
+        if workspace.add_person(name, local, &domain, role, &limits).is_ok() {
+            if let Some(p) = workspace.people.last_mut() {
+                p.mailbox = Mailbox::Yes;
+            }
+        }
+    }
+    workspace.onboarding.finished = true;
+    workspace.onboarding.page = Page::Done;
+    workspace.onboarding.furthest = Page::Done;
+    workspace.onboarding.domain = domain;
+    workspace.onboarding.server = Some(server);
+    workspace
+}
