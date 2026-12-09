@@ -1029,8 +1029,8 @@ package = "AzWorkspace"
 slug = "workspace"
 name = "Azlin Workspace"
 platforms = ["desktop"]
-# 616400 bytes measured for the first nine scenes (run 48371335703), about 80 KB for each page of the sections since.
-app_bytes = 900000
+# 956748 bytes measured for the twelve scenes (run 48400306480): the pages of the sections are 90 to 130 KB each.
+app_bytes = 1100000
 
 [[app.scene]]
 platform = "desktop"
