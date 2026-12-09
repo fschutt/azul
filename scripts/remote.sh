@@ -14,6 +14,12 @@
 #   scripts/remote.sh run ci-wip/hf ubuntu-22.04 'cargo test -p azul-layout --lib running_text'
 # A run is free (the repository is public) and does not queue behind your other builds; several can run at
 # once. REMOTE_REPO overrides the repository (default fschutt/azul).
+#
+# The build cache (the target directory of the last run of the same command) never makes a run use old code. A run that
+# starts within a minute of an identical one can restore a cache that is newer than its own checkout. Cargo would take
+# the workspace crates as fresh. So the workflow gives every file of the checkout the time of now after the restore, and
+# cargo builds the workspace crates again. A command needs no `find ... -exec touch` prefix. Only the registry and the
+# git dependencies are really taken from the cache.
 set -euo pipefail
 REPO="${REMOTE_REPO:-fschutt/azul}"
 cmd="${1:-}"; [ $# -gt 0 ] && shift || true

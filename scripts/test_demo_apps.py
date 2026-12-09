@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -3462,6 +3463,72 @@ class AssembleLimitsTest(unittest.TestCase):
             root = pathlib.Path(d)
             demo_publish.assemble(self.run_dir(root, ["AzCompanion-linux"]), root / "out", "0.2.0", "abc")
             self.assertFalse((root / "out" / "companion.json").exists(), "a run with desktop builds of the companion only has no phone manifest")
+
+
+class RemoteWorkflowCacheTest(unittest.TestCase):
+    """.github/workflows/remote.yml: a build cache newer than the checkout must not make cargo run old code (run 48328708688: the
+    checkout was commit B, the log listed the test of commit A, cargo printed no Compiling line)."""
+
+    TOUCH = "Make the sources newer than the restored build"
+
+    @staticmethod
+    def steps():
+        """{step name: the text of the step} of the one job, in file order."""
+        text = (demo_apps.ROOT / ".github" / "workflows" / "remote.yml").read_text(encoding="utf-8")
+        body = text.split("\n    steps:\n", 1)[1]
+        out = {}
+        for chunk in re.split(r"(?m)^      - name: ", body)[1:]:
+            name, _, rest = chunk.partition("\n")
+            out[name.strip()] = rest
+        return out
+
+    def test_the_touch_step_is_after_the_restore_and_before_everything_that_builds(self):
+        names = list(self.steps())
+        touch = names.index(self.TOUCH)
+        self.assertGreater(touch, names.index("Rust build cache"))
+        # the generator of the bindings is a workspace crate of the same cache: it must not run stale either
+        self.assertLess(touch, names.index("Generate the bindings"))
+        self.assertLess(touch, names.index("Run the command"))
+
+    def test_the_touch_step_runs_with_bash_on_every_runner(self):
+        step = self.steps()[self.TOUCH]
+        self.assertIn("shell: bash", step)
+        self.assertNotIn("\n        if:", step, "the step is for every runner and every command")
+
+    def command(self):
+        step = self.steps()[self.TOUCH]
+        block = step.split("run: |\n", 1)[1]
+        lines = [ln[10:] for ln in block.splitlines() if ln.startswith("          ")]
+        return "\n".join(lines)
+
+    def test_it_touches_the_checkout_and_leaves_the_cache_and_git_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            now = int(time.time())
+            files = {
+                "css/src/lib.rs": now - 120,            # the checkout, two minutes ago
+                "dll/src/a file with spaces.rs": now - 120,
+                "Cargo.lock": now - 120,
+                "target/debug/.fingerprint/x/dep-lib-x": now - 5,        # the cache: newer than the checkout, older than now
+                ".git/HEAD": now - 120,
+            }
+            for rel, mtime in files.items():
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x")
+                os.utime(path, (mtime, mtime))
+            done = subprocess.run(["bash", "-c", self.command()], cwd=root, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            stat = lambda rel: int((root / rel).stat().st_mtime)
+            cache = stat("target/debug/.fingerprint/x/dep-lib-x")
+            for rel in ("css/src/lib.rs", "dll/src/a file with spaces.rs", "Cargo.lock"):
+                self.assertGreater(stat(rel), cache, f"{rel} is older than the restored build: cargo would take its crate as fresh")
+            self.assertEqual(cache, now - 5, "the restored build keeps its time")
+            self.assertEqual(stat(".git/HEAD"), now - 120, "git's own files are not touched")
+
+    def test_the_command_of_a_run_needs_no_touch_prefix(self):
+        text = (demo_apps.ROOT / "scripts" / "remote.sh").read_text(encoding="utf-8")
+        self.assertIn("needs no `find ... -exec touch` prefix", text)
 
 
 if __name__ == "__main__":

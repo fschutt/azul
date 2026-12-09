@@ -121,6 +121,21 @@ jobs:
           restore-keys: |
             remote-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
 
+      # The cache can hold build outputs that are NEWER than this run's checkout: a run of the same command that started
+      # a minute earlier and saved its cache while this one was still installing packages. cargo takes a workspace crate
+      # as fresh when its sources are older than its build, so it ran the OLD code (run 48328708688: the checkout was
+      # commit B, the log listed the test of commit A, and cargo printed no Compiling line). Every file of the checkout
+      # gets the time of now, after the restore. This costs no build time: a restored cache is older than the checkout in
+      # every other case, so the workspace crates were built again in every run already; only the registry and git
+      # dependencies stay cached (cargo does not look at the time of their files). The step is before the bindings are
+      # generated, because the generator is a workspace crate of the same cache.
+      - name: Make the sources newer than the restored build
+        shell: bash
+        run: |
+          start=$(date +%s)
+          find . \( -path ./target -o -path ./.git \) -prune -o -type f -exec touch {} +
+          echo "touched the checkout (the repository has $(git ls-files | wc -l | tr -d ' ') tracked files) in $(( $(date +%s) - start )) s"
+
       - name: Generate the bindings
         if: inputs.codegen
         run: cargo run -r -p azul-doc codegen all
