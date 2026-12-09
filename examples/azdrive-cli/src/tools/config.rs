@@ -35,6 +35,10 @@ pub struct Settings {
     pub link: Option<PathBuf>,
     pub recipient: Option<PathBuf>,
     pub secret_file: Option<PathBuf>,
+    /// The monitoring URL that backups ping. A secret: never shown.
+    pub ping_url: Option<String>,
+    /// Where backups write a Prometheus textfile.
+    pub prom_dir: Option<PathBuf>,
     /// Put in front of every remote name; empty or ending in `/`.
     pub prefix: String,
     pub system: bool,
@@ -210,6 +214,8 @@ pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
         link: pick("link", "AZDRIVE_LINK").map(PathBuf::from),
         recipient: pick("recipient", "AZDRIVE_RECIPIENT").map(PathBuf::from),
         secret_file: pick("secret-file", "AZDRIVE_SECRET_FILE").map(PathBuf::from),
+        ping_url: pick("ping-url", "AZDRIVE_PING_URL"),
+        prom_dir: pick("prom-dir", "AZDRIVE_PROM_DIR").map(PathBuf::from),
         prefix,
         system,
         config_dir,

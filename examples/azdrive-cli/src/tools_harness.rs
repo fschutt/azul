@@ -2,9 +2,11 @@
 //! source, a login in a folder of its own. Tests only.
 
 use std::{
+    collections::BTreeMap,
     fs,
-    io::Read,
+    io::{self, Cursor, Read},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use azlin_drop::Seeded;
@@ -15,7 +17,12 @@ use crate::{
     link::DriveLink,
     testdir::TestDir,
     time::FixedClock,
-    tools::{self, perm, Io, Parts},
+    tools::{
+        self, perm,
+        ping::Pinger,
+        proc::{Captured, ExitInfo, ProcSpec, Runner, Running},
+        Io, Parts,
+    },
     upload::{Handle, Opener},
 };
 
@@ -46,6 +53,113 @@ pub struct FailingOpener(pub &'static str);
 impl Opener for FailingOpener {
     fn open(&self, _link: &DriveLink, _credentials: Credentials, _resume: &Path) -> Result<Box<dyn Handle>, String> {
         Err(self.0.to_string())
+    }
+}
+
+/// What a pretend program does when it is started.
+#[derive(Clone, Default)]
+pub struct Program {
+    /// What it prints on standard output.
+    pub stdout: Vec<u8>,
+    pub code: i32,
+    pub stderr: String,
+    /// What `--version` prints.
+    pub version: String,
+    /// Runs when the program is started, with what it was started with: a tool that writes a file.
+    pub effect: Option<Arc<dyn Fn(&ProcSpec) + Send + Sync>>,
+}
+
+/// The programs a test has, by name, and every start that was made.
+#[derive(Clone, Default)]
+pub struct FakeRunner {
+    pub table: Arc<Mutex<BTreeMap<String, Program>>>,
+    pub calls: Arc<Mutex<Vec<ProcSpec>>>,
+}
+
+struct FakeRunning {
+    out: Option<Cursor<Vec<u8>>>,
+    exit: ExitInfo,
+}
+
+impl Running for FakeRunning {
+    fn take_stdout(&mut self) -> Box<dyn Read + Send> {
+        Box::new(self.out.take().unwrap_or_default())
+    }
+
+    fn wait(&mut self) -> io::Result<ExitInfo> {
+        Ok(self.exit.clone())
+    }
+}
+
+impl FakeRunner {
+    fn program(&self, spec: &ProcSpec) -> io::Result<Program> {
+        self.calls.lock().unwrap().push(spec.clone());
+        self.table
+            .lock()
+            .unwrap()
+            .get(&spec.program)
+            .cloned()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such program"))
+    }
+}
+
+impl Runner for FakeRunner {
+    fn start(&self, spec: &ProcSpec) -> io::Result<Box<dyn Running>> {
+        let program = self.program(spec)?;
+        if let Some(effect) = &program.effect {
+            effect(spec);
+        }
+        Ok(Box::new(FakeRunning {
+            out: Some(Cursor::new(program.stdout)),
+            exit: ExitInfo {
+                code: Some(program.code),
+                stderr_tail: program.stderr,
+            },
+        }))
+    }
+
+    fn capture(&self, spec: &ProcSpec) -> io::Result<Captured> {
+        let program = self.program(spec)?;
+        if spec.args == ["--version"] {
+            return Ok(Captured {
+                exit: ExitInfo {
+                    code: Some(0),
+                    stderr_tail: String::new(),
+                },
+                stdout: program.version.into_bytes(),
+            });
+        }
+        if let Some(effect) = &program.effect {
+            effect(spec);
+        }
+        Ok(Captured {
+            exit: ExitInfo {
+                code: Some(program.code),
+                stderr_tail: program.stderr,
+            },
+            stdout: program.stdout,
+        })
+    }
+
+    fn find(&self, program: &str) -> Option<PathBuf> {
+        self.table.lock().unwrap().contains_key(program).then(|| PathBuf::from(format!("/usr/bin/{program}")))
+    }
+}
+
+/// Every ping that was sent: the URL and the body. `fail` makes every ping fail.
+#[derive(Clone, Default)]
+pub struct FakePinger {
+    pub sent: Arc<Mutex<Vec<(String, String)>>>,
+    pub fail: Arc<Mutex<bool>>,
+}
+
+impl Pinger for FakePinger {
+    fn ping(&self, url: &str, body: &str) -> Result<(), String> {
+        self.sent.lock().unwrap().push((url.to_string(), body.to_string()));
+        if *self.fail.lock().unwrap() {
+            return Err(format!("could not reach {url}"));
+        }
+        Ok(())
     }
 }
 
@@ -91,6 +205,9 @@ pub struct World {
     pub dir: TestDir,
     pub parts: Parts,
     pub bucket: PathBuf,
+    pub runner: FakeRunner,
+    pub pinger: FakePinger,
+    pub clock: FixedClock,
 }
 
 impl World {
@@ -104,16 +221,28 @@ impl World {
         let bucket = dir.join("bucket");
         fs::create_dir_all(&bucket).unwrap();
         fs::create_dir_all(dir.join("home")).unwrap();
+        let runner = FakeRunner::default();
+        let pinger = FakePinger::default();
+        let clock = FixedClock::new(NOW);
         let mut parts = Parts {
-            clock: Box::new(FixedClock::new(NOW)),
+            clock: Box::new(clock.clone()),
             opener: Box::new(LocalOpener(bucket.clone())),
             entropy: Box::new(Seeded::new(b"tools tests")),
+            runner: Box::new(runner.clone()),
+            pinger: Box::new(pinger.clone()),
             vars: tools::config::Vars::new(),
             host: "db1".to_string(),
         };
         parts.vars.insert("HOME".to_string(), dir.join("home").display().to_string());
         parts.vars.insert("AZDRIVE_STATE_DIR".to_string(), dir.join("state").display().to_string());
-        World { dir, parts, bucket }
+        World {
+            dir,
+            parts,
+            bucket,
+            runner,
+            pinger,
+            clock,
+        }
     }
 
     /// A computer with a login: the link file and the credentials file it names.
@@ -153,6 +282,21 @@ impl World {
         let path = self.path(name);
         perm::write_file(&path, bytes, 0o644, true).unwrap();
         path
+    }
+
+    /// Teaches the pretend runner a program.
+    pub fn program(&self, name: &str, program: Program) {
+        self.runner.table.lock().unwrap().insert(name.to_string(), program);
+    }
+
+    /// The starts of the pretend runner so far, without the version probes.
+    pub fn starts(&self) -> Vec<ProcSpec> {
+        self.runner.calls.lock().unwrap().iter().filter(|s| s.args != ["--version"]).cloned().collect()
+    }
+
+    /// The pings sent so far.
+    pub fn pings(&self) -> Vec<(String, String)> {
+        self.pinger.sent.lock().unwrap().clone()
     }
 
     /// Sets an environment variable of the run.
