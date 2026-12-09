@@ -82,3 +82,67 @@ azforge-error-door-failed = Das Kommandozeilenprogramm ist fehlgeschlagen.
 azforge-error-keyring = Der Schlüsselbund des Systems hat die Anmeldung nicht herausgegeben. Entsperre ihn und versuche es noch einmal.
 azforge-error-store = Die Kontodatei konnte nicht gelesen oder geschrieben werden.
 azforge-error-cancelled = Abgebrochen.
+
+## Der Code-Reiter
+azforge-retry = Noch einmal
+azforge-loading = Lädt ...
+azforge-readme = Readme
+azforge-readme-plain = Als einfacher Text gezeigt.
+azforge-code-tags-group = Tags
+azforge-code-branches =
+    { $count ->
+        [one] 1 Branch
+       *[other] { $count } Branches
+    }
+azforge-code-tags =
+    { $count ->
+        [one] 1 Tag
+       *[other] { $count } Tags
+    }
+azforge-code-clone = Klonen
+azforge-code-commits-total =
+    { $count ->
+        [one] 1 Commit
+       *[other] { $count } Commits
+    }
+azforge-code-open-commits = Commits zeigen
+azforge-code-up = Zum Ordner darüber
+azforge-code-empty-folder = Dieser Ordner ist leer.
+azforge-code-about = Info
+azforge-code-no-description = Keine Beschreibung.
+azforge-code-licence = Lizenz { $name }
+azforge-code-stars =
+    { $count ->
+        [one] 1 Stern
+       *[other] { $count } Sterne
+    }
+azforge-code-forks =
+    { $count ->
+        [one] 1 Fork
+       *[other] { $count } Forks
+    }
+azforge-code-releases = Releases
+azforge-code-latest = Neueste
+azforge-code-no-releases = Noch keine Releases.
+azforge-code-languages = Sprachen
+
+## Der Zustand eines Issues oder Pull-Requests
+azforge-state-open = Offen
+azforge-state-closed = Geschlossen
+azforge-state-merged = Zusammengeführt
+
+## Das Vorschaufenster
+azforge-preview-title = Forge-Vorschau
+
+## Die Listen der Issues und Pull-Requests
+azforge-items-open = Offen
+azforge-items-closed = Geschlossen
+azforge-items-all = Alle
+azforge-items-new-issue = Neues Issue
+azforge-items-new-change = Neuer Pull-Request
+azforge-items-more = Mehr laden
+azforge-items-none-issues = Keine passenden Issues.
+azforge-items-none-changes = Keine passenden Pull-Requests.
+azforge-item-opened = { $ref } { $when } von { $author } geöffnet
+azforge-item-merged = { $ref } von { $author } wurde { $when } zusammengeführt
+azforge-item-closed = { $ref } wurde { $when } geschlossen

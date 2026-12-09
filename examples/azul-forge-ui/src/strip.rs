@@ -7,7 +7,11 @@
 //!   Last drained from github.com on 2026-12-08."
 //! - A sign-in that needs attention, a limit that is reached, a host that cannot be reached.
 
-use azul_appkit::l10n::{grouped, t_args, Arg};
+use azul::prelude::*;
+use azul_appkit::{
+    l10n::{grouped, t_args, Arg},
+    pieces,
+};
 use azul_forge::{http::RateState, time::format_iso8601_ms, transport::TransportKind};
 
 /// How the line is coloured: green, purple or amber.
@@ -167,6 +171,30 @@ impl Source {
             },
         }
     }
+}
+
+/// The strip as a DOM: a dot in the colour of the tone, then the line. `now_ms` is the time
+/// "updated" counts from.
+#[must_use]
+pub fn strip_dom(source: &Source, now_ms: i64) -> Dom {
+    let (background, edge, ink, dot) = match source.tone() {
+        Tone::Ok => ("#e9f3ea", "#b9d6bd", "#2f4a33", "#3d9a52"),
+        Tone::Wait => ("#e9e3f4", "#c2b4de", "#4a3770", "#8f7bc0"),
+        Tone::Warn => ("#fbf1dc", "#e3c98b", "#5c4a14", "#c98a1a"),
+    };
+    pieces::flex_row(
+        &format!(
+            "background: {background}; border: 1px solid {edge}; border-radius: 6px; \
+             padding: 5px 12px; color: {ink}; font-size: 12px;"
+        ),
+        vec![
+            Dom::create_div().with_css(&format!(
+                "width: 8px; height: 8px; border-radius: 4px; background: {dot}; \
+                 margin-right: 10px; flex-shrink: 0;"
+            )),
+            pieces::text(source.text(now_ms)),
+        ],
+    )
 }
 
 /// The calendar day of a time, `2026-12-08` (the same in every language).

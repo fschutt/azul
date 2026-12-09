@@ -2,16 +2,30 @@
 //! of a view state that returns a `Dom`; the app that embeds the views owns the state, the worker
 //! threads and the windows. Nothing here calls a network: the data comes from `azul-forge`.
 //!
+//! - [`action`]: what a click asks the app to do, and how the app hears it.
 //! - [`ago`]: "2 hours ago", "yesterday", "3 weeks ago", from two times.
+//! - [`code`]: the Code tab (branch, latest commit, files, README, About).
 //! - [`errors`]: the sentence for each way a call can fail.
+//! - `preview` (feature `preview`): a window that shows the views on the stand-in GitHub.
+//! - [`items`]: the Issues and Pull requests lists.
+//! - [`loader`]: fills a view from a provider, on a worker thread.
+//! - [`languages`] and [`readme`]: the languages bar and the README as formatted plain text.
 //! - [`strip`]: the source strip, the one line that says where the data comes from.
 //! - [`tabs`]: the repository's tabs with their counts.
 
 #![forbid(unsafe_code)]
 
+pub mod action;
 pub mod ago;
+pub mod code;
 pub mod errors;
 mod l10n;
+pub mod items;
+pub mod languages;
+pub mod loader;
+#[cfg(feature = "preview")]
+pub mod preview;
+pub mod readme;
 pub mod strip;
 pub mod tabs;
 

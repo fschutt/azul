@@ -17,6 +17,12 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 azul-forge = { path = "../azul-forge" }
 
+[features]
+default = []
+# The preview window on the stand-in GitHub (the screenshots and the end-to-end runs look at it).
+# It pulls in the stand-in of azul-forge, which a build for users never has.
+preview = ["azul-forge/testing"]
+
 [dev-dependencies]
 # The Material icon names azul registers (in the tree already, azul-appkit has it too): the tabs' icons are checked against them.
 material-icons = "0.3"
@@ -26,3 +32,8 @@ azul-forge = { path = "../azul-forge", features = ["testing"] }
 [lib]
 name = "azul_forge_ui"
 path = "src/lib.rs"
+
+[[bin]]
+name = "azforge-preview"
+path = "src/bin/azforge-preview.rs"
+required-features = ["preview"]

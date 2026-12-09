@@ -82,3 +82,67 @@ azforge-error-door-failed = The command line tool failed.
 azforge-error-keyring = The system keyring did not give the sign-in. Unlock it and try again.
 azforge-error-store = The account file could not be read or written.
 azforge-error-cancelled = Cancelled.
+
+## The Code tab
+azforge-retry = Try again
+azforge-loading = Loading ...
+azforge-readme = Readme
+azforge-readme-plain = Shown as plain text.
+azforge-code-tags-group = Tags
+azforge-code-branches =
+    { $count ->
+        [one] 1 branch
+       *[other] { $count } branches
+    }
+azforge-code-tags =
+    { $count ->
+        [one] 1 tag
+       *[other] { $count } tags
+    }
+azforge-code-clone = Clone
+azforge-code-commits-total =
+    { $count ->
+        [one] 1 commit
+       *[other] { $count } commits
+    }
+azforge-code-open-commits = Show the commits
+azforge-code-up = Up to the folder above
+azforge-code-empty-folder = This folder is empty.
+azforge-code-about = About
+azforge-code-no-description = No description.
+azforge-code-licence = { $name } licence
+azforge-code-stars =
+    { $count ->
+        [one] 1 star
+       *[other] { $count } stars
+    }
+azforge-code-forks =
+    { $count ->
+        [one] 1 fork
+       *[other] { $count } forks
+    }
+azforge-code-releases = Releases
+azforge-code-latest = Latest
+azforge-code-no-releases = No releases yet.
+azforge-code-languages = Languages
+
+## The state of an issue or a pull request
+azforge-state-open = Open
+azforge-state-closed = Closed
+azforge-state-merged = Merged
+
+## The preview window
+azforge-preview-title = Forge preview
+
+## The Issues and Pull requests lists
+azforge-items-open = Open
+azforge-items-closed = Closed
+azforge-items-all = All
+azforge-items-new-issue = New issue
+azforge-items-new-change = New pull request
+azforge-items-more = Load more
+azforge-items-none-issues = No issues match.
+azforge-items-none-changes = No pull requests match.
+azforge-item-opened = { $ref } opened { $when } by { $author }
+azforge-item-merged = { $ref } by { $author } was merged { $when }
+azforge-item-closed = { $ref } was closed { $when }
