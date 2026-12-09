@@ -108,9 +108,13 @@ fn identities_are_saved_once_and_the_newest_version_wins() {
         .unwrap();
     assert_eq!((report.written, cut), (2, false));
     // The same again writes nothing; a new version is one more record.
-    let (again, _) = st.save_identities(&[first.clone()], &hasher()).unwrap();
+    let (again, _) = st
+        .save_identities(std::slice::from_ref(&first), &hasher())
+        .unwrap();
     assert_eq!(again.written, 0);
-    let (newer, _) = st.save_identities(&[renamed.clone()], &hasher()).unwrap();
+    let (newer, _) = st
+        .save_identities(std::slice::from_ref(&renamed), &hasher())
+        .unwrap();
     assert_eq!(newer.written, 1);
 
     let book = st.identities(&hasher()).unwrap();
