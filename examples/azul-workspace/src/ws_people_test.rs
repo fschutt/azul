@@ -146,6 +146,7 @@ fn a_role_that_was_pressed_is_asked_with_a_yes_and_a_no() {
 
 #[test]
 fn the_card_of_a_person_who_is_gone_says_nobody_is_open() {
+    let _words = crate::l10n::in_english();
     let ws = window();
     let card = person_card(&ws, &app(), "gone@nowhere.example");
     assert!(has_id(&card, "workspace-person-detail"));

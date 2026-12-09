@@ -27,6 +27,7 @@ fn show(ws: &Ws, which: &PageSheet) -> (&'static str, Dom) {
 
 #[test]
 fn every_sheet_has_a_name_for_the_state_op_and_a_title() {
+    let _words = crate::l10n::in_english();
     let ws = window();
     let id = id_of(&ws, "Company site");
     for (which, name_of, title) in [

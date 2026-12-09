@@ -42,6 +42,7 @@ fn the_runners_page_lists_every_runner_and_shows_the_open_one_beside_the_list() 
 
 #[test]
 fn on_a_phone_the_list_is_the_page_and_the_runner_is_a_sheet() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(0);
     m.ws.phone = true;
     let dom = page(&m, &app());
@@ -84,6 +85,7 @@ fn the_card_of_a_runner_has_a_switch_for_each_duty_secret_and_agent_and_the_comp
 
 #[test]
 fn the_card_of_a_runner_that_is_gone_says_nobody_is_open() {
+    let _words = crate::l10n::in_english();
     let m = manager(0);
     let card = runner_card(&m.ws, &app(), "srv-gone");
     assert!(has_id(&card, "workspace-runner-detail"));
@@ -146,6 +148,7 @@ fn the_secrets_page_has_a_row_with_two_buttons_for_each_name_and_who_sees_it() {
 
 #[test]
 fn a_member_sees_the_names_and_no_button_that_changes_them() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(1);
     m.ws.groups_ui.actor = Some("clara@example.org".to_string());
     let dom = page(&m, &app());
@@ -156,6 +159,7 @@ fn a_member_sees_the_names_and_no_button_that_changes_them() {
 
 #[test]
 fn no_name_in_the_list_says_so() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(1);
     m.ws.workspace.runners.secrets.clear();
     assert!(has_id(&page(&m, &app()), "workspace-secrets-empty"));
@@ -177,6 +181,7 @@ fn the_agents_page_offers_confirm_only_for_the_agent_that_waits() {
 
 #[test]
 fn no_agent_in_the_list_says_so() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(2);
     m.ws.workspace.runners.agents.clear();
     assert!(has_id(&page(&m, &app()), "workspace-agents-empty"));
@@ -198,6 +203,7 @@ fn the_compute_page_says_what_it_means_and_has_a_row_for_each_runner() {
 
 #[test]
 fn with_no_runner_the_compute_page_points_to_the_runners_tab() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(3);
     m.ws.workspace.servers.clear();
     assert!(has_id(&page(&m, &app()), "workspace-compute-empty"));
@@ -221,6 +227,7 @@ fn the_names_of_the_runners_of_a_secret_are_one_text() {
 
 #[test]
 fn the_title_of_a_sheet_is_the_name_of_what_it_is_about() {
+    let _words = crate::l10n::in_english();
     let m = manager(0);
     let secret = m.ws.workspace.runners.secrets[0].id.clone();
     assert_eq!(title_of(&m.ws, &RunnerSheet::RemoveSecret { id: secret }), "Pages deploy key");

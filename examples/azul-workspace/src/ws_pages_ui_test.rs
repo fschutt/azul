@@ -42,6 +42,7 @@ fn the_pages_page_lists_every_page_and_shows_the_open_one_beside_the_list() {
 
 #[test]
 fn on_a_phone_the_list_is_the_page_and_the_page_is_a_sheet() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(0);
     m.ws.phone = true;
     let dom = page(&m, &app());
@@ -155,6 +156,7 @@ fn a_member_sees_the_card_with_the_reason_and_the_buttons_dim() {
 
 #[test]
 fn a_page_that_is_gone_says_nobody_is_open() {
+    let _words = crate::l10n::in_english();
     let m = manager(0);
     let card = page_card(&m.ws, &app(), "pag-gone");
     assert!(has_id(&card, "workspace-page-detail"));
@@ -234,6 +236,7 @@ fn with_no_link_page_the_tab_says_so() {
 
 #[test]
 fn the_tab_that_is_open_decides_the_page() {
+    let _words = crate::l10n::in_english();
     for (tab, id) in [(0, "workspace-page-pages"), (1, "workspace-page-pagesvms"), (2, "workspace-page-links")] {
         let m = manager(tab);
         assert!(has_id(&page(&m, &app()), id), "tab {tab}");

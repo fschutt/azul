@@ -57,6 +57,7 @@ fn every_sheet_has_a_title_that_is_a_key_and_a_content() {
 
 #[test]
 fn the_sheet_of_a_runner_has_the_card_and_the_close_button() {
+    let _words = crate::l10n::in_english();
     let ws = window();
     let (_, dom) = sheet(&ws, &app(), &RunnerSheet::Runner { id: first_runner(&ws) });
     assert!(has_id(&dom, "workspace-runner-detail"));
@@ -65,6 +66,7 @@ fn the_sheet_of_a_runner_has_the_card_and_the_close_button() {
 
 #[test]
 fn the_sheet_of_a_secret_name_has_one_field_and_no_place_for_a_value() {
+    let _words = crate::l10n::in_english();
     let ws = window();
     let (_, dom) = sheet(&ws, &app(), &RunnerSheet::Secret { rename: None });
     for id in ["workspace-secret-name", "workspace-secret-save", "workspace-sheet-cancel"] {
@@ -75,6 +77,7 @@ fn the_sheet_of_a_secret_name_has_one_field_and_no_place_for_a_value() {
 
 #[test]
 fn what_the_model_said_stays_inside_the_sheet() {
+    let _words = crate::l10n::in_english();
     let mut ws = window();
     let mut out = Vec::new();
     crate::ws_runners::reduce(&mut ws, RunnersAct::Sheet(RunnerSheet::Agent), &mut out);
@@ -86,6 +89,7 @@ fn what_the_model_said_stays_inside_the_sheet() {
 
 #[test]
 fn the_questions_before_a_removal_have_a_red_button_and_a_cancel() {
+    let _words = crate::l10n::in_english();
     let ws = window();
     let (secret, agent) = (ws.workspace.runners.secrets[0].id.clone(), ws.workspace.runners.agents[0].id.clone());
     let (_, dom) = sheet(&ws, &app(), &RunnerSheet::RemoveSecret { id: secret });
@@ -96,6 +100,7 @@ fn the_questions_before_a_removal_have_a_red_button_and_a_cancel() {
 
 #[test]
 fn the_compute_sheet_has_the_sentence_to_tick_and_the_button_before_and_after() {
+    let _words = crate::l10n::in_english();
     let mut ws = window();
     let runner = first_runner(&ws);
     for understood in [false, true] {
