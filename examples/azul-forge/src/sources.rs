@@ -17,7 +17,7 @@
 use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits, Value};
 
 use crate::drain::{DrainState, Resume};
-use crate::limits::MAX_HOST_LEN;
+use crate::limits::{MAX_HOST_LEN, MAX_PATH_SEGMENTS};
 use crate::ops::{OpsError, PackHasher, FORMAT};
 use crate::store::{AppendReport, ShardRepo, ShardStore, Skipped, StoreError, SOURCES_PREFIX};
 
@@ -47,20 +47,28 @@ fn plain(part: &str) -> bool {
 }
 
 impl SourceKey {
-    /// The ref of this source. A `:` in the host (a port) becomes `_`; an owner or repository
+    /// The ref of this source. A `:` in the host (a port) becomes `_`. An owner or repository
     /// that is no plain ref component (letters, digits, `_`, `.`, `-`) has no ref.
+    ///
+    /// A GitLab owner can be a group inside a group (`group/sub`). Each segment is checked, and
+    /// the `/` between them becomes `+`, which no plain name holds. So `group/sub` + `x` is
+    /// `group+sub/x` and never a folder of the ref `group/sub`: git cannot hold both a ref and a
+    /// folder of that name.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Limit`] for a part that cannot be a ref component.
+    /// [`StoreError::Limit`] for a part that cannot be a ref component, or for an owner with more
+    /// than [`MAX_PATH_SEGMENTS`] segments.
     pub fn ref_name(&self) -> Result<String, StoreError> {
         let host = self.host.to_ascii_lowercase().replace(':', "_");
-        for (what, part) in [
-            ("host", &host),
-            ("owner", &self.owner),
-            ("repo", &self.repo),
+        let segments: Vec<&str> = self.owner.split('/').collect();
+        let owner_ok = segments.len() <= MAX_PATH_SEGMENTS && segments.iter().all(|s| plain(s));
+        for (what, ok) in [
+            ("host", plain(&host)),
+            ("owner", owner_ok),
+            ("repo", plain(&self.repo)),
         ] {
-            if !plain(part) {
+            if !ok {
                 return Err(StoreError::Limit(format!(
                     "the {what} of a source is no plain name"
                 )));
@@ -68,7 +76,8 @@ impl SourceKey {
         }
         Ok(format!(
             "{SOURCES_PREFIX}{host}/{}/{}",
-            self.owner, self.repo
+            segments.join("+"),
+            self.repo
         ))
     }
 }
@@ -254,3 +263,7 @@ impl<R: ShardRepo> ShardStore<R> {
 #[cfg(test)]
 #[path = "sources_test.rs"]
 mod sources_test;
+
+#[cfg(test)]
+#[path = "sources_nested_test.rs"]
+mod sources_nested_test;
