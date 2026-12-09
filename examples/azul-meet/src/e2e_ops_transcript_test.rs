@@ -53,6 +53,7 @@ fn allowing_lets_the_others_transcribe_this_voice_and_the_banner_says_so() {
 
 #[test]
 fn the_setting_lets_the_others_in_every_room_and_no_question_is_asked() {
+    let _words = crate::l10n::in_english();
     let mut s = call();
     transcribe::set_setting(&mut s, true);
     assert!(s.transcription.consent().me());
@@ -121,5 +122,5 @@ fn notes_of_a_room_that_is_not_there_are_not_started() {
     // No data tree and no inputs: the run says so and no thread is needed.
     s.notes.end("release-night", Text::default(), Vec::new());
     assert!(!s.notes.busy());
-    assert!(s.chats.get("release-night").is_none());
+    assert!(!s.chats.contains_key("release-night"));
 }

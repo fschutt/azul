@@ -743,7 +743,7 @@ pub(crate) fn view(s: &MeetState) -> View {
     View {
         shown: in_call,
         on: tr.wants(),
-        banner: if in_call { banner(&names, tr.wants()) } else { String::new() },
+        banner: if in_call && (tr.consent().any() || tr.wants()) { banner(&names, tr.wants()) } else { String::new() },
         problem: match tr.phase() {
             Phase::Unavailable(_) => t("azmeet-transcribe-no-recognizer"),
             _ => String::new(),

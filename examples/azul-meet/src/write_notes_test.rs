@@ -90,10 +90,13 @@ fn a_run_that_keeps_no_files_shows_the_notes_and_says_they_are_not_kept() {
 }
 
 #[test]
-fn a_meeting_id_that_is_no_folder_name_writes_no_file() {
+fn a_meeting_id_that_is_no_folder_name_is_made_into_one_and_the_file_stays_in_the_meet_folder() {
     let _words = crate::l10n::in_english();
     let done = finished("../outside", Ok(output("# Title\n")), true);
-    assert_eq!(done.file, None, "the key of the file is the data tree's rule, not the room's wish");
+    let (key, _) = done.file.expect("a file to write");
+    assert!(key.starts_with("meet/") && key.ends_with("/notes.md"), "{key}");
+    assert!(!key.contains(".."), "{key}");
+    assert_eq!(key.split('/').count(), 3, "one folder under meet/, nothing above it: {key}");
 }
 
 #[test]
@@ -184,4 +187,37 @@ fn the_thread_leaves_the_work_when_the_flag_is_set_and_a_stopped_run_writes_noth
     assert_eq!(done.file, None, "the notes an earlier run wrote stay as they are");
     assert!(done.excerpt.is_empty());
     assert_eq!(t_text(&done.status), "The notes were stopped because a call began. Write them again after the call.");
+}
+
+/// A generator that always fails, to see that the notes still come out.
+struct Failing;
+
+impl azul_localai::ask::Generator for Failing {
+    fn version(&self) -> &str {
+        "failing@1"
+    }
+
+    fn generate(
+        &mut self,
+        _system: &str,
+        _user: &str,
+        _limits: &azul_localai::ask::GenLimits,
+        _cancel: &dyn Fn() -> bool,
+        _on_text: &mut dyn FnMut(&str) -> azul_localai::ask::Flow,
+    ) -> Result<azul_localai::ask::Generated, azul_localai::ask::AiError> {
+        Err(azul_localai::ask::AiError::Backend("no runtime".to_string()))
+    }
+}
+
+#[test]
+fn a_device_without_a_generator_gets_the_key_sentences_and_one_with_a_generator_is_asked_first() {
+    let _words = crate::l10n::in_english();
+    assert!(matches!(writer(None), Writer::KeySentences));
+    let mut failing = Failing;
+    assert!(matches!(writer(Some(&mut failing)), Writer::Model(_)));
+    let plain = compose_with("Release night", TRANSCRIPT, None, None, &|| false).expect("notes");
+    let mut failing = Failing;
+    let fallen_back = compose_with("Release night", TRANSCRIPT, None, Some(&mut failing), &|| false).expect("notes");
+    assert_eq!(plain.markdown, fallen_back.markdown, "a model that fails leaves the key sentences");
+    assert!(plain.markdown.contains(&t("ai-summary-footer-extractive")), "{}", plain.markdown);
 }

@@ -20,7 +20,7 @@ use std::{
 
 use azul::task::{ThreadReceiveMsg, ThreadWriteBackMsg};
 use azul_appkit::l10n::Voice;
-use azul_localai::limits::Limits;
+use azul_localai::{ask::Generator, limits::Limits};
 use azul_storage::{Drive, LocalDrive};
 
 use super::*;
@@ -207,11 +207,34 @@ pub(crate) fn compose(title: &str, transcript: &str, chat: Option<&str>) -> Resu
 ///
 /// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
 pub(crate) fn compose_until(title: &str, transcript: &str, chat: Option<&str>, stop: &dyn Fn() -> bool) -> Result<Output, Failure> {
+    compose_with(title, transcript, chat, None, stop)
+}
+
+/// The writer for the notes: the model when the device has a generator, else the key sentences.
+pub(crate) fn writer(generator: Option<&mut dyn Generator>) -> Writer<'_> {
+    match generator {
+        Some(generator) => Writer::Model(generator),
+        None => Writer::KeySentences,
+    }
+}
+
+/// [`compose_until`] with the device's generator, when it has one. A model that fails gives the key sentences (`notes::write`).
+///
+/// # Errors
+///
+/// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
+pub(crate) fn compose_with(
+    title: &str,
+    transcript: &str,
+    chat: Option<&str>,
+    generator: Option<&mut dyn Generator>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Output, Failure> {
     // The key sentences take a moment and read no flag; a model's steps would. The flag is read before and after.
     if stop() {
         return Err(Failure::Stopped);
     }
-    let written = notes::write(title, transcript, chat, Writer::KeySentences, &Limits::DEFAULT, stop, &mut |_| {});
+    let written = notes::write(title, transcript, chat, writer(generator), &Limits::DEFAULT, stop, &mut |_| {});
     if stop() {
         return Err(Failure::Stopped);
     }
