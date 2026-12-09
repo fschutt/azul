@@ -1169,6 +1169,8 @@ mod an_assistive_technology_never_sees_a_stale_tree;
 mod the_accessibility_tree_speaks_the_apps_language;
 #[path = "the_engines_own_words_name_its_controls.rs"]
 mod the_engines_own_words_name_its_controls;
+#[path = "the_sidebar_family_names_its_controls_in_the_windows_language.rs"]
+mod the_sidebar_family_names_its_controls_in_the_windows_language;
 #[path = "the_accessibility_tree_has_one_unit_when_the_density_changes.rs"]
 mod the_accessibility_tree_has_one_unit_when_the_density_changes;
 #[path = "a_screen_reader_announces_a_controls_declared_name.rs"]

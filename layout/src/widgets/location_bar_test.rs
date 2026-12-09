@@ -182,7 +182,7 @@ fn the_pen_is_a_named_button_that_starts_the_edit() {
     let pen = first(&dom, LOCATION_PEN_CLASS).expect("a pen");
     let a11y = pen.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::PushButton);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("Edit the location"));
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-locbar-edit"));
     assert_eq!(click_report(pen), Some((LocationEventKind::EditStarted, 0)));
 }
 
@@ -194,7 +194,7 @@ fn a_more_button_beside_the_pen_holds_file_s_old_items_and_only_reports_the_clic
     let more = first(&dom, LOCATION_MORE_CLASS).expect("a more button");
     let a11y = more.root.get_accessibility_info().expect("an a11y info");
     assert_eq!(a11y.role, AccessibilityRole::PushButton);
-    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("More"));
+    assert_eq!(a11y.accessibility_name.as_ref().map(|n| n.as_str()), Some("azul-locbar-more"));
     assert_eq!(click_report(more), Some((LocationEventKind::MoreClicked, 0)));
     // it stands after the pen, in the name's line
     let line = first(&dom, LOCATION_NAME_ROW_CLASS).expect("the name's line");
