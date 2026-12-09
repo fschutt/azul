@@ -6,6 +6,7 @@
 //! * [`fetch`]: how bytes arrive (a seam); [`transport_fetch`] is the real one, windows of `Range` requests through azul-storage's transport.
 //! * [`limits`]: what is capped, and the note that says so.
 //! * [`page`]: the model of the "On-device AI" settings page (rows, buttons, sizes, the two settings).
+//! * [`remote`], [`remote_settings`]: providers the person brings a key for (OpenAI-compatible, Anthropic, Gemini) behind the same traits, and the settings that pick one per use.
 //! * [`sample`]: fake model files (holes of the right size) for pictures and scenario runs, what an app's `--sample` puts in its models folder.
 //! * [`kev`]: the layout of a yes/no question for the Kev classifier and how its answer is read.
 //! * [`ask`]: the traits a runtime implements ([`ask::Classifier`], [`ask::Generator`]) and [`ask::Resident`], a model that is
@@ -25,6 +26,8 @@ pub mod fetch;
 pub mod kev;
 pub mod limits;
 pub mod page;
+pub mod remote;
+pub mod remote_settings;
 pub mod sample;
 pub mod sorter;
 pub mod store;
