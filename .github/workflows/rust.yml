@@ -2814,7 +2814,10 @@ jobs:
 
       - name: Run coverage analysis
         if: always()
-        run: python3 scripts/analyze_coverage.py coverage.txt | tee coverage_analysis.txt
+        # pipefail: the exit code of analyze_coverage.py (no coverage.txt, no data) must not be hidden by tee.
+        run: |
+          set -o pipefail
+          python3 scripts/analyze_coverage.py coverage.txt | tee coverage_analysis.txt
 
       - name: Upload coverage HTML report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
