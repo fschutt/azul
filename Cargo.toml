@@ -78,6 +78,7 @@ members = [
     "examples/azul-setup", # AzSetup: a fake AzOffice installer (the wizard pages, the settings dialog, the standard dialogs), the headless E2E
     "examples/azul-workspace", # AzWorkspace: the Azlin apps' first-run wizard and update manager (manifests, rollout cohort, revert, the apps' update banner)
     "examples/azul-workspace-core", # azul-workspace-core: what Azlin Workspace does for a company without azul types (DNS lookups, Domain Connect, SSH keys and connections, the Stalwart install, the admin data)
+    "examples/azul-workspace-signer", # azul-workspace-signer: the signing service for the Domain Connect links of Azlin Workspace (RS256, allow-list of our three templates), the return page and the logo
     "examples/azul-workspace-testbeds", # azul-workspace-testbeds: simulators for the Workspace tests, written from public documentation (DNS server, Domain Connect providers, the Cloudflare API)
     "examples/azul-notes", # AzNotes: notes as Markdown files (notes/<notebook>/<uuid>.md), notebooks, tags, rich-text editor
     "examples/azul-videocut", # AzVideoCut: Premiere-like editor on TimelineShell (Mp4Demuxer/VideoDecoder, CPU compositor, VideoEncoder/Mp4Muxer export)

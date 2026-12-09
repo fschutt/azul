@@ -1,0 +1,37 @@
+[package]
+name = "azul-workspace-signer"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The signing service of Azlin Workspace for Domain Connect: it signs the
+    apply link of our three templates with an RSA key that never leaves the
+    server, serves the logo and the return page, and checks the public key
+    records. The same code runs in production and, with a throw-away key, in
+    the local test stack. No libazul.
+"""
+publish = false
+
+[dependencies]
+# One source of truth for the templates, the return address and how a link is encoded.
+azul-workspace-core = { path = "../azul-workspace-core" }
+# RS256 is what Domain Connect providers verify. The signing code is in one module (`rs256`).
+rsa = "0.9.10"
+# `oid`: the RSA padding needs the OID of the digest.
+sha2 = { version = "0.10", features = ["oid"] }
+base64 = "0.22"
+serde_json = "1"
+getrandom = "0.2"
+
+[dev-dependencies]
+# The answer types the app reads, for the tests of the routes.
+azul-storage = { path = "../azul-storage" }
+
+[lib]
+name = "azworkspace_signer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azworkspace-signer"
+path = "src/main.rs"
