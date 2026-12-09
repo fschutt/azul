@@ -11,7 +11,8 @@ on this machine). Ada's debug port is --debug-port, Ben's the next one.
     1. Ada starts a channel (the New conversation form) and reads its invite link (`azchat_link`); the stand-in lists her chat-only
        ticket on the rendezvous of the room, signed by her device;
     2. Ben pastes the link into Join by link; both devices connect (`AZCHAT_PEER_CONNECTED`, `peers` of `azchat_state` is 1);
-    3. Ada writes: Ben's list shows it and his log has `AZCHAT_PEER_RECORDS`; Ben answers and Ada sees it;
+    3. Ada writes: Ben's list shows it and his log has `AZCHAT_PEER_TOOK` (a record taken in from the connection; it shows when the
+       room key is there, which can be a moment later); Ben answers and Ada sees it the same way;
     4. the stand-in holds no message: nothing could have come through it;
     5. Ben's app stops; Ada writes again; Ben's app starts again on the same data folder and identity file: the two connect again
        and Ben's list shows the message he missed (it came from Ada's device when they met: the list of records each holds);
@@ -151,10 +152,12 @@ def body(args, logs, out):
         # 3. Ada writes, Ben answers.
         send(ada, "hello from Ada")
         ben.until("Ben: Ada's message", lambda: shown(ben, "hello from Ada"))
-        if not ben.printed("AZCHAT_PEER_RECORDS"):
-            raise Failure("Ben's log has no AZCHAT_PEER_RECORDS: the message did not come over the connection")
+        if not ben.printed("AZCHAT_PEER_TOOK"):
+            raise Failure("Ben's log has no AZCHAT_PEER_TOOK: the message did not come over the connection")
         send(ben, "hello from Ben")
         ada.until("Ada: Ben's message", lambda: shown(ada, "hello from Ben"))
+        if not ada.printed("AZCHAT_PEER_TOOK"):
+            raise Failure("Ada's log has no AZCHAT_PEER_TOOK: the message did not come over the connection")
         log("both messages arrived over the connection")
 
         # 4. The service holds no message.
@@ -181,8 +184,8 @@ def body(args, logs, out):
         for app in (ada, ben):
             app.stop()
         server.shutdown()
-        for name in ("ada", "ben", "ben-again"):
-            for suffix in (".stdout", ".stderr"):
+        for name in ("ada", "ben", "ben-again", "standin"):
+            for suffix in (".stdout", ".stderr", ".jsonl"):
                 path = os.path.join(logs, name + suffix)
                 if os.path.exists(path):
                     shutil.copy(path, out)
