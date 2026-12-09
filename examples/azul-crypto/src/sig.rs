@@ -104,6 +104,57 @@ impl VerifyKeys {
     }
 }
 
+impl VerifyKeys {
+    /// The public keys one after the other, in the suite's order: the bundle a roster record
+    /// carries. [`VerifyKeys::from_bytes`] reads it back. The sizes come from the suite.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.parts.iter().map(|p| p.public.len()).sum());
+        for part in &self.parts {
+            out.extend_from_slice(&part.public);
+        }
+        out
+    }
+
+    /// Splits a bundle of [`VerifyKeys::to_bytes`] under `suite`. The key bytes are not checked
+    /// to be points; a verification with a key that is none fails.
+    ///
+    /// # Errors
+    ///
+    /// `UnknownSuite`, `Unsupported`, `Malformed("sig-public-length")` when the length is not the
+    /// sum of the suite's components.
+    pub fn from_bytes(suite: SuiteId, bytes: &[u8]) -> Result<VerifyKeys, CryptoError> {
+        let s = signing_suite(suite)?;
+        let mut rest = bytes;
+        let mut parts = Vec::with_capacity(s.sig.len());
+        for component in s.sig {
+            let info = sig_info(component.alg).ok_or(CryptoError::UnknownAlg(component.alg.0))?;
+            let (head, tail) = rest.split_at_checked(info.public_len).ok_or(CryptoError::Malformed("sig-public-length"))?;
+            parts.push(VerifyKey { alg: component.alg, ver: component.ver, public: head.to_vec() });
+            rest = tail;
+        }
+        if !rest.is_empty() {
+            return Err(CryptoError::Malformed("sig-public-length"));
+        }
+        Ok(VerifyKeys { suite, parts })
+    }
+}
+
+/// The bytes of a public key bundle under `suite` (the sizes of its components added): 2,624
+/// for suite 3. A caller that stores or limits a bundle takes the number from here.
+///
+/// # Errors
+///
+/// `UnknownSuite`, `Unsupported`.
+pub fn sig_public_len(suite: SuiteId) -> Result<usize, CryptoError> {
+    let s = signing_suite(suite)?;
+    let mut total = 0usize;
+    for component in s.sig {
+        total += sig_info(component.alg).ok_or(CryptoError::UnknownAlg(component.alg.0))?.public_len;
+    }
+    Ok(total)
+}
+
 /// Resolves a key id to a public key (a team's member table, the forge's accepted keys).
 pub trait KeyDirectory {
     fn key(&self, id: &KeyId) -> Option<VerifyKey>;
@@ -617,3 +668,7 @@ fn slh_key(seed: &[u8]) -> Result<slh_dsa::SigningKey<slh_dsa::Shake256s>, Crypt
 #[cfg(test)]
 #[path = "sig_test.rs"]
 mod sig_test;
+
+#[cfg(test)]
+#[path = "sig_bundle_test.rs"]
+mod sig_bundle_test;

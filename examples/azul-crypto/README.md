@@ -61,6 +61,13 @@ come from `kem::kem_public_len` and `kem::kem_secret_len`, never from a number a
 `compat` holds the one reader of the Azlin member wrap, file version 1 (X25519 and XChaCha20-Poly1305).
 The format is fixed by files that exist. It is read, and it is never written again by a program.
 
+`compat` also holds a few small pieces for the AzMeet version 1 reader and for the meeting
+service. `Ed25519Pair::sign` and `ed25519_verify_strict` make and check a bare Ed25519 signature,
+which the meeting service checks as access control (Cloudflare WebCrypto has no ML-DSA).
+`sha256` is for a body hash that the service recomputes. `hkdf_sha256` is the key derivation of
+the AzMeet identity and invite keys of version 1. The `X25519*` types open a version 1 room key.
+New formats use `kdf`, `sig` and `seal_to`.
+
 Suite 5 is byte-compatible with what `azlin-drop` 0.1 wrote first. Its labels and its layout are
 the specification of the mail-to-drive lane. A second implementation of that specification
 (written out step by step with the crates directly) is a test in `src/seal_test.rs`.
@@ -121,6 +128,10 @@ Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dale
 * The Azlin member wrap, file version 1: two files made by the program that wrote the format, kept
   as constants in `src/compat_member_wrap_test.rs`. They are test keys, thrown away. The reader
   `compat::open_azlin_member_wrap_v1` has to open them for as long as a bucket holds such a file.
+* Ed25519: RFC 8032 section 7.1, test 1 (the signature of the empty message), in
+  `src/compat_ed25519_hkdf_test.rs`. HKDF-SHA-256: RFC 5869, test case 1. X25519: RFC 7748
+  section 6.1. The same file checks that the strict verifier refuses a key of small order and a
+  malleable signature.
 
 Signing with ML-DSA and SLH-DSA is hedged (32 fresh random bytes), so the signing output has no
 fixed answer. Those are tested by verification, by size and by round trip.
