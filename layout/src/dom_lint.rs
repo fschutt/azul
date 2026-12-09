@@ -2304,3 +2304,7 @@ fn shape_finding(
         && !has_readable_text_label(styled_dom, node_id);
     anonymous.then_some(ShapeFinding::Anonymous)
 }
+
+#[cfg(test)]
+#[path = "dom_lint_test.rs"]
+mod dom_lint_test;
