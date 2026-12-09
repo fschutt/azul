@@ -206,6 +206,8 @@ pub(crate) struct MailApp {
     /// The app kit (azul-appkit): settings.json, the data root, the settings page, the shortcut
     /// table.
     pub(crate) kit: RefAny,
+    /// The On-device AI page's state (azul-appkit `ai_page`): the models, their downloads, the two settings.
+    pub(crate) ai: RefAny,
     /// The screen `--screen` asked for.
     pub(crate) screen: Screen,
     pub(crate) accounts: Vec<Account>,
@@ -565,9 +567,17 @@ impl MailApp {
                 .unwrap_or_default();
             settings
         };
+        let ai = {
+            let mut handle = kit.clone();
+            let models = handle
+                .downcast_ref::<kit::Kit>()
+                .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
+            azul_appkit::ai_page::AiPanel::new(&kit, models)
+        };
         let mut app = MailApp {
             root,
             kit,
+            ai,
             screen,
             accounts,
             current: None,

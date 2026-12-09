@@ -492,9 +492,10 @@ extern "C" fn on_about_closed(mut data: RefAny, _info: CallbackInfo, _state: Mod
     .unwrap_or(Update::DoNothing)
 }
 
-/// File > Options' own category ("Mail", before the kit's Appearance, Data, Shortcuts, About):
-/// the View tab's switches as check boxes, as Outlook's Options dialog has its Mail page. The
-/// page is in a window of its own (`ui_options.rs`).
+/// File > Options' own categories ("Mail" and "On-device AI", before the kit's Appearance, Data,
+/// Shortcuts, About): the View tab's switches as check boxes, as Outlook's Options dialog has its
+/// Mail page, and the models that sort the mail (azul-appkit's `ai_page`). The page is in a window
+/// of its own (`ui_options.rs`).
 pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::AppSection> {
     let check = |label: &str, on: bool, action: Action, id: AzString| {
         azul_appkit::ui::row(
@@ -507,6 +508,11 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 .dom()
                 .with_id(id),
         )
+    };
+    let ai = azul_appkit::ui::AppSection {
+        category: 1,
+        title: String::from("azmail-category-on-device-ai"),
+        content: azul_appkit::ai_page::content(&s.ai),
     };
     vec![azul_appkit::ui::AppSection {
         category: 0,
@@ -532,7 +538,7 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
-    }]
+    }, ai]
 }
 
 /// A check box of File > Options' Mail page: the View tab's action of the same name - the main

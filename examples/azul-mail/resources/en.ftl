@@ -107,6 +107,7 @@ azmail-message-list = Message list
 azmail-about-summary = Your mail as plain files: every folder of your IMAP account synced to this computer, read in the Outlook 2010 layout, written in azul's rich-text editor and sent directly or through an SMTP server. Part of the Azlin apps, built with azul.
 azmail-about-credits = Built with
 azmail-category-mail = Mail
+azmail-category-on-device-ai = On-device AI
 azmail-newest-on-top = Newest on top
 azmail-option-plain-text = Read as plain text
 azmail-option-note = The View tab's switches; AzMail remembers them. The accounts are under File > Info.

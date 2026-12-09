@@ -107,6 +107,7 @@ azmail-message-list = Nachrichtenliste
 azmail-about-summary = Deine E-Mails als einfache Dateien: Jeder Ordner deines IMAP-Kontos wird mit diesem Computer synchronisiert, im Layout von Outlook 2010 gelesen, im Rich-Text-Editor von azul geschrieben und direkt oder über einen SMTP-Server gesendet. Teil der Azlin-Apps, gebaut mit azul.
 azmail-about-credits = Gebaut mit
 azmail-category-mail = E-Mail
+azmail-category-on-device-ai = KI auf diesem Gerät
 azmail-newest-on-top = Neueste oben
 azmail-option-plain-text = Als Nur-Text lesen
 azmail-option-note = Die Schalter der Registerkarte „Ansicht“; AzMail merkt sie sich. Die Konten stehen unter Datei > Informationen.

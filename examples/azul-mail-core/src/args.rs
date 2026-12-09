@@ -163,8 +163,9 @@ pub const SHORTCUTS: [Shortcut; 11] = [
 
 /// AzMail's own categories on the kit's settings page (File > Options; before Appearance,
 /// Data, Shortcuts, About): Mail, the View tab's switches (Outlook's Options has its Mail
-/// page). The accounts have their own pages (File > Info).
-pub const APP_CATEGORIES: [&str; 1] = ["Mail"];
+/// page), and On-device AI, the models that sort the mail (azul-appkit's `ai_page`). The
+/// accounts have their own pages (File > Info).
+pub const APP_CATEGORIES: [&str; 2] = ["Mail", "On-device AI"];
 
 /// The screen AzMail opens on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
