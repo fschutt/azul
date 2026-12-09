@@ -1,4 +1,4 @@
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{sample, ConnectPath, NewServer, ServerRole, Workspace},
     dns_records::State,
     ssh::HostKey,
@@ -138,7 +138,7 @@ fn a_link_is_made_for_the_automatic_case_and_not_for_the_others() {
     let services = Services::sample();
     let ws = discovered(CASE_CONNECT, services.clone());
     let found = ws.domain_view_of(CASE_CONNECT).and_then(|v| v.discovery.clone()).expect("what was found");
-    let spec = MailSpec { domain: CASE_CONNECT.to_string(), server_ip: Some("203.0.113.10".to_string()), dkim: Vec::new(), dmarc: azul_workspace_core::dns_records::DmarcPolicy::None };
+    let spec = MailSpec { domain: CASE_CONNECT.to_string(), server_ip: Some("203.0.113.10".to_string()), dkim: Vec::new(), dmarc: azworkspace_core::dns_records::DmarcPolicy::None };
     match run(WsJob::ApplyLink { domain: CASE_CONNECT.to_string(), discovery: Box::new(found), spec, services }, &Limits::default()) {
         WsResult::ApplyLink { result: Ok(url), .. } => assert!(url.starts_with("https://"), "{url}"),
         other => panic!("a link was expected, not {other:?}"),
@@ -299,7 +299,7 @@ fn a_step_that_began_is_running_and_one_that_ended_is_saved() {
     let next = apply(&mut ws, WsResult::InstallStep { server: id.clone(), step: StepId::Download, status: StepStatus::Running });
     assert!(!next.save);
     assert_eq!(ws.workspace.server(&id).expect("the server").install.status(StepId::Download), &StepStatus::Running);
-    let next = apply(&mut ws, WsResult::InstallStep { server: id.clone(), step: StepId::Download, status: StepStatus::Done(azul_workspace_core::stalwart_plan::StepState::Changed) });
+    let next = apply(&mut ws, WsResult::InstallStep { server: id.clone(), step: StepId::Download, status: StepStatus::Done(azworkspace_core::stalwart_plan::StepState::Changed) });
     assert!(next.save);
 }
 
@@ -307,7 +307,7 @@ fn a_step_that_began_is_running_and_one_that_ended_is_saved() {
 fn an_install_that_stopped_keeps_what_the_steps_came_to_and_says_why() {
     let (mut ws, id) = server_with_key();
     let mut install = Install::default();
-    install.set(StepId::Download, StepStatus::Done(azul_workspace_core::stalwart_plan::StepState::Changed));
+    install.set(StepId::Download, StepStatus::Done(azworkspace_core::stalwart_plan::StepState::Changed));
     install.set(StepId::Service, StepStatus::Failed(Words::new("azworkspace-ssh-timeout").arg("host", "203.0.113.10")));
     let next = apply(
         &mut ws,
@@ -322,7 +322,7 @@ fn an_install_that_stopped_keeps_what_the_steps_came_to_and_says_why() {
 
 #[test]
 fn a_look_at_the_install_becomes_the_rows_of_the_health_page_one_per_server() {
-    use azul_workspace_core::{drift::RowState, stalwart_plan::{CheckReport, CheckState}};
+    use azworkspace_core::{drift::RowState, stalwart_plan::{CheckReport, CheckState}};
     let (mut ws, id) = server_with_key();
     let reports = vec![
         (StepId::Download, Ok(CheckReport { state: Some(CheckState::Unchanged), drift: Vec::new(), missing: Vec::new() })),
@@ -345,7 +345,7 @@ fn a_look_at_the_install_becomes_the_rows_of_the_health_page_one_per_server() {
 #[test]
 fn a_step_done_again_is_looked_at_again_and_one_that_failed_says_why() {
     let (mut ws, id) = server_with_key();
-    let ok = apply(&mut ws, WsResult::StepApplied { server: id.clone(), step: StepId::Service, result: Ok(StepStatus::Done(azul_workspace_core::stalwart_plan::StepState::Changed)) });
+    let ok = apply(&mut ws, WsResult::StepApplied { server: id.clone(), step: StepId::Service, result: Ok(StepStatus::Done(azworkspace_core::stalwart_plan::StepState::Changed)) });
     assert!(ok.save);
     assert_eq!(ok.jobs.iter().map(WsJob::name).collect::<Vec<_>>(), vec!["look-install"]);
     let bad = apply(&mut ws, WsResult::StepApplied { server: id.clone(), step: StepId::Service, result: Err(Words::new("azworkspace-ssh-timeout").arg("host", "x")) });

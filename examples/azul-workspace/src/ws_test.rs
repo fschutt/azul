@@ -1,5 +1,5 @@
 use azul::widgets::SidebarState;
-use azul_workspace_core::admin_model::{sample, Workspace};
+use azworkspace_core::admin_model::{sample, Workspace};
 
 use super::*;
 
@@ -17,11 +17,11 @@ fn a_new_workspace_opens_on_the_first_setup_and_a_finished_one_on_the_frame() {
 fn a_workspace_with_servers_and_domains_but_not_finished_is_not_thrown_back_to_the_start() {
     let mut workspace = sample();
     workspace.onboarding.finished = false;
-    workspace.onboarding.furthest = azul_workspace_core::admin_model::Page::Install;
-    workspace.onboarding.page = azul_workspace_core::admin_model::Page::Install;
+    workspace.onboarding.furthest = azworkspace_core::admin_model::Page::Install;
+    workspace.onboarding.page = azworkspace_core::admin_model::Page::Install;
     let ws = window_on(workspace);
     assert!(ws.onboarding_open);
-    assert_eq!(ws.workspace.onboarding.resume_page(), Some(azul_workspace_core::admin_model::Page::Install));
+    assert_eq!(ws.workspace.onboarding.resume_page(), Some(azworkspace_core::admin_model::Page::Install));
 }
 
 #[test]

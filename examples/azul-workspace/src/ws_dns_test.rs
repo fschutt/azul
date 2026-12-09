@@ -1,8 +1,8 @@
-use azul_workspace_core::{admin_model::sample, checks::Level, dns_records::{Need, State}};
+use azworkspace_core::{admin_model::sample, checks::Level, dns_records::{Need, State}};
 
 use super::*;
 
-fn records() -> Vec<azul_workspace_core::dns_records::Expected> {
+fn records() -> Vec<azworkspace_core::dns_records::Expected> {
     sample().domains[0].records.clone()
 }
 

@@ -680,8 +680,8 @@ pub fn start() {
     let mut ws = if sample {
         ws::Ws::with(
             ws_e2e::scratch(),
-            azul_workspace_core::admin_model::sample(),
-            azul_workspace_core::limits::Limits::default(),
+            azworkspace_core::admin_model::sample(),
+            azworkspace_core::limits::Limits::default(),
             ws::Services::sample(),
             None,
         )
@@ -689,7 +689,7 @@ pub fn start() {
         ws::Ws::open(places.azlin_dir.clone(), ws::Services::real())
     };
     ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
-    let started_before = azul_workspace_core::admin_model::path_in(&places.azlin_dir).exists();
+    let started_before = azworkspace_core::admin_model::path_in(&places.azlin_dir).exists();
     let screen = match args.screen.as_deref() {
         Some("workspace") => Screen::Workspace,
         Some("wizard") => Screen::Wizard,

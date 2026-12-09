@@ -7,7 +7,7 @@ use azul_appkit::{l10n::t, pieces};
 
 use crate::{
     storage,
-    ws_look::{card, heading, muted, page, plain},
+    ws_look::{card, heading, muted, frame_page, plain},
     ws_nav::View,
     Manager,
 };
@@ -22,7 +22,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
 }
 
 fn page_of(id: &str, children: Vec<Dom>) -> Dom {
-    page(id, children)
+    frame_page(id, children)
 }
 
 /// What the workspace talks to: this computer, the servers of the company, the provider's page,
@@ -31,7 +31,7 @@ fn services(m: &Manager) -> Dom {
     let ws = &m.ws;
     let servers = ws.workspace.servers.len();
     let domains = ws.workspace.domains.len();
-    page(
+    frame_page(
         "workspace-page-services",
         vec![
             heading(&t("azworkspace-services-title")),
@@ -52,7 +52,7 @@ fn services(m: &Manager) -> Dom {
 
 /// The language is the system's (or the one `--language` names): the page says so.
 fn language() -> Dom {
-    page(
+    frame_page(
         "workspace-page-language",
         vec![heading(&t("azworkspace-language-title")), plain(&t("azworkspace-language-note"))],
     )

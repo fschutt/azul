@@ -11,7 +11,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{Chapter, Goal, Page},
     checks::Level,
 };

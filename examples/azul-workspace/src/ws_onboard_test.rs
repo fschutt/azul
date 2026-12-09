@@ -1,4 +1,4 @@
-use azul_workspace_core::admin_model::{Chapter, Page};
+use azworkspace_core::admin_model::{Chapter, Page};
 
 use super::*;
 

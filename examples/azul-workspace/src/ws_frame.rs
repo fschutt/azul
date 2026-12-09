@@ -38,7 +38,7 @@ use azul_appkit::{
     pieces,
     shell::{clear_of_bars, dress_ribbon, window_draws_under_the_bars, Shell, Strip},
 };
-use azul_workspace_core::checks::Level;
+use azworkspace_core::checks::Level;
 
 use crate::{
     ws::Ws,

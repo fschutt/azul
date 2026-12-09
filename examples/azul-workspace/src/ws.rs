@@ -9,7 +9,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use azul_storage::transport::Transport;
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{self, Workspace},
     dns::{DnsLookup, MicroDns},
     dns_records::Expected,
@@ -250,7 +250,7 @@ pub(crate) enum Sheet {
 pub(crate) struct DriftLook {
     pub(crate) server: String,
     pub(crate) at: u64,
-    pub(crate) rows: Vec<azul_workspace_core::drift::Row>,
+    pub(crate) rows: Vec<azworkspace_core::drift::Row>,
     /// Why the look could not be made.
     pub(crate) failed: Option<Words>,
 }

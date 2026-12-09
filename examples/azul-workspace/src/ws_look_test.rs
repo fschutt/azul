@@ -1,4 +1,4 @@
-use azul_workspace_core::words::Words;
+use azworkspace_core::words::Words;
 
 use super::*;
 use crate::has_id;
@@ -29,5 +29,5 @@ fn a_code_block_has_one_box_per_line_and_its_id() {
 
 #[test]
 fn a_page_has_its_id() {
-    assert!(has_id(&page("a-page", vec![heading("Title")]), "a-page"));
+    assert!(has_id(&frame_page("a-page", vec![heading("Title")]), "a-page"));
 }

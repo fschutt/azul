@@ -5,7 +5,7 @@
 //! (the owner's reading of "sidebar plus content", brief section 8.2). Pages, Runners and People
 //! come after the release: they have no row.
 
-use azul_workspace_core::checks::Level;
+use azworkspace_core::checks::Level;
 
 /// A section of the window: one row of the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

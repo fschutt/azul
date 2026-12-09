@@ -1,4 +1,4 @@
-use azul_workspace_core::admin_model::{Page, Workspace};
+use azworkspace_core::admin_model::{Page, Workspace};
 
 use super::*;
 

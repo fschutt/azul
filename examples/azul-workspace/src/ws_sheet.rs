@@ -69,7 +69,7 @@ fn connect_sheet(ws: &Ws, app: &RefAny, domain: &str, url: &str) -> Dom {
     pieces::column(
         "gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;",
         vec![
-            heading(&crate::ws_look::say(&azul_workspace_core::words::Words::new("azworkspace-connect-title").arg("provider", provider))),
+            heading(&crate::ws_look::say(&azworkspace_core::words::Words::new("azworkspace-connect-title").arg("provider", provider))),
             muted(&t("azworkspace-connect-note")),
             page,
             controls(vec![

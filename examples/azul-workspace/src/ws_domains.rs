@@ -15,14 +15,14 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_workspace_core::checks::Level;
+use azworkspace_core::checks::Level;
 
 use crate::{
     ws::{Ask, DomainView, Lines, Ws},
     ws_actions::{current_domain, Act},
     ws_dns::{self, Row},
     ws_lines::{Line, Place},
-    ws_look::{self, button, card, code, code_block, controls, dot, field, heading, icon_button, idle_button, muted, page, plain, pressable, primary},
+    ws_look::{self, button, card, code, code_block, controls, dot, field, heading, icon_button, idle_button, muted, frame_page, plain, pressable, primary},
     ws_nav::Section,
     ws::Field,
     Manager,
@@ -76,7 +76,7 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         );
     }
     children.push(add_card(ws, app));
-    page("workspace-page-domains", children)
+    frame_page("workspace-page-domains", children)
 }
 
 /// The card that adds a domain: one field, one button.
@@ -111,8 +111,8 @@ pub(crate) fn ago(at: u64) -> String {
 /// The names page of the open domain.
 fn names(m: &Manager, app: &RefAny) -> Dom {
     match current_domain(&m.ws) {
-        Some(domain) => page("workspace-page-names", names_of(m, app, &domain)),
-        None => page(
+        Some(domain) => frame_page("workspace-page-names", names_of(m, app, &domain)),
+        None => frame_page(
             "workspace-page-names",
             vec![muted(&t("azworkspace-domains-none")), button(app, "azworkspace-names-back", "workspace-names-back", Act::BackToDomains)],
         ),
@@ -153,7 +153,7 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
 }
 
 /// The card over the lines: who keeps the names, and how the lines get in.
-fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azul_workspace_core::dns_records::Expected]) -> Dom {
+fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core::dns_records::Expected]) -> Dom {
     let domain = view.name.as_str();
     let provider = view.discovery.as_ref().and_then(|d| d.provider_name());
     let mut children = Vec::new();
@@ -214,7 +214,7 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azul_workspace_co
         }
         if let Some(words) = &view.failed {
             children.push(muted(&ws_look::say(words)));
-        } else if let (Some(_), azul_workspace_core::domain_connect::Route::Checklist { why }) = (&view.discovery, view.route()) {
+        } else if let (Some(_), azworkspace_core::domain_connect::Route::Checklist { why }) = (&view.discovery, view.route()) {
             children.push(muted(&ws_look::say(&why)));
         }
         let mut row = Vec::new();
@@ -272,7 +272,7 @@ fn check_button(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
 }
 
 /// The table: one row per line, with its state in words and a Copy.
-fn table(ws: &Ws, app: &RefAny, domain: &str, records: &[azul_workspace_core::dns_records::Expected]) -> Dom {
+fn table(ws: &Ws, app: &RefAny, domain: &str, records: &[azworkspace_core::dns_records::Expected]) -> Dom {
     let rows = ws_dns::rows(records);
     let mut children = Vec::new();
     if !ws.phone {
@@ -342,12 +342,12 @@ fn table_row(ws: &Ws, app: &RefAny, domain: &str, index: usize, row: &Row) -> Do
 
 /// A card for every line that holds another value than ours: what it says now, what it should
 /// say, and the new line to copy. Nothing is deleted that we did not write.
-fn wrong_cards(app: &RefAny, domain: &str, records: &[azul_workspace_core::dns_records::Expected]) -> Vec<Dom> {
+fn wrong_cards(app: &RefAny, domain: &str, records: &[azworkspace_core::dns_records::Expected]) -> Vec<Dom> {
     records
         .iter()
         .enumerate()
         .filter_map(|(i, record)| match &record.state {
-            azul_workspace_core::dns_records::State::Wrong(found) => Some((i, record, found)),
+            azworkspace_core::dns_records::State::Wrong(found) => Some((i, record, found)),
             _ => None,
         })
         .map(|(i, record, found)| {

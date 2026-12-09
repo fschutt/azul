@@ -2,7 +2,7 @@
 //! its state in words and its level, and the texts to copy (one row, all rows, the zone file).
 //! Plain functions of the core crate's `Expected`: no widgets, no DNS.
 
-use azul_workspace_core::{
+use azworkspace_core::{
     checks::Level,
     dns_records::{self, Expected, Need, State},
 };

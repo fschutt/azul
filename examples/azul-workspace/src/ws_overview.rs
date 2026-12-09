@@ -6,12 +6,12 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_workspace_core::checks::Level;
+use azworkspace_core::checks::Level;
 
 use crate::{
     ws_actions::Act,
     ws_lines::{self, fix_label, Line, Tile},
-    ws_look::{self, button, card, controls, dot, heading, idle_button, line_row, muted, page, pressable, primary},
+    ws_look::{self, button, card, controls, dot, heading, idle_button, line_row, muted, frame_page, pressable, primary},
     Manager,
 };
 
@@ -56,7 +56,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         let rows: Vec<Dom> = lines.iter().map(|line| look_row(app, line)).collect();
         children.push(pieces::column("gap: 8px;", rows).with_id("workspace-things".into()));
     }
-    page("workspace-page-overview", children)
+    frame_page("workspace-page-overview", children)
 }
 
 /// One tile: a short fact about a section and its worst state; it opens the section.

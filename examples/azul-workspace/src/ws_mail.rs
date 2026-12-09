@@ -9,7 +9,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{Mailbox, Role},
     checks::Level,
 };
@@ -18,7 +18,7 @@ use crate::{
     ws::Field,
     ws_actions::Act,
     ws_lines::{self, mail_state, setup_steps, Line, MailState, Place, StepState},
-    ws_look::{self, button, card, code, controls, dot, field, grey_dot, heading, line_row, muted, page, plain, primary},
+    ws_look::{self, button, card, code, controls, dot, field, grey_dot, heading, line_row, muted, frame_page, plain, primary},
     ws_nav::{Section, View},
     Manager,
 };
@@ -92,7 +92,7 @@ fn mailboxes(m: &Manager, app: &RefAny) -> Dom {
             ]),
         ],
     ));
-    page("workspace-page-mailboxes", children)
+    frame_page("workspace-page-mailboxes", children)
 }
 
 /// Where a step is done.
@@ -136,7 +136,7 @@ fn setup(m: &Manager, app: &RefAny) -> Dom {
     }
     children.push(pieces::column("gap: 8px;", rows));
     children.push(plain(&t("azworkspace-setup-note")));
-    page("workspace-page-setup", children)
+    frame_page("workspace-page-setup", children)
 }
 
 /// Every line of the mail server and of the names.
@@ -153,7 +153,7 @@ fn health(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     }
     let mut children = vec![pieces::column("gap: 8px;", rows)];
     children.extend(on_the_server(m, app));
-    page("workspace-page-health", children)
+    frame_page("workspace-page-health", children)
 }
 
 /// How long ago a look at a server was, in words.
@@ -194,8 +194,8 @@ fn on_the_server(m: &Manager, app: &RefAny) -> Vec<Dom> {
 }
 
 /// One step of the install as the server shows it.
-fn drift_row(app: &RefAny, server: &str, i: usize, row: &azul_workspace_core::drift::Row) -> Dom {
-    use azul_workspace_core::drift::{Action, RowState};
+fn drift_row(app: &RefAny, server: &str, i: usize, row: &azworkspace_core::drift::Row) -> Dom {
+    use azworkspace_core::drift::{Action, RowState};
     let (level, state) = match &row.state {
         RowState::Done => (Level::Ok, t("azworkspace-health-state-done")),
         RowState::Kept => (Level::Ok, t("azworkspace-health-state-kept")),

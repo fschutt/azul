@@ -3,7 +3,7 @@
 //! Overview, the state of the mail setup. Plain functions of the saved workspace: nothing here
 //! asks a server or DNS, so every answer is the last one found.
 
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{Domain, Mailbox, Server, ServerRole, StepStatus, Workspace},
     checks::{Fix, Level},
     dns_records::{Need, State},
@@ -253,7 +253,7 @@ pub(crate) fn mail_state(workspace: &Workspace) -> MailState {
         .domains
         .iter()
         .filter(|d| d.mail_server.as_deref() == Some(server.id.as_str()))
-        .all(|d| !d.records.is_empty() && azul_workspace_core::dns_records::required_ready(&d.records));
+        .all(|d| !d.records.is_empty() && azworkspace_core::dns_records::required_ready(&d.records));
     if !names_ready || workspace.domains.is_empty() {
         return MailState::SettingUp;
     }
@@ -291,7 +291,7 @@ pub(crate) fn setup_steps(workspace: &Workspace) -> Vec<SetupStep> {
         && workspace
             .domains
             .iter()
-            .any(|d| !d.records.is_empty() && azul_workspace_core::dns_records::required_ready(&d.records));
+            .any(|d| !d.records.is_empty() && azworkspace_core::dns_records::required_ready(&d.records));
     // looked at, and no complaint about the certificate
     let certificate = names
         && server.is_some_and(|s| s.checked_at > 0 && !s.checks.iter().any(|c| c.id == "certificate" && c.level != Level::Ok));

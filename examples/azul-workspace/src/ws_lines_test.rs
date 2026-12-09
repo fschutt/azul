@@ -1,4 +1,4 @@
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{sample, Mailbox, StepStatus},
     checks::{Check, Fix, Level},
     dns_records::State,

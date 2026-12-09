@@ -21,7 +21,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_workspace_core::{checks::Level, words::Words};
+use azworkspace_core::{checks::Level, words::Words};
 
 use crate::{
     ws::Field,
@@ -84,7 +84,7 @@ pub(crate) fn grey_dot() -> Dom {
 
 /// A page: a column that scrolls, with room round it.
 #[must_use]
-pub(crate) fn page(id: &str, children: Vec<Dom>) -> Dom {
+pub(crate) fn frame_page(id: &str, children: Vec<Dom>) -> Dom {
     pieces::column(
         "flex-grow: 1; min-height: 0px; min-width: 0px; overflow-y: auto; padding: 12px 16px 24px 16px; gap: 14px; box-sizing: border-box;",
         children,

@@ -3,7 +3,7 @@
 //! stopped at are `Onboarding` of the core crate, saved with the workspace; this file has the
 //! words and the transient state.
 
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{Chapter, Page},
     words::Words,
 };

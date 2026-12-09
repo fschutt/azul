@@ -1,4 +1,4 @@
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{sample, NewServer, ServerRole, Workspace},
     limits::Limits,
 };
@@ -168,7 +168,7 @@ fn a_server_cannot_be_added_without_a_key_nor_with_a_bad_port() {
     let effects = reduce(&mut ws, Act::SubmitServer);
     assert!(effects.is_empty());
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-server-needs-key"));
-    ws.pending_key = Some(azul_workspace_core::ssh_keys::KeyRef {
+    ws.pending_key = Some(azworkspace_core::ssh_keys::KeyRef {
         label: "mail".to_string(),
         path: "/keys/mail.key".to_string(),
         algorithm: "ssh-ed25519".to_string(),
@@ -187,7 +187,7 @@ fn a_server_with_a_key_is_added_saved_and_its_host_key_is_read() {
     reduce(&mut ws, Act::AddServerSheet);
     ws.drafts.server_name = "Mail".to_string();
     ws.drafts.server_host = "203.0.113.20".to_string();
-    ws.pending_key = Some(azul_workspace_core::ssh_keys::KeyRef {
+    ws.pending_key = Some(azworkspace_core::ssh_keys::KeyRef {
         label: "mail".to_string(),
         path: "/keys/mail.key".to_string(),
         algorithm: "ssh-ed25519".to_string(),
@@ -212,7 +212,7 @@ fn refusing_the_host_key_takes_the_server_out_again() {
     ws.sheet = Sheet::HostKey {
         host,
         port: 22,
-        key: azul_workspace_core::ssh::HostKey { line: String::new(), algorithm: "ssh-ed25519".to_string(), fingerprint: "SHA256:x".to_string() },
+        key: azworkspace_core::ssh::HostKey { line: String::new(), algorithm: "ssh-ed25519".to_string(), fingerprint: "SHA256:x".to_string() },
         changed: false,
     };
     let effects = reduce(&mut ws, Act::RefuseHostKey);
@@ -228,7 +228,7 @@ fn a_changed_host_key_cannot_be_confirmed() {
     ws.sheet = Sheet::HostKey {
         host,
         port: 22,
-        key: azul_workspace_core::ssh::HostKey { line: String::new(), algorithm: "ssh-ed25519".to_string(), fingerprint: "SHA256:x".to_string() },
+        key: azworkspace_core::ssh::HostKey { line: String::new(), algorithm: "ssh-ed25519".to_string(), fingerprint: "SHA256:x".to_string() },
         changed: true,
     };
     assert!(reduce(&mut ws, Act::ConfirmHostKey).is_empty());
@@ -252,7 +252,7 @@ fn an_empty_pasted_key_is_refused_and_a_full_one_goes_to_a_worker() {
 fn a_fix_for_a_domain_line_opens_the_names_of_that_domain() {
     let mut ws = finished();
     let name = ws.workspace.domains[0].name.clone();
-    ws.workspace.domains[0].records[0].state = azul_workspace_core::dns_records::State::Missing;
+    ws.workspace.domains[0].records[0].state = azworkspace_core::dns_records::State::Missing;
     let line = ws.lines().into_iter().find(|l| l.id.ends_with(":required")).expect("a line for the required records");
     let effects = reduce(&mut ws, Act::Fix(line.id));
     assert_eq!(ws.section, Section::Domains);
@@ -383,7 +383,7 @@ fn the_open_names_page_looks_again_after_half_a_minute_and_a_sample_run_never_do
 
 fn with_confirmed_server() -> Ws {
     let mut ws = finished();
-    ws.workspace.servers[0].key = Some(azul_workspace_core::ssh_keys::KeyRef {
+    ws.workspace.servers[0].key = Some(azworkspace_core::ssh_keys::KeyRef {
         label: "mail".to_string(),
         path: "/keys/mail.key".to_string(),
         algorithm: "ssh-ed25519".to_string(),
@@ -426,18 +426,18 @@ fn keep_it_takes_the_difference_as_the_wanted_state_and_saves() {
     let id = ws.workspace.servers[0].id.clone();
     let reports = vec![(
         StepId::Service,
-        Ok(azul_workspace_core::stalwart_plan::CheckReport {
-            state: Some(azul_workspace_core::stalwart_plan::CheckState::Drift),
+        Ok(azworkspace_core::stalwart_plan::CheckReport {
+            state: Some(azworkspace_core::stalwart_plan::CheckState::Drift),
             drift: vec!["unit:/etc/systemd/system/stalwart.service".to_string()],
             missing: Vec::new(),
         }),
     )];
-    let rows = azul_workspace_core::drift::drift_view(&reports, &ws.workspace.servers[0].install);
-    assert_eq!(rows[0].state, azul_workspace_core::drift::RowState::Differs);
+    let rows = azworkspace_core::drift::drift_view(&reports, &ws.workspace.servers[0].install);
+    assert_eq!(rows[0].state, azworkspace_core::drift::RowState::Differs);
     ws.drift.push(crate::ws::DriftLook { server: id.clone(), at: 1, rows, failed: None });
     let effects = reduce(&mut ws, Act::KeepStep(id.clone(), StepId::Service));
     assert!(effects.contains(&Effect::Save));
-    assert_eq!(ws.drift[0].rows[0].state, azul_workspace_core::drift::RowState::Kept);
+    assert_eq!(ws.drift[0].rows[0].state, azworkspace_core::drift::RowState::Kept);
     assert!(!ws.workspace.servers[0].install.accepted_for(StepId::Service).is_empty());
 }
 

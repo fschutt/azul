@@ -1,4 +1,4 @@
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::sample,
     dns_records::{verify, State},
     domain_connect::{apply_url, discover, ApplyRequest, Route, Service, TemplateState},
@@ -7,7 +7,7 @@ use azul_workspace_core::{
 
 use super::*;
 
-fn found(domain: &str) -> azul_workspace_core::domain_connect::Discovery {
+fn found(domain: &str) -> azworkspace_core::domain_connect::Discovery {
     discover(&discovery_dns(), &SampleHttp, domain, Service::MailStalwart, &Limits::default()).expect("the sample DNS answers")
 }
 

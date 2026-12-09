@@ -12,7 +12,7 @@ use azul_appkit::{
     l10n::{t, t_args, Arg},
     pieces,
 };
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{Server, ServerRole, StepStatus},
     checks::Level,
     stalwart_plan::StepId,
@@ -22,7 +22,7 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::Act,
     ws_lines::Line,
-    ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, page, plain, pressable, primary},
+    ws_look::{self, area, button, card, code, controls, dot, field, heading, idle_button, line_row, muted, frame_page, plain, pressable, primary},
     ws_nav::View,
     Manager,
 };
@@ -83,7 +83,7 @@ fn list(ws: &Ws, app: &RefAny, lines: &[Line]) -> Dom {
             children.push(detail(ws, app, server, lines));
         }
     }
-    page("workspace-page-servers", children)
+    frame_page("workspace-page-servers", children)
 }
 
 /// One server: how it stands in one row; it opens its detail.
@@ -235,7 +235,7 @@ fn keys(ws: &Ws, app: &RefAny) -> Dom {
         }
         children.push(card(&format!("workspace-key-{}", server.id), rows));
     }
-    page("workspace-page-keys", children)
+    frame_page("workspace-page-keys", children)
 }
 
 // ---- the log ----
@@ -249,7 +249,7 @@ fn activity(ws: &Ws) -> Dom {
     for (i, entry) in ws.activity.iter().enumerate() {
         children.push(line_row(&format!("workspace-activity-{i}"), Level::Ok, &ago(entry.at), &ws_look::say(&entry.words), Vec::new()));
     }
-    page("workspace-page-activity", children)
+    frame_page("workspace-page-activity", children)
 }
 
 // ---- the sheets ----

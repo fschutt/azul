@@ -13,7 +13,7 @@
 //! A scene never writes to the user's folder: it works in a folder of its own.
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{self, Goal, Mailbox, Onboarding, Page, StepStatus, Workspace},
     checks::{Check, Fix, Level},
     dns_records::{self, State},
@@ -413,7 +413,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
                 (StepId::Firewall, Err(Words::new("azworkspace-ssh-timeout").arg("host", "203.0.113.7"))),
             ];
             let install = ws.workspace.servers.first().map(|s| s.install.clone()).unwrap_or_default();
-            ws.drift.push(DriftLook { server, at: azul_appkit::update::unix_now(), rows: azul_workspace_core::drift::drift_view(&reports, &install), failed: None });
+            ws.drift.push(DriftLook { server, at: azul_appkit::update::unix_now(), rows: azworkspace_core::drift::drift_view(&reports, &install), failed: None });
             ws.open_section(Section::Mail);
             ws.tab = 2;
         }

@@ -4,7 +4,7 @@
 //! without a window; [`run`] is the thin part that carries the effects out.
 
 use azul::prelude::*;
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{Goal, Page},
     checks::Fix,
     dns_records::MailSpec,
@@ -225,12 +225,12 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
         ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
         return;
     };
-    let new = azul_workspace_core::admin_model::NewServer {
+    let new = azworkspace_core::admin_model::NewServer {
         name: ws.drafts.server_name.clone(),
         host: ws.drafts.server_host.clone(),
         port,
         user: ws.drafts.server_user.clone(),
-        roles: vec![azul_workspace_core::admin_model::ServerRole::Mail],
+        roles: vec![azworkspace_core::admin_model::ServerRole::Mail],
     };
     match ws.workspace.add_server(new, &ws.limits) {
         Ok(added) => {
@@ -280,7 +280,7 @@ fn look_at(ws: &mut Ws, domain: &str, out: &mut Vec<Effect>) {
 }
 
 /// The text of the lines of a domain for a copy button.
-fn lines_of(ws: &Ws, domain: &str) -> Vec<azul_workspace_core::dns_records::Expected> {
+fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expected> {
     ws.workspace.domain(domain).map(|d| d.records.clone()).unwrap_or_default()
 }
 
@@ -511,13 +511,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::KeepStep(id, step) => {
             let row = ws.drift.iter().find(|l| l.server == id).and_then(|l| l.rows.iter().find(|r| r.step == step).cloned());
             if let (Some(row), Some(server)) = (row, ws.workspace.server_mut(&id)) {
-                azul_workspace_core::drift::keep(&mut server.install, &row);
+                azworkspace_core::drift::keep(&mut server.install, &row);
                 out.push(Effect::Save);
             }
             if let Some(look) = ws.drift.iter_mut().find(|l| l.server == id) {
                 if let Some(row) = look.rows.iter_mut().find(|r| r.step == step) {
-                    row.state = azul_workspace_core::drift::RowState::Kept;
-                    row.actions = vec![azul_workspace_core::drift::Action::CheckAgain];
+                    row.state = azworkspace_core::drift::RowState::Kept;
+                    row.actions = vec![azworkspace_core::drift::Action::CheckAgain];
                 }
             }
         }
@@ -532,9 +532,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 .unwrap_or_default();
             let (name, local) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
             let role = if ws.workspace.people.is_empty() {
-                azul_workspace_core::admin_model::Role::Owner
+                azworkspace_core::admin_model::Role::Owner
             } else {
-                azul_workspace_core::admin_model::Role::Member
+                azworkspace_core::admin_model::Role::Member
             };
             match ws.workspace.add_person(&name, &local, &domain, role, &ws.limits) {
                 Ok(added) => {
@@ -568,7 +568,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
 pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
     if let Some(mut m) = app.downcast_mut::<Manager>() {
         let max = if *field == Field::KeyText { m.ws.limits.key_bytes } else { 2048 };
-        let capped = azul_workspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
+        let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
         m.ws.drafts.set(field, &capped);
         m.ws.field = field.clone();
     }

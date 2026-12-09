@@ -13,7 +13,7 @@
 //! "The signing service cannot be reached" is not a domain but a [`SampleSigner`] that fails.
 
 use azul_storage::transport::{HttpCall, HttpReply, Transport};
-use azul_workspace_core::{
+use azworkspace_core::{
     dns::{Kind, StaticDns},
     dns_records::Expected,
     domain_connect::{Signed, UrlSigner},
@@ -110,7 +110,7 @@ impl SshTransport for SampleSsh {
         })
     }
 
-    fn run(&self, target: &Target, _script: &str, _timeout: Duration) -> Outcome<azul_workspace_core::ssh::Output> {
+    fn run(&self, target: &Target, _script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
     }
 }

@@ -15,7 +15,7 @@ use azul::{
     prelude::*,
     task::{Thread, ThreadId, ThreadReceiveMsg, ThreadReceiver, ThreadSender, ThreadWriteBackMsg},
 };
-use azul_workspace_core::{
+use azworkspace_core::{
     admin_model::{self, ConnectPath, Install, StepStatus, Workspace},
     checks::{Check, Level},
     dns::Kind,

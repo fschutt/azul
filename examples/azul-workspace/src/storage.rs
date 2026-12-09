@@ -150,7 +150,7 @@ fn keep(app: &RefAny, info: &mut CallbackInfo, which: Field, text: &str) -> Upda
     }
     m.storage = answer.clone();
     // the first setup keeps the same answer in the workspace
-    m.ws.workspace.onboarding.storage = azul_workspace_core::admin_model::StorageAnswer {
+    m.ws.workspace.onboarding.storage = azworkspace_core::admin_model::StorageAnswer {
         skipped: false,
         server: answer.server.clone().unwrap_or_default(),
         drive: answer.team_drive.clone().unwrap_or_default(),
