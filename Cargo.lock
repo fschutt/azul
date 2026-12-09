@@ -1296,6 +1296,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "azdrive-cli"
+version = "0.1.0"
+dependencies = [
+ "azlin-drop",
+ "azul-storage",
+ "rustls-rustcrypto-azul",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "azlin-cbor"
 version = "0.1.0"
 dependencies = [
