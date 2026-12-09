@@ -12,7 +12,10 @@ use azul_storage::{
 use crate::{
     error::CloudError,
     ops,
-    sync::session::{SyncSession, SyncSetup},
+    sync::{
+        drive_store::DriveStore,
+        session::{SyncSession, SyncSetup},
+    },
     token::TokenError,
 };
 
@@ -34,13 +37,27 @@ fn pair(device: &str) -> Pair {
     Pair { _root: root, folder, remote, session }
 }
 
+/// The pair over a plain drive: the sync engine's own layout (an index and the contents), the
+/// session of a drive that is not encrypted.
+fn plain_pair(device: &str) -> Pair {
+    let root = TempDir::new("kit-ops");
+    let folder = root.path().join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    let remote: Arc<dyn Drive> = Arc::new(LocalDrive::new(root.path().join("remote")));
+    let state = root.path().join("state");
+    fs::create_dir_all(&state).unwrap();
+    let store = Arc::new(DriveStore::new(Arc::clone(&remote)));
+    let session = SyncSession::plain(SyncSetup::new("d_ops", "docs/", &folder), state, device, store);
+    Pair { _root: root, folder, remote, session }
+}
+
 fn remote_files(remote: &Arc<dyn Drive>) -> usize {
     azul_storage::ops::list_all(remote.as_ref(), "").unwrap().len()
 }
 
 #[test]
-fn an_estimate_plans_the_pass_and_changes_nothing() {
-    let pair = pair("laptop");
+fn an_estimate_of_a_plain_drive_plans_the_pass_and_changes_nothing() {
+    let pair = plain_pair("laptop");
     fs::write(pair.folder.join("a.txt"), "one").unwrap();
     fs::write(pair.folder.join("b.txt"), "two two").unwrap();
     let stop = AtomicBool::new(false);
