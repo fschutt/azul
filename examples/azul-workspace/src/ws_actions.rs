@@ -477,6 +477,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     ws.notice = None;
+    let page_before = ws.workspace.onboarding.page;
     match act {
         Act::Open(section) => {
             ws.open_section(section);
@@ -814,6 +815,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.sheet = Sheet::None;
             look_at(ws, &name, &mut out);
         }
+    }
+    // what a quick check said belongs to its page: another page starts without it
+    if ws.workspace.onboarding.page != page_before {
+        ws.onboard.quick = crate::ws_onboard::Quick::Idle;
     }
     out
 }

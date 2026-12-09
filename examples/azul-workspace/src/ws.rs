@@ -476,7 +476,9 @@ impl Ws {
 
     /// The lines to look at now.
     pub(crate) fn lines(&self) -> Vec<Line> {
-        ws_lines::lines(&self.workspace, self.updates_ready)
+        let mut lines = ws_lines::lines(&self.workspace, self.updates_ready);
+        lines.extend(crate::ws_sync::lines(self));
+        lines
     }
 
     /// The view of `domain` (made when it is not there yet).

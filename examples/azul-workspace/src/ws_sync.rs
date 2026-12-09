@@ -42,6 +42,7 @@ use crate::{
     ws::{Services, Ws},
     ws_actions::{work, Act, Effect},
     ws_jobs::{self, Next, WsJob},
+    ws_lines::{Line, Place},
     ws_look::{self, button, card, code, controls, dot, frame_page, grey_dot, heading, idle_button, muted, plain, primary},
     ws_nav::Section,
     Manager,
@@ -441,6 +442,30 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
         }
         SyncAct::AddStorage => ws.open_section(Section::Settings),
     }
+}
+
+/// The lines of the copy program that need a look: its own problem, a mailbox it cannot read, or a
+/// wait for its rules. They stand among the other lines of the window (the Overview, the mark of
+/// Mail), and only once the program has told what it is doing.
+pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
+    if !linked(ws) {
+        return Vec::new();
+    }
+    let Some(server) = crate::ws_lines::mail_server(&ws.workspace) else { return Vec::new() };
+    let Some(Ok(found)) = look_of(ws, &server.id).map(|l| &l.result) else { return Vec::new() };
+    let Program::Running(status) = &found.program else { return Vec::new() };
+    let mut codes: Vec<&str> = Vec::new();
+    let waiting = if status.state == "running" { None } else { status.waiting.as_deref() };
+    for code in waiting.into_iter().chain(status.last_error.as_deref()).chain(status.mailboxes.iter().filter_map(|m| m.last_error.as_deref())) {
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+        .into_iter()
+        .enumerate()
+        .map(|(i, code)| Line { id: format!("sync:{}:{i}", server.id), level: Level::Warn, source: server.name.clone(), words: code_words(code), fix: None, place: Place::Mail })
+        .collect()
 }
 
 /// Whether the tab looks now: it is open, a storage is linked, nothing runs, and the last look is

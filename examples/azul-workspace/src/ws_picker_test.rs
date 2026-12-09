@@ -240,3 +240,15 @@ fn the_page_has_a_tile_for_every_company_of_the_table_and_the_three_plain_lines(
     assert_eq!(choices.len(), 15);
     assert_eq!(choices.last().and_then(presets::Choice::words).map(|w| ws_look::say(&w)).as_deref(), Some("I manage my DNS myself"));
 }
+
+#[test]
+fn what_a_quick_check_said_stays_on_its_page() {
+    use crate::ws_onboard::Quick;
+    let mut ws = window();
+    ws.drafts.domain = "example.org".to_string();
+    press(&mut ws, Act::QuickAddress);
+    assert!(matches!(ws.onboard.quick, Quick::Good(_) | Quick::Problem(_)), "the look said something");
+    press(&mut ws, Act::Next);
+    assert_eq!(ws.workspace.onboarding.page, Page::Server);
+    assert_eq!(ws.onboard.quick, Quick::Idle, "the next page starts without it");
+}

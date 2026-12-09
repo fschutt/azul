@@ -310,3 +310,21 @@ fn add_storage_goes_to_the_settings() {
     assert_eq!(ws.section, Section::Settings);
     assert_eq!(ws.view(), View::Storage);
 }
+
+#[test]
+fn a_problem_of_the_copy_program_is_a_line_among_the_others() {
+    let mut ws = window();
+    press(&mut ws, SyncAct::Look);
+    assert!(lines(&ws).is_empty(), "the sample program has nothing to complain about");
+    let server = ws.workspace.servers[0].id.clone();
+    let mut status = azlin_deliver::status::Status::new(0, 0, 1);
+    status.last_error = Some("storage-down".to_string());
+    ws.sync.looks = vec![SyncLook { server, at: 1, result: Ok(Look { program: Program::Running(Box::new(status)), journal: Vec::new() }) }];
+    let found = lines(&ws);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].words.key, "azworkspace-sync-code-storage-down");
+    assert_eq!(found[0].place, Place::Mail);
+    assert!(ws.lines().iter().any(|line| line.id.starts_with("sync:")), "the window's own list has it");
+    ws.workspace.onboarding.storage = StorageAnswer::default();
+    assert!(lines(&ws).is_empty(), "no storage, no line");
+}
