@@ -3,7 +3,8 @@
 
 For every file of the catalog (by its pinned url): downloads it, checks the size and the SHA-256 that the catalog records as
 the hosting service's (`upstream_sha256`), and computes the SHA-384 that becomes the pin. Prints one line per file and writes
-{upstream_sha256: "33:<sha384 hex>"} to <out.json>. A mismatch of size or SHA-256 is an error: no pin is made for such a file.
+{upstream_sha256: "33:<sha384 hex>"} to <out.json>. A mismatch of size or SHA-256 is an error: no pin is made for such a file. A file whose url is on the reserved `.invalid` domain is
+not published yet and is skipped (its pin was made on the runner that made the file).
 """
 import hashlib, json, re, sys, urllib.request
 
@@ -14,6 +15,9 @@ if not files:
 done, out, bad = {}, {}, 0
 for name, url, size, sha256 in files:
     size = int(size.replace("_", ""))
+    if re.match(r"https://[^/]*\.invalid/", url):
+        print(f"not published yet, nothing to download: {name} ({url})", flush=True)  # the Kev GGUF, ledger row LAI-14
+        continue
     if sha256 in done:
         print(f"same as before: {name}", flush=True)
         continue

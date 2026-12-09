@@ -20,6 +20,8 @@ pub enum Format {
     KevOnnx,
     /// A Qwen3 language model as a GGUF file (4-bit k-quants).
     GgufQwen3,
+    /// Kev-0.6B as a GGUF file: the merged Qwen3 tensors and the pointer head (`kev.head_q`, `kev.head_k`), for the candle runtime.
+    KevGguf,
 }
 
 /// One file of a model.
@@ -121,6 +123,46 @@ pub static KEV_0_6B: ModelSpec = ModelSpec {
             bytes: 2_267,
             pin: "33:95f094d5d06a7d245118051f0c69a0c667867a9e9a5e7d718f692302c540453c4be05ec353327ce09acbf0505a5d3da4",
             upstream_sha256: "40ce1c875acf016ab7742ecdc45d3bad0fe8c51d3ead0ca2263ec5eb4e96f42d",
+        },
+    ],
+};
+
+/// Kev-0.6B as one GGUF file with 4-bit k-quants, for the candle runtime (no ONNX, no C++). Made by `bench/py/kev_convert.py` and
+/// `parity_gen kev-pack` from the published adapter, the same way every time: the file is fixed by its size and its pin.
+///
+/// NOT YET IN [`CATALOG`]: nobody has published the file (ledger row LAI-14, an owner step). The `url` is a placeholder on the reserved
+/// `.invalid` domain, so no download can start by mistake. When the file is published, the `url` is filled, the entry joins
+/// [`CATALOG`] and replaces [`KEV_0_6B`]; its name key is the same, so the settings page needs no new word. The `commit` is the start of
+/// the pin of the file, because there is no repository yet: the folder name changes when the bytes change.
+///
+/// `ram_mb` is the measured peak of the candle runtime, 849 MB, on mails of about 205 tokens with five questions. Not verified on a request
+/// of the largest size the limits allow (1,024 tokens, 32 questions).
+pub static KEV_0_6B_GGUF: ModelSpec = ModelSpec {
+    id: "kev-0.6b-gguf",
+    name_key: "ai-model-kev-0-6b",
+    role: Role::Classifier,
+    format: Format::KevGguf,
+    version: "kev-0.6b-q4k-gguf@b5b1f6eae8e4",
+    params_millions: 600,
+    licence: "Apache-2.0",
+    repo: "placeholder: LAI-14, the Kev GGUF is not published yet",
+    commit: "b5b1f6eae8e4bebffe8c5bcaa064716a09b57370",
+    languages: &["en"],
+    ram_mb: 900,
+    files: &[
+        FileSpec {
+            name: "kev-0.6b-q4k.gguf",
+            url: "https://not-published-yet.invalid/LAI-14/kev-0.6b-q4k.gguf",
+            bytes: 367_899_488,
+            pin: "33:b5b1f6eae8e4bebffe8c5bcaa064716a09b5737069632159172d52da0f5f354c39ba14f8ca8ad15381d47e0b701b8011",
+            upstream_sha256: "2bdfc0005049621179bd71acbf4dd2dedc57e59910ad1a522bdef7b7de23ac15",
+        },
+        FileSpec {
+            name: "tokenizer.json",
+            url: "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca/tokenizer.json",
+            bytes: 11_422_654,
+            pin: "33:6c1729d62ada398f0ede525714a0e34a545ba85676c1b497d4732c72eab895b8f86cef98c81b76b517fa2a3f3e871170",
+            upstream_sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
         },
     ],
 };
