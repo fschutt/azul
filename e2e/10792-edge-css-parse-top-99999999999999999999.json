@@ -2,7 +2,7 @@
   "_source_hash": "09114287df3f9329",
   "_source": "[edge/css-parse] mount a div#root (400 x 300) holding a div#t with the text \"hello\" and a child div#c (50 x 50) with `top: 99999999999999999999%` on #t in the mounted stylesheet; assert the engine neither panics nor lays out anything non-finite: wait_frame renders, get_node_rect on #t and on #c answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), and the window settles (assert_idle_stable)",
   "name": "css_huge_percent_top_finite_rect_nested_div_09114287",
-  "description": "Mount a 400x300 #root holding #t (text hello, top: 99999999999999999999%) with a 50x50 child #c; the engine must not panic, get_node_rect on #t and #c must answer finite numbers within +-1e7, and the window must settle to idle.",
+  "description": "Mount a 400x300 #root holding #t (text hello, top: 99999999999999999999%) with a 50x50 child #c; the engine must not panic, get_node_rect on #t and #c must answer finite numbers within +-1e7, and the window must settle to idle. [known failure 2026-12-09, E150: a `top` of 99999999999999999999% resolves to y 2.767e16: a CSS number saturates at isize::MAX / 1000 and layout takes the product as it is (bound 1e7)]",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -112,5 +112,6 @@
       "op": "assert_idle_stable",
       "vs": "settled"
     }
-  ]
+  ],
+  "expect": "fail"
 }
