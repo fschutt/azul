@@ -37,7 +37,7 @@ use std::{
     time::Duration,
 };
 
-use azul_appkit::azlin_config::Endpoint;
+use azul_appkit_config::azlin_config::Endpoint;
 use azul_storage::{s3::Routed, Ctl, HttpCall, HttpReply, Method, ObjectInfo, S3Config, Transport};
 use serde::{Deserialize, Serialize};
 

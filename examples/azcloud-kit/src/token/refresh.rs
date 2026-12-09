@@ -170,18 +170,18 @@ pub fn ban_fluent_source(lang: crate::user_errors::Lang) -> String {
 /// A ban's reason as a phrase's argument: the default one a word of [`BAN_WORDS`] (said in the
 /// window's language), the token server's own as it is.
 #[must_use]
-pub fn ban_reason_arg(reason: &str) -> azul_appkit::phrase::Arg {
+pub fn ban_reason_arg(reason: &str) -> azul_appkit_config::phrase::Arg {
     if reason == BAN_REASON {
-        azul_appkit::phrase::Arg::word("azlin-ban-reason-terms", BAN_REASON)
+        azul_appkit_config::phrase::Arg::word("azlin-ban-reason-terms", BAN_REASON)
     } else {
-        azul_appkit::phrase::Arg::from(reason)
+        azul_appkit_config::phrase::Arg::from(reason)
     }
 }
 
 /// [`banner_text`] as a phrase of [`BAN_WORDS`].
 #[must_use]
-pub fn banner_phrase(reason: &str, hours: Option<u64>) -> azul_appkit::phrase::Phrase {
-    use azul_appkit::phrase::Phrase;
+pub fn banner_phrase(reason: &str, hours: Option<u64>) -> azul_appkit_config::phrase::Phrase {
+    use azul_appkit_config::phrase::Phrase;
     match hours {
         Some(hours) => Phrase::new("azlin-ban-banner")
             .arg("reason", ban_reason_arg(reason))
@@ -192,8 +192,8 @@ pub fn banner_phrase(reason: &str, hours: Option<u64>) -> azul_appkit::phrase::P
 
 /// [`closed_text`] as a phrase of [`BAN_WORDS`].
 #[must_use]
-pub fn closed_phrase(until: Option<u64>, reason: &str) -> azul_appkit::phrase::Phrase {
-    use azul_appkit::phrase::Phrase;
+pub fn closed_phrase(until: Option<u64>, reason: &str) -> azul_appkit_config::phrase::Phrase {
+    use azul_appkit_config::phrase::Phrase;
     match until {
         Some(until) => {
             let when = azul_storage::time::iso8601(until);
@@ -273,7 +273,7 @@ impl Ban {
     /// [`Ban::banner`] as a phrase of the kit's messages (an app says it in the window's
     /// language).
     #[must_use]
-    pub fn banner_phrase(&self, now: u64) -> azul_appkit::phrase::Phrase {
+    pub fn banner_phrase(&self, now: u64) -> azul_appkit_config::phrase::Phrase {
         if self.is_closed(now) {
             return self.closed_phrase();
         }
@@ -282,7 +282,7 @@ impl Ban {
 
     /// [`Ban::closed_text`] as a phrase of the kit's messages.
     #[must_use]
-    pub fn closed_phrase(&self) -> azul_appkit::phrase::Phrase {
+    pub fn closed_phrase(&self) -> azul_appkit_config::phrase::Phrase {
         closed_phrase(self.until, &self.reason)
     }
 

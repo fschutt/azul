@@ -422,7 +422,7 @@ class SignReleaseScript(unittest.TestCase):
 
     def marker(self):
         """The marker azul-appkit's `anchors::TEST_HOOKS_MARKER` puts in a test build, read from its source."""
-        source = read(os.path.join(REPO, "examples", "azul-appkit", "src", "anchors.rs"))
+        source = read(os.path.join(REPO, "examples", "azul-appkit-config", "src", "anchors.rs"))
         # rustfmt may wrap the line after the `=`: whitespace, newlines included, stands between it and the text
         m = re.search(r'pub const TEST_HOOKS_MARKER: &str =\s*"([^"]+)";', source)
         self.assertIsNotNone(m, "anchors.rs names the marker")
@@ -594,7 +594,7 @@ class SignReleaseScript(unittest.TestCase):
         # Every marker the source can put in a binary has the shared prefix and the name of its feature: a marker
         # spelt another way would pass both scripts.
         for path, const, feature in (
-            ("examples/azul-appkit/src/anchors.rs", "TEST_HOOKS_MARKER", "test-hooks"),
+            ("examples/azul-appkit-config/src/anchors.rs", "TEST_HOOKS_MARKER", "test-hooks"),
             ("core/src/run_mode.rs", "TEST_HOOKS_MARKER", "test-hooks"),
             ("examples/azul-storage/src/azul_keyring.rs", "MEMORY_KEYRING_MARKER", "memory-keyring"),
         ):

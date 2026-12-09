@@ -310,7 +310,7 @@ pub fn azlin_roots(data_root: &Path, azlin_home: &Path) -> Vec<(LocalRoot, &'sta
     let mut home = LocalRoot {
         path: azlin_home.to_path_buf(),
         data_tree: false,
-        json_merge: vec![azul_appkit::azlin_config::CONFIG_FILE.to_string()],
+        json_merge: vec![azul_appkit_config::azlin_config::CONFIG_FILE.to_string()],
         rules: Rules::azlin_home(),
     }
     .with_ignore_file();

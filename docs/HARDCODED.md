@@ -75,9 +75,9 @@ by those agents (listed, not edited here) - **AZCLOUD15** being done in the endp
 
 | file:line | value | what it is | risk | config key | status |
 |---|---|---|---|---|---|
-| azul-appkit/src/azlin_config.rs:44-66; ui.rs:228-240, 555-566 | `~/.azlin/config.json` | shared config path, apart from `--data-dir` / `AZLIN_DATA`; a settings save writes the look back, creating the file | med: a run that isolates only its data root still reads (and writes) the user's real file | `AZLIN_CONFIG=<file>` / `off`; the local profile names its own copy | DESIGN; azul-apps `local/mkprofile.py` |
-| azul-appkit/src/azlin_config.rs (no `endpoints` before) | - | the endpoints section | high: no app could be pointed at the stack through the shared config | `endpoints.{profile,token,s3,meet,relay}` | AZCLOUD15; stand-in reader `shared_endpoint` FIXED 372f1f238, 870c3532b |
-| azul-appkit/src/data.rs:17-37 | `<user data dir>/Azlin` (`./Azlin` without one) | data root of every kit app | low (AzCalendar, AzTasks, AzMail, AzDrive keep other folders: section 9) | `--data-dir`, `AZLIN_DATA` | DESIGN |
+| azul-appkit-config/src/azlin_config.rs:44-66; ui.rs:228-240, 555-566 | `~/.azlin/config.json` | shared config path, apart from `--data-dir` / `AZLIN_DATA`; a settings save writes the look back, creating the file | med: a run that isolates only its data root still reads (and writes) the user's real file | `AZLIN_CONFIG=<file>` / `off`; the local profile names its own copy | DESIGN; azul-apps `local/mkprofile.py` |
+| azul-appkit-config/src/azlin_config.rs (no `endpoints` before) | - | the endpoints section | high: no app could be pointed at the stack through the shared config | `endpoints.{profile,token,s3,meet,relay}` | AZCLOUD15; stand-in reader `shared_endpoint` FIXED 372f1f238, 870c3532b |
+| azul-appkit-config/src/data.rs:17-37 | `<user data dir>/Azlin` (`./Azlin` without one) | data root of every kit app | low (AzCalendar, AzTasks, AzMail, AzDrive keep other folders: section 9) | `--data-dir`, `AZLIN_DATA` | DESIGN |
 | azul-appkit/src/ui.rs:205 | `LocalDrive::new(&data_root)` | the data tree is a local folder; no S3-backed data root yet | low: the :9000 balancer cannot hold the data tree yet | `endpoints.s3` + a bucket | OPEN (the S3 drive is AzDrive's / AZCLOUD15's) |
 
 ## 2. AzMeet (examples/azul-meet) - AZMEET15
