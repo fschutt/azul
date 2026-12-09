@@ -624,8 +624,9 @@ slug = "mail"
 name = "Azlin Mail"
 # The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
-# 903609 bytes measured in run 48363947795 (the budget was 950000), before the phone page of On-device AI was added.
-app_bytes = 1150000
+# 816314 bytes of the eight scenes measured in run 48386443355 (the two On-device AI scenes are gone: the Options window of
+# AzMail is not photographed by the runner).
+app_bytes = 950000
 
 [[app.scene]]
 platform = "mobile"
@@ -640,16 +641,6 @@ key = "attachment"
 alt = "A message with an attached invoice, open under the list."
 steps = [
   { op = "click", text = "Invoice 2026-11" },
-]
-
-[[app.scene]]
-platform = "mobile"
-name = "On-device AI"
-key = "ai"
-alt = "The Options page On-device AI on a phone, with the models in rows and the warning under the writers that need more memory than the phone has."
-args = ["--screen", "options", "--category", "On-device AI"]
-steps = [
-  { op = "wait", ms = 2000, real = true },
 ]
 
 [[app.scene]]
@@ -725,23 +716,8 @@ steps = [
   { op = "key_up", key = "Return" },
 ]
 
-# The On-device AI page of the Options window: the sample puts fake model files into the models folder (kev-0.6b installed,
-# qwen3-0.6b half way, two not downloaded). A scene never downloads: in a sample run the buttons start no job.
-[[app.scene]]
-platform = "desktop"
-name = "On-device AI"
-key = "ai"
-alt = "The Options page On-device AI with the models in rows, each with its size and state, and the five sorting rules."
-args = ["--screen", "options", "--category", "On-device AI"]
-# The Options window is a window of its own on a desktop: on a phone display it has no second surface and shows inside the window.
-# It opens after the main window is up, so the scene waits for it.
-preset = "pixel8"
-crop_top = 48
-crop_bottom = 24
-steps = [
-  { op = "wait", ms = 2000, real = true },
-]
-
+# The On-device AI page of AzMail is in File > Options, a window of its own that the headless runner does not photograph (run
+# 48386443355: both scenes showed the inbox). AzMeet shows the same page inside its window (the scenes of AzMeet below).
 # ---------------------------------------------------------------------------------------------------
 # AzMeet keeps its device key in a file of the run: a runner has no system keyring, and the app says so on every screen.
 # The word {service} in the arguments is the address of a stand-in meetings service that the run starts, so the start
