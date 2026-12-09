@@ -276,8 +276,9 @@ class Service:
         return out
 
     def members_of(self, room):
-        live = [self.member_json(d, r) for d, r in sorted(room.members.items()) if r["state"] != "left"]
-        left = [self.member_json(d, r) for d, r in sorted(room.members.items()) if r["state"] == "left"]
+        # the Worker's order: by the time the device joined, then by device (the left ones by the time they left)
+        live = [self.member_json(d, r) for d, r in sorted(room.members.items(), key=lambda kv: (kv[1]["joined"], kv[0])) if r["state"] != "left"]
+        left = [self.member_json(d, r) for d, r in sorted(room.members.items(), key=lambda kv: (kv[1].get("left") or 0, kv[0])) if r["state"] == "left"]
         return live, left
 
     def list_members(self, key):
