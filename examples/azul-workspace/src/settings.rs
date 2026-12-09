@@ -257,6 +257,13 @@ pub(crate) fn screen(m: &Manager, app: &RefAny) -> Dom {
 
 /// Opens the settings.
 pub(crate) fn open(m: &mut Manager) {
+    if m.screen == Screen::Workspace {
+        // In the frame the update settings are a tab of Updates.
+        m.ws.open_section(crate::ws_nav::Section::Updates);
+        m.ws.tab = 1;
+        m.notice.clear();
+        return;
+    }
     m.screen = Screen::Settings;
     m.notice.clear();
     println!("AZWORKSPACE_SCREEN settings");
@@ -266,6 +273,11 @@ extern "C" fn on_back(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
+    if m.screen == Screen::Workspace {
+        m.ws.tab = 0;
+        m.notice.clear();
+        return Update::RefreshDom;
+    }
     m.screen = Screen::Apps;
     m.notice.clear();
     println!("AZWORKSPACE_SCREEN apps");

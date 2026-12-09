@@ -404,3 +404,360 @@ azworkspace-cf-answer-unreadable = Die Antwort von Cloudflare konnte nicht geles
 azworkspace-cf-too-many = Die Zone hat mehr als { $max } Einträge. So viele liest die App nicht.
 azworkspace-cf-no-zone = Die Domain { $domain } ist nicht im Cloudflare-Konto dieses Tokens.
 azworkspace-cf-zone-pending = Die Domain { $domain } ist bei Cloudflare noch nicht aktiv ({ $status }). Ändern Sie zuerst ihre Name-Server.
+
+
+## The window of the workspace: sections and views
+azworkspace-section-overview = Übersicht
+azworkspace-section-servers = Server
+azworkspace-section-domains = Domains
+azworkspace-section-mail = Mail
+azworkspace-section-updates = Updates
+azworkspace-section-settings = Einstellungen
+azworkspace-sections = Bereiche
+azworkspace-view-overview = Übersicht
+azworkspace-view-servers = Server
+azworkspace-view-keys = Schlüssel
+azworkspace-view-activity = Verlauf
+azworkspace-view-domains = Domains
+azworkspace-view-names = Einträge
+azworkspace-view-mailboxes = Postfächer
+azworkspace-view-setup = Einrichten
+azworkspace-view-health = Zustand
+azworkspace-view-apps = Apps
+azworkspace-view-channel = Kanal
+azworkspace-view-storage = Speicher
+azworkspace-view-services = Dienste
+azworkspace-view-language = Sprache
+azworkspace-sheet = Blatt
+azworkspace-sheet-grip = Ziehen, um die Größe des Blatts zu ändern
+azworkspace-dismiss = Ausblenden
+azworkspace-close = Schließen
+azworkspace-cancel = Abbrechen
+azworkspace-look = Ansehen
+azworkspace-check-now = Jetzt prüfen
+azworkspace-level-ok = In Ordnung
+azworkspace-level-warn = Braucht einen Blick
+azworkspace-level-fail = Braucht eine Änderung
+azworkspace-busy-who = Es wird gefragt, wer Ihre Namen verwaltet
+azworkspace-busy-names = Ihre Einträge werden aus dem Internet gelesen
+azworkspace-busy-link = Der Link zu Ihrem Anbieter wird gemacht
+azworkspace-busy-save = Eine Datei wird gespeichert
+azworkspace-busy-key = Der Schlüssel wird vorbereitet
+azworkspace-busy-server = Der Server wird angesehen
+azworkspace-busy-pin = Der Code des Servers wird gemerkt
+azworkspace-ago-seconds = { $count ->
+    [one] vor einer Sekunde
+   *[other] vor { $count } Sekunden
+}
+azworkspace-ago-minutes = { $count ->
+    [one] vor einer Minute
+   *[other] vor { $count } Minuten
+}
+azworkspace-ago-hours = { $count ->
+    [one] vor einer Stunde
+   *[other] vor { $count } Stunden
+}
+
+## The status line and the Overview
+azworkspace-status-label = Zum Ansehen
+azworkspace-status-fine = Alles in Ordnung
+azworkspace-status-look = { $count ->
+    [one] Eine Sache braucht einen Blick
+   *[other] { $count } Sachen brauchen einen Blick
+}
+azworkspace-overview-fine = Alles in Ordnung.
+azworkspace-overview-look = { $count ->
+    [one] Eine Sache braucht einen Blick.
+   *[other] { $count } Sachen brauchen einen Blick.
+}
+azworkspace-overview-checked = Die Server wurden angesehen. Mit „Jetzt prüfen“ sehen Sie noch einmal nach.
+azworkspace-overview-not-checked = Noch nichts wurde angesehen. Drücken Sie „Jetzt prüfen“.
+azworkspace-overview-things = Das sollten Sie ansehen
+azworkspace-overview-nothing = Es gibt nichts anzusehen.
+azworkspace-health-note = Eine Prüfung läuft, wenn Sie „Jetzt prüfen“ drücken.
+azworkspace-tile-servers = { $count ->
+    [0] Noch kein Server
+    [one] Ein Server
+   *[other] { $count } Server
+}
+azworkspace-tile-domains = { $count ->
+    [0] Noch keine Domain
+    [one] Eine Domain
+   *[other] { $count } Domains
+}
+azworkspace-tile-mail-not-set = Noch nicht eingerichtet
+azworkspace-tile-mail-setting-up = Wird eingerichtet
+azworkspace-tile-mail-works = { $count ->
+    [one] Funktioniert, eine Person
+   *[other] Funktioniert, { $count } Personen
+}
+azworkspace-tile-mail-trouble = Braucht eine Änderung
+azworkspace-tile-updates = { $count ->
+    [one] Ein Update wartet
+   *[other] { $count } Updates warten
+}
+azworkspace-tile-updates-none = Auf dem neuesten Stand
+azworkspace-mail-state-not-set = Mail ist noch nicht eingerichtet.
+azworkspace-mail-state-setting-up = Mail wird eingerichtet.
+azworkspace-mail-state-works = Mail funktioniert.
+azworkspace-mail-state-trouble = Mail braucht eine Änderung.
+azworkspace-line-no-mail-server = Die Einträge haben noch keinen Mailserver, auf den sie zeigen.
+azworkspace-line-install-open = Das Mailprogramm ist noch nicht auf dem Server.
+azworkspace-line-dns-missing = { $count ->
+    [one] Ein Eintrag fehlt oder ist falsch.
+   *[other] { $count } Einträge fehlen oder sind falsch.
+}
+azworkspace-line-dns-waiting = { $count ->
+    [one] Ein Eintrag ist noch nicht zu sehen. Das Internet braucht ein paar Minuten.
+   *[other] { $count } Einträge sind noch nicht zu sehen. Das Internet braucht ein paar Minuten.
+}
+azworkspace-line-dns-advised = { $count ->
+    [one] Ein weiterer Eintrag wird empfohlen.
+   *[other] { $count } weitere Einträge werden empfohlen.
+}
+azworkspace-line-mailbox-open = Das Postfach von { $address } ist noch nicht angelegt.
+azworkspace-line-updates = { $count ->
+    [one] Eine App hat ein Update.
+   *[other] { $count } Apps haben ein Update.
+}
+azworkspace-fix-restart = Neu starten
+azworkspace-fix-open-ports = Zugänge öffnen
+azworkspace-fix-add-lines = Einträge hinzufügen
+azworkspace-fix-certificate = Zertifikat holen
+azworkspace-fix-install-again = Noch einmal einrichten
+
+## Domains and their names
+azworkspace-domains-none = Noch keine Domain. Fügen Sie die Webadresse Ihrer Mails hinzu.
+azworkspace-domain-add-title = Domain hinzufügen
+azworkspace-domain-add-note = Es ist der Teil nach dem @ in Ihrer Mailadresse.
+azworkspace-domain-field = Webadresse
+azworkspace-domain-placeholder = beispiel.de
+azworkspace-domain-add = Hinzufügen
+azworkspace-domain-at = Namen liegen bei { $provider }
+azworkspace-domain-no-provider = Noch nicht gefragt, wer die Namen verwaltet
+azworkspace-domain-fine = Alle Einträge sind da
+azworkspace-domain-look = { $count ->
+    [one] Ein Eintrag zum Ansehen
+   *[other] { $count } Einträge zum Ansehen
+}
+azworkspace-names-back = Zurück zu den Domains
+azworkspace-names-no-lines = Die Einträge kommen, sobald ein Mailserver gewählt ist. Fügen Sie zuerst einen Server hinzu.
+azworkspace-names-add-server = Server hinzufügen
+azworkspace-who-title = Ihre Namen liegen bei { $provider }
+azworkspace-who-found = { $provider } kann die Einträge für Sie hinzufügen. Sie melden sich dort an und drücken auf „Genehmigen“.
+azworkspace-who-at = Ihre Namen liegen bei { $provider }.
+azworkspace-who-again = Noch einmal fragen
+azworkspace-connect-button = Weiter zu { $provider }
+azworkspace-connect-title = { $provider }
+azworkspace-connect-note = Sie melden sich bei Ihrem Anbieter an, nicht hier. Wir sehen Ihr Passwort nie.
+azworkspace-connect-done = Ich habe sie hinzugefügt
+azworkspace-connect-browser = Stattdessen im Browser öffnen
+azworkspace-checklist-title = Fügen Sie diese Einträge bei Ihrem Anbieter hinzu
+azworkspace-checklist-lead = Wir können das bei Ihrem Anbieter noch nicht für Sie einrichten. Das müssen Sie hinzufügen.
+azworkspace-col-name = Name
+azworkspace-col-type = Art
+azworkspace-col-should = Soll sein
+azworkspace-col-state = Zustand
+azworkspace-row-ok = Gefunden
+azworkspace-row-waiting = Wartet
+azworkspace-row-missing = Fehlt
+azworkspace-row-optional = Optional
+azworkspace-row-change = Braucht eine Änderung
+azworkspace-row-could-not-ask = Keine Antwort
+azworkspace-row-found = Gefunden: { $value }
+azworkspace-wrong-title = { $name } braucht eine Änderung
+azworkspace-wrong-text = Der Eintrag bei Ihrem Anbieter ist nicht der, den wir brauchen.
+azworkspace-wrong-now = Jetzt
+azworkspace-wrong-after = Nach der Änderung
+azworkspace-wrong-copy = Neuen Eintrag kopieren
+azworkspace-dc-signer-unreachable = Der Signaturdienst hat nicht geantwortet.
+
+## The page for a domain you manage yourself
+azworkspace-adv-title = Ich verwalte mein DNS selbst
+azworkspace-adv-intro = Fügen Sie diese Einträge dort hinzu, wo Ihre Namen liegen. Drücken Sie dann „Jetzt prüfen“. Die App fragt die Namensserver Ihrer Domain selbst.
+azworkspace-adv-enter = Ich verwalte mein DNS selbst
+azworkspace-adv-back = Der Anbieter soll sie hinzufügen
+azworkspace-adv-servers = Namensserver der Zone: { $servers }
+azworkspace-adv-table = Tabelle
+azworkspace-adv-zone = Zonendatei
+azworkspace-adv-ask = Fragen:
+azworkspace-adv-ask-zone = Die Namensserver der Zone
+azworkspace-adv-ask-public = Einen öffentlichen Resolver
+azworkspace-adv-ask-one = Einen Namensserver
+azworkspace-adv-one-label = Namensserver
+azworkspace-adv-one-placeholder = ns1.beispiel.de
+azworkspace-adv-copy-all = Alle kopieren
+azworkspace-adv-copy-zone = Zonendatei kopieren
+azworkspace-adv-copy-again = Noch einmal kopieren
+azworkspace-adv-save = Als Datei speichern
+azworkspace-adv-saved = Gespeichert in { $path }.
+azworkspace-adv-check = Jetzt prüfen
+azworkspace-adv-copied = In die Zwischenablage kopiert.
+azworkspace-adv-sheet-lines = Die Einträge
+azworkspace-adv-sheet-zone = Die Zonendatei
+azworkspace-adv-table-note = Fügen Sie eine Zeile pro Eintrag hinzu. Art und Name bleiben, wie sie sind.
+azworkspace-adv-zone-note = Eine Zonendatei lässt sich bei den meisten Anbietern importieren. Lesen Sie sie vor dem Import.
+azworkspace-adv-ttl-note = Ein neuer Eintrag kann ein paar Minuten brauchen, bis er sichtbar ist.
+azworkspace-adv-last-look = Letzter Blick { $ago }.
+azworkspace-adv-answered = { $server } hat geantwortet.
+azworkspace-adv-silent = { $server } hat nicht geantwortet.
+
+## Servers, keys and the code of a server
+azworkspace-servers-none = Noch kein Server.
+azworkspace-servers-none-note = Mail braucht einen kleinen Computer, der immer an ist. Fügen Sie Ihren mit einem Schlüssel hinzu.
+azworkspace-server-add = Server hinzufügen
+azworkspace-server-add-title = Server hinzufügen
+azworkspace-server-name = Name
+azworkspace-server-name-placeholder = Mein Mailserver
+azworkspace-server-host = Seine Adresse
+azworkspace-server-host-placeholder = 203.0.113.10
+azworkspace-server-user = Benutzername
+azworkspace-server-user-placeholder = root
+azworkspace-server-port = Port
+azworkspace-server-port-placeholder = 22
+azworkspace-server-connect = Verbinden
+azworkspace-server-remove = Aus der Liste nehmen
+azworkspace-server-installed = Was eingerichtet ist
+azworkspace-server-health = Wie es steht
+azworkspace-server-works = Funktioniert
+azworkspace-server-look = { $count ->
+    [one] Eine Sache zum Ansehen
+   *[other] { $count } Sachen zum Ansehen
+}
+azworkspace-server-trouble = Braucht eine Änderung
+azworkspace-server-not-looked = Noch nicht angesehen
+azworkspace-server-needs-key = Machen Sie zuerst einen Schlüssel oder fügen Sie einen ein.
+azworkspace-server-key-title = Ein Schlüssel, damit diese App hinein darf
+azworkspace-server-key-choose = Ein Schlüssel ist wie ein Hausschlüssel, der nur zu Ihrem Server passt. Lassen Sie die App einen machen, oder nehmen Sie Ihren eigenen.
+azworkspace-server-key-ready = Der Schlüssel ist bereit
+azworkspace-server-key-share = Geben Sie dem Server diese öffentliche Hälfte. Die andere Hälfte verlässt diesen Computer nie.
+azworkspace-server-key-put = Tragen Sie sie dort ein, wo Ihre Server-Firma nach einem Schlüssel fragt.
+azworkspace-server-key-kept = Ihr Schlüssel ist gespeichert. Sein Code ist { $fingerprint }.
+azworkspace-server-key-empty = Fügen Sie zuerst den Schlüssel ein.
+azworkspace-key-make = Schlüssel für mich machen
+azworkspace-key-paste = Meinen eigenen Schlüssel nehmen
+azworkspace-key-title = Ihr eigener Schlüssel
+azworkspace-key-paste-note = Fügen Sie den privaten Schlüssel Ihres Servers ein. Er bleibt auf diesem Computer und wird nie in der Arbeitsbereich-Datei gespeichert.
+azworkspace-key-paste-label = Privater Schlüssel
+azworkspace-key-paste-placeholder = -----BEGIN OPENSSH PRIVATE KEY-----
+azworkspace-key-use = Diesen Schlüssel nehmen
+azworkspace-key-copy = Schlüssel kopieren
+azworkspace-key-line = { $label } ({ $algorithm })
+azworkspace-keys-none = Noch kein Schlüssel. Ein Schlüssel entsteht, wenn Sie einen Server hinzufügen.
+azworkspace-hostkey-title = Ist das Ihr Server?
+azworkspace-hostkey-ask = { $host } zeigt diesen Code. Vergleichen Sie ihn mit dem Code auf der Seite Ihrer Server-Firma. Sind sie gleich, ist es Ihr Server.
+azworkspace-hostkey-note = Wenn sie sich unterscheiden, hören Sie auf. Machen Sie nicht weiter.
+azworkspace-hostkey-yes = Ja, das ist meiner
+azworkspace-hostkey-no = Nein, abbrechen
+azworkspace-hostkey-changed = Der Code von { $host } ist nicht der, den Sie bestätigt haben. Machen Sie nicht weiter, bevor Sie wissen, warum.
+azworkspace-password-title = Ein Passwort für das Postfach
+azworkspace-password-for = Das Passwort von { $address }:
+azworkspace-password-once = Es wird nur einmal gezeigt. Geben Sie es der Person jetzt.
+azworkspace-password-copy = Passwort kopieren
+azworkspace-activity-none = Noch ist nichts passiert.
+azworkspace-role-mail = Mail
+azworkspace-role-pages = Webseiten
+azworkspace-role-runner = Runner
+azworkspace-role-owner = Inhaber
+azworkspace-role-admin = Administrator
+azworkspace-role-member = Mitglied
+azworkspace-role-guest = Gast
+azworkspace-step-done = Fertig
+azworkspace-step-failed = Angehalten
+azworkspace-step-next = Als Nächstes
+azworkspace-step-later = Später
+azworkspace-step-go = Machen
+azworkspace-step-running = Läuft
+azworkspace-step-pending = Wartet
+
+## Mail
+azworkspace-people-none = Noch niemand. Fügen Sie unten die erste Person hinzu.
+azworkspace-person-add-title = Person hinzufügen
+azworkspace-person-add-note = Die Person bekommt ein Postfach auf Ihrem Server.
+azworkspace-person-needs-domain = Fügen Sie zuerst eine Domain hinzu. Die Adresse braucht eine.
+azworkspace-person-name = Name
+azworkspace-person-name-placeholder = Anna Meyer
+azworkspace-person-local = Adresse vor dem @
+azworkspace-person-local-placeholder = anna
+azworkspace-person-add = Hinzufügen
+azworkspace-mailbox-yes = Postfach angelegt
+azworkspace-mailbox-no = Postfach noch nicht angelegt
+azworkspace-setup-note = Die Schritte in der Reihenfolge, in der sie gemacht werden. Der nächste ist markiert.
+azworkspace-setup-install = Das Mailprogramm auf den Server legen
+azworkspace-setup-names = Die Einträge zur Webadresse hinzufügen
+azworkspace-setup-certificate = Ein Zertifikat holen
+azworkspace-setup-address = Die erste Adresse anlegen
+
+## Settings
+azworkspace-services-title = Dienste
+azworkspace-services-note = Womit diese App spricht, und warum.
+azworkspace-services-servers = Ihre Server: über ssh, nur zu den Adressen, die Sie hinzugefügt haben.
+azworkspace-services-domains = Ihre Domain: öffentliche Namensabfragen, und die Seite Ihres Anbieters, wenn Sie auf „Weiter“ drücken.
+azworkspace-services-dns = Namensserver: jeder einzelne Ihrer Zone, um die Einträge zu sehen.
+azworkspace-language-title = Sprache
+azworkspace-language-note = Die App folgt der Sprache dieses Computers. Starten Sie sie mit --language en oder --language de, um zu wählen.
+
+## The first setup
+azworkspace-ob-step = Schritt { $n } von { $of }
+azworkspace-ob-back = Zurück
+azworkspace-ob-next = Weiter
+azworkspace-ob-begin = Los geht's
+azworkspace-ob-finish = Übersicht öffnen
+azworkspace-ob-stop = Jetzt pausieren
+azworkspace-ob-continue = Weitermachen
+azworkspace-ob-again = Neu beginnen
+azworkspace-ob-back-title = Willkommen zurück
+azworkspace-ob-back-lead = Sie haben bei Schritt { $page } pausiert. Alles, was Sie beantwortet haben, ist noch da.
+azworkspace-ob-chapter-start = Start
+azworkspace-ob-chapter-storage = Speicher
+azworkspace-ob-chapter-address = Ihre Adresse
+azworkspace-ob-chapter-server = Ihr Server
+azworkspace-ob-chapter-setup = Einrichten
+azworkspace-ob-chapter-connect = Verbinden
+azworkspace-ob-chapter-first = Erste Mail
+azworkspace-ob-welcome-title = Ihre eigene Mail, Ihre eigene Adresse
+azworkspace-ob-welcome-lead = Azlin Workspace hilft Ihnen, Mail auf Ihrer eigenen Adresse zu betreiben. Sie behalten die Kontrolle. Es dauert etwa 20 Minuten. Sie können jederzeit pausieren und wiederkommen.
+azworkspace-ob-welcome-note = Ihre Antworten bleiben auf diesem Computer.
+azworkspace-ob-goal-title = Was möchten Sie tun?
+azworkspace-ob-goal-lead = Wählen Sie eins. Den Rest können Sie später hinzufügen.
+azworkspace-ob-goal-mail = Mail auf meiner eigenen Adresse
+azworkspace-ob-goal-mail-note = Wir richten mit Ihnen Schritt für Schritt einen Mailserver ein.
+azworkspace-ob-goal-look = Nur umsehen
+azworkspace-ob-goal-look-note = Die App öffnen, ohne etwas einzurichten.
+azworkspace-ob-goal-needed = Wählen Sie eins, um weiterzumachen.
+azworkspace-ob-storage-title = Wo soll Ihre Mail sicher liegen?
+azworkspace-ob-storage-lead = Ihre Mail liegt auf Ihrem Server. Sie können auch eine sichere Kopie im Azlin-Speicher halten. Sie entscheiden.
+azworkspace-ob-address-title = Welche Webadresse soll Ihre Mail nutzen?
+azworkspace-ob-address-lead = Es ist der Teil nach dem @ in Ihrer Mailadresse. Bei anna@beispiel.de ist es beispiel.de.
+azworkspace-ob-quick-address = Nachsehen
+azworkspace-ob-quick-running = Es wird nachgesehen ...
+azworkspace-ob-quick-address-empty = Geben Sie zuerst Ihre Webadresse ein.
+azworkspace-ob-quick-address-found = Wir haben sie gefunden. Die Einträge fügen Sie später selbst hinzu.
+azworkspace-ob-quick-address-provider = Wir haben sie gefunden. Ihre Namen liegen bei { $provider }.
+azworkspace-ob-server-title = Mail braucht einen kleinen Computer, der immer an ist
+azworkspace-ob-server-lead = Das heißt Server. Geben Sie seine Adresse und den Benutzernamen ein, den Ihre Server-Firma Ihnen gegeben hat.
+azworkspace-ob-key-title = Diese App mit einem Schlüssel hineinlassen
+azworkspace-ob-key-lead = Ein Schlüssel ist wie ein Hausschlüssel, der nur zu Ihrem Server passt. Die App macht ein Paar. Geben Sie dem Server die öffentliche Hälfte. Die andere Hälfte verlässt diesen Computer nie.
+azworkspace-ob-fingerprint-title = Ist das Ihr Server?
+azworkspace-ob-fingerprint-lead = Ihr Server zeigt einen Code. Vergleichen Sie ihn mit dem Code auf der Seite Ihrer Server-Firma. Sind sie gleich, ist es Ihr Server.
+azworkspace-ob-fingerprint-wait = Es wird auf den Code des Servers gewartet.
+azworkspace-ob-hostcheck-title = Ihr Server wird angesehen
+azworkspace-ob-hostcheck-lead = Ein paar kurze Fragen an Ihren Server.
+azworkspace-ob-hostcheck-wait = Der Server wird gefragt ...
+azworkspace-ob-install-title = Das Mailprogramm wird eingerichtet
+azworkspace-ob-install-lead = Die App legt das Mailprogramm auf Ihren Server. Bitte lassen Sie dieses Fenster offen.
+azworkspace-ob-install-go = Jetzt einrichten
+azworkspace-ob-install-later = Dieser Schritt ist in dieser Version noch nicht bereit. Gehen Sie zur nächsten Seite.
+azworkspace-ob-dns-title = Fügen Sie die Einträge zu Ihrer Webadresse hinzu
+azworkspace-ob-dns-lead = Diese Einträge sagen dem Internet, wohin Ihre Mail geht und wer sie senden darf.
+azworkspace-ob-dns-none = Geben Sie zuerst bei Schritt 4 Ihre Webadresse ein.
+azworkspace-ob-waiting-title = Warten auf das Internet
+azworkspace-ob-waiting-lead = Das Internet braucht ein paar Minuten, um die neuen Einträge zu lernen. Sie können die App schließen. Ihre Antworten bleiben.
+azworkspace-ob-waiting-tally = { $found } von { $all } Einträgen sind da.
+azworkspace-ob-first-title = Legen Sie Ihre erste Adresse an
+azworkspace-ob-first-lead = An diese Adresse schreiben die Leute. Weitere Personen können Sie später hinzufügen.
+azworkspace-ob-first-label = Ihre Adresse
+azworkspace-ob-first-placeholder = anna
+azworkspace-ob-done-title = Sie sind eingerichtet
+azworkspace-ob-done-lead = Die Schritte sind erledigt. Die Übersicht behält Ihre Mail im Blick.
+azworkspace-ob-done-text = Mail für { $domain } ist auf Ihrem Server eingerichtet.

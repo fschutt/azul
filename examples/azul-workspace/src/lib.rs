@@ -31,6 +31,24 @@ mod sample_tests;
 #[cfg(test)]
 mod storage_tests;
 mod wizard;
+mod ws;
+mod ws_actions;
+mod ws_dns;
+mod ws_domains;
+mod ws_fakes;
+mod ws_frame;
+mod ws_jobs;
+mod ws_lines;
+mod ws_look;
+mod ws_mail;
+mod ws_nav;
+mod ws_onboard;
+mod ws_onboard_ui;
+mod ws_overview;
+mod ws_servers;
+mod ws_settings;
+mod ws_sheet;
+mod ws_updates;
 
 use std::path::PathBuf;
 
@@ -43,7 +61,7 @@ use azul::{
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     widgets::{
-        AboutDialog, MessageBox, MessageBoxKind, Modal, ModalState, StandardDialogEvent,
+        AboutDialog, FormFactor, MessageBox, MessageBoxKind, Modal, ModalState, StandardDialogEvent,
         StandardDialogEventKind, WizardLayoutSize,
     },
 };
@@ -62,9 +80,10 @@ use crate::{
     model::{Fetching, Installed, Os, Places},
 };
 
-/// The names `--screen` takes: `auto` (the wizard until an app is installed, then the apps),
-/// the wizard, the installed apps, the update settings.
-pub const SCREENS: [&str; 4] = ["auto", "wizard", "apps", "settings"];
+/// The names `--screen` takes: `auto` (the workspace once it has been started, else the wizard
+/// until an app is installed, then the apps), the workspace, the wizard, the installed apps, the
+/// update settings.
+pub const SCREENS: [&str; 5] = ["auto", "workspace", "wizard", "apps", "settings"];
 
 /// What azul-appkit's switches know about AzWorkspace.
 pub const SPEC: AppSpec = AppSpec {
@@ -102,6 +121,8 @@ const CHECK_EVERY_SECS: u64 = 6 * 3600;
 /// What the window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
+    /// The workspace: the first setup, then the sections of the frame.
+    Workspace,
     Wizard,
     Apps,
     Settings,
@@ -111,6 +132,7 @@ impl Screen {
     /// The name scripts know the screen by.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Screen::Workspace => "workspace",
             Screen::Wizard => "wizard",
             Screen::Apps => "apps",
             Screen::Settings => "settings",
@@ -160,6 +182,8 @@ pub(crate) struct Manager {
     pub(crate) checking: bool,
     /// When every app was last checked (the periodic check waits [`CHECK_EVERY_SECS`]).
     pub(crate) last_check_unix: u64,
+    /// The workspace: its servers, domains and mailboxes, and what its window shows.
+    pub(crate) ws: ws::Ws,
 }
 
 impl Manager {
@@ -184,6 +208,7 @@ impl Manager {
     #[cfg(test)]
     pub(crate) fn for_test(config: PathBuf, updates: UpdatesSection) -> Manager {
         let places = places_for(config, &updates);
+        let azlin_dir = places.azlin_dir.clone();
         Manager {
             kit: RefAny::new(0u8),
             wizard: wizard::Wizard::new(places.install_dir.to_string_lossy().into_owned(), None),
@@ -204,6 +229,7 @@ impl Manager {
             confirm_uninstall: None,
             checking: false,
             last_check_unix: 0,
+            ws: ws::Ws::open(azlin_dir, ws::Services::sample()),
         }
     }
 }
@@ -305,11 +331,24 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Reading the mode makes a light / dark switch rebuild the window.
     let _mode = info.get_mode();
     let app = data.clone();
+    // What the engine says this window is, asked once per layout and kept for the handlers.
+    if let Some(mut guard) = data.downcast_mut::<Manager>() {
+        let phone = guard.ws.form.resolved() == FormFactor::Phone;
+        guard.ws.set_phone(phone);
+    }
     let Some(guard) = data.downcast_ref::<Manager>() else {
         return Dom::create_body();
     };
     let m = &*guard;
+    if m.screen == Screen::Workspace {
+        return ws_frame::window(m, &app, &info).with_callback(
+            EventFilter::Window(WindowEventFilter::VirtualKeyDown),
+            app,
+            on_key,
+        );
+    }
     let (title, content) = match m.screen {
+        Screen::Workspace => (t("azworkspace-title"), Dom::create_div()),
         Screen::Wizard => (t("azworkspace-wizard-title"), wizard::wizard(m, &app)),
         Screen::Apps => (t("azworkspace-title"), apps::screen(m, &app)),
         Screen::Settings => (t("azworkspace-settings"), settings::screen(m, &app)),
@@ -420,6 +459,12 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         let fetching = m.fetching();
         jobs::spawn(&mut info.callback_info, &app, Job::Requests, fetching);
     }
+    if m.screen == Screen::Workspace {
+        // The names page looks again every half minute while it is open: the lines the user
+        // adds at the provider turn green by themselves.
+        drop(guard);
+        return ws_actions::on_tick(&mut data, &mut info);
+    }
     let due = update::unix_now().saturating_sub(m.last_check_unix) >= CHECK_EVERY_SECS;
     let wanted = m.apps.iter().any(|a| a.autoupdate && a.is_managed());
     if m.screen == Screen::Apps && due && wanted && !m.busy {
@@ -498,6 +543,20 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let m = &mut *guard;
+    if m.screen == Screen::Workspace {
+        match key {
+            Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
+            Some(VirtualKeyCode::Escape) if m.about_open => m.about_open = false,
+            Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.sheet = ws::Sheet::None,
+            Some(VirtualKeyCode::F5) => {
+                drop(guard);
+                return ws_actions::run(&mut data, &mut info, ws_actions::Act::CheckNow);
+            }
+            _ => return Update::DoNothing,
+        }
+        info.prevent_default();
+        return Update::RefreshDom;
+    }
     match key {
         Some(VirtualKeyCode::F1) if !m.about_open => m.about_open = true,
         Some(VirtualKeyCode::F5) if m.screen == Screen::Apps => apps::check_all(m, &mut info, &app),
@@ -613,10 +672,20 @@ pub fn start() {
         apps
     };
     let any_app = apps.iter().any(|a| !a.entry.is_runtime());
+    // The workspace: read now, before a window exists. Its file is in the Azlin folder.
+    let sample = args.sample;
+    let mut ws = ws::Ws::open(
+        places.azlin_dir.clone(),
+        if sample { ws::Services::sample() } else { ws::Services::real() },
+    );
+    ws.form = azul_appkit::form::form_from_env("AZWORKSPACE_FORM");
+    let started_before = azul_workspace_core::admin_model::path_in(&places.azlin_dir).exists();
     let screen = match args.screen.as_deref() {
+        Some("workspace") => Screen::Workspace,
         Some("wizard") => Screen::Wizard,
         Some("apps") => Screen::Apps,
         Some("settings") => Screen::Settings,
+        _ if started_before => Screen::Workspace,
         _ if any_app || apply.is_some() => Screen::Apps,
         _ => Screen::Wizard,
     };
@@ -645,11 +714,17 @@ pub fn start() {
         checking: false,
         // An app's "Update now" first: the periodic check waits its turn.
         last_check_unix: if apply.is_some() { update::unix_now() } else { 0 },
+        ws,
     };
     if screen == Screen::Wizard {
         println!("{}", model::step_line(&state.wizard.steps, state.wizard.step));
     }
-    let (size, min) = if screen == Screen::Wizard {
+    let phone_form = state.ws.form == FormFactor::Phone;
+    let (size, min) = if screen == Screen::Workspace && phone_form {
+        ((412.0, 915.0), (320.0, 480.0))
+    } else if screen == Screen::Workspace {
+        ((1180.0, 760.0), (720.0, 480.0))
+    } else if screen == Screen::Wizard {
         (
             (WizardLayoutSize::Classic.width(), WizardLayoutSize::Classic.height() + 34.0),
             (WizardLayoutSize::Compact.width(), WizardLayoutSize::Compact.height() + 34.0),
@@ -661,7 +736,7 @@ pub fn start() {
     if screen == Screen::Wizard {
         kit::keep_default_size(&kit_ref);
     }
-    let mut window = kit::window_options(&kit_ref, layout, size, min, on_window_created);
+    let mut window = azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, layout, size, min, on_window_created));
     window.window_state.title = AzString::from(t("azworkspace-title"));
     App::create(RefAny::new(state), config).run(window);
 }
