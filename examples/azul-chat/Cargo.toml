@@ -25,6 +25,8 @@ azul-room-core = { path = "../azul-room-core" }
 # AzChat's model without azul types: the fold of a conversation, the sealed store, the drive backup, the people.
 azul-chat-core = { path = "../azul-chat-core" }
 azul-directory = { path = "../azul-directory" }
+# The local time zone and the date of a day heading: the features azul-room-core builds it with.
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

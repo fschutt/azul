@@ -37,6 +37,9 @@ names! {
     SEARCH = "search";
     SEARCH_RESULTS = "search-results";
     EMPTY = "empty";
+    /// The end of the message list: the list is scrolled to it when a conversation opens or a message is sent.
+    MESSAGES_END = "messages-end";
+    LOAD_EARLIER = "load-earlier";
     /// The line "N new messages" over the first unread one.
     UNREAD_LINE = "unread-line";
     /// The toolbar under the chosen message.
@@ -112,4 +115,12 @@ indexed! {
     mention_row = "mention-";
     /// A reaction of the picker.
     picker_reaction = "picker-";
+    /// The Join button of a call card.
+    call_join = "call-join-";
+    /// The line "N replies" under a message.
+    thread_link = "thread-link-";
+    /// A reason of the report.
+    reason_row = "reason-";
+    /// A kind of conversation of the new-conversation form.
+    kind_button = "kind-";
 }

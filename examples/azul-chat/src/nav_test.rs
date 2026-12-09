@@ -149,3 +149,12 @@ fn the_days_count_from_1970_east_or_west() {
     assert_eq!(day_of(DAY, 0), 1);
     assert_eq!(day_of(0, -3600), -1);
 }
+
+#[test]
+fn a_size_is_said_in_the_unit_a_person_reads() {
+    assert_eq!(size_text(0), "0 B");
+    assert_eq!(size_text(812), "812 B");
+    assert_eq!(size_text(1024), "1 KB");
+    assert_eq!(size_text(482_113), "471 KB");
+    assert_eq!(size_text(3_670_016), "3.5 MB");
+}

@@ -3,15 +3,15 @@
 //! (`MsgRef`). Both end in `run_on`, which changes the state; the window is built again afterwards.
 
 use azul::{
-    clipboard::ClipboardContent,
-    dom::{DomId, DomNodeId, ScrollIntoViewOptions},
-    option::{OptionString, OptionU8Vec},
+    dialog::{FileDialog, FileOpenResult},
+    dom::{DomId, DomNodeId},
+    menu::{Menu, MenuItem, MenuItemState, MenuPopupPosition, StringMenuItem},
+    option::{OptionFileTypeList, OptionString},
     prelude::*,
     str::String as AzString,
-    vec::{StringVec, StyledTextRunVec},
     widgets::{SidebarState, TextInput},
 };
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::l10n::{label, t, t_args, Arg};
 use azul_chat_core::{
     limits,
     log::Log,
@@ -20,7 +20,7 @@ use azul_chat_core::{
 };
 use azul_room_core::{
     crypto::{random_id, Invite},
-    entry::Entry,
+    entry::{Attachment, Entry},
 };
 
 use crate::{
@@ -69,6 +69,14 @@ pub(crate) enum Action {
     BackToConversation,
     Settings,
     ClearSearch,
+    /// The list shows more of the older messages.
+    LoadEarlier,
+    /// The first conversation after the open one that has unread messages.
+    NextUnread,
+    /// The composer's Attach: a file is picked and sent inside a message when it is small enough.
+    Attach,
+    /// A name of the mention list is put in the draft.
+    PickMention(usize),
 }
 
 /// A command that is about one message.
@@ -89,6 +97,8 @@ pub(crate) enum MsgAction {
     Report,
     /// A call card's Join: AzMeet opens the link.
     OpenCall,
+    /// A search hit: the search closes and the message is shown.
+    Jump,
 }
 
 /// What a button carries for an [`Action`].
@@ -147,15 +157,25 @@ pub(crate) fn set_composer_text(info: &mut CallbackInfo, id: AzString, text: &st
 
 /// Puts `text` on the clipboard.
 pub(crate) fn copy_to_clipboard(info: &mut CallbackInfo, text: &str) {
-    info.set_clipboard_content(ClipboardContent {
-        plain_text: AzString::from(text),
-        styled_runs: StyledTextRunVec::create(),
-        html: OptionString::None,
-        files: StringVec::create(),
-        image: OptionU8Vec::None,
-        link: OptionString::None,
-        concealed: false,
-    });
+    info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(text, false));
+}
+
+/// A menu entry running `action`; `disabled` greys it.
+#[must_use]
+pub(crate) fn menu_item(app: &RefAny, words: &str, action: Action, disabled: bool) -> MenuItem {
+    let mut item = StringMenuItem::create(label(words)).with_callback(action_ref(app, action), on_action);
+    if disabled {
+        item.menu_item_state = MenuItemState::Greyed;
+    }
+    MenuItem::String(item)
+}
+
+/// Opens `items` as a drop-down under the button that asked for it; where the pointer is when there is no button.
+pub(crate) fn open_menu_below(info: &mut CallbackInfo, items: Vec<MenuItem>) {
+    let menu = Menu::create(items).with_popup_position(MenuPopupPosition::BottomOfHitRect);
+    if !info.open_menu_for_hit_node(menu.clone()) {
+        info.open_menu(menu);
+    }
 }
 
 /// `action` on the state; the window is built again afterwards.
@@ -279,6 +299,10 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, _app: &RefAny, ac
         Action::ReportSend => send_report(s),
         Action::ReportCancel => s.reading = Reading::Conversation,
         Action::ClearSearch => s.query.clear(),
+        Action::LoadEarlier => s.visible = (s.visible + ui::PAGE_ROWS).min(limits::MAX_LISTED),
+        Action::NextUnread => next_unread(s),
+        Action::Attach => open_attach_dialog(s, _app),
+        Action::PickMention(i) => pick_mention(s, info, i),
     }
 }
 
@@ -351,10 +375,12 @@ fn create_conversation(s: &mut ChatApp, _info: &mut CallbackInfo) {
     if let Some(cap) = cap {
         s.notice = t_args(cap.limit.key(), &[("limit", Arg::from(cap.allowed))]);
     }
+    // Without a directory nobody can be picked: the conversation is made and its link is sent to the people.
+    let nobody_to_pick = contacts.is_empty();
     let ok = match form.kind {
         SpaceKind::Channel => !name.is_empty(),
-        SpaceKind::Direct => picked.len() == 1,
-        SpaceKind::Group => !picked.is_empty(),
+        SpaceKind::Direct => picked.len() == 1 || (nobody_to_pick && picked.is_empty()),
+        SpaceKind::Group => !picked.is_empty() || nobody_to_pick,
     };
     if !ok {
         s.notice = t(match form.kind {
@@ -542,6 +568,22 @@ fn run_message(s: &mut ChatApp, info: &mut CallbackInfo, id: &str, action: MsgAc
                 s.reading = Reading::Report(ReportForm { message: id.to_string(), sender: message.sender.clone(), reason: 0, block: false });
             }
         }
+        MsgAction::Jump => {
+            s.query.clear();
+            let root = message.reply_to.clone();
+            match root {
+                // an answer is shown in its thread, the thread's message is the one in the list
+                Some(root) => {
+                    s.thread = Some(root);
+                    s.preview_open = true;
+                }
+                None => s.chosen = Some(id.to_string()),
+            }
+            let index = s.current_log().and_then(|l| l.top_level(s.visible).iter().position(|m| m.id == id));
+            if let Some(i) = index {
+                s.scroll = Some(ui::ScrollTo::Row(i));
+            }
+        }
         MsgAction::OpenCall => {
             if let Some(link) = message.call.as_ref() {
                 println!("AZCHAT_CALL {link}");
@@ -609,10 +651,82 @@ pub(crate) fn conversation_of_tag(s: &ChatApp, tag: usize) -> Option<String> {
     rows.get(i).map(|r| r.id.clone())
 }
 
-/// Scrolls the message `id` into view (after a thread answer, a search hit).
-pub(crate) fn show_message(info: &mut CallbackInfo, index: usize) {
-    let node = info.get_node_id_by_id_attribute(ROOT, ids::message_row(index));
-    if node.into_raw() != 0 {
-        info.scroll_node_into_view(DomNodeId { dom: ROOT, node }, ScrollIntoViewOptions::nearest());
+/// The first conversation after the open one with something unread that is not muted (the status bar's "N unread").
+fn next_unread(s: &mut ChatApp) {
+    let facts = ui::Facts::of(s);
+    let rows: Vec<&crate::nav::SpaceRow> = facts.requests.iter().chain(facts.channels.iter()).chain(facts.direct.iter()).collect();
+    let after = s.current.as_ref().and_then(|c| rows.iter().position(|r| &r.id == c)).map_or(0, |i| i + 1);
+    let pick = rows.iter().cycle().skip(after).take(rows.len()).find(|r| r.unread > 0 && !r.muted).map(|r| r.id.clone());
+    if let Some(id) = pick {
+        s.mark_read();
+        s.open(&id);
+    }
+}
+
+/// A name of the mention list replaces the partial name typed after the last `@`.
+fn pick_mention(s: &mut ChatApp, info: &mut CallbackInfo, i: usize) {
+    let people_here: Vec<Person> = s.current_space().map(|sp| sp.people.clone()).unwrap_or_default();
+    let name = match crate::ui_composer::mention_candidates(&s.draft, &people_here, &s.me).get(i) {
+        Some(p) => p.name.clone(),
+        None => return,
+    };
+    let at = s.draft.rfind('@').unwrap_or(s.draft.len());
+    s.draft.truncate(at);
+    s.draft.push('@');
+    s.draft.push_str(&name);
+    s.draft.push(' ');
+    let draft = s.draft.clone();
+    set_composer_text(info, ids::COMPOSER_FIELD, &draft);
+}
+
+// ==== Attachments ====
+
+/// Asks for a file; the answer is `on_attach_picked`.
+fn open_attach_dialog(s: &mut ChatApp, app: &RefAny) {
+    if s.current.is_none() {
+        return;
+    }
+    let _request = FileDialog::open_file(label("azchat-attach-title"), OptionString::None, OptionFileTypeList::None, app.clone(), on_attach_picked);
+}
+
+extern "C" fn on_attach_picked(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let Some(picked) = FileOpenResult::downcast(result).into_option() else {
+        return Update::DoNothing;
+    };
+    let Some(path) = picked.path.into_option() else {
+        return Update::DoNothing; // cancelled
+    };
+    let path = std::path::PathBuf::from(path.as_string().as_str());
+    ui::with_app(&mut data, &mut info, |s, _info, _| attach_file(s, &path))
+}
+
+/// The file is sent inside a message when it is small enough (`limits::fits_inline`); a bigger one says so, and is shared through
+/// the team drive by its link.
+fn attach_file(s: &mut ChatApp, path: &std::path::Path) {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let size = match std::fs::metadata(path) {
+        Ok(m) => m.len(),
+        Err(e) => {
+            s.notice = t_args("azchat-attach-failed", &[("why", Arg::from(e.to_string()))]);
+            return;
+        }
+    };
+    if !limits::fits_inline(size) {
+        s.notice = t_args(limits::Limit::File.key(), &[("limit", Arg::from(crate::nav::size_text(limits::MAX_INLINE_BYTES as u64)))]);
+        return;
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            s.notice = t_args("azchat-attach-failed", &[("why", Arg::from(e.to_string()))]);
+            return;
+        }
+    };
+    let (name, _) = limits::cap_name(&name);
+    let mut entry = Entry::message("", None, 0);
+    entry.files = vec![Attachment { name, size, link: String::new(), data: azul_pim::data_uri::encode_base64(&bytes) }];
+    if let Some(id) = s.write(entry) {
+        println!("AZCHAT_SENT {id}");
+        s.mark_read();
     }
 }

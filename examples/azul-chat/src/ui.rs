@@ -15,9 +15,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use azul::{
-    callbacks::{SwitchOnToggleCallbackType, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType},
+    callbacks::{
+        SwitchOnToggleCallbackType, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TimerCallbackInfo,
+        TimerCallbackReturn,
+    },
+    dom::{DomId, DomNodeId, ScrollIntoViewOptions},
     prelude::*,
     str::String as AzString,
+    time::{Duration, SystemTimeDiff},
     widgets::{FormFactor, OnTextInputReturn, SidebarState, Switch, TextInput, TextInputState, TextInputValid},
 };
 use azul_appkit::{
@@ -36,7 +41,7 @@ use azul_chat_core::{
     people::Contact,
     record::Record,
     sample::{self, Sample},
-    space::{Index, Person, Space, SpaceKind, SpaceState},
+    space::{Index, Space, SpaceKind, SpaceState},
     store::Store,
 };
 use azul_directory::{Directory, EmptyDirectory};
@@ -76,9 +81,8 @@ pub const ABOUT: AboutInfo = AboutInfo {
 };
 
 /// The keys (the group and what each does are keys of the resources).
-pub static SHORTCUTS: [Shortcut; 7] = [
+pub static SHORTCUTS: [Shortcut; 6] = [
     Shortcut::new("azchat-chat", "Mod+N", "azchat-new-conversation"),
-    Shortcut::new("azchat-chat", "Mod+K", "azchat-shortcut-search"),
     Shortcut::new("azchat-chat", "Enter", "azchat-shortcut-send"),
     Shortcut::new("azchat-chat", "Escape", "azchat-shortcut-cancel"),
     Shortcut::new("azchat-chat", "Alt+Up / Alt+Down", "azchat-shortcut-next-conversation"),
@@ -91,6 +95,23 @@ static APP_CATEGORIES: [&str; 1] = ["Chat"];
 
 /// Why a report is made (the words are `azchat-reason-<n>`).
 pub(crate) const REPORT_REASONS: usize = 4;
+
+/// The newest messages a conversation lists at first (and the step "Show earlier messages" takes).
+pub(crate) const PAGE_ROWS: usize = 300;
+
+/// How long after the window is rebuilt the list is scrolled: the new rows have their place by then.
+const SCROLL_DELAY_MS: u64 = 40;
+
+const ROOT: DomId = DomId { inner: 0 };
+
+/// Where the message list is scrolled to once the window is rebuilt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ScrollTo {
+    /// The newest message: a conversation opened, a message was sent.
+    End,
+    /// The row at this place of the list: a search hit.
+    Row(usize),
+}
 
 // ==== State ====
 
@@ -187,6 +208,10 @@ pub struct ChatApp {
     pub(crate) preview_size: f32,
     pub(crate) ribbon_tab: usize,
     pub(crate) keyring_step: Option<crate::identity::KeyringStep>,
+    /// The newest top-level messages the open conversation lists.
+    pub visible: usize,
+    /// Where the list is scrolled to after the next rebuild.
+    pub(crate) scroll: Option<ScrollTo>,
 }
 
 /// The time now, milliseconds since 1970.
@@ -287,6 +312,8 @@ impl ChatApp {
             preview_size: 0.0,
             ribbon_tab: 1,
             keyring_step: None,
+            visible: PAGE_ROWS,
+            scroll: None,
         }
     }
 
@@ -341,6 +368,8 @@ impl ChatApp {
         self.query.clear();
         self.draft.clear();
         self.thread_draft.clear();
+        self.visible = PAGE_ROWS;
+        self.scroll = Some(ScrollTo::End);
         println!("AZCHAT_OPEN {id}");
     }
 
@@ -373,6 +402,9 @@ impl ChatApp {
             sp.active = sp.active.max(record.entry.ts);
         }
         self.keep(&room, std::slice::from_ref(&record));
+        if record.entry.kind == azul_room_core::entry::Kind::Msg && record.entry.to.is_none() {
+            self.scroll = Some(ScrollTo::End);
+        }
         Some(id)
     }
 
@@ -425,6 +457,7 @@ pub(crate) fn load_sample(s: &mut ChatApp) {
     s.offset_secs = 0;
     s.current = Some(sample::room_id(1));
     s.reading = Reading::Conversation;
+    s.scroll = Some(ScrollTo::End);
     println!("AZCHAT_LOADED {}", s.index.spaces.len());
 }
 
@@ -507,6 +540,8 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     if s.sample {
         load_sample(&mut s);
         apply_start_screen(&mut s);
+        drop(s);
+        scroll_later(&mut info, &data);
         return Update::RefreshDom;
     }
     drop(s);
@@ -568,10 +603,36 @@ pub(crate) fn with_app_if(
         return Update::DoNothing;
     };
     if f(&mut guard, info, &handle) {
+        if guard.scroll.is_some() {
+            scroll_later(info, &handle);
+        }
         Update::RefreshDom
     } else {
         Update::DoNothing
     }
+}
+
+/// Scrolls the message list a moment after the window is rebuilt (`ChatApp::scroll` says where to).
+pub(crate) fn scroll_later(info: &mut CallbackInfo, app: &RefAny) {
+    let timer = Timer::create(app.clone(), on_scroll, info.get_system_time_fn())
+        .with_delay(Duration::System(SystemTimeDiff::from_millis(SCROLL_DELAY_MS)));
+    info.add_timer(TimerId::unique(), timer);
+}
+
+extern "C" fn on_scroll(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let target = data.downcast_mut::<ChatApp>().and_then(|mut s| s.scroll.take());
+    let id = match target {
+        Some(ScrollTo::End) => Some((ids::MESSAGES_END, ScrollIntoViewOptions::end())),
+        Some(ScrollTo::Row(i)) => Some((ids::message_row(i), ScrollIntoViewOptions::nearest())),
+        None => None,
+    };
+    if let Some((id, how)) = id {
+        let node = info.callback_info.get_node_id_by_id_attribute(ROOT, id);
+        if node.into_raw() != 0 {
+            info.callback_info.scroll_node_into_view(DomNodeId { dom: ROOT, node }, how);
+        }
+    }
+    TimerCallbackReturn::terminate_unchanged()
 }
 
 pub(crate) fn remember_sidebar(s: &ChatApp, info: &mut CallbackInfo) {
@@ -687,7 +748,7 @@ extern "C" fn on_notify(mut data: RefAny, mut info: CallbackInfo, state: azul::w
     })
 }
 
-extern "C" fn on_backup(mut data: RefAny, mut info: CallbackInfo, state: azul::widgets::SwitchState) -> Update {
+pub(crate) extern "C" fn on_backup(mut data: RefAny, mut info: CallbackInfo, state: azul::widgets::SwitchState) -> Update {
     with_app(&mut data, &mut info, |s, info, _| {
         s.backup.on = state.checked;
         kit::set_value(&s.kit, info, "backup", if state.checked { "on" } else { "off" });

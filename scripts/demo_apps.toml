@@ -248,6 +248,36 @@ schemes = ["azlin"]
 hosts = ["meet"]
 
 [[app]]
+package = "AzChat"
+status = "demo"
+dir = "examples/azul-chat"
+description = "team chat: channels, direct messages and groups, end-to-end encrypted, peer to peer"
+platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+weight = 2
+docker = true
+# AzChat's rooms are AzMeet's (azul-room-core) and its peers connect over azul.iroh: the same library as AzMeet's.
+mobile_lib = "mobile-iroh"
+e2e = true   # the QA variants too: the scenario files and the audit pictures of the phone and the desktop layouts (artifacts, never shipped)
+e2e_lib = "mobile-e2e-iroh"
+needs = ["a meeting server (the `meet` worker) to introduce the devices of a conversation"]
+[app.android]
+# What iroh's local discovery needs beside the multicast permission the Android template declares for every app.
+permissions = ["android.permission.ACCESS_WIFI_STATE"]
+[app.ios]
+# build-ios.sh writes NSLocalNetworkUsageDescription and NSBonjourServices = [_irohv1._udp] from this text: without them iOS silently drops
+# the local-network traffic of the app and the messages go through the relay only.
+local_network = "AzChat finds the other devices of a conversation on your Wi-Fi to send messages to them directly."
+[app.ios.strings.de]
+NSLocalNetworkUsageDescription = "AzChat findet die anderen Geräte einer Unterhaltung in deinem WLAN, um Nachrichten direkt an sie zu senden."
+
+# What AzChat opens: the links of a conversation (azlin://chat/<room>#<secret>) in a mail, a message or an invitation. The scheme is shared
+# with the other Azlin apps (azlin://meet/..., azlin://drive/...): `hosts` narrows Android's filter to the `chat` host, and on iOS (no host
+# filter for a custom scheme) the open handler leaves the other hosts alone.
+[app.links]
+schemes = ["azlin"]
+hosts = ["chat"]
+
+[[app]]
 package = "AzWriter"
 status = "demo"
 dir = "examples/azul-writer"

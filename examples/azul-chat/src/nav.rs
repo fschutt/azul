@@ -261,6 +261,21 @@ pub(crate) fn reaction_look(name: &str) -> (&'static str, &'static str) {
         .map_or(("label", "azchat-react-other"), |(_, icon, words)| (*icon, *words))
 }
 
+/// A size as a person reads it: `812 B`, `482 KB`, `3.4 MB`.
+#[must_use]
+pub(crate) fn size_text(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * 1024;
+    if bytes < KB {
+        format!("{bytes} B")
+    } else if bytes < MB {
+        format!("{} KB", bytes.div_ceil(KB))
+    } else {
+        let tenths = bytes * 10 / MB;
+        format!("{}.{} MB", tenths / 10, tenths % 10)
+    }
+}
+
 /// The initials of a name (two letters at most) for an avatar.
 #[must_use]
 pub(crate) fn initials(name: &str) -> String {
