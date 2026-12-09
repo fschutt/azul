@@ -2339,6 +2339,7 @@ dependencies = [
  "microdns 0.2.0",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

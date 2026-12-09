@@ -13,26 +13,6 @@ use crate::{
     },
 };
 
-fn push(out: &mut Vec<u8>, bytes: &[u8]) {
-    out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
-    out.extend_from_slice(bytes);
-}
-
-/// A key file of the OpenSSH format with a passphrase: the cipher is named, the rest is noise.
-fn encrypted_openssh_key() -> String {
-    let mut blob = Vec::new();
-    push(&mut blob, b"ssh-ed25519");
-    push(&mut blob, &[7u8; 32]);
-    let mut outer = b"openssh-key-v1\0".to_vec();
-    push(&mut outer, b"aes256-ctr");
-    push(&mut outer, b"bcrypt");
-    push(&mut outer, &[1u8; 24]);
-    outer.extend_from_slice(&1u32.to_be_bytes());
-    push(&mut outer, &blob);
-    push(&mut outer, &[9u8; 128]);
-    format!("-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----\n", STANDARD.encode(outer))
-}
-
 #[test]
 fn a_made_key_reads_back_as_the_same_key() {
     let pair = generate("azlin-workspace").unwrap();
@@ -115,24 +95,6 @@ fn a_second_key_with_the_same_label_never_overwrites_the_first() {
 }
 
 #[test]
-fn a_pasted_key_is_written_to_a_file_of_its_own_with_the_last_newline_openssh_wants() {
-    let dir = TempDir::new("ssh-paste");
-    let pair = generate("pasted").unwrap();
-    let pasted = pair.private_pem.trim_end().replace('\n', "\r\n");
-    let kept = import(dir.path(), "my key", Given::Pasted(&pasted), &Limits::default()).unwrap();
-    assert_eq!(kept.label, "my-key");
-    assert!(!kept.generated);
-    assert_eq!(kept.fingerprint.as_deref(), Some(pair.fingerprint.as_str()));
-    let written = fs::read_to_string(&kept.path).unwrap();
-    assert_eq!(written, pair.private_pem);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(fs::metadata(&kept.path).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-}
-
-#[test]
 fn a_chosen_key_file_is_used_where_it_lies_and_is_not_copied() {
     let dir = TempDir::new("ssh-file");
     let theirs = dir.path().join("id_ed25519");
@@ -142,45 +104,6 @@ fn a_chosen_key_file_is_used_where_it_lies_and_is_not_copied() {
     let kept = import(&keys, "theirs", Given::File(&theirs), &Limits::default()).unwrap();
     assert_eq!(kept.path, theirs.to_string_lossy());
     assert!(!keys.exists(), "nothing was written to the key folder");
-}
-
-#[test]
-fn a_key_that_cannot_be_used_is_refused_with_its_reason_and_the_reason_holds_no_key() {
-    let dir = TempDir::new("ssh-refuse");
-    let pair = generate("x").unwrap();
-    let secret_line = pair.private_pem.lines().nth(1).unwrap().to_string();
-    let legacy_encrypted = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,ABCDEF\n\nAAAA\n-----END RSA PRIVATE KEY-----\n";
-    let cases = [
-        (pair.public_line.clone(), "azworkspace-ssh-key-is-public"),
-        ("PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\n".to_string(), "azworkspace-ssh-key-putty"),
-        (encrypted_openssh_key(), "azworkspace-ssh-key-passphrase"),
-        (legacy_encrypted.to_string(), "azworkspace-ssh-key-passphrase"),
-        ("hello, this is not a key".to_string(), "azworkspace-ssh-key-invalid"),
-        (String::new(), "azworkspace-ssh-key-invalid"),
-        ("-----BEGIN OPENSSH PRIVATE KEY-----\n!!!!\n-----END OPENSSH PRIVATE KEY-----\n".to_string(), "azworkspace-ssh-key-invalid"),
-        ("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n".to_string(), "azworkspace-ssh-key-invalid"),
-    ];
-    for (text, key) in cases {
-        let error = import(dir.path(), "k", Given::Pasted(&text), &Limits::default()).unwrap_err();
-        assert_eq!(error.key, key, "{}", &text[..text.len().min(40)]);
-        assert!(!format!("{error:?}").contains(&secret_line));
-    }
-    assert!(fs::read_dir(dir.path()).unwrap().next().is_none(), "a refused key leaves no file");
-}
-
-#[test]
-fn a_key_over_the_cap_is_refused_pasted_or_as_a_file() {
-    let dir = TempDir::new("ssh-big");
-    let small = Limits { key_bytes: 100, ..Limits::default() };
-    let pair = generate("x").unwrap();
-    assert_eq!(import(dir.path(), "k", Given::Pasted(&pair.private_pem), &small).unwrap_err().key, "azworkspace-ssh-key-too-big");
-    let file = dir.path().join("big");
-    fs::write(&file, &pair.private_pem).unwrap();
-    assert_eq!(import(dir.path(), "k", Given::File(&file), &small).unwrap_err().key, "azworkspace-ssh-key-too-big");
-    assert!(import(dir.path(), "k", Given::File(&file), &Limits::default()).is_ok());
-    let huge = dir.path().join("huge");
-    fs::write(&huge, vec![b'a'; 200_000]).unwrap();
-    assert_eq!(import(dir.path(), "k", Given::File(&huge), &Limits::default()).unwrap_err().key, "azworkspace-ssh-key-too-big");
 }
 
 #[test]
@@ -237,13 +160,3 @@ fn a_key_has_a_second_fingerprint_and_an_id_from_the_sha_384_of_its_public_part(
     assert_ne!(key_id(&blob_of_line(&generate("t").unwrap().public_line).unwrap()), id);
 }
 
-#[test]
-fn a_stored_key_keeps_its_id_and_a_given_key_gets_one_too() {
-    let dir = TempDir::new("keys-id");
-    let made = generate_and_store(dir.path(), "mail").unwrap();
-    let expected = key_id(&blob_of_line(made.public_line.as_deref().unwrap()).unwrap());
-    assert_eq!(made.key_id.as_deref(), Some(expected.as_str()));
-    let pair = generate("given").unwrap();
-    let given = import(dir.path(), "given", Given::Pasted(&pair.private_pem), &Limits::default()).unwrap();
-    assert_eq!(given.key_id.as_deref(), Some(key_id(&blob_of_line(&pair.public_line).unwrap()).as_str()));
-}

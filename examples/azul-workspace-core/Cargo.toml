@@ -29,6 +29,8 @@ getrandom = "0.2"
 microdns = "0.2"
 # The one crypto crate: hashes by role (the pinned program hashes, the fingerprints) and the Ed25519 pair of an SSH key; core names roles and never a primitive crate.
 azul-crypto = { path = "../azul-crypto", features = ["serde"] }
+# A secret (a pasted key, a password) is zeroed when it is dropped.
+zeroize = "1"
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).

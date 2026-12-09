@@ -37,6 +37,8 @@ pub mod socket_site;
 pub mod stack;
 
 #[cfg(test)]
+mod agent_ssh_tests;
+#[cfg(test)]
 mod cloudflare_sim_tests;
 #[cfg(test)]
 mod dc_e2e_tests;

@@ -22,6 +22,8 @@
 //! | [`domain_facts`] | "I do not know", "no domain yet" and the waiting screen: who looks after a domain, is a name free |
 //! | [`drift`] | what a look at the server found, as rows: done, needed, different, and the buttons |
 //! | [`ssh_keys`] | SSH key pairs: made here or given by the user |
+//! | [`key_store`] | where a private key lives: the key store of the system, behind one seam; the key is never in a file |
+//! | [`ssh_agent`] | a key held in memory only, given to the computer's OpenSSH through a private agent of its own |
 //! | [`ssh`] | the connection to a server: the host key is confirmed first, then pinned |
 //! | [`policy`] | the post-quantum key exchange rule and the exception one server may get |
 //! | [`record`] | the header every stored record starts with (kind, version, suite, key id) |
@@ -63,6 +65,7 @@ pub mod group_policy;
 pub mod groups;
 pub mod groups_directory;
 pub mod groups_ops;
+pub mod key_store;
 pub mod limits;
 pub mod move_dns;
 pub mod provider_godaddy;
@@ -82,6 +85,7 @@ pub mod runners_sample;
 pub mod server_files;
 pub mod signer_client;
 pub mod ssh;
+pub mod ssh_agent;
 pub mod ssh_keys;
 pub mod stalwart_plan;
 pub mod stalwart_ssh;
@@ -113,6 +117,8 @@ mod drift_tests;
 #[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
+mod key_store_tests;
+#[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
 mod mailbox_secret_tests;
@@ -130,6 +136,8 @@ mod record_tests;
 mod server_files_tests;
 #[cfg(test)]
 mod deliver_local_tests;
+#[cfg(test)]
+mod ssh_keys_memory_tests;
 #[cfg(test)]
 mod ssh_keys_tests;
 #[cfg(test)]

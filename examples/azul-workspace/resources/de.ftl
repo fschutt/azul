@@ -1318,6 +1318,10 @@ azworkspace-upgrade-backup-kept = Ihre Kopie von vorher liegt in { $backup }.
 azworkspace-upgrade-rolled-back = Das Upgrade hat nicht funktioniert. Die alte Version { $version } läuft wieder, mit Ihrer Mail wie vorher.
 azworkspace-upgrade-kept-data = Die Daten des gescheiterten Versuchs liegen in { $kept }.
 azworkspace-upgrade-rollback-failed = Die alte Version konnte nicht zurückgespielt werden. Eingehende Mail bleibt angehalten. Löschen Sie nichts auf dem Server.
+azworkspace-key-store-failed = Der Schlüsselspeicher dieses Computers hat den Schlüssel { $name } nicht angenommen. Entsperren Sie ihn und versuchen Sie es erneut.
+azworkspace-key-store-missing = Der Schlüssel { $name } ist nicht im Schlüsselspeicher dieses Computers. Fügen Sie den Schlüssel erneut hinzu.
+azworkspace-ssh-agent-unavailable = Dieser Computer kann den Schlüssel für ssh nicht im Speicher halten: es gibt keinen ssh-agent. Die App nutzt stattdessen ihre eigene Verbindung.
+azworkspace-ssh-key-paste-needs-store = Ein eingefügter Schlüssel wird im Schlüsselspeicher dieses Computers abgelegt. Nutzen Sie das Einfügefeld der Schlüsselseite.
 
 # Follow-up lane: other providers' DNS with a pasted key (WS-27)
 azworkspace-prov-field-api-key = API-Schlüssel

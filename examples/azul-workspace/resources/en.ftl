@@ -1318,6 +1318,10 @@ azworkspace-upgrade-backup-kept = Your copy from before is in { $backup }.
 azworkspace-upgrade-rolled-back = The upgrade did not work. The old version { $version } runs again, with your mail as it was.
 azworkspace-upgrade-kept-data = The data of the failed try is in { $kept }.
 azworkspace-upgrade-rollback-failed = The old version could not be put back. Incoming mail stays paused. Do not delete anything on the server.
+azworkspace-key-store-failed = The key store of this computer did not accept the key { $name }. Unlock it and try again.
+azworkspace-key-store-missing = The key { $name } is not in the key store of this computer. Add the key again.
+azworkspace-ssh-agent-unavailable = This computer cannot keep the key in memory for ssh: there is no ssh-agent. The app uses its own connection instead.
+azworkspace-ssh-key-paste-needs-store = A pasted key is kept in the key store of this computer. Use the paste field of the key page.
 
 # Follow-up lane: other providers' DNS with a pasted key (WS-27)
 azworkspace-prov-field-api-key = API key

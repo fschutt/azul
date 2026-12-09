@@ -214,11 +214,11 @@ pub fn classify_ssh_failure(stderr: &str, target: &Target) -> Words {
 }
 
 /// The result of running a program: its output cut at the cap.
-struct Raw {
-    code: i32,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    truncated: bool,
+pub(crate) struct Raw {
+    pub(crate) code: i32,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) truncated: bool,
 }
 
 /// Reads a pipe to its end, keeps the first `max` bytes and drops the rest (the child must never
@@ -248,9 +248,20 @@ fn drain(source: Option<impl Read + Send + 'static>, max: usize) -> thread::Join
 /// Runs `program`, feeds it `input` and waits at most `timeout`. `None`: it ran past the time (and
 /// was killed). `Err`: it could not be started.
 fn run_program(program: &str, args: &[String], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, std::io::Error> {
-    let mut child = Command::new(program).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    run_program_env(program, args, &[], input, timeout, max)
+}
+
+/// [`run_program`] with environment variables for the child (a path, never a secret).
+pub(crate) fn run_program_env(program: &str, args: &[String], env: &[(&str, &Path)], input: &[u8], timeout: Duration, max: usize) -> Result<Option<Raw>, std::io::Error> {
+    let mut command = Command::new(program);
+    command.args(args);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
     let stdin = child.stdin.take();
-    let bytes = input.to_vec();
+    // the input may hold a secret (a key for `ssh-add`, a password in a script): the copy is zeroed
+    let bytes = zeroize::Zeroizing::new(input.to_vec());
     let writer = thread::spawn(move || {
         if let Some(mut stdin) = stdin {
             // a program that ends early closes the pipe: the error is not interesting
@@ -362,7 +373,7 @@ impl OpenSsh {
         args
     }
 
-    fn copy_with(&self, target: &Target, local: &Path, remote: &str, timeout: Duration, kex: Option<&KexList>) -> Outcome<()> {
+    pub(crate) fn copy_with(&self, target: &Target, local: &Path, remote: &str, timeout: Duration, kex: Option<&KexList>, env: &[(&str, &Path)]) -> Outcome<()> {
         validate(target, &self.limits)?;
         if !valid_remote_path(remote) {
             return Err(Words::new("azworkspace-ssh-copy-failed").arg("host", &target.host));
@@ -370,7 +381,7 @@ impl OpenSsh {
         // a path that starts with a dash is not a file name for scp: it is read from the folder
         let local = if local.is_absolute() { local.to_path_buf() } else { Path::new(".").join(local) };
         let args = self.copy_arguments(target, kex, &local, remote);
-        let raw = match run_program(&self.scp, &args, &[], timeout, 64 * 1024) {
+        let raw = match run_program_env(&self.scp, &args, env, &[], timeout, 64 * 1024) {
             Ok(Some(raw)) => raw,
             Ok(None) => return Err(Words::new("azworkspace-ssh-timeout").arg("host", &target.host)),
             Err(_) => return Err(Words::new("azworkspace-ssh-no-client")),
@@ -397,12 +408,12 @@ impl OpenSsh {
         }
     }
 
-    fn run_with(&self, target: &Target, script: &str, timeout: Duration, kex: Option<&KexList>) -> Outcome<Output> {
+    pub(crate) fn run_with(&self, target: &Target, script: &str, timeout: Duration, kex: Option<&KexList>, env: &[(&str, &Path)]) -> Outcome<Output> {
         validate(target, &self.limits)?;
         let log = kex.map(|_| debug_log_path(target));
         let args = self.arguments_with(target, kex, log.as_deref());
         let max = self.limits.command_output_bytes;
-        let raw = run_program(&self.ssh, &args, script.as_bytes(), timeout, max);
+        let raw = run_program_env(&self.ssh, &args, env, script.as_bytes(), timeout, max);
         let negotiated = log.as_deref().and_then(|path| fs::read_to_string(path).ok()).and_then(|text| negotiated_kex(&text));
         if let Some(path) = log.as_deref() {
             // the log is ours alone; it held nothing secret, and it is not kept
@@ -455,11 +466,11 @@ impl SshTransport for PolicySsh {
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
-        self.ssh.run_with(target, script, timeout, Some(&self.kex))
+        self.ssh.run_with(target, script, timeout, Some(&self.kex), &[])
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
-        self.ssh.copy_with(target, local, remote, timeout, Some(&self.kex))
+        self.ssh.copy_with(target, local, remote, timeout, Some(&self.kex), &[])
     }
 }
 
@@ -504,11 +515,27 @@ impl SshTransport for OpenSsh {
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
-        self.run_with(target, script, timeout, None)
+        self.run_with(target, script, timeout, None, &[])
     }
 
     fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
-        self.copy_with(target, local, remote, timeout, None)
+        self.copy_with(target, local, remote, timeout, None, &[])
+    }
+}
+
+/// A boxed transport is a transport: a tool that picks the transport at run time (a key file, or
+/// a key in memory) holds a `Box<dyn SshTransport>` and passes it on.
+impl SshTransport for Box<dyn SshTransport> {
+    fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
+        (**self).scan_host_key(host, port)
+    }
+
+    fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
+        (**self).run(target, script, timeout)
+    }
+
+    fn copy_file(&self, target: &Target, local: &Path, remote: &str, timeout: Duration) -> Outcome<()> {
+        (**self).copy_file(target, local, remote, timeout)
     }
 }
 
