@@ -23,11 +23,14 @@ use azul_forge::{
     accounts::{Account, AccountState, Index, SignIn},
     error::ForgeError,
     github::GithubProvider,
+    hasher::CryptoHasher,
     http::Session,
     model::{ForgeKind, ItemKind},
     provider::{ItemFilter, RepoPath, StateFilter},
     secret::Secret,
     standin::{StandIn, SIGNED_IN_AS},
+    store::ShardStore,
+    testkit::MemRepo,
     time::parse_iso8601_ms,
     transport::ApiRoot,
 };
@@ -43,13 +46,14 @@ use crate::{
     commits::{commits_dom, load_commits, CommitsRequest, CommitsView, Since},
     items::{items_dom, load_items, ItemsRequest, ItemsView},
     loader::{load_code, CodeRequest},
+    migrate::{migrate_dom, MigrateStep, MigrateView},
     page::{load_page, page_dom, PageRequest, PageView},
     strip::Source,
     tabs::{self, RepoTab},
 };
 
 /// The screens `--screen` takes; the first is the default.
-pub static SCREENS: [&str; 15] = [
+pub static SCREENS: [&str; 19] = [
     "code",
     "commits",
     "commit",
@@ -65,6 +69,10 @@ pub static SCREENS: [&str; 15] = [
     "add",
     "add-paste",
     "add-done",
+    "migrate",
+    "migrate-check",
+    "migrate-copy",
+    "migrate-cutover",
 ];
 
 /// What azul-appkit's switches know about the preview.
@@ -113,6 +121,8 @@ enum Screen {
     Actions,
     Accounts,
     Add,
+    /// Moving the issues and pull requests into the repository.
+    Migrate,
 }
 
 /// Everything the window shows.
@@ -141,6 +151,9 @@ struct Preview {
     job: Option<String>,
     accounts: AccountsView,
     add: AddView,
+    migrate: MigrateView,
+    /// The repository the copy goes to: in memory, dropped with the window.
+    store: ShardStore<MemRepo>,
     /// What was typed in the Add account dialog. Dropped with the window.
     host: String,
     token: Secret,
@@ -198,6 +211,7 @@ fn screen_of(name: &str) -> Screen {
         "actions" => Screen::Actions,
         "accounts" => Screen::Accounts,
         "add" | "add-paste" | "add-done" => Screen::Add,
+        "migrate" | "migrate-check" | "migrate-copy" | "migrate-cutover" => Screen::Migrate,
         _ => Screen::Code,
     }
 }
@@ -281,6 +295,14 @@ impl Preview {
             job: None,
             accounts: sample_accounts(loaded_ms),
             add: AddView::new(sample_found()),
+            migrate: MigrateView::new(
+                live_source(loaded_ms),
+                ForgeKind::Github,
+                "github.com",
+                SIGNED_IN_AS,
+                RepoPath::new("acme", "payments-api"),
+            ),
+            store: ShardStore::new(MemRepo::new()),
             host: String::new(),
             token: Secret::new(""),
         };
@@ -290,6 +312,12 @@ impl Preview {
             "pull-checks" => preview.pr_tab = PrTab::Checks,
             "add-paste" => preview.add.step = Step::Paste { choice: Choice::Github, error: None },
             "add-done" => preview.finish_add(),
+            "migrate-check" => preview.migrate_check(),
+            "migrate-copy" => preview.migrate_copy(),
+            "migrate-cutover" => {
+                preview.migrate_copy();
+                preview.migrate.step = MigrateStep::CutOver;
+            }
             _ => {}
         }
         preview.reload();
@@ -380,8 +408,21 @@ impl Preview {
                 // The folds the person flipped stay while the same job is shown.
                 self.actions.toggled = toggled;
             }
-            Screen::Accounts | Screen::Add => {}
+            Screen::Accounts | Screen::Add | Screen::Migrate => {}
         }
+    }
+
+    fn migrate_check(&mut self) {
+        let mut provider = self.provider();
+        self.migrate.check(&mut provider, self.loaded_ms);
+    }
+
+    fn migrate_copy(&mut self) {
+        if self.migrate.dry.is_none() {
+            self.migrate_check();
+        }
+        let mut provider = self.provider();
+        self.migrate.run_copy(&mut provider, &mut self.store, &CryptoHasher, self.loaded_ms);
     }
 
     /// The made-up result of a sign-in: no host is asked.
@@ -437,6 +478,14 @@ fn handle(app: &mut RefAny, action: Action, info: &mut CallbackInfo) -> Update {
     }
     match action {
         Action::Tab(RepoTab::Code) => preview.screen = Screen::Code,
+        Action::OpenMigrate => preview.screen = Screen::Migrate,
+        Action::SetMigrateStep(step) => {
+            if step == MigrateStep::Check && preview.migrate.dry.is_none() {
+                preview.migrate_check();
+            }
+            preview.migrate.step = step;
+        }
+        Action::StartCopy => preview.migrate_copy(),
         Action::OpenCommits => preview.screen = Screen::Commits,
         Action::OpenCommit(sha) => {
             preview.commit_sha = sha;
@@ -590,7 +639,7 @@ fn tab_row(selected: RepoTab, bound: &Bound) -> Dom {
 /// The tab a screen belongs to; `None` for the screens of the options.
 fn tab_of(screen: Screen) -> Option<RepoTab> {
     match screen {
-        Screen::Code | Screen::Commits | Screen::Commit => Some(RepoTab::Code),
+        Screen::Code | Screen::Commits | Screen::Commit | Screen::Migrate => Some(RepoTab::Code),
         Screen::Issues | Screen::Issue(_) => Some(RepoTab::Issues),
         Screen::Pulls | Screen::Pull(_) => Some(RepoTab::Pulls),
         Screen::Actions => Some(RepoTab::Actions),
@@ -618,6 +667,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         Screen::Issues | Screen::Pulls => (String::from("acme / payments-api"), items_dom(&guard.items, now, wide, &bound)),
         Screen::Issue(_) | Screen::Pull(_) => (String::from("acme / payments-api"), page_dom(&guard.page, now, wide, &bound)),
         Screen::Actions => (String::from("acme / payments-api"), actions_dom(&guard.actions, now, wide, &bound)),
+        Screen::Migrate => (String::from("acme / payments-api"), migrate_dom(&guard.migrate, now, wide, &bound)),
         Screen::Accounts => (t("azforge-preview-options"), accounts_dom(&guard.accounts, wide, &bound)),
         Screen::Add => (
             t("azforge-preview-options"),
