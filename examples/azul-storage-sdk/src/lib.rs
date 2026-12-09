@@ -48,10 +48,9 @@ pub mod seams;
 pub mod space;
 pub mod types;
 
-pub use cancel::StorageCancel;
 #[cfg(feature = "engine")]
 pub use folder::EventSink;
-pub use handles::{StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
+pub use handles::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
 #[cfg(feature = "engine")]
 pub use seams::Seams;
 pub use types::*;

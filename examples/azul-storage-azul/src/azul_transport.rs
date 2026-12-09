@@ -395,7 +395,7 @@ mod tests {
             pinned_roots(&[]).is_none(),
             "nothing named: the app's roots"
         );
-        let pem = include_str!("../roots/ISRGRootX1.pem");
+        let pem = azul_storage::trust::AZLIN_RELAY_ROOTS[0].1;
         let roots = pinned_roots(&[pem]).expect("a named authority pins the pool");
         assert!(roots.is_pinned());
         assert!(
