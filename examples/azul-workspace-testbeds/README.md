@@ -6,6 +6,8 @@ Azlin Workspace writes DNS records, signs in to servers and installs a mail serv
 |---|---|---|
 | DNS server | the name servers of a zone | [docs/dns-server.md](docs/dns-server.md) |
 | Cloudflare API | zones, records, batch, token check | [docs/cloudflare-api.md](docs/cloudflare-api.md) |
+| DNS APIs of eight providers | Porkbun, Gandi, Hetzner, GoDaddy, Epik, Hostinger, OVHcloud, IONOS | [docs/provider-dns-apis.md](docs/provider-dns-apis.md) |
+| Epik as a registrar | check, balance, create, info | [docs/epik-registrar.md](docs/epik-registrar.md) |
 | Domain Connect providers | Cloudflare, GoDaddy, any other provider | [docs/domain-connect-provider.md](docs/domain-connect-provider.md) |
 | Network, loopback, local stack | the HTTP calls of the app, with and without sockets | [docs/local-stack.md](docs/local-stack.md) |
 | Real server | a computer with sshd, systemd and Stalwart | [docs/real-server.md](docs/real-server.md) |
