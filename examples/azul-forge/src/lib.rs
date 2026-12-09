@@ -44,6 +44,8 @@
 //!   a forge stopped.
 //! - [`migrate`]: the dry run (what a copy reads and costs) and the copy itself: read the forge,
 //!   write the packs, the people and the state of the source. It can run again until the cut-over.
+//! - [`offline`]: the copy read back through the same [`provider::Provider`] the host's answers go
+//!   through, so the Issues and Pull requests tabs work after the person left the forge.
 //! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
 //!   through the same spawner as `gh` (a compare-and-swap on every ref, no shell, no prompt).
 //!
@@ -82,6 +84,7 @@ pub mod mapping;
 pub mod migrate;
 pub mod model;
 pub mod numbers;
+pub mod offline;
 pub mod ops;
 pub mod provider;
 pub mod records;
