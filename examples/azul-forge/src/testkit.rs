@@ -391,6 +391,9 @@ impl MemServer {
     }
 }
 
+/// Files to add to a ref: path and bytes.
+type Files = Vec<(String, Vec<u8>)>;
+
 /// An in-memory [`ShardRepo`] for the tests of the store: objects and refs in maps, ids made by a
 /// stand-in hash, one optional remote (a [`MemServer`]). It can be made to lose a race on purpose.
 #[derive(Debug, Default)]
@@ -398,9 +401,9 @@ pub struct MemRepo {
     state: MemState,
     server: Option<MemServer>,
     /// Files another writer adds to a ref just before this repository's next commit to it.
-    interfere: Vec<(String, Vec<(String, Vec<u8>)>)>,
+    interfere: Vec<(String, Files)>,
     /// Files another client pushes to the server just before this repository's next push.
-    push_race: Vec<(String, Vec<(String, Vec<u8>)>)>,
+    push_race: Vec<(String, Files)>,
     /// How many commits were written.
     pub commits_made: usize,
 }

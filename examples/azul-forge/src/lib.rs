@@ -36,6 +36,8 @@
 //!   content pack that does, so two devices that drain the same forge never write one comment twice.
 //! - [`store`]: the packs in a git repository, 256 shard refs per kind, each a set of immutable
 //!   files; the merge of two tips is the union of their trees. Git is reached through one seam.
+//! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
+//!   through the same spawner as `gh` (a compare-and-swap on every ref, no shell, no prompt).
 //!
 //! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
 //! Azlin apps share; nothing in this crate puts one in a log, a panic, a URL or a file, and no
@@ -61,6 +63,7 @@ pub mod drain;
 pub mod error;
 pub mod fold;
 pub mod github;
+pub mod gitrepo;
 pub mod gitconfig;
 pub mod http;
 pub mod limits;

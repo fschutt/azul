@@ -207,7 +207,7 @@ fn load_reads_back_what_was_written() {
     assert!(loaded.notes.is_empty());
     let e = fold(&loaded.set, &a.id).unwrap();
     assert_eq!(e.comments.len(), 1);
-    assert_eq!(e.title, "");
+    assert_eq!(e.title, "a");
     assert!(fold(&loaded.set, &p.id).unwrap().complete);
     // Only the kinds asked for.
     let issues = st.load(&hasher(), &[ShardKind::Issues]).unwrap();
