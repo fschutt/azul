@@ -121,8 +121,31 @@ def main():
         S.wait_port(S.HTTP, 60, '(http)')
     except SystemExit:
         say(S.read_log(work))
-    run(cli, 'query', 'DkimSignature')
-    run(cli, 'query', 'Domain')
+    keys = run(cli, 'query', 'DkimSignature', '--json')
+    run(cli, 'query', 'DkimSignature', '--json', '--fields', 'selector,publicKey,stage')
+    run(cli, 'query', 'Domain', '--json')
+    for ident in ids[:1]:
+        run(cli, 'get', 'Domain', ident, '--json', '--fields', 'dnsZoneFile')
+        run(cli, 'get', 'Domain', ident)
+    key_ids = []
+    for token in keys.stdout.replace('"', ' ').replace(',', ' ').replace('[', ' ').replace(']', ' ').replace('{', ' ').replace('}', ' ').replace(':', ' ').split():
+        if len(token) == 12 and token.isalnum() and token.lower() == token:
+            key_ids.append(token)
+    for ident in key_ids[:2]:
+        run(cli, 'get', 'DkimSignature', ident, '--json')
+    run(cli, 'query', 'Account', '--json')
+    say('+ environment variables instead of arguments: STALWART_URL, STALWART_USER, STALWART_PASSWORD')
+    env = dict(os.environ, STALWART_URL='http://127.0.0.1:%d' % S.HTTP, STALWART_USER=S.ADMIN, STALWART_PASSWORD=S.ADMIN_PASSWORD)
+    done = subprocess.run([cli, 'query', 'DkimSignature'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+    say(done.stdout[-2000:])
+    say('(exit %d)' % done.returncode)
+    for url in ('/healthz/live', '/healthz/ready'):
+        try:
+            import urllib.request
+            with urllib.request.urlopen('http://127.0.0.1:%d%s' % (S.HTTP, url), timeout=10) as response:
+                say('+ GET %s -> %d' % (url, response.status))
+        except Exception as e:  # noqa: BLE001 (a probe: say what it got)
+            say('+ GET %s -> %s' % (url, e))
     S.stop(process)
     say(S.read_log(work))
     say('EXPLORE_DONE')

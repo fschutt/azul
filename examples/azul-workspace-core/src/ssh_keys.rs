@@ -1,0 +1,372 @@
+//! SSH keys: the one the app makes, or the one the user gives (a file, or pasted text).
+//!
+//! A key the user points at is used where it lies; it is never copied. A key pasted into the
+//! app is written once to a file of its own, readable by its owner only, in the app's key folder.
+//! Only the path, the algorithm and the fingerprint are saved ([`KeyRef`]): the private key is in
+//! no log line, no problem and no saved data. A key with a passphrase is refused with a reason:
+//! the connection runs without a keyboard.
+
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+    Engine as _,
+};
+use ed25519_dalek::SigningKey;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    limits::Limits,
+    words::{Outcome, Words},
+};
+
+/// What the workspace keeps about a key: where it is, never what it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRef {
+    /// The user's name for the key (letters, digits, hyphens, underscores).
+    pub label: String,
+    /// The private key file.
+    pub path: String,
+    /// The algorithm: `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256` ... or a legacy name.
+    pub algorithm: String,
+    /// The public line to put into `authorized_keys`, when it can be told from the private key.
+    pub public_line: Option<String>,
+    /// `SHA256:...` of the public key, as `ssh-keygen -l` shows it.
+    pub fingerprint: Option<String>,
+    /// The app made this key (and the user has to put its public half on the server).
+    pub generated: bool,
+}
+
+/// A key as read from text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedKey {
+    pub algorithm: String,
+    pub public_line: Option<String>,
+    pub fingerprint: Option<String>,
+}
+
+/// A key pair the app just made.
+#[derive(Clone)]
+pub struct KeyPair {
+    /// The private key in the OpenSSH text format. A secret: write it to a file, nothing else.
+    pub private_pem: String,
+    pub public_line: String,
+    pub fingerprint: String,
+}
+
+impl std::fmt::Debug for KeyPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyPair").field("public_line", &self.public_line).field("fingerprint", &self.fingerprint).finish_non_exhaustive()
+    }
+}
+
+/// `SHA256:` and the base64 (no padding) of the SHA-256 of the public key blob.
+#[must_use]
+pub fn fingerprint(blob: &[u8]) -> String {
+    format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(blob)))
+}
+
+/// The fingerprint of the public key in a line of `authorized_keys` or `known_hosts`
+/// (`[host] ssh-ed25519 AAAA... [comment]`).
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-invalid` when the line holds no key.
+pub fn fingerprint_of_line(line: &str) -> Outcome<String> {
+    let mut parts = line.split_whitespace().skip_while(|t| !(t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-")));
+    let (Some(_algorithm), Some(encoded)) = (parts.next(), parts.next()) else {
+        return Err(Words::new("azworkspace-ssh-key-invalid"));
+    };
+    let blob = STANDARD.decode(encoded).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
+    Ok(fingerprint(&blob))
+}
+
+fn push_string(out: &mut Vec<u8>, bytes: &[u8]) {
+    // a key part is a few hundred bytes: the length always fits
+    let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// Makes an Ed25519 key pair in the OpenSSH format, without a passphrase.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-random-failed` when the system has no random numbers.
+pub fn generate(comment: &str) -> Outcome<KeyPair> {
+    let random = || Words::new("azworkspace-ssh-random-failed");
+    let mut seed = [0u8; 32];
+    getrandom::getrandom(&mut seed).map_err(|_| random())?;
+    let mut check = [0u8; 4];
+    getrandom::getrandom(&mut check).map_err(|_| random())?;
+    let public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+
+    let mut blob = Vec::new();
+    push_string(&mut blob, b"ssh-ed25519");
+    push_string(&mut blob, &public);
+
+    let mut private = Vec::new();
+    private.extend_from_slice(&check);
+    private.extend_from_slice(&check);
+    push_string(&mut private, b"ssh-ed25519");
+    push_string(&mut private, &public);
+    let mut secret = [0u8; 64];
+    secret[..32].copy_from_slice(&seed);
+    secret[32..].copy_from_slice(&public);
+    push_string(&mut private, &secret);
+    push_string(&mut private, comment.trim().as_bytes());
+    // padded to the cipher's block size (8 for "none") with 1, 2, 3 ...
+    let missing = (8 - private.len() % 8) % 8;
+    private.extend((1u8..).take(missing));
+
+    let mut outer = b"openssh-key-v1\0".to_vec();
+    push_string(&mut outer, b"none");
+    push_string(&mut outer, b"none");
+    push_string(&mut outer, b"");
+    outer.extend_from_slice(&1u32.to_be_bytes());
+    push_string(&mut outer, &blob);
+    push_string(&mut outer, &private);
+
+    let encoded = STANDARD.encode(&outer);
+    let mut pem = String::from("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+    for chunk in encoded.as_bytes().chunks(70) {
+        pem.push_str(&String::from_utf8_lossy(chunk));
+        pem.push('\n');
+    }
+    pem.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+    let comment = comment.trim();
+    let line = if comment.is_empty() {
+        format!("ssh-ed25519 {}", STANDARD.encode(&blob))
+    } else {
+        format!("ssh-ed25519 {} {comment}", STANDARD.encode(&blob))
+    };
+    Ok(KeyPair { private_pem: pem, public_line: line, fingerprint: fingerprint(&blob) })
+}
+
+/// Reads length-prefixed parts of the OpenSSH key format.
+struct Cursor<'a> {
+    buf: &'a [u8],
+}
+
+impl<'a> Cursor<'a> {
+    fn u32(&mut self) -> Option<u32> {
+        let (head, rest) = self.buf.split_first_chunk::<4>()?;
+        self.buf = rest;
+        Some(u32::from_be_bytes(*head))
+    }
+
+    fn string(&mut self) -> Option<&'a [u8]> {
+        let length = usize::try_from(self.u32()?).ok()?;
+        let (part, rest) = (self.buf.get(..length)?, self.buf.get(length..)?);
+        self.buf = rest;
+        Some(part)
+    }
+}
+
+fn parse_openssh(body: &[u8]) -> Outcome<ParsedKey> {
+    let invalid = || Words::new("azworkspace-ssh-key-invalid");
+    let rest = body.strip_prefix(b"openssh-key-v1\0".as_slice()).ok_or_else(invalid)?;
+    let mut cursor = Cursor { buf: rest };
+    let cipher = cursor.string().ok_or_else(invalid)?;
+    let _kdf = cursor.string().ok_or_else(invalid)?;
+    let _options = cursor.string().ok_or_else(invalid)?;
+    let count = cursor.u32().ok_or_else(invalid)?;
+    if cipher != b"none" {
+        return Err(Words::new("azworkspace-ssh-key-passphrase"));
+    }
+    if count != 1 {
+        return Err(invalid());
+    }
+    let blob = cursor.string().ok_or_else(invalid)?;
+    let algorithm = Cursor { buf: blob }.string().ok_or_else(invalid)?;
+    let algorithm = String::from_utf8_lossy(algorithm).into_owned();
+    Ok(ParsedKey {
+        public_line: Some(format!("{algorithm} {}", STANDARD.encode(blob))),
+        fingerprint: Some(fingerprint(blob)),
+        algorithm,
+    })
+}
+
+/// Reads the text of a private key: its algorithm and, when it can be told, its public half.
+///
+/// # Errors
+///
+/// A public key (not a private one), a PuTTY key, a key with a passphrase, or no key at all. The
+/// problem never holds a part of the key.
+pub fn parse_private(text: &str) -> Outcome<ParsedKey> {
+    let trimmed = text.trim();
+    let first = trimmed.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    if first == "-----BEGIN OPENSSH PRIVATE KEY-----" {
+        let body: String = trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with("-----"))
+            .collect();
+        let bytes = STANDARD.decode(body).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
+        return parse_openssh(&bytes);
+    }
+    if first.starts_with("-----BEGIN ") && first.ends_with("PRIVATE KEY-----") {
+        if trimmed.contains("ENCRYPTED") {
+            return Err(Words::new("azworkspace-ssh-key-passphrase"));
+        }
+        let name = first
+            .strip_prefix("-----BEGIN ")
+            .and_then(|rest| rest.strip_suffix("PRIVATE KEY-----"))
+            .unwrap_or_default()
+            .trim();
+        let algorithm = if name.is_empty() { "PKCS#8".to_string() } else { name.to_ascii_lowercase() };
+        return Ok(ParsedKey { algorithm, public_line: None, fingerprint: None });
+    }
+    if first.starts_with("PuTTY-User-Key-File") {
+        return Err(Words::new("azworkspace-ssh-key-putty"));
+    }
+    if first.starts_with("ssh-") || first.starts_with("ecdsa-") || first.starts_with("sk-") {
+        return Err(Words::new("azworkspace-ssh-key-is-public"));
+    }
+    Err(Words::new("azworkspace-ssh-key-invalid"))
+}
+
+/// A label as a file name: letters, digits, hyphens and underscores, at most 40.
+#[must_use]
+pub fn clean_label(label: &str) -> String {
+    let cleaned: String = label
+        .trim()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .take(40)
+        .collect();
+    if cleaned.is_empty() {
+        "key".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Writes a new file that only its owner can read. Never overwrites: a name that is taken gets a
+/// random suffix.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-write-failed` with the folder.
+pub fn write_private_file(dir: &Path, stem: &str, extension: &str, bytes: &[u8]) -> Outcome<PathBuf> {
+    let failed = || Words::new("azworkspace-ssh-key-write-failed").arg("folder", dir.display());
+    fs::create_dir_all(dir).map_err(|_| failed())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    for attempt in 0..8u8 {
+        let name = if attempt == 0 {
+            format!("{stem}.{extension}")
+        } else {
+            let mut random = [0u8; 3];
+            getrandom::getrandom(&mut random).map_err(|_| Words::new("azworkspace-ssh-random-failed"))?;
+            let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+            format!("{stem}-{suffix}.{extension}")
+        };
+        let path = dir.join(name);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                file.write_all(bytes).map_err(|_| failed())?;
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err(failed()),
+        }
+    }
+    Err(failed())
+}
+
+/// Makes a key pair and keeps it in `keys_dir`.
+///
+/// # Errors
+///
+/// No random numbers, or the files cannot be written.
+pub fn generate_and_store(keys_dir: &Path, label: &str) -> Outcome<KeyRef> {
+    let label = clean_label(label);
+    let pair = generate("azlin-workspace")?;
+    let path = write_private_file(keys_dir, &label, "key", pair.private_pem.as_bytes())?;
+    // the public half sits beside it; it is not a secret, and the user may copy it from there
+    let mut public = path.clone().into_os_string();
+    public.push(".pub");
+    fs::write(PathBuf::from(public), format!("{}\n", pair.public_line)).map_err(|_| Words::new("azworkspace-ssh-key-write-failed").arg("folder", keys_dir.display()))?;
+    Ok(KeyRef {
+        label,
+        path: path.to_string_lossy().into_owned(),
+        algorithm: "ssh-ed25519".to_string(),
+        public_line: Some(pair.public_line),
+        fingerprint: Some(pair.fingerprint),
+        generated: true,
+    })
+}
+
+/// Where a given key comes from.
+#[derive(Clone, Copy, Debug)]
+pub enum Given<'a> {
+    /// Text the user pasted.
+    Pasted(&'a str),
+    /// A file the user chose: used where it is.
+    File(&'a Path),
+}
+
+/// Takes the key the user gives. A pasted key is written to `keys_dir`; a chosen file stays where
+/// it is. Either way the key is read once to say what it is, and refused if the connection could
+/// not use it.
+///
+/// # Errors
+///
+/// Too big, unreadable, a public key, a PuTTY key, a key with a passphrase, not a key.
+pub fn import(keys_dir: &Path, label: &str, given: Given<'_>, limits: &Limits) -> Outcome<KeyRef> {
+    let label = clean_label(label);
+    let too_big = || Words::new("azworkspace-ssh-key-too-big").arg("max", limits.key_bytes);
+    let (text, path) = match given {
+        Given::Pasted(text) => {
+            if text.len() > limits.key_bytes {
+                return Err(too_big());
+            }
+            (text.replace("\r\n", "\n"), None)
+        }
+        Given::File(path) => {
+            let unreadable = || Words::new("azworkspace-ssh-key-unreadable").arg("path", path.display());
+            let file = fs::File::open(path).map_err(|_| unreadable())?;
+            let mut bytes = Vec::new();
+            file.take(limits.key_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+            if bytes.len() > limits.key_bytes {
+                return Err(too_big());
+            }
+            let text = String::from_utf8(bytes).map_err(|_| Words::new("azworkspace-ssh-key-invalid"))?;
+            (text, Some(path.to_path_buf()))
+        }
+    };
+    let parsed = parse_private(&text)?;
+    let path = match path {
+        Some(path) => path,
+        None => {
+            // OpenSSH refuses a key file without the last newline
+            let mut normalized = text.trim().to_string();
+            normalized.push('\n');
+            write_private_file(keys_dir, &format!("{label}-pasted"), "key", normalized.as_bytes())?
+        }
+    };
+    Ok(KeyRef {
+        label,
+        path: path.to_string_lossy().into_owned(),
+        algorithm: parsed.algorithm,
+        public_line: parsed.public_line,
+        fingerprint: parsed.fingerprint,
+        generated: false,
+    })
+}
