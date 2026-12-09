@@ -42,13 +42,13 @@ impl Limit {
     /// The key of the notice in the window's resources (the app's l10n).
     pub fn key(self) -> &'static str {
         match self {
-            Limit::Message => "limit-message",
-            Limit::File => "limit-file",
-            Limit::GroupPeople => "limit-group-people",
-            Limit::ChannelPeople => "limit-channel-people",
-            Limit::History => "limit-history",
-            Limit::Name => "limit-name",
-            Limit::Spaces => "limit-spaces",
+            Limit::Message => "azchat-limit-message",
+            Limit::File => "azchat-limit-file",
+            Limit::GroupPeople => "azchat-limit-group-people",
+            Limit::ChannelPeople => "azchat-limit-channel-people",
+            Limit::History => "azchat-limit-history",
+            Limit::Name => "azchat-limit-name",
+            Limit::Spaces => "azchat-limit-spaces",
         }
     }
 }
