@@ -205,7 +205,7 @@ azerp-files-unreadable =
         [one] 1 file could not be read.
        *[other] { $count } files could not be read.
     }
-azerp-sample-in = The sample register is in: { $count } assets.
+azerp-sample-in = The sample register is loaded: { $count } assets.
 azerp-imported = Imported { $new } new and { $changed } changed assets from { $file }.
 azerp-imported-left-out = Imported { $new } new and { $changed } changed assets from { $file }; { $left } rows left out.
 azerp-not-saved = { $key } could not be saved: { $why }
