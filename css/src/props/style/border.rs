@@ -447,6 +447,12 @@ fn parse_border_side_with(
         // Try to parse as a style.
         if style.is_none() {
             if let Ok(s) = parse_border_style(part) {
+                // An outline has no `hidden`: it is a style of borders only (CSS UI 4 s4.2).
+                if auto_is_solid && s == BorderStyle::Hidden {
+                    return Err(CssBorderSideParseError::Style(
+                        CssBorderStyleParseError::InvalidStyle(part),
+                    ));
+                }
                 style = Some(s);
                 continue;
             }

@@ -269,9 +269,12 @@ pub mod parser {
                 inner: BorderStyle::Solid,
             });
         }
-        Ok(OutlineStyle {
-            inner: parse_border_style(input)?,
-        })
+        let style = parse_border_style(input)?;
+        // `hidden` is a style of borders only (CSS UI 4 s4.2).
+        if style == BorderStyle::Hidden {
+            return Err(CssBorderStyleParseError::InvalidStyle(input).into());
+        }
+        Ok(OutlineStyle { inner: style })
     }
 
     /// Error returned when parsing a CSS `outline-color` value fails.

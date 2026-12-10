@@ -3856,12 +3856,11 @@ fn outline_value<T: Clone>(
         &azul_core::dom::NodeData,
         &NodeId,
         &StyledNodeState,
-    ) -> Option<azul_css::css::CssPropertyValue<T>>,
+    ) -> Option<CssPropertyValue<T>>,
 ) -> Option<T> {
-    use azul_css::css::CssPropertyValue;
-
     let cache = &styled_dom.css_property_cache.ptr;
     let hierarchy = styled_dom.node_hierarchy.as_container();
+    let styled_nodes = styled_dom.styled_nodes.as_container();
     let mut id = node_id;
     let mut state = node_state;
     for _ in 0..=styled_dom.node_data.len() {
@@ -3870,7 +3869,7 @@ fn outline_value<T: Clone>(
             CssPropertyValue::Exact(value) => return Some(value),
             CssPropertyValue::Inherit => {
                 id = hierarchy.get(id)?.parent_id()?;
-                state = &styled_dom.styled_nodes.as_container()[id].styled_node_state;
+                state = &styled_nodes[id].styled_node_state;
             }
             _ => return None,
         }
@@ -4178,10 +4177,12 @@ pub struct InlineBoxPaint {
     pub border: Option<crate::text3::cache::InlineBorderInfo>,
     /// The box's own font size: its content area is that font's height.
     pub font_size_px: f32,
+    /// The ring around each fragment, if it has one ([`get_outline_info`]).
+    pub outline: Option<OutlineInfo>,
 }
 
 /// What the inline box `node_id` paints ([`InlineBoxPaint`]), `None` when it
-/// paints nothing: no background and no border wider than zero.
+/// paints nothing: no background, no border wider than zero and no outline.
 #[must_use]
 pub fn get_inline_box_paint(
     styled_dom: &StyledDom,
@@ -4197,7 +4198,9 @@ pub fn get_inline_box_paint(
     let has_border = border
         .as_ref()
         .is_some_and(|b| b.top > 0.0 || b.right > 0.0 || b.bottom > 0.0 || b.left > 0.0);
-    if background_color.is_none() && background_content.is_empty() && !has_border {
+    let outline = get_outline_info(styled_dom, node_id, node_state, viewport);
+    if background_color.is_none() && background_content.is_empty() && !has_border && outline.is_none()
+    {
         return None;
     }
     Some(InlineBoxPaint {
@@ -4205,6 +4208,7 @@ pub fn get_inline_box_paint(
         background_content,
         border,
         font_size_px: get_element_font_size_in_viewport(styled_dom, node_id, node_state, viewport),
+        outline,
     })
 }
 
@@ -14720,6 +14724,10 @@ mod getters_test;
 #[cfg(test)]
 #[path = "currentcolor_test.rs"]
 mod currentcolor_test;
+
+#[cfg(test)]
+#[path = "outline_test.rs"]
+mod outline_test;
 
 #[cfg(test)]
 #[path = "text_scale_test.rs"]

@@ -266,7 +266,15 @@ const ROWS: &[(&str, &str, Reader)] = &[
     // token the one resolver turns into the theme's colour.
     ("column-rule-color", "column-rule-color: system:accent;", column_rule_color),
     ("column-rule (shorthand)", "column-rule: 1px solid system:accent;", column_rule_color),
+    // The outline has a renderer getter: the row reads the colour the ring is drawn in.
+    ("outline-color", "outline-style: solid; outline-color: system:accent;", outline_color),
+    ("outline (shorthand)", "outline: 2px solid system:accent;", outline_color),
 ];
+
+fn outline_color(p: &Probe) -> Option<ColorU> {
+    getters::get_outline_info(&p.sd, DIV, &p.state(), PhysicalSize::new(800.0, 600.0))
+        .map(|o| o.color)
+}
 
 fn column_rule_color(p: &Probe) -> Option<ColorU> {
     let cache = p.sd.get_css_property_cache();

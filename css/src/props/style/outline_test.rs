@@ -48,6 +48,9 @@ fn outline_style_has_the_border_styles_and_auto_which_is_drawn_solid() {
         assert_eq!(parse_outline_style(word).unwrap().inner, style, "{word:?}");
     }
     assert!(parse_outline_style("wavy").is_err());
+    // `hidden` is a style of borders only
+    assert!(parse_outline_style("hidden").is_err());
+    assert!(parse_combined_css_property(CombinedCssPropertyType::Outline, "2px hidden red").is_err());
     assert!(parse_outline_style("2px").is_err());
 }
 
@@ -174,17 +177,22 @@ fn the_shorthand_without_a_colour_or_with_currentcolor_resets_the_colour_to_init
 #[cfg(feature = "parser")]
 #[test]
 fn the_shorthand_without_a_style_is_the_initial_style_none() {
-    // `outline: 2px red` names no style, so it draws nothing (CSS UI 4 s4.1).
-    let props = parse_combined_css_property(CombinedCssPropertyType::Outline, "2px red").unwrap();
-    assert_eq!(
-        props[1],
-        CssProperty::OutlineStyle(OutlineStyle { inner: BorderStyle::None }.into())
-    );
-    let props = parse_combined_css_property(CombinedCssPropertyType::Outline, "none").unwrap();
-    assert_eq!(
-        props[1],
-        CssProperty::OutlineStyle(OutlineStyle { inner: BorderStyle::None }.into())
-    );
+    // `outline: 2px red` names no style, so it draws nothing (CSS UI 4 s4.1). `none` is a typed
+    // keyword of its own for this property, as it is for `border-style`.
+    for input in ["2px red", "none"] {
+        let props = parse_combined_css_property(CombinedCssPropertyType::Outline, input).unwrap();
+        assert!(
+            matches!(
+                &props[1],
+                CssProperty::OutlineStyle(CssPropertyValue::None)
+                    | CssProperty::OutlineStyle(CssPropertyValue::Exact(OutlineStyle {
+                        inner: BorderStyle::None
+                    }))
+            ),
+            "{input}: {:?}",
+            props[1]
+        );
+    }
 }
 
 #[cfg(feature = "parser")]
