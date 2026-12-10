@@ -7,7 +7,7 @@
 //! face's own tables), and every window's font manager takes them in, with
 //! exactly the code points of each face's cmap.
 //!
-//! AzDrive's typeface is Calmet UI (the `azul-fonts-calmet` crate, linked by
+//! AzDrive's typeface is Calmet UI (the `azlin-fonts-calmet` crate, linked by
 //! the app, not by libazul): traced from the 1732 print of Calmet's
 //! Commentaire litteral and cut down to the letters a UI needs - about a
 //! hundred code points. AzDrive sets every text in `"Calmet UI", "EB

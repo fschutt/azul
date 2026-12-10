@@ -189,7 +189,7 @@ pub fn write_site(
     // erp-site design; that repo ships no hero video, so only the SVG).
     fs::copy(templates_dir.join("foam.svg"), root_dir.join("foam.svg"))?;
     // Native AzWriter window (the document editor in
-    // examples/azul-writer, KDE Plasma Wayland, cropped to the window)
+    // apps/writer, KDE Plasma Wayland, cropped to the window)
     // shown above the foam blob in the marketing hero.
     // Optional so a missing capture never breaks a deploy.
     match fs::copy(

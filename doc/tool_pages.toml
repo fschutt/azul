@@ -9,7 +9,7 @@
 # takes. `lights` names another page of the site map to light, when the tool belongs to a page of the suite.
 # `source` says where the files are: `none` (no file is published: every box says "Not yet available"),
 # `server-tools` (the release `server-tools-<version>` of this repository, listed in
-# examples/azlin-deliver/server-binaries.json) or `storage` (the release of the Storage Server,
+# libs/deliver/server-binaries.json) or `storage` (the release of the Storage Server,
 # doc/storage_pages/storage_server.toml, the download `Download AzCtl`). `platforms` are the boxes of the page,
 # shown in one fixed order. `files` names the file of each system that has one. A system with no file shows the grey box.
 #

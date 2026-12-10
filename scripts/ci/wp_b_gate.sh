@@ -8,9 +8,9 @@
 # WPB_APPS="AzNotes" limits the apps, apps_clippy and scenarios steps to the named apps (default: all three).
 # Steps (WPB_ONLY names them; none named = all of them):
 #   demo_apps    the manifest's own check and its python tests (no libazul)
-#   srcgate      the repository's source rules alone (cargo test -p azul-srcgate): no libazul, no codegen
+#   srcgate      the repository's source rules alone (cargo test -p azlin-srcgate): no libazul, no codegen
 #   plain        the plain crates: azul-pim, azul-contacts-core, azul-appkit without the azul feature (their tests need no libazul)
-#   apps         the three apps over the bindings: cargo check --lib --tests, their unit tests and azul-appkit's own (feature azul)
+#   apps         the three apps over the bindings: cargo check --lib --tests, their unit tests and azlin-appkit's own (feature azul)
 #                with the zero-test guard
 #   apps_clippy  clippy -D warnings (--no-deps: the path dependencies are not these apps' to lint) of the three apps; of azul-appkit: this work's modules (arrive, follow, form, list) must have no finding, the lints of the rest of the kit are listed only
 #   layout       the widget family's tests in azul-layout that the apps lean on (location_bar, preview, sidebar, app_frame, action_sheet) and the wait_settled tests
@@ -54,19 +54,19 @@ demo_apps() {
 run demo_apps demo_apps
 
 srcgate() {
-  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
+  cargo test -p azlin-srcgate --no-fail-fast 2>&1 | tee srcgate.txt
   return "${PIPESTATUS[0]}"
 }
 run srcgate srcgate
 
 plain() {
   local code=0
-  cargo test -p azul-pim --no-fail-fast 2>&1 | tee pim-tests.txt
+  cargo test -p azlin-pim --no-fail-fast 2>&1 | tee pim-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  cargo test -p azul-contacts-core --no-fail-fast 2>&1 | tee contacts-core-tests.txt
+  cargo test -p azlin-contacts-core --no-fail-fast 2>&1 | tee contacts-core-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict contacts-core-tests.txt || code=1
-  cargo test -p azul-appkit --no-fail-fast 2>&1 | tee appkit-tests.txt
+  cargo test -p azlin-appkit --no-fail-fast 2>&1 | tee appkit-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict appkit-tests.txt || code=1
   return "$code"
@@ -155,19 +155,19 @@ apps() {
   . ./.wp_b_link
   export AZ_LINK_PATH
   # one cargo call per crate: a crate that does not compile does not hide the errors of the others
-  cargo check -p azul-appkit --features azul --lib --tests 2>&1 | tee appkit-check.txt
+  cargo check -p azlin-appkit --features azul --lib --tests 2>&1 | tee appkit-check.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   local app
   for app in ${WPB_APPS:-AzNotes AzContacts AzTasks}; do
-    cargo check -p "$app" --lib --tests 2>&1 | tee "$app-check.txt"
+    cargo check -p "$(python3 scripts/demo_apps.py cargo-package "$app")" --lib --tests 2>&1 | tee "$app-check.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   done
   for app in ${WPB_APPS:-AzNotes AzContacts AzTasks}; do
-    cargo test -p "$app" --lib --no-fail-fast 2>&1 | tee "$app-tests.txt"
+    cargo test -p "$(python3 scripts/demo_apps.py cargo-package "$app")" --lib --no-fail-fast 2>&1 | tee "$app-tests.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
     ./scripts/zero_test_guard.sh --strict "$app-tests.txt" || code=1
   done
-  cargo test -p azul-appkit --features azul --lib --no-fail-fast 2>&1 | tee appkit-azul-tests.txt
+  cargo test -p azlin-appkit --features azul --lib --no-fail-fast 2>&1 | tee appkit-azul-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict appkit-azul-tests.txt || code=1
   return "$code"
@@ -180,15 +180,15 @@ apps_clippy() {
   local code=0
   # azul-appkit has lints of its own that are other work's (qr.rs, files.rs, l10n.rs, ui.rs on clippy 1.91; the CI does not lint the kit): they are
   # listed, not failed on; the kit modules of THIS work (arrive, follow, form, handover, list, scrub and their tests) must have none.
-  cargo clippy -p azul-appkit --features azul --all-targets --no-deps 2>&1 | tee appkit-clippy.txt
+  cargo clippy -p azlin-appkit --features azul --all-targets --no-deps 2>&1 | tee appkit-clippy.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
-  if grep -E -- '--> examples/azul-appkit/src/(arrive|follow|form|handover|list|scrub)(_test)?\.rs' appkit-clippy.txt; then
+  if grep -E -- '--> libs/appkit/src/(arrive|follow|form|handover|list|scrub)(_test)?\.rs' appkit-clippy.txt; then
     echo "clippy finds something in this work's kit modules (above)"
     code=1
   fi
   local app
   for app in ${WPB_APPS:-AzNotes AzContacts AzTasks}; do
-    cargo clippy -p "$app" --all-targets --no-deps -- -D warnings 2>&1 | tee "$app-clippy.txt"
+    cargo clippy -p "$(python3 scripts/demo_apps.py cargo-package "$app")" --all-targets --no-deps -- -D warnings 2>&1 | tee "$app-clippy.txt"
     [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   done
   return "$code"
@@ -211,10 +211,10 @@ scenarios() {
   local apps_wanted="${WPB_APPS:-AzNotes AzContacts AzTasks}"
   bash scripts/ci/desktop_e2e_build.sh linux $apps_wanted || return 1
   local pair app dir
-  for pair in AzNotes:azul-notes AzContacts:azul-contacts AzTasks:azul-tasks; do
+  for pair in AzNotes:notes AzContacts:contacts AzTasks:tasks; do
     app="${pair%%:*}"
     case " $apps_wanted " in *" $app "*) ;; *) continue ;; esac
-    dir="examples/${pair##*:}/e2e"
+    dir="apps/${pair##*:}/e2e"
     [ -d "$dir" ] || { echo "no $dir"; continue; }
     local file name data
     for file in "$dir"/*.json; do

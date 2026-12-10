@@ -1,0 +1,22 @@
+# W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
+# Test-support library. Lane S47d also owns NEW files under iso/fuzz (additions only).
+
+[package]
+name = "azlin-escalate-e56"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = "Azlin escalate E5 and E6: commands before sign-in, hostile text and rows"
+publish = false
+
+[dependencies]
+azlin-seams = { path = "../seams" }
+azlin-links = { path = "../links" }
+azlin-linkpass = { path = "../linkpass" }
+azlin-linkkit = { path = "../linkkit" }
+azlin-requests = { path = "../requests" }
+azlin-enroll = { path = "../enroll" }
+azlin-webauthn = { path = "../webauthn" }
+azlin-idtoken = { path = "../idtoken" }

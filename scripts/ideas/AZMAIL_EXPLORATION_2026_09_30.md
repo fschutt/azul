@@ -348,7 +348,7 @@ signed part. `mail-parser` keeps offsets into the raw message, so the app can ha
 `cms` or `pgp`. `mail-builder` accepts a pre-built signature part. Neither needs a new azul API.
 
 **Supply chain:**
-- Where the crates live: AzMail belongs in `examples/azul-mail` (AzMeet and AzCalendar are
+- Where the crates live: AzMail belongs in `apps/mail` (AzMeet and AzCalendar are
   workspace members, `Cargo.toml` members list), so every new crate goes into azul's
   `Cargo.lock`.
 - What that requires:
@@ -623,7 +623,7 @@ These points come from the Explore survey, with the key lines spot-checked:
   (`core/src/events.rs:4740-4747`). Ctrl+B, I and K are the app's job through `VirtualKeyDown`.
 - **Serialization:** `StyledDom::get_html_string` (`core/src/styled_dom.rs:2778`) is debug output
   (node ids, computed styles). There is no usable DOM-to-HTML or DOM-to-quoted-text serializer.
-- **AzWriter** (`examples/azul-writer`) is the working pattern:
+- **AzWriter** (`apps/writer`) is the working pattern:
   - An app-side IR renders one DOM child per block and one node per run.
   - Formatting toggles in the IR, followed by `RefreshDom`.
   - `DocumentEdit` handles `SplitNode`/`MergeNodes` in the IR.
@@ -751,7 +751,7 @@ and one shared conformance suite.
   links in mail clickable.
 - **M0.7 `color-scheme` per subtree (E-MODE).**
 
-**Phase 1: azmail-core** (`examples/azul-mail/core` or `azlin-kit`, no UI)
+**Phase 1: azmail-core** (`apps/mail/core` or `azlin-kit`, no UI)
 - **M1.1 parse.** A `mail-parser` wrapper giving `MessageView` (headers, text and HTML bodies,
   attachments, a `cid` map, auth-results). Corpus: the 8 samples plus RFC edge cases (2047
   headers, 2231 filenames, UTF-7, nested multiparts, TNEF left as an attachment).
@@ -814,7 +814,7 @@ with `lettre` (4.3), OAuth2, and the local Bayesian classifier.
    This decides the `to -> uid` table and the send path.
 2. **Crash reporting:** is it fine to drop `crash-mail` from `build-dll` defaults now, since it
    cannot deliver today, and route crash reports through the `crash` Worker?
-3. **Where the mail stack lives:** AzMail in `examples/azul-mail` means about 15 new crates in
+3. **Where the mail stack lives:** AzMail in `apps/mail` means about 15 new crates in
    azul's lockfile. A separate `azul-apps` workspace would keep the engine's supply-chain surface
    unchanged. Which one?
 4. **Read and flag state:** is one client-written flags file per folder-month acceptable, or

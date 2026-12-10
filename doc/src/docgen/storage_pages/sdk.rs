@@ -28,8 +28,8 @@ const REAL_CASE: &str = "sync-folder";
 
 /// The files of the real example, one for each language of the bar, in its order: the id of the
 /// language, the path of the file seen from `doc/` (what the local run reads) and the file as
-/// compiled in. The Rust file is the program that runs against azcloud-kit
-/// (`cargo run -p azcloud-kit --example sync-folder`). The others are the files under
+/// compiled in. The Rust file is the program that runs against azlin-cloud-kit
+/// (`cargo run -p azlin-cloud-kit --example sync-folder`). The others are the files under
 /// `examples/sync-sdk`, which a test keeps equal to what the printer of the language prints.
 static REAL_FILES: &[(&str, &str, &str)] = &[
     ("python", "../examples/sync-sdk/python/sync-folder.py", include_str!("../../../../examples/sync-sdk/python/sync-folder.py")),
@@ -40,7 +40,7 @@ static REAL_FILES: &[(&str, &str, &str)] = &[
     ("cpp17", "../examples/sync-sdk/cpp17/sync-folder.cpp", include_str!("../../../../examples/sync-sdk/cpp17/sync-folder.cpp")),
     ("cpp20", "../examples/sync-sdk/cpp20/sync-folder.cpp", include_str!("../../../../examples/sync-sdk/cpp20/sync-folder.cpp")),
     ("cpp23", "../examples/sync-sdk/cpp23/sync-folder.cpp", include_str!("../../../../examples/sync-sdk/cpp23/sync-folder.cpp")),
-    ("rust", "../examples/azcloud-kit/examples/sync-folder.rs", include_str!("../../../../examples/azcloud-kit/examples/sync-folder.rs")),
+    ("rust", "../libs/cloud-kit/examples/sync-folder.rs", include_str!("../../../../libs/cloud-kit/examples/sync-folder.rs")),
     ("csharp", "../examples/sync-sdk/csharp/sync-folder.cs", include_str!("../../../../examples/sync-sdk/csharp/sync-folder.cs")),
     ("java", "../examples/sync-sdk/java/sync-folder.java", include_str!("../../../../examples/sync-sdk/java/sync-folder.java")),
     ("kotlin", "../examples/sync-sdk/kotlin/sync-folder.kt", include_str!("../../../../examples/sync-sdk/kotlin/sync-folder.kt")),
