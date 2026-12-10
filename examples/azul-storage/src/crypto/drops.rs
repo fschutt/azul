@@ -41,15 +41,12 @@
 
 use std::fmt;
 
-use aes_gcm::{
-    aead::{Aead, Payload},
-    Aes256Gcm, KeyInit, Nonce,
+use azul_crypto::{
+    aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
+    compat::{azlin_drop_v1_key_id, legacy_seal_azlin_drop_v1, open_azlin_drop_v1, x25519_public_of},
+    CryptoError as SuiteError,
 };
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
-use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 use super::{
@@ -97,10 +94,6 @@ pub const MAX_DROP_LEN: u64 = 64 << 20;
 /// The longest header line of a drop's plaintext.
 const MAX_HEADER_LINE: usize = 1024;
 
-/// What a drop key's id is the SHA-256 of, before the public key.
-const KEY_ID_LABEL: &[u8] = b"Azlin AZD1 drop key id";
-/// The HKDF info of a drop's AES key.
-const HKDF_INFO: &[u8] = b"Azlin AZD1 drop v1";
 /// BLAKE3 `derive_key` context of the key that seals the drop key's secret in the bucket.
 pub const DROP_KEY_WRAP_CONTEXT: &str = "Azlin 2026-10-10 drive key: drop key wrapping";
 /// The first bytes of the drop key file's associated data.
@@ -113,32 +106,33 @@ fn damaged(why: impl Into<String>) -> CryptoError {
     CryptoError::Damaged(why.into())
 }
 
-/// A drive's drop key: an X25519 secret. Wiped when dropped, never printed.
-pub struct DropSecret(StaticSecret);
+/// A drive's drop key: an X25519 secret (the key the Email Worker seals to; WebCrypto has no
+/// post-quantum exchange yet). Wiped when dropped, never printed.
+pub struct DropSecret(Zeroizing<[u8; KEY_LEN]>);
 
 impl DropSecret {
     /// A new key pair from the OS random source.
     pub fn generate() -> Result<DropSecret, CryptoError> {
         let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
         random_bytes(&mut bytes[..])?;
-        Ok(DropSecret(StaticSecret::from(*bytes)))
+        Ok(DropSecret(bytes))
     }
 
     /// The secret of these bytes. Wipe the caller's copy.
     #[must_use]
     pub fn from_bytes(bytes: [u8; KEY_LEN]) -> DropSecret {
-        DropSecret(StaticSecret::from(bytes))
+        DropSecret(Zeroizing::new(bytes))
     }
 
     #[must_use]
     pub fn to_bytes(&self) -> Zeroizing<[u8; KEY_LEN]> {
-        Zeroizing::new(self.0.to_bytes())
+        self.0.clone()
     }
 
     /// The public half, which the Worker seals to.
     #[must_use]
     pub fn public(&self) -> DropPublic {
-        DropPublic(PublicKey::from(&self.0).to_bytes())
+        DropPublic(x25519_public_of(&self.0))
     }
 }
 
@@ -156,13 +150,7 @@ impl DropPublic {
     /// The key's id in every drop sealed to it.
     #[must_use]
     pub fn key_id(&self) -> [u8; DROP_KEY_ID_LEN] {
-        let digest = Sha256::new()
-            .chain_update(KEY_ID_LABEL)
-            .chain_update(self.0)
-            .finalize();
-        let mut id = [0u8; DROP_KEY_ID_LEN];
-        id.copy_from_slice(&digest[..DROP_KEY_ID_LEN]);
-        id
+        azlin_drop_v1_key_id(&self.0)
     }
 
     #[must_use]
@@ -259,25 +247,6 @@ fn drop_aad(header: &[u8], drive: &str, object_key: &str) -> Vec<u8> {
     aad
 }
 
-/// The AES-256-GCM key of a drop: HKDF-SHA256 over the X25519 shared secret.
-fn drop_key(
-    shared: &x25519_dalek::SharedSecret,
-    ephemeral: &[u8; KEY_LEN],
-    drop_public: &[u8; KEY_LEN],
-) -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
-    if !shared.was_contributory() {
-        return Err(damaged("an X25519 key of low order"));
-    }
-    let mut salt = [0u8; 2 * KEY_LEN];
-    salt[..KEY_LEN].copy_from_slice(ephemeral);
-    salt[KEY_LEN..].copy_from_slice(drop_public);
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    Hkdf::<Sha256>::new(Some(&salt[..]), shared.as_bytes())
-        .expand(HKDF_INFO, &mut key[..])
-        .map_err(|_| damaged("HKDF refused the length"))?;
-    Ok(key)
-}
-
 /// The plaintext a drop seals: the header line, a newline, the message.
 fn drop_plaintext(received: u64, folder: DropFolder, raw: &[u8]) -> Zeroizing<Vec<u8>> {
     let line = serde_json::to_vec(&DropHeader {
@@ -322,10 +291,7 @@ pub(crate) fn seal_drop_with(
     folder: DropFolder,
     raw: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let ephemeral_secret = StaticSecret::from(*ephemeral);
-    let ephemeral_public = PublicKey::from(&ephemeral_secret).to_bytes();
-    let shared = ephemeral_secret.diffie_hellman(&PublicKey::from(to.0));
-    let key = drop_key(&shared, &ephemeral_public, &to.0)?;
+    let ephemeral_public = x25519_public_of(ephemeral);
     let mut out = Vec::with_capacity(HEADER_LEN + raw.len() + 80);
     out.extend_from_slice(MAGIC);
     out.push(VERSION);
@@ -334,16 +300,10 @@ pub(crate) fn seal_drop_with(
     out.extend_from_slice(nonce);
     let aad = drop_aad(&out, drive, object_key);
     let plain = drop_plaintext(received, folder, raw);
-    let sealed = Aes256Gcm::new_from_slice(&key[..])
-        .map_err(|_| damaged("an AES key of the wrong length"))?
-        .encrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: &plain,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| damaged("the cipher refused to seal the drop"))?;
+    let sealed = legacy_seal_azlin_drop_v1(ephemeral, &to.0, nonce, &aad, &plain).map_err(|e| match e {
+        SuiteError::BadKey(_) => damaged("an X25519 key of low order"),
+        _ => damaged("the cipher refused to seal the drop"),
+    })?;
     out.extend_from_slice(&sealed);
     Ok(out)
 }
@@ -370,21 +330,15 @@ pub fn open_drop(
     let ephemeral: [u8; KEY_LEN] = bytes[21..21 + KEY_LEN]
         .try_into()
         .map_err(|_| damaged("a drop's ephemeral key"))?;
-    let nonce = &bytes[21 + KEY_LEN..HEADER_LEN];
-    let shared = secret.0.diffie_hellman(&PublicKey::from(ephemeral));
-    let key = drop_key(&shared, &ephemeral, &public.0)?;
+    let nonce: [u8; GCM_NONCE_LEN] = bytes[21 + KEY_LEN..HEADER_LEN]
+        .try_into()
+        .map_err(|_| damaged("a drop's nonce"))?;
     let aad = drop_aad(&bytes[..HEADER_LEN], drive, object_key);
-    let plain = Aes256Gcm::new_from_slice(&key[..])
-        .map_err(|_| damaged("an AES key of the wrong length"))?
-        .decrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: &bytes[HEADER_LEN..],
-                aad: &aad,
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| damaged("the drop does not authenticate (changed, moved or cut short)"))?;
+    let plain = open_azlin_drop_v1(&secret.0, &ephemeral, &nonce, &aad, &bytes[HEADER_LEN..])
+        .map_err(|e| match e {
+            SuiteError::BadKey(_) => damaged("an X25519 key of low order"),
+            _ => damaged("the drop does not authenticate (changed, moved or cut short)"),
+        })?;
     let newline = plain
         .iter()
         .take(MAX_HEADER_LINE)
@@ -448,15 +402,14 @@ impl DropKeyFile {
         let mut nonce = [0u8; NONCE_LEN];
         random_bytes(&mut nonce)?;
         let wrapping_key = drive_key.derive(DROP_KEY_WRAP_CONTEXT);
-        let sealed = XChaCha20Poly1305::new(Key::from_slice(&wrapping_key[..]))
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: &secret.to_bytes()[..],
-                    aad: &drop_file_aad(drive, &public, &drive_key_id),
-                },
-            )
-            .map_err(|_| damaged("the cipher refused to seal the drop key"))?;
+        let sealed = aead_seal_with_nonce(
+            AeadAlg::XChaCha20Poly1305,
+            &wrapping_key[..],
+            &nonce,
+            &drop_file_aad(drive, &public, &drive_key_id),
+            &secret.to_bytes()[..],
+        )
+        .map_err(|_| damaged("the cipher refused to seal the drop key"))?;
         let sealed: [u8; KEY_LEN + TAG_LEN] = sealed
             .as_slice()
             .try_into()
@@ -476,16 +429,14 @@ impl DropKeyFile {
             return Err(CryptoError::WrongKey);
         }
         let wrapping_key = drive_key.derive(DROP_KEY_WRAP_CONTEXT);
-        let plain = XChaCha20Poly1305::new(Key::from_slice(&wrapping_key[..]))
-            .decrypt(
-                XNonce::from_slice(&self.nonce),
-                Payload {
-                    msg: &self.sealed,
-                    aad: &drop_file_aad(drive, &self.public, &self.drive_key_id),
-                },
-            )
-            .map(Zeroizing::new)
-            .map_err(|_| CryptoError::WrongKey)?;
+        let plain = aead_open_with_nonce(
+            AeadAlg::XChaCha20Poly1305,
+            &wrapping_key[..],
+            &self.nonce,
+            &drop_file_aad(drive, &self.public, &self.drive_key_id),
+            &self.sealed,
+        )
+        .map_err(|_| CryptoError::WrongKey)?;
         let bytes: [u8; KEY_LEN] = plain
             .as_slice()
             .try_into()

@@ -40,12 +40,12 @@
 
 use std::fmt;
 
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
+use azul_crypto::{
+    compat::{legacy_seal_azlin_contact_box_v1, open_azlin_contact_box_v1, x25519_public_of},
+    kdf::blake3_derive_key,
+    CryptoError as SuiteError,
 };
 use serde::{Deserialize, Serialize};
-use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{
@@ -89,7 +89,7 @@ fn damaged(why: impl Into<String>) -> CryptoError {
 /// The id of the split of `code`: the first [`SET_LEN`] bytes of a key derived from it.
 #[must_use]
 pub fn set_of(code: &RecoveryCode) -> [u8; SET_LEN] {
-    let derived = Zeroizing::new(blake3::derive_key(SET_CONTEXT, code.as_bytes()));
+    let derived = blake3_derive_key(SET_CONTEXT, code.as_bytes());
     let mut set = [0u8; SET_LEN];
     set.copy_from_slice(&derived[..SET_LEN]);
     set
@@ -277,22 +277,14 @@ struct BoxContent {
     label: String,
 }
 
-fn box_key(
-    kind: u8,
-    shared: &[u8; KEY_LEN],
-    ephemeral: &[u8; KEY_LEN],
-    recipient: &[u8; KEY_LEN],
-) -> Zeroizing<[u8; KEY_LEN]> {
-    let context = if kind == KIND_SHARE {
+/// The key-derivation context of a box of `kind`: it is part of the key, so a share does not open
+/// as a reply and a reply does not open as a share.
+fn box_context(kind: u8) -> &'static str {
+    if kind == KIND_SHARE {
         SHARE_BOX_CONTEXT
     } else {
         REPLY_BOX_CONTEXT
-    };
-    let mut hasher = blake3::Hasher::new_derive_key(context);
-    hasher.update(shared);
-    hasher.update(ephemeral);
-    hasher.update(recipient);
-    Zeroizing::new(*hasher.finalize().as_bytes())
+    }
 }
 
 fn box_aad(kind: u8, recipient: &[u8; KEY_LEN], ephemeral: &[u8; KEY_LEN]) -> Vec<u8> {
@@ -322,31 +314,28 @@ fn seal(
     hex.zeroize();
     let mut ephemeral = Zeroizing::new([0u8; KEY_LEN]);
     random_bytes(&mut ephemeral[..])?;
-    let ephemeral_secret = StaticSecret::from(*ephemeral);
-    let ephemeral_public = PublicKey::from(&ephemeral_secret);
-    let shared = ephemeral_secret.diffie_hellman(&PublicKey::from(to.0));
-    if !shared.was_contributory() {
-        return Err(damaged("a key of low order"));
-    }
-    let key = box_key(kind, shared.as_bytes(), ephemeral_public.as_bytes(), &to.0);
+    let ephemeral_public = x25519_public_of(&ephemeral);
     let mut nonce = [0u8; NONCE_LEN];
     random_bytes(&mut nonce)?;
-    let aad = box_aad(kind, &to.0, ephemeral_public.as_bytes());
-    let sealed = XChaCha20Poly1305::new(Key::from_slice(&key[..]))
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: &plain[..],
-                aad: &aad,
-            },
-        )
-        .map_err(|_| damaged("the cipher refused to seal the share"))?;
+    let aad = box_aad(kind, &to.0, &ephemeral_public);
+    let sealed = legacy_seal_azlin_contact_box_v1(
+        box_context(kind),
+        &ephemeral,
+        &to.0,
+        &nonce,
+        &aad,
+        &plain[..],
+    )
+    .map_err(|e| match e {
+        SuiteError::BadKey(_) => damaged("a key of low order"),
+        _ => damaged("the cipher refused to seal the share"),
+    })?;
     plain.zeroize();
     let mut out = Vec::with_capacity(HEADER_LEN + sealed.len());
     out.extend_from_slice(MAGIC);
     out.push(kind);
     out.extend_from_slice(&to.0);
-    out.extend_from_slice(ephemeral_public.as_bytes());
+    out.extend_from_slice(&ephemeral_public);
     out.extend_from_slice(&nonce);
     out.extend_from_slice(&sealed);
     Ok(out)
@@ -378,22 +367,21 @@ fn open(kind: u8, bytes: &[u8], secret: &MemberSecret) -> Result<(CodeShare, Str
     }
     let mut ephemeral = [0u8; KEY_LEN];
     ephemeral.copy_from_slice(&bytes[5 + KEY_LEN..5 + 2 * KEY_LEN]);
-    let own = StaticSecret::from(*secret.to_bytes());
-    let shared = own.diffie_hellman(&PublicKey::from(ephemeral));
-    if !shared.was_contributory() {
-        return Err(damaged("the box's key is of low order"));
-    }
-    let key = box_key(kind, shared.as_bytes(), &ephemeral, &recipient);
-    let plain = XChaCha20Poly1305::new(Key::from_slice(&key[..]))
-        .decrypt(
-            XNonce::from_slice(&bytes[5 + 2 * KEY_LEN..HEADER_LEN]),
-            Payload {
-                msg: &bytes[HEADER_LEN..],
-                aad: &box_aad(kind, &recipient, &ephemeral),
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| CryptoError::WrongKey)?;
+    let nonce: [u8; NONCE_LEN] = bytes[5 + 2 * KEY_LEN..HEADER_LEN]
+        .try_into()
+        .map_err(|_| damaged("a box's nonce"))?;
+    let plain = open_azlin_contact_box_v1(
+        box_context(kind),
+        &secret.to_bytes(),
+        &ephemeral,
+        &nonce,
+        &box_aad(kind, &recipient, &ephemeral),
+        &bytes[HEADER_LEN..],
+    )
+    .map_err(|e| match e {
+        SuiteError::BadKey(_) => damaged("the box's key is of low order"),
+        _ => CryptoError::WrongKey,
+    })?;
     let content: BoxContent =
         serde_json::from_slice(&plain).map_err(|_| damaged("not a share inside"))?;
     if content.v != 1 {
@@ -482,7 +470,7 @@ pub const SAFETY_DIGITS: usize = 20;
 /// answers.
 #[must_use]
 pub fn safety_number(request: &MemberPublic) -> String {
-    let derived = blake3::derive_key(SAFETY_CONTEXT, &request.0);
+    let derived = blake3_derive_key(SAFETY_CONTEXT, &request.0);
     let mut first = [0u8; 16];
     first.copy_from_slice(&derived[..16]);
     // 2^128 is not a multiple of 10^20, and the bias of the remainder is under one in 10^18.
@@ -518,3 +506,7 @@ pub fn read_share(text: &str, request: &MemberSecret) -> Result<CodeShare, Crypt
     CodeShare::parse(text)
         .ok_or_else(|| damaged("neither a reply nor a printed share (S1-..., S2-... or S3-...)"))
 }
+
+#[cfg(test)]
+#[path = "contacts_box_test.rs"]
+mod contacts_box_test;
