@@ -40,8 +40,9 @@ use crate::custody::Custody;
 use crate::error::EscrowError;
 use crate::key::{check_escrow_suite, EscrowKey, MasterSeed, ESCROW_SUITE};
 use crate::release::{release_context, release_message, ShareRelease, RELEASE_DOMAIN};
-use crate::request::{RecoveryRequest, Task};
-use crate::shares::{join_and_check, SeedShare};
+use crate::request::{put, RecoveryRequest, Task};
+use crate::rotate::{reshare, rotate, Handover, MemberWrap, Reshared, RetiringKey, Rotated};
+use crate::shares::{join_and_check, SealedShare, SeedShare};
 use crate::wipe::WipeReport;
 use crate::wrap::{open_wrap, seal_recovered, wrap_key_id, wrap_open_error};
 
@@ -89,6 +90,10 @@ pub enum TaskResult {
         /// The AZX envelope of the member key, sealed to the member's new key.
         envelope: Vec<u8>,
     },
+    /// The same key with new shares of the next generation.
+    Reshared(Reshared),
+    /// A new key, every wrap sealed to it, and new shares.
+    Rotated(Rotated),
 }
 
 /// The result of a task and the signed audit record that is already in the log.
@@ -218,6 +223,30 @@ fn check_config(config: &AgentConfig) -> Result<(), EscrowError> {
     Ok(())
 }
 
+/// The lines of the audit record that name the custody and the officers the new shares go to.
+fn handover_lines(lines: &mut Vec<(&'static str, String)>, handover: &Handover) {
+    lines.push(("new-custody", format!("{}-of-{}", handover.custody().k(), handover.custody().n())));
+    for (i, officer) in handover.officers().iter().enumerate() {
+        lines.push(("new-officer", format!("{} {}", i + 1, hex(&officer.id().0))));
+    }
+}
+
+/// A SHA-384 over what a reshare or a rotation hands out: every sealed share, every wrap and the
+/// new public record, each with its length. The audit record binds the result by it.
+fn result_digest(sealed: &[SealedShare], wraps: &[MemberWrap], record: Option<&[u8]>) -> Vec<u8> {
+    let mut message = Vec::new();
+    for item in sealed {
+        put(&mut message, &item.envelope);
+    }
+    for item in wraps {
+        put(&mut message, &item.wrap);
+    }
+    if let Some(record) = record {
+        put(&mut message, record);
+    }
+    hash_role(HashRole::Content, &message).bytes
+}
+
 impl SoftAgent {
     /// An agent with its configuration. The roster must have exactly `n` entries with distinct
     /// indices (1 to `n`) and distinct officers, all of the custody's signature suite.
@@ -252,7 +281,7 @@ impl SoftAgent {
             return Err(EscrowError::TooFewShares { have, need });
         }
         let (seed, secret) = join_and_check(&session.shares, &config.escrow)?;
-        session.seed = Some(seed);
+        let seed = session.seed.insert(seed);
         let secret = session.escrow_secret.insert(secret);
         let escrow_id = config.escrow.id();
         let mut lines: Vec<(&'static str, String)> = vec![
@@ -280,6 +309,23 @@ impl SoftAgent {
                 lines.push(("result", hex(&hash_role(HashRole::Content, &envelope).bytes)));
                 TaskResult::Recovered { member_id: member_id.clone(), envelope }
             }
+            Task::Reshare { handover } => {
+                let reshared = reshare(policy, seed, &config.escrow, session.request.generation(), handover, rng, &mut session.report)?;
+                lines.push(("new-generation", reshared.generation.to_string()));
+                handover_lines(&mut lines, handover);
+                lines.push(("result", hex(&result_digest(&reshared.sealed, &[], None))));
+                TaskResult::Reshared(reshared)
+            }
+            Task::Rotate { handover, wraps } => {
+                let old = RetiringKey { escrow: &config.escrow, secret };
+                let rotated = rotate(policy, &old, wraps, handover, rng, &mut session.report)?;
+                lines.push(("new-escrow-key", hex(&rotated.escrow.id().0)));
+                lines.push(("new-generation", rotated.generation.to_string()));
+                lines.push(("wraps", rotated.wraps.len().to_string()));
+                handover_lines(&mut lines, handover);
+                lines.push(("result", hex(&result_digest(&rotated.sealed, &rotated.wraps, Some(&rotated.escrow.to_record())))));
+                TaskResult::Rotated(rotated)
+            }
         };
         let audit = AuditRecord::sign(policy, &config.audit_signer, record_text(&lines), rng)?;
         sink.append(&audit).map_err(|refused| EscrowError::Sink(refused.0))?;
@@ -304,6 +350,14 @@ impl KeyAgent for SoftAgent {
             Task::Recover { wrap, .. } => {
                 if wrap_key_id(wrap)? != escrow_id {
                     return Err(EscrowError::WrongEscrowKey);
+                }
+            }
+            Task::Reshare { .. } => {}
+            Task::Rotate { wraps, .. } => {
+                for item in wraps {
+                    if wrap_key_id(&item.wrap)? != escrow_id {
+                        return Err(EscrowError::WrongEscrowKey);
+                    }
                 }
             }
         }

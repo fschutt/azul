@@ -14,6 +14,7 @@ use azul_crypto::limits::cap;
 use azul_crypto::KeyId;
 
 use crate::error::EscrowError;
+use crate::rotate::{Handover, MemberWrap, MAX_ROTATION_WRAPS};
 use crate::wrap::{check_member, check_new_key, wrap_key_id, MAX_WRAP};
 
 /// The label of the request id.
@@ -34,6 +35,20 @@ pub enum Task {
         /// The member's new key (suite 3 or stronger).
         new_key: KemPublic,
     },
+    /// Split the same seed again to new officers, under the next generation of shares. The key
+    /// and every wrap stay as they are.
+    Reshare {
+        /// The custody and the officers the new shares go to.
+        handover: Handover,
+    },
+    /// Make a new seed and a new key pair, seal every member key again to the new public key and
+    /// hand out new shares. The old key is retired.
+    Rotate {
+        /// The custody and the officers the new shares go to.
+        handover: Handover,
+        /// Every wrap of the old key. A wrap that is left out stays under the old key.
+        wraps: Vec<MemberWrap>,
+    },
 }
 
 /// Appends `part` with its length (4 bytes, big endian).
@@ -48,6 +63,8 @@ impl Task {
     pub fn name(&self) -> &'static str {
         match self {
             Task::Recover { .. } => "recover",
+            Task::Reshare { .. } => "reshare",
+            Task::Rotate { .. } => "rotate",
         }
     }
 
@@ -58,6 +75,16 @@ impl Task {
                 cap("escrow-wrap", wrap.len(), MAX_WRAP)?;
                 wrap_key_id(wrap)?;
                 check_new_key(new_key)
+            }
+            Task::Reshare { .. } => Ok(()),
+            Task::Rotate { wraps, .. } => {
+                cap("escrow-rotation-wraps", wraps.len(), MAX_ROTATION_WRAPS)?;
+                for item in wraps {
+                    check_member(&item.member_id)?;
+                    cap("escrow-wrap", item.wrap.len(), MAX_WRAP)?;
+                    wrap_key_id(&item.wrap)?;
+                }
+                Ok(())
             }
         }
     }
@@ -70,6 +97,19 @@ impl Task {
                 put(out, &hash_role(HashRole::Content, wrap).bytes);
                 put(out, &new_key.suite.0.to_be_bytes());
                 put(out, &new_key.key_id().0);
+            }
+            Task::Reshare { handover } => {
+                out.push(2);
+                handover.absorb(out);
+            }
+            Task::Rotate { handover, wraps } => {
+                out.push(3);
+                handover.absorb(out);
+                put(out, &u32::try_from(wraps.len()).unwrap_or(u32::MAX).to_be_bytes());
+                for item in wraps {
+                    put(out, &item.member_id);
+                    put(out, &hash_role(HashRole::Content, &item.wrap).bytes);
+                }
             }
         }
     }

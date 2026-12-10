@@ -31,8 +31,10 @@ fn rig() -> Rig {
 }
 
 fn recovered(outcome: &Outcome) -> (&[u8], &[u8]) {
-    let TaskResult::Recovered { member_id, envelope } = &outcome.result;
-    (member_id.as_slice(), envelope.as_slice())
+    match &outcome.result {
+        TaskResult::Recovered { member_id, envelope } => (member_id.as_slice(), envelope.as_slice()),
+        other => panic!("the task gave {other:?}, not a recovered key"),
+    }
 }
 
 /// A running agent and its request.
