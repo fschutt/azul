@@ -88,12 +88,16 @@ use zeroize::Zeroizing;
 use crate::derive::{derive_public, CHAIN_WRAP, K_CHUNK, K_SEAL, SPACE_KEY_ID};
 use crate::envelope::{open, Ctx, CtxKind, Envelope, Recipient, RecipientSecret};
 use crate::group::{open_group_key, GroupKey, GroupPublic};
-use crate::ids::{DeviceId, Epoch, GroupId, KeyId, SpaceId};
+#[cfg(any(test, feature = "test-support"))]
+use crate::ids::DeviceId;
+use crate::ids::{Epoch, GroupId, KeyId, SpaceId};
 use crate::member::{KeyBundle, PublicBundle};
 pub use crate::member::{KeyError, LinkFault};
 use crate::seam::Entropy;
 use crate::secret::Secret;
-use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
+#[cfg(any(test, feature = "test-support"))]
+use crate::sign::SignKeypair;
+use crate::sign::{DeviceDirectory, VerifyAt};
 
 /// The most epochs one walk of the chain reaches below the newest key. A longer history is read
 /// in segments: the oldest key of one walk is the newest key of the next. DRIFT
@@ -318,7 +322,8 @@ impl SpaceKey {
     /// The 68 bytes a wrap of this key carries: `seal_seed || dedup_seed || dedup_epoch` (the
     /// dedup epoch as four bytes, big-endian). A [`Secret`], so it is wiped when it is dropped.
     ///
-    /// Caller: `wrap_space_key` and `chain_wrap` (this module), INT-S15-1 (the key store).
+    /// Caller: `wrap_space_key` and `chain_wrap` (this module, the tests of the readers), INT-S15-1
+    /// (the key store).
     pub fn to_plaintext(&self) -> Secret<68> {
         let mut out = Secret::<68>::from_bytes([0u8; 68]);
         let dedup_epoch = self.dedup.epoch.get().to_be_bytes();
@@ -485,7 +490,11 @@ impl WrapTarget {
 /// The envelope layer draws, in this order: the ephemeral X25519 secret, for a hybrid wrap the
 /// ML-KEM message, and last the nonce; a failed draw returns the error and NO envelope.
 ///
-/// Caller: S15c2 (`execute` of a rekey), INT-S15-1 (a grant, a join, `space_create`).
+/// Not built without the feature `test-support`: nothing writes this wrap any more, the strong
+/// lane does (`strong::hierarchy::wrap_space_key`).
+///
+/// Caller: the tests of the readers.
+#[cfg(any(test, feature = "test-support"))]
 pub fn wrap_space_key(
     k: &SpaceKey,
     space: &SpaceId,
@@ -636,7 +645,11 @@ pub(crate) fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceI
 /// A `forward` space writes no chain link (DRIFT X-DELTA-W1S15C1-2): knowing that is the caller's
 /// (S15c2's rekey bundle), the link itself does not know the space's history mode.
 ///
-/// Caller: S15c2 (`execute` of a rekey of a `Full` space), INT-S15-1.
+/// Not built without the feature `test-support`: nothing writes this link any more, the strong
+/// lane does (`strong::chain_wrap`).
+///
+/// Caller: the tests of the readers.
+#[cfg(any(test, feature = "test-support"))]
 pub fn chain_wrap(
     older: &SpaceKey,
     newer: &SpaceKey,

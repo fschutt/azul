@@ -11,21 +11,31 @@
 //! derived, never reused: check C9).
 //!
 //! ML-KEM-768 comes from azul-crypto (`compat`), behind the feature `pq` (NOT a default feature:
-//! ARCH29 9.13 decision 3). Without the feature `wrap_hybrid` and the open of an
-//! algorithm 2 envelope answer `Unsupported` BEFORE any entropy is drawn, and nothing falls back
-//! to algorithm 1: a downgrade is the caller's decision, never ours.
+//! ARCH29 9.13 decision 3). Without the feature the open of an algorithm 2 envelope answers
+//! `Unsupported`, and nothing falls back to algorithm 1: a downgrade is the caller's decision,
+//! never ours. `wrap_hybrid` is built only for the tests of the readers (feature `test-support`):
+//! nothing writes algorithm 2 any more (crypto audit 2026-12-09, row CRYPTO-31). Without `pq` it
+//! answers `Unsupported` BEFORE any entropy is drawn.
 //!
 //! The recipient's encapsulation key is checked before it is used: 1,184 bytes, and the
 //! canonical encoding of a key (FIPS 203 section 7.2: decoding and encoding it again must give
 //! the same bytes), because the library reduces a non-canonical key silently (DRIFT
 //! X-DELTA-W1S15B-13).
 
+#[cfg(any(test, feature = "test-support"))]
 use super::alg_table::Alg;
+#[cfg(any(test, feature = "test-support"))]
 use super::ctx::Ctx;
+#[cfg(any(test, feature = "test-support"))]
 use super::error::WrapError;
+#[cfg(any(test, feature = "test-support"))]
 use super::wire::Envelope;
-use crate::ids::{DeviceId, KeyId};
+#[cfg(any(test, feature = "test-support"))]
+use crate::ids::DeviceId;
+use crate::ids::KeyId;
+#[cfg(any(test, feature = "test-support"))]
 use crate::seam::Entropy;
+#[cfg(any(test, feature = "test-support"))]
 use crate::sign::SignKeypair;
 
 /// The length of an ML-KEM-768 encapsulation key, in bytes (the `pq_pub` column).
@@ -51,7 +61,7 @@ impl RecipientHybrid {
     ///
     /// A recipient whose `pq` is empty would have the id of an X25519-only bundle (the id of
     /// `Some` of an empty key is the id of `None`), so `wrap_hybrid` refuses it before it uses
-    /// the id ([`WrapError::BadRecipientKey`]).
+    /// the id (`WrapError::BadRecipientKey`).
     pub fn key_id(&self) -> KeyId {
         KeyId::of_bundle(&self.kx, Some(&self.pq))
     }
@@ -61,20 +71,22 @@ impl RecipientHybrid {
 /// (`azul_crypto::compat`), which hold the one ML-KEM-768 binding of the code base.
 #[cfg(feature = "pq")]
 pub(crate) mod kem {
-    use azul_crypto::compat::{
-        mlkem768_check_public, mlkem768_decapsulate, mlkem768_encapsulate, mlkem768_public_of_seed,
-    };
+    #[cfg(any(test, feature = "test-support"))]
+    use azul_crypto::compat::{mlkem768_check_public, mlkem768_encapsulate};
+    use azul_crypto::compat::{mlkem768_decapsulate, mlkem768_public_of_seed};
 
     use crate::secret::Secret;
 
     /// Whether `pq` is a valid encapsulation key: exactly 1,184 bytes in the canonical encoding
     /// (FIPS 203 section 7.2: the type check and the modulus check).
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_valid_encapsulation_key(pq: &[u8]) -> bool {
         mlkem768_check_public(pq).is_ok()
     }
 
     /// The ML-KEM-768 ciphertext and the shared secret of encapsulating the message `m` to `pq`;
     /// `None` when `pq` is not a valid key or the KEM refuses. The message is wiped by the callee.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn encapsulate(pq: &[u8], m: &[u8; 32]) -> Option<(Vec<u8>, Secret<32>)> {
         match mlkem768_encapsulate(pq, m) {
             Ok((ciphertext, shared)) => Some((ciphertext, Secret::from_bytes(*shared))),
@@ -133,6 +145,7 @@ pub(crate) fn public_key_of_seed(_seed: &crate::secret::Secret<64>) -> Option<Ve
 /// Caller: INT-S15-1 (azul-storage wraps), S15c1 (member, group and space wraps for recipients
 /// with an ML-KEM key: P-6, the default whenever the recipient has one), S15d.
 #[cfg(feature = "pq")]
+#[cfg(any(test, feature = "test-support"))]
 pub fn wrap_hybrid(
     r: &RecipientHybrid,
     ctx: &Ctx,
@@ -186,8 +199,9 @@ pub fn wrap_hybrid(
 /// Without the feature `pq` there is no ML-KEM: algorithm 2 is `Unsupported`, before any entropy
 /// is drawn, and nothing falls back to algorithm 1.
 ///
-/// Caller: INT-S15-1, S15c1, S15d.
+/// Caller: the tests of the readers.
 #[cfg(not(feature = "pq"))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn wrap_hybrid(
     _r: &RecipientHybrid,
     _ctx: &Ctx,

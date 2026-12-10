@@ -1,8 +1,9 @@
-//! Two guards on who may write what.
+//! Three guards on who may write what.
 //!
 //! The classic envelope (algorithm 1 and 2, signed CBOR) stays in this crate for the readers and for
 //! the tests that pin its bytes. Nobody outside this crate names it. The strong lane never calls a
-//! classic writer.
+//! classic writer. The classic writers are built only for tests: a build without the feature
+//! `test-support` has none of them (crypto audit 2026-12-09, rows CRYPTO-30 and 31).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -99,4 +100,54 @@ fn the_strong_lane_calls_no_classic_writer() {
         checked += 1;
     }
     assert!(checked >= 4, "the scan found {checked} files in src/strong");
+}
+
+/// The line that keeps a retired writer out of every build but a test build.
+const TEST_ONLY: &str = "#[cfg(any(test, feature = \"test-support\"))]";
+
+/// The retired writers: the file and the start of the definition. A function with two builds, one
+/// with the feature `pq` and one without, appears once and is checked at every definition.
+static RETIRED: [(&str, &str); 10] = [
+    ("src/envelope/x25519.rs", "pub fn wrap_x25519("),
+    ("src/envelope/hybrid.rs", "pub fn wrap_hybrid("),
+    ("src/envelope/opening.rs", "pub fn seal_with_key("),
+    ("src/member.rs", "pub fn wrap_member_key_to_device("),
+    ("src/group.rs", "pub fn wrap_group_key_to_member("),
+    ("src/space.rs", "pub fn wrap_space_key("),
+    ("src/space.rs", "pub fn chain_wrap("),
+    ("src/recovery/sealed.rs", "pub fn seal_share_to_contact("),
+    ("src/recovery/passphrase.rs", "pub fn wrap_with_code<"),
+    ("src/recovery/passphrase.rs", "pub(crate) fn wrap_code_with_params("),
+];
+
+#[test]
+fn the_classic_writers_are_built_only_for_tests() {
+    let mut found = 0usize;
+    for (file, definition) in RETIRED.iter() {
+        let text = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        let mut here = 0usize;
+        for (n, line) in lines.iter().enumerate() {
+            if !line.trim_start().starts_with(definition) {
+                continue;
+            }
+            here += 1;
+            // The doc comment and the attributes above the definition.
+            let mut gated = false;
+            for above in lines[..n].iter().rev() {
+                let above = above.trim();
+                if above.starts_with("///") {
+                    continue;
+                }
+                if !above.starts_with("#[") {
+                    break;
+                }
+                gated |= above == TEST_ONLY;
+            }
+            assert!(gated, "{file} line {}: `{definition}` is not built only for tests", n + 1);
+        }
+        assert!(here >= 1, "{file}: `{definition}` was not found: was it renamed?");
+        found += here;
+    }
+    assert!(found >= RETIRED.len(), "the scan found {found} definitions");
 }

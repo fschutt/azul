@@ -22,24 +22,36 @@
 //! contact learns the owner's signing key is the integration's (INT-S15-1; DRIFT
 //! X-DELTA-W1S15D-12).
 
+#[cfg(any(test, feature = "test-support"))]
 use zeroize::Zeroizing;
 
 use super::code::CODE_LEN;
+#[cfg(any(test, feature = "test-support"))]
 use super::contacts::ContactKey;
 use super::error::RecoveryError;
-use super::open::{malformed, open_recovery, require_method};
+use super::open::{malformed, open_recovery};
+#[cfg(any(test, feature = "test-support"))]
+use super::open::require_method;
 use super::shamir::Share;
 use crate::envelope::combiner::{alg1_key, Alg1Input};
 use crate::envelope::wire::field;
-use crate::envelope::x25519::{dh, public_of};
+use crate::envelope::x25519::dh;
+#[cfg(any(test, feature = "test-support"))]
+use crate::envelope::x25519::public_of;
+#[cfg(any(test, feature = "test-support"))]
+use crate::envelope::{seal_with_key, Header, WrapError};
 use crate::envelope::{
-    seal_with_key, Alg, Ctx, Envelope, EnvelopeError, Header, OpenError, Params, ParamsError,
-    RecipientSecret, RecoveryMethod, WrapError,
+    Alg, Ctx, Envelope, EnvelopeError, OpenError, Params, ParamsError, RecipientSecret,
+    RecoveryMethod,
 };
+#[cfg(any(test, feature = "test-support"))]
 use crate::ids::{DeviceId, KeyId};
+#[cfg(any(test, feature = "test-support"))]
 use crate::seam::Entropy;
 use crate::secret::Secret;
-use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
+#[cfg(any(test, feature = "test-support"))]
+use crate::sign::SignKeypair;
+use crate::sign::{DeviceDirectory, VerifyAt};
 
 /// The longest owner's words a share carries, in bytes (UTF-8): 256.
 ///
@@ -81,6 +93,7 @@ fn check_words(words: &str) -> Result<(), RecoveryError> {
 }
 
 /// The plaintext of a sealed share: the 16 share bytes, then the owner's words.
+#[cfg(any(test, feature = "test-support"))]
 fn plaintext_of(share: &Share, words: &str) -> Zeroizing<Vec<u8>> {
     let mut plaintext = Zeroizing::new(Vec::with_capacity(CODE_LEN + words.len()));
     plaintext.extend_from_slice(share.y.expose());
@@ -99,6 +112,10 @@ fn plaintext_of(share: &Share, words: &str) -> Zeroizing<Vec<u8>> {
 ///
 /// Caller: INT-S15-1 (account setup: one call for each contact; a contact's answer to a recovery
 /// request: the same call with the request key as the contact).
+///
+/// Not built without the feature `test-support`: nothing writes this envelope any more, the strong
+/// lane does (`strong::recovery::seal_share`).
+#[cfg(any(test, feature = "test-support"))]
 pub fn seal_share_to_contact(
     share: &Share,
     contact: &ContactKey,
@@ -119,6 +136,7 @@ pub fn seal_share_to_contact(
 }
 
 /// Algorithm 5 over algorithm 1: an ephemeral key to the contact's X25519 key.
+#[cfg(any(test, feature = "test-support"))]
 fn seal_over_x25519(
     share: &Share,
     kx: &[u8; 32],
@@ -151,6 +169,7 @@ fn seal_over_x25519(
 /// Algorithm 5 over algorithm 2: the X25519 agreement and an ML-KEM-768 encapsulation, one
 /// combiner.
 #[cfg(feature = "pq")]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 fn seal_over_hybrid(
     share: &Share,
@@ -200,6 +219,7 @@ fn seal_over_hybrid(
 /// Without the feature `pq` there is no ML-KEM: a contact key with an ML-KEM half is `Unsupported`,
 /// before any entropy is drawn, and nothing falls back to algorithm 1.
 #[cfg(not(feature = "pq"))]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 fn seal_over_hybrid(
     _share: &Share,

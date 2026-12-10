@@ -24,15 +24,25 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::code::RecoveryCode;
 use super::error::RecoveryError;
-use super::open::{malformed, open_recovery, require_method, slot_rcpt};
+use super::open::{malformed, open_recovery};
+#[cfg(any(test, feature = "test-support"))]
+use super::open::require_method;
+#[cfg(any(test, feature = "test-support"))]
+use super::open::slot_rcpt;
 use crate::derive::{derive, RECOVERY_WRAP};
-use crate::envelope::{
-    seal_with_key, Alg, Ctx, Envelope, EnvelopeError, Header, Params, ParamsError, RecoveryMethod,
-};
+#[cfg(any(test, feature = "test-support"))]
+use crate::envelope::{seal_with_key, Header};
+#[cfg(any(test, feature = "test-support"))]
+use crate::envelope::Alg;
+use crate::envelope::{Ctx, Envelope, EnvelopeError, Params, ParamsError, RecoveryMethod};
+#[cfg(any(test, feature = "test-support"))]
 use crate::ids::DeviceId;
+#[cfg(any(test, feature = "test-support"))]
 use crate::seam::Entropy;
 use crate::secret::Secret;
-use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
+#[cfg(any(test, feature = "test-support"))]
+use crate::sign::SignKeypair;
+use crate::sign::{DeviceDirectory, VerifyAt};
 
 /// A memory size in KiB (1,024 bytes): the unit of Argon2id's memory cost.
 ///
@@ -239,7 +249,11 @@ fn argon_params_of(env: &Envelope) -> Result<([u8; 16], KdfParams), RecoveryErro
 /// NO envelope. Only the code opens the wrap again; a Shamir share never wraps the member key (it
 /// wraps a share of the CODE: the chain is shares to code to member key).
 ///
-/// Caller: INT-S15-1 (account setup, and whenever the member key or the recovery code changes).
+/// Not built without the feature `test-support`: nothing writes this wrap any more, the strong
+/// lane does (`strong::recovery::wrap_with_code`). It makes the input of the tests of the readers.
+///
+/// Caller: the tests of the readers.
+#[cfg(any(test, feature = "test-support"))]
 pub fn wrap_with_code<const N: usize>(
     member_key: &Secret<N>,
     code: &RecoveryCode,
@@ -262,6 +276,7 @@ pub fn wrap_with_code<const N: usize>(
 
 /// `wrap_with_code` for any cost within the limits: the one function that makes an algorithm 3
 /// envelope. The tests make weak wraps (below every floor) with it.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn wrap_code_with_params(
     plaintext: &[u8],
     code: &RecoveryCode,

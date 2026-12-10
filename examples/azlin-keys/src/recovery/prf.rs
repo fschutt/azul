@@ -23,8 +23,9 @@ use zeroize::Zeroizing;
 use super::error::RecoveryError;
 use super::open::{kdf, malformed, open_recovery, require_method, slot_rcpt};
 use crate::derive::PRF_WRAP;
+use crate::envelope::opening::seal_assembled;
 use crate::envelope::{
-    seal_with_key, Alg, Ctx, Envelope, EnvelopeError, Header, Params, ParamsError, RecoveryMethod,
+    Alg, Ctx, Envelope, EnvelopeError, Header, Params, ParamsError, RecoveryMethod,
 };
 use crate::ids::DeviceId;
 use crate::seam::Entropy;
@@ -102,7 +103,7 @@ pub fn wrap_with_prf<const N: usize>(
         ctx: ctx.clone(),
         signer: *signer,
     };
-    seal_with_key(&header, &key, member_key.expose(), sk, ent).map_err(RecoveryError::from)
+    seal_assembled(&header, &key, member_key.expose(), sk, ent).map_err(RecoveryError::from)
 }
 
 /// The PRF salt and the credential hash of an algorithm 4 envelope: what the app asks the

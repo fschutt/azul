@@ -82,12 +82,16 @@ pub use contacts::{
 pub use error::RecoveryError;
 pub use open::{LOCAL_CONTEXTS, SAFETY_NUMBER_CONTEXT, SLOT_ID_CONTEXT};
 pub use passphrase::{
-    unwrap_with_code, wrap_with_code, KdfFloor, KdfParams, KdfProfile, Kib, MAX_KDF_LANES,
-    MAX_KDF_MEMORY, MAX_KDF_PASSES, MAX_KDF_WORK,
+    unwrap_with_code, KdfFloor, KdfParams, KdfProfile, Kib, MAX_KDF_LANES, MAX_KDF_MEMORY,
+    MAX_KDF_PASSES, MAX_KDF_WORK,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use passphrase::wrap_with_code;
 pub use prf::{new_prf_salt, prf_inputs, unwrap_with_prf, wrap_with_prf, PrfInputs, PRF_BYTES};
 pub use quiz::{Quiz, QuizFailure, QUIZ_ASKED, QUIZ_GROUPS};
-pub use sealed::{open_share, seal_share_to_contact, OpenedShare, MAX_OWNER_WORDS};
+pub use sealed::{open_share, OpenedShare, MAX_OWNER_WORDS};
+#[cfg(any(test, feature = "test-support"))]
+pub use sealed::seal_share_to_contact;
 pub use shamir::{
     combine, gf_inv, gf_mul, split, Share, DEFAULT_SHARES, DEFAULT_THRESHOLD, MAX_SHARES,
 };
