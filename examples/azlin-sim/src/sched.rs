@@ -15,7 +15,7 @@ use azlin_chain::{
     ChainId, ChainRefusal, Checkpoint, Head, PeerVerdict, PinVerdict, RestoreRecord,
     RestoreRefusal, SignedHead,
 };
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{ChainSeq, Hash32, RestoreEpoch};
 
 use crate::config::{MAX_JOBS_PER_NODE, MAX_OPEN_JOBS};
 use crate::coverage::OpKind;
@@ -325,10 +325,6 @@ pub(crate) struct Job {
     pub tips: Vec<Head>,
     /// The restore epoch a leader job read.
     pub epoch: RestoreEpoch,
-    /// The stamp of the entry at a checkpoint's head.
-    pub stamp: Option<Stamp>,
-    /// The state hash a checkpoint carries.
-    pub state_hash: Option<Hash32>,
     /// The checkpoint a leader job made.
     pub checkpoint: Option<Checkpoint>,
     /// The index of the record a device job wrote to its log.
@@ -391,8 +387,6 @@ impl Job {
             acked_sent: false,
             tips: Vec::new(),
             epoch: RestoreEpoch::ZERO,
-            stamp: None,
-            state_hash: None,
             checkpoint: None,
             wal_idx: None,
             will_log: false,

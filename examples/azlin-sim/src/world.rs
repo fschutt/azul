@@ -347,6 +347,10 @@ pub(crate) struct Ledger {
     pub(crate) restores: usize,
     pub(crate) restore_refused_exhausted: u64,
     pub(crate) resend_refusals: Vec<(Hash32, String)>,
+    /// For an entry that stands in the leader's chain because a device sent another one again: the
+    /// hash of the entry it was sent for. An entry that was sent again twice (a second restore lost
+    /// the first copy) leads back to the first one.
+    pub(crate) resent_as: BTreeMap<Hash32, Hash32>,
     pub(crate) first_restore_step: Option<u32>,
     pub(crate) leader_older_seen: BTreeSet<(usize, ChainId)>,
 }
@@ -376,6 +380,7 @@ impl Default for Ledger {
             restores: 0,
             restore_refused_exhausted: 0,
             resend_refusals: Vec::new(),
+            resent_as: BTreeMap::new(),
             first_restore_step: None,
             leader_older_seen: BTreeSet::new(),
         }

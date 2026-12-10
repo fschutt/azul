@@ -977,7 +977,15 @@ fn c_late_record(w: &World) -> Option<String> {
                 .flatten()
                 .is_some_and(|epoch| epoch < e.record.epoch);
             let cut_to_survivor = e.copies_after.get(&head.chain).copied().flatten() == Some(*head);
-            let copy_took_back = copy_changed && !(lost_tail_only && cut_to_survivor);
+            // A copy that held nothing has nothing to be taken back: it starts at the survivor.
+            let held_nothing = e
+                .copies_before
+                .get(&head.chain)
+                .copied()
+                .flatten()
+                .is_none();
+            let copy_took_back =
+                copy_changed && !held_nothing && !(lost_tail_only && cut_to_survivor);
             if e.pins_after.get(&head.chain) != e.pins_before.get(&head.chain) || copy_took_back {
                 return Some(format!(
                     "device {}: a record of epoch {} reached it after it pinned a signed head of the restored timeline on {}, and took the chain back",
@@ -1382,6 +1390,18 @@ fn c_checkpoint_due(w: &World) -> Option<String> {
     None
 }
 
+/// The first entry a resent one stands for: an entry that was sent again, lost to a second restore
+/// and sent again leads back to the entry of the first loss.
+fn resend_root(w: &World, mut hash: Hash32) -> Hash32 {
+    for _ in 0..w.ledger.resent_as.len() {
+        match w.ledger.resent_as.get(&hash) {
+            Some(earlier) => hash = *earlier,
+            None => break,
+        }
+    }
+    hash
+}
+
 fn c_held(w: &World) -> Option<String> {
     if w.ledger.degraded || w.leader.faulted {
         return None;
@@ -1390,10 +1410,11 @@ fn c_held(w: &World) -> Option<String> {
         let Some(dev) = w.devices.get(h.dev) else {
             continue;
         };
+        let root = resend_root(w, h.original);
         if w.ledger
             .resend_refusals
             .iter()
-            .any(|(original, _)| *original == h.original)
+            .any(|(original, _)| resend_root(w, *original) == root)
         {
             continue;
         }

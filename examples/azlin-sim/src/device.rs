@@ -22,7 +22,7 @@ use azlin_chain::{
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash32, ChainSeq, Hash32, KeyId, RestoreEpoch};
 
-use crate::config::Defect;
+use crate::config::{Defect, MAX_RESENT_NOTES};
 use crate::disk::{DiskError, SimDisk};
 use crate::draw::below;
 use crate::keys::{record_id, Keyring, SimHeadVerifier, SimRestoreVerifier};
@@ -652,7 +652,13 @@ fn apply_restore(
                         .is_some_and(|e| e.hash != k.listed.hash);
                     beyond || other_survivor
                 });
-                if env.defect == Defect::LateRecordRebuildsAll || lost_tail {
+                // A device that holds nothing of the chain (a new device, or one with a wiped disk)
+                // starts its copy at the survivor, as the device that re-anchors does.
+                let holds_nothing = dev
+                    .copies
+                    .get(&k.chain)
+                    .is_none_or(|copy| copy.head().is_none());
+                if env.defect == Defect::LateRecordRebuildsAll || lost_tail || holds_nothing {
                     dev.copies.insert(
                         k.chain,
                         Chain::resume(
@@ -892,8 +898,13 @@ impl World {
         let mut any = false;
         eprintln!("DBG D{}.dev_resend items {:?}", di, items);
         for item in items {
+            // The entries of one device on one chain are sent again one after the other, in the
+            // order the device wrote them: a proposal is built on the tip of the device's copy, and
+            // two at once would race for the same position.
             let running = self.sched.any_job(node, |j| {
-                j.kind == JobKind::DPropose && j.original == Some(item.original)
+                j.kind == JobKind::DPropose
+                    && j.original.is_some()
+                    && (j.original == Some(item.original) || j.chain == Some(item.chain))
             });
             if running {
                 continue;
@@ -909,12 +920,23 @@ impl World {
         any
     }
 
-    /// The proposal that sent an entry again is over: the entry is logged as sent again.
+    /// The proposal that sent an entry again is over: the entry is logged as sent again, and the
+    /// next entry of the device on that chain is sent.
     fn dev_mark_resent(&mut self, di: usize, original: Hash32) {
         if self.dev_log(di, DRec::Resent(original)).is_some() {
             self.dev_sync(di);
             self.dev_apply_pending(di, true);
+            self.dev_resend(di);
         }
+    }
+
+    /// Notes that the entry `entry` stands in the leader's chain for the entry `original` that a
+    /// device sent again. The notes are bounded: the oldest is dropped when there are too many.
+    pub(crate) fn note_resent_as(&mut self, entry: Hash32, original: Hash32) {
+        if self.ledger.resent_as.len() >= MAX_RESENT_NOTES {
+            self.ledger.resent_as.pop_first();
+        }
+        self.ledger.resent_as.insert(entry, original);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1321,7 +1343,13 @@ impl World {
                 job.waiting = false;
                 eprintln!("DBG D{}.propose phase2 original {:?} answer {:?}", di, job.original, job.answer);
                 match job.answer.take() {
-                    Some(AckResult::Acked(_)) | Some(AckResult::Held(_)) => job.finished_ok = true,
+                    Some(AckResult::Acked(head)) => {
+                        if let Some(original) = job.original {
+                            self.note_resent_as(head.hash, original);
+                        }
+                        job.finished_ok = true;
+                    }
+                    Some(AckResult::Held(_)) => job.finished_ok = true,
                     Some(AckResult::Refused(refusal)) => {
                         job.resend_same = matches!(refusal, Refusal::Corrupt);
                         if matches!(refusal, Refusal::Machine(_) | Refusal::Chain(_)) {

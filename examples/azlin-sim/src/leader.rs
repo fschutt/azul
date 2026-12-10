@@ -680,10 +680,7 @@ impl World {
                 job.gen = self.leader.gen;
                 if self.leader.faulted || self.leader.restoring {
                     job.skip_rest = true;
-                } else if let Some(lc) = chain.and_then(|id| self.leader.chains.get(&id)) {
-                    job.tips = lc.chain.head().into_iter().collect();
-                    job.state_hash = Some(self.machine.state_hash(&lc.replica));
-                    job.stamp = lc.chain.last_at();
+                } else if chain.is_some_and(|id| self.leader.chains.contains_key(&id)) {
                     job.epoch = self.leader.epoch;
                 } else {
                     job.skip_rest = true;
@@ -693,18 +690,29 @@ impl World {
                 if !job.skip_rest {
                     if job.gen != self.leader.gen {
                         job.skip_rest = true;
-                    } else if let (Some(tip), Some(state), Some(at)) =
-                        (job.tips.first().copied(), job.state_hash, job.stamp)
-                    {
-                        match self.leader_stamp() {
-                            Ok(now) => {
-                                let signed = self.sign_tip(tip, job.epoch, now);
-                                job.checkpoint = Some(Checkpoint::new(signed, at, state));
-                            }
-                            Err(_) => job.skip_rest = true,
-                        }
                     } else {
-                        job.skip_rest = true;
+                        // The tip, the state of the chain and the stamp are read where the checkpoint
+                        // is signed, in the same step. A tip read earlier may be behind a head that
+                        // an append has served since, and a head behind one served is a rollback.
+                        let snapshot = chain
+                            .and_then(|id| self.leader.chains.get(&id))
+                            .and_then(|lc| {
+                                Some((
+                                    lc.chain.head()?,
+                                    self.machine.state_hash(&lc.replica),
+                                    lc.chain.last_at()?,
+                                ))
+                            });
+                        match snapshot {
+                            Some((tip, state, at)) => match self.leader_stamp() {
+                                Ok(now) => {
+                                    let signed = self.sign_tip(tip, job.epoch, now);
+                                    job.checkpoint = Some(Checkpoint::new(signed, at, state));
+                                }
+                                Err(_) => job.skip_rest = true,
+                            },
+                            None => job.skip_rest = true,
+                        }
                     }
                 }
             }
