@@ -286,8 +286,8 @@ pub fn fill_page(html: &str, heroes: &[Hero]) -> Option<String> {
     with_band.or(with_picture)
 }
 
-/// Fills the markers of every page of the finished site. Returns the number of pages changed.
-pub fn fill_tree(site_root: &Path, heroes: &[Hero]) -> std::io::Result<usize> {
+/// Every HTML file under `dir`, in the order of their paths.
+fn html_pages(dir: &Path) -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = fs::read_dir(dir) else { return };
         for entry in rd.flatten() {
@@ -300,8 +300,14 @@ pub fn fill_tree(site_root: &Path, heroes: &[Hero]) -> std::io::Result<usize> {
         }
     }
     let mut pages = Vec::new();
-    walk(site_root, &mut pages);
+    walk(dir, &mut pages);
     pages.sort();
+    pages
+}
+
+/// Fills the markers of every page of the finished site. Returns the number of pages changed.
+pub fn fill_tree(site_root: &Path, heroes: &[Hero]) -> std::io::Result<usize> {
+    let pages = html_pages(site_root);
     let mut changed = 0;
     for page in pages {
         let Ok(text) = fs::read_to_string(&page) else { continue };
@@ -316,20 +322,7 @@ pub fn fill_tree(site_root: &Path, heroes: &[Hero]) -> std::io::Result<usize> {
 /// The markers that a finished site still holds, as `<page>: <marker>`: none may be left.
 pub fn markers_left(site_root: &Path) -> Vec<String> {
     let mut problems = Vec::new();
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = fs::read_dir(dir) else { return };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "html") {
-                out.push(path);
-            }
-        }
-    }
-    let mut pages = Vec::new();
-    walk(site_root, &mut pages);
-    pages.sort();
+    let pages = html_pages(site_root);
     for page in pages {
         let Ok(text) = fs::read_to_string(&page) else { continue };
         for start in [MARKER_START, super::closing_band::MARKER_START] {
@@ -357,20 +350,7 @@ pub fn verify_tree(site_root: &Path) -> Vec<String> {
     let mut shown = std::collections::BTreeSet::new();
     let mut problems = Vec::new();
     let prefix = format!("/{DIR}/");
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(rd) = fs::read_dir(dir) else { return };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "html") {
-                out.push(path);
-            }
-        }
-    }
-    let mut pages = Vec::new();
-    walk(site_root, &mut pages);
-    pages.sort();
+    let pages = html_pages(site_root);
     for page in pages {
         let Ok(text) = fs::read_to_string(&page) else { continue };
         let mut rest = text.as_str();
