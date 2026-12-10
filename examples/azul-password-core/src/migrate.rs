@@ -49,7 +49,11 @@ pub fn upgrade(
 ) -> Result<(Vec<u8>, FileState, Vault), VaultError> {
     let envelope = Envelope::parse(legacy)?;
     let key = match how {
-        LegacyUnlock::Password(password) => envelope.unwrap_key(password)?,
+        LegacyUnlock::Password(password) => {
+            envelope.kdf.check()?;
+            limits.free_memory.require(envelope.kdf.memory_kib)?;
+            envelope.unwrap_key(password)?
+        }
         LegacyUnlock::VaultKey(key) => {
             if key_check(key) != envelope.check {
                 return Err(VaultError::WrongKey);

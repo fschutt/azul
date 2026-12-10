@@ -34,10 +34,12 @@ use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
 use azul_crypto::error::CryptoError;
 use azul_crypto::hash::{hash_parts, HashAlg};
 use azul_crypto::policy::Policy;
-use azul_crypto::pwhash::{password_hash, KdfCost, COST_PHONE};
+use azul_crypto::pwhash::{password_cost_for, password_hash, DeviceMemory, KdfCost, COST_PHONE};
 use azul_crypto::rng::{OsRng, Rng};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::memory::FreeMemory;
 
 /// The `format` of a vault file. It keeps the app's earlier name (AzKeys): every vault file
 /// written says it, so it never changes.
@@ -79,6 +81,14 @@ pub enum VaultError {
     Unsupported(String),
     /// The OS random source failed.
     Random,
+    /// The device has less free memory than the key derivation of the vault asks for. Nothing was
+    /// derived and nothing was changed: the person can close other apps and try again.
+    NotEnoughMemory {
+        /// What the derivation asks for, in KiB.
+        need_kib: u32,
+        /// What the device said it has free, in KiB.
+        free_kib: u64,
+    },
 }
 
 impl fmt::Display for VaultError {
@@ -91,6 +101,13 @@ impl fmt::Display for VaultError {
             VaultError::Corrupt(why) => write!(f, "the vault file is damaged ({why})"),
             VaultError::Unsupported(why) => write!(f, "the vault file cannot be read ({why})"),
             VaultError::Random => f.write_str("the system's random source failed"),
+            VaultError::NotEnoughMemory { need_kib, free_kib } => write!(
+                f,
+                "the key derivation of the vault needs {} MiB of free memory and {} MiB are free; \
+                 nothing was changed",
+                need_kib.div_ceil(1024),
+                free_kib / 1024
+            ),
         }
     }
 }
@@ -182,6 +199,22 @@ pub struct KdfParams {
     pub salt: String,
 }
 
+/// The cost [`KdfParams::for_device`] chose, and what the person asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceCost {
+    pub params: KdfParams,
+    /// The memory the person chose, in KiB. `params` has less when the device could not give it.
+    pub wanted_kib: u32,
+}
+
+impl DeviceCost {
+    /// Whether the device could not give the memory the person chose. The person is told then.
+    #[must_use]
+    pub fn lowered(&self) -> bool {
+        self.params.memory_kib < self.wanted_kib
+    }
+}
+
 impl KdfParams {
     /// The cost a new vault gets: the cost of the registry for a phone-class device, 512 MiB, 3
     /// passes, 4 lanes (`azul_crypto::pwhash::COST_PHONE`; about a second on a phone). The vault is
@@ -219,6 +252,44 @@ impl KdfParams {
         })
     }
 
+    /// The least and the most memory, in MiB, that the person can choose for a new password slot.
+    pub const MIN_CHOSEN_MIB: u32 = 64;
+    pub const MAX_CHOSEN_MIB: u32 = 1024;
+
+    /// The cost of a NEW password slot on this device. `chosen_mib` is what the person chose (the
+    /// default is 512), held to 64 up to 1024. A choice at or over the floor of a new slot
+    /// (`Limits::min_new_kdf_memory_kib` of azul-crypto, 256 MiB) is lowered to what the device has free
+    /// by `password_cost_for`, and the answer says it: `DeviceCost::lowered`. A device that has
+    /// less than the floor free cannot make the slot, and the error names the need. A choice under
+    /// the floor is the person's own override: it is taken as it is when the device has the memory.
+    pub fn for_device(chosen_mib: u32, free: FreeMemory) -> Result<DeviceCost, VaultError> {
+        let wanted_kib = chosen_mib.clamp(Self::MIN_CHOSEN_MIB, Self::MAX_CHOSEN_MIB) * 1024;
+        let policy = Policy::strongest();
+        let floor_kib = policy.limits.min_new_kdf_memory_kib;
+        let cost = if wanted_kib < floor_kib {
+            free.require(wanted_kib)?;
+            KdfCost {
+                memory_kib: wanted_kib,
+                passes: COST_PHONE.passes,
+                lanes: COST_PHONE.lanes,
+            }
+        } else {
+            let max_kib = free
+                .free_kib()
+                .map_or(u64::from(wanted_kib), |kib| kib.min(u64::from(wanted_kib)));
+            password_cost_for(&policy, DeviceMemory { max_kib }).map_err(|_| {
+                VaultError::NotEnoughMemory {
+                    need_kib: floor_kib,
+                    free_kib: max_kib,
+                }
+            })?
+        };
+        Ok(DeviceCost {
+            params: KdfParams::with_cost(cost.memory_kib, cost.passes, cost.lanes)?,
+            wanted_kib,
+        })
+    }
+
     /// The salt's bytes when the parameters are ones this build derives with: Argon2id 1.3, the
     /// cost in bounds (Argon2 needs 8 KiB of memory per lane), a salt of [`SALT_LEN`] bytes.
     fn checked_salt(&self) -> Result<Vec<u8>, VaultError> {
@@ -234,14 +305,30 @@ impl KdfParams {
                 self.version
             )));
         }
-        let lanes_ok = (1..=MAX_PARALLELISM).contains(&self.parallelism);
-        let passes_ok = (1..=MAX_ITERATIONS).contains(&self.iterations);
-        let memory_ok = self.memory_kib <= MAX_MEMORY_KIB
-            && u64::from(self.memory_kib) >= 8 * u64::from(self.parallelism.max(1));
-        if !(lanes_ok && passes_ok && memory_ok) {
+        // Every limit is named, and every check runs before any memory is taken.
+        if self.parallelism == 0 || self.parallelism > MAX_PARALLELISM {
             return Err(VaultError::Unsupported(format!(
-                "an Argon2id cost out of bounds ({} KiB, {} passes, {} lanes)",
-                self.memory_kib, self.iterations, self.parallelism
+                "the key derivation asks for {} lanes, and this build takes 1 to {MAX_PARALLELISM}",
+                self.parallelism
+            )));
+        }
+        if self.iterations == 0 || self.iterations > MAX_ITERATIONS {
+            return Err(VaultError::Unsupported(format!(
+                "the key derivation asks for {} passes, and this build takes 1 to {MAX_ITERATIONS}",
+                self.iterations
+            )));
+        }
+        if self.memory_kib > MAX_MEMORY_KIB {
+            return Err(VaultError::Unsupported(format!(
+                "the key derivation asks for {} MiB of memory, and this build takes at most {} MiB",
+                self.memory_kib.div_ceil(1024),
+                MAX_MEMORY_KIB / 1024
+            )));
+        }
+        if u64::from(self.memory_kib) < 8 * u64::from(self.parallelism) {
+            return Err(VaultError::Unsupported(format!(
+                "the key derivation asks for {} KiB of memory for {} lanes, and Argon2 needs 8 KiB per lane at least",
+                self.memory_kib, self.parallelism
             )));
         }
         match azul_pim::data_uri::decode_base64(&self.salt) {

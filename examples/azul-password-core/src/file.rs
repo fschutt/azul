@@ -118,12 +118,21 @@ pub struct CreateSpec<'a> {
     pub now: u64,
 }
 
+/// Before an Argon2id run for `kdf`: the cost is inside the caps, and then the device has the
+/// memory. A cost over the caps is refused with the limit named, and no memory is asked for it. A
+/// device that is short is told what is needed. Nothing was derived and nothing is written.
+fn before_derivation(kdf: &KdfParams, limits: &Limits) -> Result<(), VaultError> {
+    kdf.check()?;
+    limits.free_memory.require(kdf.memory_kib)
+}
+
 /// A new vault file for `vault` (its id and name are the spec's).
 pub fn create(
     spec: CreateSpec<'_>,
     vault: &Vault,
     limits: &Limits,
 ) -> Result<(Vec<u8>, FileState), VaultError> {
+    before_derivation(&spec.kdf, limits)?;
     let mut vault = vault.clone();
     vault.id = spec.id.to_string();
     vault.name = spec.name.to_string();
@@ -158,7 +167,8 @@ pub fn create(
 }
 
 /// Opens the vault file `bytes`; the state and the vault in it. `WrongPassword`, `WrongKey`,
-/// `Corrupt` and `Unsupported` say why not.
+/// `Corrupt` and `Unsupported` say why not. `NotEnoughMemory` says that the device has less free
+/// memory than the password slot asks for: nothing was derived, and the person can try again.
 pub fn unlock(
     bytes: &[u8],
     how: Unlock<'_>,
@@ -166,7 +176,12 @@ pub fn unlock(
 ) -> Result<(FileState, Vault), VaultError> {
     let container = Container::parse(bytes, limits)?;
     let key = match how {
-        Unlock::Password(password) => container.data_key_with_password(password)?,
+        Unlock::Password(password) => {
+            if let Some(kdf) = container.header.password_kdf() {
+                before_derivation(kdf, limits)?;
+            }
+            container.data_key_with_password(password)?
+        }
         Unlock::Device(device_key) => container.data_key_with_device(device_key)?.0,
         Unlock::DataKey(key) => key.clone(),
     };
@@ -366,6 +381,7 @@ pub fn change_password(
     now: u64,
     limits: &Limits,
 ) -> Result<(Vec<u8>, FileState), VaultError> {
+    before_derivation(&kdf, limits)?;
     let container = Container::parse(disk, limits)?;
     // The key must open this file: a wrong one would seal a slot that opens nothing.
     container.open_image(&state.data_key)?;
@@ -398,6 +414,9 @@ pub fn upgrade(
     let container = Container::parse(disk, limits)?;
     let next = match by {
         UpgradeBy::Password(password) => {
+            if container.header.password_slot_stale() {
+                before_derivation(&kdf, limits)?;
+            }
             container.upgraded_by_password(&state.data_key, password, kdf, now, limits)?
         }
         UpgradeBy::Device(device_key) => {
@@ -458,6 +477,7 @@ pub fn rekey(
     now: u64,
     limits: &Limits,
 ) -> Result<(Vec<u8>, FileState), VaultError> {
+    before_derivation(&kdf, limits)?;
     let container = Container::parse(disk, limits)?;
     let (next, key) = container.rekey(&state.data_key, password, kdf, now, limits)?;
     let bytes = next.to_bytes();

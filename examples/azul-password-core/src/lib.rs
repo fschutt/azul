@@ -17,6 +17,8 @@
 //! - [`merge`]: two copies of one vault become one, entry by entry (what a sync that ran on two
 //!   devices at once needs).
 //! - [`keychain`]: the device key's place and a fake of it for tests.
+//! - [`memory`]: the free memory of the device, asked before an Argon2id run, so that a device that
+//!   cannot give the memory is told how much is needed and nothing is changed.
 //! - [`migrate`]: the earlier JSON vault file (`.azkv`) becomes a container, once.
 //! - [`export`]: the CSV export.
 //! - [`crypto`] and [`model`]: the keys and the items.
@@ -30,6 +32,7 @@ pub mod engine;
 pub mod export;
 pub mod file;
 pub mod keychain;
+pub mod memory;
 pub mod merge;
 pub mod migrate;
 pub mod model;
@@ -53,6 +56,8 @@ mod file_tests;
 mod hostile_tests;
 #[cfg(test)]
 mod keychain_tests;
+#[cfg(test)]
+mod memory_test;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]

@@ -280,6 +280,7 @@ fn limits_are_held_to_what_makes_sense() {
         max_image: u64::MAX,
         max_slots: 0,
         max_name: 0,
+        free_memory: crate::memory::FreeMemory::unknown(),
     }
     .clamped();
     assert!(silly.max_image <= 2 * 1024 * 1024 * 1024);
