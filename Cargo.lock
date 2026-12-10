@@ -1634,11 +1634,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-policy",
  "azlin-seams",
- "blake3",
- "chacha20poly1305 0.10.1",
- "hkdf 0.12.4",
  "thiserror 2.0.20",
- "x25519-dalek 2.0.1",
 ]
 
 [[package]]
@@ -2333,7 +2329,6 @@ name = "azul-storage"
 version = "0.1.0"
 dependencies = [
  "aegis",
- "aes-gcm 0.10.3",
  "argon2",
  "azlin-compress",
  "azlin-contract",
@@ -2347,7 +2342,6 @@ dependencies = [
  "flate2",
  "futures",
  "getrandom 0.2.17",
- "hkdf 0.12.4",
  "hmac 0.12.1",
  "http",
  "libc",
@@ -2363,7 +2357,6 @@ dependencies = [
  "turso-azul",
  "unicode-normalization",
  "windows-sys 0.61.2",
- "x25519-dalek 2.0.1",
  "zeroize",
 ]
 
