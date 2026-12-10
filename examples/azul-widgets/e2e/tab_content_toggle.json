@@ -1,7 +1,7 @@
 [
   {
     "name": "azul_widgets_the_chevron_folds_the_content_of_the_tabs_away_and_shows_it_again",
-    "description": "The one chevron of the window, at the left end of the twelve-pill strip: a click folds the content under the tabs away (WindowFlags::tab_content_hidden, per window) and the next one shows it again; the ops toggle_tab_content and get_tab_content do the same without the pointer. Frames: shown, folded. The same file runs on a desktop and on a phone.",
+    "description": "The one chevron of the window, at the left end of the twelve-pill strip: a click folds the content under the tabs away (WindowFlags::tab_content_hidden, per window) and the next one shows it again; the ops toggle_tab_content and get_tab_content do the same without the pointer. Frames: shown, folded. The same file runs on a desktop and on a phone. The first step shows the content on purpose: a phone held sideways starts with it folded (layout/src/tab_fold.rs), and the file must start from the same state in both.",
     "steps": [
       {
         "op": "set_mode",
@@ -10,6 +10,16 @@
       {
         "op": "set_theme",
         "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "toggle_tab_content",
+        "hidden": false
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
