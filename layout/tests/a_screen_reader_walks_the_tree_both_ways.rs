@@ -10,7 +10,7 @@
 #![cfg(feature = "a11y")]
 
 use accesskit::{NodeId as A11yNodeId, Role};
-use accesskit_consumer::{common_filter, Node as PlatformNode, Tree};
+use accesskit_consumer::{common_filter, NodeRef as PlatformNode, Tree};
 use azul_core::{
     callbacks::{VirtualViewCallback, VirtualViewCallbackInfo, VirtualViewReturn},
     dom::{Dom, DomId, DomNodeId, IdOrClass, NodeId},
