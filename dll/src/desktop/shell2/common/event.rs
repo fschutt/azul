@@ -43,7 +43,7 @@ use rust_fontconfig::FcFontCache;
 
 use crate::{
     desktop::wr_translate2::{self, AsyncHitTester, WrRenderApi},
-    log_debug, log_error, log_info, log_trace, log_warn,
+    log_debug, log_error, log_trace, log_warn,
 };
 
 /// Logs focus and popup routing decisions to stderr when `AZ_FOCUS_TRACE=1`.
@@ -4105,7 +4105,7 @@ pub trait PlatformWindow {
                 let editable = lw.focus_is_editable();
                 let focus = lw.focus_manager.get_focused_node().copied();
                 // One line per rebuild that finds a caret timer running: which of the two said the keyboard stays up.
-                log_info!(
+                log_debug!(
                     super::debug_server::LogCategory::Input,
                     "[keyboard] after a rebuild the caret timer runs, the focus is {:?}, it takes text: {}",
                     focus,
@@ -4121,7 +4121,7 @@ pub trait PlatformWindow {
             _ => None,
         };
         if matches!(action, Some(azul_layout::CursorBlinkTimerAction::Stop)) {
-            log_info!(
+            log_debug!(
                 super::debug_server::LogCategory::Input,
                 "[keyboard] the focus left the field in a rebuild: the keyboard is asked to go down",
             );
@@ -4138,7 +4138,7 @@ pub trait PlatformWindow {
             .get_layout_window_mut()
             .and_then(|lw| lw.text_edit_manager.take_soft_keyboard_request());
         if let Some(visible) = request {
-            log_info!(
+            log_debug!(
                 super::debug_server::LogCategory::Input,
                 "[keyboard] request to the platform: {}",
                 if visible { "up" } else { "down" },
@@ -5504,7 +5504,7 @@ pub trait PlatformWindow {
                             azul_layout::CursorBlinkTimerAction::Stop => {
                                 self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
                                 // The focus went to a node that takes no text: the keyboard that was up for the field goes down.
-                                log_info!(
+                                log_debug!(
                                     super::debug_server::LogCategory::Input,
                                     "[keyboard] a focus set by the app left the field: the keyboard is asked to go down",
                                 );
@@ -5539,7 +5539,7 @@ pub trait PlatformWindow {
                             azul_layout::CursorBlinkTimerAction::Stop => {
                                 self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
                                 // The app cleared the focus: the keyboard that was up for the field goes down.
-                                log_info!(
+                                log_debug!(
                                     super::debug_server::LogCategory::Input,
                                     "[keyboard] the app cleared the focus: the keyboard is asked to go down",
                                 );

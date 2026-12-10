@@ -67,8 +67,8 @@ export AZ_QA_CALL_BIN="$bin"
 # phone is proven on the iOS Simulator (the host's own network) and by the Pixel 8 steps (a real network).
 default_args=""
 [ "$platform" = android ] && default_args="--peers-relay-only"
-# macos-15 has 3 cores that the Simulator and both desktop peers share (the iOS run 48574957419, with the indexing off: the peers decode 6 pictures a
-# second at 184 x 104, the audio, the connections and the keyboard-free flow all pass). Its rates say that pictures flow, not what a phone in the hand reaches.
+# macos-15 has 3 cores. The Simulator and both desktop peers share them. In run 48574957419 the peers decoded 6 pictures a second at 184 x 104,
+# while the audio, the connections and the chat passed. So its rates show that pictures flow. They do not show what a phone in the hand reaches.
 [ "$platform" = ios ] && default_args="--min-fps 5 --phone-min-fps 2"
 export AZ_QA_CALL_ARGS="${PHONE_CALL_ARGS:-$default_args}"
 export AZ_EMU_CORES="${AZ_EMU_CORES:-2}"
