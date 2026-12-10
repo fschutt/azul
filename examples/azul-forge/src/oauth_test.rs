@@ -482,7 +482,7 @@ fn the_grant_store_renews_a_grant_near_its_end_once_and_a_second_caller_reads_th
     let grants = GrantStore::new(Arc::new(MemoryKeyring::new()));
     let id = AccountId::of("github.com", "mia-k");
     grants.save(&id, &near_end()).expect("save");
-    let r = refresher(Arc::clone(&http));
+    let r = refresher(http.clone());
     let first = grants.access_token(&id, NOW, Some(&r)).expect("token");
     assert_eq!(first.expose(), NEW_ACCESS);
     let second = grants.access_token(&id, NOW + 1000, Some(&r)).expect("token");
@@ -498,7 +498,7 @@ fn a_refresh_token_the_host_rejects_is_a_sign_in_again_and_a_dead_host_is_a_tran
     let http = Arc::new(ScriptedHttp::new());
     let grants = GrantStore::new(Arc::new(MemoryKeyring::new()));
     let id = AccountId::of("github.com", "mia-k");
-    let r = refresher(Arc::clone(&http));
+    let r = refresher(http.clone());
     grants.save(&id, &near_end()).expect("save");
     http.push(Ok(http_reply(200, &[], r#"{"error":"bad_refresh_token","error_description":"gone"}"#)));
     assert_eq!(grants.access_token(&id, NOW, Some(&r)), Err(ForgeError::Unauthorized));
@@ -529,7 +529,7 @@ fn an_account_on_a_host_with_a_port_finds_its_client() {
             client_id: String::from("lab-app"),
         },
     );
-    let r = OAuthRefresher::new(Arc::clone(&http), clients, Arc::new(|| NOW));
+    let r = OAuthRefresher::new(http.clone(), clients, Arc::new(|| NOW));
     let id = AccountId::of("git.corp.example:8443", "mia");
     let fresh = r.refresh_account(&id, &near_end()).expect("fresh");
     assert_eq!(fresh.access.expose(), "at2");

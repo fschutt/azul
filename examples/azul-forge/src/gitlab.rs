@@ -810,8 +810,13 @@ impl GitlabProvider {
         &self.session
     }
 
+    /// The session and the notes, for the writes of [`crate::write`].
+    pub(crate) fn parts_mut(&mut self) -> (&mut Session, &mut Notes) {
+        (&mut self.session, &mut self.notes)
+    }
+
     /// `projects/<owner%2Fname>`: the project path is one segment, the slashes encoded.
-    fn base(repo: &RepoPath) -> String {
+    pub(crate) fn base(repo: &RepoPath) -> String {
         format!(
             "projects/{}",
             encode_component(&format!("{}/{}", repo.owner, repo.name))
