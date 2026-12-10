@@ -27,7 +27,7 @@ welcome = Welcome to { $app }!
 # German translations
 hello = Hallo, Welt!
 greeting = Hallo, { $name }!
-emails = Du hast { $count ->
+emails = Sie haben { $count ->
     [one] eine neue E-Mail
    *[other] { $count } neue E-Mails
 }.

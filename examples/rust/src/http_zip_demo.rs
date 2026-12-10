@@ -28,8 +28,8 @@ emails = { $count ->
 hello = Hallo!
 welcome = Willkommen, { $name }!
 emails = { $count ->
-    [one] Du hast eine E-Mail.
-   *[other] Du hast { $count } E-Mails.
+    [one] Sie haben eine E-Mail.
+   *[other] Sie haben { $count } E-Mails.
 }
 "#;
 
