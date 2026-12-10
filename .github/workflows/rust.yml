@@ -3655,6 +3655,9 @@ jobs:
     timeout-minutes: 120
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read # the lookup of a finished module in the artifacts of an earlier run
     strategy:
       # Every OS artifact is shipped or reported; one failure must not cancel the others.
       fail-fast: false
@@ -3687,17 +3690,29 @@ jobs:
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
             build-pyext2-${{ env.CACHE_BUST }}-${{ matrix.os }}-
 
-      - name: Validate build cache
-        id: cache-valid
-        shell: bash
-        run: echo "skip=false" >> "$GITHUB_OUTPUT"
-
       - name: Install Rust
-        if: steps.cache-valid.outputs.skip != 'true'
         uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
         with:
           toolchain: 1.100.1
           targets: ${{ matrix.target }}
+
+      - name: Download generated bindings (built once per OS)
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: ${{ runner.os }}
+
+      # A module built from the same inputs is taken from the artifacts of an earlier run on master or on this ref (scripts/ci/pyext_store.sh).
+      # It writes skip=true only when it has unpacked a module. Any error means: build as before.
+      - name: Look for a finished module of the same inputs
+        id: cache-valid
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_OS: ${{ matrix.os }}
+          STORE_RUNNER: ${{ matrix.runner }}
+          STORE_TARGET: ${{ matrix.target }}
+        run: bash scripts/ci/pyext_store.sh find
 
       - name: Install clang (Linux)
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'ubuntu-22.04'
@@ -3728,11 +3743,6 @@ jobs:
         if: steps.cache-valid.outputs.skip != 'true' && matrix.os == 'macos-15'
         run: brew install coreutils
 
-      - name: Download generated bindings (built once per OS)
-        uses: ./.github/actions/codegen-tree
-        with:
-          os: ${{ runner.os }}
-
       # The Python extension adds the generated Python module (~540k lines) to
       # azul-dll. The Linux runner (16 GB) once lost its connection to the
       # server in the middle of the build ('The hosted runner lost
@@ -3762,6 +3772,7 @@ jobs:
           cargo build --profile pyext -p azul-dll --lib --features="python-extension" --target-dir target/pyext ${BUILD_TARGET:+--target "$BUILD_TARGET"}
 
       - name: Stage the Python extension
+        if: steps.cache-valid.outputs.skip != 'true'
         shell: bash
         run: |
           set -e
@@ -3776,12 +3787,13 @@ jobs:
       - name: Test the native Python types
         # Option, Vec, slice and Result cross as plain Python values (docs/python_native_types.md).
         # The macOS entry builds an arm64 module on the Intel runner, which cannot load it: a module built for another target is not run here.
+        # For a module taken from the store this step is the proof that it loads and works.
         if: runner.os != 'Windows' && matrix.target == ''
         shell: bash
         run: PYTHONPATH="$PWD/dist-pyext" AZ_BACKEND=headless python3 -m unittest discover -s tests/python -v
 
       - name: Codesign the Python extension (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.cache-valid.outputs.skip != 'true'
         shell: bash
         env:
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
@@ -3819,6 +3831,25 @@ jobs:
           path: dist-pyext
           retention-days: 7
           if-no-files-found: error
+
+      # The next run with the same inputs takes this module instead of building it (30 days). Neither step can fail the job.
+      - name: Pack the module for the store
+        if: steps.cache-valid.outputs.skip != 'true' && steps.cache-valid.outputs.store_name != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          STORE_HASH: ${{ steps.cache-valid.outputs.hash }}
+        run: bash scripts/ci/pyext_store.sh pack
+
+      - name: Keep the module for the next run of the same inputs
+        if: steps.cache-valid.outputs.skip != 'true' && steps.cache-valid.outputs.store_name != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.cache-valid.outputs.store_name }}
+          path: dist-pyext-store
+          retention-days: 30
+          if-no-files-found: ignore
 
   build_binaries:
     # Assembles artifacts from build_lib, build_azuldbg, and build_pyext.
