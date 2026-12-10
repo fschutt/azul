@@ -262,6 +262,12 @@ opt-level = 2
 [profile.dev.package.azul-srcgate]
 opt-level = 2
 
+# MEASUREMENT (ci-wip/test-timing): a cheap profile for the binding generator.
+[profile.tool]
+inherits = "dev"
+opt-level = 1
+debug = 0
+
 [profile.release]
 opt-level = 3
 debug = 1         # Line-level debug info only (smaller than full debug=2).
