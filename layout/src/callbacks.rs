@@ -6045,6 +6045,10 @@ impl CallbackInfo {
 
     /// Captures a CPU-rendered PNG screenshot of `dom_id` without window decorations.
     ///
+    /// The picture holds the open transient windows when the shell gave their pixels. On a desktop a
+    /// sheet and a popover are windows of their own. They stand over the page
+    /// ([`Self::render_screenshot`]).
+    ///
     /// # Arguments
     ///
     /// * `dom_id` - The DOM to screenshot (use the main DOM ID for the full window).
@@ -6060,15 +6064,62 @@ impl CallbackInfo {
             .map_err(|e| AzString::from(alloc::format!("PNG encoding failed: {e}")))
     }
 
+    /// [`Self::take_screenshot`] of the window's own surface: the page, without the transient windows
+    /// over it. The frame the window presented holds the page only. It is compared with this.
+    #[cfg(feature = "cpurender")]
+    pub(crate) fn take_window_screenshot(&self, dom_id: DomId) -> Result<Vec<u8>, AzString> {
+        self.render_window_pixmap(dom_id)?
+            .encode_png()
+            .map_err(|e| AzString::from(alloc::format!("PNG encoding failed: {e}")))
+    }
+
     /// The pixels of [`Self::take_screenshot`], before the PNG encode: the
     /// part that needs the window. The debug server renders here (UI thread)
     /// and leaves the encode to the thread that answers the request.
+    ///
+    /// It is the window as the screen shows it. First the page. Then the surfaces of the open transient
+    /// windows, each where it stands, the one opened last on top. On a desktop a sheet and a popover
+    /// are windows of their own, and the frame of the page does not hold them. A shell that cannot
+    /// capture the screen gives their pixels ([`crate::transient_surface`]). The headless backend does.
+    /// A window with one surface shows its popups inside its own frame.
     ///
     /// # Errors
     ///
     /// Returns an error message if the screenshot cannot be rendered.
     #[cfg(feature = "cpurender")]
     pub fn render_screenshot(
+        &self,
+        dom_id: DomId,
+    ) -> Result<crate::cpurender::AzulPixmap, AzString> {
+        let mut pixmap = self.render_window_pixmap(dom_id)?;
+        if dom_id == DomId::ROOT_ID {
+            let dpi_factor = self
+                .get_current_window_state()
+                .size
+                .get_hidpi_factor()
+                .inner
+                .get();
+            crate::transient_surface::paint_surface_pictures(
+                &mut pixmap,
+                dpi_factor,
+                self.get_layout_window()
+                    .transient_windows
+                    .shown_surface_pictures(),
+            );
+        }
+        Ok(pixmap)
+    }
+
+    /// The pixels of the window's own surface: the page of `dom_id`, without the transient windows
+    /// that stand over it on a desktop ([`Self::render_screenshot`] has those).
+    ///
+    /// This is the full repaint that the damage of a frame is held to.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the page cannot be rendered.
+    #[cfg(feature = "cpurender")]
+    pub(crate) fn render_window_pixmap(
         &self,
         dom_id: DomId,
     ) -> Result<crate::cpurender::AzulPixmap, AzString> {

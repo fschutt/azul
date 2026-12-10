@@ -659,6 +659,9 @@ pub mod thread;
 #[allow(clippy::non_canonical_partial_ord_impl)]
 pub mod timer;
 pub mod transient;
+/// The pictures of the surfaces of a window's transient windows, which a picture of the window paints over its
+/// own frame where a shell has no screen to capture them from (the headless backend).
+pub mod transient_surface;
 /// The reconcile pass of a window's transient windows: what is open, how big its content is, where
 /// it goes - for a desktop's OS windows and for a phone's overlays alike.
 #[cfg(feature = "text_layout")]
