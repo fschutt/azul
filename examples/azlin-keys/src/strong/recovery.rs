@@ -28,7 +28,7 @@ use azul_crypto::seal;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{open, verify_envelope, wrap, Reader, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, Target, STRONG_SUITE};
-use crate::envelope::{Ctx, CtxKind, RecoveryMethod};
+use crate::envelope::{Alg, Ctx, CtxKind, Envelope, RecoveryMethod};
 use crate::recovery::shamir::{gf_inv, gf_mul};
 use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
@@ -217,6 +217,60 @@ impl CodeWrap {
         let envelope = StrongEnvelope::from_bytes(policy, reader.take(length as usize, "code-envelope")?)?;
         reader.finish("code-trailing")?;
         Ok(CodeWrap { salt, cost, envelope })
+    }
+}
+
+/// A recovery slot as a registry stores it: the old wrap of a 128-bit code, or the strong wrap of
+/// a 256-bit one. The old form is still read. It is never written again.
+///
+/// Caller: INT-S15-1 (the recovery dashboard reads every slot through it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredCodeWrap {
+    /// An algorithm 3 envelope: Argon2id of a 128-bit code. Suite 1.
+    Classic(Box<Envelope>),
+    /// A [`CodeWrap`]: suite 3.
+    Strong(CodeWrap),
+}
+
+impl StoredCodeWrap {
+    /// Reads the bytes of a slot. A wrap that starts with `AZLC` is a strong one. Anything else must
+    /// be an algorithm 3 envelope. The input is capped by the policy's `max_envelope`.
+    ///
+    /// Caller: INT-S15-1.
+    pub fn from_bytes(policy: &Policy, bytes: &[u8]) -> Result<StoredCodeWrap, StrongError> {
+        if bytes.starts_with(&WRAP_MAGIC) {
+            return Ok(StoredCodeWrap::Strong(CodeWrap::from_bytes(policy, bytes)?));
+        }
+        cap("envelope", bytes.len(), policy.limits.max_envelope)?;
+        let envelope = Envelope::from_cbor(bytes).map_err(|_| StrongError::Malformed("code-wrap"))?;
+        if envelope.alg != Alg::Argon2id {
+            return Err(StrongError::Code(RecoveryError::WrongAlg(envelope.alg)));
+        }
+        Ok(StoredCodeWrap::Classic(Box::new(envelope)))
+    }
+
+    /// The suite the wrap is made under: 1 for the old wrap, 3 for the strong one.
+    ///
+    /// Caller: INT-S15-1 (the dashboard shows it).
+    pub fn suite(&self) -> u16 {
+        match self {
+            StoredCodeWrap::Classic(_) => 1,
+            StoredCodeWrap::Strong(_) => STRONG_SUITE.0,
+        }
+    }
+
+    /// The "rotate" flag. An old wrap is always flagged: its code has 128 bits and it is never
+    /// written again. A strong wrap is flagged when its Argon2id memory is below the floor of
+    /// `policy` for a new slot, or when its cost is outside the caps.
+    ///
+    /// Caller: INT-S15-1 (the recovery dashboard asks for a new code when this is true).
+    pub fn rotate(&self, policy: &Policy) -> bool {
+        match self {
+            StoredCodeWrap::Classic(_) => true,
+            StoredCodeWrap::Strong(wrap) => {
+                wrap.cost().memory_kib < policy.limits.min_new_kdf_memory_kib || check_cost(policy, wrap.cost()).is_err()
+            }
+        }
     }
 }
 
