@@ -1349,8 +1349,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-seams",
- "blake3",
- "ed25519-dalek 2.2.0",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1360,12 +1358,11 @@ name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
  "azlin-preflate",
- "blake3",
+ "azul-crypto",
  "brotli",
  "crc32fast",
  "flate2",
  "lepton_jpeg",
- "sha2 0.10.9",
  "zeroize",
  "zstd 0.14.3",
 ]
@@ -1376,8 +1373,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-keys",
- "blake3",
- "chacha20poly1305 0.10.1",
+ "azul-crypto",
  "zeroize",
 ]
 
@@ -1441,7 +1437,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-policy",
  "azlin-seams",
- "blake3",
+ "azul-crypto",
  "thiserror 2.0.20",
 ]
 
@@ -1550,7 +1546,6 @@ dependencies = [
  "azlin-links",
  "azlin-seams",
  "base64 0.22.1",
- "blake3",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1572,7 +1567,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-policy",
  "azlin-seams",
- "blake3",
  "subtle",
  "thiserror 2.0.20",
 ]
@@ -1645,8 +1639,7 @@ name = "azlin-seams"
 version = "0.1.0"
 dependencies = [
  "azlin-keys",
- "blake3",
- "ed25519-dalek 2.2.0",
+ "azul-crypto",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1693,7 +1686,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-chain",
  "azlin-seams",
- "blake3",
  "thiserror 2.0.20",
 ]
 
@@ -1704,9 +1696,8 @@ dependencies = [
  "azlin-chain",
  "azlin-policy",
  "azlin-seams",
+ "azul-crypto",
  "azul-directory",
- "blake3",
- "chacha20poly1305 0.10.1",
  "thiserror 2.0.20",
  "zeroize",
 ]

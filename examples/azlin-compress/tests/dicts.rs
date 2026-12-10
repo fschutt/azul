@@ -25,10 +25,10 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn every_dictionary_ever_shipped_is_there_unchanged() {
-    for (id, kind, name, sha256) in SHIPPED {
+    for (id, kind, name, want) in SHIPPED {
         let d = dict::by_id(*id).unwrap_or_else(|| panic!("dictionary {id} is missing"));
         assert_eq!((d.kind, d.name), (*kind, *name), "dictionary {id}");
-        assert_eq!(hex(&sha256(d.bytes)), *sha256, "dictionary {id} changed");
+        assert_eq!(hex(&sha256(d.bytes)), *want, "dictionary {id} changed");
     }
     // Ids are unique; nothing ships that is not pinned above.
     let mut ids: Vec<u16> = dict::all().iter().map(|d| d.id).collect();

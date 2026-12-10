@@ -16,7 +16,8 @@ use azul_crypto::policy::Policy;
 use azul_crypto::registry::{SUITE_CLASSIC, SUITE_HYBRID_768, SUITE_ROOT_1024, SUITE_STRONG_1024};
 use azul_crypto::rng::testing::SeqRng;
 use azul_crypto::sig::{
-    self, sig_keygen, sig_public_len, sigset_len, SigRecord, SigSet, SigningKeys, VerifyKeys,
+    self, sig_keygen, sig_public_len, sigset_len, sigset_len_max, SigRecord, SigSet, SigningKeys,
+    VerifyKeys,
 };
 use azul_crypto::SuiteId;
 
