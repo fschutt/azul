@@ -22,7 +22,7 @@ use ureq::{
 };
 
 use crate::http::DEFAULT_TLS_MEMORY_HOSTS;
-use crate::http_tls::{capped_hosts, MemoryTlsConnector};
+use crate::http_tls::{capped_hosts, memory_connector};
 
 /// The most times one wait is started again (a storm of signals is a fault to report, not to wait
 /// out): the last try's answer is the answer.
@@ -87,7 +87,7 @@ impl Transport for Uninterrupted {
 }
 
 /// The connector chain of ureq's default connector (SOCKS and CONNECT proxies, TCP) with the TLS
-/// connector of the engine ([`MemoryTlsConnector`]) at its end, its transports made [`Uninterrupted`].
+/// connector of the engine ([`memory_connector`]) at its end, its transports made [`Uninterrupted`].
 #[derive(Debug)]
 pub(crate) struct UninterruptedConnector(Box<dyn Connector<(), Out = Box<dyn Transport>>>);
 
@@ -98,7 +98,7 @@ impl UninterruptedConnector {
             ().chain(SocksConnector::default())
                 .chain(ConnectProxyConnector::default())
                 .chain(TcpConnector::default())
-                .chain(MemoryTlsConnector::new(hosts)),
+                .chain(memory_connector(hosts)),
         ))
     }
 }
