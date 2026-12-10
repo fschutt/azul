@@ -223,7 +223,7 @@ azmail-local-folders = Lokale Ordner
 
 azmail-error-no-account = kein Konto
 azmail-error-not-mail = Diese Datei ist keine E-Mail-Nachricht.
-azmail-downloading = Diese Nachricht ({ $size }) wird aus dem Azlin-Laufwerk heruntergeladen…
+azmail-downloading = Lade diese Nachricht ({ $size }) aus dem Azlin-Laufwerk herunter…
 azmail-error-read = { $path } konnte nicht gelesen werden: { $why }
 azmail-keyring-stored = gespeichert
 azmail-keyring-retrieved = gelesen
@@ -239,14 +239,14 @@ azmail-keyring-enter-password = Das Kennwort erneut eingeben: Der Schlüsselbund
 azmail-keyring-dkim-saved = Der DKIM-Schlüssel ist im Schlüsselbund des Systems gespeichert.
 azmail-keyring-dkim-not-saved = Der DKIM-Schlüssel konnte nicht im Schlüsselbund des Systems gespeichert werden ({ $outcome }): AzMail behält ihn nur, bis es geschlossen wird. Dann einen neuen Schlüssel erstellen.
 azmail-keyring-no-dkim = Der Schlüsselbund des Systems hat keinen DKIM-Schlüssel für dieses Konto ({ $outcome }): Signierte E-Mails warten im Postausgang, bis ein neuer Schlüssel erstellt ist (Kontoeinstellungen, Senden).
-azmail-reading-token = Das Laufwerkstoken wird aus dem Schlüsselbund des Systems gelesen…
-azmail-reading-password = Das Kennwort wird aus dem Schlüsselbund des Systems gelesen…
-azmail-reading-dkim = Der DKIM-Schlüssel wird aus dem Schlüsselbund des Systems gelesen…
-azmail-connecting-azlin = Verbindung mit dem Azlin-Laufwerk wird hergestellt…
-azmail-connecting = Verbindung mit { $server } wird hergestellt…
+azmail-reading-token = Lese das Laufwerkstoken aus dem Schlüsselbund des Systems…
+azmail-reading-password = Lese das Kennwort aus dem Schlüsselbund des Systems…
+azmail-reading-dkim = Lese den DKIM-Schlüssel aus dem Schlüsselbund des Systems…
+azmail-connecting-azlin = Verbinde mit dem Azlin-Laufwerk…
+azmail-connecting = Verbinde mit { $server }…
 azmail-token-not-saved = Das neue Token des Azlin-Laufwerks konnte nicht im Schlüsselbund des Systems gespeichert werden ({ $why }): AzMail behält es nur, bis es geschlossen wird, und fragt dann erneut nach einem Laufwerkstoken.
-azmail-receiving-folder = { $folder } wird empfangen (Ordner { $index } von { $count })
-azmail-receiving-messages = { $folder } wird empfangen: { $done } von { $total } Nachrichten
+azmail-receiving-folder = Empfange { $folder } (Ordner { $index } von { $count })
+azmail-receiving-messages = Empfange { $folder }: { $done } von { $total } Nachrichten
 azmail-new-messages = { $count ->
     [one] 1 neue Nachricht.
    *[other] { $count } neue Nachrichten.
@@ -281,7 +281,7 @@ azmail-error-host-unreachable = Fehler: Server nicht erreichbar
 azmail-send-receive-stopped = Senden/Empfangen angehalten. Bisher geladene Nachrichten bleiben erhalten.
 azmail-outbox-empty-no-account = Der Postausgang ist leer. Ein Konto hinzufügen (Datei > Informationen > Konto hinzufügen), um E-Mails zu empfangen.
 azmail-outbox-empty-local = Der lokale Postausgang ist leer.
-azmail-sending-outbox = Der Postausgang wird gesendet…
+azmail-sending-outbox = Sende den Postausgang…
 azmail-outbox-counts = Postausgang: { $sent } gesendet, { $queued } wartend, { $failed } fehlgeschlagen.
 azmail-error-azlin-sign-in-old = die Anmeldung des Azlin-Laufwerks ist veraltet: Senden/Empfangen (F9) meldet erneut an
 azmail-notice-send-receive-first = Zuerst Senden/Empfangen (F9): AzMail meldet sich dann beim Azlin-Laufwerk an.
@@ -307,7 +307,7 @@ azmail-bridge-every-setting = alle Einstellungen
 azmail-bridge-copy-password = Kennwort kopieren
 azmail-bridge-copied = Kopiert: { $what }.
 azmail-bridge-no-file-password = Die Geheimnisdatei der Brücke hat kein Kennwort: azul-bridge password erstellt ein neues.
-azmail-bridge-asking-keyring = Der Schlüsselbund des Systems wird nach dem Kennwort der Brücke gefragt …
+azmail-bridge-asking-keyring = Frage den Schlüsselbund des Systems nach dem Kennwort der Brücke …
 azmail-bridge-password-copied = Das Kennwort der Brücke wurde kopiert. Es dort einfügen, wo das andere Programm nach dem Kennwort fragt. Es verschwindet in einer Minute wieder aus der Zwischenablage.
 
 ## The account wizard and Account Settings
@@ -345,7 +345,7 @@ azmail-form-bad-port = Der { $field }-Port „{ $value }“ ist kein Port (1 –
 azmail-form-plain-not-local = Eine unverschlüsselte Verbindung ist nur zu einem Testserver auf diesem Computer erlaubt, nicht zu { $host }: das Kennwort ginge im Klartext durchs Netz.
 azmail-form-no-token-server = Azlin-Tokenserver eingeben (https://...) oder in den Endpunkten von ~/.azlin/config.json, in AZLIN_TOKEN_URL oder mit --azlin-token-url nennen.
 azmail-form-no-drive = Laufwerks-ID eingeben (d_...) oder ein neues Laufwerk erstellen.
-azmail-acct-saving = Das Konto wird gespeichert und verbunden…
+azmail-acct-saving = Speichere und verbinde das Konto…
 azmail-acct-add-title = Konto hinzufügen
 azmail-acct-back = < Zurück
 azmail-acct-next = Weiter >
@@ -374,7 +374,7 @@ azmail-acct-drive-token = Laufwerkstoken:
 azmail-acct-drive-token-note = Ein Laufwerkstoken für diesen Computer, vom Azlin-Anbieter oder aus den Geräten von AzDrive. Jede Anmeldung ersetzt es durch ein neues. Für AzMail ein eigenes Token verwenden, nicht eines, das AzDrive verwendet.
 azmail-acct-create-drive = Neues Laufwerk erstellen
 azmail-acct-code-saved = Ich habe den Code gespeichert
-azmail-acct-asking-drive = Der Tokenserver wird nach einem neuen Laufwerk gefragt…
+azmail-acct-asking-drive = Frage den Tokenserver nach einem neuen Laufwerk…
 azmail-acct-new-drive-what = Ein neues, leeres Laufwerk bei diesem Tokenserver (dem eines Entwicklungs-Tokenservers: ein echtes kommt vom Azlin-Anbieter).
 azmail-acct-local-folder = Lokaler E-Mail-Ordner:
 azmail-acct-imap-server = Posteingangsserver (IMAP) und Port:
@@ -487,7 +487,7 @@ azmail-print-pages = { $pages ->
     [one] 1 Seite
    *[other] Seite 1 von { $pages }
  }
-azmail-print-drawing = Die Vorschau wird gezeichnet…
+azmail-print-drawing = Zeichne die Vorschau…
 azmail-print-not-read = Die PDF-Datei konnte nicht zurückgelesen werden: { $why }
 
 ## The message window
@@ -525,7 +525,7 @@ azmail-compose-local-queued = Im Postausgang der lokalen Ordner. { $reason } AzM
 azmail-compose-local-note = Kein Konto: AzMail sendet diese Nachricht von diesem Computer direkt an die Mailserver der Empfänger. Die lokalen Ordner behalten ihren Entwurf und die gesendete E-Mail.
 azmail-compose-azlin-queued = Im Postausgang. { $reason } AzMail versucht es bei jedem Senden/Empfangen (F9) erneut.
 azmail-compose-azlin-note = Azlin-Konto: Entwürfe und gesendete Kopien liegen im Laufwerk (abgeglichen beim Senden/Empfangen). Ausgehende Mails werden wie unter Kontoeinstellungen > Senden festgelegt verschickt.
-azmail-compose-sending = Wird gesendet…
+azmail-compose-sending = Sende…
 azmail-compose-queued = Wartet
 azmail-compose-send = Senden
 azmail-compose-from = Von
@@ -551,7 +551,7 @@ azmail-compose-remove = Entfernen
 azmail-compose-body = Nachrichtentext
 azmail-compose-draft = Entwurf
 azmail-compose-new = Neue Nachricht
-azmail-compose-saving = Der Entwurf wird gespeichert…
+azmail-compose-saving = Speichere den Entwurf…
 azmail-compose-saved = Entwurf um { $time } gespeichert.
 azmail-compose-status-queued = Im Postausgang, wird beim nächsten Senden/Empfangen gesendet: { $reason }
 azmail-compose-not-sent = Nicht gesendet: { $reason }
@@ -733,7 +733,7 @@ azmail-relay-enter-login = SMTP-Login des Dienstes eingeben.
 azmail-keyring-relay-saved = Der Schlüssel des Relay-Dienstes ist im Schlüsselbund des Systems gespeichert.
 azmail-keyring-relay-not-saved = Der Schlüssel des Relay-Dienstes konnte nicht im Schlüsselbund des Systems gespeichert werden ({ $outcome }): AzMail behält ihn nur, bis es geschlossen wird. Ihn dann erneut eingeben.
 azmail-keyring-no-relay = Der Schlüsselbund des Systems hat keinen Schlüssel des Relay-Dienstes für dieses Konto ({ $outcome }): E-Mails warten im Postausgang, bis der Schlüssel unter Kontoeinstellungen, Senden eingegeben ist.
-azmail-reading-relay = Der Schlüssel des Relay-Dienstes wird aus dem Schlüsselbund des Systems gelesen…
+azmail-reading-relay = Lese den Schlüssel des Relay-Dienstes aus dem Schlüsselbund des Systems…
 
 ## Postfach von einem alten Konto umziehen (Beta)
 azmail-info-move-mail = E-Mails umziehen (Beta)
@@ -754,10 +754,10 @@ azmail-migrate-pull-what = Abholen: Lädt Nachrichten aus dem alten Konto in das
 azmail-migrate-unfinished = Dieses Verfahren gibt es noch nicht: Es braucht eine App von uns, die beim Anbieter angemeldet ist. Abholen unter Datei > Optionen > E-Mail wählen.
 azmail-migrate-start = Umzug starten
 azmail-migrate-stop = Anhalten
-azmail-migrate-waiting-key = Die Kennwörter werden aus dem Schlüsselbund des Systems gelesen…
-azmail-migrate-connecting = Verbindung mit den beiden Konten wird hergestellt…
-azmail-migrate-running = { $folder } wird kopiert: bisher { $done } Nachrichten.
-azmail-migrate-stopping = Es wird nach dem laufenden Stapel angehalten…
+azmail-migrate-waiting-key = Lese die Kennwörter aus dem Schlüsselbund des Systems…
+azmail-migrate-connecting = Verbinde mit den beiden Konten…
+azmail-migrate-running = Kopiere { $folder }: bisher { $done } Nachrichten.
+azmail-migrate-stopping = Halte nach dem laufenden Stapel an…
 azmail-migrate-done = { $copied ->
     [one] 1 Nachricht umgezogen.
    *[other] { $copied } Nachrichten umgezogen.
@@ -855,7 +855,7 @@ azmail-spam-title = Spam-Prüfung (Beta)
 azmail-spam-intro = AzMail prüft neue E-Mails in Posteingang und Junk-Ordner und schlägt eindeutige Verschiebungen vor. Es wird erst nach einer Bestätigung verschoben. Die Auswahl wird für künftige Prüfungen gespeichert.
 azmail-spam-no-server = Die Spam-Prüfung braucht ein Konto mit Ordnern auf einem Server (IMAP oder JMAP).
 azmail-spam-of = Spam-Prüfung von { $account }
-azmail-spam-looking = Die E-Mails werden geprüft…
+azmail-spam-looking = Prüfe die E-Mails…
 azmail-spam-nothing = Keine Änderungen nötig: Alle E-Mails liegen passend sortiert.
 azmail-spam-unreadable = Die gespeicherten Spam-Entscheidungen konnten nicht gelesen werden: { $why } AzMail lässt sie unverändert und pausiert Vorschläge bis zur Behebung.
 azmail-spam-failed = Die E-Mails ließen sich nicht ansehen: { $why }
