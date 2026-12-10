@@ -653,8 +653,9 @@ fn every_line_of_the_printed_sessions_of_wasm_ci_fits_the_code_column() {
 #[test]
 fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
     let svg = sharedot_hero_svg();
-    assert!(svg.contains(">DNS lines to copy,</text>") && svg.contains(">or a Cloudflare token</text>"), "{svg}");
-    for gone in ["maps the public link", "to your domain and DNS", "sets up the public link"] {
+    // The picture shows the administrator pointing the domain at the proxy. It names no provider and no
+    // DNS record, so it promises no set-up that a provider does not offer yet.
+    for gone in ["maps the public link", "to your domain and DNS", "sets up the public link", "DNS", "Cloudflare", "Domain Connect"] {
         assert!(!svg.contains(gone), "`{gone}` promised a set-up that no provider offers yet");
     }
     let html = written("pages");
@@ -865,11 +866,11 @@ fn the_page_of_sharedot_pages_shows_the_hero_mesh_and_no_diagram_or_code_block_f
     let html = written("pages");
     let hero = hero_of(&html);
     assert!(hero.contains("class=\"hero-diagram\"") && hero.contains("class=\"pages-hero-svg\""), "{hero}");
-    for orb_id in ["#pages-orb-green", "#pages-orb-pink", "#pages-orb-red", "#pages-orb-black"] {
-        assert!(hero.contains(orb_id), "hero SVG renders logo.svg orb `{orb_id}`: {hero}");
+    for orb_id in ["#og", "#op", "#or", "#ok"] {
+        assert!(hero.contains(&format!("<use href=\"{orb_id}\"")), "hero SVG places the orb `{orb_id}`: {hero}");
     }
-    for label in ["AzDrive", "Sync SDK", "Storage Server", "AzPageProxy", "AzWorkspace", ".sdt"] {
-        assert!(hero.contains(label), "hero SVG explains `{label}`: {hero}");
+    for label in ["Developer", "Wordpress.sdt", "Storage Mesh", "Proxy", "Users", "Admin", "Workspace"] {
+        assert!(hero.contains(&format!(">{label}</text>")), "hero SVG says `{label}`: {hero}");
     }
     let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
     for code in ["<pre", "<code", "code-panel", "install-commands", "copy-btn", "example-code", "data-copy"] {
@@ -1090,44 +1091,52 @@ fn what_a_sharedot_page_is_is_said_from_the_users_side_under_the_headline() {
 #[test]
 fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can_read() {
     let svg = sharedot_hero_svg();
-    // many AzDrive orbs and the AzWorkspace orb are green, the Sync SDK orbs red, the three Storage
-    // Servers rose and the AzPageProxy VMs black
-    for (accent, count) in [("green", 5), ("pink", 3), ("red", 2), ("black", 4)] {
-        assert_eq!(svg.matches(&format!("<use href=\"#pages-orb-{accent}\"")).count(), count, "{accent}: {svg}");
+    // the Developer group and Workspace are green, the Storage Mesh rose, the two Sync orbs red and the
+    // Proxy group black
+    for (letter, count) in [("g", 4), ("p", 3), ("r", 2), ("k", 3)] {
+        assert_eq!(svg.matches(&format!("<use href=\"#o{letter}\" transform=")).count(), count, "orb {letter}: {svg}");
     }
-    assert_eq!(svg.matches("<path class=\"pg-arrow\"").count(), 5, "the file, the public link and the page go by arrows: {svg}");
-    assert_eq!(svg.matches("<path class=\"pg-arrow pg-dash\"").count(), 1, "AzWorkspace reaches the VMs by one dashed arrow: {svg}");
-    for words in ["AzDrive", "page.sdt", "Sync SDK", "Storage Server", "ciphertext only", "public link", "AzPageProxy", "The internet (HTTPS)", "AzWorkspace", "domain / DNS"] {
+    // three arrows and four people in ink, one dashed arrow in gold, the ring of the Storage Mesh
+    assert_eq!(svg.matches("<path class=\"pg-ink\"").count(), 7, "{svg}");
+    assert_eq!(svg.matches("<path class=\"pg-gold\"").count(), 1, "the administrator reaches the proxy by one dashed arrow: {svg}");
+    assert_eq!(svg.matches("<path class=\"pg-rf\"").count() + svg.matches("<path class=\"pg-rd\"").count(), 2, "{svg}");
+    for words in ["Developer", "Wordpress.sdt", "Storage Mesh", "encrypted", "Sync", "via link", "Proxy", "Users", "Admin", "Workspace"] {
         assert!(svg.contains(&format!(">{words}</text>")), "{words}");
     }
-    // a text alternative that names every part, and the same words as the title of the picture
-    assert!(svg.contains("role=\"img\" aria-label=\"How a ShareDot page gets online."), "{svg}");
+    // a text alternative that tells the story, and the same words as the title of the picture
+    assert!(svg.contains("role=\"img\" aria-label=\"A developer publishes a page file"), "{svg}");
     let alt = &svg[svg.find("aria-label=\"").unwrap() + 12..];
     let alt = &alt[..alt.find('"').unwrap()];
     assert!(svg.contains(&format!("<title>{alt}</title>")));
-    assert!(alt.split_whitespace().count() <= 60, "{alt}");
-    for part in ["AzDrive", "Sync SDK", "three Storage Servers", "AzPageProxy", "AzWorkspace", "domain", "DNS"] {
+    assert!(alt.split_whitespace().count() <= 45, "{alt}");
+    for part in ["developer", "encrypted storage", "Sync", "proxy", "users", "administrator", "domain", "Workspace"] {
         assert!(alt.contains(part), "the alt text names {part}");
     }
-    // every text stands inside the 400 x 346 picture
+    // every text stands inside the 300 x 244 picture
     for text in svg.split("<text ").skip(1) {
-        let x: i32 = text.split("x=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        let y: i32 = text.split(" y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
-        assert!((0..=400).contains(&x) && (10..=346).contains(&y), "text at {x},{y}");
+        let x: f64 = text.split(" x=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        let y: f64 = text.split(" y=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!((0.0..=300.0).contains(&x) && (10.0..=244.0).contains(&y), "text at {x},{y}");
     }
-    assert!(svg.contains("viewBox=\"0 0 400 346\""));
+    assert!(svg.contains("viewBox=\"0 0 300 244\""));
     // the colors and the text sizes are in the stylesheet: no text under 13 units, none in the markup
     let css = include_str!("../../templates/flora.css");
     let rules: Vec<&str> = css.lines().filter(|l| l.starts_with(".pages-hero-svg")).collect();
-    assert!(rules.len() >= 10, "the rules of the picture are in flora.css");
+    assert_eq!(rules.len(), 8, "the rules of the picture are in flora.css");
     for rule in &rules {
-        if let Some(at) = rule.find("font-size: ") {
-            let size: u32 = rule[at + 11..].split("px").next().unwrap().parse().unwrap();
-            assert!(size >= 13, "{rule}");
+        if let Some(at) = rule.find("font-size:") {
+            let size: f64 = rule[at + 10..].split("px").next().unwrap().parse().unwrap();
+            assert!(size >= 13.0, "{rule}");
         }
     }
-    assert!(!svg.contains("font-size=") && !svg.contains("fill=\"#F") && !svg.contains("fill=\"#D"), "the text takes its look from flora.css");
+    for class in ["pg-ink", "pg-gold", "pg-rf", "pg-rd", "pg-prog", "pg-tag"] {
+        assert!(rules.iter().any(|r| r.contains(&format!(".{class}"))), "flora.css has a rule for `{class}`");
+    }
+    assert!(!svg.contains("font-size=") && !svg.contains("<style") && !svg.contains("fill=\"#F") && !svg.contains("fill=\"#D"), "the text takes its look from flora.css");
     assert!(css.contains(".hero .hero-terminal,\n.hero .hero-diagram { min-width: 0; order: 2; }"), "under the words on a phone");
+    for old in [".pg-label", ".pg-note", ".pg-mono", ".pg-arrow", ".pg-dash", ".pg-chip", ".pg-ring", ".pg-tri", ".pg-net"] {
+        assert!(!css.contains(&format!(".pages-hero-svg {old}")), "the rule `{old}` of the old picture is gone");
+    }
 }
 
 #[test]

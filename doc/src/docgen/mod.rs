@@ -14,6 +14,7 @@ pub mod guide;
 pub mod img_dims;
 pub mod product_docs;
 pub mod product_page;
+pub mod sharedot_hero;
 mod search;
 pub mod site_map;
 pub mod site_nav;

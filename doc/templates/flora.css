@@ -1235,19 +1235,15 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 .hero .hero-terminal,
 .hero .hero-diagram { min-width: 0; order: 2; }
 .hero .hero-diagram { width: 100%; max-width: 460px; justify-self: end; }
-/* The hero picture of ShareDot Pages: text and lines in the ink of the band, so both themes follow. */
-.pages-hero-svg { display: block; width: 100%; height: auto; }
-.pages-hero-svg text { font-family: var(--font-sans); font-size: 14px; fill: var(--fl-band-ink); }
-.pages-hero-svg .pg-label { font-weight: 700; }
-.pages-hero-svg .pg-note { font-family: var(--font-serif); font-size: 13px; fill: var(--fl-band-soft); }
-.pages-hero-svg .pg-mono { font-family: var(--font-mono); font-size: 13px; }
-.pages-hero-svg .pg-gold { fill: #E8CF8C; }
-.pages-hero-svg .pg-arrow { fill: none; stroke: rgba(236, 238, 244, 0.72); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.pages-hero-svg .pg-dash { stroke: #DCC17C; stroke-dasharray: 4 3; }
-.pages-hero-svg .pg-chip { fill: rgba(0, 0, 0, 0.35); stroke: rgba(255, 255, 255, 0.25); }
-.pages-hero-svg .pg-ring { fill: rgba(196, 99, 143, 0.12); stroke: rgba(235, 185, 208, 0.55); stroke-width: 1.8; stroke-dasharray: 4 3; }
-.pages-hero-svg .pg-tri { fill: none; stroke: rgba(235, 185, 208, 0.55); stroke-width: 1.5; }
-.pages-hero-svg .pg-net { fill: rgba(220, 193, 124, 0.18); stroke: #C6B279; }
+/* The hero picture of ShareDot Pages (docgen::sharedot_hero): text and lines in the ink of the band, so both themes follow. */
+.pages-hero-svg{display:block;width:100%;height:auto}
+.pages-hero-svg text{font-family:var(--font-sans,Georgia,serif);font-size:14.5px;fill:var(--fl-band-ink,#ECEEF4)}
+.pages-hero-svg .pg-prog,.pages-hero-svg .pg-tag{font-family:var(--font-serif,Georgia,serif);font-style:italic;font-size:13.5px;fill:var(--fl-band-soft,rgba(236,238,244,.74))}
+.pages-hero-svg .pg-tag{font-size:13px}
+.pages-hero-svg .pg-ink{fill:var(--fl-band-ink,#ECEEF4);fill-opacity:.82}
+.pages-hero-svg .pg-gold{fill:#DCC17C;fill-opacity:.9}
+.pages-hero-svg .pg-rf{fill:#C4638F;fill-opacity:.12}
+.pages-hero-svg .pg-rd{fill:#EBB9D0;fill-opacity:.55}
 
 .hero-content {
     max-width: 580px;

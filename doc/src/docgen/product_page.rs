@@ -11,15 +11,10 @@
 use serde_derive::Deserialize;
 
 use super::example_block;
-use super::orb;
 use super::site_map::{Product, SiteMap};
 
 /// The page shell, with markers for the parts this module fills in.
 static TEMPLATE: &str = include_str!("../../templates/product.template.html");
-
-/// The orb mark and stylesheet tokens used to tint inline hero diagrams.
-static LOGO_SVG: &str = include_str!("../../templates/logo.svg");
-static FLORA_CSS: &str = include_str!("../../templates/flora.css");
 
 /// The stylesheet of /ui that holds the two-column grid of its example blocks.
 pub static LANDING_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/ui-landing.css\">";
@@ -627,123 +622,20 @@ fn hero_terminal_html(title: Option<&str>, lines: &[String]) -> String {
     format!("<div class=\"hero-terminal\" style=\"min-width:0\">\n{heading}{panel}\n</div>\n")
 }
 
-/// Extracts the gradient/filter `<defs>` entries and drawable shapes from `templates/logo.svg`
-/// tinted to `accent`, defining `<g id="pages-orb-<accent>">` with unique internal IDs.
-fn orb_symbol_defs(accent: &str) -> String {
-    let tones = orb::tones(FLORA_CSS, accent)
-        .unwrap_or_else(|| panic!("flora.css has no color for the accent `{accent}`"));
-    let mut swapped = orb::orb_svg(LOGO_SVG, &tones).unwrap_or_else(|e| panic!("{e}"));
-    let prefix = format!("pages-orb-{accent}-");
-    for id in ["a", "b", "c"] {
-        swapped = swapped
-            .replace(&format!("id=\"{id}\""), &format!("id=\"{prefix}{id}\""))
-            .replace(&format!("url(#{id})"), &format!("url(#{prefix}{id})"));
-    }
-    let defs_open = swapped.find("<defs>").expect("logo.svg <defs>") + "<defs>".len();
-    let defs_close = swapped.find("</defs>").expect("logo.svg </defs>");
-    let svg_close = swapped.rfind("</svg>").expect("logo.svg </svg>");
-    let inner_defs = swapped[defs_open..defs_close].trim();
-    let shapes = swapped[defs_close + "</defs>".len()..svg_close].trim();
-    format!("{inner_defs}\n<g id=\"pages-orb-{accent}\">\n{shapes}\n</g>\n")
-}
-
-fn place_orb(accent: &str, cx: f64, cy: f64, diameter: f64) -> String {
-    let scale = diameter / 26.458;
-    let tx = cx - diameter / 2.0;
-    let ty = cy - diameter / 2.0;
-    format!(
-        "<use href=\"#pages-orb-{accent}\" transform=\"translate({tx:.2} {ty:.2}) scale({scale:.4})\"/>\n"
-    )
-}
-
-/// One line of text in the hero picture. `class` is a `.pg-*` class of flora.css.
-fn pg_text(x: i32, y: i32, class: &str, anchor: &str, text: &str) -> String {
-    format!("<text class=\"{class}\" x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor}\">{}</text>\n", esc(text))
-}
-
-/// An arrow from `(x1, y1)` to `(x2, y2)` with its head at the end. `class` is `pg-arrow` or the
-/// dashed `pg-arrow pg-dash`.
-fn pg_arrow(class: &str, x1: f64, y1: f64, x2: f64, y2: f64) -> String {
-    let (dx, dy) = (x2 - x1, y2 - y1);
-    let n = dx.hypot(dy);
-    let (ux, uy) = (dx / n, dy / n);
-    let (hx, hy) = (x2 - ux * 7.0, y2 - uy * 7.0);
-    let (px, py) = (-uy * 4.5, ux * 4.5);
-    format!(
-        "<path class=\"{class}\" d=\"M{x1:.1} {y1:.1} L{x2:.1} {y2:.1} M{:.1} {:.1} L{x2:.1} {y2:.1} L{:.1} {:.1}\"/>\n",
-        hx + px,
-        hy + py,
-        hx - px,
-        hy - py
-    )
-}
-
-/// The hero picture of ShareDot Pages (`/pages`), 400 units wide, built from the orb of
-/// `templates/logo.svg` in the colors of the products. Many green AzDrive orbs sync a `.sdt`
-/// file through the small red Sync SDK orb into a ring of three rose Storage Server orbs. The
-/// public link goes from there through another Sync SDK orb to many black AzPageProxy orbs, which
-/// serve the page to the internet. The green AzWorkspace orb stands outside: it gives the DNS
-/// lines of the domain to copy, or sets them with a Cloudflare token. The text is at least 13
-/// units, so it is readable at the width of a phone. The words and the shapes are in flora.css (`.pg-*`).
+/// The hero picture of ShareDot Pages (`/pages`), 300 units wide: a hand-drawn diagram of how a page
+/// gets online. A developer publishes a page file through Sync to the Storage Mesh. A proxy serves it
+/// to users by a link. An administrator points the domain at the proxy. It is drawn in
+/// [`super::sharedot_hero`], and the words and the colors are real text and rules of flora.css
+/// (`.pages-hero-svg`). The text is at least 13 units, so it reads at the width of a phone. The result
+/// ends with a newline.
 pub fn sharedot_hero_svg() -> String {
-    let mut defs = String::new();
-    for accent in ["green", "pink", "red", "black"] {
-        defs.push_str(&orb_symbol_defs(accent));
-    }
-    let mut body = String::new();
-    // Many AzDrive devices with the file they sync.
-    body.push_str(&pg_text(70, 26, "pg-label", "middle", "AzDrive"));
-    for (cx, cy) in [(42.0, 72.0), (98.0, 72.0), (42.0, 114.0), (98.0, 114.0)] {
-        body.push_str(&place_orb("green", cx, cy, 30.0));
-    }
-    body.push_str("<rect class=\"pg-chip\" x=\"34\" y=\"138\" width=\"72\" height=\"22\" rx=\"4\"/>\n");
-    body.push_str(&pg_text(70, 154, "pg-mono", "middle", "page.sdt"));
-    // The file goes through the Sync SDK into the ring of Storage Servers.
-    body.push_str(&pg_arrow("pg-arrow", 124.0, 93.0, 158.0, 93.0));
-    body.push_str(&place_orb("red", 176.0, 93.0, 26.0));
-    body.push_str(&pg_arrow("pg-arrow", 194.0, 93.0, 246.0, 93.0));
-    body.push_str(&pg_text(176, 124, "pg-label", "middle", "Sync SDK"));
-    body.push_str(&pg_text(300, 22, "pg-label", "middle", "Storage Server"));
-    body.push_str(&pg_text(300, 38, "pg-note", "middle", "ciphertext only"));
-    body.push_str("<circle class=\"pg-ring\" cx=\"300\" cy=\"100\" r=\"48\"/>\n");
-    body.push_str("<polygon class=\"pg-tri\" points=\"300,74 277.5,113 322.5,113\"/>\n");
-    for (cx, cy) in [(300.0, 74.0), (277.5, 113.0), (322.5, 113.0)] {
-        body.push_str(&place_orb("pink", cx, cy, 32.0));
-    }
-    // The public link goes to the AzPageProxy VMs, which serve it.
-    body.push_str(&pg_arrow("pg-arrow", 300.0, 150.0, 300.0, 163.0));
-    body.push_str(&place_orb("red", 300.0, 176.0, 22.0));
-    body.push_str(&pg_arrow("pg-arrow", 300.0, 189.0, 300.0, 214.0));
-    body.push_str(&pg_text(286, 180, "pg-note", "end", "public link"));
-    for cx in [249.0, 283.0, 317.0, 351.0] {
-        body.push_str(&place_orb("black", cx, 232.0, 26.0));
-    }
-    body.push_str(&pg_text(300, 264, "pg-label", "middle", "AzPageProxy"));
-    body.push_str(&pg_arrow("pg-arrow", 300.0, 272.0, 300.0, 297.0));
-    body.push_str("<rect class=\"pg-net\" x=\"212\" y=\"300\" width=\"176\" height=\"34\" rx=\"6\"/>\n");
-    body.push_str(&pg_text(300, 322, "pg-label", "middle", "The internet (HTTPS)"));
-    // AzWorkspace stands outside: you copy its DNS lines, or give it a Cloudflare token. No domain
-    // is set up in one click, because no provider has the template yet.
-    body.push_str(&place_orb("green", 84.0, 232.0, 36.0));
-    body.push_str(&pg_text(84, 268, "pg-label", "middle", "AzWorkspace"));
-    body.push_str(&pg_text(84, 286, "pg-note", "middle", "DNS lines to copy,"));
-    body.push_str(&pg_text(84, 303, "pg-note", "middle", "or a Cloudflare token"));
-    body.push_str(&pg_arrow("pg-arrow pg-dash", 108.0, 232.0, 230.0, 232.0));
-    body.push_str(&pg_text(170, 224, "pg-note pg-gold", "middle", "domain / DNS"));
-
-    let alt = "How a ShareDot page gets online. Many AzDrive devices sync a page.sdt file through the Sync SDK \
-               into a ring of three Storage Servers. Many AzPageProxy VMs sync the public link and \
-               serve the page to the internet over HTTPS. AzWorkspace gives you the DNS lines of your domain to copy, or sets them with a Cloudflare token.";
-    format!(
-        "<svg class=\"pages-hero-svg\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 400 346\" \
-         role=\"img\" aria-label=\"{alt}\">\n<title>{alt}</title>\n<defs>\n{defs}</defs>\n{body}</svg>"
-    )
+    super::sharedot_hero::svg()
 }
 
 fn hero_diagram_html(kind: Option<&str>) -> String {
     match kind {
         Some("sharedot_mesh") => format!(
-            "<div class=\"hero-diagram\">\n{}\n</div>\n",
+            "<div class=\"hero-diagram\">\n{}</div>\n",
             sharedot_hero_svg()
         ),
         _ => String::new(),
