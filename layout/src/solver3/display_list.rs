@@ -6462,6 +6462,12 @@ pub fn compute_patch_move_summary(
     // clipped by it, and that content did not change (a `VirtualView` whose
     // document stayed): in `reemit` for a new size only.
     riders: &[bool],
+    // framed[i] = node i is painted in a reference frame: it has a transform channel of its own
+    // (CSS, animated, sticky) or sits inside a node that has. The matrix of the frame places
+    // what it paints, so its laid-out delta is no move of pixels by that delta: it is no mover
+    // (it does not count for the dominant delta either) and no exception (the display-list diff
+    // damages what it changed where the frame paints it).
+    framed: &[bool],
     // Print why no summary is made to stderr (`SolverSettings::trace_patch`).
     trace: bool,
 ) -> Option<PatchMoveSummary> {
@@ -6485,7 +6491,9 @@ pub fn compute_patch_move_summary(
                 _ => false,
             }
     };
-    let moves_as_is = |i: usize| -> bool { !reemit.contains(&i) || resized_rider(i) };
+    let is_framed = |i: usize| -> bool { framed.get(i).copied().unwrap_or(false) };
+    let moves_as_is =
+        |i: usize| -> bool { (!reemit.contains(&i) || resized_rider(i)) && !is_framed(i) };
     // The size a mover is blitted at: its own, or a resized rider's shared part.
     let mover_size = |i: usize| -> Option<LogicalSize> {
         if resized_rider(i) {
@@ -6711,7 +6719,13 @@ pub fn compute_patch_move_summary(
         let is_static = dx.abs() < EPS && dy.abs() < EPS;
         let old_r = rect_of(prev_positions[i], prev_sizes[i]);
         let new_r = rect_of(new_positions[i], new_sizes[i]);
-        let needs_exception = if reemit.contains(&i) && !resized_rider(i) {
+        let needs_exception = if is_framed(i) {
+            // Painted where its frame's matrix puts it, which the laid-out rects do not say:
+            // an exception here would repaint a place that is not where it paints. The diff
+            // damages what changed (`compute_display_list_damage_impl`), and a frame whose
+            // paint reaches the blit refuses the blit there.
+            false
+        } else if reemit.contains(&i) && !resized_rider(i) {
             // NOT an exception: a re-emitted node's items genuinely differ
             // (fresh content / new size), so the translated DIFF damages
             // them itself — old∪new bounds — which also repaints over any
@@ -6742,6 +6756,24 @@ pub fn compute_patch_move_summary(
             }
             if let Some(r) = acc {
                 exceptions.push(r);
+                // What of the node's old pixels lies in a mover's old rect is dragged by the
+                // blit, to that overlap moved by the delta: a translucent mover shows what is
+                // painted under it, a static box beside it (z-index 1 under a box of z-index 2
+                // that slides away) had its overlap carried to the mover's new place. The
+                // node's own repaint is at its old and new rect; the copy lies elsewhere.
+                if let Some(old) = old_r {
+                    for m in &mover_rects_old {
+                        let (x0, y0) = (old.origin.x.max(m.origin.x), old.origin.y.max(m.origin.y));
+                        let x1 = (old.origin.x + old.size.width).min(m.origin.x + m.size.width);
+                        let y1 = (old.origin.y + old.size.height).min(m.origin.y + m.size.height);
+                        if x1 > x0 && y1 > y0 {
+                            exceptions.push(LogicalRect {
+                                origin: LogicalPosition { x: x0 + dominant.x, y: y0 + dominant.y },
+                                size: LogicalSize { width: x1 - x0, height: y1 - y0 },
+                            });
+                        }
+                    }
+                }
                 if exceptions.len() > MAX_EXCEPTIONS {
                     #[cfg(feature = "std")]
                     if trace {
@@ -22449,3 +22481,7 @@ mod display_list_test;
 #[cfg(all(test, feature = "text_layout"))]
 #[path = "ellipsis_cut_test.rs"]
 mod ellipsis_cut_test;
+
+#[cfg(test)]
+#[path = "patch_move_test.rs"]
+mod patch_move_test;

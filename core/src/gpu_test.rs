@@ -252,6 +252,24 @@ mod autotest_generated {
         assert!(cache.css_current_transform_values.is_empty());
     }
 
+    /// A node has a channel of transforms when any of the three maps holds a key for it.
+    #[test]
+    fn a_node_has_a_transform_channel_when_any_map_has_its_key() {
+        let (css, anim, sticky, none) =
+            (NodeId::new(1), NodeId::new(2), NodeId::new(3), NodeId::new(4));
+        let mut cache = GpuValueCache::empty();
+        assert!(!cache.any_transform_channel());
+        assert!(!cache.has_transform_channel(css));
+        cache.css_transform_keys.insert(css, TransformKey::unique());
+        assert!(cache.any_transform_channel());
+        cache.anim_transform_keys.insert(anim, TransformKey::unique());
+        cache.sticky_transform_keys.insert(sticky, TransformKey::unique());
+        assert!(cache.has_transform_channel(css));
+        assert!(cache.has_transform_channel(anim));
+        assert!(cache.has_transform_channel(sticky));
+        assert!(!cache.has_transform_channel(none));
+    }
+
     #[test]
     fn removing_an_uncached_or_out_of_range_node_does_not_panic() {
         let mut cache = GpuValueCache::empty();

@@ -236,3 +236,215 @@ fn a_map_of_offsets_snaps_every_frame() {
     assert_eq!(snapped.get(&3), Some(&(0.0, 60.0)));
     assert_eq!(snapped.get(&9), Some(&(10.0, 0.0)));
 }
+
+// ============================== a layout move and the reference frames ====================
+
+mod a_layout_move_and_reference_frames {
+    use azul_core::{resources::TransformKey, transform::ComputedTransform3D};
+    use azul_css::props::basic::color::ColorU;
+
+    use super::*;
+    use crate::solver3::display_list::{BorderRadius, DisplayList, DisplayListItem, WindowLogicalRect};
+
+    fn fill(r: LogicalRect, [red, green, blue]: [u8; 3]) -> DisplayListItem {
+        DisplayListItem::Rect {
+            bounds: WindowLogicalRect(r),
+            color: ColorU { r: red, g: green, b: blue, a: 255 },
+            border_radius: BorderRadius::default(),
+        }
+    }
+
+    const WHITE: [u8; 3] = [255, 255, 255];
+    const YELLOW: [u8; 3] = [255, 255, 0];
+    const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+
+    /// A frame at `bounds` with `m` (the rows of a column-vector matrix, as the engine keeps them).
+    fn frame(bounds: LogicalRect, m: [[f32; 4]; 4]) -> DisplayListItem {
+        DisplayListItem::PushReferenceFrame {
+            transform_key: TransformKey { id: 1 },
+            initial_transform: ComputedTransform3D { m },
+            bounds: WindowLogicalRect(bounds),
+        }
+    }
+
+    fn turned_by(degrees: f32, tx: f32, ty: f32) -> [[f32; 4]; 4] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        [[c, s, 0.0, 0.0], [-s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [tx, ty, 0.0, 1.0]]
+    }
+
+    fn list(items: Vec<DisplayListItem>) -> DisplayList {
+        DisplayList { items, ..Default::default() }
+    }
+
+    /// A page with a row (20, 20) 300 x 60 painted in a frame with `m`: the row's fill, the item
+    /// `a` (0..50) and the item `b` at `b_x`.
+    fn page_with_a_framed_row(m: [[f32; 4]; 4], b_x: f32) -> DisplayList {
+        list(vec![
+            fill(rect(0.0, 0.0, 400.0, 700.0), WHITE),
+            frame(rect(20.0, 20.0, 300.0, 60.0), m),
+            fill(rect(20.0, 20.0, 300.0, 60.0), YELLOW),
+            fill(rect(20.0, 20.0, 50.0, 40.0), RED),
+            fill(rect(b_x, 20.0, 50.0, 40.0), BLUE),
+            DisplayListItem::PopReferenceFrame,
+        ])
+    }
+
+    /// Where the frame with `m` about (20, 20) paints the point (x, y) of its own space.
+    fn painted_at(m: [[f32; 4]; 4], x: f32, y: f32) -> (f32, f32) {
+        let (px, py) = (x - 20.0, y - 20.0);
+        (
+            px * m[0][0] + py * m[1][0] + m[3][0] + 20.0,
+            px * m[0][1] + py * m[1][1] + m[3][1] + 20.0,
+        )
+    }
+
+    fn covered(damage: &[LogicalRect], (x, y): (f32, f32)) -> bool {
+        damage.iter().any(|r| {
+            x >= r.origin.x - 0.5
+                && y >= r.origin.y - 0.5
+                && x <= r.origin.x + r.size.width + 0.5
+                && y <= r.origin.y + r.size.height + 0.5
+        })
+    }
+
+    /// The row turned by 5 degrees, its second item slid 200 px along it (`justify-content:
+    /// space-between`). The layout says "moved by (200, 0)", and the hint with that delta has the
+    /// old box of the item as its region. The window's pixels there are the row's, turned: a
+    /// blit by (200, 0) would write them 200 px to the right of where the old item was, which is
+    /// not where the turned item is now. No blit: the diff damages where the item was and where
+    /// it is, by the frame's matrix.
+    #[test]
+    fn an_item_that_slid_in_a_turned_row_is_damaged_where_it_is_painted_not_blitted() {
+        let m = turned_by(5.0, 0.0, 0.0);
+        let old = page_with_a_framed_row(m, 70.0);
+        let new = page_with_a_framed_row(m, 270.0);
+        let hint = TranslateHint { delta: (200.0, 0.0), region_old: rect(70.0, 20.0, 50.0, 40.0) };
+        let at_rest = ScrollOffsetMap::new();
+        let (damage, moved) =
+            compute_display_list_damage_translated(&old, &new, &at_rest, &at_rest, Some(&hint))
+                .expect("a bounded patch");
+        assert_eq!(moved, None, "nothing was moved by the blit");
+        for (x, y) in [(270.0, 20.0), (320.0, 20.0), (270.0, 60.0), (320.0, 60.0)] {
+            let at = painted_at(m, x, y);
+            assert!(covered(&damage, at), "the new corner ({x}, {y}) is painted at {at:?}: {damage:?}");
+        }
+        for (x, y) in [(70.0, 20.0), (120.0, 60.0)] {
+            let at = painted_at(m, x, y);
+            assert!(covered(&damage, at), "the old corner ({x}, {y}) was painted at {at:?}: {damage:?}");
+        }
+    }
+
+    /// A frame that paints far from the blit takes no part in it, but what it holds is never moved
+    /// by the hint: an item of the frame whose laid-out bounds lie in the hint's region and that
+    /// slid by the hint's delta is damaged where the frame paints it. The frame here is moved
+    /// 500 px down by its matrix, so the region of the blit is the page's own.
+    #[test]
+    fn an_item_in_a_frame_far_from_the_blit_is_never_taken_as_moved() {
+        let m = turned_by(0.0, 0.0, 500.0);
+        let old = page_with_a_framed_row(m, 70.0);
+        let new = page_with_a_framed_row(m, 270.0);
+        let hint = TranslateHint { delta: (200.0, 0.0), region_old: rect(70.0, 20.0, 50.0, 40.0) };
+        let at_rest = ScrollOffsetMap::new();
+        let (damage, moved) =
+            compute_display_list_damage_translated(&old, &new, &at_rest, &at_rest, Some(&hint))
+                .expect("a bounded patch");
+        assert_eq!(moved, None, "the item of the frame is not a mover of the page");
+        assert!(covered(&damage, (295.0, 540.0)), "the new place of the item: {damage:?}");
+        assert!(covered(&damage, (95.0, 540.0)), "the old place of the item: {damage:?}");
+    }
+
+    /// The same two lists without a frame: the item is taken as moved by the hint, no damage.
+    #[test]
+    fn the_same_slide_without_a_frame_is_still_a_blit() {
+        let plain = |b_x: f32| {
+            list(vec![
+                fill(rect(0.0, 0.0, 400.0, 700.0), WHITE),
+                fill(rect(20.0, 20.0, 300.0, 60.0), YELLOW),
+                fill(rect(20.0, 20.0, 50.0, 40.0), RED),
+                fill(rect(b_x, 20.0, 50.0, 40.0), BLUE),
+            ])
+        };
+        let hint = TranslateHint { delta: (200.0, 0.0), region_old: rect(70.0, 20.0, 50.0, 40.0) };
+        let at_rest = ScrollOffsetMap::new();
+        let (damage, moved) = compute_display_list_damage_translated(
+            &plain(70.0),
+            &plain(270.0),
+            &at_rest,
+            &at_rest,
+            Some(&hint),
+        )
+        .expect("a bounded patch");
+        assert!(moved.is_some(), "the item was moved by the blit");
+        assert!(damage.is_empty(), "{damage:?}");
+    }
+}
+
+// ============================== the damage of a window that resized ====================
+
+mod a_window_that_resized {
+    use azul_css::props::basic::color::ColorU;
+
+    use super::*;
+    use crate::solver3::display_list::{BorderRadius, DisplayList, DisplayListItem, WindowLogicalRect};
+
+    fn fill(r: LogicalRect) -> DisplayListItem {
+        DisplayListItem::Rect {
+            bounds: WindowLogicalRect(r),
+            color: ColorU { r: 255, g: 0, b: 0, a: 255 },
+            border_radius: BorderRadius::default(),
+        }
+    }
+
+    fn page(width: f32, height: f32) -> DisplayList {
+        DisplayList { items: vec![fill(rect(0.0, 0.0, width, height))], ..Default::default() }
+    }
+
+    fn area(rects: &[LogicalRect]) -> f32 {
+        rects.iter().map(|r| r.size.width * r.size.height).sum()
+    }
+
+    /// A page of one red fill that grows from 640 x 480 to 1920 x 1080. What is new is the L the
+    /// old rect leaves in the new one, 1,766,400 px². Its two pieces are a band 1920 x 600 and a
+    /// block 1280 x 480; the notch between them, the old window, is exactly half the smaller one.
+    /// The pieces stay two rects: the whole window is not damage.
+    #[test]
+    fn the_l_of_a_grown_fill_is_not_merged_into_the_window() {
+        let at_rest = ScrollOffsetMap::new();
+        let damage = compute_display_list_damage(&page(640.0, 480.0), &page(1920.0, 1080.0), &at_rest, &at_rest)
+            .expect("a bounded patch");
+        assert_eq!(area(&damage), 1920.0 * 1080.0 - 640.0 * 480.0, "{damage:?}");
+    }
+
+    /// The same page shrinks to 60 x 40 and the diff is told the frame: what was damaged lies past
+    /// the new edge, and the pieces cut to the frame hold nothing. Merged before the cut, the L
+    /// of the old window less the new one was the old window, and the cut left the new one whole.
+    #[test]
+    fn a_page_that_shrank_has_no_damage_past_its_edge() {
+        let at_rest = ScrollOffsetMap::new();
+        let values = FrameValues { frame: Some(LogicalSize::new(60.0, 40.0)), ..FrameValues::default() };
+        let (damage, moved) = compute_display_list_damage_live(
+            &page(300.0, 200.0),
+            &page(60.0, 40.0),
+            &at_rest,
+            &at_rest,
+            None,
+            values,
+        )
+        .expect("a bounded patch");
+        assert_eq!(moved, None);
+        assert!(damage.is_empty(), "{damage:?}");
+    }
+
+    /// Two rects whose bounding box adds more than 16,384 px² stay two, whatever share of the
+    /// smaller one that is; two that overlap and add nothing still merge.
+    #[test]
+    fn a_merge_never_adds_more_than_the_cap() {
+        let mut big = vec![rect(0.0, 480.0, 1920.0, 600.0), rect(640.0, 0.0, 1280.0, 480.0)];
+        coalesce_damage_rects(&mut big);
+        assert_eq!(big.len(), 2, "{big:?}");
+        let mut small = vec![rect(0.0, 0.0, 100.0, 40.0), rect(60.0, 0.0, 100.0, 40.0)];
+        coalesce_damage_rects(&mut small);
+        assert_eq!(small.len(), 1, "{small:?}");
+    }
+}

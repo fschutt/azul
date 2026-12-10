@@ -2646,6 +2646,35 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
                         })
                 })
                 .collect();
+            // The boxes painted in a reference frame: one with a transform channel of its own
+            // (a CSS transform, an animated or a sticky one) and everything inside it. The
+            // frame's matrix places what they paint, so a change of their laid-out position
+            // is no move of pixels by that delta (a row turned by 5 degrees whose item slides
+            // 200 px along the row slides it along the turned row, not along the window).
+            let framed: Vec<bool> = match gpu_value_cache.filter(|c| c.any_transform_channel()) {
+                None => vec![false; new_tree.nodes.len()],
+                Some(gpu) => {
+                    let own: Vec<bool> = new_tree
+                        .nodes
+                        .iter()
+                        .map(|node| node.dom_node_id.is_some_and(|id| gpu.has_transform_channel(id)))
+                        .collect();
+                    (0..own.len())
+                        .map(|i| {
+                            let mut at = Some(i);
+                            // (The chain ends at the root; the bound only guards a broken tree.)
+                            for _ in 0..=own.len() {
+                                let Some(node) = at else { return false };
+                                if own.get(node).copied().unwrap_or(false) {
+                                    return true;
+                                }
+                                at = parents.get(node).copied().flatten();
+                            }
+                            false
+                        })
+                        .collect()
+                }
+            };
             cache.last_patch_move = display_list::compute_patch_move_summary(
                 &cache.calculated_positions,
                 &calculated_positions,
@@ -2655,6 +2684,7 @@ pub fn layout_document<T: ParsedFontTrait + Sync + 'static>(
                 &parents,
                 &opaque_bg,
                 &riders,
+                &framed,
                 solver_settings.trace_patch,
             );
         } else {

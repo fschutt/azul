@@ -5339,6 +5339,12 @@ pub struct FrameValues<'a> {
     pub new: Option<&'a HashMap<usize, azul_core::transform::ComputedTransform3D>>,
     /// The knobs of the diff; the default is the shipping paths and no trace.
     pub switches: PaintSwitches,
+    /// The size of the frame the damage is for, logical px. What lies past it is no damage
+    /// and is cut BEFORE the rects are merged: a window that shrinks damages the old bounds
+    /// of the boxes it narrowed, and merged first, the L those pieces make became the whole
+    /// old window, which the cut then left as the whole new one. `None`: no cut (the lists
+    /// of a view, whose coordinates are the view's own).
+    pub frame: Option<LogicalSize>,
 }
 
 impl FrameValues<'_> {
@@ -5356,6 +5362,65 @@ impl FrameValues<'_> {
         built: azul_core::transform::ComputedTransform3D,
     ) -> azul_core::transform::ComputedTransform3D {
         self.new.and_then(|m| m.get(&key)).copied().unwrap_or(built)
+    }
+}
+
+/// Whether a reference frame of either list paints where a blit by `hint` reads or writes: the
+/// moved region where it was and where the delta puts it. The blit memmoves pixels of the window
+/// there, so what the frame paints inside the region is dragged along (or written over) without
+/// the layout having moved it. A frame no box can bound (a matrix with perspective) counts.
+///
+/// Only the frames that are not inside another are asked: their extent has the ones inside.
+fn reference_frame_in_the_way(
+    old: &DisplayList,
+    new: &DisplayList,
+    hint: &TranslateHint,
+    values: FrameValues<'_>,
+) -> bool {
+    let region = union_rects(hint.region_old, moved_by(hint.region_old, (-hint.delta.0, -hint.delta.1)));
+    let built_only = HashMap::new();
+    let reaches = |list: &DisplayList,
+                   live: Option<&HashMap<usize, azul_core::transform::ComputedTransform3D>>,
+                   matrix: &dyn Fn(usize, azul_core::transform::ComputedTransform3D)
+                       -> azul_core::transform::ComputedTransform3D| {
+        let mut depth = 0_usize;
+        for (idx, item) in list.items.iter().enumerate() {
+            match item {
+                DisplayListItem::PushReferenceFrame { transform_key, bounds, initial_transform } => {
+                    depth += 1;
+                    if depth > 1 {
+                        continue;
+                    }
+                    let Some(extent) = list
+                        .frame_index()
+                        .extent_with(&list.items, idx, live.unwrap_or(&built_only))
+                    else {
+                        return true;
+                    };
+                    let mut frame = FrameStack::default();
+                    frame.push(bounds.inner().origin, matrix(transform_key.id, *initial_transform));
+                    let Some(painted) = frame.map(extent) else {
+                        return true;
+                    };
+                    let shared = intersect_logical_rects(painted, region);
+                    if shared.size.width > 0.0 && shared.size.height > 0.0 {
+                        return true;
+                    }
+                }
+                DisplayListItem::PopReferenceFrame => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        false
+    };
+    reaches(old, values.old, &|key, built| values.old_matrix(key, built))
+        || reaches(new, values.new, &|key, built| values.new_matrix(key, built))
+}
+
+/// Cuts the damage to the frame it is for, before it is merged ([`FrameValues::frame`]).
+fn cut_to_the_frame(damage: &mut Vec<LogicalRect>, values: FrameValues<'_>) {
+    if let Some(frame) = values.frame {
+        clip_damage_to_frame(damage, frame.width, frame.height);
     }
 }
 
@@ -5658,6 +5723,7 @@ fn windowed_structural_damage(
         // "no damage".
         return diff_bailed(values, "the changed window holds only pushes and pops");
     }
+    cut_to_the_frame(&mut damage, values);
     coalesce_damage_rects(&mut damage);
     Some(damage)
 }
@@ -5800,6 +5866,17 @@ fn compute_display_list_damage_impl(
             .map(|damage| (damage, None));
     }
 
+    // A blit moves the pixels of the window by one delta and drags whatever a reference frame
+    // paints in the way. A frame that does is no place for the hint at all: no item is taken as
+    // moved, so nothing is blitted and the diff damages the old and the new place of each change.
+    let hint = hint.filter(|h| {
+        let in_the_way = reference_frame_in_the_way(old, new, h, values);
+        if in_the_way && values.switches.blit_debug {
+            eprintln!("[dldiff] a reference frame paints where the blit moves pixels: no blit");
+        }
+        !in_the_way
+    });
+
     let mut damage = Vec::new();
     let mut moved_union: Option<LogicalRect> = None;
 
@@ -5900,6 +5977,15 @@ fn compute_display_list_damage_impl(
             }
             _ => {}
         }
+        // An item inside a reference frame is painted where the frame's matrix puts it. The
+        // delta of a layout move is a move of its position in the frame's own space, which the
+        // matrix turns into another move in the window (or none): such an item is never "moved
+        // by the hint", and its change is damaged where it was and where it is.
+        let hint = if frames_old.frames.is_empty() && frames_new.frames.is_empty() {
+            hint
+        } else {
+            None
+        };
 
         match new_item {
             DisplayListItem::PushScrollFrame { scroll_id, .. } => {
@@ -5989,6 +6075,22 @@ fn compute_display_list_damage_impl(
                 continue;
             }
             let refine = values.switches.dl_diff_refine;
+            // A blit moves the pixels of its region by the hint's delta. An item that lies in
+            // the region and is not exactly the old one moved by that delta (it changed, or it
+            // slid by another delta) is not taken as moved, and its old pixels are not where
+            // its old bounds say but one delta further: the blit dragged them there. What
+            // stands at the old bounds now is what the blit dragged from the other side, which
+            // is right for the items that moved by the delta and for the vacated strips the
+            // blit repaints. So the copy of the old pixels is damaged too, and the refinements
+            // that read "the old pixels are where the old item was" (the strips of a resized
+            // rect, the bands of a border, ...) do not apply to it.
+            let dragged_to = hint.and_then(|h| {
+                let ob = old.visual_bounds_of(idx)?;
+                let inside = intersect_logical_rects(ob, h.region_old);
+                let touches = inside.size.width > 0.0 && inside.size.height > 0.0;
+                (touches && !items_equal_translated(old_item, new_item, h.delta)).then_some((ob, h.delta))
+            });
+            let dragged = dragged_to.is_some();
             // Items that never RASTERIZE must never produce PAINT damage.
             // The root's HitTestArea resizes with the window (640→680 =
             // a full-viewport "change") and TextLayout is PDF/a11y
@@ -6088,7 +6190,7 @@ fn compute_display_list_damage_impl(
                 },
             ) = (old_item, new_item)
             {
-                if refine {
+                if refine && !dragged {
                     let same_origin = (ob.0.origin.x - nb.0.origin.x).abs() < 0.01
                         && (ob.0.origin.y - nb.0.origin.y).abs() < 0.01;
                     // A clip shows the same pixels of what is inside it
@@ -6141,7 +6243,7 @@ fn compute_display_list_damage_impl(
             {
                 let blitted =
                     hint.is_some_and(|h| items_equal_translated(old_item, new_item, h.delta));
-                if refine && !blitted && radius_is_zero(obr) && radius_is_zero(nbr) {
+                if refine && !dragged && !blitted && radius_is_zero(obr) && radius_is_zero(nbr) {
                     let at = |r: LogicalRect, acc: (f32, f32)| LogicalRect {
                         origin: LogicalPosition {
                             x: r.origin.x - acc.0,
@@ -6173,7 +6275,7 @@ fn compute_display_list_damage_impl(
             {
                 let blitted =
                     hint.is_some_and(|h| items_equal_translated(old_item, new_item, h.delta));
-                if refine && !blitted && og == ng && obr == nbr && obr.is_zero() {
+                if refine && !dragged && !blitted && og == ng && obr == nbr && obr.is_zero() {
                     let (o, nr) = (ob.0, nb.0);
                     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
                     let along = match gradient_constant_axis(&og.direction) {
@@ -6213,7 +6315,7 @@ fn compute_display_list_damage_impl(
                 },
             ) = (old_item, new_item)
             {
-                if refine {
+                if refine && !dragged {
                     // A flat fill that moved or changed size: inside both
                     // the old and the new rect its pixels are the same
                     // colour as before, so only what one covers and the
@@ -6222,6 +6324,48 @@ fn compute_display_list_damage_impl(
                     // (A rect the layout pass moved by its blit's delta is
                     // the blit's, below.)
                     let blitted = hint.is_some_and(|h| items_equal_translated(old_item, new_item, h.delta));
+                    // The same fill in the same box with other corners: only the squares at the
+                    // corners can differ, as large as the larger of the two radii there (and a
+                    // pixel for the edge of the curve).
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+                    if oc == nc
+                        && obr != nbr
+                        && !blitted
+                        && near(ob.0.origin.x, nb.0.origin.x)
+                        && near(ob.0.origin.y, nb.0.origin.y)
+                        && near(ob.0.size.width, nb.0.size.width)
+                        && near(ob.0.size.height, nb.0.size.height)
+                    {
+                        let corner_squares = |r: LogicalRect, acc: (f32, f32)| {
+                            let side = |a: f32, b: f32| a.max(b).max(0.0) + 1.0;
+                            let sides = [
+                                (side(obr.top_left, nbr.top_left), false, false),
+                                (side(obr.top_right, nbr.top_right), true, false),
+                                (side(obr.bottom_left, nbr.bottom_left), false, true),
+                                (side(obr.bottom_right, nbr.bottom_right), true, true),
+                            ];
+                            let r = LogicalRect {
+                                origin: LogicalPosition { x: r.origin.x - acc.0, y: r.origin.y - acc.1 },
+                                size: r.size,
+                            };
+                            sides.into_iter().map(move |(side, right, bottom)| {
+                                let side_w = side.min(r.size.width);
+                                let side_h = side.min(r.size.height);
+                                LogicalRect {
+                                    origin: LogicalPosition {
+                                        x: if right { r.origin.x + r.size.width - side_w } else { r.origin.x },
+                                        y: if bottom { r.origin.y + r.size.height - side_h } else { r.origin.y },
+                                    },
+                                    size: LogicalSize { width: side_w, height: side_h },
+                                }
+                            })
+                        };
+                        damage.extend(corner_squares(ob.0, acc_old));
+                        if acc_old != acc_new {
+                            damage.extend(corner_squares(nb.0, acc_new));
+                        }
+                        continue;
+                    }
                     if oc == nc && obr == nbr && obr.is_zero() && !blitted {
                         let scrolled =
                             |r: &crate::solver3::display_list::WindowLogicalRect,
@@ -6264,7 +6408,7 @@ fn compute_display_list_damage_impl(
                 },
             ) = (old_item, new_item)
             {
-                if let (true, Some(h)) = (refine, hint) {
+                if let (true, Some(h)) = (refine && !dragged, hint) {
                     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
                     let moved = |o: &LogicalRect, n: &LogicalRect| {
                         near(o.origin.x + h.delta.0, n.origin.x)
@@ -6355,10 +6499,126 @@ fn compute_display_list_damage_impl(
             }
             if values.switches.blit_debug {
                 eprintln!(
-                    "[dldiff] mismatch {:?} old_bounds={:?}",
-                    std::mem::discriminant(new_item),
+                    "[dldiff] mismatch {} old_bounds={:?}",
+                    format!("{new_item:?}").split([' ', '{', '(']).next().unwrap_or("?"),
                     old_item.visual_bounds()
                 );
+            }
+            // A scrollbar that differs in its thumb alone (it grew, shrank or moved with the
+            // content): the thumb where it was and where it is. The track and the buttons are
+            // the same pixels, and the repaint of the thumb's rect draws the bar under it.
+            if refine && !dragged {
+                if let (
+                    DisplayListItem::ScrollBarStyled { info: old_info },
+                    DisplayListItem::ScrollBarStyled { info: new_info },
+                ) = (old_item, new_item)
+                {
+                    let mut thumb_alone = (**old_info).clone();
+                    thumb_alone.thumb_bounds = new_info.thumb_bounds;
+                    thumb_alone.thumb_initial_transform = new_info.thumb_initial_transform;
+                    if thumb_alone == **new_info {
+                        // The thumb is painted at its bounds moved by its live matrix, or by
+                        // the one the list was built with (`raster.rs`, the thumb arm).
+                        let painted = |info: &crate::solver3::display_list::ScrollbarDrawInfo,
+                                       matrix: azul_core::transform::ComputedTransform3D,
+                                       acc: (f32, f32)| {
+                            let t = info.thumb_bounds.inner();
+                            LogicalRect {
+                                origin: LogicalPosition {
+                                    x: t.origin.x + matrix.m[3][0] - acc.0 - 1.0,
+                                    y: t.origin.y + matrix.m[3][1] - acc.1 - 1.0,
+                                },
+                                size: LogicalSize {
+                                    width: t.size.width + 2.0,
+                                    height: t.size.height + 2.0,
+                                },
+                            }
+                        };
+                        let old_matrix = old_info.thumb_transform_key.map_or(
+                            old_info.thumb_initial_transform,
+                            |key| values.old_matrix(key.id, old_info.thumb_initial_transform),
+                        );
+                        let new_matrix = new_info.thumb_transform_key.map_or(
+                            new_info.thumb_initial_transform,
+                            |key| values.new_matrix(key.id, new_info.thumb_initial_transform),
+                        );
+                        damage.push(painted(old_info, old_matrix, acc_old));
+                        damage.push(painted(new_info, new_matrix, acc_new));
+                        continue;
+                    }
+                }
+            }
+            // A run whose glyphs are the old ones up to some place and from some place on (a
+            // letter typed or deleted, a word replaced): the glyphs in between, where they were
+            // and where they are, across the height of the run, and room on each side for the
+            // ink that hangs past an advance and for the fringe of the neighbours.
+            if refine && !dragged && shadows.is_empty() {
+                if let (
+                    DisplayListItem::Text {
+                        glyphs: old_glyphs,
+                        font_hash: old_font,
+                        font_size_px: old_size,
+                        color: old_color,
+                        clip_rect: old_clip,
+                        ..
+                    },
+                    DisplayListItem::Text {
+                        glyphs: new_glyphs,
+                        font_hash: new_font,
+                        font_size_px: new_size,
+                        color: new_color,
+                        clip_rect: new_clip,
+                        ..
+                    },
+                ) = (old_item, new_item)
+                {
+                    let alike = old_font == new_font
+                        && old_size.to_bits() == new_size.to_bits()
+                        && old_color == new_color
+                        && old_clip == new_clip;
+                    let shared = old_glyphs.len().min(new_glyphs.len());
+                    let prefix = old_glyphs.iter().zip(new_glyphs.iter()).take_while(|(a, b)| a == b).count();
+                    let suffix = old_glyphs
+                        .iter()
+                        .rev()
+                        .zip(new_glyphs.iter().rev())
+                        .take(shared - prefix)
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    let (old_changed, new_changed) = (
+                        &old_glyphs[prefix..old_glyphs.len() - suffix],
+                        &new_glyphs[prefix..new_glyphs.len() - suffix],
+                    );
+                    if alike && !(old_changed.is_empty() && new_changed.is_empty()) {
+                        // Room for what hangs past the advance of a glyph (italics, an `f`
+                        // over its neighbour) and for the fringe of the filter.
+                        let room = (0.5 * *new_size).max(0.0) + 2.0;
+                        let columns = |glyphs: &[azul_core::ui_solver::GlyphInstance]| {
+                            glyphs.iter().fold(None, |span: Option<(f32, f32)>, g| {
+                                let (x0, x1) = (g.point.x, g.point.x + g.size.width);
+                                Some(span.map_or((x0, x1), |(a, b)| (a.min(x0), b.max(x1))))
+                            })
+                        };
+                        let band = |list: &DisplayList, glyphs: &[azul_core::ui_solver::GlyphInstance], acc: (f32, f32)| {
+                            let ink = list.visual_bounds_of(idx)?;
+                            let (x0, x1) = columns(glyphs)?;
+                            let x0 = (x0 - room).max(ink.origin.x - 1.0);
+                            let x1 = (x1 + room).min(ink.origin.x + ink.size.width + 1.0);
+                            (x1 > x0).then(|| LogicalRect {
+                                origin: LogicalPosition { x: x0 - acc.0, y: ink.origin.y - 1.0 - acc.1 },
+                                size: LogicalSize { width: x1 - x0, height: ink.size.height + 2.0 },
+                            })
+                        };
+                        // Both ends or neither: a run whose columns cannot be read is damaged whole below.
+                        let old_band = if old_changed.is_empty() { Some(None) } else { band(old, old_changed, acc_old).map(Some) };
+                        let new_band = if new_changed.is_empty() { Some(None) } else { band(new, new_changed, acc_new).map(Some) };
+                        if let (Some(old_band), Some(new_band)) = (old_band, new_band) {
+                            damage.extend(old_band);
+                            damage.extend(new_band);
+                            continue;
+                        }
+                    }
+                }
             }
             // LCD text ink hangs ~2/3 of a device pixel outside the run's
             // bounds on each side (the 5-tap FIR fringe). A MOVED run leaves
@@ -6397,6 +6657,19 @@ fn compute_display_list_damage_impl(
                     old_halo,
                 ));
             }
+            // Where the blit dragged the old pixels of the item (see `dragged_to`).
+            if let Some((ob, delta)) = dragged_to {
+                damage.push(inflate(
+                    LogicalRect {
+                        origin: LogicalPosition {
+                            x: ob.origin.x + delta.0 - acc_old.0,
+                            y: ob.origin.y + delta.1 - acc_old.1,
+                        },
+                        size: ob.size,
+                    },
+                    old_halo,
+                ));
+            }
             if let Some(nb) = new.visual_bounds_of(idx) {
                 damage.push(inflate(
                     LogicalRect {
@@ -6416,6 +6689,7 @@ fn compute_display_list_damage_impl(
     }
 
     // Coalesce overlapping rects
+    cut_to_the_frame(&mut damage, values);
     coalesce_damage_rects(&mut damage);
     Some((damage, moved_union))
 }
@@ -6751,6 +7025,14 @@ fn view_damage_in_list(
 /// label of a map changed the precision is worth nothing.
 const MAX_COALESCE_RECTS: usize = 256;
 
+/// The most area, logical px², that merging two damage rects may add to the repaint: what the
+/// bounding box of the pair covers and neither rect does. Half the smaller rect is the rule, and
+/// for two big rects that is a lot: the two pieces of an L, the new rect of a window that grew
+/// less the old one, have a notch the size of the old window, which is half of the smaller piece
+/// when the window grew to three times its width. Merged, the L was the whole new window. 16,384
+/// is 128 x 128: a merge worth a pass of the painter less.
+const MAX_COALESCE_WASTE: f32 = 16_384.0;
+
 /// The grid of [`gather_damage_into_grid`]: this many cells each way over the box around
 /// all the rects.
 const COALESCE_GRID: usize = 8;
@@ -6801,7 +7083,7 @@ fn gather_damage_into_grid(rects: &mut Vec<LogicalRect>) {
 ///
 /// Two rects within 8 logical px of each other merge when their bounding box
 /// adds little that neither covers: at most half the smaller rect plus a few
-/// pixels. Two pieces of one row, a run and its fringe, a strip and the box it
+/// pixels, and never more than [`MAX_COALESCE_WASTE`]. Two pieces of one row, a run and its fringe, a strip and the box it
 /// borders merge; a pane and a thin strip beside it do not. A bound relative
 /// to the two areas together let a big rect grow by half again with every
 /// merge, and a frame's many small rects then chained a side pane, the bar
@@ -6832,7 +7114,7 @@ pub fn coalesce_damage_rects(rects: &mut Vec<LogicalRect>) {
                     let both = intersect_logical_rects(rects[i], rects[j]);
                     let covered = area_i + area_j - area(&both);
                     let added = area(&union) - covered;
-                    if added <= 0.5 * area_i.min(area_j) + 64.0 {
+                    if added <= (0.5 * area_i.min(area_j) + 64.0).min(MAX_COALESCE_WASTE) {
                         rects[i] = union;
                         rects.swap_remove(j);
                         changed = true;
