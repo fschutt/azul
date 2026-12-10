@@ -46,6 +46,7 @@ tested: azul-mail-core       # dll_tests (accounts, folder keys, mUTF-7, the sto
 tested: azlin-groupkeys     # app_tests (the group key state, member changes, rotation; no libazul)
 tested: azul-directory      # app_tests (the directory of a team; no libazul)
 tested: azul-crypto         # app_tests (the roles, the numbered suites, the versioned envelopes, the vectors, hashes in pieces; no libazul)
+tested: azlin-secrets       # app_tests (names, scopes, the envelope, the local and the libsql store; no libazul)
 tested: azlin-escrow         # app_tests (the split seed, the sealed shares, the wraps, the key agent double, reshare and rotation; no libazul)
 tested: azul-room-core      # app_tests (the sealed rooms: the room state machine, the invite secret, the signed messages, the lists two peers exchange; no libazul)
 tested: azul-storage-sdk    # app_tests (the facade of the Sync SDK: the repr(C) handles and their layout against a C struct; no libazul)

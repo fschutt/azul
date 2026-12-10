@@ -1476,6 +1476,19 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-crypto-tests.txt
           cargo check -p azul-crypto --tests --no-default-features
 
+      - name: Run azlin-secrets tests
+        run: |
+          set -o pipefail
+          # The secret stores of AzCI and AzWorkspace. The libsql tests talk to the crate's fake server. The Vault
+          # tests need a Vault server and run in libs/azlin-secrets/testing/test.sh.
+          python3 libs/azlin-secrets/testing/fake_libsql.py 8790 "$RUNNER_TEMP/azlin-secrets.db" > fake-libsql.log 2>&1 &
+          fake=$!
+          trap 'kill "$fake"' EXIT
+          for _ in $(seq 20); do curl -s -o /dev/null http://127.0.0.1:8790/health && break; sleep 1; done
+          AZLIN_SECRETS_TEST_LIBSQL="http://127.0.0.1:8790 rw-token" \
+            cargo test -p azlin-secrets --no-fail-fast 2>&1 | tee azlin-secrets-tests.txt
+          ./scripts/zero_test_guard.sh --strict azlin-secrets-tests.txt
+
       - name: Run azlin-escrow tests
         run: |
           set -o pipefail
