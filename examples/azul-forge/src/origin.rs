@@ -81,9 +81,24 @@ pub fn remote_url(folder: &Path) -> Option<String> {
     url_in(&text)
 }
 
+/// The name and the address of the remote of the repository `folder` is in: `origin`'s, else the first remote that has
+/// one. A check-out of a pull request fetches from that remote by its name.
+#[must_use]
+pub fn remote_of(folder: &Path) -> Option<(String, String)> {
+    let repo = find_repo(folder)?;
+    let text = read_capped(&config_file(&repo.git_dir))?;
+    remote_in(&text)
+}
+
 /// The `url` of `[remote "origin"]` in the text of a git config, else the first remote's.
 #[must_use]
 pub fn url_in(config: &str) -> Option<String> {
+    remote_in(config).map(|(_, url)| url)
+}
+
+/// The name and the `url` of `[remote "origin"]` in the text of a git config, else the first remote's.
+#[must_use]
+pub fn remote_in(config: &str) -> Option<(String, String)> {
     let mut section: Option<String> = None;
     let mut found: Vec<(String, String)> = Vec::new();
     for line in config.lines() {
@@ -112,7 +127,7 @@ pub fn url_in(config: &str) -> Option<String> {
         .iter()
         .find(|(name, _)| name == "origin")
         .or_else(|| found.first())
-        .map(|(_, url)| url.clone())
+        .map(|(name, url)| (name.clone(), url.clone()))
 }
 
 /// The name in a header `remote "name"]`, `None` for any other section.
