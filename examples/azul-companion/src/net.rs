@@ -101,7 +101,14 @@ fn store_in(dir: Option<&Path>, notes: &mut Vec<String>) -> Box<dyn PhoneStore> 
 pub fn connect_in(dir: Option<&Path>, app_version: &str) -> Net {
     let mut notes = Vec::new();
     let mut store = store_in(dir, &mut notes);
-    let (key, said) = load_identity(store.as_mut(), &mut OsEntropy);
+    // A phone with no random bytes from the system makes no key: it runs without a network, and says why.
+    let (key, said) = match load_identity(store.as_mut(), &mut OsEntropy) {
+        Ok(identity) => identity,
+        Err(why) => {
+            notes.push(format!("the phone's key could not be made: {why}"));
+            return Net { api: Box::new(OfflinePhone::new()), notes };
+        }
+    };
     notes.extend(said);
     match IrohLink::bind(&IrohOptions { secret_key: Some(key), ..IrohOptions::default() }) {
         Ok(link) => {

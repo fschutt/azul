@@ -176,17 +176,17 @@ fn the_phones_key_is_made_once_kept_and_read_back_after() {
     use crate::pairing::SeededEntropy;
     let store = MemoryStore::new();
     let mut writer = store.clone();
-    let (first, said) = load_identity(&mut writer, &mut SeededEntropy(11));
+    let (first, said) = load_identity(&mut writer, &mut SeededEntropy(11)).expect("a key");
     assert!(said.is_empty(), "{said:?}");
     assert_ne!(first, [0; 32], "a key, not zeros");
     assert_eq!(store.peek().secret_key, Some(first), "kept");
     // the second start has another source of randomness and still has the key it had
-    let (second, _) = load_identity(&mut writer, &mut SeededEntropy(99));
+    let (second, _) = load_identity(&mut writer, &mut SeededEntropy(99)).expect("a key");
     assert_eq!(second, first);
     assert_eq!(store.saves(), 1, "kept once");
     // the Mac that was kept is not touched by making the key
     let mut with_mac = MemoryStore::with(Stored { secret_key: None, mac: Some(mac()) });
-    let (key, _) = load_identity(&mut with_mac, &mut SeededEntropy(5));
+    let (key, _) = load_identity(&mut with_mac, &mut SeededEntropy(5)).expect("a key");
     assert_eq!(with_mac.peek(), Stored { secret_key: Some(key), mac: Some(mac()) });
 }
 
@@ -196,7 +196,7 @@ fn a_store_that_cannot_be_read_or_written_still_gives_a_key_and_says_so() {
     let scratch = Scratch::new("identity-broken");
     std::fs::create_dir_all(scratch.file()).expect("a folder where the file should be");
     let mut store = FileStore::new(scratch.file());
-    let (key, said) = load_identity(&mut store, &mut SeededEntropy(3));
+    let (key, said) = load_identity(&mut store, &mut SeededEntropy(3)).expect("a key");
     assert_ne!(key, [0; 32]);
     assert_eq!(said.len(), 2, "one for reading, one for keeping: {said:?}");
 }

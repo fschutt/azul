@@ -4,12 +4,18 @@
 //! work out the same six-digit CODE (SHA-256 over the secret and both keys) and show it, and the person at the Mac
 //! confirms it matches. The secret is spent by the first pairing.
 //!
+//! The MAC, the hashes, the constant-time comparison and the operating system's random bytes are the roles of
+//! `azul-crypto`. A pairing starts only with random bytes from the operating system: when it gives none, there is no
+//! secret and no key, and the caller says so (no weaker source takes its place).
+//!
 //! The text of an offer is `azrv1:<32 hex secret>:<8 hex check>:<ticket>`; the check catches a pasted text that was
 //! cut or mistyped (a QR code has its own error correction). The keys are the transports' authenticated ids, lowercase
 //! hex, as `Link` reports them.
 
-use hmac::{Hmac, Mac};
-use sha2::{Digest, Sha256};
+use azul_crypto::ct::ct_eq;
+use azul_crypto::hash::{hash_parts, HashAlg};
+use azul_crypto::kdf::mac_sha256;
+use azul_crypto::rng::{OsRng, Rng};
 
 use crate::limits::{MAX_TICKET_BYTES, PAIRING_SECRET_BYTES};
 
@@ -105,23 +111,35 @@ pub fn is_valid_ticket(ticket: &str) -> bool {
     !ticket.is_empty() && ticket.len() <= MAX_TICKET_BYTES && ticket.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// The source of random bytes gave none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntropyError;
+
+impl core::fmt::Display for EntropyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the operating system gave no random bytes")
+    }
+}
+
+impl std::error::Error for EntropyError {}
+
 /// Where random bytes come from (a seam: the system's in the app, a counter in a test).
 pub trait Entropy {
     /// Fills `buf` with random bytes.
-    fn fill(&mut self, buf: &mut [u8]);
+    ///
+    /// # Errors
+    /// The source gave none. Nothing is to be made from `buf` then.
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError>;
 }
 
-/// The operating system's randomness: `/dev/urandom` where there is one, else the keys the standard library's hasher
-/// draws from the system at start. The secret is one-time and lives five minutes; the person at the Mac confirms a
-/// code besides.
+/// The operating system's randomness, through the random role of `azul-crypto`. It has no fallback: a system that gives
+/// no random bytes gets an error, and no one-time secret and no key is made.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OsEntropy;
 
 impl Entropy for OsEntropy {
-    fn fill(&mut self, buf: &mut [u8]) {
-        if !fill_from_urandom(buf) {
-            fill_from_hasher_keys(buf);
-        }
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
+        OsRng.fill(buf).map_err(|_| EntropyError)
     }
 }
 
@@ -130,7 +148,7 @@ impl Entropy for OsEntropy {
 pub struct SeededEntropy(pub u64);
 
 impl Entropy for SeededEntropy {
-    fn fill(&mut self, buf: &mut [u8]) {
+    fn fill(&mut self, buf: &mut [u8]) -> Result<(), EntropyError> {
         // xorshift64*; a zero seed would stay zero, so it starts from a fixed odd number instead
         let mut state = if self.0 == 0 { 0x9E37_79B9_7F4A_7C15 } else { self.0 };
         for chunk in buf.chunks_mut(8) {
@@ -141,58 +159,54 @@ impl Entropy for SeededEntropy {
             chunk.copy_from_slice(&word[..chunk.len()]);
         }
         self.0 = state;
+        Ok(())
     }
 }
 
 /// A new one-time secret.
-#[must_use]
-pub fn new_secret(entropy: &mut dyn Entropy) -> [u8; PAIRING_SECRET_BYTES] {
+///
+/// # Errors
+/// The source of random bytes gave none.
+pub fn new_secret(entropy: &mut dyn Entropy) -> Result<[u8; PAIRING_SECRET_BYTES], EntropyError> {
     let mut secret = [0u8; PAIRING_SECRET_BYTES];
-    entropy.fill(&mut secret);
-    secret
+    entropy.fill(&mut secret)?;
+    Ok(secret)
 }
 
 /// The phone's proof that it holds the offer's secret: HMAC-SHA256 keyed with the secret over the domain name and
 /// both keys, so it is good for this Mac and this phone only.
 #[must_use]
 pub fn proof(secret: &[u8; PAIRING_SECRET_BYTES], host_key: &str, phone_key: &str) -> [u8; 32] {
-    let tag = proof_mac(secret, host_key, phone_key).finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&tag);
-    out
+    // An HMAC takes a key of any length, so the role does not refuse. If it ever did, the proof is all zeros and the host turns it away.
+    mac_sha256(secret, &proof_input(host_key, phone_key)).unwrap_or([0u8; 32])
 }
 
-/// The HMAC of the proof, keyed with the secret, before it is finished.
-fn proof_mac(secret: &[u8; PAIRING_SECRET_BYTES], host_key: &str, phone_key: &str) -> Hmac<Sha256> {
-    // an HMAC takes a key of any length: this cannot fail
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret).unwrap_or_else(|_| unreachable!("an HMAC key has any length"));
-    mac.update(b"azreview-pair-v1");
-    mac.update(&[0]);
-    mac.update(host_key.as_bytes());
-    mac.update(&[0]);
-    mac.update(phone_key.as_bytes());
-    mac
+/// What the proof is a MAC of: the domain name and both keys, each followed by a zero byte but the last.
+fn proof_input(host_key: &str, phone_key: &str) -> Vec<u8> {
+    let mut data = Vec::with_capacity(b"azreview-pair-v1".len() + host_key.len() + phone_key.len() + 2);
+    data.extend_from_slice(b"azreview-pair-v1");
+    data.push(0);
+    data.extend_from_slice(host_key.as_bytes());
+    data.push(0);
+    data.extend_from_slice(phone_key.as_bytes());
+    data
 }
 
 /// Whether `claimed` is the proof of `secret` for these keys (compared in constant time).
 #[must_use]
 pub fn verify_proof(secret: &[u8; PAIRING_SECRET_BYTES], host_key: &str, phone_key: &str, claimed: &[u8; 32]) -> bool {
-    // `verify_slice` compares in constant time
-    proof_mac(secret, host_key, phone_key).verify_slice(claimed).is_ok()
+    mac_sha256(secret, &proof_input(host_key, phone_key)).is_ok_and(|expected| ct_eq(&expected, claimed))
 }
 
 /// The six-digit number both screens show (0 to 999 999).
 #[must_use]
 pub fn confirmation_code(secret: &[u8; PAIRING_SECRET_BYTES], host_key: &str, phone_key: &str) -> u32 {
-    let mut hash = Sha256::new();
-    hash.update(b"azreview-code-v1");
-    hash.update([0u8]);
-    hash.update(secret);
-    hash.update(host_key.as_bytes());
-    hash.update([0u8]);
-    hash.update(phone_key.as_bytes());
-    let digest = hash.finalize();
-    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 1_000_000
+    let digest = hash_parts(
+        HashAlg::Sha256,
+        &[b"azreview-code-v1", &[0u8], secret, host_key.as_bytes(), &[0u8], phone_key.as_bytes()],
+    )
+    .bytes;
+    first_word(&digest) % 1_000_000
 }
 
 /// A code as people read it: `482 913`.
@@ -207,13 +221,16 @@ const MAX_OFFER_BYTES: usize = OFFER_PREFIX.len() + 1 + PAIRING_SECRET_BYTES * 2
 
 /// The four bytes that tell a cut or mistyped offer from a whole one.
 fn offer_check(secret: &[u8; PAIRING_SECRET_BYTES], ticket: &str) -> [u8; 4] {
-    let mut hash = Sha256::new();
-    hash.update(b"azreview-offer-v1");
-    hash.update([0u8]);
-    hash.update(secret);
-    hash.update(ticket.as_bytes());
-    let digest = hash.finalize();
-    [digest[0], digest[1], digest[2], digest[3]]
+    let digest = hash_parts(HashAlg::Sha256, &[b"azreview-offer-v1", &[0u8], secret, ticket.as_bytes()]).bytes;
+    first_word(&digest).to_be_bytes()
+}
+
+/// The first four bytes of a digest as a big-endian number (0 if the digest is shorter, which a SHA-256 is not).
+fn first_word(digest: &[u8]) -> u32 {
+    match digest.first_chunk::<4>() {
+        Some(word) => u32::from_be_bytes(*word),
+        None => 0,
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -232,25 +249,10 @@ fn from_hex_fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
-/// Reads `/dev/urandom` (where there is one): whether it filled the buffer.
-fn fill_from_urandom(buf: &mut [u8]) -> bool {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf)).is_ok()
-}
-
-/// The standard library seeds each hasher's keys from the operating system: hashing a counter with such a hasher
-/// gives bytes nobody can predict without the keys.
-fn fill_from_hasher_keys(buf: &mut [u8]) {
-    use std::hash::{BuildHasher, Hasher};
-    let state = std::collections::hash_map::RandomState::new();
-    for (counter, chunk) in buf.chunks_mut(8).enumerate() {
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(counter as u64);
-        let word = hasher.finish().to_le_bytes();
-        chunk.copy_from_slice(&word[..chunk.len()]);
-    }
-}
-
 #[cfg(test)]
 #[path = "pairing_test.rs"]
 mod pairing_test;
+
+#[cfg(test)]
+#[path = "pairing_entropy_test.rs"]
+mod pairing_entropy_test;

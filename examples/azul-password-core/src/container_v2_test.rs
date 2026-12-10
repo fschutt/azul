@@ -6,7 +6,7 @@ use azul_crypto::ids::{KeyId, SuiteId};
 use crate::container::{
     fingerprint, Assembly, Container, Limits, NewVault, BINDING, BINDING_V1, SUITE,
 };
-use crate::crypto::{KdfParams, SecretKey, VaultError};
+use crate::crypto::{SecretKey, VaultError};
 use crate::db;
 use crate::model::{Item, Kind};
 use crate::testkit::{cheap, limits, ID, NOW};

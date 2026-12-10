@@ -175,6 +175,8 @@ pub struct CompanionHost<L: Link> {
     link: L,
     config: HostConfig,
     entropy: Box<dyn Entropy>,
+    /// The last secret could not be made: the source of random bytes gave none.
+    entropy_failed: bool,
     node_id: String,
     ticket: String,
     ready_said: bool,
@@ -200,6 +202,7 @@ impl<L: Link> CompanionHost<L> {
             link,
             config,
             entropy,
+            entropy_failed: false,
             node_id,
             ticket: String::new(),
             ready_said: false,
@@ -290,15 +293,30 @@ impl<L: Link> CompanionHost<L> {
     }
 
     /// Opens a pairing window and returns the offer to show (a QR code): the ticket and a new one-time secret. `None` until the
-    /// endpoint knows its address. A window that was open is replaced: its secret no longer works.
+    /// endpoint knows its address, and when the source of random bytes gives none ([`CompanionHost::entropy_failed`]): no secret is
+    /// made from anything weaker. A window that was open is replaced: its secret no longer works.
     pub fn begin_pairing(&mut self, now: Millis) -> Option<PairingOffer> {
         if self.ticket.is_empty() {
             return None;
         }
         self.drop_waiting(now, PairReject::Expired);
-        let secret = new_secret(self.entropy.as_mut());
+        let secret = match new_secret(self.entropy.as_mut()) {
+            Ok(secret) => secret,
+            Err(_) => {
+                self.entropy_failed = true;
+                self.window = None;
+                return None;
+            }
+        };
+        self.entropy_failed = false;
         self.window = Some(Window { secret, opened_at: now, wrong: 0, waiting: None });
         Some(PairingOffer { ticket: self.ticket.clone(), secret })
+    }
+
+    /// Whether the last try to open a pairing window found no random bytes (the window is not open then).
+    #[must_use]
+    pub fn entropy_failed(&self) -> bool {
+        self.entropy_failed
     }
 
     /// Whether a pairing window is open.
