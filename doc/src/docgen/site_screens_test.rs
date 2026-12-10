@@ -144,7 +144,8 @@ fn the_scene_data_of_the_repository_reads() {
     assert_eq!(slugs.len(), d.apps.len(), "a slug is used twice");
     for app in &d.apps {
         // An app may show the desktop only (`platforms = ["desktop"]` in the data), so it needs one scene, not one of each platform.
-        assert!(!app.scenes.is_empty(), "{} has no scene", app.slug);
+        // An app that no page shows (`platforms = []`) has no scene for the pages: its scenes make pictures of the product pages.
+        assert_eq!(app.scenes.is_empty(), !app.has_pages(), "{}: a scene for the pages, or no page", app.slug);
         for scene in &app.scenes {
             assert!(!scene.name.trim().is_empty() && !scene.alt.trim().is_empty(), "{}: a scene has no name or no alt", app.slug);
             assert!(

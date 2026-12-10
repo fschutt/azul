@@ -1048,5 +1048,538 @@ class SceneOrder(unittest.TestCase):
         ss.load()
 
 
+# The heroes of the tests: two products of the data (the data of the repository has six), over the one app of SMALL.
+HEROES = SMALL + """
+    [[app.hero_scene]]
+    platform = "mobile"
+    name = "Home"
+    key = "home"
+    env = { AZDOCS_FORM = "phone" }
+    steps = [ { op = "wait", ms = 100 } ]
+    [heroes]
+    width = 300
+    height = 190
+    max_bytes = 20000
+    total_bytes = 30000
+    [[hero]]
+    product = "workspace"
+    desktop = "docs:document"
+    phone = "docs:home"
+    alt = "A document on a desktop and on a phone."
+    [[hero]]
+    product = "ui"
+    desktop_file = "doc/storage_pages/img/overview.webp"
+    phone = "docs:document"
+    alt = "The overview of a cluster on a desktop and a document on a phone."
+"""
+
+
+def heroes_data(text=HEROES):
+    with unittest.mock.patch.object(ss, "HERO_PRODUCTS", ("workspace", "ui")):
+        return small(text)
+
+
+class HeroData(unittest.TestCase):
+    def test_the_data_of_the_repository_has_one_hero_for_each_product_of_the_site_and_the_picture_of_ci_runs(self):
+        m = ss.load()
+        # the six heroes of the products come first, in the order of the site; the pictures for a block further down follow
+        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "ui", "storage", "sdk", "ci", "pages", "ci-runs"])
+        self.assertEqual([h["product"] for h in m["hero"] if "name" not in h], list(ss.HERO_PRODUCTS))
+        self.assertEqual([h["product"] for h in m["hero"] if "name" in h], ["ci"])
+        self.assertEqual(ss.check_data(m), [])
+        for hero in m["hero"]:
+            self.assertEqual(len(hero["alt"].split()) <= ss.HERO_ALT_WORDS, True, ss.hero_name(hero))
+            self.assertTrue(hero["alt"].endswith("."), ss.hero_name(hero))
+
+    def test_the_sizes_and_budgets_of_the_heroes_of_the_repository(self):
+        spec = ss.load()["heroes"]
+        # about 40 to 70 KB for one picture, 600 KB for the six; the page shows the picture at half its pixels
+        self.assertEqual((spec["width"], spec["height"]), (1200, 760))
+        self.assertLessEqual(spec["max_bytes"], 70000)
+        self.assertLessEqual(spec["total_bytes"], 600000)
+        self.assertLessEqual(spec["max_bytes"] * 6, spec["total_bytes"] + 6 * 70000 - 6 * spec["max_bytes"])
+
+    def test_every_scene_of_a_hero_exists_and_is_on_the_platform_of_its_side(self):
+        m = ss.load()
+        for hero in m["hero"]:
+            for side, platform in (("desktop", "desktop"), ("phone", "mobile")):
+                if side in hero:
+                    slug, _, key = hero[side].partition(":")
+                    found = ss.hero_scene_of(m, slug, platform, key)
+                    self.assertIsNotNone(found, "%s %s" % (hero["product"], hero[side]))
+
+    def test_a_hero_scene_is_run_like_a_scene_and_is_not_one_of_the_pages(self):
+        m = heroes_data()
+        app = m["app"][0]
+        self.assertEqual([s["id"] for s in app["scene"]], ["mobile-1", "desktop-1", "desktop-2"])
+        self.assertEqual([s["id"] for s in app["hero_scene"]], ["hero-mobile-home"])
+        self.assertEqual([s["id"] for _, s in ss.scenes_of(m)], ["mobile-1", "desktop-1", "desktop-2"])
+        self.assertEqual([s["id"] for _, s in ss.scenes_of(m, heroes=True)], ["mobile-1", "desktop-1", "desktop-2", "hero-mobile-home"])
+        hero_scene = app["hero_scene"][0]
+        self.assertTrue(hero_scene["hero_only"])
+        self.assertFalse(hero_scene["strip"])
+        self.assertEqual((hero_scene["pixel_width"], hero_scene["pixel_height"]), (80, 156))
+
+    def test_a_hero_scene_makes_a_scenario_and_a_plan_entry_and_no_picture_of_the_app(self):
+        m = heroes_data()
+        with tempfile.TemporaryDirectory() as d:
+            with contextlib.redirect_stdout(io.StringIO()):
+                ss.cmd_scenarios(m, d)
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text())
+            self.assertEqual([p["scene"] for p in plan], ["mobile-1", "desktop-1", "desktop-2", "hero-mobile-home"])
+            self.assertEqual(plan[-1]["env"], {"AZDOCS_FORM": "phone"})
+            scenario = json.loads((pathlib.Path(d) / plan[-1]["scenario"]).read_text())
+            self.assertEqual(scenario[0]["name"], "site_docs_hero-mobile-home")
+            self.assertEqual(scenario[0]["steps"][-1], {"op": "take_screenshot"})
+
+    def test_a_hero_scene_may_be_on_a_platform_the_app_does_not_show(self):
+        text = HEROES.replace('slug = "docs"', 'slug = "docs"\nplatforms = ["desktop"]').replace(
+            '[[app.scene]]\nplatform = "mobile"\nname = "Document"\nkey = "document"\nalt = "A document on a phone."\n', "", 1)
+        m = heroes_data(text.replace('phone = "docs:document"', 'phone = "docs:home"'))
+        self.assertEqual([s["id"] for s in m["app"][0]["scene"]], ["desktop-1", "desktop-2"])
+        self.assertEqual([s["id"] for s in m["app"][0]["hero_scene"]], ["hero-mobile-home"])
+
+    def test_a_hero_scene_on_a_phone_needs_an_app_with_a_phone_build(self):
+        m = heroes_data()
+        listed = {"AzWriter": {"platforms": ["linux", "macos-arm64"]}}
+        with unittest.mock.patch.object(ss, "demo_apps", return_value=listed), unittest.mock.patch.object(ss, "op_schema", return_value=None):
+            m["app"][0]["platforms"] = ["desktop"]
+            self.assertIn("AzWriter has no phone build, and a hero scene shows a phone", ss.check_data(m))
+        listed["AzWriter"]["platforms"].append("android")
+        with unittest.mock.patch.object(ss, "demo_apps", return_value=listed), unittest.mock.patch.object(ss, "op_schema", return_value=None):
+            self.assertEqual(ss.check_data(m), [])
+
+    def test_the_filter_heroes_names_the_scenes_the_heroes_are_made_from(self):
+        m = heroes_data()
+        got = ss.parse_only(m, "heroes")
+        self.assertEqual(got, {("docs", "desktop-1"), ("docs", "mobile-1"), ("docs", "hero-mobile-home")})
+        self.assertEqual(ss.parse_only(m, "docs/hero-mobile-home"), {("docs", "hero-mobile-home")})
+        self.assertEqual(ss.parse_only(m, "docs/mobile"), {("docs", "mobile-1"), ("docs", "hero-mobile-home")})
+
+    def test_the_scenes_of_the_heroes_of_the_repository_run_in_the_apps_the_job_builds(self):
+        m = ss.load()
+        slugs = {slug for slug, _ in ss.hero_scene_ids(m)}
+        self.assertEqual(slugs, {"workspace", "widgets", "drive", "forge"})
+
+    def test_a_hero_scene_needs_a_name_and_a_key_but_no_alt_text(self):
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(HEROES.replace('name = "Home"\n    key = "home"', 'key = "home"'))
+        self.assertIn("hero scene hero-mobile-home needs a name", str(raised.exception))
+        heroes_data()
+
+    def test_a_key_is_unique_on_its_platform_over_the_scenes_and_the_hero_scenes(self):
+        text = HEROES.replace('key = "home"', 'key = "document"')
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(text)
+        self.assertIn("the key document is used twice on mobile", str(raised.exception))
+
+    def test_a_hero_names_a_product_of_the_site_once(self):
+        for text, message in (
+            (HEROES.replace('product = "ui"', 'product = "workspace"'), "hero workspace is listed twice"),
+            (HEROES.replace('product = "ui"', 'product = "wiki"'), "the product is one of"),
+        ):
+            with self.assertRaises(ss.DataError) as raised:
+                heroes_data(text)
+            self.assertIn(message, str(raised.exception))
+
+    def test_a_picture_besides_the_hero_has_a_name_that_starts_with_the_product(self):
+        extra = """
+    [[hero]]
+    product = "ui"
+    name = "ui-grid"
+    desktop = "docs:document"
+    phone = "docs:home"
+    alt = "A second picture."
+"""
+        m = heroes_data(HEROES + extra)
+        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "ui", "ui-grid"])
+        for name, message in (("grid", "starts with the product and a dash"), ("workspace-grid", "starts with the product and a dash"), ("ui", "hero ui is listed twice"), ("ui-Grid", "starts with the product and a dash")):
+            with self.assertRaises(ss.DataError) as raised:
+                heroes_data(HEROES + extra.replace("ui-grid", name))
+            self.assertIn(message, str(raised.exception), name)
+
+    def test_the_hero_of_a_product_is_needed_even_when_a_named_picture_of_it_exists(self):
+        only_named = HEROES.replace('product = "ui"', 'product = "ui"\n    name = "ui-grid"')
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(only_named)
+        self.assertIn("the product ui has no [[hero]] of its own", str(raised.exception))
+
+    def test_a_product_without_a_hero_is_named(self):
+        with unittest.mock.patch.object(ss, "HERO_PRODUCTS", ("workspace", "ui", "sdk")):
+            with self.assertRaises(ss.DataError) as raised:
+                small(HEROES)
+        self.assertIn("the product sdk has no [[hero]] of its own", str(raised.exception))
+
+    def test_the_alt_text_is_one_sentence_of_at_most_32_words(self):
+        long_text = " ".join(["word"] * 40) + "."
+        for alt, message in (("", "needs an alt text"), (long_text, "one sentence of at most 32 words")):
+            with self.assertRaises(ss.DataError) as raised:
+                heroes_data(HEROES.replace("A document on a desktop and on a phone.", alt))
+            self.assertIn(message, str(raised.exception))
+
+    def test_each_side_is_a_scene_or_a_file_and_it_must_exist(self):
+        for text, message in (
+            (HEROES.replace('desktop = "docs:document"', 'desktop = "docs:nothing"'), "names no desktop scene"),
+            (HEROES.replace('desktop = "docs:document"', 'desktop = "docs:document"\n    desktop_file = "doc/storage_pages/img/overview.webp"'), "one of them"),
+            (HEROES.replace('phone = "docs:home"', ""), "the phone picture is a scene"),
+            (HEROES.replace('desktop_file = "doc/storage_pages/img/overview.webp"', 'desktop_file = "doc/nothing.webp"'), "which is not a file of the repository"),
+            (HEROES.replace('phone = "docs:home"', 'phone = "docs:document"\n    colour = "red"'), "has the unknown key colour"),
+        ):
+            with self.assertRaises(ss.DataError) as raised:
+                heroes_data(text)
+            self.assertIn(message, str(raised.exception))
+
+    def test_the_sizes_and_budgets_are_whole_numbers(self):
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(HEROES.replace("max_bytes = 20000", "max_bytes = 0"))
+        self.assertIn("[heroes] needs a positive whole number max_bytes", str(raised.exception))
+
+    def test_an_app_may_not_take_the_slug_of_the_hero_folder(self):
+        with self.assertRaises(ss.DataError) as raised:
+            small(SMALL.replace('slug = "docs"', 'slug = "heroes"'))
+        self.assertIn("is the folder of the hero pictures", str(raised.exception))
+
+    def test_a_scene_of_the_data_without_heroes_is_still_fit(self):
+        self.assertEqual(small()["app"][0]["hero_scene"], [])
+
+
+# An app that no page of /apps shows (the forge views): one app besides the one of SMALL, with a binary and a feature of its own.
+PREVIEW_APP = """
+    [[app]]
+    package = "azul-forge-ui"
+    bin = "forge-preview"
+    features = ["preview"]
+    slug = "forge"
+    name = "Forge views"
+    platforms = []
+    sample = false
+    [[app.hero_scene]]
+    platform = "desktop"
+    name = "Actions"
+    key = "actions"
+    args = ["--screen", "actions"]
+    [[app.hero_scene]]
+    platform = "mobile"
+    name = "Actions"
+    key = "actions"
+    args = ["--screen", "actions"]
+"""
+
+
+def preview_data(extra=""):
+    text = HEROES.replace("    [heroes]", PREVIEW_APP + "    [heroes]", 1) + extra
+    return heroes_data(text)
+
+
+class PreviewApp(unittest.TestCase):
+    def test_an_app_with_no_page_has_hero_scenes_and_no_scene_of_the_pages(self):
+        m = preview_data()
+        app = m["app"][1]
+        self.assertEqual(app["scene"], [])
+        self.assertEqual([s["id"] for s in app["hero_scene"]], ["hero-desktop-actions", "hero-mobile-actions"])
+        self.assertEqual(ss.scenes_of(m, None), [(m["app"][0], s) for s in m["app"][0]["scene"]])
+        self.assertIn(("forge", "hero-mobile-actions"), [(a["slug"], s["id"]) for a, s in ss.scenes_of(m, heroes=True)])
+
+    def test_the_list_names_the_package_and_the_plan_names_the_binary(self):
+        m = preview_data()
+        with tempfile.TemporaryDirectory() as d:
+            with contextlib.redirect_stdout(io.StringIO()):
+                ss.cmd_scenarios(m, d)
+            plan = json.loads((pathlib.Path(d) / "plan.json").read_text())
+        forge = [p for p in plan if p["slug"] == "forge"]
+        self.assertEqual([p["scene"] for p in forge], ["hero-desktop-actions", "hero-mobile-actions"])
+        for item in forge:
+            self.assertEqual((item["package"], item["bin"]), ("azul-forge-ui", "forge-preview"))
+            self.assertEqual(item["args"][-2:], ["--screen", "actions"])
+            self.assertNotIn("--sample", item["args"])
+        for item in plan:
+            if item["slug"] == "docs":
+                self.assertEqual(item["bin"], "AzWriter")
+
+    def test_a_scene_runs_the_binary_of_its_app_not_the_package(self):
+        with tempfile.TemporaryDirectory() as d:
+            bins = pathlib.Path(d)
+            item = {"item": None, "package": "azul-forge-ui", "bin": "forge-preview", "slug": "forge", "scene": "hero-mobile-actions",
+                    "scenario": "x.json", "args": [], "data": None, "env": {}}
+            result = ss.run_once(item, bins, pathlib.Path(d), pathlib.Path(d))
+            self.assertEqual(result["problem"], "no binary %s" % (bins / "forge-preview"))
+
+    def test_the_features_are_the_features_of_the_packages_the_scenes_run(self):
+        m = preview_data()
+        wanted = sorted({(a["package"], f) for a, _ in ss.scenes_of(m, heroes=True) for f in a.get("features", [])})
+        self.assertEqual(wanted, [("azul-forge-ui", "preview")])
+        self.assertEqual(m["app"][0].get("features"), None)
+
+    def test_the_apps_of_the_pages_are_held_to_the_demo_list_and_this_one_is_not(self):
+        m = preview_data()
+        listed = {"AzWriter": {"platforms": ["linux", "macos-arm64", "android"]}}
+        with unittest.mock.patch.object(ss, "demo_apps", return_value=listed), unittest.mock.patch.object(ss, "op_schema", return_value=None):
+            self.assertEqual(ss.check_data(m), [])
+
+    def test_an_app_with_no_platforms_may_not_have_scenes_for_the_pages(self):
+        text = HEROES.replace("    [heroes]", PREVIEW_APP.replace('platforms = []', 'platforms = []\n    [[app.scene]]\n    platform = "desktop"\n    name = "A"\n    key = "a"\n    alt = "A."') + "    [heroes]", 1)
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(text)
+        self.assertIn("platforms is empty and the app has scenes for the pages", str(raised.exception))
+
+    def test_an_app_with_no_platforms_needs_a_hero_scene(self):
+        no_hero = PREVIEW_APP.split("    [[app.hero_scene]]")[0]
+        with self.assertRaises(ss.DataError) as raised:
+            heroes_data(HEROES.replace("    [heroes]", no_hero + "    [heroes]", 1))
+        self.assertIn("platforms is empty and the app has no hero scene", str(raised.exception))
+
+    def test_the_name_of_a_binary_and_of_a_feature_is_a_plain_word(self):
+        for old, new, message in (
+            ('bin = "forge-preview"', 'bin = "../forge"', "bin is the name of a binary of the package"),
+            ('features = ["preview"]', 'features = []', "features is a list of names of features"),
+            ('features = ["preview"]', 'features = ["a b"]', "features is a list of names of features"),
+            ('features = ["preview"]', 'features = "preview"', "features is a list of names of features"),
+        ):
+            with self.assertRaises(ss.DataError) as raised:
+                heroes_data(HEROES.replace("    [heroes]", PREVIEW_APP.replace(old, new) + "    [heroes]", 1))
+            self.assertIn(message, str(raised.exception), new)
+
+    def test_a_packed_tree_has_no_folder_for_an_app_with_no_page(self):
+        m = preview_data()
+        with tempfile.TemporaryDirectory() as d:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ss.cmd_check(m, d, only={("forge", "hero-mobile-actions")}), 0)
+
+    def test_the_picture_of_a_named_hero_has_the_name_for_its_file_and_its_jitter(self):
+        self.assertNotEqual(ss.hero_jitter("ci"), ss.hero_jitter("ci-runs"))
+        self.assertEqual(ss.hero_name({"product": "ci"}), "ci")
+        self.assertEqual(ss.hero_name({"product": "ci", "name": "ci-runs"}), "ci-runs")
+
+
+class HeroLayout(unittest.TestCase):
+    CANVAS = (1200, 760)
+
+    def boxes(self, product, desk=(1280, 800), phone=(412, 891)):
+        return ss.hero_layout(product, self.CANVAS, desk, phone)
+
+    def test_the_two_windows_keep_the_proportion_of_their_pictures(self):
+        for product in ss.HERO_PRODUCTS:
+            d, p = self.boxes(product)
+            self.assertAlmostEqual(d[2] / d[3], 1280 / 800, delta=0.01)
+            self.assertAlmostEqual(p[2] / p[3], 412 / 891, delta=0.01)
+
+    def test_the_desktop_is_wider_and_the_phone_is_in_front_over_its_right_edge(self):
+        for product in ss.HERO_PRODUCTS:
+            d, p = self.boxes(product)
+            self.assertGreater(d[2], 2 * p[2])
+            self.assertGreater(p[0], d[0] + d[2] // 2)
+            self.assertLess(p[0], d[0] + d[2])
+            overlap = d[0] + d[2] - p[0]
+            self.assertGreater(overlap, p[2] // 5, product)
+            self.assertLess(overlap, p[2] // 2, product)
+
+    def test_the_phone_is_lower_than_the_desktop_and_both_stay_in_the_canvas(self):
+        for product in ss.HERO_PRODUCTS:
+            for desk in ((1280, 800), (1100, 570)):
+                d, p = self.boxes(product, desk)
+                self.assertGreater(p[1], d[1], product)
+                self.assertGreater(p[1] + p[3], d[1] + d[3], product)
+                for x, y, w, h in (d, p):
+                    self.assertGreaterEqual(x, 0)
+                    self.assertGreaterEqual(y, 0)
+                    self.assertLessEqual(x + w, self.CANVAS[0])
+                    self.assertLessEqual(y + h, self.CANVAS[1])
+
+    def test_a_product_moves_the_two_a_little_and_the_same_way_every_time(self):
+        first = [self.boxes(p) for p in ss.HERO_PRODUCTS]
+        self.assertEqual(first, [self.boxes(p) for p in ss.HERO_PRODUCTS])
+        self.assertGreater(len(set(first)), 3)
+        limit = round(self.CANVAS[0] * ss.HERO_JITTER)
+        base = ss.hero_layout("none", self.CANVAS, (1280, 800), (412, 891))
+        for p in ss.HERO_PRODUCTS:
+            d, ph = self.boxes(p)
+            self.assertLessEqual(abs(d[0] - base[0][0]), 2 * limit)
+            self.assertLessEqual(abs(ph[0] - base[1][0]), 2 * limit)
+
+
+@unittest.skipIf(Image is None, "Pillow is not installed")
+class HeroPictures(unittest.TestCase):
+    def setUp(self):
+        self.m = heroes_data()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.shots = pathlib.Path(self.tmp.name) / "shots"
+        self.out = pathlib.Path(self.tmp.name) / "heroes"
+
+    def put(self, scene_id, img):
+        folder = self.shots / "docs" / scene_id
+        folder.mkdir(parents=True, exist_ok=True)
+        img.save(folder / "shot-000.png")
+
+    def put_all(self):
+        self.put("mobile-1", picture(80, 176))
+        self.put("desktop-1", picture(120, 70))
+        self.put("desktop-2", picture(120, 70))
+        self.put("hero-mobile-home", picture(80, 176))
+
+    def heroes(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ss.cmd_heroes(self.m, self.shots, self.out)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_picture_of_each_product_and_its_manifest_are_written(self):
+        self.put_all()
+        code, out, err = self.heroes()
+        self.assertEqual(code, 0, err)
+        manifest = json.loads((self.out / "heroes.json").read_text())
+        self.assertEqual([e["product"] for e in manifest["heroes"]], ["workspace", "ui"])
+        self.assertEqual([e["name"] for e in manifest["heroes"]], ["workspace", "ui"])
+        for e in manifest["heroes"]:
+            path = self.out / e["file"]
+            self.assertEqual(e["bytes"], path.stat().st_size)
+            self.assertLessEqual(e["bytes"], 20000)
+            self.assertEqual((e["width"], e["height"]), (300, 190))
+            with Image.open(path) as img:
+                self.assertEqual((img.format, img.size), ("WEBP", (300, 190)))
+        self.assertEqual(manifest["heroes"][0]["alt"], "A document on a desktop and on a phone.")
+        self.assertIn("site heroes ok: 2 pictures", out)
+
+    def test_a_picture_besides_the_hero_of_its_product_is_a_file_of_its_name(self):
+        self.m = heroes_data(HEROES + """
+    [[hero]]
+    product = "ui"
+    name = "ui-grid"
+    desktop = "docs:document"
+    phone = "docs:home"
+    alt = "A second picture of the framework."
+""")
+        self.put_all()
+        code, out, err = self.heroes()
+        self.assertEqual(code, 0, err)
+        manifest = json.loads((self.out / "heroes.json").read_text())
+        self.assertEqual([(e["product"], e["name"], e["file"]) for e in manifest["heroes"]],
+                         [("workspace", "workspace", "workspace.webp"), ("ui", "ui", "ui.webp"), ("ui", "ui-grid", "ui-grid.webp")])
+        self.assertTrue((self.out / "ui-grid.webp").is_file())
+        self.assertIn("site heroes ok: 3 pictures", out)
+        # the two pictures of one product do not stand alike
+        self.assertNotEqual((self.out / "ui.webp").read_bytes(), (self.out / "ui-grid.webp").read_bytes())
+
+    def test_the_corners_are_transparent_and_the_windows_are_not(self):
+        self.put_all()
+        self.assertEqual(self.heroes()[0], 0)
+        with Image.open(self.out / "workspace.webp") as img:
+            alpha = img.convert("RGBA").getchannel("A")
+            self.assertLess(alpha.getpixel((0, 0)), 16)
+            self.assertLess(alpha.getpixel((299, 189)), 16)
+            d, p = ss.hero_layout("workspace", (300, 190), (120, 70), (80, 156))
+            self.assertEqual(alpha.getpixel((d[0] + d[2] // 2, d[1] + d[3] // 2)), 255)
+            self.assertEqual(alpha.getpixel((p[0] + p[2] // 2, p[1] + p[3] // 2)), 255)
+
+    def test_the_phone_is_in_front_of_the_desktop_where_they_overlap(self):
+        # a desktop of one color and a phone of another: the overlap shows the phone
+        self.put("desktop-1", Image.new("RGB", (120, 70), (250, 10, 10)))
+        self.put("mobile-1", Image.new("RGB", (80, 156), (10, 10, 250)))
+        self.put("hero-mobile-home", Image.new("RGB", (80, 156), (10, 10, 250)))
+        img = ss.compose_hero("workspace", Image.new("RGB", (1280, 800), (250, 10, 10)), Image.new("RGB", (412, 891), (10, 10, 250)), (1200, 760))
+        d, p = ss.hero_layout("workspace", (1200, 760), (1280, 800), (412, 891))
+        inside = img.getpixel((p[0] + 6, p[1] + p[3] // 2))
+        self.assertGreater(inside[2], 200)
+        self.assertLess(inside[0], 60)
+        self.assertGreater(img.getpixel((d[0] + 40, d[1] + d[3] // 2))[0], 200)
+
+    def test_the_same_pictures_give_the_same_bytes(self):
+        self.put_all()
+        self.assertEqual(self.heroes()[0], 0)
+        first = (self.out / "workspace.webp").read_bytes()
+        self.assertEqual(self.heroes()[0], 0)
+        self.assertEqual(first, (self.out / "workspace.webp").read_bytes())
+
+    def test_a_missing_picture_names_the_hero_and_the_scene(self):
+        self.put("mobile-1", picture(80, 176))
+        self.put("desktop-1", picture(120, 70))
+        code, _, err = self.heroes()
+        self.assertEqual(code, 1)
+        self.assertIn("hero workspace: docs hero-mobile-home (Home): 0 pictures in the run, one expected", err)
+        self.assertFalse((self.out / "heroes.json").exists())
+
+    def test_a_picture_of_the_wrong_size_or_a_blank_one_names_the_hero(self):
+        self.put_all()
+        self.put("desktop-1", picture(60, 35))
+        self.put("mobile-1", Image.new("RGB", (80, 176), (244, 241, 233)))
+        code, _, err = self.heroes()
+        self.assertEqual(code, 1)
+        self.assertIn("hero workspace: docs desktop-1 (Document): the picture is 60x35 pixels", err)
+        self.assertIn("hero ui: docs mobile-1 (Document): the picture is blank", err)
+
+    def test_a_picture_over_the_budget_fails_the_gate_at_the_lowest_quality(self):
+        self.put_all()
+        self.m["heroes"]["max_bytes"] = 100
+        code, out, err = self.heroes()
+        self.assertEqual(code, 1)
+        self.assertIn("over the budget", out)
+        self.assertIn("a hero picture is 100", err)
+
+    def test_the_quality_is_the_best_one_that_fits(self):
+        noisy = picture(1200, 760, "noise").convert("RGBA")
+        with tempfile.TemporaryDirectory() as d:
+            target = pathlib.Path(d) / "a.webp"
+            size_high, q_high = ss.save_hero(noisy, target, 10**9)
+            self.assertEqual(q_high, ss.HERO_QUALITY_START)
+            noisy.save(target, "WEBP", quality=60, alpha_quality=60, method=6)
+            budget = target.stat().st_size
+            size, quality = ss.save_hero(noisy, target, budget)
+            self.assertLessEqual(size, budget)
+            self.assertLess(quality, ss.HERO_QUALITY_START)
+            self.assertGreaterEqual(quality, 60)
+            # a budget no quality reaches leaves the picture at the lowest quality and says so
+            size, quality = ss.save_hero(noisy, target, 10)
+            self.assertIsNone(quality)
+            self.assertGreater(size, 10)
+
+    def test_the_six_together_have_a_budget(self):
+        self.put_all()
+        self.m["heroes"]["total_bytes"] = 100
+        code, _, err = self.heroes()
+        self.assertEqual(code, 1)
+        self.assertIn("together, the budget is 100", err)
+
+    def test_the_gate_names_a_file_no_hero_owns_and_a_manifest_that_lies(self):
+        self.put_all()
+        self.assertEqual(self.heroes()[0], 0)
+        (self.out / "extra.webp").write_bytes(b"x")
+        manifest = json.loads((self.out / "heroes.json").read_text())
+        manifest["heroes"][0]["alt"] = "Something else."
+        (self.out / "heroes.json").write_text(json.dumps(manifest))
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = ss.cmd_check_heroes(self.m, self.out)
+        self.assertEqual(code, 1)
+        self.assertIn("heroes/extra.webp is in the folder but in no hero", err.getvalue())
+        self.assertIn("hero workspace: heroes.json says alt = 'Something else.'", err.getvalue())
+
+    def test_the_gate_of_the_apps_leaves_the_hero_folder_alone(self):
+        # the pictures of the apps and the heroes ride in one artifact: site-screens/heroes/
+        self.put_all()
+        tree = pathlib.Path(self.tmp.name) / "tree"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ss.cmd_pack(self.m, self.shots, tree), 0)
+            self.assertEqual(ss.cmd_heroes(self.m, self.shots, tree / "heroes"), 0)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(ss.cmd_check(self.m, tree), 0, err.getvalue())
+
+    def test_the_picture_of_a_file_is_the_file_as_it_is(self):
+        self.put_all()
+        got, problem = ss.hero_source(self.m, self.m["hero"][1], "desktop", self.shots)
+        self.assertIsNone(problem)
+        with Image.open(ss.ROOT / "doc/storage_pages/img/overview.webp") as raw:
+            self.assertEqual(got.size, raw.size)
+
+
+class HeroJob(unittest.TestCase):
+    def test_the_job_makes_the_heroes_after_the_pictures_into_the_folder_of_the_artifact(self):
+        text = (ss.ROOT / "scripts" / "ci" / "site_screens_job.sh").read_text()
+        self.assertIn('python3 scripts/site_screens.py heroes "$WORK/shots" "$OUT/heroes"', text)
+        self.assertLess(text.index("site_screens.py pack"), text.index("site_screens.py heroes"))
+        # a partial run makes them only when it names them
+        self.assertIn('*",heroes,"*', text)
+
+
 if __name__ == "__main__":
     unittest.main()

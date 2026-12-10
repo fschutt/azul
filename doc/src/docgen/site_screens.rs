@@ -5,6 +5,8 @@
 //! and the images `<slug>/<platform>-<n>.webp`. It uploads the folders as an artifact.
 //! The website job unpacks the artifact into `doc/target/site-screens/` before `azul-doc deploy` runs.
 //!
+//! The hero pictures of the products are in the same artifact, in `heroes/` (`hero_devices`).
+//!
 //! The pages read the same files. A page never names an image by hand. It asks for the screens of
 //! an app and gets them in order: the phone screens first, then the desktop screens.
 //! A feature section asks for a screen by its key. A screen with `strip` false is not in the strip.
@@ -33,7 +35,7 @@ use serde_derive::Deserialize;
 pub const SCHEMA: u32 = 1;
 
 /// `scripts/site_screens.toml`, compiled in.
-static DATA_TOML: &str = include_str!("../../../scripts/site_screens.toml");
+pub(crate) static DATA_TOML: &str = include_str!("../../../scripts/site_screens.toml");
 
 /// The kind of window of a screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -180,6 +182,17 @@ struct AppData {
     app_bytes: Option<u64>,
     #[serde(default, rename = "scene")]
     scenes: Vec<SceneData>,
+    /// The platforms the pages show. An empty list: no page of /apps shows the app, and its scenes only make pictures for the product
+    /// pages (the forge views). Without the key the app shows both.
+    #[serde(default)]
+    platforms: Option<Vec<String>>,
+}
+
+impl AppData {
+    /// Whether a page of /apps shows pictures of this app: it has a folder in the artifact.
+    fn has_pages(&self) -> bool {
+        self.platforms.as_ref().is_none_or(|p| !p.is_empty())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -380,6 +393,9 @@ pub fn check_app(dir: &Path) -> Result<AppScreens, Vec<String>> {
     check_against(DATA_TOML, dir)
 }
 
+/// The folder of the hero pictures in the artifact, next to the folders of the apps (`hero_devices` reads it).
+pub(crate) const HERO_DIR: &str = "heroes";
+
 /// Reads and checks every app folder of `root`, in the order of the scene data.
 /// It fails with every problem of every app, and when an app of the data has no folder.
 pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
@@ -387,6 +403,10 @@ pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
     let mut apps = Vec::new();
     let mut problems = Vec::new();
     for app in &spec.apps {
+        // An app that no page shows (the forge views: the source of a picture of /ci) has no folder.
+        if !app.has_pages() {
+            continue;
+        }
         match check_app(&root.join(&app.slug)) {
             Ok(a) => apps.push(a),
             Err(p) => problems.extend(p),
@@ -400,7 +420,8 @@ pub fn load(root: &Path) -> Result<Vec<AppScreens>, Vec<String>> {
             .collect();
         names.sort();
         for n in names {
-            if !spec.apps.iter().any(|a| a.slug == n) {
+            // The folder of the hero pictures rides in the same artifact: `hero_devices` reads it.
+            if n != HERO_DIR && !spec.apps.iter().any(|a| a.slug == n) {
                 problems.push(format!("{n}/ is in {} but in no [[app]] of scripts/site_screens.toml", root.display()));
             }
         }
