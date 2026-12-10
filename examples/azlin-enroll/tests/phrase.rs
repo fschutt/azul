@@ -3,7 +3,7 @@
 //! inviter's device confirms the joiner's phrase before the `member_join` takes effect).
 //!
 //! The expected phrase of the known-answer test is derived in the test by an INDEPENDENT
-//! implementation of the documented layout (`blake3::Hasher` directly, bit by bit), not by the
+//! implementation of the documented layout (`Blake3Derive` of azul-crypto directly, bit by bit), not by the
 //! function under test.
 
 mod common;
@@ -15,6 +15,7 @@ use azlin_enroll::{
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash32, MemberId, Secret, VerifyKey};
+use azul_crypto::kdf::Blake3Derive;
 use common::{add_evidence, at, device, member, Scene};
 
 /// Everything that goes into a phrase, as plain data that can be copied and flipped.
@@ -131,14 +132,14 @@ fn independent_phrase(inputs: &Inputs) -> [u16; 6] {
         }
     }
     parts.push(inputs.qr_secret.to_vec());
-    let mut hasher = blake3::Hasher::new_derive_key(PHRASE_CONTEXT);
+    let mut hasher = Blake3Derive::new(PHRASE_CONTEXT);
     for part in &parts {
         hasher.update(&(part.len() as u64).to_le_bytes());
         hasher.update(part);
     }
-    let digest = hasher.finalize();
+    let digest = hasher.finish();
     let mut bits = Vec::new();
-    for byte in digest.as_bytes().iter().take(9) {
+    for byte in digest.iter().take(9) {
         for shift in (0..8).rev() {
             bits.push((byte >> shift) & 1);
         }

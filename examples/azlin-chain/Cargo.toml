@@ -13,7 +13,5 @@ publish = false
 [dependencies]
 azlin-keys = { path = "../azlin-keys", default-features = false }
 azlin-seams = { path = "../azlin-seams" }
-blake3 = "1.8"
-ed25519-dalek = "2.2.0"
 zeroize = "1.8"
 thiserror = "2"

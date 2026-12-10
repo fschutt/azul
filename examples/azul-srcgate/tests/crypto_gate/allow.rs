@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 160] = [
+pub static ALLOWED: [Allow; 154] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -42,8 +42,6 @@ pub static ALLOWED: [Allow; 160] = [
     Allow::exactly("examples/azcloud-kit/src/sync/remote.rs", "blake3", 2, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azcloud-kit/src/sync/session.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azcloud-kit/src/vault.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-chain/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-chain/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-compress/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-compress/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-compress/src/container.rs", "blake3", 6, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -63,7 +61,6 @@ pub static ALLOWED: [Allow; 160] = [
     Allow::exactly("examples/azlin-content/src/pointer/chunk_list.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:blake3", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-creds/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
-    Allow::exactly("examples/azlin-enroll/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:p256", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-escalate-e34/Cargo.toml", "dep:rsa", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
@@ -76,16 +73,13 @@ pub static ALLOWED: [Allow; 160] = [
     Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:rsa", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-idtoken/Cargo.toml", "dep:sha2", 1, "CRYPTO-41: credentials and identity tokens; move to the sign role"),
     Allow::exactly("examples/azlin-keys/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-30: a test oracle, a dev-dependency that no shipped code names. The tests of sign.rs use it as the independent control for what the role cannot show with fixed bytes: the small-order encodings are weak keys, its permissive verify accepts the forged signatures (so the vectors are real attacks), and y = 2 is not a point. A known-answer byte string cannot make that crate answer those three questions"),
-    Allow::exactly("examples/azlin-linkkit/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-linkpass/Cargo.toml", "dep:argon2", 1, "CRYPTO-26: link passwords; move to the pwhash role"),
     Allow::exactly("examples/azlin-linkpass/Cargo.toml", "dep:blake3", 1, "CRYPTO-26: link passwords; move to the pwhash role"),
-    Allow::exactly("examples/azlin-links/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-merkle/Cargo.toml", "dep:sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
     Allow::exactly("examples/azlin-merkle/src/hash.rs", "sha2", 1, "CRYPTO-38: the transparency log; ML-DSA-87 note types and a SHA-384 tree"),
     Allow::exactly("examples/azlin-regbase/Cargo.toml", "dep:blake3", 1, "CRYPTO-40: registry vocabulary and key columns; move to the hash and sign roles"),
     Allow::exactly("examples/azlin-regbase/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-40: registry vocabulary and key columns; move to the hash and sign roles"),
     Allow::exactly("examples/azlin-regbase/src/ids.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-sync/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-teamlog/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-teamlog/Cargo.toml", "dep:chacha20poly1305", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-teamlog/src/sealed.rs", "chacha20poly1305", 2, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
