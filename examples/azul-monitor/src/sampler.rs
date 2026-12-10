@@ -149,7 +149,11 @@ pub extern "C" fn sampler_thread(
     let mut source: Box<dyn Source> = if sample {
         Box::new(SampleMachine::new())
     } else {
-        Box::new(LiveMachine::new())
+        match LiveMachine::new() {
+            Ok(machine) => Box::new(machine),
+            // A computer that sysinfo cannot read gives no readings (the window stays empty).
+            Err(_) => return,
+        }
     };
     let mut previous: Option<Instant> = None;
     let mut pending: Vec<azul_appkit::phrase::Text> = Vec::new();
