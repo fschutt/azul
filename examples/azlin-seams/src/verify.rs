@@ -32,7 +32,7 @@ use azul_crypto::compat::{ed25519_public_check, Ed25519Public};
 use azul_crypto::ct::ct_eq;
 use azul_crypto::kdf::Blake3Derive;
 use azul_crypto::policy::Policy;
-use azul_crypto::sig::{self, SigSet, SigningKeys, Verdict, VerifyKeys};
+use azul_crypto::sig::{self, sigset_len_max, SigSet, SigningKeys, Verdict, VerifyKeys};
 use azul_crypto::{CryptoError, Rng, SuiteId};
 
 /// The signature algorithms the engine's formats name.
@@ -315,4 +315,26 @@ pub fn sign_set(
     rng: &mut dyn Rng,
 ) -> Result<Vec<u8>, CryptoError> {
     sig::sign(policy, keys, SET_DOMAIN, preimage, rng).map(|set| set.to_bytes())
+}
+
+/// The step a signature cap is rounded up to: 4 KiB.
+const SIG_CAP_STEP: usize = 4096;
+
+/// The longest signature an entry of a chain may carry, in bytes: the longest binary signature set
+/// of a suite that ordinary records use (`sigset_len_max` of azul-crypto, 4,765 today for Ed25519
+/// with ML-DSA-87), rounded up to a multiple of 4 KiB. It is 8,192 today.
+///
+/// The number comes from the registry, so a suite that grows or a new one raises it and no chain
+/// keeps a constant of its own. A signature over the cap is refused with a diagnostic, never
+/// stored. A set of a suite for roots only is longer and is no entry signature.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up
+/// front) and section 5.9 (`sig`, `pq_sig`).
+///
+/// Caller: the shape check of azlin-teamlog (`verify_signatures`) and of azlin-spaces
+/// (`verify_entry`), and the tests of azlin-sync.
+pub fn max_sig_len() -> usize {
+    sigset_len_max()
+        .checked_next_multiple_of(SIG_CAP_STEP)
+        .unwrap_or(usize::MAX)
 }
