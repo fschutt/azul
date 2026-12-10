@@ -382,6 +382,8 @@ def op_schema(path=E2E_SOURCE):
 
 # What a step takes besides the fields of its op in the enum: `wait` with `real = true` waits on the wall clock.
 STEP_EXTRAS = {"wait": {"real"}}
+# What every step may carry besides its op: the window it goes to (a sheet is a window of its own on a desktop).
+STEP_ENVELOPE = {"window_id"}
 
 
 def lint_step(step, schema):
@@ -394,7 +396,7 @@ def lint_step(step, schema):
     if fields is None:
         return []
     problems = []
-    for key in sorted(set(step) - {"op"} - set(fields) - STEP_EXTRAS.get(op, set())):
+    for key in sorted(set(step) - {"op"} - set(fields) - STEP_EXTRAS.get(op, set()) - STEP_ENVELOPE):
         problems.append("the op %s takes no field %r (it takes %s)" % (op, key, ", ".join(sorted(fields)) or "none"))
     for key, optional in fields.items():
         if not optional and key not in step:

@@ -926,9 +926,12 @@ name = "New event"
 key = "meeting"
 strip = false
 alt = "The small form for a new event over the week view, with a title and the button Add AzMeet link."
+# The form is a window of its own on a desktop, and it holds the keyboard: the text goes to it.
 steps = [
   { op = "click", x = 810.0, y = 410.0 },
-  { op = "text_input", text = "Planning call" },
+  { op = "list_windows" },
+  { op = "print_response" },
+  { op = "text_input", text = "Planning call", window_id = "azul-transient" },
 ]
 
 # ---------------------------------------------------------------------------------------------------
