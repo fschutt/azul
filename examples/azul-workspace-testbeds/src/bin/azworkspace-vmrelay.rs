@@ -279,18 +279,27 @@ fn entry_for(domain: &str, port: u16, security: Security) -> RelayEntry {
     RelayEntry { domain: domain.to_string(), preset: None, host: "127.0.0.1".to_string(), port, security, username: RELAY_USER.to_string() }
 }
 
+/// The plan of `entry` as the app makes it (`relay_plan`), with the secret in it.
+fn plan_text(entry: &RelayEntry, password: &str) -> String {
+    let secret = Secret::new(password);
+    relay_plan(&[RelayPair { entry, secret: &secret }]).text
+}
+
+/// Puts a plan on the server with the script of the app (`apply_script`: the plan, then the reload).
+fn apply_text(server: &Server<'_>, text: &str) -> (bool, String) {
+    let Some(script) = apply_script(text) else { return (false, "the plan cannot go into a script".to_string()) };
+    let (code, output) = server.run(&script, 120);
+    (code == 0, output)
+}
+
 /// Puts the plan of `entry` on the server (no look first). `any_certificate` turns the check of the
 /// certificate off in the plan, for the cases where the dialogue after the handshake is the point.
 fn apply_plan(server: &Server<'_>, entry: &RelayEntry, password: &str, any_certificate: bool) -> (bool, String) {
-    let secret = Secret::new(password);
-    let plan = relay_plan(&[RelayPair { entry, secret: &secret }]);
-    let mut text = plan.text;
+    let mut text = plan_text(entry, password);
     if any_certificate {
         text = text.replace("\"allowInvalidCerts\":false", "\"allowInvalidCerts\":true");
     }
-    let Some(script) = apply_script(&text) else { return (false, "the plan cannot go into a script".to_string()) };
-    let (code, output) = server.run(&script, 120);
-    (code == 0, output)
+    apply_text(server, &text)
 }
 
 struct Run {
@@ -554,6 +563,26 @@ fn run(options: &Options) -> Result<bool, String> {
         kept.push(sim);
     }
 
+    // ---- 2f. TLS is asked for but not required: a relay that offers none gets the mail in the clear ----
+    println!("--- 2f. STARTTLS is optional in the plan and the relay offers none");
+    let sim_clear = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
+    sim_clear.offer_starttls(false);
+    let entry_clear = entry_for(&options.domain, sim_clear.port(), Security::Starttls);
+    let optional = plan_text(&entry_clear, RELAY_PASSWORD).replace("\"startTls\":\"require\"", "\"startTls\":\"optional\"");
+    let (taken, said) = apply_text(&server, &optional);
+    v.say(taken, "the plan with STARTTLS as optional is taken");
+    if !taken {
+        v.show("what the tool said", &said);
+    }
+    server.clear_queue();
+    server.send_outside(&address, &password);
+    wait_until(45, || sim_clear.events().iter().any(|e| matches!(e, Seen::Data(_))));
+    std::thread::sleep(Duration::from_secs(4));
+    let events = sim_clear.events();
+    v.show("what the relay saw", &format!("{events:?}"));
+    v.say(events.iter().any(|e| matches!(e, Seen::Data(_))) && !events.iter().any(|e| matches!(e, Seen::StartTls)), "the message went to the relay in the clear, as the plan allowed");
+    kept.push(sim_clear);
+
     // ---- 3. switched off ----
     println!("--- 3. the relay is switched off");
     let off = switch_off(&ssh, &target, &[], &limits).map_err(|w| w.to_string());
@@ -597,14 +626,25 @@ fn run(options: &Options) -> Result<bool, String> {
         90,
     );
     v.show("the real log files of the server", &shape);
+    let (_, lines) = server.run(
+        &format!(
+            "{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -E '\\((delivery\\.(delivered|dsn-perm-fail|start-tls-error|start-tls-unavailable|start-tls-disabled|rcpt-to-rejected|auth-failed|mx-lookup-failed)|queue\\.rescheduled)\\)' | cut -c1-800\n"
+        ),
+        60,
+    );
+    println!("  | the lines of the events that are counted (all of them):");
+    for line in lines.lines() {
+        println!("  |   {line}");
+    }
     let (code, counted) = server.run(&delivery_script(24), 90);
     let found = parse_delivery(&counted, &limits);
     v.show("the answer of delivery_script(24)", &counted);
     v.say(code == 0 && found.is_some(), format!("the script runs and its answer is read ({found:?})"));
     if let Some(found) = found {
-        v.say(found.delivered >= 1, format!("the real log counts the delivered mail ({} delivered)", found.delivered));
-        v.say(found.deferred >= 1, format!("the real log counts the delayed attempts ({} deferred)", found.deferred));
-        v.say(found.bounced >= 1, format!("the real log counts the refused mail ({} bounced)", found.bounced));
+        v.say(found.delivered >= 3, format!("the real log counts the delivered mail: the three that went through the relay ({} delivered)", found.delivered));
+        v.say(found.deferred >= 4, format!("the real log counts the attempts that wait for another try: the 454, the certificate, the login and the 451 ({} deferred)", found.deferred));
+        v.say(found.bounced >= 3, format!("the real log counts the mail that was refused for good: no STARTTLS, the 554 and the address that does not exist ({} bounced)", found.bounced));
+        v.say(found.plain >= 1, format!("the real log counts the mail that went out without TLS ({} plain)", found.plain));
     }
     server.clear_queue();
     Ok(v.ok)
