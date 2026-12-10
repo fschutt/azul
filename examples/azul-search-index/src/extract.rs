@@ -167,8 +167,10 @@ fn office(name: &str, bytes: &[u8]) -> Option<String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
     let mut parts: Vec<String> = archive
         .file_names()
+        // An entry whose name is not valid in the archive's encoding cannot be asked for by name.
+        .filter_map(Result::ok)
         .filter(|entry| office_part(&extension, entry))
-        .map(str::to_string)
+        .map(std::borrow::Cow::into_owned)
         .collect();
     parts.sort_by_key(|entry| natural(entry));
     let mut out = String::new();
