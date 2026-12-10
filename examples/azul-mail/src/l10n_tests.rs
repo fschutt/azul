@@ -93,7 +93,7 @@ fn the_refusals_of_azmail_are_said_in_the_windows_language() {
     let _language = set_locale("de-DE");
     assert_eq!(
         crate::sync_error_text(&refused),
-        "Ordnernamen dürfen `.` nicht enthalten (verwenden Sie `.` nur zwischen Unterordnern): \"a.b\""
+        "Ordnernamen dürfen `.` nicht enthalten (`.` nur zwischen Unterordnern verwenden): \"a.b\""
     );
     let _language = set_locale("en-US");
 }

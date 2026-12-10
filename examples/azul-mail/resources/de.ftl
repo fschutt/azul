@@ -608,11 +608,11 @@ azmail-sent-notice = Gesendet: { $subject }
 
 azmail-refuse-rename-built-in = integrierte Ordner (Posteingang, Gesendete Elemente, Entwürfe, Gelöschte Elemente, Junk-E-Mail, Archiv) können nicht umbenannt werden
 azmail-refuse-delete-built-in = integrierte Ordner (Posteingang, Gesendete Elemente, Entwürfe, Gelöschte Elemente, Junk-E-Mail, Archiv) können nicht gelöscht werden
-azmail-refuse-no-trash = der Server hat keinen Ordner „Gelöschte Elemente“; löschen Sie Nachrichten aus „Gelöschte Elemente“ auf dem Server endgültig
-azmail-command-canceled = AzMail hat diesen Befehl unerwartet abgebrochen. Führen Sie Senden/Empfangen aus, um den Ordnerstatus zu aktualisieren.
+azmail-refuse-no-trash = der Server hat keinen Ordner „Gelöschte Elemente“; Nachrichten auf dem Server endgültig löschen
+azmail-command-canceled = Befehl von AzMail unerwartet abgebrochen. Senden/Empfangen ausführen, um den Ordnerstatus zu aktualisieren.
 azmail-refuse-name-empty = der Ordner braucht einen Namen: { $name }
 azmail-refuse-name-chars = Ordnernamen dürfen keine Steuerzeichen, `*` oder `%` enthalten: { $name }
-azmail-refuse-name-delimiter = Ordnernamen dürfen `{ $delimiter }` nicht enthalten (verwenden Sie `{ $delimiter }` nur zwischen Unterordnern): { $name }
+azmail-refuse-name-delimiter = Ordnernamen dürfen `{ $delimiter }` nicht enthalten (`{ $delimiter }` nur zwischen Unterordnern verwenden): { $name }
 azmail-refuse-name-long = der Ordnername ist länger als 200 Zeichen: { $name }
 azmail-refuse-folder-needs-name = ein Ordner braucht einen Namen
 azmail-refuse-folder-taken = ein Ordner mit diesem Namen ist schon vorhanden
