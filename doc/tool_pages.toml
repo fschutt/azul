@@ -9,10 +9,13 @@
 #
 # `path` is the address. `product` is the product of the site map whose tab the page lights and whose color it
 # takes. `lights` names another page of the site map to light, when the tool belongs to a page of the suite.
-# `source` says where the files are: `none` (no file is published: every box says "Not yet available"),
+# `source` says where the files are: `none` (no file: every box says "Not yet available"),
 # `server-tools` (the release `server-tools-<version>` of this repository, listed in
-# examples/azlin-deliver/server-binaries.json) or `storage` (the release of the Storage Server,
-# doc/storage_pages/storage_server.toml, the download `Download Azlin Control`). `platforms` are the boxes of the page,
+# examples/azlin-deliver/server-binaries.json), `storage` (the release of the Storage Server,
+# doc/storage_pages/storage_server.toml, the download `Download Azlin Control`) or `release` (a release the tool names
+# in `release`: the repository, the tag and the file of the SHA-256 sums; `files` are the names it publishes, and a link is
+# `https://github.com/<repo>/releases/download/<tag>/<file>`, the one address builder of the site).
+# `preview` shows a drawing of a product page small under the title: the same drawing, not a copy. `platforms` are the boxes of the page,
 # shown in one fixed order. `files` names the file of each system that has one. A system with no file shows the grey box.
 #
 # The copy is Markdown. `install`, `use` and `fits` together are about 250 words without the code blocks.
@@ -66,10 +69,19 @@ path = "/ci/ctl"
 product = "ci"
 name = "Azlin CI"
 summary = "Azlin CI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines."
-source = "none"
-platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
+source = "release"
+release = { repo = "fschutt/azul", tag = "azlin-ci-latest", checksums = "SHA256SUMS" }
+platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64"]
+files = { linux-x86_64 = "AzCI-linux-x86_64.tar.gz", linux-arm64 = "AzCI-linux-arm64.tar.gz", macos-arm64 = "AzCI-macos-arm64.tar.gz", macos-x86_64 = "AzCI-macos-x86_64.tar.gz", windows-x86_64 = "AzCI-windows-x86_64.zip" }
 install = """
-No file is published yet. A published file shows in the box of its system.
+Download the file of your system. Azlin CI is one file with nothing else to install. On Linux, unpack it and put it on your path:
+
+```bash
+tar -xzf AzCI-linux-x86_64.tar.gz
+sudo install azci /usr/local/bin/
+```
+
+To check a file, compare it with `SHA256SUMS` from the same release.
 """
 use = """
 The command is `azci`. A run starts in the background and prints its id:
@@ -95,12 +107,15 @@ path = "/pages/proxy"
 product = "pages"
 name = "Page Proxy"
 summary = "Page Proxy serves a page of yours on your own domain, over HTTPS. It syncs the page from your drive, keeps a copy ready, and answers visitors from that copy."
-source = "none"
+source = "release"
+release = { repo = "fschutt/azul", tag = "page-proxy-latest", checksums = "SHA256SUMS" }
 platforms = ["linux-x86_64", "linux-arm64"]
+files = { linux-x86_64 = "AzPageProxy-linux-x86_64.tar.gz", linux-arm64 = "AzPageProxy-linux-arm64.tar.gz" }
+preview = "sharedot_mesh"
 install = """
-No file is published yet. A published file shows in the box of its system.
-
 You do not install Page Proxy by hand. AzWorkspace sets it up on a computer that you add as a Pages VM, the way it sets up your mail server.
+
+The file of your system is in the box above. To check a file, compare it with `SHA256SUMS` from the same release.
 """
 use = """
 You work in AzDrive and AzWorkspace, not in a terminal.

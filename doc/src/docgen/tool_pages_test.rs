@@ -116,6 +116,24 @@ fn the_data_is_checked() {
     has(with("Install it.", &"word ".repeat(300)), "words outside the code");
     has(format!("{MINIMAL}{MINIMAL}"), "is used twice");
     has(with("lights = \"ci\"", "lights = \"no-such-page\""), "no page of the site map");
+    // a release the tool names itself, and a preview of a diagram
+    let files = "files = { linux-x86_64 = \"a\" }";
+    has(with("source = \"none\"", &format!("source = \"release\"\n{files}")), "needs `release`");
+    has(
+        with("source = \"none\"", &format!("source = \"release\"\n{files}\nrelease = {{ repo = \"nowhere\", tag = \"t\", checksums = \"S\" }}")),
+        "`release.repo` is `owner/name`",
+    );
+    has(
+        with("source = \"none\"", &format!("source = \"release\"\n{files}\nrelease = {{ repo = \"a/b\", tag = \"two words\", checksums = \"S\" }}")),
+        "`release.tag` is one word",
+    );
+    has(
+        with("source = \"none\"", "source = \"none\"\nrelease = { repo = \"a/b\", tag = \"t\", checksums = \"S\" }"),
+        "only source `release` has a `release`",
+    );
+    has(with("source = \"none\"", "source = \"none\"\npreview = \"nothing\""), "the preview `nothing`");
+    assert!(broken(&with("source = \"none\"", "source = \"none\"\npreview = \"sharedot_mesh\"")).is_empty());
+    assert!(broken(&with("source = \"none\"", &format!("source = \"release\"\n{files}\nrelease = {{ repo = \"a/b\", tag = \"t\", checksums = \"S\" }}"))).is_empty());
     // a tool page has its entry under its product, or names the page it belongs to: not both and not none
     has(with("lights = \"ci\"\n", ""), "has its entry under its product");
     has(with("\"/ci/more\"", "\"/ci/ctl\""), "one of the two");
@@ -202,31 +220,96 @@ fn the_page_of_a_tool_lights_the_tab_of_its_product() {
 }
 
 #[test]
-fn a_tool_with_no_published_file_shows_the_grey_box_for_every_system_and_promises_no_date() {
-    for (path, systems) in [
-        ("/pages/proxy", vec!["Linux x86-64", "Linux arm64"]),
-        (
-            "/ci/ctl",
-            vec!["Linux x86-64", "Linux arm64", "macOS Apple Silicon", "macOS Intel", "Windows x86-64", "Android arm64 APK"],
-        ),
+fn a_tool_with_no_file_shows_the_grey_box_for_every_system_and_promises_no_date() {
+    // no tool of the data is without a file: the box is still the one of a tool whose data has none
+    let mut none: Tool = toml::from_str::<Content>(MINIMAL).unwrap().tools.remove(0);
+    none.platforms = vec!["linux-x86_64".to_string(), "linux-arm64".to_string(), "macos-arm64".to_string()];
+    let html = page_html(&map(), &none, None).unwrap();
+    let block = downloads_block(&html);
+    assert_eq!(headings(block), ["Linux x86-64", "Linux arm64", "macOS Apple Silicon"], "the fixed order of the systems");
+    assert_eq!(block.matches("docs-card-unavailable").count(), 3);
+    assert_eq!(block.matches("Not yet available").count(), 3);
+    assert!(tile_links(&html).is_empty(), "no link to a file that does not exist");
+    assert!(!html.contains("SHA-256 of every file"), "no checksums line without a file");
+}
+
+/// The words of the page under its title, from the first band to the footer.
+fn main_of(html: &str) -> &str {
+    let main = &html[html.find("<section class=\"hero\"").unwrap()..];
+    &main[..main.find("<footer").unwrap_or(main.len())]
+}
+
+#[test]
+fn the_pages_of_azlin_ci_and_page_proxy_show_the_file_of_each_system_with_the_link_of_its_release_and_say_nothing_of_a_missing_one() {
+    for (path, systems, tag) in [
+        ("/ci/ctl", vec!["Linux x86-64", "Linux arm64", "macOS Apple Silicon", "macOS Intel", "Windows x86-64"], "azlin-ci-latest"),
+        ("/pages/proxy", vec!["Linux x86-64", "Linux arm64"], "page-proxy-latest"),
     ] {
+        let tool = tool(path);
+        assert_eq!(tool.source, Source::Release, "{path}");
         let html = written(path);
         let block = downloads_block(&html);
         assert_eq!(headings(block), systems, "{path}: the fixed order of the systems");
-        assert_eq!(block.matches("docs-card-unavailable").count(), systems.len(), "{path}");
-        assert_eq!(block.matches("Not yet available").count(), systems.len(), "{path}");
-        assert!(tile_links(&html).is_empty(), "{path}: no link to a file that does not exist");
-        assert!(!html.contains("<a class=\"docs-card\""), "{path}: a grey box is no link, and no script moves it");
-        assert!(!html.contains("SHA-256 of every file"), "{path}: no checksums line without a file");
-        let main = &html[html.find("<section class=\"hero\"").unwrap()..];
-        let main = &main[..main.find("<footer").unwrap_or(main.len())];
-        let lower = main.to_lowercase();
+        let want: Vec<String> = PLATFORMS
+            .iter()
+            .filter(|p| tool.platforms.iter().any(|id| id == p.id))
+            .map(|p| downloads::release_asset_url("fschutt/azul", tag, &tool.files[p.id]))
+            .collect();
+        assert_eq!(tile_links(&html), want, "{path}: one link for each system, from the one address builder");
+        assert!(html.contains(&format!("href=\"{}\"", downloads::release_asset_url("fschutt/azul", tag, "SHA256SUMS"))), "{path}: the checksums");
+        assert_eq!(block.matches("docs-card-unavailable").count(), 0, "{path}");
+        let lower = main_of(&html).to_lowercase();
+        for gone in ["not yet available", "not published", "no file is published", "not built", "not yet built"] {
+            assert!(!lower.contains(gone), "{path}: the page says `{gone}`");
+        }
         for word in PROMISE_WORDS.iter().chain(["q1", "q2", "q3", "q4", "2027", "2028"].iter()) {
             assert!(
                 !lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == *word),
                 "{path}: the page says `{word}`, and it promises no date"
             );
         }
+        // the names of the files are the ones the other tools use: <Name>-<system>-<cpu>.<tar.gz or zip>
+        for file in tool.files.values() {
+            assert!(file.ends_with(".tar.gz") || file.ends_with(".zip"), "{file}");
+        }
+    }
+}
+
+#[test]
+fn page_proxy_shows_the_diagram_of_the_pages_page_small_and_only_it() {
+    let html = written("/pages/proxy");
+    let svg = product_page::sharedot_hero_svg();
+    assert_eq!(html.matches(svg.as_str()).count(), 1, "the one drawing of the product page, byte for byte");
+    assert_eq!(html.matches("class=\"pages-hero-svg\"").count(), 1);
+    assert!(html.contains("<section class=\"pf-hero-media pf-tool-preview\">"));
+    // it stands between the title and the downloads
+    let top_end = html.find("</section>").unwrap();
+    assert!(top_end < html.find("pf-tool-preview").unwrap() && html.find("pf-tool-preview").unwrap() < html.find("<h2 id=\"downloads\">").unwrap());
+    // no other tool page has a diagram, and the page says nothing about a screenshot to come
+    for path in ["/ci/ctl", "/storage/ctl", "/apps/drive/server"] {
+        assert!(!written(path).contains("pages-hero-svg"), "{path}");
+    }
+    assert!(!main_of(&html).to_lowercase().contains("screenshot"), "no words about a picture to come");
+    // the stylesheet scales it down
+    let css = include_str!("../../templates/flora.css");
+    let at = css.find(".pf-tool-preview .pf-media-diagram {").expect("a rule for the small drawing");
+    let rule = &css[at..at + css[at..].find('}').unwrap()];
+    assert!(rule.contains("max-width: 320px"), "{rule}");
+}
+
+#[test]
+fn the_three_tool_pages_have_the_beta_banner_of_their_product_with_the_notify_button() {
+    for (path, product, id) in [("/storage/ctl", "storage", "storage-ctl"), ("/ci/ctl", "ci", "ci-ctl"), ("/pages/proxy", "pages", "pages-proxy")] {
+        let html = written(path);
+        assert!(html.contains(&format!("<div class=\"fl-beta\" role=\"region\" aria-label=\"Beta notice\" data-beta=\"{product}\">")), "{path}");
+        assert!(html.contains("<span>Product still in Beta:</span>"), "{path}");
+        assert!(html.contains(&format!("data-notify=\"{product}\">Get notified</button>")), "{path}");
+        assert!(html.contains(&format!("href=\"/notify.html?product={product}\"")), "{path}: the link without script");
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"/notify.css\">") && html.contains("<script src=\"/notify.js\" defer></script>"), "{path}");
+        // the banner of the page is the one the menu gives the pages of its product
+        let banner = site_nav::banner_html(&map(), id);
+        assert!(html.contains(&banner), "{path}: the banner of the page is in it");
+        assert_eq!(banner, site_nav::banner_html(&map(), product), "{path}: the same banner as the page of the product");
     }
 }
 
@@ -458,11 +541,12 @@ fn only_one_function_writes_the_address_of_a_release_file() {
 // ---- the deploy ----------------------------------------------------------------------------------------
 
 #[test]
-fn the_deploy_marks_the_missing_files_of_the_azctl_page_and_the_storage_pages_only() {
+fn the_deploy_marks_the_missing_files_of_the_storage_pages_and_not_those_of_a_tool_page() {
     let yml = include_str!("../../../.github/workflows/rust.yml");
     let step = yml.split("Mark the Storage Server downloads that are not published yet").nth(1).expect("the step");
     let step = &step[..step.find("- name:").unwrap()];
-    assert!(step.contains("website/storage/ctl.html website/storage/ctl/index.html"), "{step}");
+    assert!(!step.contains("website/storage/ctl"), "the page of a tool shows the file of each system and the link of its release: {step}");
+    assert!(step.contains("website/storage/docs.html website/storage/docs/index.html"), "{step}");
     assert!(step.contains("--missing-label \"Not yet available\""), "{step}");
 }
 

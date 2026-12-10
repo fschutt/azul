@@ -28,7 +28,7 @@ use serde_derive::Deserialize;
 use super::{
     app_copy,
     apps::{section, tile_html, unavailable_box_html, NOINDEX, OS_FIRST},
-    product_page::{shell_with_head, top_html},
+    product_page::{self, shell_with_head, top_html},
     site_map::SiteMap,
     storage_pages::{downloads, server},
 };
@@ -81,7 +81,21 @@ pub enum Source {
     ServerTools,
     /// The release of the Storage Server, the download `Download Azlin Control`.
     Storage,
+    /// A release the tool names itself (`release` of the tool): the files are the ones the release publishes under these names.
+    Release,
 }
+
+/// The release a tool names itself: the repository, the tag and the file that lists the SHA-256 of the others.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseData {
+    pub repo: String,
+    pub tag: String,
+    pub checksums: String,
+}
+
+/// The pictures a tool page may show small under its title, by the name of the diagram of a product page.
+pub static PREVIEWS: [&str; 1] = ["sharedot_mesh"];
 
 /// One tool, as `doc/tool_pages.toml` has it.
 #[derive(Debug, Clone, Deserialize)]
@@ -110,6 +124,12 @@ pub struct Tool {
     pub usage: String,
     /// Markdown: where the tool fits, with a link to the page of its product.
     pub fits: String,
+    /// The release of a tool with `source = "release"`.
+    #[serde(default)]
+    pub release: Option<ReleaseData>,
+    /// A diagram of the product page, shown small under the title: one of [`PREVIEWS`]. It is the same drawing, not a copy.
+    #[serde(default)]
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,10 +243,32 @@ pub fn validate(tools: &[Tool], map: &SiteMap) -> Vec<String> {
         }
         match (tool.source, tool.files.is_empty()) {
             (Source::None, false) => problems.push(format!("{what}: source `none` has no files")),
-            (Source::ServerTools | Source::Storage, true) => {
+            (Source::ServerTools | Source::Storage | Source::Release, true) => {
                 problems.push(format!("{what}: a source with a release needs the files it publishes"))
             }
             _ => {}
+        }
+        match (tool.source, &tool.release) {
+            (Source::Release, None) => problems.push(format!("{what}: source `release` needs `release` (repo, tag, checksums)")),
+            (Source::Release, Some(release)) => {
+                let one_word = |v: &str| !v.trim().is_empty() && !v.contains(char::is_whitespace) && !v.contains('/');
+                if release.repo.split('/').count() != 2 || !release.repo.split('/').all(one_word) {
+                    problems.push(format!("{what}: `release.repo` is `owner/name`"));
+                }
+                if !one_word(&release.tag) {
+                    problems.push(format!("{what}: `release.tag` is one word"));
+                }
+                if !one_word(&release.checksums) {
+                    problems.push(format!("{what}: `release.checksums` is the name of one file"));
+                }
+            }
+            (_, Some(_)) => problems.push(format!("{what}: only source `release` has a `release`")),
+            _ => {}
+        }
+        if let Some(kind) = &tool.preview {
+            if !PREVIEWS.contains(&kind.as_str()) {
+                problems.push(format!("{what}: the preview `{kind}` is none of {PREVIEWS:?}"));
+            }
         }
         let copy = [&tool.summary, &tool.install, &tool.usage, &tool.fits];
         for (part, text) in [("install", &tool.install), ("use", &tool.usage), ("fits", &tool.fits)] {
@@ -330,9 +372,15 @@ pub fn storage_release(content: &server::Content) -> Result<Release, String> {
 }
 
 /// The release a tool takes its files from.
-fn release_of(source: Source) -> Result<Option<Release>, String> {
-    match source {
+fn release_of(tool: &Tool) -> Result<Option<Release>, String> {
+    match tool.source {
         Source::None => Ok(None),
+        Source::Release => {
+            let data = tool.release.as_ref().ok_or_else(|| format!("the tool `{}` has no `release`", tool.name))?;
+            let mut files: Vec<String> = tool.files.values().cloned().collect();
+            files.push(data.checksums.clone());
+            Ok(Some(Release { repo: data.repo.clone(), tag: data.tag.clone(), checksums: data.checksums.clone(), files }))
+        }
         Source::ServerTools => server_tools_release(SERVER_BINARIES).map(Some),
         Source::Storage => {
             let content = server::Content::parse(&server::content_text())?;
@@ -387,6 +435,16 @@ fn markdown(text: &str) -> String {
     app_copy::markdown_html(&lines)
 }
 
+/// The diagram of a product page, small, in a quiet block under the title of a tool page: the drawing of the product page itself
+/// (`product_page::hero_diagram_html`), which a rule of the stylesheet scales down.
+fn preview_html(kind: &str) -> Result<String, String> {
+    let diagram = product_page::hero_diagram_html(Some(kind));
+    if diagram.is_empty() {
+        return Err(format!("the preview `{kind}` is no diagram of a product page"));
+    }
+    Ok(format!("<section class=\"pf-hero-media pf-tool-preview\">\n<div class=\"container\">\n{diagram}</div>\n</section>\n"))
+}
+
 /// The page of one tool.
 pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Result<String, String> {
     let product = map
@@ -403,6 +461,10 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
     };
     let button = "<p class=\"app-actions\"><a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a></p>\n";
     let top = top_html(&tool.name, Some(&tool.summary), button, "");
+    let preview = match &tool.preview {
+        Some(kind) => preview_html(kind)?,
+        None => String::new(),
+    };
     let body = format!(
         "<h2 id=\"downloads\">Downloads</h2>\n{}{}<div class=\"app-copy\">\n<h2>Install</h2>\n{}<h2>Use</h2>\n{}<h2>Where it fits</h2>\n{}</div>\n",
         boxes_html(tool, release)?,
@@ -415,7 +477,7 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
         &format!("{} - Azlin", tool.name),
         &product.accent,
         &lights,
-        &format!("{top}{}", section(&body)),
+        &format!("{top}{preview}{}", section(&body)),
         NOINDEX,
     ))
 }
@@ -424,7 +486,7 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
 pub fn pages(map: &SiteMap) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::new();
     for tool in embedded() {
-        let release = release_of(tool.source)?;
+        let release = release_of(&tool)?;
         out.push((tool.path.trim_matches('/').to_string(), page_html(map, &tool, release.as_ref())?));
     }
     Ok(out)

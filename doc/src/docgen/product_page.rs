@@ -655,7 +655,7 @@ pub fn sharedot_hero_svg() -> String {
 
 /// The diagram of a page, for the block under the top band. It stands on a panel in the color of the band: its words and lines are
 /// in the ink of the band.
-fn hero_diagram_html(kind: Option<&str>) -> String {
+pub fn hero_diagram_html(kind: Option<&str>) -> String {
     match kind {
         Some("sharedot_mesh") => format!(
             "<div class=\"pf-media-diagram\">\n{}</div>\n",

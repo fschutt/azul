@@ -1291,6 +1291,13 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     border-radius: var(--fl-r2);
     box-shadow: var(--fl-shadow-3);
 }
+/* A tool page shows the drawing of its product page small and quiet under its title: the same SVG, scaled by its viewBox. */
+.pf-tool-preview { padding: 32px 0 0; }
+.pf-tool-preview .pf-media-diagram {
+    max-width: 320px;
+    padding: 14px 12px;
+    box-shadow: var(--fl-shadow-2);
+}
 /* The hero picture of ShareDot Pages (docgen::sharedot_hero): text and lines in the ink of the band, so both themes follow. */
 .pages-hero-svg{display:block;width:100%;height:auto}
 .pages-hero-svg text{font-family:var(--font-sans,Georgia,serif);font-size:14.5px;fill:var(--fl-band-ink,#ECEEF4)}
