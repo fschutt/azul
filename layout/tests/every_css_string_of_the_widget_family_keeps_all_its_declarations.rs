@@ -2,8 +2,9 @@
 //!
 //! `Dom::with_css` parses its text and forgets what the parser could not read: a declaration with a value the parser does not know
 //! is DROPPED without a word, and the element is simply drawn without it. `background: currentColor` was written for the grips of
-//! the sidebar's handle, the action sheet and the preview's bottom pane (and the bottom sheet): the parser has no `currentColor` for
-//! a background, so the pills were never painted, in any surface, and no test noticed because the node existed.
+//! the sidebar's handle, the action sheet and the preview's bottom pane (and the bottom sheet): the parser had no `currentColor` for
+//! a background, so the pills were never painted, in any surface, and no test noticed because the node existed. (The parser takes
+//! `currentColor` for a background now; the positive control below uses a value it still drops.)
 //!
 //! This test reads the SOURCES of the widgets, takes every string literal that is a list of CSS declarations (its first name is a
 //! property the parser knows) and parses it the way `Dom::with_css` does (`* { text }`), asking for the parser's warnings. A
@@ -199,7 +200,7 @@ fn warnings_of(text: &str) -> Vec<String> {
 #[test]
 fn the_lint_sees_a_dropped_declaration_and_a_kept_one() {
     // the positive control: without it a lint that reads nothing would pass for ever
-    assert!(!warnings_of("width: 4px; background: currentColor; opacity: 0.5;").is_empty(), "`background: currentColor` is dropped by the parser");
+    assert!(!warnings_of("width: 4px; height: tall; opacity: 0.5;").is_empty(), "`height: tall` is dropped by the parser");
     assert!(warnings_of("width: 4px; background: system:text; opacity: 0.5;").is_empty(), "`background: system:text` parses");
     let map = get_css_key_map();
     assert!(is_a_declaration_list("width: 4px; height: 2px;", &map));
