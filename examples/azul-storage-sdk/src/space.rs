@@ -35,7 +35,8 @@ impl StorageLog {
     /// # Errors
     ///
     /// Always `Unsupported` in version 1.
-    pub fn append(&self, _line: AzString) -> Result<(), SyncError> {
+    pub fn append(&self, line: AzString) -> Result<(), SyncError> {
+        let _ = line;
         Err(SyncError::unsupported("a log"))
     }
 }
@@ -268,7 +269,7 @@ impl StorageSpace {
     /// # Errors
     ///
     /// `NotFound` for a file that is not there.
-    pub fn delete(&self, path: AzString) -> Result<(), SyncError> {
+    pub fn delete_file(&self, path: AzString) -> Result<(), SyncError> {
         let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
         if path.as_str().ends_with('/') {

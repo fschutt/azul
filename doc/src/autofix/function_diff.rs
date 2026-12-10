@@ -843,7 +843,12 @@ fn convert_return_type_for_ffi_inner(trimmed: &str, class_name: &str) -> (String
         let inner = &trimmed[7..trimmed.len() - 1]; // Remove "Result<" and ">"
                                                     // Split by comma, handling nested generics
         if let Some((ok_type, err_type)) = split_generic_args(inner) {
-            let ok_clean = normalize_type_name(&ok_type, class_name);
+            // `()` is `Void` in the C API: `Result<(), E>` is `ResultVoidE` (as `ResultVoidString`).
+            let ok_clean = if ok_type.trim() == "()" {
+                "Void".to_string()
+            } else {
+                normalize_type_name(&ok_type, class_name)
+            };
             let err_clean = normalize_type_name(&err_type, class_name);
             return (format!("Result{}{}", ok_clean, err_clean), true);
         }
@@ -3912,3 +3917,6 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+#[path = "function_diff_unit_result_test.rs"]
+mod function_diff_unit_result_test;

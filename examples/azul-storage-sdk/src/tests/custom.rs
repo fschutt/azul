@@ -348,7 +348,7 @@ fn a_space_on_a_custom_drive_does_what_a_folder_does() {
     assert_eq!(page.objects.as_ref().len(), 1, "a page is one level");
     assert_eq!(page.folders.as_ref()[0].as_str(), "notes/");
 
-    space.delete(az("c.txt")).unwrap();
+    space.delete_file(az("c.txt")).unwrap();
     assert_eq!(kind(space.get(az("c.txt"))), SyncErrorKind::NotFound, "the host's NotFound keeps its kind");
 }
 

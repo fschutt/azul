@@ -455,11 +455,8 @@ fn every_user_facing_callback_typedef_has_a_ctx_carrying_wrapper() {
 fn engine_thunk_kinds() -> BTreeSet<String> {
     let mut engine = BTreeSet::new();
     // The Sync SDK (the facade `azul-storage-sdk`) has one callback kind, the custom drive's
-    // `StorageDriveCallback`, with a thunk of its own. api.json has no class of the SDK yet
-    // (SDK-8), so this list does not read the facade crate. When api.json gets the class, add
-    // "examples/azul-storage-sdk/src" here: until you do, the check below fails and says that
-    // `StorageDriveCallback` has no `impl_managed_callback!` site.
-    for dir in ["core/src", "layout/src", "dll/src"] {
+    // `StorageDriveCallback`, with a thunk of its own in its own crate.
+    for dir in ["core/src", "layout/src", "dll/src", "examples/azul-storage-sdk/src"] {
         for entry in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)
@@ -1842,7 +1839,7 @@ fn exported_functions() -> BTreeSet<String> {
 /// `WithCtx` twins included), and the engine's own exports - the
 /// host-invoker entry points each `impl_managed_callback!` site names
 /// (`AzApp_set<X>Invoker`, `Az<X>_createFromHostHandle`) and every other
-/// `extern "C" fn Az*` in core/ and layout/.
+/// `extern "C" fn Az*` in core/, layout/ and the Sync SDK's facade.
 fn all_exports() -> BTreeSet<String> {
     let mut out = exported_functions();
     // azul.h's own static inline helpers and macros (`AzString_fromConstStr`,
@@ -1877,7 +1874,9 @@ fn all_exports() -> BTreeSet<String> {
             out.insert(ident(&line[p + "extern \"C\" fn ".len()..]));
         }
     }
-    for dir in ["core/src", "layout/src"] {
+    // The Sync SDK is a crate of its own (the facade `azul-storage-sdk`): the thunks of its
+    // custom-drive callback are exported by libazul like those of core and layout.
+    for dir in ["core/src", "layout/src", "examples/azul-storage-sdk/src"] {
         for e in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)

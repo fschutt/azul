@@ -156,10 +156,10 @@ fn put_get_head_list_and_delete_round_trip() {
     assert_eq!(page.folders.as_ref().len(), 1, "and one folder");
     assert_eq!(page.folders.as_ref()[0].as_str(), "notes/");
 
-    space.delete(az("c.txt")).unwrap();
+    space.delete_file(az("c.txt")).unwrap();
     assert_eq!(kind(space.get(az("c.txt"))), SyncErrorKind::NotFound);
-    assert_eq!(kind(space.delete(az("c.txt")).map(|()| 0)), SyncErrorKind::NotFound);
-    assert_eq!(kind(space.delete(az("notes/")).map(|()| 0)), SyncErrorKind::InvalidName, "a folder is not deleted as a file");
+    assert_eq!(kind(space.delete_file(az("c.txt")).map(|()| 0)), SyncErrorKind::NotFound);
+    assert_eq!(kind(space.delete_file(az("notes/")).map(|()| 0)), SyncErrorKind::InvalidName, "a folder is not deleted as a file");
 }
 
 #[test]

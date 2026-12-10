@@ -276,16 +276,16 @@ pub enum StoragePauseReason {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncError {
-    /// What kind of failure.
-    pub kind: SyncErrorKind,
     /// A sentence for a person.
     pub message: AzString,
-    /// The HTTP status of the service's answer. 0 when there was none.
-    pub status: u16,
     /// The service's error code. Empty when there was none.
     pub code: AzString,
+    /// What kind of failure.
+    pub kind: SyncErrorKind,
     /// Seconds the service asked to wait. 0 when it did not.
     pub retry_after_seconds: u32,
+    /// The HTTP status of the service's answer. 0 when there was none.
+    pub status: u16,
 }
 
 /// One file or folder of a space.

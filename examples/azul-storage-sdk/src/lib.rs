@@ -105,7 +105,7 @@ mod stub {
         pub fn head(&self, _path: AzString) -> Result<StorageObjectInfo, SyncError> { no_engine() }
         pub fn list(&self, _prefix: AzString) -> Result<StorageObjectInfoVec, SyncError> { no_engine() }
         pub fn list_page(&self, _prefix: AzString, _continuation: OptionString, _max_keys: u32) -> Result<StorageListPage, SyncError> { no_engine() }
-        pub fn delete(&self, _path: AzString) -> Result<(), SyncError> { no_engine() }
+        pub fn delete_file(&self, _path: AzString) -> Result<(), SyncError> { no_engine() }
         pub fn delete_folder(&self, _path: AzString) -> Result<StorageRemoveReport, SyncError> { no_engine() }
         pub fn copy(&self, _from: AzString, _to: AzString) -> Result<(), SyncError> { no_engine() }
         pub fn rename(&self, _from: AzString, _to: AzString) -> Result<(), SyncError> { no_engine() }
