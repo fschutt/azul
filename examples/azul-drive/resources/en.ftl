@@ -2716,3 +2716,22 @@ azdrive-share-unavailable = This device has no share sheet to hand the file to.
 azdrive-share-not-shown = The file could not be shared: { $why }
 azdrive-preview-cut-banner = Only the start of the file is shown
 azdrive-preview-cut-detail = This file is { $size }: its preview shows the start of it. Open the file to read all of it.
+
+## The repository's page (the forge's views of the open folder's remote)
+azdrive-forge-open = Repository
+azdrive-forge-open-tip = Show this repository's files, commits, issues, pull requests and runs, as its website shows them.
+azdrive-forge-tab = Repository
+azdrive-forge-title = { $repo } on { $host }
+azdrive-forge-accounts = Accounts
+azdrive-forge-back = Back
+azdrive-forge-reload = Reload
+azdrive-forge-close = Close
+azdrive-forge-why-no-folder = The repository's page needs a folder of this computer. Open one that was cloned from GitHub or GitLab.
+azdrive-forge-why-no-repository = This folder is not in a git repository.
+azdrive-forge-why-no-remote = This repository has no remote. Add one with "git remote add origin <address>" and it shows here.
+azdrive-forge-why-not-a-forge = The remote of this repository is not an address on a git host.
+azdrive-forge-copied = Copied.
+azdrive-forge-clone-copied = The clone address is on the clipboard: { $address }
+azdrive-forge-opened = Opened: { $address }
+azdrive-forge-open-failed = Could not open it: { $why }
+azdrive-forge-no-local-file = This clone has no file { $path }.

@@ -221,6 +221,17 @@ pub(crate) fn uses_icon_grid(s: &DriveState) -> bool {
 /// view has (the icon grid draws exactly that).
 pub(crate) fn content(s: &DriveState, app: &RefAny, size: (f32, f32)) -> Dom {
     let mut area = Dom::create_div().with_id(ids::LEAF).with_css(look::LEAF);
+    // The repository's page in front of the rows.
+    if s.forge.shown {
+        if let Some(message) = &s.message {
+            area.add_child(info_bar(message, app));
+        }
+        area.add_child(crate::forge_place::content(s, app, size));
+        return Dom::create_div()
+            .with_id(ids::CONTENT)
+            .with_css(look::PAGE)
+            .with_child(area);
+    }
     if let Some(message) = &s.message {
         area.add_child(info_bar(message, app));
     }

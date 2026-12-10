@@ -487,6 +487,10 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
 
 /// Runs `action` (or says why it cannot run).
 pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, action: Action) {
+    // The repository's page over the rows reads again on a refresh, and gives way to them for a command that works on them.
+    if crate::forge_place::before_action(info, app, s, &action) {
+        return;
+    }
     if let Some(reason) = why_not(s, &action) {
         // A key of the resources, or a ban's words as they are.
         s.warn(crate::l10n::said(&reason));
@@ -1377,6 +1381,17 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
     }
     if s.renaming.is_some() {
         return Update::DoNothing;
+    }
+    // The repository's page over the rows takes Escape (it closes) and F5 (it reads again); the keys of the rows wait,
+    // so none of them reaches rows that cannot be seen.
+    if s.forge.shown {
+        match command {
+            Command::Escape => crate::forge_place::hide(s),
+            Command::Refresh => crate::forge_place::reload(&mut info, &app, s),
+            _ => return Update::DoNothing,
+        }
+        info.prevent_default();
+        return Update::RefreshDom;
     }
     // Quick Look takes Space and Escape (it closes) and the arrows (they step through the
     // files, the preview following).

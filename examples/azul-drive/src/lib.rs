@@ -382,6 +382,10 @@ mod sync_store;
 mod git_repo;
 #[cfg(test)]
 mod git_repo_tests;
+/// The repository's page: the forge's views of the folder's remote, in the place of the rows.
+mod forge_place;
+#[cfg(test)]
+mod forge_place_tests;
 /// The command bar's shell model: what `/sh` takes, how the shell runs it.
 mod command_line;
 #[cfg(test)]
@@ -1489,6 +1493,8 @@ pub(crate) struct DriveState {
     pub(crate) access: access::Seen,
     /// The repository of the folder in view (the address row's chip) and the quick switcher.
     pub git: ui_git::GitView,
+    /// The repository's page of the open folder ([`forge_place`]).
+    pub forge: forge_place::ForgeView,
     /// The command bar at the folder view's foot: its line, history and output.
     pub command_bar: ui_command_bar::CommandBar,
     /// The unpaid and the locked Azlin drives, by their Azlin id: their stage as the last look
@@ -2633,6 +2639,8 @@ pub(crate) fn go(
     set_window_title(info, s);
     println!("AZDRIVE_PLACE {}", s.place_line());
     // The git chip of the new folder (a look on a worker thread).
+    // The repository's page gives way to the new place's rows.
+    forge_place::place_changed(s);
     ui_git::place_changed(info, app, s);
     ui_sidebar::reveal_place(info, app, s);
     if s.place == Place::ThisPc {
@@ -4654,6 +4662,7 @@ pub fn start() {
         bans: HashMap::new(),
         access: access::Seen::new(),
         git: ui_git::GitView::default(),
+        forge: forge_place::ForgeView::default(),
         command_bar: ui_command_bar::CommandBar::default(),
         archives: HashMap::new(),
         rescues: HashMap::new(),

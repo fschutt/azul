@@ -26,9 +26,9 @@ fn resources() -> Vec<(&'static str, String)> {
     Lang::ALL
         .iter()
         .map(|lang| {
-            let own = match lang {
-                Lang::En => EN,
-                Lang::De => DE,
+            let (own, forge) = match lang {
+                Lang::En => (EN, azul_forge_ui::EN),
+                Lang::De => (DE, azul_forge_ui::DE),
             };
             let kit = format!(
                 "{}\n{}\n{}",
@@ -36,7 +36,8 @@ fn resources() -> Vec<(&'static str, String)> {
                 azcloud_kit::bridge::fluent_source(*lang),
                 azcloud_kit::token::ban_fluent_source(*lang)
             );
-            (lang.tag(), format!("{own}\n{kit}"))
+            // The repository's page says its words in the forge views' own resources.
+            (lang.tag(), format!("{own}\n{kit}\n{forge}"))
         })
         .collect()
 }

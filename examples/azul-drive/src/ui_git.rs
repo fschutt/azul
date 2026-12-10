@@ -72,6 +72,9 @@ pub(crate) struct GitView {
     /// What the last finished look at `dir` found: `None` = no repository (no chip), `Err` =
     /// a repository gix could not read (a chip that says so).
     pub repo: Option<Result<RepoInfo, String>>,
+    /// The address of the repository's remote (`origin`, else the first one), read by the same look: the
+    /// repository's page ([`crate::forge_place`]) is offered where there is one.
+    pub remote_url: Option<String>,
     /// A look runs on a worker thread. Only one runs at a time; `again` asks for one more.
     pub probing: bool,
     /// Something changed while a look ran: one more look when it ends.
@@ -142,6 +145,7 @@ pub(crate) fn place_changed(info: &mut CallbackInfo, app: &RefAny, s: &mut Drive
     if !same_tree {
         s.git.repo = None;
         s.git.stamp = None;
+        s.git.remote_url = None;
     }
     s.git.dir = dir;
     if s.git.dir.is_some() {
@@ -181,6 +185,8 @@ enum GitDone {
         dir: PathBuf,
         stamp: Option<Stamp>,
         result: Result<Option<RepoInfo>, String>,
+        /// The address of the remote of the repository found.
+        remote_url: Option<String>,
         /// How long the look took.
         took: StdDuration,
     },
@@ -234,10 +240,16 @@ extern "C" fn git_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
                 Ok(Some(info)) => Some(git_repo::stamp(&info.watched_files())),
                 _ => None,
             };
+            // Git's own config file, read here and not in the window.
+            let remote_url = match &result {
+                Ok(Some(_)) => azul_forge::origin::remote_url(&dir),
+                _ => None,
+            };
             GitDone::Probed {
                 dir,
                 stamp,
                 result,
+                remote_url,
                 took,
             }
         }
@@ -278,11 +290,13 @@ extern "C" fn on_git_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             dir,
             stamp,
             result,
+            remote_url,
             took,
         } => {
             s.git.probing = false;
             if s.git.dir.as_deref() == Some(dir.as_path()) {
                 s.git.last_look = Some((std::time::Instant::now(), took));
+                s.git.remote_url = remote_url;
                 s.git.repo = match result {
                     Ok(None) => None,
                     Ok(Some(found)) => Some(Ok(found)),
