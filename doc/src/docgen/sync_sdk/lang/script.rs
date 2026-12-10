@@ -65,16 +65,16 @@ fn py_steps(c: &mut Code, steps: &[Stmt]) {
     }
 }
 
-/// Python: a failed call raises `ValueError`.
+/// Python: a failed call raises `SyncErrorException`, named after its error type.
 pub fn python(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ");
-    c.line("from azlinfs import *");
+    let mut c = Code::new("    ").wrapping(true);
+    c.line("from azul import *");
     c.blank();
     c.line("try:");
     c.indent();
     py_steps(&mut c, &case.steps);
     c.dedent();
-    c.line("except ValueError as err:");
+    c.line("except SyncErrorException as err:");
     c.indent();
     c.line("print(\"sync error:\", err)");
     c.finish()
@@ -87,14 +87,14 @@ fn rb_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => sq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("Azlinfs::{ty}::{variant}"),
+        Arg::Enum { ty, variant } => format!("Azul::{ty}::{variant}"),
     }
 }
 
 fn rb_call(call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(rb_arg).collect();
     let recv = match &call.recv {
-        Recv::Static(t) => format!("Azlinfs::{t}"),
+        Recv::Static(t) => format!("Azul::{t}"),
         Recv::Var(v) => v.clone(),
     };
     format!("{recv}.{}({})", call.method, args.join(", "))
@@ -133,8 +133,8 @@ fn rb_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// Ruby: a failed call raises.
 pub fn ruby(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("  ");
-    c.line("require 'azlinfs'");
+    let mut c = Code::new("  ").wrapping(false);
+    c.line("require 'azul'");
     c.blank();
     c.line("begin");
     c.indent();
@@ -155,24 +155,24 @@ fn lua_call(call: &Call) -> String {
     let args: Vec<String> = call
         .args
         .iter()
-        .map(|a| arg_dotted(a, sq, "azlinfs."))
+        .map(|a| arg_dotted(a, sq, "azul."))
         .collect();
     match &call.recv {
-        Recv::Static(t) => format!("azlinfs.{t}.{}({})", call.method, args.join(", ")),
+        Recv::Static(t) => format!("azul.{t}.{}({})", call.method, args.join(", ")),
         Recv::Var(v) => format!("{v}:{}({})", call.method, args.join(", ")),
     }
 }
 
-fn lua_say(parts: &[Part]) -> String {
+fn lua_say(c: &mut Code, parts: &[Part]) {
     let items: Vec<String> = parts
         .iter()
         .map(|p| match p {
             Part::Lit(t) => sq(t),
             Part::Str { var, field } => format!("{var}:get_{field}()"),
-            Part::Int { var, field } => format!("tostring({var}:get_{field}())"),
+            Part::Int { var, field } => format!("tonumber({var}:get_{field}())"),
         })
         .collect();
-    format!("print({})", items.join(" .. "))
+    c.chain("print(", &items, " .. ", false, ")");
 }
 
 fn lua_steps(c: &mut Code, steps: &[Stmt]) {
@@ -187,15 +187,15 @@ fn lua_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("end");
             }
-            Stmt::Say { parts } => c.line(&lua_say(parts)),
+            Stmt::Say { parts } => lua_say(c, parts),
         }
     }
 }
 
 /// Lua: a failed call raises an error, which `pcall` catches.
 pub fn lua(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ");
-    c.line("local azlinfs = require('azlinfs')");
+    let mut c = Code::new("    ").wrapping(false);
+    c.line("local azul = require('azul')");
     c.blank();
     c.line("local ok, err = pcall(function()");
     c.indent();
@@ -217,10 +217,10 @@ fn js_call(call: &Call) -> String {
     let args: Vec<String> = call
         .args
         .iter()
-        .map(|a| arg_dotted(a, sq, "azlinfs."))
+        .map(|a| arg_dotted(a, sq, "azul."))
         .collect();
     match &call.recv {
-        Recv::Static(t) => format!("azlinfs.{t}.{}({})", camel(&call.method), args.join(", ")),
+        Recv::Static(t) => format!("azul.{t}.{}({})", camel(&call.method), args.join(", ")),
         Recv::Var(v) => format!("{v}.{}({})", camel(&call.method), args.join(", ")),
     }
 }
@@ -258,10 +258,11 @@ fn js_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// JavaScript: a failed call throws.
 pub fn node(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ");
+    let case = &case.renamed(&camel);
+    let mut c = Code::new("    ").wrapping(true);
     c.line("'use strict';");
     c.blank();
-    c.line("const azlinfs = require('azlinfs');");
+    c.line("const azul = require('azul');");
     c.blank();
     c.line("try {");
     c.indent();

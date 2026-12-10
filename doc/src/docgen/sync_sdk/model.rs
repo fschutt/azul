@@ -198,3 +198,50 @@ pub enum VarTy {
 
 /// The variables of a use case with their types, in the order they were made.
 pub type Scope = BTreeMap<String, VarTy>;
+
+impl Case {
+    /// The same use case with every variable renamed through `f`: `phone_report` as `phoneReport`
+    /// for a language that writes its variables in camel case.
+    pub fn renamed(&self, f: &dyn Fn(&str) -> String) -> Case {
+        Case {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            text: self.text.clone(),
+            steps: rename_steps(&self.steps, f),
+        }
+    }
+}
+
+fn rename_call(call: &Call, f: &dyn Fn(&str) -> String) -> Call {
+    let mut call = call.clone();
+    if let Recv::Var(v) = &call.recv {
+        call.recv = Recv::Var(f(v));
+    }
+    call
+}
+
+fn rename_steps(steps: &[Stmt], f: &dyn Fn(&str) -> String) -> Vec<Stmt> {
+    steps
+        .iter()
+        .map(|s| match s {
+            Stmt::Let { var, call } => Stmt::Let { var: f(var), call: rename_call(call, f) },
+            Stmt::Do { call } => Stmt::Do { call: rename_call(call, f) },
+            Stmt::Each { item, list, elem, body } => Stmt::Each {
+                item: f(item),
+                list: f(list),
+                elem: elem.clone(),
+                body: rename_steps(body, f),
+            },
+            Stmt::Say { parts } => Stmt::Say {
+                parts: parts
+                    .iter()
+                    .map(|p| match p {
+                        Part::Lit(t) => Part::Lit(t.clone()),
+                        Part::Str { var, field } => Part::Str { var: f(var), field: field.clone() },
+                        Part::Int { var, field } => Part::Int { var: f(var), field: field.clone() },
+                    })
+                    .collect(),
+            },
+        })
+        .collect()
+}

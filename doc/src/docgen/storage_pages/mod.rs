@@ -111,8 +111,8 @@ pub fn sdk_features(snippets: &Snippets, examples: &[Example], tabs: &str) -> Ve
 }
 
 /// The page of the Sync SDK: the blocks that say what it is (`features`, from
-/// `doc/product_pages.toml`), then the use cases. The use cases that have a real example
-/// (`sdk::real_examples`) show it with the tabs of all languages. The others are words alone.
+/// `doc/product_pages.toml`), then the use cases. Every use case has an example
+/// (`sdk::real_examples`) and shows it with the tabs of all languages.
 #[cfg(test)]
 pub fn sdk_page(
     product: &Product,

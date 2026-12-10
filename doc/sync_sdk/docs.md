@@ -66,7 +66,7 @@ Only modified chunks are uploaded when a file changes, and other devices downloa
 - Identical chunks in the same space are stored only once.
 - Uploads run in parallel and resume after interruption.
 
-Your app gets an event when a local file changes and when a change arrives from another device. Your app picks the spaces it wants events for.
+Your app gets an event when a sync pass plans its work, when it starts and when it ends.
 
 Sync works both ways. When two devices modify the same file offline, the saved version keeps its filename and the other becomes a conflict copy named with the device name and date.
 

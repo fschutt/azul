@@ -1,4 +1,4 @@
-import Azlinfs
+import Azul
 
 do {
     let client = try SyncClient.connect("storage.azlin.io", login: "demo-0000-0000")
@@ -9,8 +9,8 @@ do {
     let report = try folder.syncNow()
     print("sent \(report.filesUp) files")
     let phone = try space.addSyncFolder("/home/user/Phone", path: "notes", mode: .twoWay)
-    let phone_report = try phone.syncNow()
-    print("received \(phone_report.filesDown) files, \(phone_report.bytesDown) bytes")
+    let phoneReport = try phone.syncNow()
+    print("received \(phoneReport.filesDown) files, \(phoneReport.bytesDown) bytes")
 } catch {
     print("sync error: \(error)")
 }

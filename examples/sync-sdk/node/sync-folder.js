@@ -1,18 +1,18 @@
 'use strict';
 
-const azlinfs = require('azlinfs');
+const azul = require('azul');
 
 try {
-    const client = azlinfs.SyncClient.connect('storage.azlin.io', 'demo-0000-0000');
+    const client = azul.SyncClient.connect('storage.azlin.io', 'demo-0000-0000');
     const space = client.openSpace('notes');
-    const folder = space.addSyncFolder('/home/user/Notes', 'notes', azlinfs.SyncMode.TwoWay);
+    const folder = space.addSyncFolder('/home/user/Notes', 'notes', azul.SyncMode.TwoWay);
     const status = folder.status();
     console.log(`waiting: ${status.pending}, conflicts: ${status.conflicts}`);
     const report = folder.syncNow();
     console.log(`sent ${report.filesUp} files`);
-    const phone = space.addSyncFolder('/home/user/Phone', 'notes', azlinfs.SyncMode.TwoWay);
-    const phone_report = phone.syncNow();
-    console.log(`received ${phone_report.filesDown} files, ${phone_report.bytesDown} bytes`);
+    const phone = space.addSyncFolder('/home/user/Phone', 'notes', azul.SyncMode.TwoWay);
+    const phoneReport = phone.syncNow();
+    console.log(`received ${phoneReport.filesDown} files, ${phoneReport.bytesDown} bytes`);
 } catch (err) {
     console.error('sync error:', err.message);
 }

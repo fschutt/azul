@@ -26,7 +26,7 @@
 const service = "storage.azlin.io"
 const demo_login = "demo-0000-0000"
 
-# The first use case is the one with a real program (see REAL_CASE in storage_pages/sdk.rs). The other use cases show their words and no code box, until they have a program.
+# Every use case has a program in every language, and every program runs against the SDK. A call that answers Unsupported in version 1 (grant, open_log, versions, links) is not in any use case.
 usecase sync-folder
 title Sync user folders across devices
 text Keep a local folder synced both ways across desktops and phones.
@@ -55,12 +55,11 @@ end
 
 usecase estimate-sync
 title Preview what a sync will transfer
-text Plan a sync and read the file and byte counts before transferring anything.
+text Plan a sync and read how many files it looked at before transferring anything.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("notes")
 let plan = space.estimate("/home/user/Notes", "notes", SyncMode.TwoWay)
-say "would send " plan.files_up " files, " plan.bytes_up " bytes"
-say "would receive " plan.files_down " files, " plan.bytes_down " bytes"
+say "looked at " plan.scanned " files"
 end
 
 usecase resolve-conflict
@@ -106,8 +105,9 @@ text Read synced files back from storage and count the copies that did not match
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("notes")
 let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
+let report = folder.sync_now()
 let check = folder.verify()
-say "checked " check.checked " files"
+say "sent " report.files_up " files, checked " check.checked " files"
 end
 
 usecase backup-dump
@@ -185,40 +185,13 @@ let gone = space.delete_folder("tmp/")
 say "removed " gone.removed " files"
 end
 
-usecase restore-file
-title Recover a file from version history
-text Restore a deleted or overwritten file to its state at an earlier point in time.
-let client = SyncClient.connect(service, demo_login)
-let space = client.open_space("documents")
-let restored = space.restore_as_of("reports/q3.pdf", 1796371200)
-say "restored " restored.path ", " restored.size " bytes"
-end
-
-usecase share-link
-title Create read-only download links
-text Create a link to share one file for download without exposing anything else in the space.
-let client = SyncClient.connect(service, demo_login)
-let space = client.open_space("photos")
-let link = space.create_link("trip/beach.jpg", StorageLinkAccess.ReadOnly)
-say "share this link: " link.url
-end
-
 usecase customer-space
 title Isolate storage per customer
-text Give each customer a separate space and restrict an app's access to that space alone.
+text Make one space for each customer and put the customer's files in it.
 let client = SyncClient.connect(service, demo_login)
 let space = client.create_space("customer-4711")
-space.grant("app-billing", StorageSpaceRole.Writer)
-end
-
-usecase service-logs
-title Append service audit logs
-text Write application events to an ordered log that stays durable across restarts and machines.
-let client = SyncClient.connect(service, demo_login)
-let space = client.open_space("service-logs")
-let journal = space.open_log("web")
-journal.append("user 42 signed in")
-journal.append("user 42 signed out")
+let stored = space.put_file("/var/exports/report.csv", "reports/report.csv")
+say "stored " stored.path " for customer-4711"
 end
 
 usecase account-usage
@@ -227,4 +200,34 @@ text Read the bytes an account has used and the quota it has.
 let client = SyncClient.connect(service, demo_login)
 let info = client.info()
 say info.name " uses " info.bytes_used " of " info.bytes_quota " bytes"
+end
+
+usecase pause-resume
+title Pause a sync and continue it later
+text Hold a running sync back, then let it go on where it stopped.
+let client = SyncClient.connect(service, demo_login)
+let space = client.open_space("notes")
+let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
+folder.start()
+folder.pause()
+let status = folder.status()
+say "waiting: " status.pending " files"
+folder.resume()
+folder.stop()
+end
+
+usecase delete-file
+title Delete one stored file
+text Remove a file from a space and leave the rest as it is.
+let client = SyncClient.connect(service, demo_login)
+let space = client.open_space("exports")
+space.delete_file("2025/report.csv")
+end
+
+usecase create-folder
+title Make a folder in a space
+text Create an empty folder at a path of a space.
+let client = SyncClient.connect(service, demo_login)
+let space = client.open_space("exports")
+space.create_folder("2027/")
 end

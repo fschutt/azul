@@ -1,21 +1,27 @@
 const std = @import("std");
-const azlinfs = @import("azlinfs.zig");
+const azul = @import("azul.zig");
 
 fn run() !void {
-    var client = try azlinfs.SyncClient.connect("storage.azlin.io", "demo-0000-0000");
+    var client = try azul.SyncClient.connect("storage.azlin.io", "demo-0000-0000");
     defer client.deinit();
     var space = try client.openSpace("notes");
     defer space.deinit();
-    var folder = try space.addSyncFolder("/home/user/Notes", "notes", azlinfs.SyncMode.TwoWay);
+    var folder = try space.addSyncFolder("/home/user/Notes", "notes", azul.SyncMode.TwoWay);
     defer folder.deinit();
     const status = folder.status();
-    std.debug.print("waiting: {d}, conflicts: {d}\n", .{ status.getPending(), status.getConflicts() });
+    std.debug.print(
+        "waiting: {d}, conflicts: {d}\n",
+        .{ status.getPending(), status.getConflicts() }
+    );
     const report = try folder.syncNow();
     std.debug.print("sent {d} files\n", .{ report.getFilesUp() });
-    var phone = try space.addSyncFolder("/home/user/Phone", "notes", azlinfs.SyncMode.TwoWay);
+    var phone = try space.addSyncFolder("/home/user/Phone", "notes", azul.SyncMode.TwoWay);
     defer phone.deinit();
-    const phone_report = try phone.syncNow();
-    std.debug.print("received {d} files, {d} bytes\n", .{ phone_report.getFilesDown(), phone_report.getBytesDown() });
+    const phoneReport = try phone.syncNow();
+    std.debug.print(
+        "received {d} files, {d} bytes\n",
+        .{ phoneReport.getFilesDown(), phoneReport.getBytesDown() }
+    );
 }
 
 pub fn main() void {

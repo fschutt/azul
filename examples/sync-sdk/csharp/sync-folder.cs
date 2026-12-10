@@ -1,5 +1,5 @@
 using System;
-using Azlinfs;
+using Azul;
 
 try
 {
@@ -11,8 +11,8 @@ try
     var report = folder.SyncNow();
     Console.WriteLine($"sent {report.FilesUp} files");
     using var phone = space.AddSyncFolder("/home/user/Phone", "notes", SyncMode.TwoWay);
-    var phone_report = phone.SyncNow();
-    Console.WriteLine($"received {phone_report.FilesDown} files, {phone_report.BytesDown} bytes");
+    var phoneReport = phone.SyncNow();
+    Console.WriteLine($"received {phoneReport.FilesDown} files, {phoneReport.BytesDown} bytes");
 }
 catch (Exception err)
 {

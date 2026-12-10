@@ -48,6 +48,28 @@ pub fn embedded() -> Result<Snippets, String> {
     )
 }
 
+/// Writes every program of every language to `dir/<language>/<use case>.<extension>`, for the
+/// checks that build them (`doc/sync_sdk/check_sdk_snippets.py`, `doc/sync_sdk/check_examples.py`).
+/// The dashes of a use case id become underscores: a file name must be a module name in some
+/// languages. Returns the number of files.
+pub fn write_all(snippets: &Snippets, dir: &std::path::Path) -> Result<usize, String> {
+    let mut written = 0;
+    for (lang, ext, programs) in &snippets.rows {
+        let folder = dir.join(lang);
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        for (case, program) in snippets.cases.iter().zip(programs) {
+            let file = folder.join(format!("{}.{ext}", case.id.replace('-', "_")));
+            std::fs::write(&file, program).map_err(|e| format!("{}: {e}", file.display()))?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "beauty_test.rs"]
+mod beauty_test;

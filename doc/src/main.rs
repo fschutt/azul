@@ -2110,6 +2110,19 @@ fn main() -> anyhow::Result<()> {
             println!("[widget-snippets] {written} snippets in {}", out.display());
             return Ok(());
         }
+        ["sdk-snippets", dir] => {
+            // `sdk-snippets <dir>`: the program of every use case of the Sync SDK page in every
+            // language, one file each, for doc/sync_sdk/check_sdk_snippets.py.
+            let out = match &start_dir {
+                Some(start) => start.join(dir),
+                None => PathBuf::from(dir),
+            };
+            let snippets = docgen::sync_sdk::embedded().map_err(|e| anyhow::anyhow!("sdk-snippets: {e}"))?;
+            let written = docgen::sync_sdk::write_all(&snippets, &out)
+                .map_err(|e| anyhow::anyhow!("sdk-snippets: {e}"))?;
+            println!("[sdk-snippets] {written} programs in {}", out.display());
+            return Ok(());
+        }
         ["deploy"]
         | ["deploy", ..]
         | ["fast-deploy-with-reftests"]

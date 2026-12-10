@@ -1,4 +1,4 @@
-import azlinfs;
+import azul;
 import std.stdio : stderr, writeln;
 
 void main()
@@ -13,8 +13,8 @@ void main()
         auto report = folder.syncNow();
         writeln("sent ", report.filesUp, " files");
         auto phone = space.addSyncFolder("/home/user/Phone", "notes", SyncMode.twoWay);
-        auto phone_report = phone.syncNow();
-        writeln("received ", phone_report.filesDown, " files, ", phone_report.bytesDown, " bytes");
+        auto phoneReport = phone.syncNow();
+        writeln("received ", phoneReport.filesDown, " files, ", phoneReport.bytesDown, " bytes");
     }
     catch (Exception err)
     {

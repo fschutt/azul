@@ -212,14 +212,7 @@ fn the_examples_can_be_written_to_a_folder() {
     let Ok(target) = std::env::var("SYNC_SDK_DUMP") else {
         return;
     };
-    let snippets = embedded().unwrap();
-    for (id, ext, programs) in &snippets.rows {
-        let dir = PathBuf::from(&target).join(id);
-        std::fs::create_dir_all(&dir).unwrap();
-        for (case, text) in snippets.cases.iter().zip(programs) {
-            std::fs::write(dir.join(format!("{}.{ext}", case.id.replace('-', "_"))), text).unwrap();
-        }
-    }
+    write_all(&embedded().unwrap(), &PathBuf::from(&target)).unwrap();
 }
 
 // ---- the second version of the API and of the use cases --------------------------------------
@@ -344,7 +337,6 @@ fn the_calls_of_the_api_are_calls_of_the_facade_crate() {
         ("StorageSpace", &["space.rs"]),
         ("SyncFolder", &["folder.rs"]),
         ("StorageCancel", &["cancel.rs"]),
-        ("StorageLog", &["space.rs"]),
     ];
     let glue = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dll/src/unified/storage.rs")).unwrap();
     for class in api.classes.iter().filter(|c| !c.methods.is_empty()) {
@@ -359,4 +351,15 @@ fn the_calls_of_the_api_are_calls_of_the_facade_crate() {
             assert!(found, "{}.{} is not a function of the facade", class.name, m.name);
         }
     }
+}
+
+#[test]
+fn write_all_writes_a_file_for_each_language_and_use_case() {
+    let s = embedded().unwrap();
+    let dir = scratch("write-all");
+    let n = write_all(&s, &dir).unwrap();
+    assert_eq!(n, s.cases.len() * lang::LANGS.len());
+    let (lang, ext, programs) = &s.rows[0];
+    let file = dir.join(lang).join(format!("{}.{ext}", s.cases[0].id.replace('-', "_")));
+    assert_eq!(std::fs::read_to_string(file).unwrap(), programs[0]);
 }
