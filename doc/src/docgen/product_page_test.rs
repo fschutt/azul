@@ -836,8 +836,10 @@ fn the_session_of_the_hero_and_of_every_feature_of_wasm_ci_has_a_panel_for_each_
     let data = data_of("ci");
     let html = written("ci");
     let commands = |lines: &[String]| lines.iter().filter(|l| l.starts_with("$ ")).count();
-    let hero = hero_of(&html);
-    assert_eq!(hero.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal), "{hero}");
+    // the session of the hero stands in the first block under the band, one panel for each command
+    let media = media_block_of(&html);
+    assert_eq!(media.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal), "{media}");
+    assert!(!hero_of(&html).contains("code-panel"), "the band has the picture, no panel");
     let features: usize = data.features.iter().map(|f| commands(&f.terminal)).sum();
     assert_eq!(html.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal) + features);
     assert_eq!(html.matches("<div class=\"term-stack\">").count(), 1 + data.features.len());

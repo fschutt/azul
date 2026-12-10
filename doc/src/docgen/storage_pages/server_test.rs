@@ -9,7 +9,6 @@ fn manifest_dir() -> std::path::PathBuf {
 const MIN: &str = r#"
 [hero]
 text = "One sentence. Two sentences."
-picture = "p"
 docs_label = "Documentation"
 
 [[picture]]
@@ -77,9 +76,9 @@ fn the_text_under_the_title_is_a_few_plain_sentences() {
 }
 
 #[test]
-fn a_picture_beside_the_text_that_is_not_listed_is_refused() {
-    let text = MIN.replace("picture = \"p\"\ndocs_label", "picture = \"z\"\ndocs_label");
-    assert!(refused(&text).contains("no picture `z`"));
+fn the_hero_has_no_picture_of_its_own_because_the_picture_of_the_screenshot_job_stands_there() {
+    let text = MIN.replace("docs_label", "picture = \"p\"\ndocs_label");
+    assert!(refused(&text).contains("unknown field `picture`"), "{}", refused(&text));
 }
 
 #[test]
