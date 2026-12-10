@@ -3,9 +3,9 @@
 
 use azlin_merkle::{empty_root, MemStore, Tree};
 use azlin_tlog::{
-    sign_checkpoint, AddRequest, Checkpoint, Hash, KeyName, LogKey, Note, NumberError, Origin,
-    Policy, RequestError, SigKind, Span, TreeSize, Witness, WitnessError, WitnessRefusal,
-    MAX_ORIGINS, MAX_PROOF_LINES, MAX_REQUEST_BYTES,
+    max_request_bytes, sign_checkpoint, AddRequest, Checkpoint, Hash, KeyName, LogKey, Note,
+    NumberError, Origin, Policy, RequestError, SigKind, Span, TreeSize, Witness, WitnessError,
+    WitnessRefusal, MAX_ORIGINS, MAX_PROOF_LINES,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 
@@ -589,7 +589,7 @@ fn t20_the_add_request_wire_form_is_strict() {
     bad_utf8[2] = 0xFF;
     assert_eq!(AddRequest::parse(&bad_utf8), Err(RequestError::NotUtf8));
     assert_eq!(
-        AddRequest::parse(&vec![b'a'; MAX_REQUEST_BYTES + 1]),
+        AddRequest::parse(&vec![b'a'; max_request_bytes() + 1]),
         Err(RequestError::TooLarge)
     );
     // the constructor holds the proof limit too
@@ -639,7 +639,7 @@ fn t20_a_witness_is_bounded_and_configured_once_per_log() {
     weak.verifier.public = {
         let mut identity = [0u8; 32];
         identity[0] = 1;
-        identity
+        identity.to_vec()
     };
     assert_eq!(
         Witness::new(cosigner(), vec![weak]).err(),

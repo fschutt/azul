@@ -9,8 +9,8 @@
 //! [`MAX_EXTENSION_BYTES`] bytes and without a control character (T7), and the tree size: a checkpoint never
 //! names more than [`MAX_LEAVES`] leaves (2^32, the limit of `azlin-merkle`'s tree, where the proofs have at
 //! most 33 hashes; the coordinator's note on the Merkle drift rows X-DELTA-W1S45B-4 and -6). The log signs
-//! the text with an Ed25519 signature of type `0x01` ([`sign_checkpoint`]); a witness cosigns the same
-//! text.
+//! the text with an Ed25519 signature of type `0x01` or a signature set of a strong type
+//! ([`sign_checkpoint`]); a witness cosigns the same text.
 //!
 //! Seam: first callers are `log::Log::checkpoint` (S45-INT-1: AzCtl signs after each release),
 //! `policy::Policy::check` and `bundle::verify_bundle` (S45-INT-2, S45-INT-3).
@@ -214,7 +214,8 @@ impl Checkpoint {
     }
 }
 
-/// Signs a checkpoint as the log: one signature line of type `0x01` over the checkpoint text (T1, T4). The
+/// Signs a checkpoint as the log: one signature line of the signer's type (`0x01`, or a strong log type) over
+/// the checkpoint text (T1, T4). The
 /// result is a note with the log's signature only; witnesses add theirs ([`Note::with_sig`]).
 ///
 /// Seam: first caller is `log::Log::checkpoint` for AzCtl's release flow (S45-INT-1), which holds the log
@@ -222,6 +223,6 @@ impl Checkpoint {
 pub fn sign_checkpoint(cp: &Checkpoint, signer: &dyn NoteSigner) -> Result<Note, NoteError> {
     let text = cp.text();
     let signature = signer.sign_text(text.as_bytes()).map_err(NoteError::Sign)?;
-    let sig = NoteSig::raw(signer.name().clone(), signer.key_hash(), signature.to_vec());
+    let sig = NoteSig::new(signer.name().clone(), signer.key_hash(), signature)?;
     Note::new(text, vec![sig])
 }
