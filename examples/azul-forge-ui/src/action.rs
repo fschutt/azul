@@ -98,6 +98,9 @@ pub enum Action {
     MoreRuns,
     /// The form for a new issue or pull request.
     NewItem,
+    /// Fetch the head of a pull request (its number) into the folder and switch to it. The app does
+    /// it; the place only says it was asked for.
+    Checkout(u64),
     /// The text of a field after a key press. The handler keeps it in the app's state and does
     /// not ask for a new window (that would reset the field). A token is a [`Secret`].
     Typed(Field, Secret),

@@ -548,3 +548,32 @@ fn a_named_change_takes_the_typed_name_and_keeps_it_when_the_host_refuses() {
     assert_eq!((place.name.as_str(), place.page.name.as_str()), ("ui", "ui"));
     assert_eq!(place.comment, "", "the comment is not touched");
 }
+
+#[test]
+fn a_pull_request_is_checked_out_by_the_app_and_only_where_the_folder_is_on_this_computer() {
+    let doors = Doors::new();
+    let env = env("checkout", &doors);
+    let mut place = opened_place(&env);
+    let step = place.act(Action::Tab(RepoTab::Pulls), &env, NOW);
+    assert!(settle(&mut place, step));
+    let number = place.items.items[0].number;
+    let step = place.act(Action::OpenItem(number), &env, NOW);
+    assert!(settle(&mut place, step));
+    assert_eq!(place.screen, Screen::Pull(number));
+    assert!(!place.page.offers.checkout, "no folder, no button");
+    let step = place.act(Action::Checkout(number), &env, NOW);
+    assert!(step.outward.is_none() && !step.redraw && step.job.is_none());
+
+    place.set_local(true);
+    assert!(place.page.offers.checkout, "the open page has the button at once");
+    let step = place.act(Action::Checkout(number), &env, NOW);
+    assert_eq!(step.outward, Some(Action::Checkout(number)));
+    let step = place.act(Action::Checkout(number + 1), &env, NOW);
+    assert!(step.outward.is_none(), "another number is not the open page's");
+
+    // Read again, the page keeps the button, and the kind of the host is known.
+    let step = place.reload(&env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(place.page.offers.checkout);
+    assert!(place.forge.is_some());
+}

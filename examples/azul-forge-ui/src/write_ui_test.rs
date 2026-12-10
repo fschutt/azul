@@ -393,3 +393,30 @@ fn which_operations_take_the_typed_name() {
         assert!(!op.is_named(), "{op:?}");
     }
 }
+
+#[test]
+fn the_checkout_needs_no_sign_in_and_no_host_flag() {
+    let only = Offers { checkout: true, ..Offers::default() };
+    assert!(only.any());
+    assert!(!Offers::of(ForgeKind::Github, &live(), true).checkout, "the place sets it from its folder");
+}
+
+#[test]
+fn the_boxes_of_the_item_page_build_only_for_a_page_that_offers_something() {
+    let _words = crate::l10n::in_english();
+    let app = RefAny::new(0_u8);
+    let bound = Bound::new(&app, |_, _, _| Update::DoNothing);
+    let (mut p, api) = provider();
+    push(&api, 200, &item(12));
+    push(&api, 200, "[]");
+    let mut view = load_page(&mut p, &request(ItemKind::Issue, 12, WriteOp::Comment, "").page);
+    assert!(view.item.is_some(), "{:?}", view.error);
+    assert!(edit_dom(&view, &bound).is_none() && write_dom(&view, &bound).is_none(), "no flags, no boxes");
+    view.offers = Offers::of(ForgeKind::Github, &live(), true);
+    assert!(edit_dom(&view, &bound).is_some());
+    assert!(write_dom(&view, &bound).is_some());
+    view.offers = Offers { checkout: true, ..Offers::default() };
+    assert!(edit_dom(&view, &bound).is_none());
+    assert!(write_dom(&view, &bound).is_none(), "an issue is not checked out");
+}
+
