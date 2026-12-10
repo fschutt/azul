@@ -26,7 +26,6 @@
 
 enum SyncErrorKind InvalidName NotFound InvalidRange Denied Locked KeyRefused Service Transport Io Protocol Unsupported InvalidConfig Conflict Corrupt Cancelled LimitExceeded SignInAgain Other
 enum StorageLinkAccess ReadOnly ReadWrite
-enum StorageSpaceRole Reader Writer Admin
 enum SyncMode TwoWay UploadOnly
 enum SyncFolderState Idle Syncing Paused Stopped NeedsAttention
 enum SyncResolution KeepMine TakeTheirs KeepBoth
@@ -157,9 +156,6 @@ class StorageCancel
   method cancel() -> unit
   method is_cancelled() -> bool
 
-class StorageLog
-  method append(line: string) -> unit!
-
 class SyncFolder
   method status() -> SyncStatus
   method sync_now() -> StorageSyncReport!
@@ -203,9 +199,6 @@ class StorageSpace
   method create_link(path: string, access: StorageLinkAccess) -> StorageLink!
   method links() -> list StorageLink!
   method revoke_link(id: string) -> unit!
-  method open_log(name: string) -> StorageLog!
-  method grant(principal: string, role: StorageSpaceRole) -> unit!
-  method revoke(principal: string) -> unit!
   method add_sync_folder(local_path: string, path: string, mode: SyncMode) -> SyncFolder!
   method add_sync_folder_with(local_path: string, path: string, mode: SyncMode, config: StorageSyncConfig) -> SyncFolder!
   method estimate(local_path: string, path: string, mode: SyncMode) -> StorageSyncReport!

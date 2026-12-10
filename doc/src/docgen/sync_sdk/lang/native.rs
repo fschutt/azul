@@ -538,24 +538,93 @@ fn ml_say_typed(api: &Api, c: &mut Code, parts: &[Part], types: &[(String, Strin
     c.dedent();
 }
 
+/// The words of an OCaml application: split at the blanks outside of brackets and strings.
+fn ml_words(expr: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    for ch in expr.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if ch == ' ' && depth == 0 && !quoted {
+            words.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(ch);
+        }
+    }
+    words.push(cur);
+    words
+}
+
+/// `head = expr in`. A line that is too wide becomes `head =`, the application below it with its
+/// arguments filled line by line, and `in` on a line of its own.
+fn ml_bind(c: &mut Code, head: &str, expr: &str) {
+    let one = format!("{head} = {expr} in");
+    if c.fits(&one) {
+        c.line(&one);
+        return;
+    }
+    c.line(&format!("{head} ="));
+    c.indent();
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for w in ml_words(expr) {
+        let pad = if lines.is_empty() { "" } else { "  " };
+        let joined = if cur.is_empty() { w.clone() } else { format!("{cur} {w}") };
+        if cur.is_empty() || c.fits(&format!("{pad}{joined}")) {
+            cur = joined;
+        } else {
+            lines.push(std::mem::replace(&mut cur, w));
+        }
+    }
+    lines.push(cur);
+    for (i, l) in lines.iter().enumerate() {
+        if i == 1 {
+            c.indent();
+        }
+        c.line(l);
+    }
+    if lines.len() > 1 {
+        c.dedent();
+    }
+    c.dedent();
+    c.line("in");
+}
+
 fn ml_steps(api: &Api, c: &mut Code, steps: &[Stmt], types: &[(String, String)]) {
     for s in steps {
         match s {
             Stmt::Let { var, call } if call.fallible => {
-                c.line(&format!("let* {var} = {} in", ml_call(call)));
+                ml_bind(c, &format!("let* {var}"), &ml_call(call));
             }
-            Stmt::Let { var, call } => c.line(&format!("let {var} = {} in", ml_call(call))),
-            Stmt::Do { call } if call.fallible => {
-                c.line(&format!("let* () = {} in", ml_call(call)));
-            }
+            Stmt::Let { var, call } => ml_bind(c, &format!("let {var}"), &ml_call(call)),
+            Stmt::Do { call } if call.fallible => ml_bind(c, "let* ()", &ml_call(call)),
             Stmt::Do { call } => c.line(&format!("{};", ml_call(call))),
             Stmt::Each { item, list, elem, body } => {
+                // `to_list` clones the items out of the Vec as raw structures; the record of each
+                // is what the getters take.
+                let make = format!("Azul.make_{}", snake(elem));
+                let items = format!("List.map {make} (Azul.{elem}Vec.to_list {list})");
+                if c.fits(&format!("let {list} = {items} in")) {
+                    c.line(&format!("let {list} = {items} in"));
+                } else {
+                    c.line(&format!("let {list} ="));
+                    c.indent();
+                    c.line(&items);
+                    c.dedent();
+                    c.line("in");
+                }
                 c.line(&format!("List.iter (fun {item} ->"));
                 c.indent();
                 ml_steps(api, c, body, types);
                 c.line("()");
                 c.dedent();
-                c.line(&format!(") (Azul.{elem}Vec.to_list {list});"));
+                c.line(&format!(") {list};"));
             }
             Stmt::Say { parts } => ml_say_typed(api, c, parts, types),
         }
@@ -991,13 +1060,20 @@ fn f_arg(a: &Arg) -> String {
     }
 }
 
+/// A call: a method is type-bound to its value, a function of a class is a procedure of the module.
+/// A call that gives nothing back is a subroutine.
 fn f_call(call: &Call) -> String {
-    let mut args: Vec<String> = Vec::new();
-    if let Recv::Var(v) = &call.recv {
-        args.push(v.clone());
-    }
-    args.extend(call.args.iter().map(f_arg));
-    format!("{}_{}({})", snake(&call.class), call.method, args.join(", "))
+    let args: Vec<String> = call.args.iter().map(f_arg).collect();
+    let name = match &call.recv {
+        Recv::Static(_) => format!("{}_{}", snake(&call.class), call.method),
+        Recv::Var(v) => format!("{v}%{}", call.method),
+    };
+    format!("{name}({})", args.join(", "))
+}
+
+/// The wrapper type of a class: `sync_client_t`.
+fn f_type(class: &str) -> String {
+    format!("type({}_t)", snake(class))
 }
 
 fn f_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usize) {
@@ -1011,9 +1087,9 @@ fn f_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usize)
                         format!("type(AzResult{ok}SyncError), target"),
                     ));
                 }
-                out.push((var.clone(), format!("type(Az{ok})")));
+                out.push((var.clone(), f_type(&ok)));
             }
-            Stmt::Do { .. } => {
+            Stmt::Do { call } if call.fallible => {
                 *counter += 1;
                 out.push((
                     format!("r{counter}"),
@@ -1021,9 +1097,10 @@ fn f_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usize)
                 ));
                 out.push(("err".to_string(), "type(AzSyncError)".to_string()));
             }
+            Stmt::Do { .. } => {}
             Stmt::Each { item, elem, body, .. } => {
                 out.push(("i".to_string(), "integer".to_string()));
-                out.push((item.clone(), format!("type(Az{elem})")));
+                out.push((item.clone(), f_type(elem)));
                 f_decls(body, out, counter);
             }
             Stmt::Say { .. } => {}
@@ -1037,12 +1114,12 @@ fn f_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize) {
             Stmt::Let { var, call } if call.fallible => {
                 c.line(&format!("{var}_r = {}", f_call(call)));
                 c.line(&format!(
-                    "if (.not. azul_try_get_ok({var}_r, {var})) error stop {}",
+                    "if (.not. azul_try_get_ok({var}_r, {var}%raw)) error stop {}",
                     f_str(&format!("{} failed", call.method))
                 ));
             }
             Stmt::Let { var, call } => c.line(&format!("{var} = {}", f_call(call))),
-            Stmt::Do { call } => {
+            Stmt::Do { call } if call.fallible => {
                 *counter += 1;
                 let r = format!("r{counter}");
                 c.line(&format!("{r} = {}", f_call(call)));
@@ -1051,10 +1128,11 @@ fn f_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize) {
                     f_str(&format!("{} failed", call.method))
                 ));
             }
+            Stmt::Do { call } => c.line(&format!("call {}", f_call(call))),
             Stmt::Each { item, list, body, .. } => {
-                c.line(&format!("do i = 0, azul_vec_len({list}) - 1"));
+                c.line(&format!("do i = 0, azul_vec_len({list}%raw) - 1"));
                 c.indent();
-                c.line(&format!("{item} = azul_vec_get({list}, i)"));
+                c.line(&format!("{item}%raw = azul_vec_get({list}%raw, i)"));
                 f_steps(c, body, counter);
                 c.dedent();
                 c.line("end do");
@@ -1070,11 +1148,11 @@ fn f_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize) {
                         }
                         Part::Str { var, field } => {
                             fmt.push("A".to_string());
-                            args.push(format!("azul_string_value({var}%{field})"));
+                            args.push(format!("{var}%get_{field}()"));
                         }
                         Part::Int { var, field } => {
                             fmt.push("I0".to_string());
-                            args.push(format!("{var}%{field}"));
+                            args.push(format!("{var}%get_{field}()"));
                         }
                     }
                 }

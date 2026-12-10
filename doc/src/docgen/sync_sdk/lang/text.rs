@@ -75,7 +75,8 @@ impl Code {
 
     /// True when `text` fits on one line at the current indent.
     pub fn fits(&self, text: &str) -> bool {
-        self.level * self.unit.chars().count() + text.chars().count() <= WIDTH
+        let unit: usize = self.unit.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum();
+        self.level * unit + text.chars().count() <= WIDTH
     }
 
     /// A call `head(args)tail`. When it does not fit, every argument gets a line of its own.
@@ -107,9 +108,16 @@ impl Code {
         let op = sep.trim();
         let mut lines: Vec<String> = Vec::new();
         let mut cur = format!("{head}{}", parts.first().map_or("", |p| p.as_str()));
-        for p in parts.iter().skip(1) {
+        for (i, p) in parts.iter().enumerate().skip(1) {
             let joined = format!("{cur}{sep}{p}");
-            if self.fits(&joined) {
+            let end = if i + 1 == parts.len() {
+                tail.to_string()
+            } else if lead {
+                String::new()
+            } else {
+                format!(" {op}")
+            };
+            if self.fits(&format!("{joined}{end}")) {
                 cur = joined;
             } else if lead {
                 lines.push(cur);
