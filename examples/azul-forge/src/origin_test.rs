@@ -14,6 +14,17 @@ fn the_url_of_origin_is_read_from_a_config() {
 }
 
 #[test]
+fn the_remote_comes_with_its_name_for_a_fetch() {
+    assert_eq!(
+        remote_in(CONFIG),
+        Some((String::from("origin"), String::from("git@github.com:acme/widgets.git")))
+    );
+    let config = "[remote \"fork\"]\n\turl = https://example.org/me/repo\n";
+    assert_eq!(remote_in(config), Some((String::from("fork"), String::from("https://example.org/me/repo"))));
+    assert_eq!(remote_in("[core]\n\tbare = false\n"), None);
+}
+
+#[test]
 fn a_config_without_origin_gives_the_first_remote() {
     let config = "[remote \"fork\"]\n\turl = https://example.org/me/repo\n[remote \"other\"]\n\turl = https://example.org/x/y\n";
     assert_eq!(url_in(config).as_deref(), Some("https://example.org/me/repo"));
