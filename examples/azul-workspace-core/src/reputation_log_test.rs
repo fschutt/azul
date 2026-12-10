@@ -15,7 +15,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 
 /// The log of a server, one line per entry. `{T}` is where the time of the line goes.
-static REAL_LINES: [&str; 17] = [
+static REAL_LINES: [&str; 16] = [
     // delivered: the next server took the message
     "{T} INFO Message delivered (delivery.delivered) queueId = 345162112036765696, queueName = \"remote\", from = \"relay@example.test\", size = 114, total = 1, hostname = \"127.0.0.1\", to = \"friend@outside.invalid\", code = 250, details = \"queued\", elapsed = 0ms",
     "{T} INFO Message delivered (delivery.delivered) queueId = 345162202239470080, queueName = \"remote\", from = \"relay@example.test\", size = 114, total = 1, hostname = \"127.0.0.1\", to = \"friend@outside.invalid\", code = 250, details = \"queued\", elapsed = 0ms",
