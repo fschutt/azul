@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::custody::Custody;
+use crate::shares::OfficerSecrets;
 use crate::testkit::{Rig, TestRng};
 use azul_crypto::kem::kem_keygen;
 use azul_crypto::registry::{SUITE_HYBRID_768, SUITE_STRONG_1024};
@@ -109,4 +110,65 @@ fn a_new_key_below_suite_3_is_refused() {
     damaged.bytes.pop();
     let task = Task::Recover { member_id: rig.member_id.clone(), wrap: rig.wrap.clone(), new_key: damaged };
     assert!(RecoveryRequest::new(rig.escrow.id(), 1, "T", task).is_err());
+}
+
+fn handover(first_stream: u64) -> Handover {
+    let bundles = (0..3)
+        .map(|i| OfficerSecrets::generate(&[SUITE_STRONG_1024], SUITE_STRONG_1024, &mut TestRng::new(first_stream + i)).unwrap().0)
+        .collect();
+    Handover::new(Custody::member(2, 3).unwrap(), bundles).unwrap()
+}
+
+fn member_wraps(rig: &Rig) -> Vec<MemberWrap> {
+    vec![MemberWrap { member_id: rig.member_id.clone(), wrap: rig.wrap.clone() }]
+}
+
+#[test]
+fn a_reshare_request_binds_the_handover_and_is_not_a_rotation() {
+    let rig = rig();
+    let make = |handover: Handover| RecoveryRequest::new(rig.escrow.id(), 1, "T", Task::Reshare { handover }).unwrap();
+    let one = make(handover(900));
+    assert_eq!(one.task().name(), "reshare");
+    assert_eq!(one.id(), make(handover(900)).id(), "the same officers give the same id");
+    assert_ne!(one.id(), make(handover(910)).id(), "other officers");
+    let rotation = RecoveryRequest::new(rig.escrow.id(), 1, "T", Task::Rotate { handover: handover(900), wraps: Vec::new() }).unwrap();
+    assert_eq!(rotation.task().name(), "rotate");
+    assert_ne!(one.id(), rotation.id());
+}
+
+#[test]
+fn a_rotate_request_binds_every_wrap_and_their_order() {
+    let rig = rig();
+    let bob = MemberWrap { member_id: b"member-bob".to_vec(), wrap: rig.wrap.clone() };
+    let make = |wraps: Vec<MemberWrap>| RecoveryRequest::new(rig.escrow.id(), 1, "T", Task::Rotate { handover: handover(900), wraps }).unwrap().id();
+    let one = make(member_wraps(&rig));
+    assert_eq!(one, make(member_wraps(&rig)));
+    let mut two = member_wraps(&rig);
+    two.push(bob.clone());
+    assert_ne!(one, make(two.clone()), "one more wrap");
+    two.reverse();
+    assert_ne!(make(two.clone()), make(vec![two[1].clone(), two[0].clone()]), "the order");
+    let mut damaged = member_wraps(&rig);
+    let last = damaged[0].wrap.len() - 1;
+    damaged[0].wrap[last] ^= 1;
+    assert_ne!(one, make(damaged), "the bytes of a wrap");
+    let mut renamed = member_wraps(&rig);
+    renamed[0].member_id = b"member-eve".to_vec();
+    assert_ne!(one, make(renamed), "the member of a wrap");
+}
+
+#[test]
+fn a_rotate_request_checks_each_wrap_and_the_count() {
+    let rig = rig();
+    let make = |wraps: Vec<MemberWrap>| RecoveryRequest::new(rig.escrow.id(), 1, "T", Task::Rotate { handover: handover(900), wraps });
+    let no_member = vec![MemberWrap { member_id: Vec::new(), wrap: rig.wrap.clone() }];
+    assert_eq!(make(no_member), Err(EscrowError::Malformed("escrow-member-id")));
+    let no_envelope = vec![MemberWrap { member_id: rig.member_id.clone(), wrap: vec![0; 10] }];
+    assert!(make(no_envelope).unwrap_err().crypto().is_some());
+    let huge = vec![MemberWrap { member_id: rig.member_id.clone(), wrap: vec![0; MAX_WRAP + 1] }];
+    let error = make(huge).unwrap_err();
+    assert_eq!(error.crypto(), Some(&CryptoError::TooLarge { what: "escrow-wrap", len: MAX_WRAP + 1, max: MAX_WRAP }));
+    let many: Vec<MemberWrap> = (0..=MAX_ROTATION_WRAPS).map(|_| MemberWrap { member_id: Vec::new(), wrap: Vec::new() }).collect();
+    let error = make(many).unwrap_err();
+    assert_eq!(error.crypto(), Some(&CryptoError::TooLarge { what: "escrow-rotation-wraps", len: MAX_ROTATION_WRAPS + 1, max: MAX_ROTATION_WRAPS }));
 }

@@ -12,6 +12,7 @@
 //! | releases | the officer's side: check the report, seal the share to the session key, sign | [`release`] |
 //! | audit | the signed record of a recovery and the log it goes to before the key leaves | [`audit`] |
 //! | wipe | what the agent wiped: each buffer, its length, whether every byte is zero | [`wipe`] |
+//! | reshare, rotation | the same seed split again; a new seed and key with every wrap moved | [`rotate`] |
 //! | the agent | the trait [`agent::KeyAgent`] and the software double [`agent::SoftAgent`] | [`agent`] |
 //!
 //! Everything cryptographic goes through `azul-crypto`: key pairs by `kem_keygen_from_seed`, seals by
@@ -33,6 +34,7 @@ pub mod error;
 pub mod key;
 pub mod release;
 pub mod request;
+pub mod rotate;
 pub mod shares;
 pub mod wipe;
 pub mod wrap;
@@ -41,6 +43,8 @@ pub mod wrap;
 mod limits_test;
 #[cfg(test)]
 mod owner_root_test;
+#[cfg(test)]
+mod tasks_test;
 #[cfg(test)]
 mod testkit;
 
@@ -52,6 +56,7 @@ pub use error::EscrowError;
 pub use key::{derive_escrow_key, EscrowKey, MasterSeed};
 pub use release::{release_seed_share, release_share, ReportCheck, ShareRelease};
 pub use request::{RecoveryRequest, Task};
+pub use rotate::{reshare, rotate, Handover, MemberWrap, Reshared, RetiringKey, Rotated, INITIAL_GENERATION};
 pub use shares::{join_and_check, join_seed, open_share, seal_share, split_seed, OfficerBundle, OfficerSecrets, SealedShare, SeedShare};
 pub use wipe::{WipeReport, WipedBuffer};
 pub use wrap::{open_wrap, wrap_member_key};
