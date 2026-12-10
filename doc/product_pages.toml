@@ -123,7 +123,7 @@ intro = "Add encrypted backups and multi-device file sync to your app from one C
 
 [[page]]
 product = "pages"
-intro = "Put static files or a client-side WebAssembly app in AzDrive to go live, with no server running your code or ours."
+intro = "Put static files or a client-side WebAssembly app in AzDrive to go live, with no server running your code."
 hero_diagram = "sharedot_mesh"
 
 [[page.button]]

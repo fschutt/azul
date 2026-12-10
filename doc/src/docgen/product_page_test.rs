@@ -710,7 +710,7 @@ fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
 /// The words are the owner's: the old blocks called "What <product> is" have moved into the band at
 /// the top, unchanged.
 const WASM_CI_IS: &str = "Build and test on the servers, desktops, and phones you already own, with cloud runners only as overflow.";
-const SHAREDOT_PAGES_IS: &str = "Put static files or a client-side WebAssembly app in AzDrive to go live, with no server running your code or ours.";
+const SHAREDOT_PAGES_IS: &str = "Put static files or a client-side WebAssembly app in AzDrive to go live, with no server running your code.";
 
 /// The band at the top of a page: from the title to the end of the hero section.
 fn hero_of(html: &str) -> &str {
@@ -1144,12 +1144,13 @@ fn what_a_sharedot_page_is_is_said_from_the_users_side_under_the_headline() {
     assert!(hero.contains(&format!("<p class=\"hero-subtitle\">{SHAREDOT_PAGES_IS}</p>")), "{hero}");
     assert!(hero.find("</h1>").unwrap() < hero.find("hero-subtitle").unwrap(), "under the headline");
     assert_eq!(html.matches(SHAREDOT_PAGES_IS).count(), 1, "once, in the hero");
+    assert!(!html.contains("or ours"), "the owner took `or ours` out of the sentence");
     // The page says plainly what "serverless" means here: static files and client-side WebAssembly, and no
-    // server that runs the code of the user or ours.
+    // server that runs the code of the user.
     for inside in ["zip", "small app. It is"] {
         assert!(!SHAREDOT_PAGES_IS.contains(inside), "`{inside}` is how it is made, not what the user does");
     }
-    assert!(SHAREDOT_PAGES_IS.contains("in AzDrive") && SHAREDOT_PAGES_IS.contains("client-side WebAssembly") && SHAREDOT_PAGES_IS.contains("no server running your code or ours"));
+    assert!(SHAREDOT_PAGES_IS.contains("in AzDrive") && SHAREDOT_PAGES_IS.contains("client-side WebAssembly") && SHAREDOT_PAGES_IS.contains("no server running your code"));
 }
 
 #[test]
