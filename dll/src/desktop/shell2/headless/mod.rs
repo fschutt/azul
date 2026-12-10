@@ -1158,8 +1158,8 @@ impl HeadlessWindow {
         }
         self.pending_window_creates.extend(opened_by_children);
         self.close_owned_by(&closed);
-        // The pictures of this turn, deepest window first: a window nested in a popup is in the
-        // picture of the popup before the picture of the popup is in this window's.
+        // The pictures of this turn, deepest window first. A window nested in a popup is in the
+        // picture of the popup before that picture is in the picture of this window.
         for child in self.children.iter_mut().rev() {
             child.refresh_surface_pictures();
         }
@@ -1184,12 +1184,12 @@ impl HeadlessWindow {
         self.wake();
     }
 
-    /// The pictures of the surfaces of the transient windows this window holds open, as their popups
-    /// published them, for the screenshot of this window
-    /// (`common::transient::collect_pictures`). A popup that holds windows open itself (a list that
-    /// hangs off a sheet) hands what it collected on to the window it hangs from.
+    /// The pictures of the surfaces of the transient windows this window holds open, for the
+    /// screenshot of this window (`common::transient::collect_pictures`). Their popups published them.
+    /// A popup that holds windows open itself hands what it collected on to the window it hangs from.
+    /// An example is a list that hangs off a sheet.
     ///
-    /// Only a window a script can ask about does it: it costs a copy of every popup frame.
+    /// Only a window a script can ask about does it. It costs a copy of every popup frame.
     #[cfg(all(
         feature = "cpurender",
         any(feature = "debug-server", feature = "e2e-scripting")
@@ -1643,8 +1643,8 @@ impl HeadlessWindow {
                 ) {
                     debug_server::e2e_set_presented_frame(lw, frame);
                 }
-                // A popup is a window of its own, and the frame of its parent does not hold it: the
-                // parent's screenshot paints this frame over its page
+                // A popup is a window of its own, and the frame of its parent does not hold it.
+                // The screenshot of the parent paints this frame over its page
                 // (`common::transient::collect_pictures`).
                 if let Some(frame) = self.cpu_backend.last_frame.as_ref() {
                     let state = self.common.current_window_state();
@@ -12675,9 +12675,9 @@ mod tests {
     // whatever exit they take (`tests/a_popup_that_opens_after_the_first_layout_is_laid_out.rs`, E78).
     mod a_popup_that_opens_after_the_first_layout_is_laid_out;
 
-    // A popup is in the picture of the window that opened it: the screenshot of a desktop window with a sheet open holds the
-    // sheet, a list that hangs off the sheet too, and not the sheet that closed
-    // (`tests/a_popup_is_in_the_picture_of_its_window.rs`).
+    // A popup is in the picture of the window that opened it. The screenshot of a desktop window holds the sheet that is
+    // open, and a list that hangs off the sheet, and it holds the sheet at the density of the window. It does not hold a
+    // sheet that closed (`tests/a_popup_is_in_the_picture_of_its_window.rs`).
     #[cfg(all(
         feature = "cpurender",
         any(feature = "debug-server", feature = "e2e-scripting")

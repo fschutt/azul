@@ -931,10 +931,10 @@ pub struct TransientWindowManager {
     /// The overlay the USER closed last (an outside press, Escape, its close box): where the focus
     /// that is still inside it, hidden now, is owed back to the opener from.
     dismissed_overlay: Option<NodeId>,
-    /// The last frame of each surface of a window the shell has no screen to capture, in the order the
-    /// app opened them ([`Self::set_surface_pictures`]).
+    /// The last frame of each surface, for a shell that has no screen to capture. They are in the
+    /// order the app opened the windows ([`Self::set_surface_pictures`]).
     surface_pictures: Vec<crate::transient_surface::SurfacePicture>,
-    /// The last [`Self::set_surface_pictures`] was offered more than it keeps, and said so.
+    /// The last [`Self::set_surface_pictures`] was offered more than it keeps. It said so.
     surface_pictures_cut: bool,
 }
 
@@ -1057,9 +1057,9 @@ impl TransientWindowManager {
     }
 
     /// The shell gives the pixels each open surface showed in its last frame
-    /// ([`crate::transient_surface`]), in the order the app opened the windows: what a screenshot of
-    /// this window paints over the page. Replaces the ones given before. A window keeps
-    /// [`crate::transient_surface::MAX_SURFACE_PICTURES`] of them, the first ones, and says so once.
+    /// ([`crate::transient_surface`]), in the order the app opened the windows. A screenshot of this
+    /// window paints them over the page. They replace the ones given before. A window keeps the first
+    /// [`crate::transient_surface::MAX_SURFACE_PICTURES`] of them and says so once.
     pub fn set_surface_pictures(
         &mut self,
         mut pictures: Vec<crate::transient_surface::SurfacePicture>,
@@ -1074,13 +1074,13 @@ impl TransientWindowManager {
         self.surface_pictures = pictures;
     }
 
-    /// What the shell gave ([`Self::set_surface_pictures`]).
+    /// What the shell gave last ([`Self::set_surface_pictures`]).
     #[must_use]
     pub fn surface_pictures(&self) -> &[crate::transient_surface::SurfacePicture] {
         &self.surface_pictures
     }
 
-    /// The pictures of the surfaces that are still open: a window that closed since the shell gave its
+    /// The pictures of the surfaces that are still open. A window that closed since the shell gave its
     /// picture is not in a screenshot.
     pub fn shown_surface_pictures(
         &self,

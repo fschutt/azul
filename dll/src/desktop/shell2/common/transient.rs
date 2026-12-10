@@ -97,11 +97,11 @@ pub struct TransientWindowData {
     /// Popup -> parent: threads started in this popup (`CallbackInfo::add_thread`) that belong to
     /// the owner and must outlive the popup ([`post_owner_thread`], [`SyncOutcome::threads`]).
     pub owner_threads: Vec<(ThreadId, Thread)>,
-    /// Popup -> parent: the last frame this popup painted, for a screenshot of the parent
+    /// Popup to parent: the last frame this popup painted, for a screenshot of the parent
     /// ([`publish_frame`]). Only a window a script can ask about publishes it.
     pub frame: Option<SurfacePicture>,
-    /// Popup -> parent: the pictures of the windows this popup holds open, as the popup collected them
-    /// ([`publish_nested`]). They stand in the popup's own coordinates.
+    /// Popup to parent: the pictures of the windows this popup holds open ([`publish_nested`]).
+    /// They stand in the coordinates of the popup.
     pub nested: Vec<SurfacePicture>,
 }
 
@@ -1238,10 +1238,10 @@ fn take_owner_threads(mailbox: &RefAny) -> Vec<(ThreadId, Thread)> {
     taken
 }
 
-/// Popup side: the frame this popup just painted (`width` x `height` device pixels, premultiplied
-/// RGBA), for the screenshot of the window it hangs from. On a desktop a popup is a window of its own
-/// and the frame of its parent does not hold it ([`azul_layout::transient_surface`]). A window that
-/// is no popup, and a frame that is empty or over the cap of a surface, publish nothing.
+/// Popup side: the frame this popup just painted, for the screenshot of the window it hangs from.
+/// It is `width` x `height` device pixels, premultiplied RGBA. On a desktop a popup is a window of its
+/// own, and the frame of its parent does not hold it ([`azul_layout::transient_surface`]). Nothing is
+/// published by a window that is no popup, or by a frame that is empty or over the cap of a surface.
 pub fn publish_frame(state: &FullWindowState, width: u32, height: u32, rgba: Arc<Vec<u8>>) {
     let Some(mailbox) = mailbox_of(state) else {
         return;
@@ -1262,8 +1262,8 @@ pub fn publish_frame(state: &FullWindowState, width: u32, height: u32, rgba: Arc
     }
 }
 
-/// Popup side: the pictures of the windows this popup holds open (a list that hangs off a sheet), in
-/// the popup's own coordinates, for the screenshot of the window it hangs from.
+/// Popup side: the pictures of the windows this popup holds open, for the screenshot of the window it
+/// hangs from. An example is a list that hangs off a sheet. They stand in the coordinates of the popup.
 pub fn publish_nested(state: &FullWindowState, nested: &[SurfacePicture]) {
     if let Some(mailbox) = mailbox_of(state) {
         write(&mailbox, |d| d.nested = nested.to_vec());
@@ -1271,9 +1271,9 @@ pub fn publish_nested(state: &FullWindowState, nested: &[SurfacePicture]) {
 }
 
 /// Parent side: the pictures of the surfaces of the windows `lw` holds open, as their popups
-/// published them, in the order the app opened the windows. A popup's own frame comes first, then the
-/// windows it holds open. They stand in `lw`'s coordinates, and the window's screenshot paints them
-/// over its page ([`azul_layout::callbacks::CallbackInfo::render_screenshot`]).
+/// published them. They are in the order the app opened the windows. The frame of a popup comes
+/// first, then the windows it holds open. They stand in the coordinates of `lw`. The screenshot of the
+/// window paints them over its page ([`azul_layout::callbacks::CallbackInfo::render_screenshot`]).
 pub fn collect_pictures(lw: &mut LayoutWindow) {
     let mut pictures = Vec::new();
     for w in lw.transient_windows.open_windows() {
