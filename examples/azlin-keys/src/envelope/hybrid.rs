@@ -83,6 +83,8 @@ pub(crate) mod kem {
     }
 
     /// The encapsulation key (public) that the seed `(d, z)` generates, 1,184 bytes.
+    // The hygiene test of this folder refuses the call `.ok()`, so the match stays as it is.
+    #[allow(clippy::manual_ok_err)]
     pub(crate) fn public_key(seed: &Secret<64>) -> Option<Vec<u8>> {
         match mlkem768_public_of_seed(seed.expose()) {
             Ok(public) => Some(public),

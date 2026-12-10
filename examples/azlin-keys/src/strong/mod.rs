@@ -50,12 +50,14 @@ use crate::envelope::{open as open_classic, Ctx, CtxKind, Envelope, OpenError, R
 use crate::error::{DirectoryError, EntropyError};
 use crate::ids::{DeviceId, Epoch, SpaceId};
 use crate::member::{KeyBundle, KeyError, LinkFault};
+use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
 use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
 use crate::space::{check_link_pair, dedup_is_consistent, SpaceKey, CHAIN_MAX};
 
 pub mod hierarchy;
+pub mod recovery;
 
 /// The suite of the strong lane: P-384 and ML-KEM-1024 to seal, Ed25519 and ML-DSA-87 to sign.
 ///
@@ -111,6 +113,9 @@ pub enum StrongError {
         /// What is wrong with it.
         fault: LinkFault,
     },
+    /// The recovery code or a share of it refused: a bad text, a split that cannot be made, a
+    /// share that does not fit the others.
+    Code(RecoveryError),
     /// A chain link of this epoch did not open, and why.
     ChainOpen {
         /// The epoch of the link (the older one).
@@ -132,6 +137,7 @@ impl fmt::Display for StrongError {
             StrongError::Classic(e) => write!(f, "the old envelope did not open: {e}"),
             StrongError::Key(e) => write!(f, "{e}"),
             StrongError::ChainLink { epoch, fault } => write!(f, "the chain link of epoch {}: {fault}", epoch.get()),
+            StrongError::Code(e) => write!(f, "{e}"),
             StrongError::ChainOpen { epoch, because } => write!(f, "the chain link of epoch {} did not open: {because}", epoch.get()),
         }
     }
@@ -652,6 +658,20 @@ pub fn open_with(
     dir: &dyn StrongDirectory,
     at: VerifyAt,
 ) -> Result<Zeroizing<Vec<u8>>, StrongError> {
+    verify_envelope(policy, envelope, expect, dir, at)?;
+    seal::open(policy, kem, expect.as_str().as_bytes(), &envelope.sealed).map_err(StrongError::Crypto)
+}
+
+/// The checks of [`open_with`] that need no secret: the context, the header of the sealed body,
+/// the signer's keys and the signature set. A caller that has to pay for its KEM key (a key made
+/// from a password) runs these first.
+fn verify_envelope(
+    policy: &Policy,
+    envelope: &StrongEnvelope,
+    expect: &Ctx,
+    dir: &dyn StrongDirectory,
+    at: VerifyAt,
+) -> Result<(), StrongError> {
     if envelope.ctx != *expect {
         return Err(StrongError::CtxMismatch);
     }
@@ -659,10 +679,9 @@ pub fn open_with(
     let verify_keys = dir.verify_keys(&envelope.signer, at).map_err(StrongError::Directory)?;
     let message = signed_message(&envelope.signer, &envelope.ctx, &envelope.sealed);
     match sig::verify(policy, &verify_keys, STRONG_ENVELOPE_DOMAIN, &message, &envelope.sigs) {
-        Verdict::Verified(_) => {}
-        Verdict::Unverified(failure) => return Err(StrongError::Unverified(failure.reason)),
+        Verdict::Verified(_) => Ok(()),
+        Verdict::Unverified(failure) => Err(StrongError::Unverified(failure.reason)),
     }
-    seal::open(policy, kem, expect.as_str().as_bytes(), &envelope.sealed).map_err(StrongError::Crypto)
 }
 
 /// The old envelope an upgrade reads: an envelope of algorithm 1 or 2, the recipient secret that
@@ -835,3 +854,11 @@ mod strong_test;
 #[cfg(test)]
 #[path = "hierarchy_test.rs"]
 mod hierarchy_test;
+
+#[cfg(test)]
+#[path = "guard_test.rs"]
+mod guard_test;
+
+#[cfg(test)]
+#[path = "recovery_test.rs"]
+mod recovery_test;

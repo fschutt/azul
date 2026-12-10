@@ -68,7 +68,13 @@ pub fn password_cost_for(policy: &Policy, device: DeviceMemory) -> Result<KdfCos
     Ok(KdfCost { memory_kib, passes: COST_PHONE.passes, lanes: COST_PHONE.lanes })
 }
 
-fn check_cost(policy: &Policy, cost: &KdfCost) -> Result<(), CryptoError> {
+/// Checks `cost` against the caps of the policy: lanes, passes and memory. A caller that takes
+/// [`KdfMemory`] itself runs this first, so that no memory is taken for a cost over the caps.
+///
+/// # Errors
+///
+/// `CostOutOfRange` for the first value that is out of range.
+pub fn check_cost(policy: &Policy, cost: &KdfCost) -> Result<(), CryptoError> {
     let l = &policy.limits;
     let check = |what: &'static str, value: u32, min: u32, max: u32| {
         if value < min || value > max {
