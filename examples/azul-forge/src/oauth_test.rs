@@ -631,3 +631,26 @@ fn a_rejected_access_token_stores_nothing_and_a_pasted_method_is_not_an_oauth_me
     ));
     assert_eq!(http.calls().len(), calls, "nothing was sent");
 }
+
+#[test]
+fn a_github_app_asks_for_no_scopes_and_everything_else_as_before() {
+    assert_eq!(scopes_for_client(ForgeKind::Github, true, ClientKind::GithubApp), "");
+    assert_eq!(scopes_for_client(ForgeKind::Github, false, ClientKind::OAuthApp), "repo read:org");
+    assert_eq!(scopes_for_client(ForgeKind::Gitlab, false, ClientKind::GithubApp), "read_api read_user read_repository");
+    assert_eq!(ClientKind::default(), ClientKind::OAuthApp);
+}
+
+#[test]
+fn a_device_start_with_no_scope_sends_no_scope_field() {
+    let http = ScriptedHttp::new();
+    http.push(Ok(http_reply(
+        200,
+        &[],
+        r#"{"device_code":"dc","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#,
+    )));
+    let ep = endpoints(ForgeKind::Github, "github.com").expect("endpoints");
+    device_start(&http, &ep, "Iv1.abc", scopes_for_client(ForgeKind::Github, false, ClientKind::GithubApp), 0).expect("code");
+    let body = String::from_utf8_lossy(&http.calls()[0].body).to_string();
+    assert!(!body.contains("scope"), "{body}");
+    assert!(body.contains("client_id=Iv1.abc"), "{body}");
+}

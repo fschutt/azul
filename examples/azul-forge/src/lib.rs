@@ -94,6 +94,7 @@ pub mod http;
 pub mod identities;
 pub mod limits;
 pub mod local;
+pub mod local_history;
 pub mod link;
 pub mod mapping;
 pub mod migrate;

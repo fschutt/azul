@@ -23,7 +23,7 @@ use crate::model::ForgeKind;
 const MAX_GIT_STDOUT: usize = 1024 * 1024;
 /// A fetch of a big repository takes its time.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
-const QUICK_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const QUICK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A clone and the way to run git in it.
 pub struct Local<'a> {
@@ -87,7 +87,7 @@ impl Local<'_> {
     }
 
     /// Runs git and returns what it did; only a git that could not run is an error here.
-    fn raw(&self, args: &[&str], timeout: Duration) -> Result<CliOutput, ForgeError> {
+    pub(crate) fn raw(&self, args: &[&str], timeout: Duration) -> Result<CliOutput, ForgeError> {
         self.spawner.run(&self.job(args, timeout)).map_err(|e| match e {
             SpawnError::NotFound => ForgeError::Transport(String::from("git is not installed or not on the path")),
             SpawnError::Cancelled => ForgeError::Transport(String::from("cancelled")),
@@ -96,7 +96,7 @@ impl Local<'_> {
     }
 
     /// Runs git; a non-zero exit is an error carrying git's first line.
-    fn run(&self, args: &[&str], timeout: Duration) -> Result<String, ForgeError> {
+    pub(crate) fn run(&self, args: &[&str], timeout: Duration) -> Result<String, ForgeError> {
         let out = self.raw(args, timeout)?;
         if out.timed_out {
             return Err(ForgeError::Transport(String::from("git took too long")));
