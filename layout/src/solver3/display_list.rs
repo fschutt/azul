@@ -8308,12 +8308,30 @@ where
         let node_rect = self.get_paint_rect(context.node_index).unwrap_or_default();
         let node_pos = node_rect.origin;
         let node_size = node_rect.size;
+        // A sticky box carries the translation its scroller's offset of THIS pass puts on it. The
+        // sticky channel of the cache holds the one of the pass before, until the pass is over and
+        // the channel has been written for the boxes it placed: a list built from it showed the
+        // value of the old place on the new one, and differed from the list of the same layout
+        // built afterwards (`StickyConstraint::transform_at`).
+        let sticky_now = self
+            .positioned_tree
+            .tree
+            .warm(LayoutNodeId::new(context.node_index))
+            .and_then(|warm| warm.sticky.as_deref())
+            .map(|sticky| {
+                let offset = sticky
+                    .scroller
+                    .and_then(|scroller| self.scroll_offsets.get(&scroller))
+                    .map_or_default(|position| position.children_rect.origin);
+                sticky.transform_at(offset)
+            });
         let has_reference_frame = node.dom_node_id.and_then(|dom_id| {
             self.gpu_value_cache.and_then(|cache| {
-                cache.reference_frame_at(
+                cache.reference_frame_with_sticky(
                     self.ctx.styled_dom,
                     dom_id,
                     (node_size.width, node_size.height),
+                    sticky_now,
                 )
             })
         });

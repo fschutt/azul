@@ -1082,9 +1082,7 @@ fn update_sticky_transform(
         .scroller
         .and_then(|scroller| scroll_manager.get_current_offset(dom_id, scroller))
         .unwrap_or_default();
-    let now = sticky.shift_at(offset);
-    let transform =
-        ComputedTransform3D::new_translation(now.x - sticky.baked.x, now.y - sticky.baked.y, 0.0);
+    let transform = sticky.transform_at(offset);
     match gpu_cache.set_transform_value(TransformChannel::Sticky, node_id, transform) {
         Some(old) if old == transform => {}
         Some(old) => changes

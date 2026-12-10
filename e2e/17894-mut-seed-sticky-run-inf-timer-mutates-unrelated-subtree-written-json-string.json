@@ -2,7 +2,7 @@
   "_source_hash": "0a9409ee3db239e3",
   "_source": "[mut/seed/sticky] with a sticky header above a scrolling body mounted, run a wheel scroll (with delta_y = -inf) of its scroll container while a timer mutates an unrelated subtree on every frame; HOSTILE VALUE: the wheel delta_y, which the original line left at an ordinary value, is -inf (written as the JSON string \"-inf\", which the harness reads as that float); put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "wheel_neg_inf_delta_survives_sticky_header_timer_0a9409ee",
-  "description": "Wheel a sticky-header scroll container with delta_y = -inf while a timer mutates an unrelated subtree each frame; the engine may refuse or clamp it but must not panic, and the window must still work afterwards. [pending 2026-12-09, E157: aborts the run: the process aborts in the gate build: AZ_PATCH_VERIFY (layout/src/window.rs:5587) finds the patched display list different from the wholesale build in 1 item. T]",
+  "description": "Wheel a sticky-header scroll container with delta_y = -inf while a timer mutates an unrelated subtree each frame; the engine may refuse or clamp it but must not panic, and the window must still work afterwards.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -147,6 +147,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "pending": "the process aborts in the gate build: AZ_PATCH_VERIFY (layout/src/window.rs:5587) finds the patched display list different from the wholesale build in 1 item. The reference frame of the sticky header #hdr has the transform y=170 patched and 0 wholesale after an infinite wheel delta and a timer tick. The patch path takes the scroll offset as the physics left it, the wholesale build the clamped one (E157)"
+  ]
 }

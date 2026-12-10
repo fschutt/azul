@@ -2327,6 +2327,27 @@ impl StickyConstraint {
     }
 }
 
+impl StickyConstraint {
+    /// The translation a scroll since the layout pass puts on the box: from where the pass placed
+    /// it ([`Self::baked`]) to where it sticks with its scroller at `offset`. The identity while
+    /// the scroller stands where the pass found it.
+    ///
+    /// The ONE definition of the value of the sticky channel of the GPU value cache. The channel is
+    /// written from it per frame (`GpuStateManager::refresh_scroll_driven_transforms`) and the
+    /// display list of a layout pass is built from it with the offsets of that pass, because the
+    /// channel still holds the value of the pass before when the list is built. The two lists a
+    /// patch is compared with then carry the same value.
+    #[must_use]
+    pub fn transform_at(&self, offset: LogicalPosition) -> azul_core::transform::ComputedTransform3D {
+        let now = self.shift_at(offset);
+        azul_core::transform::ComputedTransform3D::new_translation(
+            now.x - self.baked.x,
+            now.y - self.baked.y,
+            0.0,
+        )
+    }
+}
+
 /// Adjusts positions of sticky-positioned elements based on scroll offset.
 ///
 /// Sticky positioning works like relative positioning, but the element's position
