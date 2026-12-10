@@ -1,0 +1,24 @@
+azlin-sim-seed v1
+name: canary-restore-then-hostile
+stage: 1
+seed: 0x00000000d15ec7ed
+config: profile=calm scheme=fake accounts=1 members=2 devices=1 spaces=1 steps=1
+invariant: inv_restore_heals_every_device
+expect: pass
+note: hostile records, heads and entries before and after a restore are refused
+steps: 15
+append dev=0x00 chain=0x00 payload=0x0001 salt=0x9e3779b1
+append dev=0x01 chain=0x00 payload=0x0002 salt=0x3c6ef362
+quiesce salt=0xdaa66d13
+offsite salt=0x78dde6c4
+append dev=0x00 chain=0x00 payload=0x0003 salt=0x17156075
+append dev=0x01 chain=0x00 payload=0x0004 salt=0xb54cda26
+quiesce salt=0x538453d7
+attack kind=group-alone-restore dev=0x00 chain=0x00 salt=0xf1bbcd88
+attack kind=restore-without-signature dev=0x01 chain=0x00 salt=0x8ff34739
+disaster copy=0x00 sig=map announce=1 salt=0x2e2ac0ea
+quiesce salt=0xcc623a9b
+attack kind=replay-old-restore dev=0x00 chain=0x00 salt=0x6a99b44c
+attack kind=lost-timeline-head dev=0x01 chain=0x00 salt=0x08d12dfd
+attack kind=old-epoch-entry dev=0x00 chain=0x00 salt=0xa708a7ae
+quiesce salt=0x4540215f
