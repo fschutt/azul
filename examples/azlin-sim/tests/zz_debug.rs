@@ -1,0 +1,64 @@
+//! Temporary debug runs (not for landing).
+use azlin_sim::step::Step;
+use azlin_sim::{directed_named, run_directed, Scenario, Stage, Verdict};
+
+fn replay(seed: u64, lines: &[&str]) {
+    let steps: Vec<Step> = lines
+        .iter()
+        .map(|l| Step::parse(l).unwrap_or_else(|e| panic!("{l}: {e:?}")))
+        .collect();
+    let outcome = Scenario::standard(seed, Stage::S1).replay(&steps);
+    match &outcome.verdict {
+        Verdict::Red(f) => eprintln!("DBG seed{seed} red {} at {}: {}", f.invariant.name(), f.at_step, f.message),
+        Verdict::Green => eprintln!("DBG seed{seed} green"),
+    }
+}
+
+#[test]
+fn zz_late_record() {
+    let d = directed_named("restore_late_record_keeps_progress").expect("directed");
+    let outcome = run_directed(d).expect("built");
+    eprintln!("DBG late verdict green: {:?}", matches!(outcome.verdict, Verdict::Green));
+}
+
+#[test]
+fn zz_seed3() {
+    replay(
+        3,
+        &[
+            "offsite salt=0xdc9a2ad9",
+            "append dev=0x01 chain=0xf3 payload=0x4790 salt=0x9b359af4",
+            "quiesce salt=0x48a925d3",
+            "offsite salt=0xb4b5779c",
+            "disaster copy=0x42 sig=map announce=1 salt=0x6f3d3a78",
+            "poll node=0x00 n=0x03 salt=0xe06c9945",
+            "poll node=0x00 n=0x03 salt=0x2ff3b79c",
+            "disaster copy=0x9b sig=map announce=1 salt=0xe6630fbe",
+            "tick secs=0x00000001 salt=0xa8622623",
+            "quiesce salt=0x02f0e225",
+        ],
+    );
+}
+
+#[test]
+fn zz_seed11() {
+    replay(
+        11,
+        &[
+            "head_tick salt=0xdcb0e420",
+            "append dev=0x00 chain=0x2d payload=0x2a8a salt=0x71ceb770",
+            "append dev=0x00 chain=0xc9 payload=0x5197 salt=0x31e3e745",
+            "offsite salt=0x9572c628",
+            "tick secs=0x00000004 salt=0x8d6da04f",
+            "deliver n=0x03 salt=0x16110d59",
+            "checkpoint chain=0xd0 salt=0xd56bb07d",
+            "offsite salt=0xc746ec2c",
+            "disaster copy=0x9c sig=map announce=1 salt=0x4c71deec",
+            "poll node=0x00 n=0x02 salt=0x7d43b6eb",
+            "fetch dev=0x01 chain=0xd3 salt=0xc14c4638",
+            "deliver n=0x04 salt=0x951ed738",
+            "tick secs=0x00000001 salt=0xdd12fab1",
+            "quiesce salt=0xbf8c11df",
+        ],
+    );
+}
