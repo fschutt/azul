@@ -165,3 +165,35 @@ fn a_reply_of_the_relay_is_explained_by_its_code_and_a_few_known_words() {
     // the text of the relay is never in the words
     assert!(explain_reply(554, "secret-looking text").args.iter().all(|(_, v)| !v.contains("secret-looking")));
 }
+
+// ---- the TLS path, as it was read from a real `openssl s_client` (OpenSSL 3.0.2, ubuntu-22.04) ----
+// The runs against the relay simulator with TLS are in `azul-workspace-testbeds` (`smtp_relay_tls_test`).
+
+#[test]
+fn the_look_over_starttls_reads_the_greeting_and_the_list_itself_before_it_asks_for_tls() {
+    // `openssl s_client -starttls smtp` prints nothing of the greeting and the list of the plain half,
+    // so a script that looks for them in its output reads TLS as failed for every relay
+    let script = probe_script("relay.example.org", 587, ProbeMode::Starttls, None).unwrap();
+    assert!(script.contains("if [ \"$MODE\" = starttls ]; then\n  # the plain half"), "{script}");
+    assert!(script.contains("grep -Eiq '^250[- ]STARTTLS'"), "the list is read for the word STARTTLS at the start of a line");
+    assert!(script.contains("starttls=not-offered; exit 0"), "a relay that does not list it gets no TLS and no login");
+    assert!(!script.contains("*220*)"), "the greeting is not searched for in the output of s_client");
+}
+
+#[test]
+fn the_look_checks_the_chain_and_the_name_of_the_certificate_and_stops_at_the_first_error() {
+    let script = probe_script("relay.example.org", 465, ProbeMode::Implicit, None).unwrap();
+    assert!(script.contains("-verify_return_error"), "a certificate that does not verify ends the handshake");
+    assert!(script.contains("-servername \"$HOST\" -verify_hostname \"$HOST\""), "a name is checked against the certificate and sent as the server name");
+    assert!(script.contains("-verify_ip \"$HOST\""), "an address is checked against the address names of the certificate");
+    assert!(script.contains("grep -Eq '^(Verification: OK|Verify return code: 0 \\(ok\\))'"), "TLS is ok only when s_client says that the certificate verified");
+    assert!(script.contains("'^New, (NONE)'"), "no cipher is no TLS");
+}
+
+#[test]
+fn a_login_without_an_answer_is_a_delay_and_not_a_refusal() {
+    // the answer of the relay to the login is the last 235, 4xx or 5xx line of the output; none is no answer
+    let script = probe_script("relay.example.org", 587, ProbeMode::Starttls, Some(("u", &Secret::new("p")))).unwrap();
+    assert!(script.contains("if [ -z \"$CODE\" ]; then out auth=deferred"), "{script}");
+    assert_eq!(report(&["started", "connect=ok", "banner=220", "starttls=offered", "tls=ok", "auth=deferred"]).verdict(ProbeMode::Starttls), RelayVerdict::TryLater);
+}

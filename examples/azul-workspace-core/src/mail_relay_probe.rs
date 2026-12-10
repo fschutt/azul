@@ -15,9 +15,24 @@
 //! `code=<last reply code>`. [`parse_probe`] reads them and [`ProbeReport::verdict`] says in words
 //! what it means.
 //!
-//! Where it may differ from a real relay: the TLS path (`openssl s_client`) has not been run
-//! against a real relay or a simulator, because the simulator speaks no TLS. The local-VM test
-//! looks at the TLS submission port of a real Stalwart with it (ledger row WS-29d).
+//! The TLS path was read from `openssl s_client` of OpenSSL 3.0.2 (ubuntu-22.04) against the relay
+//! simulator with TLS (`azul-workspace-testbeds`, `smtp_relay_tls_test`). What the first version
+//! got wrong, and what the script does now:
+//!
+//! - `s_client -starttls smtp` prints nothing of the greeting and of the list in the clear. The
+//!   script reads both itself on a first connection (`/dev/tcp`) and only then asks for TLS. A relay
+//!   that does not list STARTTLS gets no TLS and no login (`starttls=not-offered`).
+//! - A relay that lists STARTTLS and then refuses it gives a failed handshake (`tls=failed`).
+//! - TLS is `ok` only when `s_client` says `Verification: OK` or `Verify return code: 0 (ok)` and
+//!   a cipher was chosen. The chain is checked against the authorities of the system
+//!   (`SSL_CERT_FILE` and the store of the system), and the name of the relay is checked against the
+//!   certificate (`-verify_hostname` for a name, `-verify_ip` for an address). The look has no way to
+//!   switch the check off: a certificate that is not good ends the look before the login.
+//! - A login that got no answer is `deferred`, not `refused`.
+//!
+//! Against the real mail server (Stalwart) the look is not what is tested: the server makes its own
+//! connections to the relay. `azworkspace-vmrelay` runs the look and the server's own use of the
+//! relay on the same runner (ledger row WS-29d).
 
 use crate::{
     checks::Level,

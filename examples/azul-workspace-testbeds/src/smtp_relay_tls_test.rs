@@ -13,7 +13,6 @@ use std::{
 };
 
 use azul_storage::testing::TempDir;
-use base64::Engine as _;
 use azworkspace_core::{
     limits::Limits,
     mail_relay_probe::{parse_probe, probe_script, ProbeMode, RelayVerdict},

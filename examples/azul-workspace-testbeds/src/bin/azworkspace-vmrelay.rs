@@ -184,9 +184,9 @@ impl Server<'_> {
 
     /// The routes, the strategy and the TLS strategies as the server prints them.
     fn plan_back(&self) -> String {
-        let body = "echo ROUTES-BEGIN; cli query MtaRoute --json 2>&1; echo ROUTES-END\n\
-                    echo STRATEGY-BEGIN; (cli get MtaOutboundStrategy --json 2>&1 || cli get MtaOutboundStrategy singleton --json 2>&1); echo STRATEGY-END\n\
-                    echo TLS-BEGIN; cli query MtaTlsStrategy --json 2>&1; echo TLS-END\n";
+        let body = "echo ROUTES-BEGIN; cli query MtaRoute --json --fields name,host,port,implicitTls,allowInvalidCerts 2>&1; echo ROUTES-END\n\
+                    echo STRATEGY-BEGIN; cli get MtaOutboundStrategy --json 2>&1; echo STRATEGY-END\n\
+                    echo TLS-BEGIN; cli query MtaTlsStrategy --json --fields name,startTls,allowInvalidCerts 2>&1; echo TLS-END\n";
         self.cli(body, 60).1
     }
 
@@ -342,8 +342,8 @@ fn run(options: &Options) -> Result<bool, String> {
 
     // ---- 1. the plan is taken by the real tool ----
     println!("--- 1. the plan on the real server");
-    let (_, help) = server.cli("cli --help 2>&1 | head -n 40; for c in get query delete apply; do echo \"== $c\"; cli $c --help 2>&1 | head -n 25; done\n", 60);
-    v.show("what the tool of the server says about itself", &help);
+    let (_, help) = server.cli("for c in query create delete describe; do echo \"== $c\"; cli $c --help 2>&1 | sed -n '/^Usage/,/^Options/p' | head -n 14; done\n", 60);
+    v.show("what the tool of the server says about its commands", &help);
     let sim_plain = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
     sim_plain.offer_starttls(false);
     let entry_plain = entry_for(&options.domain, sim_plain.port(), Security::Starttls);
@@ -356,10 +356,17 @@ fn run(options: &Options) -> Result<bool, String> {
     let strategy = between(&back, "STRATEGY-BEGIN", "STRATEGY-END");
     let tls = between(&back, "TLS-BEGIN", "TLS-END");
     let route_name = entry_plain.route_name();
-    v.say(routes.contains(&route_name) || strategy.contains(&route_name), format!("the route {route_name} can be read back"));
-    v.say(strategy.contains(&format!("sender_domain == '{}'", options.domain)) || strategy.contains(&format!("sender_domain == \\u0027{}\\u0027", options.domain)), "the strategy holds the rule for the sender domain");
-    v.say(tls.contains("relay-tls") && tls.to_lowercase().contains("require"), "the TLS strategy of the relay requires STARTTLS");
-    let (taken_again, _) = apply_plan(&server, &entry_plain, RELAY_PASSWORD, false);
+    let route_line = routes.lines().find(|l| l.contains(&format!("\"name\":\"{route_name}\""))).unwrap_or_default();
+    v.say(
+        route_line.contains("\"host\":\"127.0.0.1\"") && route_line.contains(&format!("\"port\":{}", entry_plain.port)) && route_line.contains("\"implicitTls\":false") && route_line.contains("\"allowInvalidCerts\":false"),
+        format!("the route {route_name} holds the host, the port and the check of the certificate of the plan: {route_line}"),
+    );
+    v.say(strategy.contains(&format!("sender_domain == '{}'", options.domain)) && strategy.contains(&format!("'{route_name}'")), "the strategy holds the rule that sends the sender domain to the route");
+    v.say(strategy.contains("'relay-tls'"), "the strategy holds the rule for the TLS strategy of the relay");
+    let tls_line = tls.lines().find(|l| l.contains("\"name\":\"relay-tls\"")).unwrap_or_default();
+    v.say(tls_line.contains("\"startTls\":\"require\"") && tls_line.contains("\"allowInvalidCerts\":false"), format!("the TLS strategy of the relay requires STARTTLS and checks the certificate: {tls_line}"));
+    let (taken_again, said_again) = apply_plan(&server, &entry_plain, RELAY_PASSWORD, false);
+    v.show("what the tool said the second time", &said_again);
     let back_again = server.plan_back();
     v.say(taken_again && back_again == back, "a second apply of the same plan is taken and changes nothing that can be read back");
 
@@ -369,6 +376,7 @@ fn run(options: &Options) -> Result<bool, String> {
     let mark = sim_plain.events().len();
     let sent = server.send_outside(&address, &password);
     v.say(sent.contains("SENT=yes"), "the mailbox hands the mail to the real server");
+    v.show("what curl said", &sent);
     wait_until(45, || after(&sim_plain, mark).iter().any(|e| matches!(e, Seen::Ehlo(_))));
     std::thread::sleep(Duration::from_secs(6));
     let events = after(&sim_plain, mark);
@@ -421,6 +429,7 @@ fn run(options: &Options) -> Result<bool, String> {
     let untrusted = look(&entry_tls, &secret);
     v.say(matches!(untrusted, Ok(RelayVerdict::TlsFailed)), format!("a certificate nobody trusts says TlsFailed ({untrusted:?})"));
     v.say(sim_tls.logins().is_empty(), "the login was not tried over a connection with a certificate nobody trusts");
+    sim_plain.offer_starttls(false);
     let no_starttls = look(&entry_plain, &secret);
     v.say(matches!(no_starttls, Ok(RelayVerdict::NoTls)), format!("a relay that offers no STARTTLS says NoTls ({no_starttls:?})"));
     let closed = entry_for(&options.domain, SmtpRelaySim::closed_port().port(), Security::Starttls);
@@ -487,6 +496,7 @@ fn run(options: &Options) -> Result<bool, String> {
 
     // ---- 2e. what the queue says after a wrong login, a 4xx and a 5xx (the certificate is not checked) ----
     println!("--- 2e. the answers of a relay, read in the queue (the plan does not check the certificate here)");
+    let mut kept: Vec<SmtpRelaySim> = Vec::new();
     let cases: [(&str, &str, Option<Rcpt>); 4] = [
         ("a wrong login", "a-wrong-password", None),
         ("a 4xx at the recipient", RELAY_PASSWORD, Some(Rcpt::Defer(451, "4.7.1 greylisted, try again later".to_string()))),
@@ -504,6 +514,7 @@ fn run(options: &Options) -> Result<bool, String> {
         v.say(taken, format!("{what}: the plan is taken"));
         if !taken {
             v.show("what the tool said", &said);
+            kept.push(sim);
             continue;
         }
         server.clear_queue();
@@ -519,6 +530,7 @@ fn run(options: &Options) -> Result<bool, String> {
             Some(Rcpt::Accept) => v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "the relay took the message"),
         }
         v.show(&format!("{what}: the queue"), &server.queue());
+        kept.push(sim);
     }
 
     // ---- 3. switched off ----
@@ -529,16 +541,26 @@ fn run(options: &Options) -> Result<bool, String> {
     let strategy = between(&back, "STRATEGY-BEGIN", "STRATEGY-END");
     v.show("the strategy read back", strategy);
     v.say(!strategy.contains(&format!("sender_domain == '{}'", options.domain)) && !strategy.contains(&route_name), "the strategy holds no rule for the domain any more");
+    // no relay of the test may see a connection from now on: not the ones that are still up, and not the new one
     let sim_off = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
-    let before = sim_tls.events().len();
     server.clear_queue();
-    server.send_outside(&address, &password);
+    let sims: Vec<&SmtpRelaySim> = [&sim_plain, &sim_tls, &sim_implicit, &sim_off].into_iter().chain(kept.iter()).collect();
+    let marks: Vec<usize> = sims.iter().map(|sim| sim.events().len()).collect();
+    let sent = server.send_outside(&address, &password);
+    v.say(sent.contains("SENT=yes"), "the mailbox hands the mail to the real server");
     std::thread::sleep(Duration::from_secs(12));
-    v.say(after(&sim_tls, before).is_empty() && sim_off.events().is_empty(), "the mail did not go to the relay");
+    let touched = sims.iter().zip(&marks).filter(|(sim, mark)| sim.events().len() > **mark).count();
+    v.say(touched == 0, format!("the mail did not go to any relay ({touched} of {} relays saw a connection)", sims.len()));
     v.show("the queue (the mail goes out directly, to a domain that does not exist)", &server.queue());
+    let (_, direct) = server.run(&format!("{PRELUDE}$SUDO journalctl -u stalwart.service --since '2 minutes ago' --no-pager -o cat 2>&1 | grep -i 'outside.invalid' | cut -c1-300 | tail -n 12\n"), 60);
+    v.show("what the log says about the address outside", &direct);
 
     // ---- 4. the log patterns against the real log ----
     println!("--- 4. the counts of the reputation panel against the real log");
+    let (_, shape) = server.run(&format!("{PRELUDE}$SUDO journalctl -u stalwart.service --no-pager -o cat 2>&1 | wc -l; $SUDO journalctl -u stalwart.service --no-pager -o cat -n 25 2>&1 | cut -c1-260\n"), 60);
+    v.show("the end of the real log, as it is written", &shape);
+    let (_, tracer) = server.cli("cli query Tracer --json 2>&1 | head -c 1500\n", 60);
+    v.show("where the server writes its log (Tracer)", &tracer);
     let (code, counted) = server.run(&delivery_script(24), 90);
     let found = parse_delivery(&counted, &limits);
     v.show("the answer of delivery_script(24)", &counted);
