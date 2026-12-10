@@ -626,7 +626,12 @@ impl GithubProvider {
         &self.session
     }
 
-    fn base(repo: &RepoPath) -> String {
+    /// The session and the notes, for the writes of [`crate::write`].
+    pub(crate) fn parts_mut(&mut self) -> (&mut Session, &mut Notes) {
+        (&mut self.session, &mut self.notes)
+    }
+
+    pub(crate) fn base(repo: &RepoPath) -> String {
         format!("repos/{}/{}", encode_path(&repo.owner), encode_component(&repo.name))
     }
 
