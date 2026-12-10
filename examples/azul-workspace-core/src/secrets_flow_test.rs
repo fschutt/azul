@@ -77,13 +77,13 @@ fn in_a_build_without_the_library_the_overview_says_it_is_not_built() {
 #[test]
 fn a_store_that_cannot_be_read_is_a_problem_of_the_list_and_not_of_the_page() {
     let fake = FakeStores::sample();
-    fake.switch("Team Turso").expect("switch");
+    fake.switch("team-turso").expect("switch");
     fake.set_reachable("libsql://team-ci-example.turso.io", false);
     let found = overview(&fake);
     assert_eq!(found.keyring, None);
     assert_eq!(found.problem.expect("words").key, "azworkspace-store-err-unreachable");
     assert_eq!(found.stores.len(), 2);
-    assert_eq!(found.active, "Team Turso");
+    assert_eq!(found.active, "team-turso");
 }
 
 #[test]
@@ -123,12 +123,12 @@ fn a_form_with_a_text_over_its_cap_is_refused_with_the_cap() {
     let fake = FakeStores::new();
     let limits = Limits::default();
     let token = database_token(Access::ReadWrite);
-    let long_name = connect(&fake, &connect_input(&"n".repeat(81), StoreKind::Libsql, TEAM, &token), &limits).expect_err("refused");
-    assert_eq!((long_name.key.as_str(), long_name.get("max")), ("azworkspace-store-limit-name", Some("80")));
-    let long_address = connect(&fake, &connect_input("Team", StoreKind::Libsql, &"a".repeat(1025), &token), &limits).expect_err("refused");
-    assert_eq!((long_address.key.as_str(), long_address.get("max")), ("azworkspace-store-limit-address", Some("1024")));
-    let long_token = connect(&fake, &connect_input("Team", StoreKind::Libsql, TEAM, &"t".repeat(4097)), &limits).expect_err("refused");
-    assert_eq!((long_token.key.as_str(), long_token.get("max")), ("azworkspace-store-limit-token", Some("4096")));
+    let long_name = connect(&fake, &connect_input(&"n".repeat(101), StoreKind::Libsql, TEAM, &token), &limits).expect_err("refused");
+    assert_eq!((long_name.key.as_str(), long_name.get("max")), ("azworkspace-store-limit-name", Some("100")));
+    let long_address = connect(&fake, &connect_input("Team", StoreKind::Libsql, &"a".repeat(2049), &token), &limits).expect_err("refused");
+    assert_eq!((long_address.key.as_str(), long_address.get("max")), ("azworkspace-store-limit-address", Some("2048")));
+    let long_token = connect(&fake, &connect_input("Team", StoreKind::Libsql, TEAM, &"t".repeat(8193)), &limits).expect_err("refused");
+    assert_eq!((long_token.key.as_str(), long_token.get("max")), ("azworkspace-store-limit-token", Some("8192")));
     assert_eq!(fake.count("connect"), 0);
 }
 
@@ -178,9 +178,9 @@ fn a_local_file_needs_no_token_and_no_address() {
 #[test]
 fn a_store_is_tested_again_by_name() {
     let fake = FakeStores::sample();
-    assert_eq!(check_store(&fake, "Team Turso"), Ok(Access::ReadWrite));
-    fake.revoke_token("Team Turso");
-    assert_eq!(words_key(check_store(&fake, "Team Turso")), "azworkspace-store-err-token-rejected");
+    assert_eq!(check_store(&fake, "team-turso"), Ok(Access::ReadWrite));
+    fake.revoke_token("team-turso");
+    assert_eq!(words_key(check_store(&fake, "team-turso")), "azworkspace-store-err-token-rejected");
 }
 
 #[test]
@@ -199,8 +199,8 @@ fn the_form_never_prints_the_token() {
 fn deleting_a_store_gives_the_library_words_for_the_active_and_the_built_in_one() {
     let fake = FakeStores::sample();
     assert_eq!(words_key(delete_store(&fake, BUILT_IN_STORE)), "azworkspace-store-err-built-in");
-    fake.switch("Team Turso").expect("switch");
-    assert_eq!(words_key(delete_store(&fake, "Team Turso")), "azworkspace-store-err-active");
+    fake.switch("team-turso").expect("switch");
+    assert_eq!(words_key(delete_store(&fake, "team-turso")), "azworkspace-store-err-active");
     assert_eq!(words_key(delete_store(&fake, "Nobody")), "azworkspace-store-err-not-found");
     assert_eq!(fake.stores().expect("stores").len(), 2, "nothing was deleted");
 }
@@ -208,7 +208,7 @@ fn deleting_a_store_gives_the_library_words_for_the_active_and_the_built_in_one(
 #[test]
 fn a_store_that_is_not_active_is_deleted_with_its_token_and_the_remote_data_stays() {
     let fake = FakeStores::sample();
-    assert_eq!(delete_store(&fake, "Team Turso"), Ok(()));
+    assert_eq!(delete_store(&fake, "team-turso"), Ok(()));
     assert_eq!(fake.stores().expect("stores").len(), 1);
     assert!(fake.keyring_ids().is_empty());
     assert_eq!(fake.kept_at("libsql://team-ci-example.turso.io"), 2, "the data at the service stays");
@@ -584,6 +584,6 @@ fn a_secret_that_was_deleted_meanwhile_is_not_found_and_the_lists_come_back() {
 #[test]
 fn the_new_caps_of_the_screens_are_realistic_and_not_zero() {
     let limits = Limits::default();
-    assert_eq!((limits.store_address_chars, limits.store_token_chars), (1024, 4096));
+    assert_eq!((limits.store_address_chars, limits.store_token_chars), (2048, 8192));
     assert!(limits.store_token_chars >= 1024, "a Turso token is about 500 characters");
 }

@@ -35,11 +35,14 @@ pub const BUILT_IN_STORE: &str = "local";
 /// The file of the local store.
 pub const BUILT_IN_ADDRESS: &str = "~/.azlin/ci/secrets.db";
 
-/// The longest token the fake takes, in characters.
-const TOKEN_CHARS: usize = 4096;
+/// The longest token the library takes, in characters. A longer one is not accepted.
+const TOKEN_CHARS: usize = 8192;
 
-/// The longest address the fake takes, in characters.
-const ADDRESS_CHARS: usize = 1024;
+/// The longest address of a server the library takes, in characters. A longer one is no address.
+const ADDRESS_CHARS: usize = 2048;
+
+/// The characters of a value that a rotation makes: letters and digits, as the library makes them.
+const ROTATED_CHARS: usize = 40;
 
 /// A database token, as Turso makes it: three parts, the claims say what it may do (`a`).
 #[must_use]
@@ -93,6 +96,34 @@ fn valid_name(name: &str, caps: &Caps) -> bool {
     let mut chars = name.chars();
     let first = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     first && name.chars().count() <= caps.name_chars && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !looks_like_value(name)
+}
+
+/// The address of a server as the library keeps it: `libsql://` is `https://`, plain `http://` only
+/// to this computer, and nothing secret (no user, no password, no query) in it.
+fn clean_address(kind: StoreKind, address: &str) -> Result<String, StoreError> {
+    let address = address.trim().trim_end_matches('/');
+    let address = match address.strip_prefix("libsql://") {
+        Some(rest) if kind == StoreKind::Libsql => format!("https://{rest}"),
+        _ => address.to_string(),
+    };
+    let (scheme, rest) = address.split_once("://").ok_or(StoreError::BadAddress)?;
+    let host = rest.split('/').next().unwrap_or("");
+    let strange = |c: char| c.is_whitespace() || c.is_control() || "@?#\"'\\".contains(c);
+    if host.is_empty() || address.chars().count() > ADDRESS_CHARS || rest.contains(strange) {
+        return Err(StoreError::BadAddress);
+    }
+    let this_computer = ["localhost", "127.0.0.1", "[::1]"].iter().any(|local| host == *local || host.strip_prefix(local).is_some_and(|p| p.starts_with(':')));
+    match scheme {
+        "https" => Ok(address),
+        "http" if this_computer => Ok(address),
+        _ => Err(StoreError::BadAddress),
+    }
+}
+
+/// One word of letters, digits, dots, underscores and hyphens, of at most `max` characters: a
+/// store's name. It does not start with a hyphen and is not `.` or `..`.
+fn is_word(text: &str, max: usize) -> bool {
+    word_chars(text) && text.chars().count() <= max && !text.starts_with('-') && text != "." && text != ".."
 }
 
 fn word_chars(text: &str) -> bool {
@@ -150,6 +181,8 @@ struct State {
     access: BTreeMap<String, Access>,
     unreachable: BTreeSet<String>,
     revoked: BTreeSet<String>,
+    /// Stores whose key is not in the keyring of this computer.
+    lost: BTreeSet<String>,
     clock: u64,
     /// A failure to give once, by the name of the call.
     fail: Vec<(&'static str, StoreError)>,
@@ -185,6 +218,7 @@ impl FakeStores {
                 access,
                 unreachable: BTreeSet::new(),
                 revoked: BTreeSet::new(),
+                lost: BTreeSet::new(),
                 clock: 1_800_000_000,
                 fail: Vec::new(),
                 calls: Vec::new(),
@@ -194,19 +228,19 @@ impl FakeStores {
     }
 
     /// The stores of the sample run and of the pictures: the built-in one with three secrets, and
-    /// "Team Turso" (read and write) with two. The active store is the built-in one. The calls
+    /// "team-turso" (read and write) with two. The active store is the built-in one. The calls
     /// that made it are not in [`FakeStores::calls`].
     #[must_use]
     pub fn sample() -> FakeStores {
         let fake = FakeStores::new();
         let team = "libsql://team-ci-example.turso.io";
-        let _connected = fake.connect("Team Turso", StoreKind::Libsql, team, Some(database_token(Access::ReadWrite)));
+        let _connected = fake.connect("team-turso", StoreKind::Libsql, team, Some(database_token(Access::ReadWrite)));
         for (store, scope, name) in [
             ("local", Scope::org(), "NPM_TOKEN"),
             ("local", Scope::org(), "PAGES_DEPLOY_KEY"),
             ("local", Scope::of(ScopeKind::Env, "production"), "SIGNING_KEY"),
-            ("Team Turso", Scope::org(), "REGISTRY_TOKEN"),
-            ("Team Turso", Scope::of(ScopeKind::Repo, "azlin/site"), "CHAT_WEBHOOK"),
+            ("team-turso", Scope::org(), "REGISTRY_TOKEN"),
+            ("team-turso", Scope::of(ScopeKind::Repo, "azlin/site"), "CHAT_WEBHOOK"),
         ] {
             let key = SecretKey { store: store.to_string(), scope, name: name.to_string() };
             let _saved = fake.put(&key, &format!("sample-value-of-{name}"));
@@ -237,6 +271,12 @@ impl FakeStores {
     /// The store does not accept its token any more (it ran out, or somebody revoked it).
     pub fn revoke_token(&self, store: &str) {
         self.lock().revoked.insert(store.to_string());
+    }
+
+    /// The key of the store is not in the keyring of this computer (the store holds what another
+    /// computer wrote, or the item was removed): every call that needs the key says so.
+    pub fn lose_key(&self, store: &str) {
+        self.lock().lost.insert(store.to_string());
     }
 
     /// The caps the fake holds.
@@ -308,6 +348,9 @@ fn open<'a>(state: &'a State, name: &str) -> Result<&'a StoreEntry, StoreError> 
     if !state.keyring_up {
         return Err(StoreError::NoKeyring);
     }
+    if state.lost.contains(name) {
+        return Err(StoreError::MissingKey(entry.keyring_id.clone()));
+    }
     if entry.kind != StoreKind::Azlin {
         if state.revoked.contains(name) {
             return Err(StoreError::TokenRejected);
@@ -343,16 +386,27 @@ fn check_key(state: &State, key: &SecretKey) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Saves a new version at `address`. A name that differs from an existing one only in case is
-/// `Exists`; a full store is `TooMany`.
-fn write_version(state: &mut State, address: &str, key: &SecretKey, value: &str, at: u64) -> Result<u64, StoreError> {
-    let caps = state.caps;
+/// A value is not empty, has no zero byte and is at most `caps.value_bytes` long.
+fn check_value(caps: &Caps, value: &str) -> Result<(), StoreError> {
     if value.len() > caps.value_bytes {
         return Err(StoreError::TooLarge { max: caps.value_bytes });
     }
     if value.is_empty() || value.contains('\0') {
-        return Err(StoreError::Other("a value has 1 byte to the cap and no zero byte".to_string()));
+        return Err(StoreError::Other("a value is not empty and has no zero byte".to_string()));
     }
+    Ok(())
+}
+
+/// The secret `key` at `address`, by its exact name.
+fn entry_of<'a>(state: &'a State, address: &str, key: &SecretKey) -> Option<&'a Entry> {
+    state.remote.get(address)?.secrets.get(&(key.scope.clone(), key.name.to_lowercase())).filter(|e| e.name == key.name)
+}
+
+/// Saves a new version at `address`. A name that differs from an existing one only in case is
+/// `Exists`; a full store is `TooMany`.
+fn write_version(state: &mut State, address: &str, key: &SecretKey, value: &str, at: u64) -> Result<u64, StoreError> {
+    let caps = state.caps;
+    check_value(&caps, value)?;
     let remote = state.remote.entry(address.to_string()).or_default();
     let slot = (key.scope.clone(), key.name.to_lowercase());
     let is_new = !remote.secrets.contains_key(&slot);
@@ -366,6 +420,23 @@ fn write_version(state: &mut State, address: &str, key: &SecretKey, value: &str,
     let number = entry.versions.last().map_or(1, |v| v.number + 1);
     entry.versions.push(Version { number, value: Zeroizing::new(value.to_string()), at });
     Ok(number)
+}
+
+/// A new value of `ROTATED_CHARS` letters and digits from the system's random numbers (a byte that
+/// would make some characters likelier than others is skipped).
+fn random_value() -> Result<Zeroizing<String>, StoreError> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut value = Zeroizing::new(String::with_capacity(ROTATED_CHARS));
+    while value.len() < ROTATED_CHARS {
+        let mut bytes = Zeroizing::new([0u8; 64]);
+        OsRng.fill(&mut *bytes).map_err(|_| StoreError::Other("no random numbers".to_string()))?;
+        for byte in bytes.iter().copied().filter(|b| usize::from(*b) < ALPHABET.len() * 4) {
+            if value.len() < ROTATED_CHARS {
+                value.push(char::from(ALPHABET[usize::from(byte) % ALPHABET.len()]));
+            }
+        }
+    }
+    Ok(value)
 }
 
 fn tick(state: &mut State) -> u64 {
@@ -412,51 +483,54 @@ impl SecretStores for FakeStores {
         failure(&mut state, "connect")?;
         state.calls.push(format!("connect {name} {}", kind.id()));
         let caps = state.caps;
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > caps.name_chars || name.chars().any(char::is_control) {
-            return Err(StoreError::BadName);
-        }
-        if address.chars().count() > ADDRESS_CHARS {
-            return Err(StoreError::TooLarge { max: ADDRESS_CHARS });
-        }
-        if token.as_ref().is_some_and(|t| t.chars().count() > TOKEN_CHARS) {
-            return Err(StoreError::TooLarge { max: TOKEN_CHARS });
-        }
-        if !state.keyring_up {
-            return Err(StoreError::NoKeyring);
-        }
-        if state.stores.iter().any(|s| same(&s.name, name)) {
+        // the order of the library: the name is taken, the entry is checked, the list is full, the
+        // token is checked, the keyring is there, the store answers
+        if state.stores.iter().any(|s| s.name == name) {
             return Err(StoreError::Exists);
         }
+        if !is_word(name, caps.target_chars) {
+            return Err(StoreError::BadName);
+        }
+        let address = match kind {
+            StoreKind::Azlin if address.is_empty() => BUILT_IN_ADDRESS.to_string(),
+            StoreKind::Azlin if address.starts_with('/') || address.chars().nth(1) == Some(':') => address.to_string(),
+            StoreKind::Azlin => return Err(StoreError::BadAddress),
+            StoreKind::Libsql | StoreKind::Vault => clean_address(kind, address)?,
+        };
         if state.stores.len() >= caps.stores {
             return Err(StoreError::TooMany { max: caps.stores });
         }
-        let address_ok = match kind {
-            StoreKind::Libsql => address.starts_with("libsql://") || address.starts_with("https://"),
-            StoreKind::Vault => address.starts_with("https://"),
-            StoreKind::Azlin => !address.chars().any(char::is_control),
+        let token = match kind {
+            StoreKind::Azlin => None,
+            StoreKind::Libsql | StoreKind::Vault => {
+                let token = token.ok_or(StoreError::TokenRejected)?;
+                if token.is_empty() || token.chars().count() > TOKEN_CHARS || token.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(StoreError::TokenRejected);
+                }
+                if kind == StoreKind::Libsql && is_account_token(&token) {
+                    return Err(StoreError::AccountToken);
+                }
+                Some(token)
+            }
         };
-        if !address_ok {
-            return Err(StoreError::BadAddress);
+        if token.is_some() && !state.keyring_up {
+            return Err(StoreError::NoKeyring);
         }
         // the test of the token comes first, and only a token that passed is kept
-        let access = if kind.needs_token() {
-            let token = token.ok_or(StoreError::TokenRejected)?;
-            if is_account_token(&token) {
-                return Err(StoreError::AccountToken);
+        let access = match &token {
+            Some(token) => {
+                if state.unreachable.contains(&address) {
+                    return Err(StoreError::Unreachable);
+                }
+                access_of(token).ok_or(StoreError::TokenRejected)?
             }
-            if state.unreachable.contains(address) {
-                return Err(StoreError::Unreachable);
-            }
-            let access = access_of(&token).ok_or(StoreError::TokenRejected)?;
-            let id = format!("azlin-store-{name}");
-            state.keyring.insert(id, token.to_string());
-            access
-        } else {
-            Access::ReadWrite
+            None => Access::ReadWrite,
         };
-        let address = if kind == StoreKind::Azlin && address.is_empty() { BUILT_IN_ADDRESS.to_string() } else { address.to_string() };
-        state.stores.push(StoreEntry { name: name.to_string(), kind, address, keyring_id: format!("azlin-store-{name}") });
+        let id = format!("azlin-store-{name}");
+        if let Some(token) = &token {
+            state.keyring.insert(id.clone(), token.to_string());
+        }
+        state.stores.push(StoreEntry { name: name.to_string(), kind, address, keyring_id: id });
         state.access.insert(name.to_string(), access);
         Ok(access)
     }
@@ -530,8 +604,9 @@ impl SecretStores for FakeStores {
         let mut state = self.lock();
         failure(&mut state, "put")?;
         log(&mut state, "put", key);
-        let address = open_for_write(&state, &key.store)?.address.clone();
         check_key(&state, key)?;
+        check_value(&state.caps, value)?;
+        let address = open_for_write(&state, &key.store)?.address.clone();
         let at = tick(&mut state);
         write_version(&mut state, &address, key, value, at)
     }
@@ -540,11 +615,9 @@ impl SecretStores for FakeStores {
         let mut state = self.lock();
         failure(&mut state, "rotate")?;
         log(&mut state, "rotate", key);
-        let address = open_for_write(&state, &key.store)?.address.clone();
         check_key(&state, key)?;
-        let mut bytes = [0u8; 32];
-        OsRng.fill(&mut bytes).map_err(|_| StoreError::Other("no random numbers".to_string()))?;
-        let value = Zeroizing::new(URL_SAFE_NO_PAD.encode(bytes));
+        let address = open_for_write(&state, &key.store)?.address.clone();
+        let value = random_value()?;
         let at = tick(&mut state);
         write_version(&mut state, &address, key, &value, at)
     }
@@ -553,8 +626,9 @@ impl SecretStores for FakeStores {
         let mut state = self.lock();
         failure(&mut state, "get")?;
         log(&mut state, "get", key);
+        check_key(&state, key)?;
         let address = open(&state, &key.store)?.address.clone();
-        let entry = state.remote.get(&address).and_then(|r| r.secrets.get(&(key.scope.clone(), key.name.to_lowercase()))).ok_or(StoreError::NotFound)?;
+        let entry = entry_of(&state, &address, key).ok_or(StoreError::NotFound)?;
         let newest = entry.versions.last().ok_or(StoreError::NotFound)?;
         Ok((newest.number, newest.value.clone()))
     }
@@ -563,16 +637,14 @@ impl SecretStores for FakeStores {
         let mut state = self.lock();
         failure(&mut state, "edit")?;
         log(&mut state, "edit", key);
-        let address = open_for_write(&state, &key.store)?.address.clone();
-        let current = state
-            .remote
-            .get(&address)
-            .and_then(|r| r.secrets.get(&(key.scope.clone(), key.name.to_lowercase())))
-            .and_then(|e| e.versions.last().map(|v| v.number))
-            .ok_or(StoreError::NotFound)?;
+        check_key(&state, key)?;
+        check_value(&state.caps, value)?;
+        let address = open(&state, &key.store)?.address.clone();
+        let current = entry_of(&state, &address, key).and_then(|e| e.versions.last().map(|v| v.number)).ok_or(StoreError::NotFound)?;
         if current != expected {
             return Err(StoreError::Conflict { current });
         }
+        open_for_write(&state, &key.store)?;
         let at = tick(&mut state);
         write_version(&mut state, &address, key, value, at)
     }
@@ -581,8 +653,11 @@ impl SecretStores for FakeStores {
         let mut state = self.lock();
         failure(&mut state, "delete_secret")?;
         log(&mut state, "delete_secret", key);
+        check_key(&state, key)?;
         let address = open_for_write(&state, &key.store)?.address.clone();
-        let removed = state.remote.get_mut(&address).and_then(|r| r.secrets.remove(&(key.scope.clone(), key.name.to_lowercase()))).ok_or(StoreError::NotFound)?;
+        let present = entry_of(&state, &address, key).is_some();
+        let removed = if present { state.remote.get_mut(&address).and_then(|r| r.secrets.remove(&(key.scope.clone(), key.name.to_lowercase()))) } else { None };
+        let removed = removed.ok_or(StoreError::NotFound)?;
         Ok(u64::try_from(removed.versions.len()).unwrap_or(u64::MAX))
     }
 }

@@ -173,8 +173,8 @@ pub fn connect(stores: &dyn SecretStores, input: &ConnectInput, limits: &Limits)
     if name.is_empty() {
         return Err(Words::new("azworkspace-store-name-empty"));
     }
-    if name.chars().count() > caps.name_chars {
-        return Err(limit("azworkspace-store-limit-name", caps.name_chars));
+    if name.chars().count() > caps.target_chars {
+        return Err(limit("azworkspace-store-limit-name", caps.target_chars));
     }
     let address = input.address.trim();
     if address.chars().count() > limits.store_address_chars {

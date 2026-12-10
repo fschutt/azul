@@ -82,10 +82,10 @@ fn a_store_that_cannot_be_reached_is_not_connected() {
 }
 
 #[test]
-fn a_name_that_is_taken_is_refused_whatever_its_case() {
+fn a_name_that_is_taken_is_refused() {
     let fake = with_team(Access::ReadWrite);
-    assert_eq!(fake.connect("team", StoreKind::Libsql, TEAM, Some(database_token(Access::ReadWrite))), Err(StoreError::Exists));
-    assert_eq!(fake.connect("LOCAL", StoreKind::Azlin, "", None), Err(StoreError::Exists));
+    assert_eq!(fake.connect("Team", StoreKind::Libsql, TEAM, Some(database_token(Access::ReadWrite))), Err(StoreError::Exists));
+    assert_eq!(fake.connect(BUILT_IN_STORE, StoreKind::Azlin, "", None), Err(StoreError::Exists));
 }
 
 #[test]
@@ -93,11 +93,27 @@ fn a_name_or_an_address_that_is_not_allowed_is_refused() {
     let fake = FakeStores::new();
     let token = || Some(database_token(Access::ReadWrite));
     assert_eq!(fake.connect("", StoreKind::Libsql, TEAM, token()), Err(StoreError::BadName));
-    assert_eq!(fake.connect(&"x".repeat(81), StoreKind::Libsql, TEAM, token()), Err(StoreError::BadName));
+    assert_eq!(fake.connect(&"x".repeat(101), StoreKind::Libsql, TEAM, token()), Err(StoreError::BadName));
+    assert!(fake.connect(&"x".repeat(100), StoreKind::Libsql, TEAM, token()).is_ok(), "a store name may be as long as the target of a scope");
     assert_eq!(fake.connect("Team", StoreKind::Libsql, "http://insecure.example.org", token()), Err(StoreError::BadAddress));
     assert_eq!(fake.connect("Vault", StoreKind::Vault, "libsql://wrong-kind.example.org", token()), Err(StoreError::BadAddress));
-    assert_eq!(fake.connect("Team", StoreKind::Libsql, &format!("https://{}", "a".repeat(2000)), token()), Err(StoreError::TooLarge { max: 1024 }));
-    assert_eq!(fake.connect("Team", StoreKind::Libsql, TEAM, Some(Zeroizing::new("a".repeat(5000)))), Err(StoreError::TooLarge { max: 4096 }));
+    assert_eq!(fake.connect("Team", StoreKind::Libsql, &format!("https://{}", "a".repeat(2100)), token()), Err(StoreError::BadAddress), "an address is not longer than 2048 characters");
+    assert_eq!(fake.connect("Team", StoreKind::Libsql, "https://user:pass@example.org", token()), Err(StoreError::BadAddress), "nothing secret in an address");
+    assert_eq!(fake.connect("Team", StoreKind::Libsql, "https://example.org/db?token=1", token()), Err(StoreError::BadAddress));
+    assert_eq!(fake.connect("Team", StoreKind::Azlin, "relative/file.db", None), Err(StoreError::BadAddress), "a file is a full path");
+    assert!(fake.connect("Local-server", StoreKind::Vault, "http://localhost:8200", token()).is_ok(), "plain http only to this computer");
+}
+
+#[test]
+fn a_store_name_is_one_word_and_a_token_is_one_word_of_at_most_8192_characters() {
+    let fake = FakeStores::new();
+    let token = || Some(database_token(Access::ReadWrite));
+    for bad in ["Team name", "-lead", ".", "..", "a/b", "tëam"] {
+        assert_eq!(fake.connect(bad, StoreKind::Libsql, TEAM, token()), Err(StoreError::BadName), "{bad}");
+    }
+    assert_eq!(fake.connect("Team", StoreKind::Libsql, TEAM, Some(Zeroizing::new("a".repeat(9000)))), Err(StoreError::TokenRejected));
+    assert_eq!(fake.connect("Team", StoreKind::Libsql, TEAM, Some(Zeroizing::new("a b".to_string()))), Err(StoreError::TokenRejected));
+    assert_eq!(fake.connect("Team", StoreKind::Libsql, TEAM, Some(Zeroizing::new(String::new()))), Err(StoreError::TokenRejected));
 }
 
 #[test]
@@ -112,10 +128,10 @@ fn a_local_file_needs_no_token_and_an_empty_address_is_the_default_file() {
 fn the_list_of_stores_is_full_at_the_cap() {
     let fake = FakeStores::new();
     for n in 1..32 {
-        assert_eq!(fake.connect(&format!("File {n}"), StoreKind::Azlin, &format!("/azlin-test-nothing-is-written-here/{n}.db"), None), Ok(Access::ReadWrite));
+        assert_eq!(fake.connect(&format!("file-{n}"), StoreKind::Azlin, &format!("/azlin-test-nothing-is-written-here/{n}.db"), None), Ok(Access::ReadWrite));
     }
     assert_eq!(fake.stores().expect("stores").len(), 32);
-    assert_eq!(fake.connect("One more", StoreKind::Azlin, "/azlin-test-nothing-is-written-here/more.db", None), Err(StoreError::TooMany { max: 32 }));
+    assert_eq!(fake.connect("one-more", StoreKind::Azlin, "/azlin-test-nothing-is-written-here/more.db", None), Err(StoreError::TooMany { max: 32 }));
 }
 
 #[test]
@@ -173,8 +189,8 @@ fn deleting_a_store_removes_the_entry_and_the_keyring_item_and_nothing_at_the_se
     assert_eq!(fake.kept_at(TEAM), 1, "what is kept at the service stays");
     assert_eq!(fake.list("Team"), Err(StoreError::NotFound));
     // connecting the address again shows the secret again
-    fake.connect("Team again", StoreKind::Libsql, TEAM, Some(database_token(Access::ReadWrite))).expect("connect");
-    let listed = fake.list("Team again").expect("list");
+    fake.connect("team-again", StoreKind::Libsql, TEAM, Some(database_token(Access::ReadWrite))).expect("connect");
+    let listed = fake.list("team-again").expect("list");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "REGISTRY_TOKEN");
 }
@@ -276,7 +292,8 @@ fn rotate_makes_a_random_new_version_and_a_missing_secret() {
     let fake = FakeStores::new();
     assert_eq!(fake.rotate(&org("SIGNING_KEY")), Ok(1), "a missing secret is made");
     let first = fake.value_of(&org("SIGNING_KEY")).expect("a value");
-    assert_eq!(first.len(), 43, "32 random bytes");
+    assert_eq!(first.len(), 40, "the library makes 40 letters and digits");
+    assert!(first.chars().all(|c| c.is_ascii_alphanumeric()));
     assert_eq!(fake.rotate(&org("SIGNING_KEY")), Ok(2));
     let second = fake.value_of(&org("SIGNING_KEY")).expect("a value");
     assert_ne!(first, second);
@@ -348,7 +365,7 @@ fn the_sample_has_two_stores_with_secrets_and_no_call_in_the_log() {
     let fake = FakeStores::sample();
     assert_eq!(fake.stores().expect("stores").len(), 2);
     assert_eq!(fake.list(BUILT_IN_STORE).expect("list").len(), 3);
-    assert_eq!(fake.list("Team Turso").expect("list").len(), 2);
+    assert_eq!(fake.list("team-turso").expect("list").len(), 2);
     assert_eq!(fake.active(), Ok(BUILT_IN_STORE.to_string()));
     assert_eq!(fake.count("put"), 0);
 }
@@ -365,6 +382,53 @@ fn the_tokens_of_the_tests_look_like_the_real_ones() {
     assert_eq!(access_of(&database_token(Access::ReadWrite)), Some(Access::ReadWrite));
     assert_eq!(access_of(&rejected_token()), None);
     assert_eq!(access_of("plain text"), None);
+}
+
+// ---- the order of the checks and the missing key ----
+
+#[test]
+fn a_store_whose_key_is_not_on_this_computer_says_which_item_is_missing() {
+    let fake = with_team(Access::ReadWrite);
+    fake.lose_key("Team");
+    let item = "azlin-store-Team".to_string();
+    assert_eq!(fake.list("Team"), Err(StoreError::MissingKey(item.clone())));
+    assert_eq!(fake.get(&key("Team", Scope::org(), "REGISTRY_TOKEN")), Err(StoreError::MissingKey(item.clone())));
+    assert_eq!(fake.put(&key("Team", Scope::org(), "REGISTRY_TOKEN"), "value"), Err(StoreError::MissingKey(item)));
+    assert_eq!(fake.list(BUILT_IN_STORE), Ok(Vec::new()), "the other stores still work");
+}
+
+#[test]
+fn the_name_and_the_value_are_checked_before_the_store_is_opened() {
+    let fake = FakeStores::new();
+    let nowhere = key("nowhere", Scope::org(), "NPM_TOKEN");
+    assert_eq!(fake.put(&nowhere, "value"), Err(StoreError::NotFound));
+    assert_eq!(fake.put(&key("nowhere", Scope::org(), "no good"), "value"), Err(StoreError::BadName));
+    assert_eq!(fake.put(&nowhere, ""), Err(StoreError::Other("a value is not empty and has no zero byte".to_string())));
+    assert_eq!(fake.put(&nowhere, &"v".repeat(65537)), Err(StoreError::TooLarge { max: 65536 }));
+}
+
+#[test]
+fn a_secret_is_found_by_its_exact_name_and_a_second_name_in_other_case_is_refused() {
+    let fake = FakeStores::new();
+    fake.put(&org("Npm_Token"), "value").expect("put");
+    assert_eq!(fake.get(&org("NPM_TOKEN")), Err(StoreError::NotFound));
+    assert_eq!(fake.edit(&org("NPM_TOKEN"), 1, "other"), Err(StoreError::NotFound));
+    assert_eq!(fake.delete_secret(&org("NPM_TOKEN")), Err(StoreError::NotFound));
+    assert_eq!(fake.put(&org("NPM_TOKEN"), "other"), Err(StoreError::Exists));
+    assert_eq!(fake.put(&key(BUILT_IN_STORE, Scope::of(ScopeKind::Env, "production"), "NPM_TOKEN"), "other"), Ok(1), "another scope is another secret");
+    assert_eq!(fake.get(&org("Npm_Token")).map(|(version, _)| version), Ok(1));
+}
+
+#[test]
+fn an_edit_on_a_read_only_store_against_an_old_version_is_a_conflict_first() {
+    let fake = with_team(Access::ReadWrite);
+    let secret = key("Team", Scope::org(), "REGISTRY_TOKEN");
+    fake.put(&secret, "one").expect("put");
+    fake.put(&secret, "two").expect("put");
+    fake.connect("Mirror", StoreKind::Libsql, TEAM, Some(database_token(Access::ReadOnly))).expect("connect");
+    let mirror = key("Mirror", Scope::org(), "REGISTRY_TOKEN");
+    assert_eq!(fake.edit(&mirror, 1, "three"), Err(StoreError::Conflict { current: 2 }));
+    assert_eq!(fake.edit(&mirror, 2, "three"), Err(StoreError::ReadOnly));
 }
 
 // ---- the question to the person ----

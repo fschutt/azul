@@ -66,9 +66,9 @@ pub struct Limits {
     pub secrets_per_runner: usize,
     /// Agents in the list of the runners: 100.
     pub agents: usize,
-    /// The address of a store of secrets (a URL or the path of a file), in characters: 1024.
+    /// The address of a store of secrets (a URL or the path of a file), in characters: 2048.
     pub store_address_chars: usize,
-    /// A token pasted for a store of secrets, in characters (a Turso token is about 500): 4096.
+    /// A token pasted for a store of secrets, in characters (a Turso token is about 500): 8192.
     pub store_token_chars: usize,
     /// Pages VMs that serve one page: 8.
     pub page_vms: usize,
@@ -113,8 +113,8 @@ impl Default for Limits {
             secrets: 200,
             secrets_per_runner: 50,
             agents: 100,
-            store_address_chars: 1024,
-            store_token_chars: 4096,
+            store_address_chars: 2048,
+            store_token_chars: 8192,
             page_vms: 8,
             page_versions: 50,
             file_chars: 255,

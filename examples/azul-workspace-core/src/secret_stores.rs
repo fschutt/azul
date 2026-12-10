@@ -75,7 +75,7 @@ impl StoreKind {
 /// `keyring_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreEntry {
-    /// The name the user gave it ("Team Turso").
+    /// The name the user gave it ("team-turso").
     pub name: String,
     pub kind: StoreKind,
     /// A `libsql://` address, a vault address, or the path of a local file.
@@ -256,6 +256,9 @@ pub enum StoreError {
     TooLarge { max: usize },
     /// A list is full.
     TooMany { max: usize },
+    /// A key or token that this store needs is not in the keyring of this computer: the name of
+    /// the item. A store with secrets from another computer is the usual case.
+    MissingKey(String),
     /// What the store holds is damaged.
     Damaged,
     /// This build has no secrets library yet. The stand-in without a library says it; the real
@@ -285,6 +288,7 @@ impl StoreError {
             StoreError::BadAddress => Words::new("azworkspace-store-err-bad-address"),
             StoreError::TooLarge { max } => Words::new("azworkspace-store-err-too-large").arg("max", max),
             StoreError::TooMany { max } => Words::new("azworkspace-store-err-too-many").arg("max", max),
+            StoreError::MissingKey(item) => Words::new("azworkspace-store-err-missing-key").arg("item", item),
             StoreError::Damaged => Words::new("azworkspace-store-err-damaged"),
             StoreError::NotBuilt => Words::new("azworkspace-store-err-not-built"),
             StoreError::Other(_) => Words::new("azworkspace-store-err-failed"),
@@ -373,7 +377,8 @@ pub trait SecretStores: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`StoreError::NotFound`], [`StoreError::Unreachable`], [`StoreError::NoKeyring`].
+    /// [`StoreError::NotFound`], [`StoreError::Unreachable`], [`StoreError::NoKeyring`],
+    /// [`StoreError::MissingKey`].
     fn list(&self, store: &str) -> Result<Vec<SecretInfo>, StoreError>;
 
     /// Saves `value` as a new version of the secret (the first one when it is new). Returns the
@@ -399,7 +404,7 @@ pub trait SecretStores: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`StoreError::NotFound`], [`StoreError::NoKeyring`].
+    /// [`StoreError::NotFound`], [`StoreError::NoKeyring`], [`StoreError::MissingKey`].
     fn get(&self, key: &SecretKey) -> Result<(u64, Zeroizing<String>), StoreError>;
 
     /// Saves `value` as a new version only when the newest version is still `expected`: read and
