@@ -14,9 +14,11 @@
 //! their own reputation. Azlin does not sign in there. The card says what the service is and opens its
 //! page in the browser.
 //!
-//! A look is kept in memory only. After a restart the card says it has not looked yet.
+//! A look is kept in memory only. After a restart the card says it has not looked yet. The graphs of
+//! Mail keep a history of the same numbers: the monitoring takes a look of its own now and then
+//! ([`monitor_sources`]) and writes four numbers for each domain.
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use azul::prelude::*;
 use azul_appkit::{
@@ -25,8 +27,13 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     checks::{Check, Fix, Level},
+    dns::DnsLookup,
     limits::Limits,
-    rep_dnsbl::{self, BlResult, BlStatus, Dnsbl, DNSBLS},
+    metrics::{self, source::Source},
+    rep_dmarc,
+    rep_dmarc_server::Read,
+    rep_dnsbl::{self, BlResult, BlStatus, DNSBLS},
+    rep_look,
     reputation::{self, Delivery, Inputs, Rdns, CARDS},
     ssh::Target,
     words::Words,
@@ -41,12 +48,6 @@ use crate::{
     ws_nav::Section,
     Manager,
 };
-
-/// The most seconds the server may take for the block lists and the log.
-const LOOK_SECONDS: u64 = 120;
-
-/// The hours of the log that are counted.
-const DELIVERY_HOURS: u32 = 24;
 
 /// What the card knows of the reputation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -75,6 +76,8 @@ pub(crate) struct Look {
     pub(crate) lists: Vec<BlResult>,
     /// The outcomes of the mail of the last day, when the log could be read.
     pub(crate) delivery: Option<Delivery>,
+    /// The DMARC reports the server has read, when the server could be asked for them.
+    pub(crate) dmarc: Option<Read>,
     /// Why the server could not be asked (the lists and the delivery rates are then missing).
     pub(crate) server: Option<Words>,
 }
@@ -108,25 +111,9 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
     }
 }
 
-/// The lists that fit: with a relay only the lists about the domain.
-fn lists_for(relay: bool) -> Vec<Dnsbl> {
-    DNSBLS.iter().filter(|l| !relay || l.target == rep_dnsbl::Target::Domain).copied().collect()
-}
-
 fn look_at(services: &Services, target: &Target, domain: &str, ip: Option<String>, relay: bool, limits: &Limits) -> Look {
-    let rdns = match (&ip, relay) {
-        (Some(ip), false) => Some(reputation::fcrdns(services.reverse_dns().as_ref(), ip)),
-        _ => None,
-    };
-    let lists = lists_for(relay);
-    let mut script = rep_dnsbl::dnsbl_script(&lists, ip.as_deref().unwrap_or_default(), domain, limits).unwrap_or_default();
-    script.push_str(&reputation::delivery_script(DELIVERY_HOURS));
-    let (found_lists, delivery, server) = match services.ssh.run(target, &script, Duration::from_secs(LOOK_SECONDS)) {
-        Ok(output) if output.code == 0 => (rep_dnsbl::parse_dnsbl(&output.stdout, &lists, limits), reputation::parse_delivery(&output.stdout, limits), None),
-        Ok(_) => (Vec::new(), None, Some(Words::new("azworkspace-rep-look-failed"))),
-        Err(words) => (Vec::new(), None, Some(words)),
-    };
-    Look { at: azul_appkit::update::unix_now(), ip, rdns, lists: found_lists, delivery, server }
+    let found = rep_look::look(services.ssh.as_ref(), services.reverse_dns().as_ref(), target, domain, ip, relay, limits);
+    Look { at: azul_appkit::update::unix_now(), ip: found.ip, rdns: found.rdns, lists: found.lists, delivery: found.delivery, dmarc: found.dmarc, server: found.server }
 }
 
 /// Puts an answer into the state.
@@ -178,6 +165,14 @@ fn server_of(ws: &Ws, domain: &str) -> Option<Target> {
     ws_jobs::target_of(ws, &id)
 }
 
+/// The looks the monitoring takes now and then, as history for the graphs: one for each mail domain
+/// whose server can be asked. The monitor asks each one at most every six hours.
+pub(crate) fn monitor_sources(ws: &Ws) -> Vec<Arc<dyn Source>> {
+    let relays: Vec<String> = ws.workspace.domains.iter().filter(|d| ws.mail_ui.relay.settings.for_domain(&d.name).is_some()).map(|d| d.name.clone()).collect();
+    let dns: Arc<dyn DnsLookup> = Arc::from(ws.services.reverse_dns());
+    metrics::source_reputation::sources(&ws.workspace, &ws.known_hosts(), &ws.services.ssh, &dns, &relays)
+}
+
 /// `act` on the state.
 pub(crate) fn reduce(ws: &mut Ws, what: RepAct, out: &mut Vec<Effect>) {
     match what {
@@ -225,6 +220,7 @@ pub(crate) fn findings_of(ws: &Ws, domain: &str) -> Vec<Check> {
     let relay = ws.mail_ui.relay.settings.for_domain(domain).is_some();
     let look = ws.mail_ui.rep.look_of(domain);
     let ip = look.and_then(|l| l.ip.clone()).or_else(|| server_ip(ws, domain));
+    let summary = look.and_then(|l| l.dmarc.as_ref()).map(|read| rep_dmarc::summarise(&read.reports));
     let inputs = Inputs {
         domain,
         server_ip: ip.as_deref(),
@@ -232,7 +228,7 @@ pub(crate) fn findings_of(ws: &Ws, domain: &str) -> Vec<Check> {
         records: &entry.records,
         rdns: look.and_then(|l| l.rdns.as_ref()),
         lists: look.map_or(&[][..], |l| l.lists.as_slice()),
-        dmarc: None,
+        dmarc: summary.as_ref(),
         delivery: look.and_then(|l| l.delivery.as_ref()),
         age_days: None,
     };
@@ -262,6 +258,7 @@ pub(crate) fn state_json(ws: &Ws) -> serde_json::Value {
                 "domain": d.name,
                 "looked": look.is_some(),
                 "ip": look.and_then(|l| l.ip.clone()),
+                "dmarc_reports": look.and_then(|l| l.dmarc.as_ref()).map(|read| read.reports.len()),
                 "findings": findings_of(ws, &d.name).iter().map(|c| serde_json::json!({ "id": c.id, "level": level_name(c.level) })).collect::<Vec<_>>(),
             })
         })
@@ -315,6 +312,9 @@ fn domain_card(ws: &Ws, app: &RefAny, i: usize, domain: &str) -> Dom {
         Some(look) => children.push(muted(&t_args("azworkspace-health-looked", &[("ago", Arg::from(ago_of(look.at)))])).with_id(format!("workspace-rep-looked-{i}").as_str())),
         None if ready => children.push(muted(&t("azworkspace-rep-not-looked")).with_id(format!("workspace-rep-not-looked-{i}").as_str())),
         None => {}
+    }
+    if let Some(unreadable) = look.and_then(|l| l.dmarc.as_ref()).map(|read| read.unreadable).filter(|n| *n > 0) {
+        children.push(muted(&t_args("azworkspace-rep-dmarc-skipped", &[("count", Arg::from(unreadable))])).with_id(format!("workspace-rep-dmarc-unreadable-{i}").as_str()));
     }
     if let Some(words) = look.and_then(|l| l.server.as_ref()) {
         children.push(pieces::flex_row("gap: 8px; align-items: flex-start;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id(format!("workspace-rep-server-{i}").as_str()));

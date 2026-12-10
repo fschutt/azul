@@ -359,7 +359,9 @@ pub(crate) fn run(job: Job) -> Answer {
 fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
     let m = &ws.monitor;
     let sources = gather::sources(&ws.workspace, &env_of(ws));
-    let sources = if all { sources } else { gather::due(sources, &m.last, now, step_of(ws)) };
+    let mut sources = if all { sources } else { gather::due(sources, &m.last, now, step_of(ws)) };
+    // the reputation looks are slow and ask other people's block lists: they keep their own step, also for "look now"
+    sources.extend(gather::due(crate::ws_mail_reputation::monitor_sources(ws), &m.last, now, step_of(ws)));
     if sources.is_empty() {
         return None;
     }

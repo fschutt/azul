@@ -88,8 +88,13 @@ pub(crate) const IP_LISTED: &str = "203.0.113.9";
 /// The reverse name does not give the address back, SpamCop refuses the question, and the server is
 /// too new for a rate.
 pub(crate) const IP_UNSURE: &str = "203.0.113.10";
+/// The reverse name is fine, the lists are clear, and a part of the mail that passes DMARC is sent by
+/// another address.
+pub(crate) const IP_DMARC: &str = "203.0.113.11";
 /// The reverse name is fine, but the server does not answer.
 pub(crate) const IP_DOWN: &str = "203.0.113.99";
+/// An address that sends mail as the sample domain and is not the server.
+pub(crate) const FOREIGN_SENDER: &str = "198.51.100.23";
 
 /// The reverse names of the sample addresses, and the addresses of those names.
 pub(crate) fn sample_reverse_dns() -> StaticDns {
@@ -99,7 +104,8 @@ pub(crate) fn sample_reverse_dns() -> StaticDns {
         .with(&ptr(IP_GOOD), Kind::Ptr, &["mail.example.org"])
         .with(&ptr(IP_LISTED), Kind::Ptr, &["mail.example.org"])
         .with(&ptr(IP_DOWN), Kind::Ptr, &["mail.example.org"])
-        .with("mail.example.org", Kind::A, &[IP_GOOD, IP_LISTED, IP_DOWN])
+        .with(&ptr(IP_DMARC), Kind::Ptr, &["mail.example.org"])
+        .with("mail.example.org", Kind::A, &[IP_GOOD, IP_LISTED, IP_DOWN, IP_DMARC])
         .with(&ptr(IP_UNSURE), Kind::Ptr, &["old-host.example.net"])
         .with("old-host.example.net", Kind::A, &["203.0.113.250"])
 }
@@ -107,7 +113,7 @@ pub(crate) fn sample_reverse_dns() -> StaticDns {
 /// What the sample server prints for the look at the block lists and the log of the last day, or
 /// `None` when `script` is not that look or the server at `host` does not answer.
 pub(crate) fn reputation_answer(script: &str, host: &str) -> Option<String> {
-    if !(script.contains("AZ-DNSBL=") || script.contains("AZ-DELIVERY=")) || host == IP_DOWN {
+    if !(script.contains("AZ-DNSBL=") || script.contains("AZ-DELIVERY=") || script.contains("AZ-DMARC-QUERY")) || host == IP_DOWN {
         return None;
     }
     let mut text = String::new();
@@ -134,7 +140,41 @@ pub(crate) fn reputation_answer(script: &str, host: &str) -> Option<String> {
         };
         text.push_str(&format!("AZ-DELIVERY={delivered} {plain} {deferred} {bounced}\n"));
     }
+    if script.contains("AZ-DMARC-QUERY") {
+        let domain = script.split("'domain=").nth(1).and_then(|rest| rest.split('\'').next()).unwrap_or("example.org");
+        text.push_str(&dmarc_answer(host, domain));
+    }
     Some(text)
+}
+
+/// One report as the tool prints it: the object with its id and its `report`.
+fn sample_report(id: &str, org: &str, domain: &str, rows: &[(&str, u64, &str)]) -> String {
+    let records: Vec<String> = rows
+        .iter()
+        .map(|(ip, count, result)| format!(r#"{{"sourceIp":"{ip}","count":{count},"evaluatedDisposition":"none","evaluatedDkim":"{result}","evaluatedSpf":"{result}"}}"#))
+        .collect();
+    format!(
+        r#"{{"id":"{id}","report":{{"orgName":"{org}","email":"noreply@{org}","reportId":"{id}","dateRangeStart":"2026-12-08T00:00:00Z","dateRangeEnd":"2026-12-08T23:59:59Z","policyDomain":"{domain}","records":[{}]}}}}"#,
+        records.join(",")
+    )
+}
+
+/// What the sample server prints for the reports of `domain`. The server of the unsure address has no
+/// tool for it, the new one has no report yet, the listed one passes everything, the address that
+/// has other senders fails a part, and the rest pass.
+fn dmarc_answer(host: &str, domain: &str) -> String {
+    let reports: Vec<String> = match host {
+        IP_UNSURE => return "AZ-DMARC-QUERY=failed\n".to_string(),
+        IP_NO_RDNS => Vec::new(),
+        IP_LISTED => vec![sample_report("d-1", "google.com", domain, &[(IP_LISTED, 80, "pass")])],
+        IP_DMARC => vec![sample_report("d-1", "google.com", domain, &[(IP_DMARC, 40, "pass"), (FOREIGN_SENDER, 25, "fail")])],
+        _ => vec![sample_report("d-1", "google.com", domain, &[(host, 120, "pass")]), sample_report("d-2", "yahoo.com", domain, &[(host, 30, "pass")])],
+    };
+    let mut text = String::from("AZ-DMARC-QUERY=ok\n");
+    for report in reports {
+        text.push_str(&format!("{}\n{report}\n\n{}\n", azworkspace_core::rep_dmarc_server::BEGIN, azworkspace_core::rep_dmarc_server::END));
+    }
+    text
 }
 
 /// The number of the ticket a sample provider gives.

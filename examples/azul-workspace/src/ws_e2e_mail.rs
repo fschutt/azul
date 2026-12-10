@@ -33,6 +33,7 @@
 //! | `mail-reputation-unsure` | the reverse name does not match, a list refuses the question, the server is too new for a rate |
 //! | `mail-reputation-relay` | the domain sends through a relay: the address checks are left out |
 //! | `mail-reputation-down` | the server cannot be asked: the page says so |
+//! | `mail-reputation-dmarc` | the reports of the server say that a part of the mail that passes DMARC is sent by another address |
 
 use std::sync::Arc;
 
@@ -56,7 +57,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 29] = [
+const SCENES: [&str; 30] = [
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",
@@ -86,6 +87,7 @@ const SCENES: [&str; 29] = [
     "mail-reputation-unsure",
     "mail-reputation-relay",
     "mail-reputation-down",
+    "mail-reputation-dmarc",
 ];
 
 /// The key a scene saves: made up, and in the keyring of the sample run only.
@@ -275,6 +277,10 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "mail-reputation-down" => {
             start_reputation(ws, ws_mail_fakes::IP_DOWN, State::Found);
+            check_reputation(ws);
+        }
+        "mail-reputation-dmarc" => {
+            start_reputation(ws, ws_mail_fakes::IP_DMARC, State::Found);
             check_reputation(ws);
         }
         other => return Err(format!("no scene named {other}")),

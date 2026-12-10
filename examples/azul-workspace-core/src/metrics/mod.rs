@@ -10,6 +10,7 @@
 //! | [`source_mail`] | Stalwart: the queue, the certificate, the mail ports from outside |
 //! | [`source_drive`] | the mail to the drive: the storage link, the sync lag, the files that are stuck |
 //! | [`source_domains`] | the records of the domains, and the days until a name expires |
+//! | [`source_reputation`] | the reputation of the mail server as history: the reverse name, the block lists, the bounce rate, the DMARC pass rate |
 //! | [`source_other`] | pages, runners, the storage account (seams with a "not set up" stand-in) and the counters of the workspace |
 //! | [`dashboard`] | dashboards as data: rows of panels with a query, a kind, thresholds and a unit |
 //! | [`defaults`] | the dashboards that ship, one per part of the Workspace |
@@ -39,6 +40,7 @@ pub mod source_domains;
 pub mod source_drive;
 pub mod source_mail;
 pub mod source_other;
+pub mod source_reputation;
 pub mod source_server;
 pub mod words;
 

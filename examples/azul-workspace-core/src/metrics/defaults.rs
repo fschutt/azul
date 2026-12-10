@@ -121,6 +121,12 @@ fn mail() -> Dashboard {
             row(vec![panel("ports", "mail.port.closed", PanelKind::StateTimeline).agg(Agg::Max).by(&["server", "port", "from"])]),
             row(vec![panel("drift", "mail.dns.drift", PanelKind::StateTimeline).agg(Agg::Max).by(&["domain", "check"])]),
             row(vec![panel("delivered", "mail.delivered.count", PanelKind::Bar).agg(Agg::Rate).by(&["server"]).range(Range::D7), panel("failed", "mail.failed.count", PanelKind::Line).by(&["server"])]),
+            row(vec![
+                panel("rep-rdns", "mail.rep.rdns.failed", PanelKind::StateTimeline).agg(Agg::Max).by(&["server", "domain"]).range(Range::D7),
+                panel("rep-listed", "mail.rep.listed.count", PanelKind::Line).by(&["server", "domain"]).range(Range::D7).limits(&[up(1.0, Level::Fail)]),
+                panel("rep-bounce", "mail.rep.bounce.percent", PanelKind::Line).by(&["server", "domain"]).range(Range::D7).limits(&[up(2.0, Level::Warn), up(5.0, Level::Fail)]),
+                panel("rep-dmarc", "mail.rep.dmarc.pass.percent", PanelKind::Line).by(&["server", "domain"]).range(Range::D7).limits(&[down(98.0, Level::Warn)]),
+            ]),
         ],
     )
 }

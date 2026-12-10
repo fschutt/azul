@@ -841,6 +841,10 @@ azworkspace-metric-mail-cert-days = Zertifikat: Tage übrig
 azworkspace-metric-mail-dns-drift = Abweichende Namenszeilen
 azworkspace-metric-mail-delivered-count = Mail in Ihren Speicher geliefert
 azworkspace-metric-mail-failed-count = Fehlgeschlagene Mail
+azworkspace-metric-mail-rep-rdns-failed = Reverse-Name nicht bestätigt
+azworkspace-metric-mail-rep-listed-count = Sperrlisten, die dich nennen
+azworkspace-metric-mail-rep-bounce-percent = Endgültig abgelehnte E-Mails
+azworkspace-metric-mail-rep-dmarc-pass-percent = E-Mails, die DMARC bestehen
 azworkspace-metric-drive-spool-bytes = Wartende Mail, Größe
 azworkspace-metric-drive-spool-files = Wartende Mail, Dateien
 azworkspace-metric-drive-unsynced-oldest-seconds = Alter der ältesten wartenden Datei
@@ -2654,6 +2658,10 @@ azworkspace-rep-need-server = Richte zuerst den Mailserver ein. Der Blick wird v
 azworkspace-rep-look-failed = Dein Server konnte nach den Sperrlisten und den Zustellraten nicht gefragt werden.
 azworkspace-rep-relay-note = Diese Domain sendet über ein Relay. Die E-Mails verlassen das Netz von den Adressen des Relays aus. Der Reverse-Name und die Adresslisten deines Servers spielen deshalb keine Rolle.
 azworkspace-rep-no-ip = Azlin kennt die öffentliche Adresse deines Servers noch nicht. Der Reverse-Name und die Sperrlisten der Adresse bleiben weg.
+azworkspace-rep-dmarc-skipped = { $count ->
+    [one] Ein Bericht deines Servers ließ sich nicht lesen. Er fehlt in der Rechnung.
+   *[other] { $count } Berichte deines Servers ließen sich nicht lesen. Diese fehlen in der Rechnung.
+}
 azworkspace-rep-fix-dns = DNS-Einträge öffnen
 azworkspace-rep-open-list = Seite von { $list } öffnen
 azworkspace-rep-cards-title = Wo die großen Anbieter deinen Ruf zeigen

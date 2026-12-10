@@ -25,6 +25,7 @@ use crate::{
         source_drive::DriveSource,
         source_mail::MailSource,
         source_other::{PagesApi, PagesSource, RunnersApi, RunnersSource, StorageApi, StorageSource, WorkspaceSource},
+        source_reputation::ID_PREFIX,
         source_server::ServerSource,
     },
     ssh::{SshTransport, Target},
@@ -116,6 +117,20 @@ pub fn cadence(part: Part, base: u64) -> u64 {
 /// The step of the slow parts, in seconds.
 pub const SLOW_STEP: u64 = 300;
 
+/// The step of the reputation looks, in seconds: the block lists and the reports are asked a few times
+/// a day at most.
+pub const REPUTATION_STEP: u64 = 6 * 3600;
+
+/// How often `source` is looked at: a reputation look by its own slow step, every other by its part.
+#[must_use]
+pub fn cadence_of(source: &dyn Source, base: u64) -> u64 {
+    if source.id().starts_with(ID_PREFIX) {
+        REPUTATION_STEP.max(base)
+    } else {
+        cadence(source.part(), base)
+    }
+}
+
 /// The sources that are due at `now`: those not looked at within their cadence. `last` is when each
 /// source (by its id) was looked at.
 #[must_use]
@@ -123,7 +138,7 @@ pub fn due(sources: Vec<Arc<dyn Source>>, last: &BTreeMap<String, Time>, now: Ti
     sources
         .into_iter()
         .filter(|source| match last.get(&source.id()) {
-            Some(at) => now.saturating_sub(*at) >= cadence(source.part(), base),
+            Some(at) => now.saturating_sub(*at) >= cadence_of(&**source, base),
             None => true,
         })
         .collect()

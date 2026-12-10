@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 152] = [
+pub(crate) static SCENES: [&str; 153] = [
     "overview",
     "servers",
     "server-detail",
@@ -195,6 +195,7 @@ pub(crate) static SCENES: [&str; 152] = [
     "mail-reputation-unsure",
     "mail-reputation-relay",
     "mail-reputation-down",
+    "mail-reputation-dmarc",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.

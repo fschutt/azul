@@ -21,7 +21,7 @@ use crate::{
     ws::{Services, Sheet},
     ws_e2e::made_key,
     ws_fakes::SampleSsh,
-    ws_mail_fakes::{IP_DOWN, IP_GOOD, IP_LISTED, IP_NO_RDNS, IP_UNSURE},
+    ws_mail_fakes::{FOREIGN_SENDER, IP_DMARC, IP_DOWN, IP_GOOD, IP_LISTED, IP_NO_RDNS, IP_UNSURE},
     ws_mail_relay::{self, RelayAct},
     ws_mail_work::MailField,
 };
@@ -166,6 +166,63 @@ fn a_reverse_name_that_does_not_match_a_list_that_refuses_and_a_new_server_are_c
     assert_eq!(level_of(&ws, "rep-rdns"), Some(Level::Warn));
     assert_eq!(level_of(&ws, "rep-dnsbl-spamcop"), Some(Level::Warn), "a refusal is not a listing: {:?}", ids(&ws));
     assert_eq!(level_of(&ws, "rep-delivery"), Some(Level::Ok), "too early to say is not an alarm");
+}
+
+// ---- the DMARC reports of the server ----
+
+fn reports_of(ws: &Ws) -> Option<usize> {
+    ws.mail_ui.rep.look_of("example.org").and_then(|l| l.dmarc.as_ref()).map(|read| read.reports.len())
+}
+
+#[test]
+fn the_look_asks_the_server_for_the_dmarc_reports_in_the_same_call_and_sums_them_up() {
+    let (mut ws, wire) = window_at(IP_GOOD);
+    look(&mut ws);
+    let scripts = wire.scripts();
+    assert_eq!(scripts.len(), 1, "the reports are asked with the block lists and the log");
+    assert!(scripts[0].contains("cli query DmarcExternalReport") && scripts[0].contains("'domain=example.org'"));
+    assert_eq!(reports_of(&ws), Some(2));
+    assert_eq!(level_of(&ws, "rep-dmarc-reports"), Some(Level::Ok), "{:?}", ids(&ws));
+    assert_eq!(state_json(&ws)["domains"][0]["dmarc_reports"], 2);
+}
+
+#[test]
+fn reports_with_failing_mail_from_another_address_are_calm_warnings_that_name_the_address() {
+    let (mut ws, _) = window_at(IP_DMARC);
+    look(&mut ws);
+    assert_eq!(level_of(&ws, "rep-dmarc-reports"), Some(Level::Warn), "{:?}", ids(&ws));
+    let id = format!("rep-dmarc-source-{FOREIGN_SENDER}");
+    assert_eq!(level_of(&ws, &id), Some(Level::Warn), "{:?}", ids(&ws));
+    let finding = findings_of(&ws, "example.org").into_iter().find(|c| c.id == id).expect("a finding");
+    assert_eq!(finding.words.get("ip"), Some(FOREIGN_SENDER));
+    for check in findings_of(&ws, "example.org").iter().filter(|c| c.id.starts_with("rep-dmarc-")) {
+        assert!(check.level != Level::Fail, "{}: a report is no alarm", check.id);
+    }
+}
+
+#[test]
+fn a_server_with_no_report_yet_says_so_and_a_server_without_the_tool_says_nothing() {
+    let (mut fresh, _) = window_at(IP_NO_RDNS);
+    look(&mut fresh);
+    assert_eq!(reports_of(&fresh), Some(0));
+    assert_eq!(level_of(&fresh, "rep-dmarc-reports"), Some(Level::Ok));
+
+    let (mut without, _) = window_at(IP_UNSURE);
+    look(&mut without);
+    assert_eq!(reports_of(&without), None, "the tool did not run: no 'none yet' is made up");
+    assert!(!ids(&without).contains(&"rep-dmarc-reports".to_string()), "{:?}", ids(&without));
+}
+
+#[test]
+fn a_report_that_could_not_be_read_is_told_with_its_number_and_is_not_counted() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, _) = window_at(IP_GOOD);
+    ws.mail_ui.rep.looks.push((
+        "example.org".to_string(),
+        Look { at: 1, ip: Some(IP_GOOD.to_string()), rdns: None, lists: Vec::new(), delivery: None, dmarc: Some(Read { asked: true, reports: Vec::new(), unreadable: 3 }), server: None },
+    ));
+    let dom = page_of(ws);
+    has(&dom, &["workspace-rep-dmarc-unreadable-0"]);
 }
 
 #[test]

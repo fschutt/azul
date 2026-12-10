@@ -161,7 +161,7 @@ The sheet Send through a relay on the Sending tab of Mail on a desktop window (1
 
 ## workspace_desktop_mail_reputation
 
-The Reputation tab of Mail on a desktop window (1280 x 800, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.
+The Reputation tab of Mail on a desktop window (1280 x 800, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. The reports of the providers, which the server has read itself, are summed up by sending address. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.
 
 1. Reputation before a look: what the DNS rows say, Not checked yet, Check now, and the two cards that open Gmail Postmaster Tools and Microsoft SNDS
 2. A look found nothing wrong: the reverse name is confirmed, no block list names the server, the mail is delivered and sent over a protected connection
@@ -169,7 +169,8 @@ The Reputation tab of Mail on a desktop window (1280 x 800, flora): one card per
 4. The address has no reverse name: the finding says that only the company that hosts the server can set it, so it has no button
 5. The reverse name does not give the address back, one list refuses the question (that is not a listing) and the server is too new for a delivery rate: warnings, no alarm
 6. The domain sends through a relay: the page says the address checks do not matter, and warming up is the job of the relay
-7. The server could not be asked: the page says so, the reverse name still shows, and no block list or delivery rate is made up
+7. The server has read the DMARC reports of the big providers: only part of the mail passes, and the sending address that fails is named, as a calm warning
+8. The server could not be asked: the page says so, the reverse name still shows, and no block list or delivery rate is made up
 
 ## workspace_desktop_people
 
@@ -461,7 +462,7 @@ The sheet Send through a relay on the Sending tab of Mail on the phone's layout 
 
 ## workspace_phone_mail_reputation
 
-The Reputation tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.
+The Reputation tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): one card per domain with what a mailbox provider can see before it lets the mail into the inbox, in plain words with a calm tip for each finding. The DNS rows come from the last check. Check now looks from this computer at the reverse name and from the server at the block lists and the delivery rates of the last day. The reports of the providers, which the server has read itself, are summed up by sending address. A listing or a poor rate has no fix button: the tip says what to do and the page of the list opens on request. Below stand two cards that explain Gmail Postmaster Tools and Microsoft SNDS and open their pages; Azlin signs in nowhere.
 
 1. Reputation before a look: what the DNS rows say, Not checked yet, Check now, and the two cards that open Gmail Postmaster Tools and Microsoft SNDS
 2. A look found nothing wrong: the reverse name is confirmed, no block list names the server, the mail is delivered and sent over a protected connection
@@ -469,7 +470,8 @@ The Reputation tab of Mail on the phone's layout (Pixel 8, 412 x 915, flora): on
 4. The address has no reverse name: the finding says that only the company that hosts the server can set it, so it has no button
 5. The reverse name does not give the address back, one list refuses the question (that is not a listing) and the server is too new for a delivery rate: warnings, no alarm
 6. The domain sends through a relay: the page says the address checks do not matter, and warming up is the job of the relay
-7. The server could not be asked: the page says so, the reverse name still shows, and no block list or delivery rate is made up
+7. The server has read the DMARC reports of the big providers: only part of the mail passes, and the sending address that fails is named, as a calm warning
+8. The server could not be asked: the page says so, the reverse name still shows, and no block list or delivery rate is made up
 
 ## workspace_phone_people
 
