@@ -1,4 +1,4 @@
-# AzPaint's words in German (src/l10n.rs), "du".
+# AzPaint's words in German (src/l10n.rs), "Sie".
 
 ## AzPaint
 
@@ -16,7 +16,7 @@ azpaint-header = { $count ->
     [one] AzPaint  ·  { $count } Strich  ·  Effekt: { $effect }
    *[other] AzPaint  ·  { $count } Striche  ·  Effekt: { $effect }
  }
-azpaint-no-pen = Stift: keiner in der Nähe (halte den Stift über die Fläche, um Live-Werte zu sehen)
+azpaint-no-pen = Stift: keiner in der Nähe. Halten Sie den Stift über die Fläche, um Live-Werte zu sehen.
 azpaint-import-image-menu = Bild importieren…
 azpaint-export-png = PNG exportieren
 azpaint-drawing = Zeichnung
