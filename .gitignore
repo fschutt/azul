@@ -1,4 +1,6 @@
 GEMINI_API_KEY.txt
+WASIX_TOOL_STORE_APIKEY.txt
+WASIX_TOOL_STORE_URL.txt
 target/
 reftest_output/
 output/
