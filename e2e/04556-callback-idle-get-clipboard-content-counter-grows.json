@@ -2,7 +2,7 @@
   "_source_hash": "76684fec83c390e1",
   "_source": "[callback/idle] call CallbackInfo::get_clipboard_content on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows",
   "name": "get_clipboard_content_idle_stays_none_text_div_76684fec",
-  "description": "Call CallbackInfo::get_clipboard_content on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows. [known failure, E166: idle repaint: the window repaints at frame 1 of 20 with no input after 20 calls of get_clipboard_content, each followed by a frame (1 paint rect)]",
+  "description": "Call CallbackInfo::get_clipboard_content on every one of 20 idle frames and assert the window still reaches FrameDamage::None and no counter grows.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -18,6 +18,7 @@
         "</div>"
       ],
       "css": [
+        "body { margin: 0; }",
         "#root { width: 400px; height: 300px; background: white; }",
         "#box { width: 100px; height: 40px; background: blue; color: white; font-family: \"Azul Mock Mono\"; font-size: 14px; }"
       ]
@@ -112,6 +113,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }
