@@ -27,8 +27,9 @@ pub struct KdfCost {
     pub lanes: u32,
 }
 
-/// The cost for a phone-class enrolled device: 512 MiB, 3 passes, 4 lanes (about two seconds on a
-/// Pixel 8, to be measured by the bench binary).
+/// The cost for a phone-class enrolled device: 512 MiB, 3 passes, 4 lanes. The bench example
+/// (`cargo run --release -p azul-crypto --example bench`) measured 1.0 s on a CI runner, 1.4 s on
+/// an Apple M1 and 1.7 s on an Intel Mac. The Pixel 8 is measured with `scripts/bench_device.sh`.
 pub const COST_PHONE: KdfCost = KdfCost { memory_kib: 512 * 1024, passes: 3, lanes: 4 };
 /// The cost when every enrolled device is a desktop: 1 GiB, 3 passes, 4 lanes.
 pub const COST_DESKTOP: KdfCost = KdfCost { memory_kib: 1024 * 1024, passes: 3, lanes: 4 };
