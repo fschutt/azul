@@ -415,13 +415,9 @@ fn add_server(ws: &mut Ws, name: &str, host: &str, role: ServerRole, key: KeyRef
         Ok(added) => {
             let known_hosts = ws.known_hosts();
             let services = ws.services.clone();
-            let (host, port) = match ws.workspace.server_mut(&added.id) {
-                Some(entry) => {
-                    entry.key = Some(key);
-                    (entry.host.clone(), entry.port)
-                }
-                None => return None,
-            };
+            let entry = ws.workspace.server_mut(&added.id)?;
+            entry.key = Some(key);
+            let (host, port) = (entry.host.clone(), entry.port);
             ws.server_open = Some(added.id.clone());
             if role == ServerRole::Runner {
                 ws.runners_ui.runner = Some(added.id.clone());

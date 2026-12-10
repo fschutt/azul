@@ -149,7 +149,7 @@ fn providers(ws: &Ws, app: &RefAny) -> Vec<Dom> {
 
 /// The memory in gigabytes, as a short number.
 fn gigabytes(megabytes: u32) -> String {
-    if megabytes % 1024 == 0 {
+    if megabytes.is_multiple_of(1024) {
         (megabytes / 1024).to_string()
     } else {
         format!("{:.1}", f64::from(megabytes) / 1024.0)
