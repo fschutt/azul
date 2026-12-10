@@ -379,7 +379,7 @@ pub const ROWS: &[Row] = &[
         class: Class::Retry,
         behaviour: Behaviour::RetryAfterPause,
         en: "Azlin Storage is being updated. Your files will sync in a few minutes.",
-        de: "Azlin Storage wird gerade aktualisiert. Deine Dateien werden in ein paar Minuten \
+        de: "Azlin Storage wird gerade aktualisiert. Ihre Dateien werden in ein paar Minuten \
              synchronisiert.",
     },
     Row {
@@ -387,35 +387,35 @@ pub const ROWS: &[Row] = &[
         class: Class::Retry,
         behaviour: Behaviour::WaitUntilOnline,
         en: "Offline - changes will upload when you're back online.",
-        de: "Offline - Änderungen werden hochgeladen, sobald du wieder online bist.",
+        de: "Offline - Änderungen werden hochgeladen, sobald Sie wieder online sind.",
     },
     Row {
         code: Code::QuotaExceeded,
         class: Class::ReadOnly,
         behaviour: Behaviour::StopUploads,
         en: "Your drive is full. Free up space or upgrade.",
-        de: "Dein Laufwerk ist voll. Gib Speicherplatz frei oder wähle einen größeren Tarif.",
+        de: "Ihr Laufwerk ist voll. Geben Sie Speicherplatz frei oder wählen Sie einen größeren Tarif.",
     },
     Row {
         code: Code::ReadOnlyUnpaid,
         class: Class::ReadOnly,
         behaviour: Behaviour::ReadsOnly,
         en: "Your paid period has ended. Your files are safe and readable - renew the drive to write again.",
-        de: "Dein bezahlter Zeitraum ist abgelaufen. Deine Dateien sind sicher und lesbar - verlängere das Laufwerk, um wieder zu schreiben.",
+        de: "Ihr bezahlter Zeitraum ist abgelaufen. Ihre Dateien sind sicher und lesbar - verlängern Sie das Laufwerk, um wieder zu schreiben.",
     },
     Row {
         code: Code::CredentialsRevoked,
         class: Class::ReAuth,
         behaviour: Behaviour::SignInAgain,
         en: "This device was removed from the drive. Sign in again.",
-        de: "Dieses Gerät wurde vom Laufwerk entfernt. Melde dich erneut an.",
+        de: "Dieses Gerät wurde vom Laufwerk entfernt. Melden Sie sich erneut an.",
     },
     Row {
         code: Code::SignIn,
         class: Class::ReAuth,
         behaviour: Behaviour::SignInAgain,
         en: "This device can no longer open the drive. Sign in to it again.",
-        de: "Dieses Gerät kann das Laufwerk nicht mehr öffnen. Melde dich erneut an.",
+        de: "Dieses Gerät kann das Laufwerk nicht mehr öffnen. Melden Sie sich erneut an.",
     },
     Row {
         code: Code::SessionExpired,
@@ -431,8 +431,8 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::Unlock,
         en: "This drive is locked on this computer. Unlock it with its recovery code, or join it \
              from a device that has it.",
-        de: "Dieses Laufwerk ist auf diesem Computer gesperrt. Entsperre es mit seinem \
-             Wiederherstellungscode oder tritt ihm von einem Gerät aus bei, das es hat.",
+        de: "Dieses Laufwerk ist auf diesem Computer gesperrt. Entsperren Sie es mit seinem \
+             Wiederherstellungscode oder treten Sie ihm von einem Gerät aus bei, das es hat.",
     },
     Row {
         code: Code::KeyRefused,
@@ -445,8 +445,8 @@ pub const ROWS: &[Row] = &[
         de: "Der Schlüssel dieses Computers öffnet das Laufwerk nicht mehr: es ist jetzt mit einem \
              anderen Schlüssel versiegelt - ein anderes Gerät hat die Schlüssel des Laufwerks \
              gewechselt, oder jemand hat diesem Computer einen Schlüssel angeboten, den er nicht \
-             kennt. Damit wurde nichts gelesen oder hochgeladen. Frage nach dem neuen Schlüssel: \
-             Tritt dem Laufwerk von einem Gerät aus erneut bei, das ihn hat, oder entsperre es mit \
+             kennt. Damit wurde nichts gelesen oder hochgeladen. Fragen Sie nach dem neuen Schlüssel: \
+             Treten Sie dem Laufwerk von einem Gerät aus erneut bei, das ihn hat, oder entsperren Sie es mit \
              seinem Wiederherstellungscode.",
     },
     Row {
@@ -498,7 +498,7 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::ReadsOnly,
         en: "A newer version of the app changed this drive. Update the app to sync it - until \
              then it stays as it is here.",
-        de: "Eine neuere Version der App hat dieses Laufwerk geändert. Aktualisiere die App, um \
+        de: "Eine neuere Version der App hat dieses Laufwerk geändert. Aktualisieren Sie die App, um \
              es zu synchronisieren - bis dahin bleibt es hier, wie es ist.",
     },
     Row {
@@ -507,7 +507,7 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::Nothing,
         en: "This computer's clock is off by more than 15 minutes. Set the right date and time, \
              and syncing goes on.",
-        de: "Die Uhr dieses Computers geht um mehr als 15 Minuten falsch. Stelle Datum und \
+        de: "Die Uhr dieses Computers geht um mehr als 15 Minuten falsch. Stellen Sie Datum und \
              Uhrzeit richtig, dann geht die Synchronisierung weiter.",
     },
     Row {
@@ -516,8 +516,8 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::Nothing,
         en: "This version of the app is too old for Azlin Storage. Update the app to go on - \
              your files are safe.",
-        de: "Diese Version der App ist zu alt für Azlin Storage. Aktualisiere die App, um \
-             weiterzumachen - deine Dateien sind sicher.",
+        de: "Diese Version der App ist zu alt für Azlin Storage. Aktualisieren Sie die App, um \
+             weiterzumachen - Ihre Dateien sind sicher.",
     },
     Row {
         code: Code::Other,
@@ -541,44 +541,44 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::RetryAfterPause,
         en: "Your recovery is underway: this computer gets the drive when the 48-hour notice \
              ends. Your other devices can still stop it until then.",
-        de: "Deine Wiederherstellung läuft: Dieser Computer bekommt das Laufwerk, wenn die \
-             48-Stunden-Frist endet. Bis dahin können deine anderen Geräte sie noch stoppen.",
+        de: "Ihre Wiederherstellung läuft: Dieser Computer bekommt das Laufwerk, wenn die \
+             48-Stunden-Frist endet. Bis dahin können Ihre anderen Geräte sie noch stoppen.",
     },
     Row {
         code: Code::RecoveryKeyRequired,
         class: Class::Fatal,
         behaviour: Behaviour::Nothing,
         en: "This needs your recovery code: type it from your emergency kit.",
-        de: "Dafür brauchst du deinen Wiederherstellungscode: Gib ihn aus deinem Notfall-Kit ein.",
+        de: "Dafür brauchen Sie Ihren Wiederherstellungscode: Geben Sie ihn aus Ihrem Notfall-Kit ein.",
     },
     Row {
         code: Code::LastRecoveryKey,
         class: Class::Fatal,
         behaviour: Behaviour::Nothing,
         en: "This is the drive's last recovery key. Add another one before you remove it.",
-        de: "Das ist der letzte Wiederherstellungsschlüssel des Laufwerks. Füge zuerst einen \
-             weiteren hinzu, bevor du ihn entfernst.",
+        de: "Das ist der letzte Wiederherstellungsschlüssel des Laufwerks. Fügen Sie zuerst einen \
+             weiteren hinzu, bevor Sie ihn entfernen.",
     },
     Row {
         code: Code::BlockedCountry,
         class: Class::Fatal,
         behaviour: Behaviour::Nothing,
         en: "Azlin Storage is not sold in your country yet. Nothing was charged.",
-        de: "Azlin Storage wird in deinem Land noch nicht verkauft. Es wurde nichts berechnet.",
+        de: "Azlin Storage wird in Ihrem Land noch nicht verkauft. Es wurde nichts berechnet.",
     },
     Row {
         code: Code::BadMonths,
         class: Class::Fatal,
         behaviour: Behaviour::Nothing,
         en: "This size is not sold for that period. Choose another period.",
-        de: "Diese Größe wird für diesen Zeitraum nicht verkauft. Wähle einen anderen Zeitraum.",
+        de: "Diese Größe wird für diesen Zeitraum nicht verkauft. Wählen Sie einen anderen Zeitraum.",
     },
     Row {
         code: Code::BadMethod,
         class: Class::Fatal,
         behaviour: Behaviour::Nothing,
         en: "This size is not sold with that payment method. Choose another way to pay.",
-        de: "Diese Größe wird mit dieser Zahlungsart nicht verkauft. Wähle eine andere \
+        de: "Diese Größe wird mit dieser Zahlungsart nicht verkauft. Wählen Sie eine andere \
              Zahlungsart.",
     },
     Row {
@@ -586,7 +586,7 @@ pub const ROWS: &[Row] = &[
         class: Class::Fatal,
         behaviour: Behaviour::Nothing,
         en: "This size is not available right now. Choose another size, or try again later.",
-        de: "Diese Größe ist gerade nicht erhältlich. Wähle eine andere Größe oder versuche es \
+        de: "Diese Größe ist gerade nicht erhältlich. Wählen Sie eine andere Größe oder versuchen Sie es \
              später noch einmal.",
     },
     Row {
@@ -595,8 +595,8 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::Nothing,
         en: "This payment method needs a few details about you first. Fill them in and order \
              again.",
-        de: "Diese Zahlungsart braucht zuerst ein paar Angaben zu dir. Fülle sie aus und \
-             bestelle noch einmal.",
+        de: "Diese Zahlungsart braucht zuerst ein paar Angaben zu Ihnen. Füllen Sie sie aus und \
+             bestellen Sie noch einmal.",
     },
     Row {
         code: Code::AlreadyAnswered,
@@ -621,8 +621,8 @@ pub const ROWS: &[Row] = &[
              notice ends. If it wasn't you, cancel the lockdown with your recovery code - your \
              files are safe.",
         de: "Jemand hat den Wiederherstellungscode dieses Laufwerks benutzt: Es nimmt keine \
-             Änderungen an, bis die 48-Stunden-Frist endet. Wenn du das nicht warst, brich die \
-             Sperrung mit deinem Wiederherstellungscode ab - deine Dateien sind sicher.",
+             Änderungen an, bis die 48-Stunden-Frist endet. Wenn Sie das nicht waren, brechen Sie die \
+             Sperrung mit Ihrem Wiederherstellungscode ab - Ihre Dateien sind sicher.",
     },
     Row {
         code: Code::ReadOnlyOperator,
@@ -630,7 +630,7 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::ReadsOnly,
         en: "Azlin Storage made this drive read-only for now. Your files are safe and readable; \
              syncing goes on when it takes changes again.",
-        de: "Azlin Storage hat dieses Laufwerk vorübergehend schreibgeschützt. Deine Dateien \
+        de: "Azlin Storage hat dieses Laufwerk vorübergehend schreibgeschützt. Ihre Dateien \
              sind sicher und lesbar; die Synchronisierung geht weiter, sobald es wieder \
              Änderungen annimmt.",
     },
@@ -654,7 +654,7 @@ pub const ROWS: &[Row] = &[
              it back; restoring it can take some days.",
         de: "Dieses Laufwerk ist gesperrt: Es blieb nach dem Ende seines bezahlten Zeitraums \
              {lock_days} Tage unbezahlt, deshalb wurden seine Dateien in eine Offline-Kopie \
-             verschoben. Weise nach, dass es dir gehört, und bezahle, um es zurückzubekommen; die \
+             verschoben. Weisen Sie nach, dass es Ihnen gehört, und bezahlen Sie, um es zurückzubekommen. Die \
              Wiederherstellung kann einige Tage dauern.",
     },
     Row {
@@ -662,7 +662,7 @@ pub const ROWS: &[Row] = &[
         class: Class::Retry,
         behaviour: Behaviour::RetryWithBackoff,
         en: "The recovery request ran out. Try again.",
-        de: "Die Wiederherstellungsanfrage ist abgelaufen. Versuche es noch einmal.",
+        de: "Die Wiederherstellungsanfrage ist abgelaufen. Versuchen Sie es noch einmal.",
     },
     Row {
         code: Code::RateLimited,
@@ -677,7 +677,7 @@ pub const ROWS: &[Row] = &[
         behaviour: Behaviour::Nothing,
         en: "This payment method cannot go on here. Choose another way to pay - nothing was \
              charged.",
-        de: "Mit dieser Zahlungsart geht es hier nicht weiter. Wähle eine andere Zahlungsart - \
+        de: "Mit dieser Zahlungsart geht es hier nicht weiter. Wählen Sie eine andere Zahlungsart - \
              es wurde nichts berechnet.",
     },
     Row {
@@ -687,7 +687,7 @@ pub const ROWS: &[Row] = &[
         en: "The app sent this request under the key of another one, so Azlin Storage did not \
              make it. This is a bug in the app - please report it with the error ID.",
         de: "Die App hat diese Anfrage unter dem Schlüssel einer anderen gesendet, deshalb hat \
-             Azlin Storage sie nicht ausgeführt. Das ist ein Fehler der App - bitte melde ihn mit \
+             Azlin Storage sie nicht ausgeführt. Das ist ein Fehler der App - bitte melden Sie ihn mit \
              der Fehler-ID.",
     },
 ];
