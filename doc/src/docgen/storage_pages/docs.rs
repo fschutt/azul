@@ -176,7 +176,7 @@ pub fn storage_releases_page(product: &Product, content: &Content, docs_href: &s
     };
     let hero = crate::docgen::product_page::top_html(
         &format!("{} releases", product.name),
-        Some("ISO images, AzCtl builds for every platform, and SHA-256 checksums."),
+        Some("Boot ISO, AzCtl builds, and SHA-256 checksums."),
         &format!("<p class=\"app-links\"><a href=\"{}\">Documentation</a></p>\n", esc(docs_href)),
         "",
     );
@@ -184,7 +184,7 @@ pub fn storage_releases_page(product: &Product, content: &Content, docs_href: &s
         "<link rel=\"stylesheet\" href=\"/storage-pages.css\">\n\
          <section class=\"app-section\">\n<div class=\"container\">\n\
          <h2>Downloads</h2>\n{table}\
-         <p>The files are built from one release and published together. Check each download against its SHA-256 before you use it.</p>\n\
+         <p>Check each download against its SHA-256 before using it.</p>\n\
          <p><a href=\"/storage\">{}</a></p>\n\
          </div>\n</section>\n",
         esc(&product.name),

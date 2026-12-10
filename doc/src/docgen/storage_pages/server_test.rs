@@ -236,11 +236,12 @@ fn the_first_block_has_a_sample_output_under_its_command_and_every_section_has_a
     let content = Content::parse(&content_text()).unwrap();
     let first = &content.showcase.blocks[0];
     assert_eq!(first.terminal.first().map(String::as_str), Some("$ azctl disks"));
-    assert!(first.terminal.len() >= 10, "commands and tabular SMART + alert outputs");
-    assert!(first.text.contains("desktop app and a command-line tool in one program"));
+    assert_eq!(first.name, "Spot failing disks early");
+    assert!(first.terminal.iter().filter(|l| l.starts_with("$ ")).count() >= 2 && first.terminal.len() >= 8, "two commands with a table of output each");
+    assert!(first.text.contains("from AzCtl's app or CLI") && first.text.contains("Sample data shown"), "{}", first.text);
     let html = real_page();
     let cmd_at = html.find("data-copy=\"azctl disks\"").unwrap();
-    let out_at = html.find("<pre class=\"out\">72 disks across 6 servers").unwrap();
+    let out_at = html.find("<pre class=\"out\">NODE  DC    DISK  STATE").unwrap();
     assert!(cmd_at < out_at, "the sample output stands under its command");
 
     // Every single showcase section renders non-empty command + output HTML.
@@ -435,10 +436,10 @@ fn the_new_blocks_show_backups_certificates_logs_and_the_network_with_sample_out
     let content = Content::parse(&content_text()).unwrap();
     let html = real_page();
     for (name, commands) in [
-        ("Back up the control data and test that it restores", &["azctl backup schedule", "azctl backup export --offsite", "azctl backup drill --from", "azctl offsite status --node n1"][..]),
+        ("Back up and test control data", &["azctl backup schedule", "azctl backup export --offsite", "azctl backup drill --from", "azctl offsite status --node n1"][..]),
         ("Keep certificates and DNS in order", &["azctl cert status", "azctl cert renew --dry-run", "azctl dns stale"][..]),
-        ("Read a server's log without logging in", &["azctl node logs n2 --since 30m --level warn", "azctl node logs n2 --boot", "azctl trace n2-"][..]),
-        ("Check the network and the speed from one place", &["azctl net", "azctl speed"][..]),
+        ("Read server logs without logging in", &["azctl node logs n2 --since 30m --level warn", "azctl node logs n2 --boot", "azctl trace n2-"][..]),
+        ("Check network health and speed", &["azctl net", "azctl speed"][..]),
     ] {
         let b = content.showcase.blocks.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("{name}"));
         assert!(b.picture.is_empty(), "{name}: AzCtl has no picture for it");
@@ -458,11 +459,11 @@ fn the_capacity_and_the_prices_of_the_samples_are_those_of_azctl() {
         format!("{}\n{}", b.text, b.terminal.join("\n"))
     };
     // fill against the thresholds 40, 50 and 85 percent
-    let capacity = text("Plan storage growth");
+    let capacity = text("Plan disk growth");
     assert!(capacity.contains("thresholds: warn 40%  order 50%  stop placing 85%"), "{capacity}");
     assert!(!capacity.contains("70%"), "{capacity}");
     // the ladder of the storage server, the same sizes and prices as the Sync SDK page shows
-    let prices = text("Set fixed-tier prices");
+    let prices = text("Set prices capped");
     for row in [
         "100GB   100 GB    1.49 EUR    14.99 EUR",
         "200GB   200 GB    2.49 EUR    24.99 EUR",

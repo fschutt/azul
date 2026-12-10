@@ -2,40 +2,36 @@
 
 ## Overview
 
-Storage Server turns your servers and disks into an encrypted storage cluster managed from one operator app, AzCtl.
+Storage Server turns your servers and disks into an encrypted storage cluster managed from AzCtl. Servers store only unreadable ciphertext.
 
-It is built for self-hosting encrypted storage where servers store only unreadable ciphertext.
-
-- A company that wants its files on servers it chooses, in places it chooses.
-- A host that sells encrypted storage in fixed sizes to its own customers.
-- A developer who builds encrypted storage into an app.
+- Host files on servers you choose.
+- Sell fixed-size encrypted drives to customers.
+- Build encrypted storage into your apps.
 
 ## Downloads
 
 <!-- insert:downloads -->
 
-The files are built from one release and published together. These builds are not signed yet, so check each download against its SHA-256 before you use it.
-
-On Linux, run this in the folder with the files:
+These builds are not signed yet. Check each download against its SHA-256 before use:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-On macOS, use `shasum -a 256 -c SHA256SUMS`. The ISO holds the Linux kernel and other free software. Its kernel configuration and the list of its sources are in the table above.
+On macOS, run `shasum -a 256 -c SHA256SUMS`. Kernel config and ISO source lists are in the table above.
 
 ## Install and set up
 
-**1. Install AzCtl.** AzCtl combines the desktop app and the CLI in the window and the command line together. It ships as a single executable with no external dependencies. On Linux, unpack and run it:
+**1. Install AzCtl.** AzCtl combines the desktop app and CLI in one standalone executable. On Linux, unpack and run:
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
 ./AzCtl
 ```
 
-On first launch, AzCtl opens the Setup checklist listing every step for a new environment in order, each linking directly to its configuration screen.
+On first launch, AzCtl opens a Setup checklist linking to each configuration screen.
 
-**2. Try it on one computer.** Start a complete local test cluster with test drives and a payment sandbox, and verify end-to-end reads and writes with one click or in a terminal:
+**2. Try it on one computer.** Start a local test cluster with test drives and a billing sandbox, then verify reads and writes in AzCtl or the terminal:
 
 ```bash
 azctl dev up --processes
@@ -45,21 +41,21 @@ azctl dev down --wipe
 
 <!-- insert:figure:local -->
 
-**3. Add a server.** Register the server in AzCtl first, on the Servers page. The form has four steps: Details, Costs, Register and start, Check and confirm. AzCtl writes the settings of the server and the instructions to boot it.
+**3. Add a server.** Register the server on the Servers screen (Details, Costs, Register and start, Check and confirm) or in the terminal:
 
 ```bash
 azctl server add --name <name> --dc <datacenter> --profile <profile>
 ```
 
-**4. Boot it from the ISO.** Boot the server from the Storage Server ISO, by virtual media or in the rescue mode of your provider. The server reports its hardware, and AzCtl checks the report. When you confirm, the disks of the server go into burn-in.
+**4. Boot from the ISO.** Boot the server from the Storage Server ISO via virtual media or rescue mode. Confirm the hardware report in AzCtl to start disk burn-in.
 
 <!-- insert:figure:wizard -->
 
 ## AzCtl
 
-AzCtl organizes each task into its own page backed by a matching `azctl <command>` in the terminal. Operations that spend money, delete data, or change the cluster always preview their plan first and wait for confirmation. Screenshots below use sample data.
+AzCtl gives each task its own screen and matching `azctl <command>`. Paid, destructive, or cluster-wide actions preview first and wait for confirmation. Screenshots use sample data.
 
-**Overview.** The whole fleet in one place: every server with its state, role and release.
+**Overview.** Every server with its state, role, and release.
 
 <!-- insert:figure:overview -->
 
@@ -67,7 +63,7 @@ AzCtl organizes each task into its own page backed by a matching `azctl <command
 azctl status
 ```
 
-**Connections.** Who is connected: active drives with signups and cancellations, devices in use, open connections and the drive pool.
+**Connections.** Active drives, signups, cancellations, devices, and drive pool slots.
 
 <!-- insert:figure:drives -->
 
@@ -75,7 +71,7 @@ azctl status
 azctl connections
 ```
 
-**Disks.** Every disk is a colored box, grouped by server. Filters show problems, disks being tested and disks being emptied. A file lookup shows on which disks and servers its parts lie.
+**Disks.** Drives grouped by server, filtered by alerts, tests, or draining, plus per-file disk lookup.
 
 <!-- insert:figure:disks -->
 
@@ -83,7 +79,7 @@ azctl connections
 azctl disks
 ```
 
-A sample of what it prints, with made-up data:
+Sample output with made-up data:
 
 ```text
 3 disks, worst first
@@ -93,7 +89,7 @@ n2    sdb   0        2         41 C   30410  0
 n1    sda   0        0         38 C   8760   0
 ```
 
-**Capacity.** How full the cluster is against its thresholds, and the next step AzCtl proposes. A Plan button shows what that step does before you confirm it.
+**Capacity.** Cluster fill against thresholds, with a Plan button to preview expansion.
 
 <!-- insert:figure:capacity -->
 
@@ -101,7 +97,7 @@ n1    sda   0        0         38 C   8760   0
 azctl capacity
 ```
 
-**Health.** One check reads data back from every server and verifies it. It also checks redundancy, disk health and the off-site copy. The verdict has a row for each finding, and each finding comes with a fix.
+**Health.** End-to-end data reads, redundancy, disk health, and off-site copy checks with per-finding fixes.
 
 <!-- insert:figure:health -->
 
@@ -109,7 +105,7 @@ azctl capacity
 azctl check
 ```
 
-**Servers.** Add a server in four steps. Before you apply a change, AzCtl shows the data that moves, the time it takes, and what the cluster survives before, during and after.
+**Servers.** Four-step server setup and change preview showing data moved, duration, and fault tolerance.
 
 <!-- insert:figure:preview -->
 
@@ -118,7 +114,7 @@ azctl server list
 azctl map plan
 ```
 
-**Images.** Every server boots the same signed stateless image for its CPU architecture, so swapping or rolling back an image preserves all data. This page lists image versions with their status, signing key, and approvals.
+**Images.** Stateless OS images by architecture, with status, signing key, and approvals.
 
 <!-- insert:figure:images -->
 
@@ -126,7 +122,7 @@ azctl map plan
 azctl image list
 ```
 
-**Releases.** Servers run only images that you signed. A release reaches one test server first, then one server at a time, with rollback.
+**Releases.** Canary-first OS updates across one server at a time, with rollback.
 
 <!-- insert:figure:releases -->
 
@@ -135,11 +131,11 @@ azctl rollout start v1.0.0 --dry-run
 azctl rollout status
 ```
 
-**Runbooks.** AzCtl comes with runbooks for daily work and for outages. A runbook stays in a column beside every page while you tick its steps.
+**Runbooks.** Daily and outage checklists docked beside any screen.
 
 <!-- insert:figure:runbooks -->
 
-**Prices.** The ladder that new customers buy from, with each size's price by the month and by the year. A draft of a new ladder is signed with your key before it applies to new customers.
+**Prices.** Signed monthly and yearly tiers for new customers.
 
 <!-- insert:figure:prices -->
 
@@ -149,37 +145,35 @@ azctl prices show
 
 ## Commands
 
-AzCtl works from the terminal as the same program with the same commands, printing the same information the GUI displays.
+AzCtl runs the same commands in the terminal with the same output as the desktop app.
 
 | Command | What it does |
 |---|---|
-| `status` | The fleet: blocks, nodes, health, repair, capacity and releases. |
-| `check` | One verdict for the whole cluster, with its reasons. No data leaves the servers. |
-| `disks` | The SMART table of every disk, worst first. |
-| `capacity` | How full each block is against its thresholds, and the date to order the next block. |
-| `connections` | Who is connected: drives, members, devices and open connections. |
-| `selftest` | A test object from put to delete, with every step timed. |
-| `locate object <bucket> <key>` | On which disk, server and datacenter each part of an object lies. |
-| `map show`, `map plan`, `map apply` | The cluster map, the dry run of a change, and the signed change. |
-| `server add`, `server list` | Register a new server, and list the servers with their disks. |
-| `repair status` | What repair has left to do, and how long it takes. |
-| `rollout start <version>`, `rollout status`, `rollout halt` | Roll out a release one server at a time, see where it stands, and stop it. |
-| `image list` | The server images, newest first, with their state and approvals. |
-| `prices show` | The active price ladder and every signed version. |
-| `alerts list` | The open alerts, with what to do. |
-| `dev up`, `dev status`, `dev down` | The test cluster on your own computer. |
+| `status` | Fleet blocks, nodes, health, repair, capacity, and releases. |
+| `check` | Cluster-wide health verdict and findings. No data leaves servers. |
+| `disks` | SMART table for every disk, worst first. |
+| `capacity` | Block usage against thresholds and next order date. |
+| `connections` | Active drives, members, devices, and open connections. |
+| `selftest` | Timed put, read, and delete check on a test object. |
+| `locate object <bucket> <key>` | Exact disks, servers, and datacenters holding an object. |
+| `map show`, `map plan`, `map apply` | View cluster map, preview changes, or apply a signed change. |
+| `server add`, `server list` | Register a server or list servers and disks. |
+| `repair status` | Remaining repair work and time estimate. |
+| `rollout start <version>`, `rollout status`, `rollout halt` | Start, monitor, or halt a server-by-server rollout. |
+| `image list` | Server images, newest first, with approvals. |
+| `prices show` | Active price ladder and signed drafts. |
+| `alerts list` | Open alerts with suggested fixes. |
+| `dev up`, `dev status`, `dev down` | Local test cluster on your computer. |
 
-Three options work with every command:
+Global options on every command:
 
-- `--env` names the environment, for example `trial` or `live`.
-- `--dry-run` previews the plan of a paid or destructive command without making changes.
-- `--json` prints one JSON document instead of text.
+- `--env`: target environment, such as `trial` or `live`.
+- `--dry-run`: preview a paid or destructive command without applying it.
+- `--json`: print JSON instead of text.
 
 ## Data protection
 
-Every object is split into 4 data parts and 2 parity parts across six separate disks. Any 4 of the 6 rebuild it, requiring 1.5x raw storage per byte stored.
-
-A signed cluster map limits how many parts of one piece may share a disk, a server or a datacenter. That rule sets what the cluster survives.
+Every file splits into 4 data parts and 2 parity parts across six disks (1.5x raw storage). Any 4 parts rebuild it, placed by a signed cluster map.
 
 <!-- insert:figure:protection -->
 
@@ -190,31 +184,27 @@ A signed cluster map limits how many parts of one piece may share a disk, a serv
 | Three servers, three datacenters | 1 server, 1 datacenter or 2 disks |
 | Three datacenters with two servers each | 1 datacenter, or any 2 servers |
 
-There is no two-server layout. The next step after one server is three.
+There is no two-server layout; the next step after one server is three.
 
-When a disk fails, the cluster rebuilds its parts from the other disks, with no replacement needed first. Repair works on encrypted data, so no server needs a key.
+Failed disks rebuild automatically from encrypted data without keys or waiting for a spare. Until rebuild finishes, losing another disk can lose data.
 
-Until a rebuild ends, one more lost disk can lose data.
-
-A cluster can keep an encrypted copy of all its data at another provider. A lost server is restored from that copy, and AzCtl alerts when the copy falls behind.
+Clusters can keep an encrypted off-site copy for full-server recovery, with alerts when it falls behind.
 
 ## Security and keys
 
-The Azlin apps encrypt every file on your computer before it uploads, and your devices keep the keys. Servers store only encrypted pieces and hold no key.
+Azlin apps encrypt files on your device before upload, so servers hold only encrypted data and no keys.
 
-Servers run only images that you signed. A release reaches one test server first, then one server at a time.
+Servers boot only signed images, rolled out one test server first and then one machine at a time.
 
 ## Backups from the command line
 
-`azdrive` is a standalone server CLI for shell scripts, cron, CI jobs, and container sidecars. It encrypts files and database dumps locally before uploading them to a drive.
+`azdrive` is a standalone server CLI for scripts, cron, CI, and sidecars. It encrypts files and database dumps locally before upload.
 
-**Who can read a backup.** A backup host holds only a public key, encrypting every backup before upload so the host can create backups without reading them. Restoring requires the private key kept off the backup host on your own computer.
+**Who can read a backup.** A backup host holds only a public key, so it can write backups without reading them. Restoring requires the private key kept on your own computer; if you lose it, backups cannot be decrypted or recovered.
 
-If you lose the private key, backups cannot be decrypted or recovered.
+A compromised backup host cannot read old backups, though it can still use its storage credentials. Give it write-only credentials, enable bucket versioning, and prune from another machine (test beds do not verify this, because their S3 mock lacks versioning and access policies).
 
-Anyone compromising a backup host cannot read earlier backups, though they can still use the host's storage credentials. Give the host a write-only credential, enable bucket versioning, and prune from another computer (test beds do not verify this, because their S3 mock lacks versioning and access policies).
-
-**1. Make a key pair, and store the login on the host.** Make the key pair on your own computer. Copy `backups.pub` to each backup host, and keep `backups.key` at home. On the host, store the login. The link file says where the drive is. The credentials are a separate file with mode 0600.
+**1. Create keys and save login on the host.** Generate the key pair on your computer, keep `backups.key` off servers, and copy `backups.pub` to each backup host. Store the drive link and mode `0600` credentials on the host:
 
 ```bash
 azdrive keygen backups
@@ -222,7 +212,7 @@ azdrive login --from-link ./drive.json --credentials ./credentials.json --recipi
 azdrive whoami
 ```
 
-**2. Back up a database.** `azdrive backup db` starts the dump tool of the database and uploads what it prints. The dump tool must be installed on the host. A password is never an argument. Give a password file, or let the tool read its own, as `.pgpass` does.
+**2. Back up a database.** `azdrive backup db` calls the host's installed dump tool and uploads the stream. Pass passwords via file or tool config (such as `.pgpass`), never on the command line.
 
 ```bash
 azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
@@ -231,17 +221,17 @@ azdrive backup verify postgres-shop --secret-file backups.key
 azdrive backup prune postgres-shop --keep-last 1 --dry-run
 ```
 
-`backup verify` runs on the computer that holds the secret key. It opens every chunk of the newest backup and checks the SHA-256 and the size. `backup prune` removes only objects that azdrive made, and `--dry-run` shows what would go.
+`backup verify` runs where `backups.key` lives, checking every chunk's SHA-256 and size. `backup prune` removes only `azdrive` backups; `--dry-run` previews deletions.
 
-**3. Restore into a new database.** A restore checks the backup chunk by chunk first. It never overwrites. A database that is there is refused with exit status 73. To restore into it anyway, type its name in full.
+**3. Restore into a new database.** Restores verify every chunk first and refuse to overwrite an existing database (exit status 73) unless you pass `--overwrite-confirm <name>`.
 
 ```bash
 azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups.key
 ```
 
-Run again, it prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
+Running it again prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
 
-**4. Find the databases on a server, then schedule the backup.** `azdrive backup detect` inspects the machine without modifying it and prints the backup and schedule commands for each database found. `azdrive hook install` installs the job on launchd (macOS), systemd, or cron; add `--yes` to write files instead of only printing them.
+**4. Detect databases and schedule backups.** `azdrive backup detect` prints ready commands for databases found on the host. `azdrive hook install` sets up launchd (macOS), systemd, or cron; add `--yes` to write files.
 
 ```bash
 azdrive backup detect
@@ -252,29 +242,25 @@ azdrive hook status
 
 **What works today.**
 
-- PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6 and SQLite each have a test against a real server in CI. Restore is built for PostgreSQL, MySQL, MariaDB, SQLite and Redis. MongoDB restores with `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Any other database goes through `azdrive backup command`.
-- systemd, cron and launchd on macOS 15 are tested with real schedulers. The Kubernetes, Compose, and `docker run` manifests printed by `azdrive hook print` are unit-tested templates, not yet run on a live cluster.
-- The Linux builds are static, for x86_64 and aarch64, and come with the server tools release. On macOS, build it from source. There is no Windows build.
+- PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite are tested in CI. Restore works for PostgreSQL, MySQL, MariaDB, SQLite, and Redis; MongoDB restores via `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Other databases use `azdrive backup command`.
+- systemd, cron, and macOS 15 launchd are tested with real schedulers. Kubernetes, Compose, and `docker run` outputs from `azdrive hook print` are unit-tested templates only.
+- Static Linux binaries (`x86_64` and `aarch64`) ship with server tools. Build from source on macOS; there is no Windows build.
 
-**What is not there yet.** The backup and restore of a whole folder. `login --pairing`, `login --device-code` and `link`. WAL and binlog hooks. ClickHouse, Elasticsearch and etcd as engines: use `azdrive backup command` for them. The Windows Task Scheduler. A test restore with `backup verify --restore-test`. `backup verify` works for every engine, and a test restore by hand is a restore into a new name.
+**What is not there yet.** Folder backup and restore, `login --pairing`, `login --device-code`, `link`, WAL/binlog hooks, native ClickHouse/Elasticsearch/etcd engines (use `azdrive backup command`), Windows Task Scheduler, and `backup verify --restore-test` (`backup verify` checks chunks; restore into a new database name to test restores).
 
-**What the tests cover.** Automated tests run against a local `versitygw` S3 server using 5,000-row fixtures rather than live Azlin storage. No throughput benchmarks are quoted on this page.
+**What the tests cover.** Automated tests run against a local `versitygw` S3 server with 5,000-row fixtures rather than live Azlin storage, with no throughput benchmarks quoted here.
 
 ## Interface and buckets
 
-Apps and S3 tools reach the cluster today through a part of the S3 interface. It covers objects, listing, multipart uploads and conditional writes. Presigned downloads work. Common S3 tools ran against it in tests, within these limits.
-
-Buckets come with a purchase, not with an S3 call. AzDrive can buy a drive from a cluster, encrypt files on the computer, upload them and read them back.
-
-S3 is Amazon's storage service, and many products copy its HTTP interface. Storage Server answers a smaller part of it.
+Apps and S3 tools use objects, listing, multipart uploads, conditional writes, and presigned downloads. Buckets are created by buying a drive, not via S3 calls.
 
 | | S3 | Storage Server |
 |---|---|---|
-| Interface | Versioning, object lock, bucket policies, ACLs and lifecycle rules. | Put, get, head, delete, copy, list and multipart upload. |
-| Keys | New objects are encrypted at rest with keys that S3 manages, and you may encrypt on the client. | The Azlin apps always encrypt first, and the cluster holds no key. |
-| Servers | Amazon's servers, in the region you pick. S3 Standard keeps objects in at least three Availability Zones of one region. | Servers you choose and operate. Six parts of each piece are placed by a rule that AzCtl shows. |
-| Bill | Storage, requests and data sent to the internet, after a free monthly allowance. | Fixed sizes at a fixed price, with no charge for requests or downloads. |
+| Interface | Versioning, object lock, bucket policies, ACLs, lifecycle rules. | Put, get, head, delete, copy, list, multipart upload. |
+| Keys | Managed server-side keys by default, optional client encryption. | Azlin apps encrypt locally first; servers hold no keys. |
+| Servers | Amazon's servers across three Availability Zones in a region. | Your own servers, placed across six disks by AzCtl rules. |
+| Bill | Billed for storage, requests, and downloads past free tiers. | Fixed drive sizes and prices; no request or download fees. |
 
 ## Selling storage
 
-Sell storage in fixed sizes to your customers up to what your disks hold. AzCtl tracks active drives, signups, and cancellations. Each sold tier reserves its full space so capacity is never oversold. Once a size no longer fits, it appears as temporarily unavailable with a waiting list.
+Sell fixed-size drives up to your usable disk capacity. AzCtl tracks drives, signups, and cancellations, reserving full space per tier so sold-out sizes show a waiting list.

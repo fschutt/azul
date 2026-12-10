@@ -295,15 +295,15 @@ fn the_drive_command_line_section_says_the_rule_and_claims_only_what_exists_toda
     let content = content_part(&html);
     for held in [
         "A backup host holds only a public key",
-        "so the host can create backups without reading them",
+        "so it can write backups without reading them",
         "Restoring requires the private key",
         "backups cannot be decrypted or recovered",
-        "PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6 and SQLite",
+        "PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6, and SQLite",
         "mongorestore --archive",
-        "static, for x86_64 and aarch64",
-        "There is no Windows build.",
+        "Static Linux binaries (<code>x86_64</code> and <code>aarch64</code>)",
+        "there is no Windows build.",
         "rather than live Azlin storage",
-        "opens every chunk of the newest backup and checks the SHA-256 and the size",
+        "checking every chunk's SHA-256 and size",
     ] {
         assert!(content.contains(held), "`{held}` is not on the docs page");
     }
@@ -382,8 +382,8 @@ fn every_command_of_the_docs_is_a_subcommand_of_azctl() {
 #[test]
 fn the_docs_say_azctl_is_the_window_and_the_command_line_and_show_a_sample() {
     let html = storage_page();
-    assert!(html.contains("the window and the command line together"));
-    assert!(html.contains("the same program with the same commands"));
-    assert!(html.contains("A sample of what it prints, with made-up data:"));
+    assert!(html.contains("AzCtl combines the desktop app and CLI in one standalone executable."));
+    assert!(html.contains("AzCtl runs the same commands in the terminal with the same output as the desktop app."));
+    assert!(html.contains("Sample output with made-up data:"));
     assert!(html.contains("3 disks, worst first") && html.contains("NODE  DISK  WAITING"));
 }
