@@ -159,7 +159,8 @@ phone); the row flips it.
 
 ## 8. Pairing, and what to keep
 
-1. "Pair a phone": `let offer = host.begin_pairing(now)` (`None` until the endpoint knows its address). Show `offer.to_text()` as a QR
+1. "Pair a phone": `let offer = host.begin_pairing(now)` (`None` until the endpoint knows its address, and when the system gives no
+   random bytes: `host.entropy_failed()` tells which). Show `offer.to_text()` as a QR
    code AND as text the user can copy: the phone takes the text from the clipboard ("Paste pairing code" on its pairing screen); its
    QR scanner is not built yet. A "Copy pairing code" button is therefore the path that works today. (azul-appkit's QR encoder holds
    at most 213 bytes: an offer whose ticket carries many addresses can be longer than that; then show the text only.)

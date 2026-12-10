@@ -69,7 +69,7 @@ fn garbage_never_panics() {
     let mut rng = SeededEntropy(0x1234_5678_9ABC_DEF0);
     for len in 0..400 {
         let mut bytes = vec![0u8; len];
-        rng.fill(&mut bytes);
+        rng.fill(&mut bytes).expect("a seeded source gives bytes");
         let text = String::from_utf8_lossy(&bytes).to_string();
         let _ = PairingOffer::parse(&text);
         let _ = PairingOffer::parse(&format!("azrv1:{text}"));
@@ -159,7 +159,7 @@ fn codes_are_six_digits_and_spread_over_the_whole_range() {
     let mut seen = std::collections::BTreeSet::new();
     let mut highest = 0;
     for _ in 0..2_000 {
-        let secret = new_secret(&mut rng);
+        let secret = new_secret(&mut rng).expect("a seeded source gives bytes");
         let code = confirmation_code(&secret, &host_key(), &phone_key());
         assert!(code <= 999_999, "{code}");
         highest = highest.max(code);
@@ -185,11 +185,11 @@ fn the_systems_randomness_gives_different_bytes_each_time() {
     let mut os = OsEntropy;
     let mut first = [0u8; 32];
     let mut second = [0u8; 32];
-    os.fill(&mut first);
-    os.fill(&mut second);
+    os.fill(&mut first).expect("the system gives random bytes");
+    os.fill(&mut second).expect("the system gives random bytes");
     assert_ne!(first, [0u8; 32]);
     assert_ne!(first, second);
-    assert_ne!(new_secret(&mut os), new_secret(&mut os));
+    assert_ne!(new_secret(&mut os).expect("a secret"), new_secret(&mut os).expect("a secret"));
 }
 
 #[test]
@@ -198,22 +198,22 @@ fn the_seeded_randomness_repeats_for_a_seed_and_differs_between_seeds() {
     let mut b = SeededEntropy(1);
     let mut c = SeededEntropy(2);
     let (mut x, mut y, mut z) = ([0u8; 24], [0u8; 24], [0u8; 24]);
-    a.fill(&mut x);
-    b.fill(&mut y);
-    c.fill(&mut z);
+    a.fill(&mut x).expect("seeded");
+    b.fill(&mut y).expect("seeded");
+    c.fill(&mut z).expect("seeded");
     assert_eq!(x, y);
     assert_ne!(x, z);
     assert_ne!(&x[..8], &x[8..16], "it does not repeat within a call");
     let mut zero = SeededEntropy(0);
     let mut w = [0u8; 8];
-    zero.fill(&mut w);
+    zero.fill(&mut w).expect("seeded");
     assert_ne!(w, [0u8; 8], "a zero seed still gives bytes");
 }
 
 #[test]
 fn a_secret_is_sixteen_bytes() {
-    assert_eq!(new_secret(&mut SeededEntropy(3)).len(), PAIRING_SECRET_BYTES);
-    assert_ne!(new_secret(&mut SeededEntropy(3)), new_secret(&mut SeededEntropy(4)));
+    assert_eq!(new_secret(&mut SeededEntropy(3)).expect("seeded").len(), PAIRING_SECRET_BYTES);
+    assert_ne!(new_secret(&mut SeededEntropy(3)).expect("seeded"), new_secret(&mut SeededEntropy(4)).expect("seeded"));
 }
 
 #[test]

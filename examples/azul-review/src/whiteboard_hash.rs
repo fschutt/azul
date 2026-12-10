@@ -1,10 +1,10 @@
-//! The hashes of a published board: SHA-256 (the `sha2` crate), written as `sha256:` and 64 lower-case hex digits.
+//! The hashes of a published board: SHA-256 (the hash role of `azul-crypto`), written as `sha256:` and 64 lower-case hex digits.
 //! One is the hash of the lines a code reference covers - what a viewer, or a later snapshot, compares with the lines at
 //! the same place of the file at the reference's revision to tell whether the code is what was circled; another is a
 //! snapshot's own hash, which makes a published history checkable (it is the hash of the snapshot's text without the
 //! hash itself, [`crate::whiteboard_azboard`]).
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::{hash, HashAlg};
 
 /// The prefix of a hash as it is written.
 pub const PREFIX: &str = "sha256:";
@@ -12,7 +12,7 @@ pub const PREFIX: &str = "sha256:";
 /// The 64 hex digits of the SHA-256 of `bytes`.
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+    let digest = hash(HashAlg::Sha256, bytes).bytes;
     let mut out = String::with_capacity(64);
     for b in digest {
         out.push(char::from(b"0123456789abcdef"[usize::from(b >> 4)]));

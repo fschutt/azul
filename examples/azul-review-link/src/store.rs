@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::discovery::MAX_SAVED_TICKETS;
 use crate::limits::{cut_bytes, MAX_NAME_BYTES, MAX_TICKET_BYTES};
-use crate::pairing::{is_valid_ticket, Entropy};
+use crate::pairing::{is_valid_ticket, Entropy, EntropyError};
 
 /// The first line of the file.
 pub const STORE_HEADER: &str = "azreview-companion 1";
@@ -165,7 +165,10 @@ impl PhoneStore for FileStore {
 /// The phone's key: the one the store has kept, or a new one (made, kept, and returned) at the first start. The text says what went
 /// wrong with the store, if anything did (the phone then goes on with a key that is not kept: it will have to be paired again next
 /// time, which the person is told by the pairing screen, not by a crash).
-pub fn load_identity(store: &mut dyn PhoneStore, entropy: &mut dyn Entropy) -> ([u8; 32], Vec<String>) {
+///
+/// # Errors
+/// The phone has no key yet and the source of random bytes gave none: no key is made from anything weaker.
+pub fn load_identity(store: &mut dyn PhoneStore, entropy: &mut dyn Entropy) -> Result<([u8; 32], Vec<String>), EntropyError> {
     let mut said = Vec::new();
     let mut stored = match store.load() {
         Ok(stored) => stored,
@@ -175,15 +178,15 @@ pub fn load_identity(store: &mut dyn PhoneStore, entropy: &mut dyn Entropy) -> (
         }
     };
     if let Some(key) = stored.secret_key {
-        return (key, said);
+        return Ok((key, said));
     }
     let mut key = [0u8; 32];
-    entropy.fill(&mut key);
+    entropy.fill(&mut key)?;
     stored.secret_key = Some(key);
     if let Err(why) = store.save(&stored) {
         said.push(format!("the phone's key could not be kept: {why}"));
     }
-    (key, said)
+    Ok((key, said))
 }
 
 /// The text of a store.

@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 67] = [
+pub static ALLOWED: [Allow; 60] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -41,13 +41,6 @@ pub static ALLOWED: [Allow; 67] = [
     Allow::exactly("examples/azul-pay-sandbox/src/util.rs", "rsa", 9, "CRYPTO-57: payment webhook checks and the sandbox are fixed by the providers; stay"),
     Allow::exactly("examples/azul-pay-sandbox/src/util.rs", "sha1", 1, "CRYPTO-57: payment webhook checks and the sandbox are fixed by the providers; stay"),
     Allow::exactly("examples/azul-pay-sandbox/src/util.rs", "sha2", 2, "CRYPTO-57: payment webhook checks and the sandbox are fixed by the providers; stay"),
-    Allow::exactly("examples/azul-review-link/Cargo.toml", "dep:hmac", 1, "CRYPTO-47: AzReview pairing; moves to the kdf and mac roles"),
-    Allow::exactly("examples/azul-review-link/Cargo.toml", "dep:sha2", 1, "CRYPTO-47: AzReview pairing; moves to the kdf and mac roles"),
-    Allow::exactly("examples/azul-review-link/src/advert.rs", "sha2", 1, "CRYPTO-47: AzReview pairing; moves to the kdf and mac roles"),
-    Allow::exactly("examples/azul-review-link/src/pairing.rs", "hmac", 1, "CRYPTO-47: AzReview pairing; moves to the kdf and mac roles"),
-    Allow::exactly("examples/azul-review-link/src/pairing.rs", "sha2", 1, "CRYPTO-47: AzReview pairing; moves to the kdf and mac roles"),
-    Allow::exactly("examples/azul-review/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azul-review/src/whiteboard_hash.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azul-storage/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: the hash and key-derivation uses of the transfer code and the key chain (checked.rs and its kin, keys.rs); move to hash(role, data) and kdf"),
     Allow::exactly("examples/azul-storage/Cargo.toml", "dep:hmac", 1, "CRYPTO-56: S3 request signing is fixed by the S3 protocol (SigV4 is HMAC-SHA-256); stays"),
     Allow::exactly("examples/azul-storage/Cargo.toml", "dep:md_5", 1, "CRYPTO-56: S3 request signing and Content-MD5 are fixed by the S3 protocol; stay"),

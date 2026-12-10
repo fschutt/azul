@@ -17,10 +17,9 @@ name = "azul_review_link"
 path = "src/lib.rs"
 
 [dependencies]
-# SHA-256 and HMAC-SHA256 for the pairing (the proof of the one-time secret, the six-digit code).
-# Both are in Cargo.lock already (sha2 0.10 by azul-layout's updater, hmac 0.12 beside it): no new crate.
-sha2 = "0.10"
-hmac = "0.12"
+# The pairing's roles: HMAC-SHA256 for the proof of the one-time secret, SHA-256 for the six-digit code and
+# the offer's check, the constant-time comparison, and the operating system's random bytes.
+azul-crypto = { path = "../azul-crypto" }
 # The iroh transport (iroh_link.rs): only with the feature `azul`, which the phone app and AzReview turn
 # on; they choose link-dynamic or link-static for azul-dll themselves.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, optional = true }

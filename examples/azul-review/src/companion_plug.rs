@@ -121,6 +121,8 @@ pub enum PairError {
     NoAddress,
     /// Four phones are paired: one is forgotten first.
     TooManyPhones,
+    /// The system gave no random bytes: no one-time secret is made from anything weaker.
+    NoRandomBytes,
 }
 
 /// What a phone asks of the window that the glue cannot answer by itself, because it needs the window's state.
@@ -677,7 +679,7 @@ impl Glue {
     /// good for five minutes; a window that was open is replaced (its code no longer works).
     ///
     /// # Errors
-    /// Why there is no code: not listening, no address yet, four phones paired.
+    /// Why there is no code: not listening, no address yet, four phones paired, no random bytes from the system.
     pub fn begin_pairing(&mut self, now: Millis) -> Result<(), PairError> {
         let Some(host) = self.host.as_mut() else {
             return Err(PairError::NotListening);
@@ -686,6 +688,10 @@ impl Glue {
             return Err(PairError::TooManyPhones);
         }
         let Some(offer) = host.begin_pairing(now) else {
+            if host.entropy_failed() {
+                self.note("no pairing code was made: the system gave no random bytes");
+                return Err(PairError::NoRandomBytes);
+            }
             return Err(PairError::NoAddress);
         };
         let text = offer.to_text();

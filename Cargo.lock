@@ -346,11 +346,11 @@ name = "AzReview"
 version = "0.1.0"
 dependencies = [
  "azul-appkit",
+ "azul-crypto",
  "azul-dll",
  "azul-review-link",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -2239,9 +2239,8 @@ dependencies = [
 name = "azul-review-link"
 version = "0.1.0"
 dependencies = [
+ "azul-crypto",
  "azul-dll",
- "hmac 0.12.1",
- "sha2 0.10.9",
 ]
 
 [[package]]

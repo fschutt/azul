@@ -12,7 +12,7 @@
 //! that turn text around (bidi overrides and isolates) and the zero-width ones are dropped, the rest is cut to a cap on a
 //! character boundary.
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::{hash, HashAlg};
 
 use crate::frame::Role;
 
@@ -44,8 +44,8 @@ pub struct Advert {
 /// the first 8 bytes of its SHA-256, in lower-case hex. It says nothing of where the repository is on a disk.
 #[must_use]
 pub fn project_hash(identity: &str) -> String {
-    let digest = Sha256::digest(identity.as_bytes());
-    digest[..PROJECT_HASH_LEN / 2].iter().map(|b| format!("{b:02x}")).collect()
+    let digest = hash(HashAlg::Sha256, identity.as_bytes()).bytes;
+    digest.iter().take(PROJECT_HASH_LEN / 2).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The word a role has in the text.
