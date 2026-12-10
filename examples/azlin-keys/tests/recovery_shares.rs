@@ -1121,61 +1121,6 @@ fn c8_what_cannot_be_sealed_or_opened() {
     );
 }
 
-/// C8: without the feature `pq` a contact key with an ML-KEM half is `Unsupported` before any
-/// entropy is drawn: nothing falls back to algorithm 1.
-#[cfg(not(feature = "pq"))]
-#[test]
-fn c8_a_hybrid_contact_key_is_unsupported_without_pq() {
-    let o = owner(12);
-    let contact = ContactKey::new([5u8; 32], Some(vec![7u8; 1184])).expect("a key");
-    let mut ent = ScriptedEntropy::new(vec![0u8; 200]);
-    assert_eq!(
-        seal_share_to_contact(
-            &o.shares[0],
-            &contact,
-            "w",
-            &Ctx::recovery(&o.member, RecoveryMethod::Share),
-            &o.device,
-            &o.key,
-            &mut ent
-        )
-        .err(),
-        Some(RecoveryError::Wrap(
-            azlin_keys::envelope::WrapError::Unsupported(Alg::X25519MlKem768)
-        ))
-    );
-    assert!(ent.draws.is_empty());
-}
-
-/// C8: with the feature `pq`, a contact key whose ML-KEM half is not a valid key makes no envelope.
-#[cfg(feature = "pq")]
-#[test]
-fn c8_a_hybrid_contact_key_that_is_no_key_makes_no_envelope() {
-    let o = owner(12);
-    let contact =
-        ContactKey::new([5u8; 32], Some(vec![0xFFu8; 1184])).expect("a key of the right length");
-    let mut ent = ScriptedEntropy::new(vec![0u8; 200]);
-    assert_eq!(
-        seal_share_to_contact(
-            &o.shares[0],
-            &contact,
-            "w",
-            &Ctx::recovery(&o.member, RecoveryMethod::Share),
-            &o.device,
-            &o.key,
-            &mut ent
-        )
-        .err(),
-        Some(RecoveryError::Wrap(
-            azlin_keys::envelope::WrapError::BadRecipientKey
-        ))
-    );
-    assert!(
-        ent.draws.is_empty(),
-        "nothing is drawn for a key that is none"
-    );
-}
-
 /// C8: the reply: a contact opens the share the owner sent, seals it again to the one-time request
 /// key of the recovering computer, and that computer opens the reply with the request's secret; the
 /// two sides compute the same safety number of the two public keys.

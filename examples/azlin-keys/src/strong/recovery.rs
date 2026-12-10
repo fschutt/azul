@@ -227,7 +227,7 @@ impl CodeWrap {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoredCodeWrap {
     /// An algorithm 3 envelope: Argon2id of a 128-bit code. Suite 1.
-    Classic(Envelope),
+    Classic(Box<Envelope>),
     /// A [`CodeWrap`]: suite 3.
     Strong(CodeWrap),
 }
@@ -246,7 +246,7 @@ impl StoredCodeWrap {
         if envelope.alg != Alg::Argon2id {
             return Err(StrongError::Code(RecoveryError::WrongAlg(envelope.alg)));
         }
-        Ok(StoredCodeWrap::Classic(envelope))
+        Ok(StoredCodeWrap::Classic(Box::new(envelope)))
     }
 
     /// The suite the wrap is made under: 1 for the old wrap, 3 for the strong one.

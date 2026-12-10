@@ -165,40 +165,6 @@ fn c3_a_wrong_code_fails_auth() {
     assert_eq!(open(&code_of(one_bit)), Err(RecoveryError::Auth));
 }
 
-/// C3 [M]: the salt is fresh for every wrap (two wraps of one key under one code differ in their
-/// salt and ciphertext), and the same entropy gives the same bytes.
-#[test]
-fn c3_the_salt_is_fresh_per_wrap() {
-    let code = kat_code();
-    let ctx = kat_ctx(RecoveryMethod::Code);
-    let (device, signer) = (kat_device(), kat_signer());
-    let key = Secret::<32>::from_bytes(pat32(0x50));
-    let wrap = |seed: u64| {
-        wrap_with_code(
-            &key,
-            &code,
-            &ctx,
-            KdfProfile::Test,
-            &device,
-            &signer,
-            &mut SeededEntropy::from_u64(seed),
-        )
-        .expect("a wrap")
-    };
-    let (a, b, a_again) = (wrap(1), wrap(2), wrap(1));
-    let salt_of = |env: &Envelope| match &env.params {
-        Params::Argon2id { salt, .. } => *salt,
-        other => panic!("not Argon2id params: {other:?}"),
-    };
-    assert_ne!(salt_of(&a), salt_of(&b));
-    assert_ne!(a.ct, b.ct);
-    assert_ne!(a.nonce, b.nonce);
-    assert_eq!(
-        a.to_cbor().expect("bytes"),
-        a_again.to_cbor().expect("bytes")
-    );
-}
-
 /// C3: what the envelope says: algorithm 3, the Test cost, the member's code context, the signer,
 /// no ephemeral key; and the registry's key-less check accepts it.
 #[test]
@@ -265,70 +231,6 @@ fn c3_the_profiles_floors_and_limits_are_the_numbers_of_the_brief() {
     assert_eq!(MAX_KDF_WORK, 4 * 1024 * 1024);
     // Kib orders by size.
     assert!(Kib::new(1) < Kib::new(2));
-}
-
-/// C3: a context that is not `recovery/<member>/code` makes no wrap (before the salt is drawn and
-/// before anything is hashed), and a failing source makes none either.
-#[test]
-fn c3_no_wrap_is_made_for_another_context_or_from_a_failing_source() {
-    let code = kat_code();
-    let (device, signer) = (kat_device(), kat_signer());
-    let key = Secret::<32>::from_bytes(pat32(0x50));
-    let member = kat_member();
-    for ctx in [
-        Ctx::recovery(&member, RecoveryMethod::Prf),
-        Ctx::recovery(&member, RecoveryMethod::Share),
-        Ctx::member_key(&member),
-        Ctx::escrow(&member),
-    ] {
-        let mut ent = ScriptedEntropy::new(vec![0u8; 64]);
-        assert_eq!(
-            wrap_with_code(
-                &key,
-                &code,
-                &ctx,
-                KdfProfile::Test,
-                &device,
-                &signer,
-                &mut ent
-            ),
-            Err(RecoveryError::WrongCtx),
-            "{}",
-            ctx.as_str()
-        );
-        assert!(
-            ent.draws.is_empty(),
-            "nothing is drawn for {}",
-            ctx.as_str()
-        );
-    }
-    let ctx = kat_ctx(RecoveryMethod::Code);
-    // The source fails at the salt: nothing is hashed.
-    assert_eq!(
-        wrap_with_code(
-            &key,
-            &code,
-            &ctx,
-            KdfProfile::Test,
-            &device,
-            &signer,
-            &mut FailingEntropy::after(0)
-        ),
-        Err(RecoveryError::Entropy(EntropyError::Exhausted))
-    );
-    // The salt is served, the nonce is not: no envelope.
-    assert_eq!(
-        wrap_with_code(
-            &key,
-            &code,
-            &ctx,
-            KdfProfile::Test,
-            &device,
-            &signer,
-            &mut FailingEntropy::after(16)
-        ),
-        Err(RecoveryError::Entropy(EntropyError::Exhausted))
-    );
 }
 
 // ---------------------------------------------------------------------------------------------

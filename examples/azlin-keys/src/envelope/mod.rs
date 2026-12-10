@@ -21,13 +21,12 @@
 //! - [`Ctx`]: what is wrapped, with typed constructors and a strict grammar (module [`ctx`]).
 //! - [`open`]: algorithms 1 and 2, signed by the wrapping device. Nothing writes them any more:
 //!   `wrap_x25519` and `wrap_hybrid` are built only with the feature `test-support`, for the tests
-//!   of the readers (new writes are `strong`).
-//!    Algorithm 2 needs the feature `pq` (not a default feature until the owner has
-//!   reviewed the ML-KEM crate); without it `wrap_hybrid` and the open of an algorithm 2
-//!   envelope are `Unsupported`, and nothing falls back to algorithm 1.
+//!   of the readers (new writes are `strong`). Algorithm 2 needs the feature `pq` (not a default
+//!   feature until the owner has reviewed the ML-KEM crate); without it the open of an algorithm 2
+//!   envelope is `Unsupported`, and nothing falls back to algorithm 1.
 //! - [`seal_under`] and [`open_under`] (the AEAD layer) and [`open_with_key`] (the same pipeline
-//!   for a key the caller derived; its writer `seal_with_key` is for the tests of the readers): what lane W1-S15d builds
-//!   algorithms 3, 4 and 5 on, and S17 algorithms 6 and 7.
+//!   for a key the caller derived; its writer `seal_with_key` is for the tests of the readers):
+//!   what lane W1-S15d builds algorithms 3, 4 and 5 on, and S17 algorithms 6 and 7.
 //! - [`check_shape`] and [`verify_signature`]: the KEY-LESS functions the registry calls on every
 //!   `reg_wrap` write, which it stores untouched and can never open.
 //! - [`ALG_TABLE`] and [`rules`]: the algorithm table and the field rules per algorithm, as data.

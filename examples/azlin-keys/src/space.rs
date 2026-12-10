@@ -88,12 +88,16 @@ use zeroize::Zeroizing;
 use crate::derive::{derive_public, CHAIN_WRAP, K_CHUNK, K_SEAL, SPACE_KEY_ID};
 use crate::envelope::{open, Ctx, CtxKind, Envelope, Recipient, RecipientSecret};
 use crate::group::{open_group_key, GroupKey, GroupPublic};
-use crate::ids::{DeviceId, Epoch, GroupId, KeyId, SpaceId};
+#[cfg(any(test, feature = "test-support"))]
+use crate::ids::DeviceId;
+use crate::ids::{Epoch, GroupId, KeyId, SpaceId};
 use crate::member::{KeyBundle, PublicBundle};
 pub use crate::member::{KeyError, LinkFault};
 use crate::seam::Entropy;
 use crate::secret::Secret;
-use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
+#[cfg(any(test, feature = "test-support"))]
+use crate::sign::SignKeypair;
+use crate::sign::{DeviceDirectory, VerifyAt};
 
 /// The most epochs one walk of the chain reaches below the newest key. A longer history is read
 /// in segments: the oldest key of one walk is the newest key of the next. DRIFT

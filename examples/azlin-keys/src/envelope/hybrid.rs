@@ -61,7 +61,7 @@ impl RecipientHybrid {
     ///
     /// A recipient whose `pq` is empty would have the id of an X25519-only bundle (the id of
     /// `Some` of an empty key is the id of `None`), so `wrap_hybrid` refuses it before it uses
-    /// the id ([`WrapError::BadRecipientKey`]).
+    /// the id (`WrapError::BadRecipientKey`).
     pub fn key_id(&self) -> KeyId {
         KeyId::of_bundle(&self.kx, Some(&self.pq))
     }
