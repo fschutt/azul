@@ -11,6 +11,7 @@
 //! - [`generator`]: passwords, passphrases ([`words`]) and PINs, the strength estimate;
 //! - [`clipboard`]: the clipboard guard (a copied secret is cleared after a while);
 //! - [`lock`]: the idle lock and the wait after wrong master passwords;
+//! - [`memory`]: the free memory of this device, asked before a key derivation runs;
 //! - [`audit`]: weak, reused and old passwords, logins without a one-time code;
 //! - [`store`]: the files in the data tree and the work on them (list, create, unlock, save);
 //! - [`sample`]: the `--sample` vault;
@@ -31,9 +32,14 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 pub mod lock;
+pub mod memory;
+#[cfg(all(test, not(target_os = "ios")))]
+mod memory_test;
 pub mod sample;
 pub mod session;
 pub mod store;
+#[cfg(test)]
+mod store_memory_test;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

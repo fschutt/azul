@@ -26,6 +26,7 @@ use azpasswordcore::{
     crypto::{Envelope, KdfParams, VaultError, SUFFIX as LEGACY_SUFFIX},
     file::{self, CreateSpec, FileState, Unlock, UpgradeBy},
     keychain::{device_key_name, DeviceSecret},
+    memory::FreeMemory,
     migrate::{self, LegacyUnlock},
 };
 
@@ -78,6 +79,48 @@ pub fn audit_key(date: &str) -> String {
 /// `Limits::clamped`).
 fn limits() -> Limits {
     Limits::standard()
+}
+
+/// What this device can spend on a key derivation, and what the person chose to spend on a new
+/// master-password slot. The unlock asks the free memory before Argon2id runs: a device that is short
+/// is told the need, and nothing is derived or written.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    /// The memory of a new master-password slot, in MiB, as the person chose it.
+    pub cost_mib: u32,
+    /// The free memory of this device, asked before an Argon2id run.
+    pub free: FreeMemory,
+}
+
+impl Budget {
+    /// The memory of a new slot when the person chose nothing: 512 MiB.
+    pub const DEFAULT_COST_MIB: u32 = 512;
+
+    /// This device, with the cost the person chose.
+    #[must_use]
+    pub fn here(cost_mib: u32) -> Budget {
+        Budget {
+            cost_mib,
+            free: FreeMemory::reading(crate::memory::free_kib),
+        }
+    }
+
+    /// No reading of the memory: what the tests that do not test memory use.
+    #[must_use]
+    pub fn unread() -> Budget {
+        Budget {
+            cost_mib: Budget::DEFAULT_COST_MIB,
+            free: FreeMemory::unknown(),
+        }
+    }
+
+    /// The limits of a vault file on this device.
+    fn limits(&self) -> Limits {
+        Limits {
+            free_memory: self.free,
+            ..limits()
+        }
+    }
 }
 
 /// The limit a vault file's bytes are read under.
@@ -222,6 +265,32 @@ pub struct Opened {
     /// The unlock made the file new: a slot and the body that an earlier build had sealed are sealed as
     /// this build seals them. An older AzPasswordManager on another device cannot open the file then.
     pub renewed: bool,
+    /// The unlock could not renew the file, and why. The vault is open, the file is as it was.
+    pub skipped: Option<Skipped>,
+    /// The device could not give the memory the person chose for a new master-password slot: the
+    /// memory the slot has, in MiB. The person is told.
+    pub lowered_to_mib: Option<u32>,
+}
+
+/// Why an unlock did not make the file new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// The new password slot asks for more memory than the device has free.
+    Memory { need_mib: u32, free_mib: u64 },
+    /// The file could not be made or written. It is as it was.
+    Write,
+}
+
+impl Skipped {
+    fn of(error: &VaultError) -> Skipped {
+        match error {
+            VaultError::NotEnoughMemory { need_kib, free_kib } => Skipped::Memory {
+                need_mib: need_kib.div_ceil(1024),
+                free_mib: free_kib / 1024,
+            },
+            _ => Skipped::Write,
+        }
+    }
 }
 
 /// What a [`Work`] did.
@@ -241,6 +310,8 @@ pub enum Done {
     PasswordChanged {
         key: String,
         state: FileState,
+        /// The memory the new slot has, in MiB, when the device could not give what the person chose.
+        lowered_to_mib: Option<u32>,
     },
     /// The device's slot is in the file; the keychain gets `secret` (the text of the entry).
     DeviceEnabled {
@@ -270,6 +341,9 @@ pub struct Failure {
     pub wrong_key: bool,
     /// A sentence for the user.
     pub message: String,
+    /// The device has less free memory than the key derivation needs: the need and the free memory,
+    /// in MiB. Nothing was changed, and the person can try again.
+    pub memory: Option<(u32, u64)>,
 }
 
 impl Failure {
@@ -279,6 +353,12 @@ impl Failure {
             wrong_password: *error == VaultError::WrongPassword,
             wrong_key: *error == VaultError::WrongKey,
             message: error.to_string(),
+            memory: match error {
+                VaultError::NotEnoughMemory { need_kib, free_kib } => {
+                    Some((need_kib.div_ceil(1024), free_kib / 1024))
+                }
+                _ => None,
+            },
         }
     }
 
@@ -288,6 +368,7 @@ impl Failure {
             wrong_password: false,
             wrong_key: false,
             message: error.to_string(),
+            memory: None,
         }
     }
 
@@ -306,6 +387,7 @@ fn read_file(drive: &dyn Drive, key: &str) -> Result<Vec<u8>, Failure> {
             wrong_password: false,
             wrong_key: false,
             message: "the vault file is gone (moved or deleted)".to_string(),
+            memory: None,
         },
         other => Failure::io("read", &other),
     })
@@ -326,7 +408,9 @@ fn open_file(
     bytes: &[u8],
     how: Opening<'_>,
     now: u64,
+    budget: &Budget,
 ) -> Result<Opened, Failure> {
+    let limits = budget.limits();
     if migrate::is_legacy(bytes) {
         let legacy_how = match &how {
             Opening::Password(p) => LegacyUnlock::Password(p),
@@ -335,26 +419,26 @@ fn open_file(
                 None => return Err(Failure::of("unlock", &VaultError::WrongKey)),
             },
         };
-        let (new_bytes, state, vault) = migrate::upgrade(bytes, legacy_how, now, &limits())
+        let (new_bytes, state, vault) = migrate::upgrade(bytes, legacy_how, now, &limits)
             .map_err(|e| Failure::of("unlock", &e))?;
         return finish_upgrade(drive, key, bytes, new_bytes, state, vault, false);
     }
     let (state, vault, reenroll) = match &how {
         Opening::Password(p) => {
-            let (state, vault) = file::unlock(bytes, Unlock::Password(p), &limits())
+            let (state, vault) = file::unlock(bytes, Unlock::Password(p), &limits)
                 .map_err(|e| Failure::of("unlock", &e))?;
             (state, vault, false)
         }
         Opening::Device(secret) => match DeviceSecret::decode(secret) {
             Some(device) => {
-                let (state, vault) = file::unlock(bytes, Unlock::Device(&device.key), &limits())
+                let (state, vault) = file::unlock(bytes, Unlock::Device(&device.key), &limits)
                     .map_err(|e| Failure::of("unlock", &e))?;
                 (state, vault, false)
             }
             // The earlier build kept the vault key; it is the data key of an upgraded file.
             None => match DeviceSecret::decode_legacy(secret) {
                 Some(data_key) => {
-                    let (state, vault) = file::unlock(bytes, Unlock::DataKey(&data_key), &limits())
+                    let (state, vault) = file::unlock(bytes, Unlock::DataKey(&data_key), &limits)
                         .map_err(|e| Failure::of("unlock", &e))?;
                     (state, vault, true)
                 }
@@ -363,7 +447,12 @@ fn open_file(
         },
     };
     let mut state = state;
-    let rewritten = upgrade_on_unlock(drive, key, bytes, &mut state, &how, now);
+    let (rewritten, lowered_to_mib, skipped) =
+        match upgrade_on_unlock(drive, key, bytes, &mut state, &how, now, budget) {
+            Ok(Some(renewal)) => (Some(renewal.bytes), renewal.lowered_to_mib, None),
+            Ok(None) => (None, None, None),
+            Err(skipped) => (None, None, Some(skipped)),
+        };
     let mut opened = Opened {
         key: key.to_string(),
         file: state,
@@ -372,15 +461,27 @@ fn open_file(
         reenroll,
         merged_copies: 0,
         renewed: rewritten.is_some(),
+        skipped,
+        lowered_to_mib,
     };
     merge_copies(drive, rewritten.as_deref().unwrap_or(bytes), &mut opened, now);
     Ok(opened)
 }
 
+/// A file that an unlock made new.
+struct Renewal {
+    /// The bytes written.
+    bytes: Vec<u8>,
+    /// The memory of the new password slot in MiB, when the device could not give what the person chose.
+    lowered_to_mib: Option<u32>,
+}
+
 /// After an unlock: makes new what an earlier build wrote in the file, so a vault from before is
 /// sealed as a new one is: the slot that opened it, and the body. The password's Argon2id runs once
-/// more for a new password slot. Best effort: a file that cannot be written, or a device that cannot
-/// give the memory of the new cost, stays as it is and opens as before. Gives the bytes written.
+/// more for a new password slot, at the cost the person chose or at what the device has free
+/// (`KdfParams::for_device`). The old file is kept as the backup before the new one is written, and
+/// the new one is read back before it is handed out. A device that cannot give the memory, or a file
+/// that cannot be written, leaves the vault open and the file as it was: the answer says why.
 fn upgrade_on_unlock(
     drive: &dyn Drive,
     key: &str,
@@ -388,23 +489,44 @@ fn upgrade_on_unlock(
     state: &mut FileState,
     how: &Opening<'_>,
     now: u64,
-) -> Option<Vec<u8>> {
+    budget: &Budget,
+) -> Result<Option<Renewal>, Skipped> {
     if !state.header.needs_upgrade() {
-        return None;
+        return Ok(None);
     }
     let device;
-    let by = match how {
-        Opening::Password(p) => UpgradeBy::Password(p),
+    let (by, kdf, lowered_to_mib) = match how {
+        Opening::Password(p) if state.header.password_slot_stale() => {
+            let cost = KdfParams::for_device(budget.cost_mib, budget.free).map_err(|e| Skipped::of(&e))?;
+            let lowered = cost.lowered().then(|| cost.params.memory_kib / 1024);
+            (UpgradeBy::Password(p), cost.params, lowered)
+        }
+        // The password slot is new already (a device slot or the body is not): no Argon2id runs.
+        Opening::Password(p) => {
+            let kdf = KdfParams::fresh().map_err(|e| Skipped::of(&e))?;
+            (UpgradeBy::Password(p), kdf, None)
+        }
         Opening::Device(secret) => {
-            device = DeviceSecret::decode(secret)?;
-            UpgradeBy::Device(&device.key)
+            // The earlier build's keychain entry is no device key: nothing to make new by it.
+            let Some(decoded) = DeviceSecret::decode(secret) else {
+                return Ok(None);
+            };
+            device = decoded;
+            // A device slot is made new without Argon2id: the cost is not used.
+            let kdf = KdfParams::fresh().map_err(|e| Skipped::of(&e))?;
+            (UpgradeBy::Device(&device.key), kdf, None)
         }
     };
-    let kdf = KdfParams::fresh().ok()?;
-    let (new_bytes, new_state) = file::upgrade(bytes, state, by, kdf, now, &limits()).ok()??;
-    put_with_backup(drive, key, &state.id, &new_bytes).ok()?;
+    let made = file::upgrade(bytes, state, by, kdf, now, &budget.limits()).map_err(|e| Skipped::of(&e))?;
+    let Some((new_bytes, new_state)) = made else {
+        return Ok(None);
+    };
+    put_with_backup(drive, key, &state.id, &new_bytes).map_err(|_| Skipped::Write)?;
     *state = new_state;
-    Some(new_bytes)
+    Ok(Some(Renewal {
+        bytes: new_bytes,
+        lowered_to_mib,
+    }))
 }
 
 /// How a file is opened here.
@@ -453,6 +575,8 @@ fn finish_upgrade(
         reenroll,
         merged_copies: 0,
         renewed: false,
+        skipped: None,
+        lowered_to_mib: None,
     })
 }
 
@@ -516,8 +640,14 @@ fn save_vault(drive: &dyn Drive, key: String, state: &FileState, vault: &Vault, 
     }
 }
 
-/// Does `work` on `drive`.
+/// Does `work` on `drive`, with no reading of the device's memory and the default cost of a new slot.
 pub fn run(drive: &dyn Drive, work: Work) -> Done {
+    run_with(drive, work, &Budget::unread())
+}
+
+/// Does `work` on `drive`. `budget` is what this device can spend on a key derivation and what the
+/// person chose to spend on a new master-password slot.
+pub fn run_with(drive: &dyn Drive, work: Work, budget: &Budget) -> Done {
     let now = crate::app::now();
     match work {
         Work::List => {
@@ -550,12 +680,16 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
             password,
             kdf,
         } => {
-            let created = (|| {
-                let kdf = match kdf {
-                    Some(kdf) => kdf,
-                    None => KdfParams::fresh()?,
+            let created = (|| -> Result<_, VaultError> {
+                let (kdf, lowered) = match kdf {
+                    Some(kdf) => (kdf, None),
+                    None => {
+                        let cost = KdfParams::for_device(budget.cost_mib, budget.free)?;
+                        let lowered = cost.lowered().then(|| cost.params.memory_kib / 1024);
+                        (cost.params, lowered)
+                    }
                 };
-                file::create(
+                let made = file::create(
                     CreateSpec {
                         id: &vault.id,
                         name: &vault.name,
@@ -564,11 +698,12 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
                         now,
                     },
                     &vault,
-                    &limits(),
-                )
+                    &budget.limits(),
+                )?;
+                Ok((made, lowered))
             })();
-            let (bytes, state) = match created {
-                Ok(pair) => pair,
+            let ((bytes, state), lowered_to_mib) = match created {
+                Ok(made) => made,
                 Err(e) => return Done::Failed(Failure::of("create", &e)),
             };
             let key = file_key(&vault.id);
@@ -583,6 +718,8 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
                 reenroll: false,
                 merged_copies: 0,
                 renewed: false,
+                skipped: None,
+                lowered_to_mib,
             })
         }
         Work::Unlock { key, password } => {
@@ -590,7 +727,7 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
                 Ok(bytes) => bytes,
                 Err(f) => return Done::Failed(f.with_what("unlock")),
             };
-            match open_file(drive, &key, &bytes, Opening::Password(&password), now) {
+            match open_file(drive, &key, &bytes, Opening::Password(&password), now, budget) {
                 Ok(opened) => Done::Unlocked(opened),
                 Err(f) => Done::Failed(f),
             }
@@ -600,7 +737,7 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
                 Ok(bytes) => bytes,
                 Err(f) => return Done::Failed(f.with_what("unlock")),
             };
-            match open_file(drive, &key, &bytes, Opening::Device(&secret), now) {
+            match open_file(drive, &key, &bytes, Opening::Device(&secret), now, budget) {
                 Ok(opened) => Done::Unlocked(opened),
                 Err(f) => Done::Failed(f),
             }
@@ -625,19 +762,28 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
                 Ok(bytes) => bytes,
                 Err(f) => return Done::Failed(f.with_what("change the password")),
             };
-            let changed = (|| {
-                let kdf = match kdf {
-                    Some(kdf) => kdf,
-                    None => KdfParams::fresh()?,
+            let changed = (|| -> Result<_, VaultError> {
+                let (kdf, lowered) = match kdf {
+                    Some(kdf) => (kdf, None),
+                    None => {
+                        let cost = KdfParams::for_device(budget.cost_mib, budget.free)?;
+                        let lowered = cost.lowered().then(|| cost.params.memory_kib / 1024);
+                        (cost.params, lowered)
+                    }
                 };
-                file::change_password(&disk, &state, &password, kdf, now, &limits())
+                let changed = file::change_password(&disk, &state, &password, kdf, now, &budget.limits())?;
+                Ok((changed, lowered))
             })();
-            let (bytes, next) = match changed {
-                Ok(pair) => pair,
+            let ((bytes, next), lowered_to_mib) = match changed {
+                Ok(made) => made,
                 Err(e) => return Done::Failed(Failure::of("change the password", &e)),
             };
             match put_with_backup(drive, &key, &state.id, &bytes) {
-                Ok(()) => Done::PasswordChanged { key, state: next },
+                Ok(()) => Done::PasswordChanged {
+                    key,
+                    state: next,
+                    lowered_to_mib,
+                },
                 Err(e) => Done::Failed(Failure::io("change the password", &e)),
             }
         }

@@ -138,6 +138,7 @@ names! {
     // ---- the settings ----
     SET_IDLE = "set-idle";
     SET_CLEAR = "set-clear";
+    SET_COST = "set-cost";
     SET_DEVICE_UNLOCK = "set-device-unlock";
     SET_NEW_PASSWORD = "set-new-password";
     SET_NEW_CONFIRM = "set-new-confirm";

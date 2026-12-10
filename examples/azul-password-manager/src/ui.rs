@@ -36,7 +36,8 @@ use azul_appkit::{
 };
 
 use crate::app::{
-    minutes_label, now, seconds_label, KeysApp, Screen, CLEAR_CHOICES, IDLE_CHOICES, SPEC,
+    minutes_label, now, seconds_label, KeysApp, Screen, CLEAR_CHOICES, COST_CHOICES, COST_KEY,
+    COST_WEAK_BELOW_MIB, IDLE_CHOICES, SPEC,
 };
 use crate::generator::{estimate, percent};
 use crate::ids;
@@ -420,7 +421,8 @@ extern "C" fn on_unlock(mut data: RefAny, mut info: CallbackInfo) -> Update {
         let password = Zeroizing::new(s.unlock.password.as_str().to_string());
         s.unlock.message.clear();
         s.busy = Some(t("azpasswordmanager-unlocking"));
-        jobs::spawn(info, app, &s.data_root, Work::Unlock { key, password });
+        let cost = jobs::chosen_cost_mib(s);
+        jobs::spawn_with_cost(info, app, &s.data_root, Work::Unlock { key, password }, cost);
     })
 }
 
@@ -581,7 +583,8 @@ extern "C" fn on_create(mut data: RefAny, mut info: CallbackInfo) -> Update {
         s.busy = Some(t("azpasswordmanager-making-vault"));
         let vault = Vault::new(&s.create.name, now());
         let password = Zeroizing::new(s.create.password.as_str().to_string());
-        jobs::spawn(
+        let cost = jobs::chosen_cost_mib(s);
+        jobs::spawn_with_cost(
             info,
             app,
             &s.data_root,
@@ -590,6 +593,7 @@ extern "C" fn on_create(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 password,
                 kdf: None,
             },
+            cost,
         );
     })
 }
@@ -1289,6 +1293,28 @@ fn settings_sections(s: &KeysApp, app: &RefAny) -> Vec<AppSection> {
                 .with_id(ids::SET_CLEAR),
         ),
     ];
+    let cost_mib = jobs::chosen_cost_mib(s);
+    let cost_labels: Vec<String> = COST_CHOICES
+        .iter()
+        .map(|m| t_args("azpasswordmanager-cost-mib", &[("mib", Arg::from(*m))]))
+        .collect();
+    let cost_refs: Vec<&str> = cost_labels.iter().map(String::as_str).collect();
+    security.push(kit::row(
+        "azpasswordmanager-unlock-cost",
+        DropDown::create(strs(&cost_refs))
+            .with_selected(COST_CHOICES.iter().position(|m| *m == cost_mib).unwrap_or(0))
+            .with_accessibility_name(t("azpasswordmanager-unlock-cost-label"))
+            .with_on_choice_change(
+                app.clone(),
+                on_cost_choice as DropDownOnChoiceChangeCallbackType,
+            )
+            .dom()
+            .with_id(ids::SET_COST),
+    ));
+    security.push(kit::note("azpasswordmanager-unlock-cost-note"));
+    if cost_mib < COST_WEAK_BELOW_MIB {
+        security.push(kit::note("azpasswordmanager-unlock-cost-weak"));
+    }
     match s.session.as_ref() {
         Some(session) => {
             let on = s.device_unlock(&session.open.vault.id).is_some();
@@ -1337,6 +1363,9 @@ fn settings_sections(s: &KeysApp, app: &RefAny) -> Vec<AppSection> {
                     ],
                 )),
             ));
+            if session.open.file.header.kdf_is_weak() {
+                vault.push(kit::note("azpasswordmanager-kdf-weak-note"));
+            }
             vault.push(kit::row(
                 "azpasswordmanager-new-password",
                 change_field(
@@ -1411,6 +1440,13 @@ extern "C" fn on_clear_choice(mut data: RefAny, mut info: CallbackInfo, index: u
         let seconds = CLEAR_CHOICES[index.min(CLEAR_CHOICES.len() - 1)];
         s.settings.clear_seconds = seconds;
         kit::set_value(&s.kit, info, "clear_seconds", &seconds.to_string());
+    })
+}
+
+extern "C" fn on_cost_choice(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+    with_app(&mut data, &mut info, |s, info, _| {
+        let mib = COST_CHOICES[index.min(COST_CHOICES.len() - 1)];
+        kit::set_value(&s.kit, info, COST_KEY, &mib.to_string());
     })
 }
 
@@ -1507,6 +1543,7 @@ extern "C" fn on_change_password(mut data: RefAny, mut info: CallbackInfo) -> Up
         };
         s.saving = true;
         s.change.message = t("azpasswordmanager-changing-password");
-        jobs::spawn(info, app, &s.data_root, work);
+        let cost = jobs::chosen_cost_mib(s);
+        jobs::spawn_with_cost(info, app, &s.data_root, work, cost);
     })
 }

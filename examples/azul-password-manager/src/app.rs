@@ -204,6 +204,23 @@ impl Settings {
     }
 }
 
+/// The settings key of the memory a new master-password slot asks for, in MiB.
+pub const COST_KEY: &str = "kdf_memory_mib";
+/// The choices the settings page offers, the strongest first. The first is the default.
+pub const COST_CHOICES: [u32; 4] = [512, 256, 128, 64];
+/// A choice under this many MiB is under the floor of a new slot: the page warns.
+pub const COST_WEAK_BELOW_MIB: u32 = 256;
+
+/// The memory, in MiB, a settings value chooses for a new master-password slot. A value that is not
+/// one of the choices is the default (512): a hand-edited settings file does not lower it by accident.
+#[must_use]
+pub fn cost_mib(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|mib| COST_CHOICES.contains(mib))
+        .unwrap_or(COST_CHOICES[0])
+}
+
 /// A choice's words ("5 minutes", "1 hour", "Never").
 #[must_use]
 pub fn minutes_label(m: u64) -> String {

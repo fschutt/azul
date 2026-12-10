@@ -13,7 +13,8 @@
 //! On stdout, for `scripts/azpasswordmanager_e2e.py` (never a secret): `AZPASSWORDMANAGER_DATA <dir>`,
 //! `AZPASSWORDMANAGER_LISTED <n>`, `AZPASSWORDMANAGER_CREATED <vault-id>`, `AZPASSWORDMANAGER_UNLOCKED <vault-id> <items>`,
 //! `AZPASSWORDMANAGER_WRONG_PASSWORD <wait-seconds>`, `AZPASSWORDMANAGER_SAVED <key>`, `AZPASSWORDMANAGER_LOCKED`,
-//! `AZPASSWORDMANAGER_COPIED <label>`, `AZPASSWORDMANAGER_CLIPBOARD_CLEARED`, `AZPASSWORDMANAGER_PASSWORD_CHANGED`,
+//! `AZPASSWORDMANAGER_COPIED <label>`, `AZPASSWORDMANAGER_CLIPBOARD_CLEARED`, `AZPASSWORDMANAGER_PASSWORD_CHANGED`, `AZPASSWORDMANAGER_RENEWED <vault-id>`,
+//! `AZPASSWORDMANAGER_NOT_RENEWED <vault-id>`,
 //! `AZPASSWORDMANAGER_WRITTEN <key>`, `AZPASSWORDMANAGER_DEVICE_UNLOCK <vault-id> <mode|off>`, `AZPASSWORDMANAGER_FAILED <what>`.
 
 use std::path::{Path, PathBuf};
@@ -44,13 +45,13 @@ use azul_storage::LocalDrive;
 use azpasswordcore::file::FileState;
 
 use crate::app::{
-    device_slot_key, device_unlock_key, now, DeviceUnlock, KeyringOp, KeysApp, PendingDevice,
-    Screen,
+    cost_mib, device_slot_key, device_unlock_key, now, DeviceUnlock, KeyringOp, KeysApp,
+    PendingDevice, Screen, COST_KEY,
 };
 use crate::lock::AutoLock;
 use crate::sample::{sample_vault, SAMPLE_PASSWORD};
 use crate::session::{OpenVault, Reading, Session};
-use crate::store::{self, Done, Opened, VaultFile, Work};
+use crate::store::{self, Budget, Done, Opened, Skipped, VaultFile, Work};
 
 // ==== The vault thread ====
 
@@ -62,32 +63,42 @@ struct Reply {
 struct ThreadInit {
     root: PathBuf,
     work: Option<Work>,
+    /// The memory of a new master-password slot, in MiB, as the person chose it.
+    cost_mib: u32,
 }
 
 /// Runs on the worker thread: the work on the data root's drive, then the answer to the UI
 /// thread.
 extern "C" fn vault_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((root, work)) = init.downcast_mut::<ThreadInit>().and_then(|mut i| {
+    let Some((root, work, cost_mib)) = init.downcast_mut::<ThreadInit>().and_then(|mut i| {
         let work = i.work.take()?;
-        Some((i.root.clone(), work))
+        Some((i.root.clone(), work, i.cost_mib))
     }) else {
         return;
     };
-    let done = store::run(&LocalDrive::new(root), work);
+    let done = store::run_with(&LocalDrive::new(root), work, &Budget::here(cost_mib));
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
         RefAny::new(Reply { done: Some(done) }),
     )));
 }
 
-/// Runs `work` on a new azul `Thread`; [`on_done`] gets its answer.
+/// Runs `work` on a new azul `Thread`; [`on_done`] gets its answer. A new master-password slot gets
+/// the default cost.
 pub fn spawn(info: &mut CallbackInfo, app: &RefAny, root: &Path, work: Work) {
+    spawn_with_cost(info, app, root, work, Budget::DEFAULT_COST_MIB);
+}
+
+/// As [`spawn`], for work that may make a master-password slot: `cost_mib` is the memory the person
+/// chose for it (the setting [`chosen_cost_mib`]).
+pub fn spawn_with_cost(info: &mut CallbackInfo, app: &RefAny, root: &Path, work: Work, cost_mib: u32) {
     info.add_thread(
         ThreadId::unique(),
         Thread::create(
             RefAny::new(ThreadInit {
                 root: root.to_path_buf(),
                 work: Some(work),
+                cost_mib,
             }),
             app.clone(),
             vault_thread,
@@ -134,7 +145,8 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
                     password: Zeroizing::new(SAMPLE_PASSWORD.to_string()),
                     kdf: None,
                 };
-                spawn(info, app, &s.data_root, work);
+                let cost = chosen_cost_mib(s);
+                spawn_with_cost(info, app, &s.data_root, work, cost);
             } else if s.vaults.is_empty() || s.start_screen == "create" {
                 s.screen = Screen::Create;
             }
@@ -142,6 +154,7 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
         Done::Created(opened) => {
             s.busy = None;
             let id = opened.vault.id.clone();
+            let lowered = opened.lowered_to_mib;
             println!("AZPASSWORDMANAGER_CREATED {id}");
             if opened.vault.name == crate::sample::SAMPLE_NAME && s.sample {
                 kit::set_value(&s.kit, info, "sample_vault", &id);
@@ -157,6 +170,9 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             s.unlock.chosen = s.vaults.iter().position(|v| v.id() == id).unwrap_or(0);
             s.create = Default::default();
             open_session(s, info, app, opened);
+            if let Some(mib) = lowered {
+                s.notice = t_args("azpasswordmanager-cost-lowered", &[("mib", Arg::from(mib))]);
+            }
         }
         Done::Unlocked(opened) => {
             s.busy = None;
@@ -173,6 +189,7 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             }
             let (upgraded, reenroll, merged_copies, renewed) =
                 (opened.upgraded, opened.reenroll, opened.merged_copies, opened.renewed);
+            let (skipped, lowered) = (opened.skipped, opened.lowered_to_mib);
             let id = opened.vault.id.clone();
             open_session(s, info, app, opened);
             if upgraded {
@@ -181,6 +198,19 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             } else if renewed {
                 println!("AZPASSWORDMANAGER_RENEWED {id}");
                 s.notice = t("azpasswordmanager-vault-renewed");
+                if let Some(mib) = lowered {
+                    let lowered = t_args("azpasswordmanager-cost-lowered", &[("mib", Arg::from(mib))]);
+                    s.notice = format!("{} {lowered}", s.notice);
+                }
+            } else if let Some(skipped) = skipped {
+                println!("AZPASSWORDMANAGER_NOT_RENEWED {id}");
+                s.notice = match skipped {
+                    Skipped::Memory { need_mib, free_mib } => t_args(
+                        "azpasswordmanager-vault-not-renewed-memory",
+                        &[("need", Arg::from(need_mib)), ("free", Arg::from(free_mib))],
+                    ),
+                    Skipped::Write => t("azpasswordmanager-vault-not-renewed-write"),
+                };
             } else if merged_copies > 0 {
                 s.notice = t("azpasswordmanager-merged-copy");
             }
@@ -209,12 +239,20 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             }
             after_save(s, info);
         }
-        Done::PasswordChanged { key, state } => {
+        Done::PasswordChanged {
+            key,
+            state,
+            lowered_to_mib,
+        } => {
             s.busy = None;
             s.saving = false;
             replace_state(s, &key, state);
             s.change = Default::default();
             s.change.message = t("azpasswordmanager-password-changed");
+            if let Some(mib) = lowered_to_mib {
+                let lowered = t_args("azpasswordmanager-cost-lowered", &[("mib", Arg::from(mib))]);
+                s.change.message = format!("{} {lowered}", s.change.message);
+            }
             println!("AZPASSWORDMANAGER_PASSWORD_CHANGED");
             // A change made while the file was rewritten is saved now.
             if s.save_again {
@@ -263,8 +301,16 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             s.busy = None;
             println!("AZPASSWORDMANAGER_FAILED {}", f.what);
             let at = now();
-            // The failure's message is the vault's or the drive's own detail (English).
-            let why = [("why", Arg::from(&f.message))];
+            // The failure's message is the vault's or the drive's own detail (English). A device that is
+            // short of memory is told the need in the person's language.
+            let why_text = match f.memory {
+                Some((need, free)) => t_args(
+                    "azpasswordmanager-needs-memory",
+                    &[("need", Arg::from(need)), ("free", Arg::from(free))],
+                ),
+                None => f.message.clone(),
+            };
+            let why = [("why", Arg::from(&why_text))];
             if f.wrong_password {
                 // The field starts empty for the next try.
                 zeroize::Zeroize::zeroize(&mut *s.unlock.password);
@@ -297,6 +343,11 @@ fn handle(s: &mut KeysApp, info: &mut CallbackInfo, app: &RefAny, done: Done) {
             }
         }
     }
+}
+
+/// The memory the person chose for a new master-password slot, in MiB.
+pub fn chosen_cost_mib(s: &KeysApp) -> u32 {
+    cost_mib(setting(s, COST_KEY).as_deref())
 }
 
 /// The value of one of AzPasswordManager's settings (the kit's settings file).
