@@ -1476,6 +1476,14 @@ jobs:
           ./scripts/zero_test_guard.sh --strict azul-crypto-tests.txt
           cargo check -p azul-crypto --tests --no-default-features
 
+      - name: Run azlin-escrow tests
+        run: |
+          set -o pipefail
+          # The escrow of the member keys (CRYPTO-36): the split seed, the sealed shares, the wraps and the key agent double.
+          # Release profile: the suite 4 key and signature work is slow in a dev build.
+          cargo test --release -p azlin-escrow --no-fail-fast 2>&1 | tee azlin-escrow-tests.txt
+          ./scripts/zero_test_guard.sh --strict azlin-escrow-tests.txt
+
       - name: Run azul-room-core tests
         # It takes azul-appkit (plain modules only), which the other app tests link against the libazul of this job.
         env:

@@ -1493,9 +1493,7 @@ dependencies = [
 name = "azlin-escrow"
 version = "0.1.0"
 dependencies = [
- "azlin-seams",
  "azul-crypto",
- "subtle",
  "thiserror 2.0.20",
  "zeroize",
 ]
