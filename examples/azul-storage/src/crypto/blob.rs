@@ -5,12 +5,9 @@
 //! data is a label and the CONTEXT the caller names (the drive and the file's role), so a sealed
 //! file moved to another drive's name, or to the second copy's, does not open. The key is a
 //! random 256 bits that lives in the keyring and nowhere else - never beside the file; whoever
-//! can read the file alone reads ciphertext. No primitive is made here (`chacha20poly1305`).
+//! can read the file alone reads ciphertext. The cipher is the aead role of `azul-crypto`.
 
-use chacha20poly1305::{
-    aead::{Aead, Payload},
-    Key, KeyInit, XChaCha20Poly1305, XNonce,
-};
+use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
 
 use super::{random_bytes, CryptoError, Zeroizing};
 
@@ -56,15 +53,9 @@ pub fn new_key() -> Result<Zeroizing<[u8; KEY_LEN]>, CryptoError> {
 pub fn seal(key: &[u8; KEY_LEN], context: &str, plain: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let mut nonce = [0u8; NONCE_LEN];
     random_bytes(&mut nonce)?;
-    let sealed = XChaCha20Poly1305::new(Key::from_slice(key))
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: plain,
-                aad: &aad(context),
-            },
-        )
-        .map_err(|_| CryptoError::Damaged(String::from("the cipher refused to seal a file")))?;
+    let sealed =
+        aead_seal_with_nonce(AeadAlg::XChaCha20Poly1305, key, &nonce, &aad(context), plain)
+            .map_err(|_| CryptoError::Damaged(String::from("the cipher refused to seal a file")))?;
     let mut out = Vec::with_capacity(MAGIC.len() + NONCE_LEN + sealed.len());
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&nonce);
@@ -92,20 +83,18 @@ pub fn open(
         )));
     }
     let (nonce, ciphertext) = body.split_at(NONCE_LEN);
-    XChaCha20Poly1305::new(Key::from_slice(key))
-        .decrypt(
-            XNonce::from_slice(nonce),
-            Payload {
-                msg: ciphertext,
-                aad: &aad(context),
-            },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| {
-            CryptoError::Damaged(String::from(
-                "the sealed file does not authenticate for this key and place",
-            ))
-        })
+    aead_open_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        key,
+        nonce,
+        &aad(context),
+        ciphertext,
+    )
+    .map_err(|_| {
+        CryptoError::Damaged(String::from(
+            "the sealed file does not authenticate for this key and place",
+        ))
+    })
 }
 
 #[cfg(test)]

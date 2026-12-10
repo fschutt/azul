@@ -37,7 +37,7 @@ azlin-contract = { path = "../azlin-contract" }
 # The one crypto crate: the member wrap of the drive key is sealed to a member's suite 3 key with it
 # (`seal_to`, `open`), and the version 1 files of before are read through its `compat` reader. Plain Rust,
 # no libazul; already in the tree through azlin-drop.
-azul-crypto = { path = "../azul-crypto", optional = true }
+azul-crypto = { path = "../azul-crypto" }
 # The hybrid drop of the drive's own mail server (src/crypto/hybrid_drop.rs): the sealed envelope, the drop key
 # pair and its key file. The one crate that names the primitives for it; plain Rust, no libazul.
 azlin-drop = { path = "../azlin-drop", optional = true }
@@ -182,7 +182,6 @@ sql = ["dep:sqlx", "dep:tokio"]
 sealed-stream = ["dep:azlin-drop"]
 # Client-side encryption: the AZL1 object format, the drive's keys, EncryptedDrive.
 encryption = [
-    "dep:azul-crypto",
     "dep:chacha20poly1305",
     "dep:x25519-dalek",
     "dep:azlin-compress",

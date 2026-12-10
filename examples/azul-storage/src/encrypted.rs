@@ -2576,7 +2576,7 @@ impl<D: Drive> EncryptedDrive<D> {
         }
         let id = ObjectId::generate().map_err(|e| e.for_key(path))?;
         let hint = FileHint::for_path(path, Some(bytes.len() as u64));
-        let (object, summary) = azl1::encrypt_as(bytes, id, &self.drive_key, &self.options, &hint)
+        let (object, summary) = azl1::encrypt_as_in(azl1::DRIVE_LAYOUT, bytes, id, &self.drive_key, &self.options, &hint)
             .map_err(|e| e.for_key(path))?;
         self.put_object(&id, &object)?;
         self.bind(path, summary, expect)
@@ -2630,7 +2630,8 @@ impl<D: Drive> EncryptedDrive<D> {
         let mut spool = Spool::new();
         let hint = FileHint::for_path(path, None);
         let mut stoppable = crate::transfer::StopReader::new(body, ctl);
-        let summary = azl1::encrypt_stream_as(
+        let summary = azl1::encrypt_stream_as_in(
+            azl1::DRIVE_LAYOUT,
             &mut stoppable,
             &mut spool,
             id,
@@ -2691,7 +2692,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let id = ObjectId::generate().map_err(|e| e.for_key(path))?;
         let mut spool = Spool::new();
         let hint = FileHint::for_path(path, Some(entry.size));
-        let summary = azl1::encrypt_stream_as(body, &mut spool, id, &self.drive_key, options, &hint)
+        let summary = azl1::encrypt_stream_as_in(azl1::DRIVE_LAYOUT, body, &mut spool, id, &self.drive_key, options, &hint)
             .map_err(|e| e.for_key(path))?;
         if summary.blake3 != old.blake3 || summary.plaintext_size != entry.size {
             return Err(DriveError::Corrupt {
@@ -2777,7 +2778,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let plain = zeroize::Zeroizing::new(self.read_packed(path, &entry, &object, &packed)?);
         let id = ObjectId::generate().map_err(|e| e.for_key(path))?;
         let hint = FileHint::for_path(path, Some(plain.len() as u64));
-        let (bytes, summary) = azl1::encrypt_as(&plain, id, &self.drive_key, &self.options, &hint)
+        let (bytes, summary) = azl1::encrypt_as_in(azl1::DRIVE_LAYOUT, &plain, id, &self.drive_key, &self.options, &hint)
             .map_err(|e| e.for_key(path))?;
         self.put_object(&id, &bytes)?;
         let own = StoredObject {
@@ -3051,7 +3052,7 @@ impl<D: Drive> EncryptedDrive<D> {
         let mut spool = Spool::new();
         let hint = FileHint::for_path(path, None);
         let summary =
-            azl1::encrypt_stream_as(body, &mut spool, id, &self.drive_key, &self.options, &hint)
+            azl1::encrypt_stream_as_in(azl1::DRIVE_LAYOUT, body, &mut spool, id, &self.drive_key, &self.options, &hint)
                 .map_err(|e| e.for_key(path))?;
         self.put_spooled(&id, spool, &Quiet)?;
         Ok(IndexEntry {

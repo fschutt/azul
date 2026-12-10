@@ -16,8 +16,7 @@ use std::{
     },
 };
 
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
+use azul_crypto::{ct::ct_eq, kdf::mac_sha256};
 
 /// Sealing or opening failed: the wrong key, a changed byte, another
 /// object's context, or a cipher error. The reason never contains key
@@ -119,22 +118,11 @@ impl<S: Sealer + ?Sized> Sealer for Box<S> {
     }
 }
 
-type HmacSha256 = Hmac<Sha256>;
-
-/// HMAC-SHA256 of the parts, one after the other.
-#[allow(
-    clippy::expect_used,
-    reason = "HMAC takes a key of any length: new_from_slice cannot fail"
-)]
+/// HMAC-SHA256 of the parts, one after the other (the mac role of `azul-crypto`).
 fn hmac_parts(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut mac = <HmacSha256 as Mac>::new_from_slice(key).expect("HMAC takes a key of any length");
-    for part in parts {
-        mac.update(part);
-    }
-    let bytes = mac.finalize().into_bytes();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(&bytes);
-    out
+    let data: Vec<u8> = parts.concat();
+    // The MAC takes a key of any length: the role call cannot refuse a 32-byte key.
+    mac_sha256(key, &data).unwrap_or([0u8; 32])
 }
 
 /// The test double of the drive key's [`Sealer`]: NOT a production cipher.
@@ -184,18 +172,11 @@ impl TestSealer {
         }
     }
 
-    #[allow(
-        clippy::expect_used,
-        reason = "HMAC takes a key of any length: new_from_slice cannot fail"
-    )]
-    fn tag_mac(&self, context: &[u8], nonce: &[u8], ciphertext: &[u8]) -> HmacSha256 {
-        let mut mac =
-            <HmacSha256 as Mac>::new_from_slice(&self.mac).expect("HMAC takes a key of any length");
-        mac.update(&(context.len() as u64).to_le_bytes());
-        mac.update(context);
-        mac.update(nonce);
-        mac.update(ciphertext);
-        mac
+    fn tag_mac(&self, context: &[u8], nonce: &[u8], ciphertext: &[u8]) -> [u8; 32] {
+        hmac_parts(
+            &self.mac,
+            &[&(context.len() as u64).to_le_bytes(), context, nonce, ciphertext],
+        )
     }
 }
 
@@ -213,7 +194,7 @@ impl Sealer for TestSealer {
         let start = out.len();
         out.extend_from_slice(plaintext);
         self.keystream_xor(nonce, &mut out[start..]);
-        let tag = self.tag_mac(context, nonce, &out[start..]).finalize().into_bytes();
+        let tag = self.tag_mac(context, nonce, &out[start..]);
         out.extend_from_slice(&tag);
         Ok(out)
     }
@@ -226,9 +207,9 @@ impl Sealer for TestSealer {
         let nonce = &sealed[TEST_MAGIC.len()..head];
         let ciphertext = &sealed[head..sealed.len() - TEST_TAG];
         let tag = &sealed[sealed.len() - TEST_TAG..];
-        self.tag_mac(context, nonce, ciphertext)
-            .verify_slice(tag)
-            .map_err(|_| SealError::new("the object does not open with this key and context"))?;
+        if !ct_eq(&self.tag_mac(context, nonce, ciphertext), tag) {
+            return Err(SealError::new("the object does not open with this key and context"));
+        }
         let mut plaintext = ciphertext.to_vec();
         self.keystream_xor(nonce, &mut plaintext);
         Ok(plaintext)
@@ -255,9 +236,9 @@ impl Sealer for TestSealer {
 /// - **Names:** `BLAKE3 keyed_hash(names, data)`.
 #[cfg(feature = "encryption")]
 mod drive_key {
-    use chacha20poly1305::{
-        aead::{Aead, Payload},
-        Key, KeyInit, XChaCha20Poly1305, XNonce,
+    use azul_crypto::{
+        aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg},
+        kdf::blake3_keyed,
     };
 
     use super::{SealError, Sealer};
@@ -285,15 +266,14 @@ mod drive_key {
                 .map_err(|_| SealError::new("the system gave no random bytes"))?;
             let id = self.id();
             let key = self.derive(SEAL_CONTEXT);
-            let sealed = XChaCha20Poly1305::new(Key::from_slice(&key[..]))
-                .encrypt(
-                    XNonce::from_slice(&nonce),
-                    Payload {
-                        msg: plaintext,
-                        aad: &aad(&id.0, context),
-                    },
-                )
-                .map_err(|_| SealError::new("the cipher refused to seal"))?;
+            let sealed = aead_seal_with_nonce(
+                AeadAlg::XChaCha20Poly1305,
+                &key[..],
+                &nonce,
+                &aad(&id.0, context),
+                plaintext,
+            )
+            .map_err(|_| SealError::new("the cipher refused to seal"))?;
             let mut out = Vec::with_capacity(HEAD + sealed.len());
             out.extend_from_slice(MAGIC);
             out.extend_from_slice(&id.0);
@@ -311,19 +291,19 @@ mod drive_key {
                 return Err(SealError::of_another_key("sealed under another drive key"));
             }
             let key = self.derive(SEAL_CONTEXT);
-            XChaCha20Poly1305::new(Key::from_slice(&key[..]))
-                .decrypt(
-                    XNonce::from_slice(&sealed[4 + KEY_ID_LEN..HEAD]),
-                    Payload {
-                        msg: &sealed[HEAD..],
-                        aad: &aad(&id.0, context),
-                    },
-                )
-                .map_err(|_| SealError::new("the object does not authenticate in this place"))
+            aead_open_with_nonce(
+                AeadAlg::XChaCha20Poly1305,
+                &key[..],
+                &sealed[4 + KEY_ID_LEN..HEAD],
+                &aad(&id.0, context),
+                &sealed[HEAD..],
+            )
+            .map(|plain| plain.to_vec())
+            .map_err(|_| SealError::new("the object does not authenticate in this place"))
         }
 
         fn name_hash(&self, data: &[u8]) -> [u8; 32] {
-            *blake3::keyed_hash(&self.derive(NAME_CONTEXT), data).as_bytes()
+            blake3_keyed(&self.derive(NAME_CONTEXT), data)
         }
     }
 

@@ -564,7 +564,7 @@ fn seal_pack(drive_key: &DriveKey, members: &[Member]) -> Result<SealedPack, Cry
         segment_size: PACK_SEGMENT,
         compression: Compression::Never,
     };
-    let (object, summary) = azl1::encrypt(&body, id, drive_key, &options)?;
+    let (object, summary) = azl1::encrypt_in(azl1::DRIVE_LAYOUT, &body, id, drive_key, &options)?;
     if summary.object_len != pack_object_len(layout.body_len)
         || object.len() as u64 != summary.object_len
     {
