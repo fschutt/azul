@@ -531,7 +531,7 @@ pub fn index_html(
     let mut body = String::new();
     if let Some(suite) = map.suite_app().filter(|s| manifest.app(&s.package).is_some()) {
         body.push_str(&format!(
-            "<h2>The suite</h2>\n<ul class=\"app-list\">\n<li><a href=\"/apps/{}\">{}</a></li>\n</ul>\n",
+            "<h2>Suite</h2>\n<ul class=\"app-list\">\n<li><a href=\"/apps/{}\">{}</a></li>\n</ul>\n",
             suite.slug,
             esc(&suite.name)
         ));

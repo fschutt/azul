@@ -172,7 +172,7 @@ fn the_ui_framework_menu_has_start_reference_and_project_with_code_under_referen
 fn the_suite_of_the_workspace_is_overview_workspace_apps_and_faq_and_the_workspace_entry_is_the_app_page() {
     let map = SiteMap::embedded();
     let suite = &map.product("workspace").unwrap().groups[0];
-    assert_eq!(suite.title, "The suite");
+    assert_eq!(suite.title, "Suite");
     let pages: Vec<(&str, &str)> = suite.pages.iter().map(|p| (p.title.as_str(), p.href.as_str())).collect();
     assert_eq!(
         pages,

@@ -55,7 +55,7 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
     assert_eq!(
         menu,
         vec![
-            ("The suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
+            ("Suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
             ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show", "ERP"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
             ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
@@ -1296,7 +1296,7 @@ fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
     assert_eq!(titles, ["Overview", "Workspace", "Apps", "FAQ"]);
     // The menu of every page has a group of that name, so the list is what has to leave it out.
     let list = index_html(&map, &manifest(), &IndexMap::new());
-    assert!(!list.contains("<h2>The suite</h2>"), "{list}");
+    assert!(!list.contains("<h2>Suite</h2>"), "{list}");
     assert!(!list.contains("Azlin Workspace"), "{list}");
 }
 
@@ -1393,7 +1393,7 @@ fn the_app_of_the_suite_is_the_workspace_entry_of_the_suite_listed_first_and_not
     let m = manifest();
     assert!(is_listed(&map, app(&m, "AzWorkspace")));
     let index = index_html(&map, &m, &IndexMap::new());
-    let suite_at = index.find("<h2>The suite</h2>").expect("the list has the suite first");
+    let suite_at = index.find("<h2>Suite</h2>").expect("the list has the suite first");
     assert!(suite_at < index.find("<h2>Workspace</h2>").unwrap(), "{index}");
     assert!(index.contains("<a href=\"/apps/workspace\">Azlin Workspace</a>"), "{index}");
     assert!(map.validate().is_empty(), "{:?}", map.validate());
