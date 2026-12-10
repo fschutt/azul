@@ -547,6 +547,10 @@ impl CppDialect for Cpp03Generator {
             "    const char* c_str() const { return (const char*)(inner_.vec.ptr); }\r\n",
         );
         code.push_str("    size_t length() const { return inner_.vec.len; }\r\n");
+        code.push_str(
+            "    static std::string str(const AzString& s) { return std::string((const \
+             char*)(s.vec.ptr), s.vec.len); }\r\n",
+        );
     }
 
     fn generate_option_methods(
@@ -594,7 +598,7 @@ impl CppDialect for Cpp03Generator {
         &self,
         code: &mut String,
         struct_def: &StructDef,
-        _ir: &CodegenIR,
+        ir: &CodegenIR,
         config: &CodegenConfig,
     ) {
         let c_type_name = config.apply_prefix(&struct_def.name);
@@ -608,6 +612,7 @@ impl CppDialect for Cpp03Generator {
             "    bool isErr() const {{ return inner_.Ok.tag == {}_Tag_Err; }}\r\n",
             c_type_name
         ));
+        emit_result_unwrap(code, &struct_def.name, ir, config, CppStandard::Cpp03);
     }
 }
 

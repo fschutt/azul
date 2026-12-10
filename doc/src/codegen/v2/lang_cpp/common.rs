@@ -1328,6 +1328,73 @@ pub fn emit_option_std_optional_aliases(
     }
 }
 
+/// Emit `unwrap()` on a Result wrapper: the Ok payload, or a report of the error on `stderr` and
+/// an abort (the same contract as `Option::value()`: these headers never throw).
+///
+/// The Ok payload moves out of the Result into its wrapper class, a plain value, or nothing for a
+/// Result that carries no value. The error is written with the debug text of its type, when the
+/// type has one.
+pub fn emit_result_unwrap(
+    code: &mut String,
+    result_name: &str,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+    standard: CppStandard,
+) {
+    let Some(enum_def) = ir.enums.iter().find(|e| e.name == result_name) else {
+        return;
+    };
+    let payload = |name: &str| -> Option<String> {
+        let v = enum_def.variants.iter().find(|v| v.name == name)?;
+        match &v.kind {
+            EnumVariantKind::Tuple(p) => p.first().map(|(t, _)| t.clone()),
+            _ => None,
+        }
+    };
+    let Some(err_t) = payload("Err") else {
+        return;
+    };
+    let c_of = |t: &str| {
+        if is_primitive(t) {
+            primitive_to_c(t)
+        } else {
+            config.apply_prefix(t)
+        }
+    };
+    let (abort_fn, puts_fn, putc_fn) = if standard.has_move_semantics() {
+        ("std::abort", "std::fputs", "std::fputc")
+    } else {
+        ("abort", "fputs", "fputc")
+    };
+    let move_qualifier = if standard.has_move_semantics() { " &&" } else { "" };
+    let (return_type, take) = match payload("Ok") {
+        None => ("void".to_string(), String::new()),
+        Some(ok_t) if type_has_wrapper(&ok_t, ir) => (
+            ok_t.clone(),
+            format!("owned_ = false; return {}(inner_.Ok.payload);", ok_t),
+        ),
+        Some(ok_t) => (
+            c_of(&ok_t),
+            "owned_ = false; return inner_.Ok.payload;".to_string(),
+        ),
+    };
+    let mut report = format!("{puts_fn}(\"azul: unwrap() on an Err result: \", stderr); ");
+    if ir.find_struct(&err_t).is_some_and(|s| s.traits.is_debug) {
+        report.push_str(&format!(
+            "AzString s = {c}_toDbgString(&inner_.Err.payload); \
+             AzU8Vec text = AzString_toCStr(&s); \
+             {puts_fn}((const char*)text.ptr, stderr); \
+             AzU8Vec_delete(&text); AzString_delete(&s); ",
+            c = c_of(&err_t),
+        ));
+    }
+    report.push_str(&format!("{putc_fn}('\\n', stderr); {abort_fn}();"));
+    code.push_str("    // unwrap(): the Ok value, or the error on stderr and an abort\r\n");
+    code.push_str(&format!(
+        "    {return_type} unwrap(){move_qualifier} {{ if (!isOk()) {{ {report} }} {take} }}\r\n"
+    ));
+}
+
 /// C++23 feature gate for the deducing-`this` builder form.
 /// `__cpp_explicit_this_parameter` (P0847, value 202110L) is defined by
 /// clang 18+, gcc 14+ and MSVC 19.32+; an older compiler driven with
@@ -2250,6 +2317,7 @@ pub fn generate_includes(standard: CppStandard) -> String {
         code.push_str("#include <stdlib.h>\r\n"); // abort in Option::value()
         code.push_str("#include <stdio.h>\r\n"); // fprintf(stderr) in the AZ_REFLECT guard
         code.push_str("#include <exception>\r\n"); // std::exception in the same guard
+        code.push_str("#include <string>\r\n"); // String::str
     }
 
     if standard.has_optional() {

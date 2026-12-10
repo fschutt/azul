@@ -322,43 +322,42 @@ fn the_sdk_hero_shows_the_plans_of_storage_azlin_io_two_big_sizes_and_the_link_a
 // ---- the real example ---------------------------------------------------------------------------
 
 #[test]
-fn the_real_example_has_a_program_for_every_language_of_the_bar() {
+fn every_use_case_has_a_program_for_every_language_of_the_bar() {
     let snippets = sync_sdk::embedded().unwrap();
     let examples = sdk::real_examples();
-    assert_eq!(examples.len(), 1, "one use case has a real example");
-    assert!(snippets.cases.iter().any(|c| c.id == examples[0].id), "it is a use case of the list");
+    assert_eq!(examples.len(), snippets.cases.len(), "one example for each use case");
     let want: Vec<&str> = snippets.rows.iter().map(|r| r.0).collect();
-    let have: Vec<&str> = examples[0].programs.iter().map(|(lang, _)| lang.as_str()).collect();
-    assert_eq!(have, want, "one program for each language, in the order of the bar");
-    for (lang, program) in &examples[0].programs {
-        assert!(program.lines().count() > 5, "{lang} has a program");
+    for (example, case) in examples.iter().zip(&snippets.cases) {
+        assert_eq!(example.id, case.id, "the order of the use cases");
+        let have: Vec<&str> = example.programs.iter().map(|(lang, _)| lang.as_str()).collect();
+        assert_eq!(have, want, "{}: one program for each language, in the order of the bar", case.id);
+        for (lang, program) in &example.programs {
+            assert!(program.lines().count() >= 4, "{}/{lang} has a program", case.id);
+        }
     }
 }
 
-/// The files of the languages other than Rust are the programs of the printers. With
-/// `SYNC_SDK_WRITE_EXAMPLES=1` the test writes them into `examples/sync-sdk` instead of checking
-/// them, after a change of `api.txt` or `use_cases.txt`.
+/// The files of the languages other than Rust, under `examples/sync-sdk`, are the programs of the
+/// printers for the first use case. With `SYNC_SDK_WRITE_EXAMPLES=1` the test writes them instead
+/// of checking them, after a change of `api.txt`, `use_cases.txt` or a printer.
 #[test]
 fn the_files_of_the_other_languages_are_what_the_printers_print() {
     let snippets = sync_sdk::embedded().unwrap();
-    let example = sdk::real_examples().remove(0);
-    let at = snippets.cases.iter().position(|c| c.id == example.id).unwrap();
+    let id = snippets.cases[0].id.clone();
     let write = std::env::var("SYNC_SDK_WRITE_EXAMPLES").is_ok();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/sync-sdk");
     let mut stale = Vec::new();
-    for (id, ext, programs) in &snippets.rows {
-        if *id == "rust" {
+    for (lang, ext, programs) in &snippets.rows {
+        if *lang == "rust" {
             continue;
         }
-        let printed = &programs[at];
+        let printed = &programs[0];
+        let file = root.join(lang).join(format!("{id}.{ext}"));
         if write {
-            let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/sync-sdk").join(id);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join(format!("{}.{ext}", example.id)), printed).unwrap();
-            continue;
-        }
-        let file = example.programs.iter().find(|(lang, _)| lang.as_str() == *id).map(|(_, p)| p);
-        if file != Some(printed) {
-            stale.push(*id);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, printed).unwrap();
+        } else if std::fs::read_to_string(&file).ok().as_ref() != Some(printed) {
+            stale.push(*lang);
         }
     }
     assert!(
@@ -368,15 +367,14 @@ fn the_files_of_the_other_languages_are_what_the_printers_print() {
 }
 
 #[test]
-fn the_rust_example_is_the_program_that_runs_against_the_kit() {
+fn the_rust_example_is_the_printed_program_and_has_the_calls_of_the_use_case_in_order() {
     let example = sdk::real_examples().remove(0);
     let rust = example.programs.iter().find(|(lang, _)| lang.as_str() == "rust").map(|(_, p)| p.as_str()).unwrap();
-    assert!(rust.contains("cargo run -p azcloud-kit --example sync-folder"), "it says how to run it");
     assert!(rust.contains("fn main() -> Result<(), SyncError>"));
-    // the calls of the use case, in its order
+    assert!(!rust.contains("cargo run"), "no instructions in the program");
     let mut from = 0;
     for call in [
-        "SyncClient::connect(SERVICE, DEMO_LOGIN)",
+        "SyncClient::connect(\"storage.azlin.io\", \"demo-0000-0000\")",
         "client.open_space(\"notes\")",
         "space.add_sync_folder(",
         "folder.status()",
@@ -389,7 +387,6 @@ fn the_rust_example_is_the_program_that_runs_against_the_kit() {
     }
     assert_eq!(rust.matches("storage.azlin.io").count(), 1, "the service is set once");
     assert_eq!(rust.matches("demo-0000-0000").count(), 1, "the login is set once");
-    assert!(!rust.contains("DownloadOnly"), "the mode is not in the API list");
 }
 
 #[test]

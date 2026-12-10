@@ -52,6 +52,38 @@ blame, lib_env = W.blame, W.lib_env
 # The use case with the program the page shows in full, and the output it must print.
 REAL = "sync_folder"
 EXPECTED = ("sent 2 files", "received 2 files, 11 bytes")
+# The spaces the use cases open: the folder that stands in for the service holds one folder each.
+SPACES = sorted(set(re.findall(r'open_space\("([^"]+)"\)', read(os.path.join(HERE, "use_cases.txt")))))
+# The files the service has before a use case runs: `<space>/<path>` and the text.
+SERVICE_FILES = {
+    "exports/2025/report.csv": "old,data\n",
+    "exports/2026/report.csv": "a,b\n1,2\n3,4\n",
+    "videos/launch/intro.mp4": "x" * 2048,
+    "datasets/images.tar": "t" * 3000,
+    "invoices/2026/jan.pdf": "jan",
+    "invoices/2026/feb.pdf": "february",
+    "projects/drafts/plan.md": "# plan\n",
+    "scratch/tmp/a.txt": "a",
+    "scratch/tmp/b.txt": "bb",
+}
+# What a use case must print besides the lines of `sync_folder`: a text of each that does not change.
+CASE_OUT = {
+    "background_sync": ("waiting: ",),
+    "estimate_sync": ("would send 2 files, 11 bytes", "would receive 0 files, 0 bytes"),
+    "verify_sync": ("checked ",),
+    "backup_dump": ("stored db/app.dump, 5 bytes",),
+    "backup_folder": ("uploaded 1 files, 9 bytes",),
+    "download_file": ("saved ", ", 14 bytes"),
+    "file_info": ("launch/intro.mp4 is 2048 bytes",),
+    "read_range": ("read 3000 bytes",),
+    "list_files": ("2026/jan.pdf, 3 bytes", "2026/feb.pdf, 8 bytes"),
+    "delete_folder": ("removed 2 files",),
+    "customer_space": ("stored reports/report.csv for customer-4711",),
+    "account_usage": (" uses ",),
+    "pause_resume": ("waiting: ",),
+}
+# The program that has no conflict to settle: the facade answers `NotFound`, which the program prints.
+NO_CONFLICT = "resolve_conflict"
 # What the page writes, and what a run uses instead.
 PAGE_SERVICE = "storage.azlin.io"
 PAGE_NOTES = "/home/user/Notes"
@@ -68,14 +100,34 @@ class Ctx:
 
 
 def fresh_dirs(ctx, name):
-    """The folders of one run: the service, and two folders to sync, the first with two files."""
+    """The folders of one run: the service, and two folders to sync, the first with two files.
+
+    The service holds the spaces the use cases open, and the files they read, copy and delete. The
+    local files the use cases upload are made too."""
     base = os.path.join(ctx.work, "run", name)
     notes, phone, service = (os.path.join(base, d) for d in ("Notes", "Phone", "service"))
     for d in (notes, phone, service):
         os.makedirs(d, exist_ok=True)
     write(os.path.join(notes, "a.txt"), "hello")
     write(os.path.join(notes, "b.txt"), "world!")
-    return {PAGE_SERVICE: "folder:" + service, PAGE_NOTES: notes, PAGE_PHONE: phone}
+    for space in SPACES:
+        os.makedirs(os.path.join(service, space), exist_ok=True)
+    for key, text in SERVICE_FILES.items():
+        write(os.path.join(service, key), text)
+    uploads = os.path.join(base, "uploads")
+    os.makedirs(uploads, exist_ok=True)
+    write(os.path.join(uploads, "index.html"), "<p>hi</p>")
+    write(os.path.join(base, "app.dump"), "dump!")
+    write(os.path.join(base, "export.csv"), "a,b\n1,2\n")
+    return {
+        PAGE_SERVICE: "folder:" + service,
+        PAGE_NOTES: notes,
+        PAGE_PHONE: phone,
+        "/var/backups/app.dump": os.path.join(base, "app.dump"),
+        "/var/www/uploads": uploads,
+        "/home/user/report.csv": os.path.join(base, "report.csv"),
+        "/var/exports/report.csv": os.path.join(base, "export.csv"),
+    }
 
 
 def localize(text, dirs):
@@ -111,25 +163,67 @@ def check_output(lang, proc):
 
 
 def fail_by_case(lang, errors, total, fallback):
-    """Raises with the first error line of each use case that fails."""
+    """Raises with what failed: the distinct first errors with their counts, then the lines of the first cases."""
     if not errors:
         raise Failed(fallback)
-    parts = [f"{case}: {lines[0]}" for case, lines in sorted(errors.items())]
-    raise Failed(f"{len(errors)} of {total} programs fail:\n" + "\n".join(parts[:20]))
+    kinds = {}
+    for case, lines in sorted(errors.items()):
+        # the message without the path and the position: the same fault in every program counts once
+        text = re.sub(r"^\S*?([\w.-]+\.\w+)[:(]\d+(?:[:,]\d+)?\)?:?\s*", "", lines[0])
+        text = re.sub(r"\b[\w/.-]*sdk-snippets-work[\w/.-]*", "<file>", text)
+        kinds.setdefault(text[:300], []).append(case)
+    parts = [f"{len(errors)} of {total} programs fail, {len(kinds)} kinds of error:"]
+    for text, cases in sorted(kinds.items(), key=lambda kv: -len(kv[1])):
+        parts.append(f"  x{len(cases)} {text}   (e.g. {cases[0]})")
+    for case, lines in sorted(errors.items())[:3]:
+        parts.append(f"{case}:")
+        parts.extend("    " + l for l in lines[:8])
+    raise Failed("\n".join(parts[:60]))
 
 
-def blame_cases(errors, cases, pattern):
-    """The error lines of a compiler, by use case: the first group of `pattern` is the use case."""
+def blame_cases(errors, cases, pattern, after=0):
+    """The error lines of a compiler, by use case: the first group of `pattern` is the use case.
+
+    `after` lines that follow the first error of a use case belong to it (GHC and dune put the
+    message below the position)."""
     names = {c for c, _ in cases}
     hit = {}
-    for line in errors.splitlines():
+    lines = errors.splitlines()
+    for i, line in enumerate(lines):
         m = re.search(pattern, line)
         if m and m.group(1) in names:
+            first = m.group(1) not in hit
             hit.setdefault(m.group(1), []).append(line.strip())
+            if first:
+                hit[m.group(1)].extend(l.strip() for l in lines[i + 1:i + 1 + after] if l.strip())
     return hit
 
 
 # ------------------------------------------------------------------ the dynamic languages
+
+
+def run_all(ctx, lang, ext, argv_of, env):
+    """Runs every program of `lang`, each in a world of its own, and checks what it prints.
+
+    Returns the number of programs. A program prints a line that starts with `sync error` when a
+    call failed; only `resolve_conflict` may, because a folder with no conflict has none to settle."""
+    errors = {}
+    found = sorted(glob.glob(os.path.join(ctx.snippets, lang, f"*.{ext}")))
+    for f in found:
+        case = stem(f)
+        dirs = fresh_dirs(ctx, f"{lang}-{case}")
+        path = os.path.join(ctx.work, "run-src", lang, os.path.basename(f))
+        write(path, localize(read(f), dirs))
+        p = run(argv_of(path), env=env)
+        out = p.stdout + p.stderr
+        want = EXPECTED if case == REAL else CASE_OUT.get(case, ())
+        missing = [w for w in want if w not in out]
+        failed_call = "sync error" in out and case != NO_CONFLICT
+        if p.returncode != 0 or missing or failed_call:
+            errors[case] = [f"exit {p.returncode}, missing {missing}"] + tail(out, 6).splitlines()
+    if errors:
+        fail_by_case(lang, errors, len(found), "")
+    return len(found)
 
 
 def check_python(ctx):
@@ -146,8 +240,8 @@ def check_python(ctx):
     if ctx.pyext:
         # The binding is a native extension, a build of its own: azul.so in this folder.
         env = dict(os.environ, PYTHONPATH=ctx.pyext)
-        check_output("python", run([sys.executable, real_of(files)], env=env))
-        done += f"; `{REAL}` runs against the extension"
+        n = run_all(ctx, "python", "py", lambda path: [sys.executable, path], env)
+        done += f"; {n} programs run against the extension"
     return done
 
 
@@ -169,8 +263,8 @@ def check_node(ctx):
         os.makedirs(work, exist_ok=True)
         run(["npm", "install", "--no-audit", "--no-fund", "koffi"], cwd=work, check=True)
         env = lib_env(ctx, NODE_PATH=os.path.join(work, "node_modules") + ":" + os.path.join(ctx.codegen, "node"))
-        check_output("node", run(["node", real_of(files)], env=env))
-        done += f"; `{REAL}` runs against libazul"
+        n = run_all(ctx, "node", "js", lambda path: ["node", path], env)
+        done += f"; {n} programs run against libazul"
     return done
 
 
@@ -188,8 +282,8 @@ def check_ruby(ctx):
     done = f"{len(files)} programs parse with `ruby -c`"
     if ctx.lib:
         run(["sudo", "gem", "install", "ffi", "--no-document"])
-        check_output("ruby", run(["ruby", "-I", ctx.codegen, real_of(files)], env=lib_env(ctx)))
-        done += f"; `{REAL}` runs against libazul"
+        n = run_all(ctx, "ruby", "rb", lambda path: ["ruby", "-I", ctx.codegen, path], lib_env(ctx))
+        done += f"; {n} programs run against libazul"
     return done
 
 
@@ -209,8 +303,8 @@ def check_lua(ctx):
         fail_by_case("lua", bad, len(files), "")
     done = f"{len(files)} programs parse with `{os.path.basename(tool)}`"
     if ctx.lib and "luajit" in tool:
-        check_output("lua", run([tool, real_of(files)], env=lib_env(ctx, LUA_PATH=ctx.codegen + "/?.lua;;")))
-        done += f"; `{REAL}` runs against libazul"
+        n = run_all(ctx, "lua", "lua", lambda path: [tool, path], lib_env(ctx, LUA_PATH=ctx.codegen + "/?.lua;;"))
+        done += f"; {n} programs run against libazul"
     return done
 
 
@@ -476,7 +570,7 @@ def check_haskell(ctx):
              "-package", "text", "-package", "transformers", "-package", "mtl"] + names, cwd=proj, timeout=3600)
     if p.returncode != 0:
         outp = p.stdout + p.stderr
-        hit = blame_cases(outp, files, r"Case_(\w+)\.hs:")
+        hit = blame_cases(outp, files, r"Case_(\w+)\.hs:\d+:\d+: error", after=6)
         fail_by_case("haskell", hit, len(files), tail(outp, 40))
     return f"{len(files)} programs type-check with `ghc -fno-code` against the generated modules"
 
@@ -537,9 +631,12 @@ def check_pascal(ctx):
         cmd = ["fpc", "-Mobjfpc", "-Sh", "-Aas", "-Fu" + proj, "-FU" + out, "-vewn", path]
         if ctx.lib and case == REAL:
             cmd += ["-k-L" + ctx.lib, "-k-rpath=" + ctx.lib, "-o" + os.path.join(proj, "bin_" + case)]
+        else:
+            cmd += ["-Cn"]  # compile, do not link: only the program of the page runs
         p = run(cmd, cwd=proj, timeout=900)
         if p.returncode != 0:
-            bad[case] = [l for l in (p.stdout + p.stderr).splitlines() if "Error" in l or "Fatal" in l][:3]
+            bad[case] = [l for l in (p.stdout + p.stderr).splitlines()
+                         if "Error" in l or "Fatal" in l or "undefined reference" in l or "cannot find" in l][:4]
     if bad:
         fail_by_case("pascal", bad, len(files), "")
     done = f"{len(files)} programs compile with `fpc` against azul.pas"

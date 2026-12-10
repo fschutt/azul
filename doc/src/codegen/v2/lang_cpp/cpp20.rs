@@ -343,6 +343,10 @@ impl CppDialect for Cpp20Generator {
         );
         code.push_str("    size_t length() const { return inner_.vec.len; }\r\n");
         code.push_str(
+            "    static std::string str(const AzString& s) { return std::string(reinterpret_cast<const \
+             char*>(s.vec.ptr), s.vec.len); }\r\n",
+        );
+        code.push_str(
             "    std::string toStdString() const { return std::string(c_str(), length()); }\r\n",
         );
         code.push_str("    operator std::string() const { return toStdString(); }\r\n");
@@ -411,7 +415,7 @@ impl CppDialect for Cpp20Generator {
         &self,
         code: &mut String,
         struct_def: &StructDef,
-        _ir: &CodegenIR,
+        ir: &CodegenIR,
         config: &CodegenConfig,
     ) {
         let c_type_name = config.apply_prefix(&struct_def.name);
@@ -426,6 +430,7 @@ impl CppDialect for Cpp20Generator {
             c_type_name
         ));
         code.push_str("    explicit operator bool() const { return isOk(); }\r\n");
+        emit_result_unwrap(code, &struct_def.name, ir, config, CppStandard::Cpp20);
     }
 }
 

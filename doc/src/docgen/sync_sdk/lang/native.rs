@@ -85,36 +85,30 @@ fn c_access(st: &CState, var: &str, field: &str) -> String {
 }
 
 fn c_say(st: &CState, c: &mut Code, parts: &[Part]) {
-    // Text and numbers go through one printf; a string goes through put_string.
     let mut fmt = String::new();
     let mut args: Vec<String> = Vec::new();
     let flush = |c: &mut Code, fmt: &mut String, args: &mut Vec<String>| {
         if !fmt.is_empty() {
-            let mut line = format!("printf({}", dq(fmt));
-            for a in args.iter() {
-                line.push_str(", ");
-                line.push_str(a);
-            }
-            line.push_str(");");
-            c.line(&line);
+            let mut all = vec![format!("\"{}\"", fmt)];
+            all.append(args);
+            c.call("printf", &all, ";");
             fmt.clear();
-            args.clear();
         }
     };
     for p in parts {
         match p {
-            Part::Lit(t) => fmt.push_str(&t.replace('%', "%%")),
+            Part::Lit(t) => fmt.push_str(&esc(&t.replace('%', "%%"))),
             Part::Str { var, field } => {
                 flush(c, &mut fmt, &mut args);
                 c.line(&format!("put_string(stdout, &{});", c_access(st, var, field)));
             }
             Part::Int { var, field } => {
-                fmt.push_str("%llu");
-                args.push(format!("(unsigned long long){}", c_access(st, var, field)));
+                fmt.push_str("%\" PRIu64 \"");
+                args.push(c_access(st, var, field));
             }
         }
     }
-    fmt.push('\n');
+    fmt.push_str("\\n");
     flush(c, &mut fmt, &mut args);
 }
 
@@ -143,6 +137,7 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
                     results.push((format!("Az{elem}Vec"), var.clone()));
                 }
             }
+            Stmt::Do { call } if !call.fallible => c.line(&format!("{};", c_call(st, call))),
             Stmt::Do { call } => {
                 st.counter += 1;
                 let r = format!("r{}", st.counter);
@@ -172,6 +167,7 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
 pub fn c(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
     c.line("#include \"azul.h\"");
+    c.line("#include <inttypes.h>");
     c.line("#include <stdio.h>");
     c.blank();
     c.line("static void put_string(FILE* out, const AzString* s) {");
@@ -237,133 +233,86 @@ impl Std {
 
 fn cpp_arg(std: Std, a: &Arg) -> String {
     match a {
-        Arg::Str(s) if std >= Std::Cpp17 => format!("{}sv", dq(s)),
-        Arg::Str(s) => format!("String({})", dq(s)),
+        Arg::Str(s) if std == Std::Cpp03 => format!("String({})", dq(s)),
+        Arg::Str(s) => dq(s),
         Arg::Int(n) => n.to_string(),
         Arg::Enum { ty, variant } => format!("{ty}::{variant}"),
     }
 }
 
-fn cpp_call(std: Std, call: &Call, arrow: &BTreeSet<String>) -> String {
+fn cpp_call(std: Std, call: &Call) -> String {
     let args: Vec<String> = call.args.iter().map(|a| cpp_arg(std, a)).collect();
     let name = &call.method;
-    match &call.recv {
+    let text = match &call.recv {
         Recv::Static(t) => format!("{t}::{name}({})", args.join(", ")),
-        Recv::Var(v) => {
-            let op = if arrow.contains(v) { "->" } else { "." };
-            format!("{v}{op}{name}({})", args.join(", "))
-        }
+        Recv::Var(v) => format!("{v}.{name}({})", args.join(", ")),
+    };
+    if call.fallible {
+        format!("{text}.unwrap()")
+    } else {
+        text
     }
 }
 
-fn cpp_say(std: Std, parts: &[Part], arrow: &BTreeSet<String>) -> String {
-    let _ = std;
-    let mut s = String::from("std::cout");
+/// The text of a field of a value. The items of a list are plain C structs, so a string field
+/// goes through `String::str`; the values the calls return are wrapper classes with getters.
+fn cpp_field(raw: &BTreeSet<String>, var: &str, field: &str, is_str: bool) -> String {
+    match (raw.contains(var), is_str) {
+        (true, true) => format!("String::str({var}.{field})"),
+        (true, false) => format!("{var}.{field}"),
+        (false, true) => format!("{var}.get_{field}().c_str()"),
+        (false, false) => format!("{var}.get_{field}()"),
+    }
+}
+
+fn cpp_say(c: &mut Code, parts: &[Part], raw: &BTreeSet<String>) {
+    let mut items = Vec::new();
     for p in parts {
-        match p {
-            Part::Lit(t) => s.push_str(&format!(" << {}", dq(t))),
-            Part::Str { var, field } => {
-                let op = if arrow.contains(var) { "->" } else { "." };
-                s.push_str(&format!(" << {var}{op}get_{field}().c_str()"));
-            }
-            Part::Int { var, field } => {
-                let op = if arrow.contains(var) { "->" } else { "." };
-                s.push_str(&format!(" << {var}{op}get_{field}()"));
-            }
-        }
+        items.push(match p {
+            Part::Lit(t) => dq(t),
+            Part::Str { var, field } => cpp_field(raw, var, field, true),
+            Part::Int { var, field } => cpp_field(raw, var, field, false),
+        });
     }
-    s.push_str(" << \"\\n\";");
-    s
+    match (parts.last(), items.last_mut()) {
+        (Some(Part::Lit(_)), Some(last)) => {
+            last.pop();
+            last.push_str("\\n\"");
+        }
+        _ => items.push("\"\\n\"".to_string()),
+    }
+    c.chain("std::cout << ", &items, " << ", true, ";");
 }
 
-fn cpp_steps(
-    std: Std,
-    c: &mut Code,
-    steps: &[Stmt],
-    arrow: &mut BTreeSet<String>,
-    counter: &mut usize,
-) {
+fn cpp_steps(std: Std, c: &mut Code, steps: &[Stmt], raw: &mut BTreeSet<String>) {
     for s in steps {
         match s {
-            Stmt::Let { var, call } if call.fallible => {
-                let ty = ret_class(&call.ret);
-                let text = cpp_call(std, call, arrow);
-                if std == Std::Cpp23 {
-                    c.line(&format!("auto {var} = {text}.toStdExpected();"));
-                    c.line(&format!(
-                        "if (!{var}) {{ std::cerr << \"sync error\\n\"; return 1; }}"
-                    ));
-                    arrow.insert(var.clone());
-                } else if std == Std::Cpp03 {
-                    c.line(&format!("Result{ty}SyncError {var}_r = {text};"));
-                    c.line(&format!(
-                        "if ({var}_r.isErr()) {{ std::cerr << \"sync error\\n\"; return 1; }}"
-                    ));
-                    c.line(&format!("{ty} {var} = {var}_r.unwrap();"));
-                } else {
-                    c.line(&format!("auto {var}_r = {text};"));
-                    c.line(&format!(
-                        "if (!{var}_r) {{ std::cerr << \"sync error\\n\"; return 1; }}"
-                    ));
-                    c.line(&format!("auto {var} = std::move({var}_r).unwrap();"));
-                }
-            }
             Stmt::Let { var, call } => {
-                let ty = ret_class(&call.ret);
-                let text = cpp_call(std, call, arrow);
+                let text = cpp_call(std, call);
                 if std == Std::Cpp03 {
-                    c.line(&format!("{ty} {var} = {text};"));
+                    c.line(&format!("{} {var} = {text};", ret_class(&call.ret)));
                 } else {
                     c.line(&format!("auto {var} = {text};"));
                 }
             }
-            Stmt::Do { call } => {
-                *counter += 1;
-                let r = format!("r{counter}");
-                let text = cpp_call(std, call, arrow);
-                if std == Std::Cpp23 {
-                    c.line(&format!("auto {r} = {text}.toStdExpected();"));
-                    c.line(&format!(
-                        "if (!{r}) {{ std::cerr << \"sync error\\n\"; return 1; }}"
-                    ));
-                } else if std == Std::Cpp03 {
-                    c.line(&format!("ResultVoidSyncError {r} = {text};"));
-                    c.line(&format!(
-                        "if ({r}.isErr()) {{ std::cerr << \"sync error\\n\"; return 1; }}"
-                    ));
-                } else {
-                    c.line(&format!("auto {r} = {text};"));
-                    c.line(&format!(
-                        "if (!{r}) {{ std::cerr << \"sync error\\n\"; return 1; }}"
-                    ));
-                }
-            }
+            Stmt::Do { call } => c.line(&format!("{};", cpp_call(std, call))),
             Stmt::Each { item, list, elem, body } => {
-                let op = if arrow.contains(list) { "->" } else { "." };
-                if std >= Std::Cpp20 {
-                    c.line(&format!("for (const auto& {item} : {list}{op}toSpan()) {{"));
-                } else if std == Std::Cpp03 {
+                if std == Std::Cpp03 {
                     c.line(&format!(
-                        "for (size_t i = 0; i < {list}{op}len(); ++i) {{"
+                        "for (const Az{elem}* it = {list}.begin(); it != {list}.end(); ++it) {{"
                     ));
+                    c.indent();
+                    c.line(&format!("const Az{elem}& {item} = *it;"));
                 } else {
-                    c.line(&format!(
-                        "for (size_t i = 0; i < {list}{op}len(); ++i) {{"
-                    ));
+                    c.line(&format!("for (const auto& {item} : {list}) {{"));
+                    c.indent();
                 }
-                c.indent();
-                if std < Std::Cpp20 {
-                    if std == Std::Cpp03 {
-                        c.line(&format!("const {elem}& {item} = {list}{op}at(i);"));
-                    } else {
-                        c.line(&format!("const auto& {item} = {list}{op}at(i);"));
-                    }
-                }
-                cpp_steps(std, c, body, arrow, counter);
+                raw.insert(item.clone());
+                cpp_steps(std, c, body, raw);
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&cpp_say(std, parts, arrow)),
+            Stmt::Say { parts } => cpp_say(c, parts, raw),
         }
     }
 }
@@ -372,32 +321,24 @@ fn cpp_program(std: Std, case: &Case) -> String {
     let mut c = Code::new("    ");
     c.line(&format!("#include \"azul{}.hpp\"", std.number()));
     c.line("#include <iostream>");
-    if std == Std::Cpp23 {
-        c.line("#include <expected>");
-    }
     c.blank();
     c.line("using namespace azul;");
-    if std >= Std::Cpp17 {
-        c.line("using namespace std::string_view_literals;");
-    }
     c.blank();
     c.line("int main() {");
     c.indent();
-    let mut arrow = BTreeSet::new();
-    let mut counter = 0;
-    cpp_steps(std, &mut c, &case.steps, &mut arrow, &mut counter);
-    c.line("return 0;");
+    let mut raw = BTreeSet::new();
+    cpp_steps(std, &mut c, &case.steps, &mut raw);
     c.dedent();
     c.line("}");
     c.finish()
 }
 
-/// C++03: no `auto`, no move; a result wrapper tests with `isErr()`.
+/// C++03: no `auto`; a failed call stops the program through `unwrap()`.
 pub fn cpp03(_api: &Api, case: &Case) -> String {
     cpp_program(Std::Cpp03, case)
 }
 
-/// C++11: `auto` and move semantics; a result wrapper tests with `!result`.
+/// C++11: `auto`, and a string literal converts to the SDK string.
 pub fn cpp11(_api: &Api, case: &Case) -> String {
     cpp_program(Std::Cpp11, case)
 }
@@ -407,17 +348,17 @@ pub fn cpp14(_api: &Api, case: &Case) -> String {
     cpp_program(Std::Cpp14, case)
 }
 
-/// C++17: `std::string_view` arguments.
+/// C++17: as C++11.
 pub fn cpp17(_api: &Api, case: &Case) -> String {
     cpp_program(Std::Cpp17, case)
 }
 
-/// C++20: a list gives a `std::span`.
+/// C++20: as C++11.
 pub fn cpp20(_api: &Api, case: &Case) -> String {
     cpp_program(Std::Cpp20, case)
 }
 
-/// C++23: a result converts into a `std::expected`.
+/// C++23: as C++11.
 pub fn cpp23(_api: &Api, case: &Case) -> String {
     cpp_program(Std::Cpp23, case)
 }
@@ -544,7 +485,17 @@ fn ml_getters(case_steps: &[Stmt]) -> Vec<(String, String)> {
     out
 }
 
-fn ml_say_typed(parts: &[Part], types: &[(String, String)]) -> String {
+/// How OCaml reads a whole number field: the binding hands out a `Unsigned` value for an
+/// unsigned field and an `int64` for `i64`.
+fn ml_number(api: &Api, class: &str, field: &str, getter: &str) -> String {
+    match api.field(class, field).map(|f| &f.ty) {
+        Some(Ty::Other(t)) if t == "i64" => format!("(Int64.to_int ({getter}))"),
+        Some(Ty::Other(t)) if t == "u32" => format!("(Unsigned.UInt32.to_int ({getter}))"),
+        _ => format!("(Unsigned.UInt64.to_int ({getter}))"),
+    }
+}
+
+fn ml_say_typed(api: &Api, c: &mut Code, parts: &[Part], types: &[(String, String)]) {
     let class_of = |var: &str| {
         types
             .iter()
@@ -563,43 +514,59 @@ fn ml_say_typed(parts: &[Part], types: &[(String, String)]) -> String {
             }
             Part::Int { var, field } => {
                 fmt.push_str("%d");
-                args.push(format!("(Azul.{}.get_{field} {var})", class_of(var)));
+                let class = class_of(var);
+                let getter = format!("Azul.{class}.get_{field} {var}");
+                args.push(ml_number(api, &class, field, &getter));
             }
         }
     }
-    format!("Printf.printf \"{fmt}\\n\" {}", args.join(" "))
+    let line = format!("Printf.printf \"{fmt}\\n\" {};", args.join(" "));
+    if c.fits(&line) {
+        c.line(&line);
+        return;
+    }
+    c.line(&format!("Printf.printf \"{fmt}\\n\""));
+    c.indent();
+    for (i, a) in args.iter().enumerate() {
+        let end = if i + 1 == args.len() { ";" } else { "" };
+        c.line(&format!("{a}{end}"));
+    }
+    c.dedent();
 }
 
-fn ml_steps(c: &mut Code, steps: &[Stmt], types: &[(String, String)]) {
+fn ml_steps(api: &Api, c: &mut Code, steps: &[Stmt], types: &[(String, String)]) {
     for s in steps {
         match s {
             Stmt::Let { var, call } if call.fallible => {
                 c.line(&format!("let* {var} = {} in", ml_call(call)));
             }
             Stmt::Let { var, call } => c.line(&format!("let {var} = {} in", ml_call(call))),
-            Stmt::Do { call } => c.line(&format!("let* () = {} in", ml_call(call))),
+            Stmt::Do { call } if call.fallible => {
+                c.line(&format!("let* () = {} in", ml_call(call)));
+            }
+            Stmt::Do { call } => c.line(&format!("{};", ml_call(call))),
             Stmt::Each { item, list, elem, body } => {
                 c.line(&format!("List.iter (fun {item} ->"));
                 c.indent();
-                ml_steps(c, body, types);
+                ml_steps(api, c, body, types);
                 c.line("()");
                 c.dedent();
                 c.line(&format!(") (Azul.{elem}Vec.to_list {list});"));
             }
-            Stmt::Say { parts } => c.line(&format!("{};", ml_say_typed(parts, types))),
+            Stmt::Say { parts } => ml_say_typed(api, c, parts, types),
         }
     }
 }
 
 /// OCaml: a failing call returns a `result`; `let*` chains them.
-pub fn ocaml(_api: &Api, case: &Case) -> String {
+pub fn ocaml(api: &Api, case: &Case) -> String {
     let types = ml_getters(&case.steps);
     let mut c = Code::new("  ");
     c.line("let ( let* ) = Result.bind");
     c.blank();
     c.line("let run () =");
     c.indent();
-    ml_steps(&mut c, &case.steps, &types);
+    ml_steps(api, &mut c, &case.steps, &types);
     c.line("Ok ()");
     c.dedent();
     c.blank();
@@ -607,9 +574,7 @@ pub fn ocaml(_api: &Api, case: &Case) -> String {
     c.indent();
     c.line("match run () with");
     c.line("| Ok () -> ()");
-    c.line("| Error err ->");
-    c.indent();
-    c.line("prerr_endline (\"sync error: \" ^ Azul.SyncError.get_message err)");
+    c.line("| Error err -> prerr_endline (\"sync error: \" ^ Azul.SyncError.get_message err)");
     c.finish()
 }
 
@@ -660,10 +625,11 @@ fn zig_say(c: &mut Code, parts: &[Part]) {
             }
         }
     }
-    c.line(&format!(
-        "std.debug.print(\"{fmt}\\n\", .{{ {} }});",
-        args.join(", ")
-    ));
+    c.call(
+        "std.debug.print",
+        &[format!("\"{fmt}\\n\""), format!(".{{ {} }}", args.join(", "))],
+        ";",
+    );
 }
 
 fn zig_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
@@ -704,6 +670,7 @@ fn has_str_part(steps: &[Stmt]) -> bool {
 
 /// Zig: a failing call returns an error union, so every such call is written with `try`.
 pub fn zig(api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("    ");
     c.line("const std = @import(\"std\");");
     c.line("const azul = @import(\"azul.zig\");");
@@ -753,7 +720,7 @@ fn go_call(call: &Call) -> String {
     }
 }
 
-fn go_say(parts: &[Part]) -> String {
+fn go_say(c: &mut Code, parts: &[Part]) {
     let mut fmt = String::new();
     let mut args = Vec::new();
     for p in parts {
@@ -761,15 +728,17 @@ fn go_say(parts: &[Part]) -> String {
             Part::Lit(t) => fmt.push_str(&esc(t).replace('%', "%%")),
             Part::Str { var, field } => {
                 fmt.push_str("%s");
-                args.push(format!("{var}.Get{}()", pascal(field)));
+                args.push(format!("{var}.{}()", pascal(field)));
             }
             Part::Int { var, field } => {
                 fmt.push_str("%d");
-                args.push(format!("{var}.Get{}()", pascal(field)));
+                args.push(format!("{var}.{}()", pascal(field)));
             }
         }
     }
-    format!("fmt.Printf(\"{fmt}\\n\", {})", args.join(", "))
+    let mut all = vec![format!("\"{fmt}\\n\"")];
+    all.extend(args);
+    c.call("fmt.Printf", &all, "");
 }
 
 fn go_steps(c: &mut Code, steps: &[Stmt]) {
@@ -784,27 +753,30 @@ fn go_steps(c: &mut Code, steps: &[Stmt]) {
                 c.line("}");
             }
             Stmt::Let { var, call } => c.line(&format!("{var} := {}", go_call(call))),
-            Stmt::Do { call } => {
+            Stmt::Do { call } if call.fallible => {
                 c.line(&format!("if err := {}; err != nil {{", go_call(call)));
                 c.indent();
                 c.line("return err");
                 c.dedent();
                 c.line("}");
             }
+            Stmt::Do { call } => c.line(&go_call(call)),
             Stmt::Each { item, list, body, .. } => {
-                c.line(&format!("for _, {item} := range {list}.ToSlice() {{"));
+                c.line(&format!("for i := uintptr(0); i < {list}.Len(); i++ {{"));
                 c.indent();
+                c.line(&format!("{item}, _ := {list}.CGet(i)"));
                 go_steps(c, body);
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&go_say(parts)),
+            Stmt::Say { parts } => go_say(c, parts),
         }
     }
 }
 
 /// Go: a failing call gives the value and an error, checked right after the call.
 pub fn go(_api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("\t");
     c.line("package main");
     c.blank();
@@ -878,11 +850,12 @@ fn pas_decls(steps: &[Stmt], out: &mut Vec<(String, String)>, counter: &mut usiz
                 }
                 out.push((name, format!("TAz{ok}")));
             }
-            Stmt::Do { .. } => {
+            Stmt::Do { call } if call.fallible => {
                 *counter += 1;
                 out.push((format!("R{counter}"), "TAzResultVoidSyncError".to_string()));
                 out.push(("Err".to_string(), "TAzSyncError".to_string()));
             }
+            Stmt::Do { .. } => {}
             Stmt::Each { item, elem, body, .. } => {
                 out.push(("I".to_string(), "Integer".to_string()));
                 out.push((pascal(item), format!("TAz{elem}")));
@@ -913,6 +886,7 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
                     results.push((format!("Az{elem}Vec"), pascal(var)));
                 }
             }
+            Stmt::Do { call } if !call.fallible => c.line(&format!("{};", pas_call(call))),
             Stmt::Do { call } => {
                 *counter += 1;
                 let r = format!("R{counter}");
@@ -924,10 +898,10 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
             }
             Stmt::Each { item, list, body, .. } => {
                 let item = pascal(item);
-                c.line(&format!("for I := 0 to {}.len - 1 do", pascal(list)));
+                c.line(&format!("for I := 0 to Integer({}.len_) - 1 do", pascal(list)));
                 c.line("begin");
                 c.indent();
-                c.line(&format!("{item} := {}.ptr[I];", pascal(list)));
+                c.line(&format!("{item} := {}.ptr_[I];", pascal(list)));
                 pas_steps(c, body, counter, results);
                 c.dedent();
                 c.line("end;");
@@ -943,7 +917,7 @@ fn pas_steps(c: &mut Code, steps: &[Stmt], counter: &mut usize, results: &mut Ve
                         Part::Int { var, field } => format!("{}.{field}", pascal(var)),
                     })
                     .collect();
-                c.line(&format!("WriteLn({});", items.join(", ")));
+                c.call("WriteLn", &items, ";");
             }
         }
     }
@@ -1246,6 +1220,7 @@ fn hs_modules(steps: &[Stmt], out: &mut BTreeSet<String>) {
 
 /// Haskell: a failing call returns an `Either`; `ExceptT` chains them.
 pub fn haskell(_api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let types = ml_getters(&case.steps);
     let mut mods = BTreeSet::new();
     hs_modules(&case.steps, &mut mods);
@@ -1329,6 +1304,7 @@ fn d_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// D: a failing call throws `ResultException`.
 pub fn d(_api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("    ");
     c.line("import azul;");
     c.line("import std.stdio : stderr, writeln;");

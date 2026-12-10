@@ -52,7 +52,7 @@ fn java_call(call: &Call) -> String {
     format!("{recv}.{}({})", camel(&call.method), args.join(", "))
 }
 
-fn java_say(parts: &[Part]) -> String {
+fn java_say(c: &mut Code, parts: &[Part]) {
     let items: Vec<String> = parts
         .iter()
         .map(|p| match p {
@@ -62,7 +62,7 @@ fn java_say(parts: &[Part]) -> String {
             }
         })
         .collect();
-    format!("System.out.println({});", items.join(" + "))
+    c.chain("System.out.println(", &items, " + ", false, ");");
 }
 
 fn java_steps(c: &mut Code, steps: &[Stmt]) {
@@ -79,13 +79,14 @@ fn java_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("}");
             }
-            Stmt::Say { parts } => c.line(&java_say(parts)),
+            Stmt::Say { parts } => java_say(c, parts),
         }
     }
 }
 
 /// Java: a failed call throws a `RuntimeException`; try-with-resources closes the handles.
 pub fn java(api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("    ");
     c.line("import com.azul.*;");
     c.blank();
@@ -172,6 +173,7 @@ fn kt_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 
 /// Kotlin: a failed call throws; `use` closes the handles.
 pub fn kotlin(api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("    ");
     c.line("import com.azul.*");
     c.blank();
@@ -261,6 +263,7 @@ fn scala_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 
 /// Scala: the Java classes; a failed call throws; `Using.Manager` closes the handles.
 pub fn scala(api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("  ");
     c.line("import com.azul._");
     c.line("import scala.util.Using");
@@ -352,6 +355,7 @@ fn cs_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 
 /// C#: a failed call throws; `using var` closes the handles.
 pub fn csharp(api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("    ");
     c.line("using System;");
     c.line("using Azul;");
@@ -442,6 +446,7 @@ fn swift_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// Swift: a failed call throws, so every call that can fail is written with `try`.
 pub fn swift(_api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("    ");
     c.line("import Azul");
     c.blank();

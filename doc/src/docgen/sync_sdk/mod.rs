@@ -69,3 +69,7 @@ pub fn write_all(snippets: &Snippets, dir: &std::path::Path) -> Result<usize, St
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "beauty_test.rs"]
+mod beauty_test;

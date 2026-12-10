@@ -163,7 +163,7 @@ fn lua_call(call: &Call) -> String {
     }
 }
 
-fn lua_say(parts: &[Part]) -> String {
+fn lua_say(c: &mut Code, parts: &[Part]) {
     let items: Vec<String> = parts
         .iter()
         .map(|p| match p {
@@ -172,7 +172,7 @@ fn lua_say(parts: &[Part]) -> String {
             Part::Int { var, field } => format!("tostring({var}:get_{field}())"),
         })
         .collect();
-    format!("print({})", items.join(" .. "))
+    c.chain("print(", &items, " .. ", false, ")");
 }
 
 fn lua_steps(c: &mut Code, steps: &[Stmt]) {
@@ -187,7 +187,7 @@ fn lua_steps(c: &mut Code, steps: &[Stmt]) {
                 c.dedent();
                 c.line("end");
             }
-            Stmt::Say { parts } => c.line(&lua_say(parts)),
+            Stmt::Say { parts } => lua_say(c, parts),
         }
     }
 }
@@ -258,6 +258,7 @@ fn js_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// JavaScript: a failed call throws.
 pub fn node(_api: &Api, case: &Case) -> String {
+    let case = &case.renamed(&camel);
     let mut c = Code::new("    ");
     c.line("'use strict';");
     c.blank();
