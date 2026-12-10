@@ -7827,19 +7827,49 @@ fn pick_memory_face<'a>(
 /// (`FC_MAX_INSTANCES_PER_FACE`) and answers with the nearest beyond. The
 /// faces a chain only falls back to (a script's fonts, the last resort) stay
 /// as they are.
+///
+/// On a screen (`settings.quantize_optical_size`) the optical size of the request is moved to the
+/// nearest step first ([`crate::text3::cache::OPTICAL_SIZE_STEPS`]): the sizes of one step share
+/// one instance. Everywhere else it is the exact size.
 pub fn select_variable_instances(
     chain: &mut FontFallbackChain,
     request: &FontRequest,
     fc_cache: &FcFontCache,
+    settings: &crate::settings::TextSettings,
 ) {
+    let request = drawn_request(request, settings);
     for group in &mut chain.css_fallbacks {
         let Some(face) = group.fonts.first() else {
             continue;
         };
-        if let Some(instance) = variable_instance_of(fc_cache, face, request) {
+        if let Some(instance) = variable_instance_of(fc_cache, face, &request) {
             group.fonts[0] = instance;
         }
     }
+}
+
+/// The request a variable face is DRAWN at: `request`, with its optical size moved to the nearest
+/// step ([`crate::text3::cache::optical_size_step`]) when `settings` quantize the optical size
+/// (a screen, [`crate::settings::TextSettings::quantize_optical_size`]). Only the optical size
+/// that the font size gave is moved: an explicit `"opsz"` of `font-variation-settings` wins over
+/// it in [`font_coordinates`] as before, and `0` (`font-optical-sizing: none`) stays the default
+/// of the axis.
+///
+/// The chain stays under the key of the exact request: it is the key the text asks for. Only the
+/// instances of its faces are shared by the sizes of a step.
+fn drawn_request<'a>(
+    request: &'a FontRequest,
+    settings: &crate::settings::TextSettings,
+) -> std::borrow::Cow<'a, FontRequest> {
+    if settings.quantize_optical_size {
+        let step = crate::text3::cache::optical_size_step(request.optical_size);
+        if step != request.optical_size {
+            let mut stepped = request.clone();
+            stepped.optical_size = step;
+            return std::borrow::Cow::Owned(stepped);
+        }
+    }
+    std::borrow::Cow::Borrowed(request)
 }
 
 /// Makes, on several threads, the instances [`select_variable_instances`] is about to ask for.
@@ -7857,6 +7887,7 @@ fn prefetch_variable_instances(
     chains: &HashMap<FontChainKeyOrRef, FontFallbackChain>,
     requests: &[(FontChainKeyOrRef, FontRequest)],
     fc_cache: &FcFontCache,
+    settings: &crate::settings::TextSettings,
 ) {
     let mut wanted: Vec<(FontId, Vec<(rust_fontconfig::FcAxisTag, f32)>)> = Vec::new();
     let mut per_face: HashMap<FontId, usize> = HashMap::new();
@@ -7864,6 +7895,7 @@ fn prefetch_variable_instances(
         let Some(chain) = chains.get(key) else {
             continue;
         };
+        let request = drawn_request(request, settings);
         for group in &chain.css_fallbacks {
             let Some(face) = group.fonts.first() else {
                 continue;
@@ -7871,7 +7903,7 @@ fn prefetch_variable_instances(
             let Some(variation) = fc_cache.variation(&face.id) else {
                 continue;
             };
-            let coordinates = font_coordinates(request, &variation);
+            let coordinates = font_coordinates(&request, &variation);
             if wanted.iter().any(|(id, known)| *id == face.id && *known == coordinates) {
                 continue;
             }
@@ -8152,12 +8184,12 @@ pub fn resolve_font_chains_with_memory_faces(
 
     // The instances of all the chains' variable faces: the distinct ones made together, then each chain drawn
     // at them (the cache answers; same chains as when each was made in turn).
-    prefetch_variable_instances(&chains, &instance_requests, fc_cache);
+    prefetch_variable_instances(&chains, &instance_requests, fc_cache, settings);
     for (key, request) in &instance_requests {
         let Some(chain) = chains.get_mut(key) else {
             continue;
         };
-        select_variable_instances(chain, request, fc_cache);
+        select_variable_instances(chain, request, fc_cache, settings);
 
         // Which face each family of the stack came to, under TEXTDBG.
         if settings.trace_text {

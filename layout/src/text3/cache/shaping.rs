@@ -573,7 +573,7 @@ pub(crate) fn shape_placeholder_text<T: ParsedFontTrait>(
             let font_chain = if let Some(chain) = font_chain_cache.get(&cache_key) {
                 chain
             } else {
-                resolved = resolve_chain_on_miss(&cache_key, fc_cache);
+                resolved = resolve_chain_on_miss(&cache_key, fc_cache, &settings);
                 &resolved
             };
             // v1: the FIRST loaded face of the chain shapes the whole prompt
@@ -1013,7 +1013,8 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                 let font_chain = if let Some(c) = font_chain_cache.get(&cache_key) {
                                     c
                                 } else {
-                                    resolved_on_miss = resolve_chain_on_miss(&cache_key, fc_cache);
+                                    resolved_on_miss =
+                                        resolve_chain_on_miss(&cache_key, fc_cache, &tally.settings);
                                     &resolved_on_miss
                                 };
                                 // Per-character font fallback: split text by font coverage
@@ -1138,7 +1139,8 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                                         cache_key.font_families
                                     )));
                                 }
-                                resolved_on_miss = resolve_chain_on_miss(&cache_key, fc_cache);
+                                resolved_on_miss =
+                                    resolve_chain_on_miss(&cache_key, fc_cache, &tally.settings);
                                 &resolved_on_miss
                             };
 
@@ -1365,7 +1367,8 @@ fn shape_bidi_runs_tallied<T: ParsedFontTrait>(
                         let font_chain = if let Some(c) = font_chain_cache.get(&cache_key) {
                             c
                         } else {
-                            resolved_on_miss = resolve_chain_on_miss(&cache_key, fc_cache);
+                            resolved_on_miss =
+                                resolve_chain_on_miss(&cache_key, fc_cache, &tally.settings);
                             &resolved_on_miss
                         };
 
@@ -2049,7 +2052,7 @@ mod audit_a8_tests {
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
         let mut chains = HashMap::new();
         chains.insert(key.clone(), chain.clone());
         let mut resolved = crate::solver3::getters::ResolvedFontChains::default();

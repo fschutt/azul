@@ -205,7 +205,7 @@ fn a_replaced_font_cache_forgets_the_chains_that_name_faces_it_does_not_hold() {
         ..FontSelector::default()
     }];
     let key = FontChainKey::from_selectors(&selectors);
-    let chain = resolve_chain_on_miss(&key, &fonts.fc_cache);
+    let chain = resolve_chain_on_miss(&key, &fonts.fc_cache, &fonts.settings);
     let instance = chain
         .css_fallbacks
         .iter()
@@ -244,4 +244,40 @@ fn a_replaced_font_cache_forgets_the_chains_that_name_faces_it_does_not_hold() {
         fonts.last_resolved_font_stacks_sig, None,
         "and the stacks count as unresolved, so the next layout resolves them again"
     );
+}
+
+/// The copy of a manager that lays out PAGES keeps the exact optical size and holds none of the
+/// chains the window resolved under the steps of its screen; the window's own manager is not
+/// touched. A manager that quantizes nothing is copied as `clone_shared` copies it.
+#[test]
+fn the_copy_for_pages_keeps_the_exact_optical_size_and_leaves_the_window_alone() {
+    let selectors = stack("Azul Page Face", 18);
+    let key = FontChainKey::from_selectors(&selectors);
+    let chain = rust_fontconfig::FontFallbackChain::empty(&key.font_families);
+
+    let mut window = Manager::new(FcFontCache::default()).expect("font manager");
+    window.settings.quantize_optical_size = true;
+    window.font_chain_cache.insert(key.clone(), chain.clone());
+    window.last_resolved_font_stacks_sig = Some(7);
+
+    let pages = window.clone_shared_for_pages();
+    assert!(!pages.settings.quantize_optical_size, "the pages are set at the exact size");
+    assert!(pages.font_chain_cache.is_empty(), "the chains of the screen are instances at the steps");
+    assert_eq!(pages.last_resolved_font_stacks_sig, None);
+    assert!(
+        window.settings.quantize_optical_size && window.font_chain_cache.contains_key(&key),
+        "the window keeps its steps and its chains"
+    );
+    assert_eq!(window.last_resolved_font_stacks_sig, Some(7));
+    // everything else of the settings is the window's
+    assert_eq!(
+        pages.settings,
+        crate::settings::TextSettings { quantize_optical_size: false, ..window.settings }
+    );
+
+    // nothing quantized: the chains are copied, as `clone_shared` copies them
+    window.settings.quantize_optical_size = false;
+    let same = window.clone_shared_for_pages();
+    assert!(same.font_chain_cache.contains_key(&key));
+    assert_eq!(same.settings, window.settings);
 }

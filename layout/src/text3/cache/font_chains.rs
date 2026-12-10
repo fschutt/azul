@@ -165,6 +165,9 @@ impl FontChainKey {
 pub(crate) fn resolve_chain_on_miss(
     key: &FontChainKey,
     fc_cache: &FcFontCache,
+    // What the pre-pass resolves under (`FontManager::settings`): on a screen the optical sizes of
+    // the variable faces are quantized, and a miss must draw what a hit would.
+    settings: &crate::settings::TextSettings,
 ) -> rust_fontconfig::FontFallbackChain {
     let mut trace = Vec::new();
     let (italic, oblique) = key.style_matches();
@@ -177,7 +180,12 @@ pub(crate) fn resolve_chain_on_miss(
         &mut trace,
     );
     // Same instance selection as the pre-pass, so a miss draws what a hit would.
-    crate::solver3::getters::select_variable_instances(&mut chain, &key.request, fc_cache);
+    crate::solver3::getters::select_variable_instances(
+        &mut chain,
+        &key.request,
+        fc_cache,
+        settings,
+    );
     chain
 }
 

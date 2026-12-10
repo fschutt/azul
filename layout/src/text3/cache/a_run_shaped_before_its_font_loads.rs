@@ -22,7 +22,7 @@
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
         let mut chain_cache = HashMap::new();
         chain_cache.insert(key.clone(), chain.clone());
         let style = Arc::new(StyleProperties {
@@ -106,7 +106,7 @@
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
         let mut resolved = crate::solver3::getters::ResolvedFontChains::default();
         resolved
             .chains
@@ -199,7 +199,7 @@
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
         let mut chains = HashMap::new();
         chains.insert(key.clone(), chain);
         let style = Arc::new(StyleProperties {

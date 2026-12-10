@@ -1581,3 +1581,5 @@ mod a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone;
 mod the_ellipsis_does_not_lie_over_the_letter_it_follows;
 #[path = "a_commit_of_text_into_a_field_is_cut_at_the_limit.rs"]
 mod a_commit_of_text_into_a_field_is_cut_at_the_limit;
+#[path = "on_a_screen_the_optical_size_is_drawn_at_the_nearest_step.rs"]
+mod on_a_screen_the_optical_size_is_drawn_at_the_nearest_step;

@@ -298,7 +298,8 @@ mod set {
                 request
             },
         };
-        resolve_chain_on_miss(&key, fc)
+        // The request has no optical size, so there is none to quantize.
+        resolve_chain_on_miss(&key, fc, &crate::settings::TextSettings::default())
     }
 
     /// The face `chain` draws `ch` in: the first of its faces that has it,

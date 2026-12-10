@@ -4319,7 +4319,8 @@ impl LayoutWindow {
 
         let mut layout_cache = Solver3LayoutCache::default();
         let mut text_cache = self.text_cache.fork_shared();
-        let mut font_manager = self.font_manager.clone_shared();
+        // The pages keep the exact optical size, as the PDF does (`clone_shared_for_pages`).
+        let mut font_manager = self.font_manager.clone_shared_for_pages();
         let fragmentation_context = FragmentationContext::new_paged(page_size);
         let viewport = LogicalRect {
             origin: LogicalPosition::zero(),
@@ -33636,7 +33637,13 @@ impl LayoutWindow {
                 .get_font_chain_cache()
                 .get(&key)
                 .cloned()
-                .unwrap_or_else(|| resolve_chain_on_miss(&key, &self.font_manager.fc_cache));
+                .unwrap_or_else(|| {
+                    resolve_chain_on_miss(
+                        &key,
+                        &self.font_manager.fc_cache,
+                        &self.font_manager.settings,
+                    )
+                });
             chains.insert(entry, chain);
         }
         if chains.is_empty() {

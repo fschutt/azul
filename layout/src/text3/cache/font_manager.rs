@@ -431,6 +431,25 @@ impl<T: ParsedFontTrait> FontManager<T> {
         }
     }
 
+    /// [`Self::clone_shared`] for laying out PAGES: a PDF, a print, a pagination that is exported.
+    ///
+    /// A window draws a variable face at the nearest optical size of a few
+    /// ([`TextSettings::quantize_optical_size`](crate::settings::TextSettings::quantize_optical_size));
+    /// the page keeps the exact size, as `font-optical-sizing: auto` says. The copy therefore
+    /// quantizes nothing and holds none of the chains the window resolved under the steps
+    /// (their faces are instances at the steps): the page resolves its own, from the same cache,
+    /// and every instance it needs that the window did not is made once. The window is not touched.
+    /// A manager that quantizes nothing is copied as it is ([`Self::clone_shared`]).
+    #[must_use]
+    pub fn clone_shared_for_pages(&self) -> Self {
+        let mut pages = self.clone_shared();
+        if pages.settings.quantize_optical_size {
+            pages.settings.quantize_optical_size = false;
+            pages.font_chain_cache.clear();
+        }
+        pages
+    }
+
     /// A manager over `fc_cache` with registered fonts of its own: no face registered through
     /// another manager is seen by this one, and none registered here by another (use
     /// [`Self::with_registered_fonts`] for a manager of an app whose windows share them).
@@ -1257,6 +1276,7 @@ impl<T: ParsedFontTrait> FontManager<T> {
     {
         let loaded = self.get_loaded_fonts();
         let fc_cache = self.fc_cache.clone();
+        let settings = self.settings;
         let additions = {
             let cache = &self.font_chain_cache;
             missing_coverage_faces(
@@ -1266,7 +1286,7 @@ impl<T: ParsedFontTrait> FontManager<T> {
                         cache
                             .get(key)
                             .cloned()
-                            .unwrap_or_else(|| resolve_chain_on_miss(key, &fc_cache)),
+                            .unwrap_or_else(|| resolve_chain_on_miss(key, &fc_cache, &settings)),
                     )
                 },
                 &fc_cache,
@@ -1283,7 +1303,7 @@ impl<T: ParsedFontTrait> FontManager<T> {
             let chain = self
                 .font_chain_cache
                 .entry(key.clone())
-                .or_insert_with(|| resolve_chain_on_miss(&key, &fc_cache));
+                .or_insert_with(|| resolve_chain_on_miss(&key, &fc_cache, &settings));
             added += faces.len();
             append_coverage_faces(chain, faces);
             resolved

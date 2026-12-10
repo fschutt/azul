@@ -646,7 +646,7 @@ pub(super) mod audit_a8_tests {
             ..FontSelector::default()
         }];
         let key = FontChainKey::from_selectors(&selectors);
-        let chain = resolve_chain_on_miss(&key, &fm.fc_cache);
+        let chain = resolve_chain_on_miss(&key, &fm.fc_cache, &fm.settings);
         let mut chains = HashMap::new();
         chains.insert(key.clone(), chain.clone());
         let mut resolved = crate::solver3::getters::ResolvedFontChains::default();
