@@ -196,6 +196,17 @@ pub enum Trouble {
     Unavailable,
 }
 
+/// What a call that makes a server asks for, once the dialect has read its own body.
+struct NewServer<'a> {
+    name: &'a str,
+    size_id: &'a str,
+    place_id: &'a str,
+    image: &'a str,
+    key_ids: Vec<String>,
+    tags: Vec<String>,
+    password_asked: bool,
+}
+
 struct State {
     dialect: Dialect,
     token: String,
@@ -379,7 +390,7 @@ impl VmSim {
                     None => (String::new(), String::new()),
                 }
             };
-            match s.make_server(name, &size, &place, "debian-12", Vec::new(), Vec::new(), false) {
+            match s.make_server(NewServer { name, size_id: &size, place_id: &place, image: "debian-12", key_ids: Vec::new(), tags: Vec::new(), password_asked: false }) {
                 Ok(at) => s.servers[at].id.clone(),
                 Err(_) => String::new(),
             }
@@ -510,7 +521,8 @@ impl State {
     }
 
     /// Makes a server and bills it, or says why not.
-    fn make_server(&mut self, name: &str, size_id: &str, place_id: &str, image: &str, key_ids: Vec<String>, tags: Vec<String>, password_asked: bool) -> Result<usize, Trouble> {
+    fn make_server(&mut self, new: NewServer<'_>) -> Result<usize, Trouble> {
+        let NewServer { name, size_id, place_id, image, key_ids, tags, password_asked } = new;
         let Some(size) = self.size_of(size_id).cloned() else { return Err(Trouble::Invalid(format!("unknown size {size_id}"))) };
         if self.place_of(place_id).is_none() {
             return Err(Trouble::Invalid(format!("unknown location {place_id}")));
@@ -727,7 +739,7 @@ impl State {
                     return self.fail(&Trouble::Invalid(format!("image {image} not found")));
                 }
                 let tags = Vec::new();
-                match self.make_server(&name, body["server_type"].as_str().unwrap_or_default(), body["location"].as_str().unwrap_or_default(), image, keys.clone(), tags, false) {
+                match self.make_server(NewServer { name: &name, size_id: body["server_type"].as_str().unwrap_or_default(), place_id: body["location"].as_str().unwrap_or_default(), image, key_ids: keys.clone(), tags, password_asked: false }) {
                     Ok(at) => {
                         let server = self.render(at, false);
                         let root_password = if keys.is_empty() { json!("generated-password") } else { Value::Null };
@@ -822,7 +834,7 @@ impl State {
                 };
                 let keys: Vec<String> = body["sshkey_id"].as_array().into_iter().flatten().filter_map(text_of).collect();
                 let password_asked = body.get("password").is_some();
-                match self.make_server(body["label"].as_str().unwrap_or_default(), body["plan"].as_str().unwrap_or_default(), body["region"].as_str().unwrap_or_default(), image, keys, Vec::new(), password_asked) {
+                match self.make_server(NewServer { name: body["label"].as_str().unwrap_or_default(), size_id: body["plan"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: keys, tags: Vec::new(), password_asked }) {
                     Ok(at) => json_reply(202, &json!({ "instance": self.render(at, false) })),
                     Err(kind) => self.fail(&kind),
                 }
@@ -898,7 +910,7 @@ impl State {
                 let tags: Vec<String> = body["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect();
                 // the sim keeps the system by the one name every dialect shares
                 let image = if image == "debian-12-x64" { "debian-12" } else { "ubuntu-24.04" };
-                match self.make_server(body["name"].as_str().unwrap_or_default(), body["size"].as_str().unwrap_or_default(), body["region"].as_str().unwrap_or_default(), image, keys, tags, false) {
+                match self.make_server(NewServer { name: body["name"].as_str().unwrap_or_default(), size_id: body["size"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: keys, tags, password_asked: false }) {
                     Ok(at) => json_reply(202, &json!({ "droplet": self.render(at, false), "links": { "actions": [{ "id": 1, "rel": "create" }] } })),
                     Err(kind) => self.fail(&kind),
                 }
@@ -966,7 +978,7 @@ impl State {
                 }
                 // a Linode takes the key inside the call and has no list of keys: the server keeps the lines
                 let lines: Vec<String> = keys.iter().filter_map(Value::as_str).map(str::to_string).collect();
-                match self.make_server(body["label"].as_str().unwrap_or_default(), body["type"].as_str().unwrap_or_default(), body["region"].as_str().unwrap_or_default(), image, lines, body["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(), password_asked) {
+                match self.make_server(NewServer { name: body["label"].as_str().unwrap_or_default(), size_id: body["type"].as_str().unwrap_or_default(), place_id: body["region"].as_str().unwrap_or_default(), image, key_ids: lines, tags: body["tags"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(), password_asked }) {
                     Ok(at) => json_reply(200, &self.render(at, false)),
                     Err(kind) => self.fail(&kind),
                 }

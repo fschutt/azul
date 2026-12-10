@@ -152,7 +152,7 @@ pub struct Shown {
 
 /// `1024` MB as `1`, `512` MB as `0.5`: for a line of text only.
 fn gigabytes(megabytes: u32) -> String {
-    if megabytes % 1024 == 0 {
+    if megabytes.is_multiple_of(1024) {
         (megabytes / 1024).to_string()
     } else {
         format!("{:.1}", f64::from(megabytes) / 1024.0)
@@ -873,7 +873,7 @@ impl ConfirmedDelete {
     /// `azworkspace-vm-confirm-mismatch`.
     pub fn press(order: &DeleteOrder, shown: &ShownDelete) -> Outcome<ConfirmedDelete> {
         if *shown != order.shown() {
-            return Err(Words::new("azworkspace-vm-confirm-mismatch").arg("provider", &order.intent.provider.display()));
+            return Err(Words::new("azworkspace-vm-confirm-mismatch").arg("provider", order.intent.provider.display()));
         }
         Ok(ConfirmedDelete { order: order.clone() })
     }

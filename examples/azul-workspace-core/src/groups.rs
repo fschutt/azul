@@ -175,7 +175,7 @@ impl Membership {
     /// Whether it still counts on `today`.
     #[must_use]
     pub fn counts_on(&self, today: u32) -> bool {
-        self.expires_on.map_or(true, |end| end > today)
+        self.expires_on.is_none_or(|end| end > today)
     }
 }
 

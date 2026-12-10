@@ -260,7 +260,7 @@ fn analyse(rule: &Rule, pts: &[Point]) -> (bool, Time) {
 
 fn silenced(silences: &[Silence], rule: &str, key: &Key, now: Time) -> bool {
     silences.iter().any(|s| {
-        s.from <= now && now < s.until && s.rule.as_deref().map_or(true, |r| r == rule) && s.labels.iter().all(|(k, v)| key.label(k) == Some(v.as_str()))
+        s.from <= now && now < s.until && s.rule.as_deref().is_none_or(|r| r == rule) && s.labels.iter().all(|(k, v)| key.label(k) == Some(v.as_str()))
     })
 }
 
