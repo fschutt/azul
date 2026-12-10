@@ -126,7 +126,7 @@ lib() {
   cargo build -p azul-dll --features build-dll,test-hooks 2>&1 | tail -5
   local code="${PIPESTATUS[0]}"
   cp target/debug/libazul.so "$LINK/" || return 1
-  nm -D "$LINK/libazul.so" | grep -q " T AzU8Vec_delete" && echo CABI_OK
+  [ "$(nm -D "$LINK/libazul.so" | grep -c " T AzU8Vec_delete")" -gt 0 ] && echo CABI_OK
   return "$code"
 }
 run lib lib

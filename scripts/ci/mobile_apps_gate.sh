@@ -251,7 +251,7 @@ if [ -z "$only" ] || [ "${only#*cabi_build}" != "$only" ]; then
   cp target/debug/libazul.so "$cabi_dir/" 2>/dev/null
   export AZ_LINK_PATH="$cabi_dir"
 fi
-run cabi_exports bash -c 'nm -D "$AZ_LINK_PATH/libazul.so" | grep -q " T AzU8Vec_delete"'
+run cabi_exports bash -c '[ "$(nm -D "$AZ_LINK_PATH/libazul.so" | grep -c " T AzU8Vec_delete")" -gt 0 ]'
 run appkit_tests cargo test -p azul-appkit --features azul --no-fail-fast
 run azpaint_tests cargo test -p AzPaint --lib --no-fail-fast
 run azmaps_tests cargo test -p AzMaps --lib --no-fail-fast

@@ -967,7 +967,9 @@ jobs:
           cargo build -p azul-dll --features build-dll 2>&1 | tee azul-dll-cabi-build.txt
           mkdir -p "$RUNNER_TEMP/azul-cabi"
           cp target/debug/libazul.so "$RUNNER_TEMP/azul-cabi/"
-          nm -D "$RUNNER_TEMP/azul-cabi/libazul.so" | grep -q ' T AzU8Vec_delete' \
+          # `grep -c`, not `grep -q`: with pipefail a grep that stops at its first match can leave nm writing
+          # into a closed pipe, and the pipeline then fails although the symbol is there.
+          [ "$(nm -D "$RUNNER_TEMP/azul-cabi/libazul.so" | grep -c ' T AzU8Vec_delete')" -gt 0 ] \
             || { echo "FATAL: the built libazul.so does not export the C ABI"; exit 1; }
 
       - name: Upload the C-ABI libazul.so for the app test jobs
@@ -3941,7 +3943,9 @@ jobs:
                    target/prod-release/libazul.dylib target/prod-release/libazuldbg.dylib \
                    target/prod-release/azul.so; do
             [ -f "$f" ] || continue
-            if { nm -D -u "$f" 2>/dev/null; nm -u "$f" 2>/dev/null; } | grep -qw "_Unwind_RaiseException"; then
+            # `grep -c`, not `grep -q`: with pipefail an early exit of grep fails the pipeline (nm gets SIGPIPE),
+            # and the `if` would then say "no such import" about a file that has it.
+            if [ "$({ nm -D -u "$f" 2>/dev/null; nm -u "$f" 2>/dev/null; } | grep -cw "_Unwind_RaiseException")" -gt 0 ]; then
               echo "::error::$f imports _Unwind_RaiseException - dist artifacts must be panic=abort"
               exit 1
             fi
@@ -7528,7 +7532,10 @@ jobs:
               echo "::error::cannot locate clang's TSan runtime - $(clang --version | head -1). Is libclang-rt-18-dev installed?"
               return 1
             fi
-            if ! nm -g "$rt" 2>/dev/null | grep -q 'T __tsan_memcpy'; then
+            # `grep -c`, not `grep -q`: the step runs with pipefail, and a grep that stops at its first match can
+            # leave nm writing into a closed pipe. The preflight then said "no __tsan_memcpy" about a runtime that
+            # has it (run 48452784937 on ubuntu-24.04; the same check passed in a second run).
+            if [ "$(nm -g "$rt" 2>/dev/null | grep -c 'T __tsan_memcpy')" -eq 0 ]; then
               echo "::error::$rt ($(clang --version | head -1)) has no __tsan_memcpy (added in LLVM 17). rustc ($(rustc +nightly-2026-09-03 --version)) instruments memory intrinsics and emits it, so the C link will fail on undefined references. Both toolchains are pinned in this job - if you bumped one, bump the other."
               return 1
             fi
