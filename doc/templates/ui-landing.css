@@ -290,6 +290,31 @@ body.ui-landing {
 .install-step .note { white-space: normal; overflow: visible; }
 .install-step .copy-btn { flex: 0 0 auto; margin-left: auto; }
 
+/* A printed terminal session (docgen::example_block::terminal_column_html): one dark panel for each
+   command, one below the other with a small gap. A command wraps at the words, so none is cut off on a
+   phone, and its Copy button stays at the top right. The output keeps its columns and scrolls
+   sideways when a line is longer than the panel; the scrollbar is thin and visible, so the reader
+   sees that there is more. */
+.term-stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.term-stack .code-panel { min-width: 0; }
+.term-stack .install-commands { border-bottom: 0; }
+.term-stack .install-step { align-items: flex-start; }
+.term-stack .install-step .command {
+    white-space: pre-wrap;
+    overflow: visible;
+    overflow-wrap: anywhere;
+}
+.term-stack .install-step pre.out {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--fl-code-fg) 35%, transparent) transparent;
+    padding-bottom: 4px;
+}
+.term-stack .install-step pre.out::-webkit-scrollbar { display: block; height: 6px; }
+.term-stack .install-step pre.out::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--fl-code-fg) 35%, transparent); border-radius: 3px; }
+@media (max-width: 480px) {
+    .term-stack .install-commands { padding: 12px 12px; }
+}
+
 
 .example-code {
     position: relative;

@@ -184,7 +184,9 @@ fn the_pictures_exist_and_stay_small() {
 #[test]
 fn the_page_is_short_and_says_the_status_only_in_the_beta_bar() {
     let html = real_page();
-    assert!(html.len() < 60_000, "the page is {} bytes: the long material is on the docs page", html.len());
+    // Every command of a printed session has a panel of its own, so the page carries about 270 bytes of
+    // markup for each of its commands more than it did with one panel for a whole session.
+    assert!(html.len() < 64_000, "the page is {} bytes: the long material is on the docs page", html.len());
     assert!(!html.contains("Status:"), "no label");
     assert!(!html.contains("pf-status") && !html.contains("pf-flag"), "no chip");
     assert!(html.contains("Product still in Beta"), "the beta bar is the status of the product");
@@ -207,7 +209,15 @@ fn the_page_is_a_hero_and_one_section_for_each_block_with_no_heading_above_them(
     assert!(!html.contains("sp-showcase-head") && !html.contains("showcase-heading") && !html.contains("Inside AzCtl"));
     let n = content.showcase.blocks.len();
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), n);
-    assert_eq!(html.matches("class=\"code-panel\"").count(), n, "commands to the right of every block");
+    assert_eq!(html.matches("<div class=\"feature-code\">").count(), n, "commands to the right of every block");
+    // One panel for each command of a printed session; a block of the other kind has one panel.
+    let panels: usize = content
+        .showcase
+        .blocks
+        .iter()
+        .map(|b| if b.terminal.is_empty() { 1 } else { b.terminal.iter().filter(|l| l.starts_with("$ ")).count() })
+        .sum();
+    assert_eq!(html.matches("class=\"code-panel\"").count(), panels, "one panel for each command");
     let expected_copy_btns: usize = content
         .showcase
         .blocks

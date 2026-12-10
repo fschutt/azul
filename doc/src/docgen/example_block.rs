@@ -76,38 +76,59 @@ pub fn commands_output_column_html(commands: &[String], output: &str) -> String 
     )
 }
 
-/// The right column of a block that shows a printed terminal session: the dark panel of /ui. A line
-/// that starts with `$ ` is a command, with a Copy button and without the prompt in the copy. Every
-/// other line is output, and a run of them is one row that keeps its spaces. [`commands_script_html`]
-/// copies the command.
+/// The right column of a block that shows a printed terminal session: the dark panel of /ui, one
+/// panel for each command. A line that starts with `$ ` is a command, with a Copy button and without
+/// the prompt in the copy. The output lines up to the next command stand in the same panel and keep
+/// their spaces, so a table stays a table. An output line before the first command stands in the
+/// first panel, above its command. Each panel is a labelled region named after its command, and the
+/// panels stand one below the other with a small gap (`.term-stack`). [`commands_script_html`] copies
+/// the command.
 pub fn terminal_column_html(lines: &[String]) -> String {
-    fn flush(rows: &mut String, output: &mut Vec<String>) {
-        if !output.is_empty() {
-            rows.push_str(&format!(
-                "          <div class=\"install-step\"><pre class=\"out\">{}</pre></div>\n",
-                esc(&output.join("\n"))
-            ));
-            output.clear();
-        }
-    }
-    let mut rows = String::new();
-    let mut output: Vec<String> = Vec::new();
+    // (the command, the output lines under it); `lead` is the output before the first command
+    let mut lead: Vec<&str> = Vec::new();
+    let mut sessions: Vec<(&str, Vec<&str>)> = Vec::new();
     for line in lines {
         if let Some(command) = line.strip_prefix("$ ") {
-            flush(&mut rows, &mut output);
-            let command = esc(command);
-            rows.push_str(&format!(
-                "          <div class=\"install-step\"><span class=\"command\">{command}</span>\
-                 <button class=\"copy-btn\" type=\"button\" data-copy=\"{command}\">Copy</button></div>\n"
-            ));
+            sessions.push((command, Vec::new()));
+        } else if let Some(last) = sessions.last_mut() {
+            last.1.push(line);
         } else {
-            output.push(line.clone());
+            lead.push(line);
         }
     }
-    flush(&mut rows, &mut output);
-    format!(
-        "        <div class=\"code-panel\">\n          <div class=\"install-commands\">\n{rows}          </div>\n        </div>"
-    )
+    fn output_row(output: &[&str]) -> String {
+        if output.is_empty() {
+            return String::new();
+        }
+        format!(
+            "          <div class=\"install-step\"><pre class=\"out\">{}</pre></div>\n",
+            esc(&output.join("\n"))
+        )
+    }
+    fn panel(label: &str, rows: &str) -> String {
+        format!(
+            "        <div class=\"code-panel\" role=\"region\" aria-label=\"{}\">\n          <div class=\"install-commands\">\n{rows}          </div>\n        </div>\n",
+            esc(label)
+        )
+    }
+    let mut panels = String::new();
+    if sessions.is_empty() {
+        panels.push_str(&panel("Terminal output", &output_row(&lead)));
+    }
+    for (i, (command, output)) in sessions.iter().enumerate() {
+        let copy = esc(command);
+        let mut rows = String::new();
+        if i == 0 {
+            rows.push_str(&output_row(&lead));
+        }
+        rows.push_str(&format!(
+            "          <div class=\"install-step\"><span class=\"command\">{copy}</span>\
+             <button class=\"copy-btn\" type=\"button\" data-copy=\"{copy}\" aria-label=\"Copy: {copy}\">Copy</button></div>\n"
+        ));
+        rows.push_str(&output_row(output));
+        panels.push_str(&panel(&format!("Command: {command}"), &rows));
+    }
+    format!("        <div class=\"term-stack\">\n{panels}        </div>")
 }
 
 /// The script that copies the command of a row of [`commands_column_html`] or

@@ -759,19 +759,71 @@ fn hero_terminal_and_hero_title_are_validated_and_load_assets() {
 }
 
 #[test]
-fn a_session_is_one_panel_with_the_commands_in_rows_and_the_output_under_each() {
+fn a_session_is_one_panel_for_each_command_with_the_output_under_it() {
     let html = example_block::terminal_column_html(&[
         "$ azci wait".to_string(),
         "done: success".to_string(),
         "$ azci ls".to_string(),
     ]);
-    assert_eq!(html.matches("<div class=\"code-panel\">").count(), 1, "{html}");
+    assert!(html.starts_with("        <div class=\"term-stack\">\n"), "{html}");
+    assert_eq!(html.matches("<div class=\"code-panel\" role=\"region\"").count(), 2, "one panel for each command: {html}");
     assert_eq!(html.matches("<span class=\"command\">").count(), 2, "{html}");
-    assert_eq!(html.matches("<pre class=\"out\">").count(), 1, "{html}");
-    assert!(html.find("azci wait").unwrap() < html.find("done: success").unwrap());
-    assert!(html.find("done: success").unwrap() < html.find("azci ls").unwrap());
+    assert_eq!(html.matches("<pre class=\"out\">").count(), 1, "only the first command has output: {html}");
+    assert!(html.contains("aria-label=\"Command: azci wait\"") && html.contains("aria-label=\"Command: azci ls\""), "{html}");
+    // Each panel closes before the next one opens, and the output stays in the panel of its command.
+    let first = html.find("aria-label=\"Command: azci wait\"").unwrap();
+    let second = html.find("aria-label=\"Command: azci ls\"").unwrap();
+    let output = html.find("done: success").unwrap();
+    assert!(first < html.find("azci wait</span>").unwrap() && html.find("azci wait</span>").unwrap() < output && output < second, "{html}");
     let escaped = example_block::terminal_column_html(&["$ echo <b>".to_string(), "a & b".to_string()]);
     assert!(escaped.contains("echo &lt;b&gt;") && escaped.contains("a &amp; b"), "{escaped}");
+    assert!(escaped.contains("aria-label=\"Command: echo &lt;b&gt;\""), "{escaped}");
+}
+
+#[test]
+fn every_command_keeps_its_copy_button_and_copies_it_without_the_prompt() {
+    let html = example_block::terminal_column_html(&["$ azci run -- 'cargo test'".to_string(), "ok".to_string(), "$ azci ls".to_string()]);
+    assert_eq!(html.matches("<button class=\"copy-btn\"").count(), 2, "{html}");
+    assert!(html.contains("data-copy=\"azci run -- 'cargo test'\""), "no `$ ` in the copy: {html}");
+    assert!(!html.contains("data-copy=\"$ "), "{html}");
+    assert!(html.contains("aria-label=\"Copy: azci ls\""), "a name for each button: {html}");
+}
+
+#[test]
+fn an_output_line_before_the_first_command_stays_in_the_first_panel_and_a_session_without_a_command_is_one_panel() {
+    let html = example_block::terminal_column_html(&["lead".to_string(), "$ azci ls".to_string(), "row".to_string()]);
+    assert_eq!(html.matches("class=\"code-panel\"").count(), 1, "{html}");
+    assert!(html.find("lead").unwrap() < html.find("azci ls</span>").unwrap(), "above its command: {html}");
+    assert!(html.find("azci ls</span>").unwrap() < html.find("row").unwrap(), "{html}");
+    let only = example_block::terminal_column_html(&["just output".to_string()]);
+    assert_eq!(only.matches("class=\"code-panel\"").count(), 1, "{only}");
+    assert!(only.contains("aria-label=\"Terminal output\"") && only.contains("just output") && !only.contains("copy-btn"), "{only}");
+    assert!(example_block::terminal_column_html(&[]).contains("term-stack"));
+}
+
+#[test]
+fn the_session_of_the_hero_and_of_every_feature_of_wasm_ci_has_a_panel_for_each_command() {
+    let data = data_of("ci");
+    let html = written("ci");
+    let commands = |lines: &[String]| lines.iter().filter(|l| l.starts_with("$ ")).count();
+    let hero = hero_of(&html);
+    assert_eq!(hero.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal), "{hero}");
+    let features: usize = data.features.iter().map(|f| commands(&f.terminal)).sum();
+    assert_eq!(html.matches("<div class=\"code-panel\"").count(), commands(&data.hero_terminal) + features);
+    assert_eq!(html.matches("<div class=\"term-stack\">").count(), 1 + data.features.len());
+}
+
+#[test]
+fn the_stylesheet_gives_the_panels_a_small_gap_wraps_the_commands_and_scrolls_the_output() {
+    let css = include_str!("../../templates/ui-landing.css");
+    for rule in [
+        ".term-stack { display: flex; flex-direction: column; gap: 8px; min-width: 0; }",
+        "white-space: pre-wrap;",
+        "overflow-wrap: anywhere;",
+        "scrollbar-width: thin;",
+    ] {
+        assert!(css.contains(rule), "{rule}");
+    }
 }
 
 #[test]
