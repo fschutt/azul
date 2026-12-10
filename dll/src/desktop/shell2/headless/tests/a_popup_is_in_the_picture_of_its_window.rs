@@ -10,8 +10,8 @@
 //! place the popup stands, the last opened on top.
 //!
 //! The page is a desktop's (800 x 600). The sheet hangs off a row of it, below, 200 x 150, magenta. The list that hangs
-//! off a row of the sheet is 80 x 60, cyan. The picture is taken as the debug server's `take_screenshot` takes it: in a
-//! timer of the window.
+//! off a row of the sheet is 200 x 60, cyan, as wide as that row. The picture is taken as the debug server's
+//! `take_screenshot` takes it: in a timer of the window.
 
 use super::*;
 use azul_core::{
@@ -68,7 +68,7 @@ extern "C" fn page_with_a_sheet(mut data: RefAny, _info: LayoutCallbackInfo) -> 
     page(&mut data, sheet())
 }
 
-/// The sheet holds a row of 200 x 40 with a list open below it: a list that hangs off a sheet, the combobox of a form.
+/// The sheet holds a row of 200 x 40 with a list open below it, as wide as the row: a list that hangs off a sheet, the combobox of a form.
 extern "C" fn page_with_a_sheet_that_holds_a_list(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     let list = Dom::create_from_data(NodeData::create_node(NodeType::TransientWindow(
         TransientWindowConfig::opened()
@@ -78,7 +78,7 @@ extern "C" fn page_with_a_sheet_that_holds_a_list(mut data: RefAny, _info: Layou
     .with_child(
         Dom::create_div()
             .with_ids_and_classes(class("list"))
-            .with_css("width: 80px; height: 60px; background-color: #00ffff;"),
+            .with_css("width: 200px; height: 60px; background-color: #00ffff;"),
     );
     page(
         &mut data,
@@ -275,6 +275,6 @@ fn the_picture_of_a_window_holds_a_list_that_hangs_off_the_sheet() {
     assert_eq!((sheet.0, sheet.1), (20, 140), "the sheet is where it stands");
     // The row of the sheet is 40 high: the list opens below it, at the left edge of the sheet.
     assert_eq!((list.0, list.1), (20, 180), "the list stands in the coordinates of the window, not of the sheet");
-    assert_eq!(list_pixels, 80 * 60, "all of the list is there, over the sheet");
-    assert_eq!(sheet_pixels, 200 * 150 - 80 * 60, "and it covers the sheet where it stands");
+    assert_eq!(list_pixels, 200 * 60, "all of the list is there, over the sheet");
+    assert_eq!(sheet_pixels, 200 * 150 - 200 * 60, "and it covers the sheet where it stands");
 }
