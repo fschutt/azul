@@ -67,7 +67,7 @@ fn py_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// Python: a failed call raises `SyncErrorException`, named after its error type.
 pub fn python(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(true);
     c.line("from azul import *");
     c.blank();
     c.line("try:");
@@ -133,7 +133,7 @@ fn rb_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// Ruby: a failed call raises.
 pub fn ruby(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("  ");
+    let mut c = Code::new("  ").wrapping(false);
     c.line("require 'azul'");
     c.blank();
     c.line("begin");
@@ -169,7 +169,7 @@ fn lua_say(c: &mut Code, parts: &[Part]) {
         .map(|p| match p {
             Part::Lit(t) => sq(t),
             Part::Str { var, field } => format!("{var}:get_{field}()"),
-            Part::Int { var, field } => format!("tostring({var}:get_{field}())"),
+            Part::Int { var, field } => format!("tonumber({var}:get_{field}())"),
         })
         .collect();
     c.chain("print(", &items, " .. ", false, ")");
@@ -194,7 +194,7 @@ fn lua_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// Lua: a failed call raises an error, which `pcall` catches.
 pub fn lua(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line("local azul = require('azul')");
     c.blank();
     c.line("local ok, err = pcall(function()");
@@ -259,7 +259,7 @@ fn js_steps(c: &mut Code, steps: &[Stmt]) {
 /// JavaScript: a failed call throws.
 pub fn node(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(true);
     c.line("'use strict';");
     c.blank();
     c.line("const azul = require('azul');");

@@ -692,11 +692,14 @@ fn emit_tagged_union(
         let ok = e.variants.iter().find(|v| v.name == "Ok");
         let err = e.variants.iter().find(|v| v.name == "Err");
         if let (Some(ov), Some(_)) = (ok, err) {
-            if let EnumVariantKind::Tuple(types) = &ov.kind {
-                if types.len() == 1 {
+            match &ov.kind {
+                EnumVariantKind::Tuple(types) if types.len() == 1 => {
                     let payload_ty = types[0].0.trim();
                     emit_ruby_unwrap_body(builder, &e.name, payload_ty, ir);
                 }
+                // `Result<(), E>`: the wrappers call `unwrap` on every Result they return.
+                EnumVariantKind::Unit => emit_ruby_unwrap_void_body(builder, &e.name, ir),
+                _ => {}
             }
         }
     }
@@ -1113,6 +1116,35 @@ fn emit_ruby_unwrap_body(
         builder.line("__val");
     }
 
+    builder.dedent();
+    builder.line("end");
+    builder.line("# True when the tag is Ok.");
+    builder.line("def ok?; self[:tag] == 0; end");
+    builder.line("# True when the tag is Err.");
+    builder.line("def err?; self[:tag] != 0; end");
+}
+
+/// The `unwrap` of an `AzResult<(), E>`: nil on Ok, a raise on Err. The wrappers of every
+/// function that returns a Result call it, so a Result without a value needs it too.
+fn emit_ruby_unwrap_void_body(builder: &mut CodeBuilder, result_name: &str, ir: &CodegenIR) {
+    builder.line("# Return nil on Ok, or raise RuntimeError on Err.");
+    builder.line("def unwrap");
+    builder.indent();
+    builder.line("if self[:tag] != 0");
+    builder.indent();
+    builder.line(&format!(
+        "raise \"{} unwrap on Err: #{{self[:payload][:Err][:payload].inspect}}\"",
+        result_name
+    ));
+    builder.dedent();
+    builder.line("end");
+    if ruby_has_delete(result_name, ir) {
+        builder.line(&format!(
+            "Native.az_{}_delete(self.to_ptr)",
+            snake_case(result_name)
+        ));
+    }
+    builder.line("nil");
     builder.dedent();
     builder.line("end");
     builder.line("# True when the tag is Ok.");

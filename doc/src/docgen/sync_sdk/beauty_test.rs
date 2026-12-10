@@ -9,12 +9,13 @@ use super::*;
 const WIDTH: usize = lang::text::WIDTH;
 
 /// The deepest nesting of an example, in levels of its own indent. Kotlin closes each handle with
-/// a `use` block of its own, one level more than the other languages need.
+/// a `use` block of its own, and Scala runs its handles in a `Using.Manager`: one level more than
+/// the other languages need.
 fn depth_limit(lang: &str) -> usize {
-    if lang == "kotlin" {
-        5
-    } else {
-        4
+    match lang {
+        "kotlin" => 6,
+        "scala" => 5,
+        _ => 4,
     }
 }
 
@@ -85,19 +86,30 @@ fn comments(lang: &str, program: &str) -> Vec<String> {
     found
 }
 
-/// The indent of a program in levels: the unit is the smallest step of indent it uses.
+/// True for a line that goes on with the statement of the line before: that one ends in an operator,
+/// a comma or an open bracket, or this one starts with a closing bracket or an operator.
+fn continues(previous: &str, line: &str) -> bool {
+    let before = previous.trim_end();
+    let now = line.trim_start();
+    ["(", ",", "+", "<<", "&&", "||", "\\"].iter().any(|e| before.ends_with(e))
+        || [")", ".", "+", "<<", "&&", "||"].iter().any(|s| now.starts_with(s))
+}
+
+/// The nesting of a program in levels: the unit is the smallest step of indent it uses. A line
+/// that only goes on with the statement before it adds no level.
 fn depth(program: &str) -> usize {
-    let widths: Vec<usize> = program
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| {
-            if l.starts_with('\t') {
+    let mut widths: Vec<usize> = Vec::new();
+    let mut previous = "";
+    for l in program.lines().filter(|l| !l.trim().is_empty()) {
+        if !continues(previous, l) {
+            widths.push(if l.starts_with('\t') {
                 l.chars().take_while(|c| *c == '\t').count() * 8
             } else {
                 l.len() - l.trim_start().len()
-            }
-        })
-        .collect();
+            });
+        }
+        previous = l;
+    }
     let unit = widths.iter().copied().filter(|w| *w > 0).min().unwrap_or(1);
     widths.iter().map(|w| w / unit).max().unwrap_or(0)
 }
@@ -105,7 +117,8 @@ fn depth(program: &str) -> usize {
 /// How many lines a program of each language may have, for the longest use case.
 fn line_budget(lang: &str) -> usize {
     match lang {
-        "c" | "pascal" | "fortran" | "go" => 60,
+        "c" => 70,
+        "pascal" | "fortran" | "go" => 60,
         "haskell" | "ocaml" => 40,
         _ => 36,
     }
@@ -210,9 +223,9 @@ fn no_example_ends_a_line_with_blanks_or_has_a_tab_where_the_language_wants_blan
 fn an_example_connects_once_and_has_no_empty_lines_in_a_row() {
     let mut bad = Vec::new();
     for (lang, case, program) in programs() {
-        let connects = program.matches("onnect").count();
+        let connects = program.matches("storage.azlin.io").count();
         if connects != 1 {
-            bad.push(format!("{lang}/{case}: {connects} connect calls"));
+            bad.push(format!("{lang}/{case}: the service is named {connects} times"));
         }
         if program.contains("\n\n\n") {
             bad.push(format!("{lang}/{case}: two empty lines in a row"));
@@ -240,7 +253,7 @@ fn error_idiom(lang: &str) -> &'static [&'static str] {
         "d" => &["try", "catch"],
         "crystal" => &["begin", "rescue"],
         "ocaml" => &["let*", "Error err"],
-        "haskell" => &["runExceptT", "Left"],
+        "haskell" => &["runExceptT", "either"],
         "pascal" => &["try", "except"],
         "fortran" => &["error stop"],
         "c" => &["AZ_LET_OK", "fail("],

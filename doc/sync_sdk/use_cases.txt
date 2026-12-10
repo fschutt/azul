@@ -55,12 +55,11 @@ end
 
 usecase estimate-sync
 title See what a sync would do first
-text Plan a sync and read the totals before any file moves.
+text Plan a sync and read what it found before any file moves.
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("notes")
 let plan = space.estimate("/home/user/Notes", "notes", SyncMode.TwoWay)
-say "would send " plan.files_up " files, " plan.bytes_up " bytes"
-say "would receive " plan.files_down " files, " plan.bytes_down " bytes"
+say "looked at " plan.scanned " files"
 end
 
 usecase resolve-conflict
@@ -106,8 +105,9 @@ text Read synced files back from storage and count the copies that did not match
 let client = SyncClient.connect(service, demo_login)
 let space = client.open_space("notes")
 let folder = space.add_sync_folder("/home/user/Notes", "notes", SyncMode.TwoWay)
+let report = folder.sync_now()
 let check = folder.verify()
-say "checked " check.checked " files"
+say "sent " report.files_up " files, checked " check.checked " files"
 end
 
 usecase backup-dump
@@ -186,7 +186,7 @@ say "removed " gone.removed " files"
 end
 
 usecase customer-space
-title Keep each customer in a space of their own
+title Keep each customer in its own space
 text Make one space for each customer and put the customer's files in it.
 let client = SyncClient.connect(service, demo_login)
 let space = client.create_space("customer-4711")

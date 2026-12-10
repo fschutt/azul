@@ -12,16 +12,6 @@ fn is_handle(api: &Api, class: &str) -> bool {
     api.class(class).is_some_and(|c| !c.methods.is_empty())
 }
 
-/// The declared type of a variable made from a call result.
-fn type_name(ret: &Ret) -> String {
-    match ret {
-        Ret::Class(c) => c.clone(),
-        Ret::List(c) => format!("{c}Vec"),
-        Ret::Unit => "void".to_string(),
-        Ret::Other(t) => t.clone(),
-    }
-}
-
 /// How many steps at the start of the use case make a handle. Java, Kotlin and Scala open these
 /// in one block.
 fn leading_handles(api: &Api, steps: &[Stmt]) -> usize {
@@ -68,12 +58,10 @@ fn java_say(c: &mut Code, parts: &[Part]) {
 fn java_steps(c: &mut Code, steps: &[Stmt]) {
     for s in steps {
         match s {
-            Stmt::Let { var, call } => {
-                c.line(&format!("{} {var} = {};", type_name(&call.ret), java_call(call)))
-            }
+            Stmt::Let { var, call } => c.line(&format!("var {var} = {};", java_call(call))),
             Stmt::Do { call } => c.line(&format!("{};", java_call(call))),
-            Stmt::Each { item, list, elem, body } => {
-                c.line(&format!("for ({elem} {item} : {list}) {{"));
+            Stmt::Each { item, list, body, .. } => {
+                c.line(&format!("for (var {item} : {list}) {{"));
                 c.indent();
                 java_steps(c, body);
                 c.dedent();
@@ -87,7 +75,7 @@ fn java_steps(c: &mut Code, steps: &[Stmt]) {
 /// Java: a failed call throws a `RuntimeException`; try-with-resources closes the handles.
 pub fn java(api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line("import com.azul.*;");
     c.blank();
     c.line("public class Example {");
@@ -98,13 +86,15 @@ pub fn java(api: &Api, case: &Case) -> String {
     let resources: Vec<String> = case.steps[..n]
         .iter()
         .filter_map(|s| match s {
-            Stmt::Let { var, call } => {
-                Some(format!("{} {var} = {}", type_name(&call.ret), java_call(call)))
-            }
+            Stmt::Let { var, call } => Some(format!("var {var} = {}", java_call(call))),
             _ => None,
         })
         .collect();
-    c.line(&format!("try ({}) {{", resources.join(";\n             ")));
+    for (i, resource) in resources.iter().enumerate() {
+        let open = if i == 0 { "try (" } else { "     " };
+        let close = if i + 1 == resources.len() { ") {" } else { ";" };
+        c.line(&format!("{open}{resource}{close}"));
+    }
     c.indent();
     java_steps(&mut c, &case.steps[n..]);
     c.dedent();
@@ -174,7 +164,7 @@ fn kt_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 /// Kotlin: a failed call throws; `use` closes the handles.
 pub fn kotlin(api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line("import com.azul.*");
     c.blank();
     c.line("fun main() {");
@@ -264,7 +254,7 @@ fn scala_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 /// Scala: the Java classes; a failed call throws; `Using.Manager` closes the handles.
 pub fn scala(api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("  ");
+    let mut c = Code::new("  ").wrapping(false);
     c.line("import com.azul._");
     c.line("import scala.util.Using");
     c.blank();
@@ -356,7 +346,7 @@ fn cs_steps(api: &Api, c: &mut Code, steps: &[Stmt]) {
 /// C#: a failed call throws; `using var` closes the handles.
 pub fn csharp(api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line("using System;");
     c.line("using Azul;");
     c.blank();
@@ -447,7 +437,7 @@ fn swift_steps(c: &mut Code, steps: &[Stmt]) {
 /// Swift: a failed call throws, so every call that can fail is written with `try`.
 pub fn swift(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line("import Azul");
     c.blank();
     c.line("do {");

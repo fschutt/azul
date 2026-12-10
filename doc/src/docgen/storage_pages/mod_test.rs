@@ -131,36 +131,31 @@ fn the_first_block_of_the_page_is_the_use_case_with_the_real_example_and_shows_i
     let (first, rest) = part.split_at(end);
     assert!(first.contains(&format!("id=\"example-code-{}\"", real.id)), "{first}");
     assert!(!first.contains("<pre></pre>"), "the page does not open on an empty panel: {first}");
-    assert!(first.contains("<pre>//! "), "the Rust program shows first: {first}");
-    assert!(!rest.contains("<pre"), "the other blocks have no code box");
+    let rust = &real.programs.iter().find(|(lang, _)| lang == "rust").unwrap().1;
+    let first_line = esc(rust.lines().next().unwrap());
+    assert!(first.contains(&format!("<pre>{first_line}\n")), "the Rust program shows first: {first}");
+    assert!(rest.contains("<pre>"), "the other blocks have a code box of their own");
 }
 
 #[test]
-fn the_use_cases_without_a_program_are_words_alone_beside_the_one_with_a_program() {
-    // A block with a program is a pair: the words and the code box. A block without one is the
-    // title and the sentence alone, on the same page, in the same band.
+fn every_use_case_is_the_words_and_a_code_box_in_one_pair() {
+    // A block is a pair: the title and the sentence beside the code box. Every use case has a
+    // program, so no block is words alone.
     let snippets = sync_sdk::embedded().unwrap();
     let map = SiteMap::embedded();
     let html = sdk_page(map.product(SDK_PRODUCT).unwrap(), &snippets, &installation(), &[]).unwrap();
     let real = sdk::real_examples();
-    let mut alone = 0;
+    assert_eq!(real.len(), snippets.cases.len(), "a program for every use case");
     for case in &snippets.cases {
         let start = html
             .find(&format!("<section class=\"feature-section\" aria-label=\"{}\"", esc(&case.title)))
             .unwrap_or_else(|| panic!("{}: no section", case.id));
         let section = &html[start..start + html[start..].find("</section>").unwrap()];
         assert!(section.contains(&esc(&case.text)), "{}", case.id);
-        if real.iter().any(|e| e.id == case.id) {
-            assert!(section.contains("ui-example-grid") && section.contains("feature-code"), "{}", case.id);
-        } else {
-            alone += 1;
-            assert!(!section.contains("ui-example-grid"), "{}: a grid for words alone", case.id);
-            assert!(!section.contains("feature-code") && !section.contains("code-panel"), "{}: a box", case.id);
-            assert!(!section.contains("<pre"), "{}: a code element", case.id);
-        }
+        assert!(real.iter().any(|e| e.id == case.id), "{}: no example", case.id);
+        assert!(section.contains("ui-example-grid") && section.contains("feature-code"), "{}", case.id);
+        assert!(section.contains("<pre>"), "{}: no code box", case.id);
     }
-    assert_eq!(alone, snippets.cases.len() - real.len());
-    assert!(alone >= 1);
 }
 
 #[test]

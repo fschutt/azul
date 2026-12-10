@@ -8,6 +8,9 @@ pub struct Code {
     buf: String,
     level: usize,
     unit: &'static str,
+    /// Set for a language where a call may continue on the next line after `(` or `,`: a line that
+    /// is too wide is broken at its last call. The flag tells if the last argument ends in a comma.
+    wrap: Option<bool>,
 }
 
 impl Code {
@@ -17,11 +20,50 @@ impl Code {
             buf: String::new(),
             level: 0,
             unit,
+            wrap: None,
         }
+    }
+
+    /// Breaks every line that is wider than `WIDTH` at its last call: the arguments go on one line
+    /// below the call or, when they do not fit there, on a line each. `trailing_comma` is true for
+    /// a language whose style ends a broken call with a comma.
+    pub fn wrapping(mut self, trailing_comma: bool) -> Code {
+        self.wrap = Some(trailing_comma);
+        self
     }
 
     /// Adds one line at the current indent. An empty text adds an empty line.
     pub fn line(&mut self, text: &str) {
+        if let Some(comma) = self.wrap {
+            if !self.fits(text) {
+                if let Some((head, args, tail)) = split_call(text) {
+                    self.broken_call(&head, &args, &tail, comma);
+                    return;
+                }
+            }
+        }
+        self.plain_line(text);
+    }
+
+    /// `head`, the arguments one level deeper, then `tail`.
+    fn broken_call(&mut self, head: &str, args: &[String], tail: &str, comma: bool) {
+        self.plain_line(head);
+        self.indent();
+        let joined = args.join(", ");
+        let trailing = if comma { "," } else { "" };
+        if self.fits(&format!("{joined}{trailing}")) {
+            self.plain_line(&format!("{joined}{trailing}"));
+        } else {
+            for (i, a) in args.iter().enumerate() {
+                let sep = if i + 1 < args.len() || comma { "," } else { "" };
+                self.line(&format!("{a}{sep}"));
+            }
+        }
+        self.dedent();
+        self.plain_line(tail);
+    }
+
+    fn plain_line(&mut self, text: &str) {
         if !text.is_empty() {
             for _ in 0..self.level {
                 self.buf.push_str(self.unit);
@@ -113,6 +155,61 @@ impl Code {
         }
         s
     }
+}
+
+/// Splits a line at its last call that has arguments: the text up to and with `(`, the arguments,
+/// and the text from `)`. Quotes of a string and brackets nest; a comma is a separator only
+/// directly inside the call. None when the line has no such call.
+fn split_call(text: &str) -> Option<(String, Vec<String>, String)> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    let mut open: Option<usize> = None;
+    let mut commas: Vec<usize> = Vec::new();
+    let mut best: Option<(usize, usize, Vec<usize>)> = None;
+    for (i, c) in text.char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' | '{' => {
+                if depth == 0 && c == '(' {
+                    open = Some(i);
+                    commas.clear();
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && c == ')' {
+                    if let Some(o) = open.take() {
+                        if !text[o + 1..i].trim().is_empty() {
+                            best = Some((o, i, commas.clone()));
+                        }
+                    }
+                }
+            }
+            ',' if depth == 1 && open.is_some() => commas.push(i),
+            _ => {}
+        }
+    }
+    let (o, c, commas) = best?;
+    let mut args = Vec::new();
+    let mut from = o + 1;
+    for k in commas {
+        args.push(text[from..k].trim().to_string());
+        from = k + 1;
+    }
+    args.push(text[from..c].trim().to_string());
+    Some((text[..=o].to_string(), args, text[c..].to_string()))
 }
 
 /// `put_file` as `putFile`.

@@ -21,8 +21,9 @@ for n in ["StorageDrive","StorageDriveReply","StorageDriveRequest","StorageDrive
 PY
 JNA=$(ls sdk-snippets-work/jna-*.jar 2>/dev/null | head -1)
 javap -cp sdk-snippets-work/java-classes:$JNA com.azul.StorageDrive com.azul.StorageDriveReply com.azul.StorageDriveRequest com.azul.StorageDriveCallbackType com.azul.StorageDriveCallback com.azul.StorageDrivePut com.azul.StorageObjectInfo com.azul.SyncError com.azul.StorageBytes > target/java-probe.txt 2>&1
+bash scripts/_sdk10_probe.sh
+cargo test -r --locked -p azul-doc --bins -- docgen::sync_sdk docgen::storage_pages > target/azul-doc-tests.log 2>&1; step "azul-doc tests (sync_sdk, storage_pages)" $?
 SYNC_SDK_WRITE_EXAMPLES=1 cargo test -r --locked -p azul-doc --bins -- the_files_of_the_other_languages_are_what_the_printers_print > target/examples-write.log 2>&1; step "write the example files" $?
-cargo test -r --locked -p azul-doc --bins --no-fail-fast > target/azul-doc-tests.log 2>&1; step "azul-doc tests (all)" $?
 grep -E "^test result|FAILED|^error" target/azul-doc-tests.log | head -60 | cut -c1-250
-grep -E "^(\S+/\S+: |.*programs$)|comments in examples|lines wider|nested too deep|line budget|setup noise|error handling that|wrapper noise|blanks" target/azul-doc-tests.log | head -150 | cut -c1-220
+grep -E "^(\S+/\S+: |.*programs$)|comments in examples|lines wider|nested too deep|line budget|setup noise|error handling that|wrapper noise|blanks" target/azul-doc-tests.log | head -250 | cut -c1-220
 echo "=== end"

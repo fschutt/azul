@@ -120,9 +120,7 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
                 let res = format!("AzResult{ok}SyncError");
                 c.line(&format!("{res} {var}_r = {};", c_call(st, call)));
                 c.line(&format!("const Az{ok}* {var};"));
-                c.line(&format!(
-                    "AZ_LET_OK({res}, &{var}_r, {var}, return fail(&{var}_r.Err.payload.message));"
-                ));
+                c.line(&format!("TRY({res}, {var}_r, {var});"));
                 st.ptrs.insert(var.clone());
                 results.push((res, format!("{var}_r")));
             }
@@ -165,7 +163,7 @@ fn c_steps(st: &mut CState, c: &mut Code, steps: &[Stmt], results: &mut Vec<(Str
 
 /// C: a result is a tagged union; `AZ_LET_OK` binds its payload or returns.
 pub fn c(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line("#include \"azul.h\"");
     c.line("#include <inttypes.h>");
     c.line("#include <stdio.h>");
@@ -186,6 +184,8 @@ pub fn c(_api: &Api, case: &Case) -> String {
     c.line("return 1;");
     c.dedent();
     c.line("}");
+    c.blank();
+    c.line("#define TRY(Result, res, var) AZ_LET_OK(Result, &res, var, return fail(&res.Err.payload.message))");
     c.blank();
     c.line("int main(void) {");
     c.indent();
@@ -318,7 +318,7 @@ fn cpp_steps(std: Std, c: &mut Code, steps: &[Stmt], raw: &mut BTreeSet<String>)
 }
 
 fn cpp_program(std: Std, case: &Case) -> String {
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line(&format!("#include \"azul{}.hpp\"", std.number()));
     c.line("#include <iostream>");
     c.blank();
@@ -426,7 +426,7 @@ fn rs_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// Rust: a result converts with `into_result()`, and `?` hands the error to `main`.
 pub fn rust(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(true);
     c.line("use azul::prelude::*;");
     c.blank();
     c.line("fn main() -> Result<(), SyncError> {");
@@ -441,9 +441,13 @@ pub fn rust(_api: &Api, case: &Case) -> String {
 // ---------------------------------------------------------------------------------------------
 // OCaml
 
-fn ml_arg(a: &Arg) -> String {
+/// An argument. OCaml wants an `Unsigned.UInt64.t` where the API takes an unsigned 64 bit number.
+fn ml_arg(a: &Arg, param: Option<&Param>) -> String {
     match a {
         Arg::Str(s) => dq(s),
+        Arg::Int(n) if param.is_some_and(|p| p.ty == Ty::U64) => {
+            format!("(Unsigned.UInt64.of_int {n})")
+        }
         Arg::Int(n) => n.to_string(),
         Arg::Enum { ty, variant } => format!("Azul.{ty}.{variant}"),
     }
@@ -458,7 +462,7 @@ fn ml_call(call: &Call) -> String {
             parts.push(v.clone());
         }
     }
-    parts.extend(call.args.iter().map(ml_arg));
+    parts.extend(call.args.iter().enumerate().map(|(i, a)| ml_arg(a, call.params.get(i))));
     parts.join(" ")
 }
 
@@ -671,7 +675,7 @@ fn has_str_part(steps: &[Stmt]) -> bool {
 /// Zig: a failing call returns an error union, so every such call is written with `try`.
 pub fn zig(api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(true);
     c.line("const std = @import(\"std\");");
     c.line("const azul = @import(\"azul.zig\");");
     c.blank();
@@ -777,7 +781,7 @@ fn go_steps(c: &mut Code, steps: &[Stmt]) {
 /// Go: a failing call gives the value and an error, checked right after the call.
 pub fn go(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("\t");
+    let mut c = Code::new("\t").wrapping(true);
     c.line("package main");
     c.blank();
     c.line("import (");
@@ -931,7 +935,7 @@ pub fn object_pascal(_api: &Api, case: &Case) -> String {
     // one declaration per name, in the order of first use
     let mut seen = BTreeSet::new();
     decls.retain(|(n, _)| seen.insert(n.clone()));
-    let mut c = Code::new("  ");
+    let mut c = Code::new("  ").wrapping(false);
     c.line("program Example;");
     c.blank();
     c.line("{$mode delphi}");
@@ -1121,12 +1125,13 @@ fn hs_arg(a: &Arg) -> String {
     }
 }
 
+/// A call. The receiver is the last argument, so that calls chain with `>>=`.
 fn hs_call(call: &Call) -> String {
     let mut parts = vec![format!("{}.{}", call.class, camel(&call.method))];
+    parts.extend(call.args.iter().map(hs_arg));
     if let Recv::Var(v) = &call.recv {
         parts.push(v.clone());
     }
-    parts.extend(call.args.iter().map(hs_arg));
     parts.join(" ")
 }
 
@@ -1310,7 +1315,7 @@ fn d_steps(c: &mut Code, steps: &[Stmt]) {
 /// D: a failing call throws `ResultException`.
 pub fn d(_api: &Api, case: &Case) -> String {
     let case = &case.renamed(&camel);
-    let mut c = Code::new("    ");
+    let mut c = Code::new("    ").wrapping(false);
     c.line("import azul;");
     c.line("import std.stdio : stderr, writeln;");
     c.blank();
@@ -1387,7 +1392,7 @@ fn cr_steps(c: &mut Code, steps: &[Stmt]) {
 
 /// Crystal: a failing call raises `Azul::ResultError`.
 pub fn crystal(_api: &Api, case: &Case) -> String {
-    let mut c = Code::new("  ");
+    let mut c = Code::new("  ").wrapping(false);
     c.line("require \"azul\"");
     c.blank();
     c.line("begin");

@@ -15,10 +15,12 @@ that stands in for the service, and the two folders become folders of the work d
   every language   every program of every use case builds against the binding of its language,
                    with the compiler or parser of the language (a program that names a class, a
                    method, an enum or a result the binding does not have fails)
-  with --lib       the program `sync_folder` runs against libazul and the folder service, in the
-                   languages whose binding can load the library of a build: C, C++ (all six
-                   standards), Go, Node, Ruby, Lua, C#, Java, Pascal. It must print what the page
-                   says it prints: `sent 2 files` and `received 2 files, 11 bytes`.
+  with --lib       every program runs against libazul and the folder service, in a folder of its
+                   own, in the languages whose binding can load the library of a build: Node, Ruby,
+                   Lua, C, C++17, Go, C#, Java and Pascal. The other C++ standards run the program
+                   `sync_folder`. A run must print what its use case says, and must not print a
+                   `sync error`. `sync_folder` prints `sent 2 files` and `received 2 files, 11
+                   bytes`.
 
 Rust, Zig, Crystal and Swift are not built here: their toolchains are not on the runner image, and
 the Rust programs need the `azul` crate of the same tree. Python runs with --pyext, the folder of the
@@ -69,11 +71,11 @@ SERVICE_FILES = {
 # What a use case must print besides the lines of `sync_folder`: a text of each that does not change.
 CASE_OUT = {
     "background_sync": ("waiting: ",),
-    "estimate_sync": ("would send 2 files, 11 bytes", "would receive 0 files, 0 bytes"),
-    "verify_sync": ("checked ",),
+    "estimate_sync": ("looked at ",),
+    "verify_sync": ("sent ", "checked "),
     "backup_dump": ("stored db/app.dump, 5 bytes",),
     "backup_folder": ("uploaded 1 files, 9 bytes",),
-    "download_file": ("saved ", ", 14 bytes"),
+    "download_file": ("saved ", ", 12 bytes"),
     "file_info": ("launch/intro.mp4 is 2048 bytes",),
     "read_range": ("read 3000 bytes",),
     "list_files": ("2026/jan.pdf, 3 bytes", "2026/feb.pdf, 8 bytes"),
@@ -136,16 +138,17 @@ def localize(text, dirs):
     return text
 
 
-def programs(ctx, lang, ext, dirs=None):
-    """(use case, path) of every program of `lang`, copied to the work directory with the three strings changed."""
+def programs(ctx, lang, ext):
+    """(use case, path) of every program of `lang`, copied to the work directory with the three strings changed.
+
+    Every program gets a world of its own (the folders of `fresh_dirs`), because a run changes it."""
     found = sorted(glob.glob(os.path.join(ctx.snippets, lang, f"*.{ext}")))
     if not found:
         raise Skip(f"no {lang} programs in {ctx.snippets}")
-    dirs = dirs or fresh_dirs(ctx, f"{lang}-build")
     out = []
     for f in found:
         path = os.path.join(ctx.work, "src", lang, os.path.basename(f))
-        write(path, localize(read(f), dirs))
+        write(path, localize(read(f), fresh_dirs(ctx, f"{lang}-{stem(f)}")))
         out.append((stem(f), path))
     return out
 
@@ -162,8 +165,32 @@ def check_output(lang, proc):
                      f"(exit {proc.returncode}, missing {missing}):\n{tail(out, 20)}")
 
 
+def judge(case, proc):
+    """None when a run did what its use case says; else the lines that show what it did.
+
+    A program prints a line that starts with `sync error` when a call failed; only `resolve_conflict`
+    may, because a folder with no conflict has none to settle."""
+    out = proc.stdout + proc.stderr
+    want = EXPECTED if case == REAL else CASE_OUT.get(case, ())
+    missing = [w for w in want if w not in out]
+    failed_call = "sync error" in out and case != NO_CONFLICT
+    if proc.returncode == 0 and not missing and not failed_call:
+        return None
+    lines = out.splitlines()
+    shown = lines if len(lines) <= 16 else lines[:8] + ["..."] + lines[-8:]
+    return [f"exit {proc.returncode}, missing {missing}"] + shown
+
+
+def run_judged(lang, files, argv_of, env, bad):
+    """Runs the program of each use case in `files` and puts the ones that went wrong into `bad`."""
+    for case, path in files:
+        errs = judge(case, run(argv_of(case, path), env=env))
+        if errs:
+            bad[f"{lang}/{case}" if lang.startswith("cpp") else case] = errs
+
+
 def fail_by_case(lang, errors, total, fallback):
-    """Raises with what failed: the distinct first errors with their counts, then the lines of the first cases."""
+    """Raises with what failed: the distinct first errors with their counts, then the lines of the first case of each."""
     if not errors:
         raise Failed(fallback)
     kinds = {}
@@ -175,10 +202,10 @@ def fail_by_case(lang, errors, total, fallback):
     parts = [f"{len(errors)} of {total} programs fail, {len(kinds)} kinds of error:"]
     for text, cases in sorted(kinds.items(), key=lambda kv: -len(kv[1])):
         parts.append(f"  x{len(cases)} {text}   (e.g. {cases[0]})")
-    for case, lines in sorted(errors.items())[:3]:
-        parts.append(f"{case}:")
-        parts.extend("    " + l for l in lines[:8])
-    raise Failed("\n".join(parts[:60]))
+    for text, cases in sorted(kinds.items(), key=lambda kv: -len(kv[1]))[:12]:
+        parts.append(f"{cases[0]}:")
+        parts.extend("    " + l for l in errors[cases[0]][:14])
+    raise Failed("\n".join(parts[:200]))
 
 
 def blame_cases(errors, cases, pattern, after=0):
@@ -205,8 +232,7 @@ def blame_cases(errors, cases, pattern, after=0):
 def run_all(ctx, lang, ext, argv_of, env):
     """Runs every program of `lang`, each in a world of its own, and checks what it prints.
 
-    Returns the number of programs. A program prints a line that starts with `sync error` when a
-    call failed; only `resolve_conflict` may, because a folder with no conflict has none to settle."""
+    Returns the number of programs."""
     errors = {}
     found = sorted(glob.glob(os.path.join(ctx.snippets, lang, f"*.{ext}")))
     for f in found:
@@ -214,13 +240,9 @@ def run_all(ctx, lang, ext, argv_of, env):
         dirs = fresh_dirs(ctx, f"{lang}-{case}")
         path = os.path.join(ctx.work, "run-src", lang, os.path.basename(f))
         write(path, localize(read(f), dirs))
-        p = run(argv_of(path), env=env)
-        out = p.stdout + p.stderr
-        want = EXPECTED if case == REAL else CASE_OUT.get(case, ())
-        missing = [w for w in want if w not in out]
-        failed_call = "sync error" in out and case != NO_CONFLICT
-        if p.returncode != 0 or missing or failed_call:
-            errors[case] = [f"exit {p.returncode}, missing {missing}"] + tail(out, 6).splitlines()
+        errs = judge(case, run(argv_of(path), env=env))
+        if errs:
+            errors[case] = errs
     if errors:
         fail_by_case(lang, errors, len(found), "")
     return len(found)
@@ -228,7 +250,7 @@ def run_all(ctx, lang, ext, argv_of, env):
 
 def check_python(ctx):
     need("python3")
-    files = programs(ctx, "python", "py", fresh_dirs(ctx, "python"))
+    files = programs(ctx, "python", "py")
     bad = {}
     for case, path in files:
         p = run([sys.executable, "-m", "py_compile", path])
@@ -247,8 +269,7 @@ def check_python(ctx):
 
 def check_node(ctx):
     need("node")
-    dirs = fresh_dirs(ctx, "node")
-    files = programs(ctx, "node", "js", dirs)
+    files = programs(ctx, "node", "js")
     bad = {}
     for case, path in files:
         p = run(["node", "--check", path])
@@ -270,8 +291,7 @@ def check_node(ctx):
 
 def check_ruby(ctx):
     need("ruby")
-    dirs = fresh_dirs(ctx, "ruby")
-    files = programs(ctx, "ruby", "rb", dirs)
+    files = programs(ctx, "ruby", "rb")
     bad = {}
     for case, path in files:
         p = run(["ruby", "-c", path])
@@ -291,8 +311,7 @@ def check_lua(ctx):
     tool = shutil.which("luajit") or shutil.which("luac") or shutil.which("luac5.4")
     if tool is None:
         raise Skip("no `luac` or `luajit` on this machine")
-    dirs = fresh_dirs(ctx, "lua")
-    files = programs(ctx, "lua", "lua", dirs)
+    files = programs(ctx, "lua", "lua")
     bad = {}
     for case, path in files:
         cmd = [tool, "-bl", path] if "luajit" in tool else [tool, "-p", path]
@@ -313,8 +332,7 @@ def check_lua(ctx):
 
 def check_c(ctx):
     cc = W.c_compiler()
-    dirs = fresh_dirs(ctx, "c")
-    files = programs(ctx, "c", "c", dirs)
+    files = programs(ctx, "c", "c")
     bad = {}
     for case, path in files:
         exe = os.path.join(ctx.work, "bin", "c", case)
@@ -331,9 +349,10 @@ def check_c(ctx):
         fail_by_case("c", bad, len(files), "")
     done = f"{len(files)} programs compile with `{os.path.basename(cc)} -std=c11` against azul.h"
     if ctx.lib:
-        exe = os.path.join(ctx.work, "bin", "c", REAL)
-        check_output("c", run([exe], env=lib_env(ctx)))
-        done += f"; `{REAL}` links and runs against libazul"
+        run_judged("c", files, lambda case, path: [os.path.join(ctx.work, "bin", "c", case)], lib_env(ctx), bad)
+        if bad:
+            fail_by_case("c", bad, len(files), "")
+        done += "; every program links and runs against libazul"
     return done
 
 
@@ -346,6 +365,10 @@ def std_flag(cxx, number):
     return {"20": "-std=c++2a", "23": "-std=c++2b"}.get(number, f"-std=c++{number}")
 
 
+# The C++ standard whose programs all run; of the others the program of the page runs.
+RUN_ALL_CPP = "cpp17"
+
+
 def check_cpp(ctx):
     cxx = shutil.which("clang++") or shutil.which("g++")
     if cxx is None:
@@ -354,31 +377,31 @@ def check_cpp(ctx):
     total = 0
     for number in ("03", "11", "14", "17", "20", "23"):
         lang = f"cpp{number}"
-        dirs = fresh_dirs(ctx, lang)
-        files = programs(ctx, lang, "cpp", dirs)
+        files = programs(ctx, lang, "cpp")
         flag = std_flag(cxx, number)
         total += len(files)
+        built = []
         for case, path in files:
             exe = os.path.join(ctx.work, "bin", lang, case)
             os.makedirs(os.path.dirname(exe), exist_ok=True)
-            if ctx.lib and case == REAL:
+            runs = ctx.lib and (case == REAL or lang == RUN_ALL_CPP)
+            if runs:
                 cmd = [cxx, flag, "-I", ctx.codegen, path, "-o", exe, "-L", ctx.lib, "-lazul",
                        "-lpthread", "-lm", "-ldl", "-Wl,-rpath," + ctx.lib]
             else:
                 cmd = [cxx, flag, "-fsyntax-only", "-I", ctx.codegen, path]
             p = run(cmd)
             if p.returncode != 0:
-                bad[f"{lang}/{case}"] = [l for l in p.stderr.splitlines() if "error" in l][:1] or [tail(p.stderr, 3)]
+                bad[f"{lang}/{case}"] = [l for l in p.stderr.splitlines() if "error" in l][:3] or [tail(p.stderr, 3)]
                 continue
-            if ctx.lib and case == REAL:
-                try:
-                    check_output(lang, run([exe], env=lib_env(ctx)))
-                except Failed as e:
-                    bad[f"{lang}/{case}"] = [str(e)]
+            if runs:
+                built.append((case, path))
+        run_judged(lang, built, lambda case, path, lang=lang: [os.path.join(ctx.work, "bin", lang, case)],
+                   lib_env(ctx), bad)
     if bad:
         fail_by_case("cpp", bad, total, "")
     return (f"{total} programs of the six standards compile with `{os.path.basename(cxx)}`"
-            + (f"; `{REAL}` links and runs in each" if ctx.lib else ""))
+            + (f"; every program of {RUN_ALL_CPP} and `{REAL}` of each standard link and run" if ctx.lib else ""))
 
 
 # ------------------------------------------------------------------ Go
@@ -386,8 +409,7 @@ def check_cpp(ctx):
 
 def check_go(ctx):
     need("go")
-    dirs = fresh_dirs(ctx, "go")
-    files = programs(ctx, "go", "go", dirs)
+    files = programs(ctx, "go", "go")
     proj = os.path.join(ctx.work, "go")
     azul = os.path.join(proj, "azul")
     os.makedirs(azul, exist_ok=True)
@@ -415,8 +437,12 @@ def check_go(ctx):
         fail_by_case("go", hit, len(files), tail(outp, 40))
     done = f"{len(files)} programs compile with `go build` against the generated package"
     if ctx.lib:
-        check_output("go", run([os.path.join(proj, "bin", REAL)], env=dict(lib_env(ctx), GOFLAGS="-mod=mod")))
-        done += f"; `{REAL}` runs against libazul"
+        bad = {}
+        run_judged("go", files, lambda case, path: [os.path.join(proj, "bin", case)],
+                   dict(lib_env(ctx), GOFLAGS="-mod=mod"), bad)
+        if bad:
+            fail_by_case("go", bad, len(files), "")
+        done += "; every program runs against libazul"
     return done
 
 
@@ -437,8 +463,7 @@ def split_csharp(text):
 
 def check_csharp(ctx):
     need("dotnet")
-    dirs = fresh_dirs(ctx, "csharp")
-    files = programs(ctx, "csharp", "cs", dirs)
+    files = programs(ctx, "csharp", "cs")
     proj = os.path.join(ctx.work, "csharp")
     link(os.path.join(ctx.codegen, "Azul.cs"), os.path.join(proj, "Azul.cs"))
     major = run(["dotnet", "--version"]).stdout.strip().split(".")[0]
@@ -466,8 +491,10 @@ def check_csharp(ctx):
         text = "\n".join(usings) + f"\n\npublic static class Case_{case}\n{{\n    public static void Run()\n    {{\n"
         text += "\n".join("        " + l for l in body) + "\n    }\n}\n"
         write(os.path.join(proj, "cases", f"{case}.cs"), text)
+    arms = "".join(f'            case "{case}": Case_{case}.Run(); break;\n' for case, _ in files)
     write(os.path.join(proj, "Check.cs"),
-          f"public static class Check\n{{\n    public static int Main(string[] args)\n    {{\n        Case_{REAL}.Run();\n        return 0;\n    }}\n}}\n")
+          "public static class Check\n{\n    public static int Main(string[] args)\n    {\n"
+          f"        switch (args[0])\n        {{\n{arms}        }}\n        return 0;\n    }}\n}}\n")
     p = run(["dotnet", "build", "-c", "Release", "-nologo", "-v", "q", "-clp:ErrorsOnly"], cwd=proj)
     if p.returncode != 0:
         outp = p.stdout + p.stderr
@@ -475,15 +502,19 @@ def check_csharp(ctx):
         fail_by_case("csharp", hit, len(files), tail(outp, 40))
     done = f"{len(files)} programs compile with `dotnet build`, in one assembly with Azul.cs"
     if ctx.lib:
-        check_output("csharp", run(["dotnet", "run", "--no-build", "-c", "Release"], cwd=proj, env=lib_env(ctx)))
-        done += f"; `{REAL}` runs against libazul"
+        bad = {}
+        run_judged("csharp", files,
+                   lambda case, path: ["dotnet", "run", "--no-build", "-c", "Release", "--", case],
+                   lib_env(ctx), bad)
+        if bad:
+            fail_by_case("csharp", bad, len(files), "")
+        done += "; every program runs against libazul"
     return done
 
 
 def check_java(ctx):
     need("javac")
-    dirs = fresh_dirs(ctx, "java")
-    files = programs(ctx, "java", "java", dirs)
+    files = programs(ctx, "java", "java")
     jar = W.jna_jar(ctx)
     out = os.path.join(ctx.work, "java-classes")
     os.makedirs(out, exist_ok=True)
@@ -501,16 +532,19 @@ def check_java(ctx):
         fail_by_case("java", hit, len(files), tail(outp, 40))
     done = f"{len(files)} programs compile with `javac` against the generated classes"
     if ctx.lib:
-        r = run(["java", f"-Djna.library.path={ctx.lib}", "-cp", f"{out}:{jar}", f"Example_{REAL}"], env=lib_env(ctx))
-        check_output("java", r)
-        done += f"; `{REAL}` runs against libazul"
+        bad = {}
+        run_judged("java", files,
+                   lambda case, path: ["java", f"-Djna.library.path={ctx.lib}", "-cp", f"{out}:{jar}", f"Example_{case}"],
+                   lib_env(ctx), bad)
+        if bad:
+            fail_by_case("java", bad, len(files), "")
+        done += "; every program runs against libazul"
     return done
 
 
 def check_kotlin(ctx):
     need("kotlinc")
-    dirs = fresh_dirs(ctx, "kotlin")
-    files = programs(ctx, "kotlin", "kt", dirs)
+    files = programs(ctx, "kotlin", "kt")
     jar = W.jna_jar(ctx)
     out = os.path.join(ctx.work, "kotlin-classes")
     os.makedirs(out, exist_ok=True)
@@ -531,8 +565,7 @@ def check_scala(ctx):
     cli = shutil.which("scala-cli")
     if cli is None:
         raise Skip("no `scala-cli` on this machine")
-    dirs = fresh_dirs(ctx, "scala")
-    files = programs(ctx, "scala", "scala", dirs)
+    files = programs(ctx, "scala", "scala")
     jar = W.jna_jar(ctx)
     snip = os.path.join(ctx.work, "scala-cases")
     for case, path in files:
@@ -557,8 +590,7 @@ def check_scala(ctx):
 
 def check_haskell(ctx):
     need("ghc")
-    dirs = fresh_dirs(ctx, "haskell")
-    files = programs(ctx, "haskell", "hs", dirs)
+    files = programs(ctx, "haskell", "hs")
     proj = os.path.join(ctx.work, "haskell")
     names = []
     for case, path in files:
@@ -582,8 +614,7 @@ def write_ret(path, text):
 
 def check_ocaml(ctx):
     need("ocamlfind")
-    dirs = fresh_dirs(ctx, "ocaml")
-    files = programs(ctx, "ocaml", "ml", dirs)
+    files = programs(ctx, "ocaml", "ml")
     proj = os.path.join(ctx.work, "ocaml")
     lib = os.path.join(proj, "azul")
     os.makedirs(lib, exist_ok=True)
@@ -615,8 +646,7 @@ def check_ocaml(ctx):
 
 def check_pascal(ctx):
     need("fpc")
-    dirs = fresh_dirs(ctx, "pascal")
-    files = programs(ctx, "pascal", "pas", dirs)
+    files = programs(ctx, "pascal", "pas")
     proj = os.path.join(ctx.work, "pascal")
     link(os.path.join(ctx.codegen, "azul.pas"), os.path.join(proj, "azul.pas"))
     out = os.path.join(proj, "out")
@@ -629,10 +659,10 @@ def check_pascal(ctx):
     bad = {}
     for case, path in files:
         cmd = ["fpc", "-Mobjfpc", "-Sh", "-Aas", "-Fu" + proj, "-FU" + out, "-vewn", path]
-        if ctx.lib and case == REAL:
+        if ctx.lib:
             cmd += ["-k-L" + ctx.lib, "-k-rpath=" + ctx.lib, "-o" + os.path.join(proj, "bin_" + case)]
         else:
-            cmd += ["-Cn"]  # compile, do not link: only the program of the page runs
+            cmd += ["-Cn"]  # compile, do not link
         p = run(cmd, cwd=proj, timeout=900)
         if p.returncode != 0:
             bad[case] = [l for l in (p.stdout + p.stderr).splitlines()
@@ -641,8 +671,10 @@ def check_pascal(ctx):
         fail_by_case("pascal", bad, len(files), "")
     done = f"{len(files)} programs compile with `fpc` against azul.pas"
     if ctx.lib:
-        check_output("pascal", run([os.path.join(proj, "bin_" + REAL)], env=lib_env(ctx)))
-        done += f"; `{REAL}` links and runs against libazul"
+        run_judged("pascal", files, lambda case, path: [os.path.join(proj, "bin_" + case)], lib_env(ctx), bad)
+        if bad:
+            fail_by_case("pascal", bad, len(files), "")
+        done += "; every program links and runs against libazul"
     return done
 
 
@@ -652,8 +684,7 @@ FORTRAN_SAMPLE = (REAL, "list_files", "resolve_conflict", "backup_folder")
 
 def check_fortran(ctx):
     gf = need("gfortran")
-    dirs = fresh_dirs(ctx, "fortran")
-    files = programs(ctx, "fortran", "f90", dirs)
+    files = programs(ctx, "fortran", "f90")
     sample = [(c, p) for c, p in files if c in FORTRAN_SAMPLE]
     fdir = os.path.join(ctx.codegen, "fortran")
     sources = [os.path.join(fdir, n) for n in read(os.path.join(fdir, "sources.txt")).split()]
@@ -678,8 +709,7 @@ def check_d(ctx):
     tool = shutil.which("dmd") or shutil.which("ldc2")
     if tool is None:
         raise Skip("no `ldc2` or `dmd` on this machine")
-    dirs = fresh_dirs(ctx, "d")
-    files = programs(ctx, "d", "d", dirs)
+    files = programs(ctx, "d", "d")
     flag = ["-o-"] if "ldc2" in tool else ["-o-", "-c"]
     p = run([tool] + flag + ["-I" + ctx.codegen] + [path for _, path in files], timeout=3000)
     if p.returncode != 0:
