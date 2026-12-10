@@ -1,4 +1,4 @@
-# AzContacts' words in German (src/l10n.rs): Outlook's terms, "du".
+# AzContacts' words in German (src/l10n.rs): Outlook's terms, "Sie".
 
 ## A label the tests switch the language by
 azcontacts-new = Neu
@@ -56,13 +56,13 @@ azcontacts-files-not-read = { $count ->
    *[other] { $count } Kontaktdateien konnten nicht vollständig gelesen werden
  }
 azcontacts-file-missing = „{ $file }“ existiert nicht.
-azcontacts-import-no-person = Keine Zeile der Datei nennt eine Person: Ordne die Spalten unten zu.
+azcontacts-import-no-person = Keine Zeile der Datei nennt eine Person: Ordnen Sie die Spalten unten zu.
 azcontacts-import-no-vcard = Die Datei enthält keine vCard-Einträge.
-azcontacts-import-type-path = Gib den Pfad einer .vcf-Datei ein, oder wähle eine aus.
+azcontacts-import-type-path = Geben Sie den Pfad einer .vcf-Datei ein, oder wählen Sie eine aus.
 
 ## The window
 
-azcontacts-about-summary = Verwalte Kontakte als lokale vCard-Dateien mit Gruppen, Suche, Duplikaterkennung sowie vCard- und CSV-Import/-Export.
+azcontacts-about-summary = Kontaktverwaltung für lokale vCard-Dateien mit Gruppen, Suche, Duplikaterkennung sowie vCard- und CSV-Import/-Export.
 azcontacts-contacts = Kontakte
 azcontacts-new-contact = Neuer Kontakt
 azcontacts-shortcut-edit = Den ausgewählten Kontakt bearbeiten
@@ -87,9 +87,9 @@ azcontacts-contacts-and-groups = Kontakte und Gruppen
 azcontacts-all-contacts = Alle Kontakte
 azcontacts-favorites = Favoriten
 azcontacts-search = Kontakte durchsuchen
-azcontacts-reading-contacts = Deine Kontakte werden gelesen…
+azcontacts-reading-contacts = Ihre Kontakte werden gelesen…
 azcontacts-no-contacts = Noch keine Kontakte
-azcontacts-no-contacts-detail = Lege einen an, oder importiere eine vCard-Datei.
+azcontacts-no-contacts-detail = Legen Sie einen an, oder importieren Sie eine vCard-Datei.
 azcontacts-nobody-here = Niemand hier
 azcontacts-group-empty = Diese Gruppe hat keine Kontakte.
 azcontacts-no-match = Kein Kontakt passt zu „{ $query }“.
@@ -117,7 +117,7 @@ azcontacts-save = Speichern
 azcontacts-change-photo = Foto ändern…
 azcontacts-remove-photo = Foto entfernen
 azcontacts-photo-set = Ein Foto ist gesetzt.
-azcontacts-discard-ask = Deine Änderungen verwerfen?
+azcontacts-discard-ask = Ihre Änderungen verwerfen?
 azcontacts-discard = Verwerfen
 azcontacts-keep-editing = Weiter bearbeiten
 azcontacts-name = Name
@@ -163,7 +163,7 @@ azcontacts-kept-from-both = Von beiden übernommen
 azcontacts-not-a-duplicate = Kein Duplikat
 azcontacts-merge-contacts = Kontakte zusammenführen
 azcontacts-none-selected = Kein Kontakt ausgewählt
-azcontacts-none-selected-detail = Wähle jemanden in der Liste, oder lege einen neuen Kontakt an.
+azcontacts-none-selected-detail = Wählen Sie jemanden in der Liste, oder legen Sie einen neuen Kontakt an.
 azcontacts-settings = Einstellungen
 azcontacts-jump-to-letter = Zum Buchstaben springen
 azcontacts-status-contacts = { $count ->
@@ -193,8 +193,8 @@ azcontacts-not-written = { $count ->
    *[other] { $count } Dateien konnten nicht geschrieben werden - siehe das Protokoll
  }
 azcontacts-not-written-close = { $count ->
-    [one] 1 Datei konnte nicht geschrieben werden. Schließe das Fenster noch einmal, um ohne sie zu beenden.
-   *[other] { $count } Dateien konnten nicht geschrieben werden. Schließe das Fenster noch einmal, um ohne sie zu beenden.
+    [one] 1 Datei konnte nicht geschrieben werden. Schließen Sie das Fenster noch einmal, um ohne sie zu beenden.
+   *[other] { $count } Dateien konnten nicht geschrieben werden. Schließen Sie das Fenster noch einmal, um ohne sie zu beenden.
  }
 azcontacts-copied-vcard = { $name } als vCard { $version } kopiert
 azcontacts-deleted = { $name } gelöscht
@@ -246,15 +246,15 @@ azcontacts-call-number = { $number } anrufen
 azcontacts-mail-address = { $address } schreiben
 azcontacts-favorite-add = Zu den Favoriten hinzufügen
 azcontacts-favorite-remove = Aus den Favoriten entfernen
-azcontacts-select-first = Wähle zuerst einen Kontakt aus.
+azcontacts-select-first = Wählen Sie zuerst einen Kontakt aus.
 azcontacts-no-phone = Dieser Kontakt hat keine Telefonnummer.
 azcontacts-no-email = Dieser Kontakt hat keine E-Mail-Adresse.
 azcontacts-link-failed = Der Link konnte nicht geöffnet werden.
 azcontacts-nothing-to-print = Keine Kontakte zum Drucken.
 azcontacts-print-failed = Das PDF konnte nicht erstellt werden.
 azcontacts-list-more = { $count ->
-    [one] 1 weiterer Kontakt wird nicht aufgelistet: Suche oder wähle eine Gruppe.
-   *[other] { $count } weitere Kontakte werden nicht aufgelistet: Suche oder wähle eine Gruppe.
+    [one] 1 weiterer Kontakt wird nicht aufgelistet: Suchen Sie oder wählen Sie eine Gruppe.
+   *[other] { $count } weitere Kontakte werden nicht aufgelistet: Suchen Sie oder wählen Sie eine Gruppe.
  }
 azcontacts-arrive-not-contacts = { $count ->
     [one] { $name } ist keine Kontaktdatei (.vcf, .vcard oder .csv).
@@ -281,8 +281,8 @@ azcontacts-bar-print-list = Die Liste drucken
 azcontacts-bar-sort = Die Liste sortieren
 azcontacts-bar-preview = Die Vorschau zeigen oder verbergen
 azcontacts-bar-sidebar = Die Seitenleiste zeigen oder verbergen
-azcontacts-bar-number = Sage die Stelle in der Liste, 1 für die erste.
-azcontacts-bar-sort-word = Sortiere nach first oder last.
+azcontacts-bar-number = Sagen Sie die Stelle in der Liste, 1 für die erste.
+azcontacts-bar-sort-word = Sortieren Sie nach first oder last.
 azcontacts-bar-unknown = Unbekannter Befehl.
-azcontacts-bar-needs-contact = Wähle zuerst einen Kontakt aus.
+azcontacts-bar-needs-contact = Wählen Sie zuerst einen Kontakt aus.
 azcontacts-shortcut-bar = Die Kontakte durchsuchen, oder / für einen Befehl tippen
