@@ -247,7 +247,7 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
 }
 
 /// The presenter window's layout.
-pub extern "C" fn presenter_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
+pub extern "C" fn presenter_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     let app = data.clone();
     let Some(guard) = data.downcast_ref::<AppState>() else {
         return Dom::create_body();
