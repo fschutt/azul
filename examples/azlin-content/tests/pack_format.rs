@@ -222,7 +222,7 @@ fn positive_row(c: &Case, m: &Made) -> String {
         pack.len(),
         to_hex(&m.reference.header),
         to_hex(&m.reference.trailer),
-        name.to_hex(),
+        to_hex(&name),
         to_hex(id),
         to_hex(&m.params.space),
         id[0],
@@ -963,7 +963,7 @@ fn c8_name_id_and_storage_key() {
         "s/fefefefefefefefefefefefefefefefe/p/05/05050505050505050505050505050505"
     );
     let key = storage_key(&sp, &pack.id());
-    let id_hex = to_hex(&hash.as_bytes()[..16]);
+    let id_hex = to_hex(&hash[..16]);
     assert_eq!(
         key,
         format!("s/{}/p/{}/{}", to_hex(&[S; 16]), &id_hex[..2], id_hex)
