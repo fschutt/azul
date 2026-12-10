@@ -215,23 +215,6 @@ jobs:
             EXEMPT+=(--exempt serde_json)
             echo "cooldown: serde_json exempt until 2026-12-22 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650 fix)"
           fi
-          # ecdsa 0.17.1 (published 2026-12-09): the release that replaces 0.17.0, which crates.io yanked for the P-521
-          # prehash fix. The lock must not hold a yanked version. Nothing here signs with P-521 (p256 and p384 only);
-          # cargo-vet exemption in supply-chain/config.toml.
-          # Exempt until it is 14 days old on every hour of the day.
-          if [[ "$(date -u +%F)" < "2026-12-24" ]]; then
-            EXEMPT+=(--exempt ecdsa)
-            echo "cooldown: ecdsa exempt until 2026-12-24 (0.17.0 yanked, 0.17.1 fixes the P-521 prehash conversion)"
-          fi
-          # lettre 0.11.26 (published 2026-12-09): RUSTSEC-2026-0665 to -0669 fix (SMTP command injection through line breaks in
-          # arguments, header injection through CR and LF in header names, path traversal in FileTransport::read, quadratic line
-          # ending conversion, predictable MIME boundaries on wasm32). AzMail sends mail through lettre. Version 0.11.24 has none of the five fixes.
-          # cargo-vet exemption in supply-chain/config.toml.
-          # Exempt until it is 14 days old on every hour of the day.
-          if [[ "$(date -u +%F)" < "2026-12-24" ]]; then
-            EXEMPT+=(--exempt lettre)
-            echo "cooldown: lettre exempt until 2026-12-24 (RUSTSEC-2026-0665 to RUSTSEC-2026-0669 fix)"
-          fi
           # Versions the owner approved for the lock (scripts/supply-chain/cooldown-approved.toml) skip the floor
           # only when name, version and checksum equal the line of Cargo.lock; every other check still applies.
           python3 scripts/supply-chain/lockfile_guard.py \
