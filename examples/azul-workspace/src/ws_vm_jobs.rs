@@ -18,6 +18,7 @@ use std::{
 use azul_storage::{keyring::KeyringStore, transport::Transport};
 use azworkspace_core::{
     admin_model::ServerRole,
+    key_store::KeyStore,
     limits::Limits,
     ssh_keys::{self, KeyRef},
     stalwart_plan::Secret,
@@ -37,11 +38,12 @@ use azworkspace_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::ws_vm_fakes::VmServices;
+use crate::{ws_keystore::KeyringKeys, ws_vm_fakes::VmServices};
 
 /// The file, in the folder of the workspace, that holds the key made for the server that is being
-/// ordered: its label, its file and its public half. No private key is in it. A restart in the
-/// middle of an order finds the key again.
+/// ordered: its label, its name in the key store and its public half. No private key is in it, and
+/// none is in any other file: the private half is in the key store only. A restart in the middle of
+/// an order finds the key again.
 pub(crate) const PENDING_FILE: &str = "vm-pending-key.json";
 
 /// What the key made for the next server is, and what the server is for.
@@ -166,19 +168,30 @@ fn read_file(env: &Env) -> Option<VmJournalFile> {
     VmJournal::new(store.as_ref()).read().ok()
 }
 
-/// The key made for the server that is being ordered, when there is one.
+/// The note of the key made for the server that is being ordered, when there is one. It names a
+/// key that the app keeps in the key store; a note that names a key file (the first version made
+/// those) is no key of the app and is not read.
 pub(crate) fn read_pending(dir: &Path) -> Option<Pending> {
     let bytes = std::fs::read(dir.join(PENDING_FILE)).ok()?;
     let pending: Pending = serde_json::from_slice(&bytes).ok()?;
-    Path::new(&pending.key.path).exists().then_some(pending)
+    pending.key.store_name().map(|_| pending)
 }
 
-/// The key of the next server: the one that is pending when its file is still there, else a new
-/// one. What it is for is written down again.
-fn make_key(dir: &Path, role: ServerRole, label: &str) -> Outcome<Pending> {
-    let key = match read_pending(dir) {
+/// The pending key when its private half is still in the key store.
+fn kept_pending(dir: &Path, keys: &dyn KeyStore) -> Option<Pending> {
+    let pending = read_pending(dir)?;
+    let name = pending.key.store_name()?;
+    keys.get(&name).ok().flatten().map(|_| pending)
+}
+
+/// The key of the next server: the one that is pending when its private half is still in the key
+/// store, else a new one, made in the key store and in no file. What it is for is written down again.
+fn make_key(env: &Env, role: ServerRole, label: &str) -> Outcome<Pending> {
+    let dir = env.dir.as_path();
+    let keys = KeyringKeys::new(env.keyring.clone());
+    let key = match kept_pending(dir, &keys) {
         Some(pending) => pending.key,
-        None => ssh_keys::generate_and_store(&dir.join("keys"), label)?,
+        None => ssh_keys::generate_in_store(&keys, label)?,
     };
     let pending = Pending { key, role };
     let written = serde_json::to_vec(&pending).ok().map(|bytes| std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(PENDING_FILE), bytes)));
@@ -261,7 +274,7 @@ fn look(env: &Env, limits: &Limits) -> Answer {
             }
         }
     }
-    Answer::Looked { file: journal.read(), looked, pending: read_pending(&env.dir) }
+    Answer::Looked { file: journal.read(), looked, pending: kept_pending(&env.dir, &KeyringKeys::new(env.keyring.clone())) }
 }
 
 /// Runs `job`. Blocking: a worker thread calls it.
@@ -273,7 +286,7 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             Answer::Token { provider, result, keep }
         }
         Job::Forget { env, provider } => Answer::Forgotten { provider, result: TokenVault::new(env.keyring.as_ref()).forget(provider) },
-        Job::Key { env, role, label } => Answer::Key(make_key(&env.dir, role, &label)),
+        Job::Key { env, role, label } => Answer::Key(make_key(&env, role, &label)),
         Job::Place { env, order, shown, public_key } => {
             let provider = order.offer().provider;
             let placed = place(&env, &order, &shown, &public_key, limits);
@@ -313,3 +326,7 @@ pub(crate) fn typed_token(text: &str) -> Outcome<Secret> {
 #[cfg(test)]
 #[path = "ws_vm_jobs_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "ws_vm_keys_test.rs"]
+mod ws_vm_keys_test;

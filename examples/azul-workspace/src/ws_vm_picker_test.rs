@@ -489,7 +489,7 @@ fn the_server_that_was_made_is_added_with_the_apps_own_key_and_the_install_start
     assert_eq!(server.user, "root");
     assert_eq!(server.roles, vec![ServerRole::Mail]);
     let key = server.key.expect("the key of the app");
-    assert!(std::path::Path::new(&key.path).starts_with(ws.dir.join("keys")), "the key is one of the app's own: {}", key.path);
+    assert!(key.path.is_empty() && key.generated && key.store_name().is_some(), "the key is one of the app's own and lives in the key store, in no file: {}", key.path);
     assert_eq!(ws.server_open.as_deref(), Some(server.id.as_str()));
     // the host key is read and the user confirms it, as for a server added by hand
     assert!(matches!(ws.sheet, Sheet::HostKey { .. }), "the sheet that asks for the host key of the new server is open");

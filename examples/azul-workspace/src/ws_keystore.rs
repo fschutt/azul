@@ -41,8 +41,35 @@ impl DeviceKeys {
     }
 }
 
+/// The key store over a keyring that a job was given: the keyring of the device, or the one a
+/// sample run keeps in memory. A job that makes a key for a server it orders keeps it here, and
+/// nowhere else.
+pub(crate) struct KeyringKeys {
+    keyring: Arc<dyn KeyringStore>,
+}
+
+impl KeyringKeys {
+    pub(crate) fn new(keyring: Arc<dyn KeyringStore>) -> KeyringKeys {
+        KeyringKeys { keyring }
+    }
+}
+
 fn failed(name: &str) -> Words {
     Words::new("azworkspace-key-store-failed").arg("name", name)
+}
+
+impl KeyStore for KeyringKeys {
+    fn put(&self, name: &str, key: &Secret) -> Outcome<()> {
+        self.keyring.set(name, key.expose()).map_err(|_| failed(name))
+    }
+
+    fn get(&self, name: &str) -> Outcome<Option<Secret>> {
+        self.keyring.get(name).map(|found| found.map(Secret::from_string)).map_err(|_| failed(name))
+    }
+
+    fn remove(&self, name: &str) -> Outcome<()> {
+        self.keyring.delete(name).map_err(|_| failed(name))
+    }
 }
 
 impl KeyStore for DeviceKeys {
