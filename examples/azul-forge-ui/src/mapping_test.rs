@@ -234,7 +234,7 @@ fn each_way_of_deciding_has_its_own_words() {
         Decided::NoAccount,
     ];
     let mut texts: Vec<String> = all.iter().map(decided_text).collect();
-    assert_eq!(texts[2], "organisation");
+    assert_eq!(texts[2], "organization");
     assert_eq!(texts[3], "own repository");
     assert_eq!(texts[6], "2 accounts can see it");
     texts.sort();

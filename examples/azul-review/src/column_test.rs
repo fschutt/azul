@@ -94,7 +94,7 @@ fn the_settings_section_lists_the_recognisers_and_with_no_session_only_says_what
     let s = app();
     let section = settings_section(&s, &RefAny::new(0u8));
     let said = texts(&section.content);
-    assert!(said.iter().any(|t| t.contains("Speech recognisers")), "{said:?}");
+    assert!(said.iter().any(|t| t.contains("Speech recognizers")), "{said:?}");
     assert!(with_id(&section.content, "__azreview_speech-status").is_some());
 }
 
@@ -109,7 +109,7 @@ fn the_settings_section_tells_the_state_of_the_microphone_in_words() {
     };
     assert_eq!(said(&s), "Microphone: closed");
     s.voice.mic = Mic::Warm;
-    assert!(said(&s).contains("recogniser is loaded"), "{}", said(&s));
+    assert!(said(&s).contains("recognizer loaded"), "{}", said(&s));
     s.voice.mic = Mic::Armed;
     assert!(said(&s).contains("open") && said(&s).contains("indicator"), "{}", said(&s));
     s.voice.mic = Mic::Listening;

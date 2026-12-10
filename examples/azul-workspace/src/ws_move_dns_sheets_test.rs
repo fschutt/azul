@@ -1,6 +1,6 @@
 //! What the move of the DNS looks like, page by page: the buttons each page has and the ones it must
 //! not have, the card on the names page, the English words that say what a button does, and the
-//! German words in the informal "du". The world is the sample world; nothing here reaches a real
+//! German words without the informal "du". The world is the sample world; nothing here reaches a real
 //! name server or a real Cloudflare account.
 
 use std::path::PathBuf;
@@ -266,11 +266,15 @@ fn section_of<'a>(file: &'a str, heading: &str) -> Vec<&'a str> {
 const EN_HEADING: &str = "## The move of the DNS to Cloudflare (the card on the names page and the sheet over it)";
 const DE_HEADING: &str = "## Der Umzug des DNS zu Cloudflare (die Karte auf der Seite der Namen und das Blatt darüber)";
 
-/// The words of the formal address: whole words, as written.
-const FORMAL: [&str; 8] = ["Sie", "Ihr", "Ihre", "Ihrem", "Ihren", "Ihrer", "Ihres", "Ihnen"];
+/// The words that address a person with "du": whole words, as written. A word that is only a possessive of a
+/// third person ("ihre Formeln") is not in the list.
+const INFORMAL: [&str; 26] = [
+    "du", "Du", "dich", "Dich", "dir", "Dir", "dein", "Dein", "deine", "Deine", "deinen", "Deinen", "deinem", "Deinem",
+    "deiner", "Deiner", "deines", "Deines", "euch", "Euch", "euer", "Euer", "eure", "Eure", "euren", "Euren",
+];
 
-fn formal_words(text: &str) -> Vec<&str> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|word| FORMAL.contains(word)).collect()
+fn informal_words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| INFORMAL.contains(word)).collect()
 }
 
 fn keys_of(file: &str, heading: &str) -> Vec<String> {
@@ -280,26 +284,25 @@ fn keys_of(file: &str, heading: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_german_section_of_the_move_is_in_informal_du() {
+fn the_german_section_of_the_move_is_without_du() {
     let section = section_of(crate::l10n::DE, DE_HEADING);
     assert!(section.len() > 100, "the section is there: {} lines", section.len());
-    let formal: Vec<&str> = section.iter().flat_map(|line| formal_words(line)).collect();
-    assert!(formal.is_empty(), "formal words in the section: {formal:?}");
-    assert!(section.iter().any(|line| line.contains("du ") || line.contains("deine") || line.contains("Deine")), "the section speaks to the reader as du");
+    let informal: Vec<&str> = section.iter().flat_map(|line| informal_words(line)).collect();
+    assert!(informal.is_empty(), "informal words in the section: {informal:?}");
 }
 
 #[test]
-fn every_german_word_of_the_move_in_both_blocks_is_in_informal_du() {
+fn every_german_word_of_the_move_in_both_blocks_is_without_du() {
     let lines: Vec<&str> = crate::l10n::DE.lines().filter(|line| line.starts_with("azworkspace-move-")).collect();
     assert!(lines.len() > 130, "the core crate's words and the sheet's words: {} lines", lines.len());
-    let formal: Vec<(&str, Vec<&str>)> = lines.iter().map(|line| (*line, formal_words(line))).filter(|(_, words)| !words.is_empty()).collect();
-    assert!(formal.is_empty(), "formal words: {formal:?}");
+    let informal: Vec<(&str, Vec<&str>)> = lines.iter().map(|line| (*line, informal_words(line))).filter(|(_, words)| !words.is_empty()).collect();
+    assert!(informal.is_empty(), "informal words: {informal:?}");
 }
 
 #[test]
-fn the_check_for_the_formal_address_finds_sie_and_ihr_and_leaves_du_alone() {
-    assert_eq!(formal_words("Prüfen Sie Ihre Verbindung. Dein Server."), vec!["Sie", "Ihre"]);
-    assert!(formal_words("Prüfe deine Verbindung. Die App liest sie.").is_empty());
+fn the_check_for_the_informal_address_finds_du_and_dein_and_leaves_sie_alone() {
+    assert_eq!(informal_words("Prüfe deine Verbindung. Du siehst Dein Laufwerk."), vec!["deine", "Du", "Dein"]);
+    assert!(informal_words("Prüfen Sie Ihre Verbindung. Die App liest sie.").is_empty());
 }
 
 #[test]
@@ -321,7 +324,7 @@ fn the_english_words_say_what_each_button_does_and_what_the_app_never_does() {
     assert!(with("azworkspace-move-never-switch").contains("never changes the name servers"));
     assert!(with("azworkspace-move-never-delete").contains("never deletes the zone"));
     assert!(with("azworkspace-move-never-key").contains("key store"));
-    assert!(with("azworkspace-move-does-zone").contains("makes a zone"));
+    assert!(with("azworkspace-move-does-zone").contains("Creates a pending Cloudflare DNS zone for shop.example"));
     assert!(with("azworkspace-move-back-manual").contains("Only you can"));
     assert!(t("azworkspace-move-start").contains("zone"), "the button says that it makes the zone");
     assert!(t("azworkspace-move-switched").contains("changed"));

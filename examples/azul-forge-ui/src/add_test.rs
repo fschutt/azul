@@ -50,7 +50,7 @@ fn the_view_holds_no_token() {
 #[test]
 fn the_list_title_follows_the_forge() {
     let _words = in_english();
-    assert_eq!(found_title(ForgeKind::Github), "Organisations found");
+    assert_eq!(found_title(ForgeKind::Github), "Organizations found");
     assert_eq!(found_title(ForgeKind::Gitlab), "Groups found");
 }
 

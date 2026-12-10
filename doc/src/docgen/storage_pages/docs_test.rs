@@ -205,12 +205,12 @@ fn the_sdk_api_tables_show_the_whole_surface_with_its_types_and_say_what_a_type_
     // the error says what went wrong in two ways, and a call can be unsupported
     assert!(html.contains("<code>kind: SyncErrorKind</code>"));
     assert!(html.contains("<strong>SyncErrorKind</strong> is one of"));
-    assert!(html.contains("of the kind <code>Unsupported</code>"), "a call that a drive does not offer says so");
+    assert!(html.contains("of kind <code>Unsupported</code>"), "a call that a drive does not offer says so");
     for sentence in [
-        "A type that ends in",
+        "A type ending in",
         "is a list of strings",
-        "is a block of bytes",
-        "seconds since 1 January 1970",
+        "is a byte buffer",
+        "whole Unix seconds since 1970-01-01",
     ] {
         assert!(html.contains(sentence), "`{sentence}` is not in the API section");
     }
@@ -224,8 +224,8 @@ fn the_sdk_docs_carry_the_text_that_left_the_sdk_page() {
         "One call replaces a leaked login.",
         "The recovery code is a paper key.",
         "Roles: manager, editor, viewer and uploader.",
-        "A conflict never overwrites a file.",
-        "Credits are bought ahead and never billed afterward.",
+        "Conflicts never overwrite a file.",
+        "Credits are prepaid and never billed after use.",
     ] {
         assert!(html.contains(held), "`{held}` is not on the docs page");
     }
@@ -294,15 +294,15 @@ fn the_drive_command_line_section_says_the_rule_and_claims_only_what_exists_toda
     let html = storage_page();
     let content = content_part(&html);
     for held in [
-        "A backup host holds only a public key.",
-        "The host can make backups. It cannot read one.",
-        "Restoring needs the secret key.",
-        "nobody can read the backups",
+        "A backup host holds only a public key",
+        "so the host can create backups without reading them",
+        "Restoring requires the private key",
+        "backups cannot be decrypted or recovered",
         "PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6 and SQLite",
         "mongorestore --archive",
         "static, for x86_64 and aarch64",
         "There is no Windows build.",
-        "not against Azlin storage",
+        "rather than live Azlin storage",
         "opens every chunk of the newest backup and checks the SHA-256 and the size",
     ] {
         assert!(content.contains(held), "`{held}` is not on the docs page");

@@ -355,9 +355,9 @@ fn a_slip_for_a_dialog_that_moved_on_is_kept_not_abandoned() {
 #[test]
 fn the_waiting_notice_says_postal_cash_takes_a_while_and_azdrive_looks_daily() {
     let text = Notice::WaitingForLetter.text();
-    assert!(text.starts_with("Waiting for your letter"), "{text}");
-    assert!(text.contains("postal cash takes a while"), "{text}");
-    assert!(text.contains("once a day"), "{text}");
+    assert!(text.starts_with("Waiting for postal cash"), "{text}");
+    assert!(text.contains("once per day"), "{text}");
+    assert!(text.contains("check back in a few days"), "{text}");
 }
 
 #[test]

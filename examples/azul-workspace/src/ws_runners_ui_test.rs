@@ -127,7 +127,7 @@ fn the_compute_line_says_off_idle_or_always() {
     let mut m = manager(0);
     let (first, second) = (m.ws.workspace.runner_servers()[0].id.clone(), m.ws.workspace.runner_servers()[1].id.clone());
     assert_eq!(compute_line(&m.ws, &first), "Confidential compute is off for this runner.");
-    assert_eq!(compute_line(&m.ws, &second), "Confidential compute is on for this runner, only while it is idle.");
+    assert_eq!(compute_line(&m.ws, &second), "Confidential compute enabled when runner is idle.");
     let mut out = Vec::new();
     crate::ws_runners::reduce(&mut m.ws, RunnersAct::ComputeIdle { runner: second.clone(), idle_only: false }, &mut out);
     assert_eq!(compute_line(&m.ws, &second), "Confidential compute is on for this runner, also while it works.");

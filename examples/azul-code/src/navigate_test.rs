@@ -85,7 +85,7 @@ fn a_completion_that_has_nothing_to_offer_says_so() {
     let mut blank = state_with(Path::new("/tmp/p"), "b.rs", "  ");
     put_caret(&mut blank, 0, 2);
     complete_word(&mut blank);
-    assert_eq!(blank.notice, "There is no word before the caret to complete.");
+    assert_eq!(blank.notice, "No identifier before the cursor to complete.");
 }
 
 #[test]

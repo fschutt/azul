@@ -378,10 +378,12 @@ fn delete_on_a_server_without_a_trash_says_so_and_deletes_nothing() {
     let mut server = Server::new().with("INBOX", &[], &[1]);
     let (_dir, store) = synced("imap-no-trash", &mut server);
     let refused = run(&mut server, &store, &delete("inbox", &[1]), SEP_30);
-    assert!(
-        matches!(&refused, Err(SyncError::Protocol(why)) if why.contains("no Trash")),
-        "{refused:?}"
-    );
+    // The refusal is a message of the resources, which the window says in its language.
+    assert_eq!(refused, Err(SyncError::Refused(Phrase::new("azmail-refuse-no-trash"))));
+    let _words = crate::l10n::in_english();
+    let Err(SyncError::Refused(phrase)) = refused else { unreachable!("asserted above") };
+    let said = azul_appkit::l10n::t_phrase(&phrase);
+    assert!(said.contains("no Trash folder"), "{said}");
     assert_eq!(server.uids("INBOX"), vec![1]);
     assert_eq!(uids_here(&store, "inbox"), vec![1]);
 }
@@ -691,8 +693,12 @@ fn a_panic_in_a_command_is_a_plain_answer() {
     assert_eq!(guarded(|| Err(String::from("no"))), Err(String::from("no")));
     let stopped = guarded(|| -> Result<u64, String> { panic!("a bug in a test") });
     let why = stopped.unwrap_err();
-    assert!(why.contains("stopped this command unexpectedly"), "{why}");
+    assert!(why.contains("canceled this command unexpectedly"), "{why}");
     assert!(!why.contains("a bug in a test"), "the detail goes to the log, not to the window");
+    // The window's command answers with a message of the resources, which the window says in its language.
+    let canceled = guarded_action(|| -> Result<u64, SyncError> { panic!("a bug in a test") });
+    assert_eq!(canceled, Err(SyncError::Refused(Phrase::new("azmail-command-canceled"))));
+    assert_eq!(guarded_action(|| Ok(3)), Ok(3));
 }
 
 fn folder_exists_here(store: &MailStore, key: &str) -> bool {
@@ -721,7 +727,7 @@ fn a_folder_name_the_server_could_not_take_is_refused_before_it_is_asked() {
     let long = "x".repeat(201);
     for name in ["", " / ", "a*b", "50%", "line\nbreak", long.as_str()] {
         let refused = run(&mut server, &store, &ImapAction::CreateFolder { name: name.to_string() }, SEP_30);
-        assert!(matches!(refused, Err(SyncError::Protocol(_))), "{name:?}: {refused:?}");
+        assert!(matches!(refused, Err(SyncError::Refused(_))), "{name:?}: {refused:?}");
     }
     assert_eq!(server.calls.len(), before, "the server was not asked");
     assert_eq!(server_folder_name("Büro/Akten", ".").unwrap(), "B&APw-ro.Akten");

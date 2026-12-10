@@ -1380,8 +1380,8 @@ fn x_delta_money2_13_the_toast_of_a_renewal_follows_what_the_vault_will_do_with_
     let moved = said(1, Takes::MovesTier);
     assert_eq!(
         moved,
-        "The new tier of \"Photos\" is bought. The next look at the drive, within a few hours, \
-         moves it: a bigger tier at once, a smaller one at the end of the paid period."
+        "Purchased the new tier for “Photos”. Changes take effect automatically within a few hours (immediately for upgrades; \
+         at the end of the billing period for downgrades)."
     );
     assert!(!moved.contains("month"), "{moved}");
     for text in [said(1, Takes::AtTheNextLook), soon, moved] {

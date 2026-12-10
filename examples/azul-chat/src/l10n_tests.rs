@@ -53,12 +53,10 @@ fn informal_address(german: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_german_words_say_sie_and_never_du() {
+fn the_german_words_never_say_du() {
     let german = include_str!("../resources/de.ftl");
     let found = informal_address(german);
-    assert!(found.is_empty(), "the owner's rule (2026-12-10, afternoon): German text speaks to the person with Sie, Ihr, Ihnen: {found:#?}");
-    // the file does speak to the person: a formal word stands in it
-    assert!(german.contains("Ihre Chats") && german.contains("Öffnen Sie"), "the formal address is in the file");
+    assert!(found.is_empty(), "the owner's rule (2026-12-10): German text never says du; labels and messages are impersonal, only prose to the person says Sie: {found:#?}");
     // the check itself: an informal sentence is found, a formal one and the "sie" of a third person are not
     assert_eq!(informal_address("a = Öffne deine Chats.").len(), 1);
     assert_eq!(informal_address("a = Wenn du gehst, bleibt Dir nichts.").len(), 1);

@@ -255,7 +255,7 @@ fn the_settings_page_has_the_switch_off_by_default_its_status_and_a_note() {
     assert_eq!(section.title.as_str(), "Phone companion");
     assert_eq!(section.category, 1, "its own category, so that the first screen can lead there");
     assert_eq!(section.content.children.as_slice().len(), 3, "the switch, what it is doing, what it is");
-    assert_eq!(status_text(&Status::Off), "Off. Nothing is listening on the network.");
+    assert_eq!(status_text(&Status::Off), "Off. Not listening on the network.");
 }
 
 #[test]

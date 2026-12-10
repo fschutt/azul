@@ -130,7 +130,7 @@ fn the_rails_quick_access_ends_with_the_chart_nearest_the_thumb() {
     let quick = sidebar.quick_access.as_slice();
     assert_eq!(quick.len(), 5, "fill, percent, undo, the function catalogue and the chart");
     assert_eq!(quick.len(), QUICK.len());
-    assert_eq!(quick.first().map(|q| q.label.as_str()), Some("Fill colour"));
+    assert_eq!(quick.first().map(|q| q.label.as_str()), Some("Fill color"));
     assert_eq!(quick.last().map(|q| q.label.as_str()), Some("Chart"));
     assert!(quick.iter().all(|q| q.tag < 1000), "tags below the limit");
 }

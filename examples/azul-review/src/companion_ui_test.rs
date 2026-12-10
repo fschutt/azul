@@ -97,7 +97,7 @@ fn while_the_address_is_not_known_there_is_no_key_to_pair_and_the_block_says_it_
     listening(&s, &net(), false);
     let block = phones_block(&s, &any()).expect("listening");
     assert!(!has_id(&block, &ids::COMPANION_PAIR));
-    assert!(texts(&block).iter().any(|t| t.contains("Waiting for this computer's address")), "{:?}", texts(&block));
+    assert!(texts(&block).iter().any(|t| t.contains("Waiting for this computer's network address")), "{:?}", texts(&block));
 }
 
 #[test]

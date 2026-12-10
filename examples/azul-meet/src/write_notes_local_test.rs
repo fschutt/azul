@@ -45,7 +45,7 @@ fn with_no_writer_installed_the_key_sentences_are_written_and_nothing_is_said_of
     let (out, problem) = write_notes_here(&models, Some(16_000), "Launch", TRANSCRIPT, None, &|| false).expect("notes");
     assert_eq!(out.source, Source::Extractive);
     assert_eq!(problem, None);
-    assert!(out.markdown.contains("Key sentences, picked without a model"), "{}", out.markdown);
+    assert!(out.markdown.contains("Key sentences extracted without AI generation"), "{}", out.markdown);
     drop(fs::remove_dir_all(models));
 }
 
@@ -56,7 +56,7 @@ fn a_writer_that_cannot_be_loaded_gives_the_key_sentences_and_its_sentence() {
     hollow(&models, &QWEN3_0_6B);
     let (out, problem) = write_notes_here(&models, Some(16_000), "Launch", TRANSCRIPT, None, &|| false).expect("notes");
     assert_eq!(out.source, Source::Extractive, "the model failed, so the key sentences wrote the notes");
-    assert!(out.markdown.contains("Key sentences, picked without a model"), "{}", out.markdown);
+    assert!(out.markdown.contains("Key sentences extracted without AI generation"), "{}", out.markdown);
     let why = problem.expect("the room's view says why");
     assert!(why.contains("qwen3-0.6b"), "{why}");
     drop(fs::remove_dir_all(models));
@@ -134,7 +134,7 @@ fn the_writer_model_writes_the_notes_of_a_small_meeting() {
     let Source::Model { version } = &out.source else { panic!("the model wrote the notes, not the key sentences: {:?}", out.source) };
     assert!(version.starts_with("qwen3-"), "{version}");
     assert!(out.markdown.contains("Written on this device by qwen3-"), "{}", out.markdown);
-    assert!(!out.markdown.contains("Key sentences, picked without a model"));
+    assert!(!out.markdown.contains("Key sentences extracted without AI generation"));
     let summary = out.markdown.split("## Summary").nth(1).expect("a Summary heading");
     let words = summary.lines().find(|l| !l.trim().is_empty()).map_or(0, |l| l.split_whitespace().count());
     assert!(words >= 5, "the summary has text: {summary}");

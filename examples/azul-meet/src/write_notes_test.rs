@@ -41,7 +41,7 @@ fn a_run_says_it_writes_and_then_how_it_went_and_only_in_the_room_it_is_about() 
     assert!(s.notes.busy());
     let v = view(&s, "room-1");
     assert!(v.busy);
-    assert_eq!(v.status, "Writing the notes...");
+    assert_eq!(v.status, "Writing notes...");
     assert_eq!(view(&s, "room-2"), View::default(), "another room's view says nothing of it");
     s.notes.end("room-1", Text::key("azmeet-notes-empty"), vec!["a".to_string()]);
     assert!(!s.notes.busy());
@@ -58,7 +58,7 @@ fn a_transcript_with_no_line_writes_no_file_and_says_nothing_was_said() {
     let done = finished("room-1", Ok(Output { markdown: "# t\n".to_string(), source: Source::Extractive, sent: None, empty: true }), true);
     assert_eq!(done.file, None);
     assert!(done.excerpt.is_empty());
-    assert_eq!(t_text(&done.status), "Nothing was said in this meeting, so there are no notes.");
+    assert_eq!(t_text(&done.status), "No speech was captured in this meeting to summarize.");
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn a_failed_job_says_why_and_writes_nothing() {
     let _words = crate::l10n::in_english();
     let done = finished("room-1", Err(Failure::Failed("the transcript is too long".to_string())), true);
     assert_eq!(done.file, None);
-    assert_eq!(t_text(&done.status), "The notes could not be written: the transcript is too long");
+    assert_eq!(t_text(&done.status), "Failed to write notes: the transcript is too long");
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn written_notes_go_into_the_meetings_folder_and_the_line_names_the_file() {
     let (key, bytes) = done.file.expect("a file to write");
     assert_eq!(key, "meet/room-1/notes.md");
     assert_eq!(bytes, b"# Title\n\nA line.\n");
-    assert_eq!(t_text(&done.status), "Notes written: meet/room-1/notes.md");
+    assert_eq!(t_text(&done.status), "Notes saved: meet/room-1/notes.md");
     assert_eq!(done.excerpt, vec!["# Title".to_string(), "A line.".to_string()]);
 }
 
@@ -85,7 +85,7 @@ fn a_run_that_keeps_no_files_shows_the_notes_and_says_they_are_not_kept() {
     let _words = crate::l10n::in_english();
     let done = finished("room-1", Ok(output("# Title\n")), false);
     assert_eq!(done.file, None);
-    assert_eq!(t_text(&done.status), "The notes are written, but this run keeps no files.");
+    assert_eq!(t_text(&done.status), "Notes were generated, but file saving is disabled for this session.");
     assert_eq!(done.excerpt, vec!["# Title".to_string()]);
 }
 
@@ -156,7 +156,7 @@ fn the_notes_are_written_after_a_call_so_a_live_call_turns_the_button_off() {
         assert_eq!(view(&s, "room-1").blocked, live, "{stage:?}");
     }
     assert_eq!(t("azmeet-write-notes"), "Write notes (after the call)");
-    assert_eq!(t("azmeet-notes-after-call"), "Notes are written after the call, not during it.");
+    assert_eq!(t("azmeet-notes-after-call"), "Notes can be generated after the call ends, not during the call.");
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn the_thread_leaves_the_work_when_the_flag_is_set_and_a_stopped_run_writes_noth
     let done = finished("room-1", Err(Failure::Stopped), true);
     assert_eq!(done.file, None, "the notes an earlier run wrote stay as they are");
     assert!(done.excerpt.is_empty());
-    assert_eq!(t_text(&done.status), "The notes were stopped because a call began. Write them again after the call.");
+    assert_eq!(t_text(&done.status), "Note generation stopped because a call started. Generate notes after the call ends.");
 }
 
 /// A generator that always fails, to see that the notes still come out.
@@ -283,7 +283,7 @@ fn a_provider_that_could_not_be_used_sends_nothing_and_says_why_and_the_notes_ar
     assert!(done.file.is_some());
     let status = finished("room-1", Ok(by_provider(2, Some(RemoteError::Status(503)))), true);
     assert!(status.sent.is_some(), "requests left before the provider failed");
-    assert_eq!(status.problem.as_ref().map(t_text), Some("The provider answered with the status 503.".to_string()));
+    assert_eq!(status.problem.as_ref().map(t_text), Some("The provider returned status 503.".to_string()));
 }
 
 #[test]

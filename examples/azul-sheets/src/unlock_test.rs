@@ -100,5 +100,5 @@ fn cancel_forgets_the_file_and_says_so() {
     ask_for_password(&mut s, &Refusal::Encrypted, PathBuf::from("/a/one.xlsx"), true, Arc::new(vec![1]));
     let _ = s.cancelled("one.xlsx");
     assert!(s.unlock.is_none());
-    assert_eq!(s.message, "Cancelled.");
+    assert_eq!(s.message, "Canceled.");
 }

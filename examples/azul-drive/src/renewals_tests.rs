@@ -472,7 +472,7 @@ fn x_delta_integrity3_20_the_renewal_toast_follows_the_period_the_looks_saw() {
     ] {
         let (_, takes, text) = said(&archives, &renewals, Some("azl_1"), true);
         assert_eq!(takes, Takes::MovesTier);
-        assert!(text.contains("tier of \"Photos\" is bought"), "{text}");
+        assert!(text.contains("new tier for “Photos”"), "{text}");
     }
 
     // and in German

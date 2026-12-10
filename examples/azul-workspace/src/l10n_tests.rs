@@ -55,34 +55,37 @@ fn german_section(heading: &str) -> &'static str {
     &rest[..end]
 }
 
-/// The words that address a person with "Sie".
-fn formal_words(text: &str) -> Vec<&str> {
-    let formal = ["Sie", "Ihr", "Ihre", "Ihren", "Ihrem", "Ihrer", "Ihres", "Ihnen"];
-    text.split(|c: char| !c.is_alphabetic()).filter(|word| formal.contains(word)).collect()
+/// The words that address a person with "du": whole words, as written. A word that is only a possessive of a
+/// third person ("ihre Formeln") is not in the list.
+const INFORMAL: [&str; 26] = [
+    "du", "Du", "dich", "Dich", "dir", "Dir", "dein", "Dein", "deine", "Deine", "deinen", "Deinen", "deinem", "Deinem",
+    "deiner", "Deiner", "deines", "Deines", "euch", "Euch", "euer", "Euer", "eure", "Eure", "euren", "Euren",
+];
+
+fn informal_words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| INFORMAL.contains(word)).collect()
 }
 
 #[test]
-fn the_new_german_words_of_mail_sending_the_relay_and_the_reputation_speak_to_you_as_du() {
+fn the_new_german_words_of_mail_sending_the_relay_and_the_reputation_are_without_du() {
     for heading in ["## Mail: Versand, Port 25 und das Ticket", "## Mail: ausgehende E-Mails über ein Relay und der Ruf des Servers"] {
         let section = german_section(heading);
-        assert!(formal_words(section).is_empty(), "{heading}: {:?}", formal_words(section));
-        assert!(section.contains("deine") || section.contains("Deine") || section.contains("dein "), "{heading} has no word in the du form: the check would pass on nothing");
+        assert!(informal_words(section).is_empty(), "{heading}: {:?}", informal_words(section));
     }
 }
 
 #[test]
-fn the_new_german_words_of_get_a_domain_speak_to_you_as_du() {
+fn the_new_german_words_of_get_a_domain_are_without_du() {
     let heading = "## Domain kaufen";
     let section = german_section(heading);
-    assert!(formal_words(section).is_empty(), "{heading}: {:?}", formal_words(section));
-    assert!(section.contains("deine") || section.contains("Deine") || section.contains("dein "), "{heading} has no word in the du form: the check would pass on nothing");
+    assert!(informal_words(section).is_empty(), "{heading}: {:?}", informal_words(section));
     assert!(section.contains("azworkspace-buy-confirm-title"), "{heading} is not the section of the buy screens: the check would pass on another text");
 }
 
 #[test]
-fn the_check_for_the_formal_address_finds_sie_and_ihr_and_leaves_du_alone() {
-    assert_eq!(formal_words("Prüfen Sie Ihren Server. Dein Server."), vec!["Sie", "Ihren"]);
-    assert!(formal_words("Prüfe deinen Server und sieh nach.").is_empty());
+fn the_check_for_the_informal_address_finds_du_and_dein_and_leaves_sie_alone() {
+    assert_eq!(informal_words("Prüfe deinen Server. Du siehst Dein Laufwerk."), vec!["deinen", "Du", "Dein"]);
+    assert!(informal_words("Prüfen Sie Ihren Server. Ihre Formeln lesen sie.").is_empty());
 }
 
 /// The German entry of `key`: the text after the equals sign, with the lines that continue it.
@@ -94,8 +97,8 @@ fn german_entry(key: &str) -> String {
 }
 
 #[test]
-fn the_german_words_of_the_people_and_runners_screens_speak_to_you_as_du() {
-    // the words that were written in the formal address first, and spoken in du now
+fn the_german_words_of_the_people_and_runners_screens_are_without_du() {
+    // the words of the two screens: no word of the informal address in any one
     let converted = [
         "azworkspace-people-empty",
         "azworkspace-people-none-open",
@@ -132,15 +135,15 @@ fn the_german_words_of_the_people_and_runners_screens_speak_to_you_as_du() {
     ];
     for key in converted {
         let entry = german_entry(key);
-        assert!(formal_words(&entry).is_empty(), "{key} speaks in the formal address: {entry}");
+        assert!(informal_words(&entry).is_empty(), "{key} speaks in the informal address: {entry}");
     }
-    // the words of the drive, the publish, the group delete and the guest switch were written in du
+    // the words of the drive, the publish, the group delete and the guest switch too
     for prefix in ["azworkspace-drive-", "azworkspace-publish-", "azworkspace-groups-delete", "azworkspace-groups-guests", "azworkspace-runners-publish"] {
         let keys: Vec<&str> = DE.lines().filter_map(|line| line.split_once(" = ")).map(|(key, _)| key).filter(|key| key.starts_with(prefix)).collect();
         assert!(!keys.is_empty(), "no key starts with {prefix}: the check would pass on nothing");
         for key in keys {
             let entry = german_entry(key);
-            assert!(formal_words(&entry).is_empty(), "{key} speaks in the formal address: {entry}");
+            assert!(informal_words(&entry).is_empty(), "{key} speaks in the informal address: {entry}");
         }
     }
 }

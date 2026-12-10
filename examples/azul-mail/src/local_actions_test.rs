@@ -56,7 +56,7 @@ fn a_folder_made_by_hand_is_a_folder_with_a_name_and_a_key() {
     assert!(store.folders().contains(&String::from("archive")));
     for refused in ["Archive", "receipts 2026", "Inbox", "  ", "Flagged"] {
         assert!(
-            matches!(run(&store, &ImapAction::CreateFolder { name: refused.to_string() }, SEP_30), Err(SyncError::Protocol(_))),
+            matches!(run(&store, &ImapAction::CreateFolder { name: refused.to_string() }, SEP_30), Err(SyncError::Refused(_))),
             "{refused:?}"
         );
     }
@@ -174,7 +174,15 @@ fn a_folder_with_a_task_is_neither_renamed_nor_deleted() {
             ImapAction::RenameFolder { folder: key.to_string(), name: String::from("Other") },
             ImapAction::DeleteFolder { folder: key.to_string() },
         ] {
-            assert!(matches!(run(&store, &action, SEP_30), Err(SyncError::Protocol(_))), "{key}");
+            let said = if matches!(action, ImapAction::RenameFolder { .. }) {
+                "azmail-refuse-rename-built-in"
+            } else {
+                "azmail-refuse-delete-built-in"
+            };
+            assert!(
+                matches!(run(&store, &action, SEP_30), Err(SyncError::Refused(phrase)) if phrase.key == said),
+                "{key}: {said}"
+            );
         }
     }
     let keys = store.folders();

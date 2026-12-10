@@ -78,11 +78,11 @@ fn an_imports_notes_are_said_in_the_windows_language() {
     );
     assert_eq!(
         import_note(&ImportNote::NotEvents(2)),
-        "2 items that are no events (tasks, journal entries) are left out."
+        "2 non-event items (such as tasks or journal entries) were skipped."
     );
     assert_eq!(
         import_note(&ImportNote::ZoneWithoutRules(String::from("Mars/Olympus"))),
-        "The time zone \"Mars/Olympus\" has no rules in the file: its times are kept as written."
+        "Time zone “Mars/Olympus” has no rules in the file; times are kept as written."
     );
     let _language = set_locale("de-DE");
     assert_eq!(
@@ -91,7 +91,7 @@ fn an_imports_notes_are_said_in_the_windows_language() {
     );
     assert_eq!(
         import_note(&ImportNote::NotEvents(1)),
-        "1 Eintrag, der kein Termin ist (Aufgaben, Journaleinträge), wird ausgelassen."
+        "1 Eintrag, der kein Termin ist (Aufgabe oder Journaleintrag), wurde übersprungen."
     );
     assert_eq!(
         t("azcalendar-import-not-icalendar"),

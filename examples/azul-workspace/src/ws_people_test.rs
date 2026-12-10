@@ -41,7 +41,7 @@ fn a_role_that_gains_or_loses_says_what_in_one_line_each() {
 fn the_same_role_changes_nothing_and_says_so() {
     let _words = crate::l10n::in_english();
     for role in ROLES {
-        assert_eq!(role_change(role, role), vec!["Nothing changes in what they may do.".to_string()], "{role:?}");
+        assert_eq!(role_change(role, role), vec!["Permissions remain unchanged.".to_string()], "{role:?}");
     }
 }
 

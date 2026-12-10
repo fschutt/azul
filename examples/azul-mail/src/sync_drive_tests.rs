@@ -410,7 +410,7 @@ fn x_delta_keys5_4_the_sync_of_the_app_tells_the_user_that_mail_waits_for_a_drop
     assert!(
         said.iter().any(
             |sentence| sentence.starts_with("Incoming mail waits in the drive")
-                && sentence.contains("Finish the key change in AzDrive")
+                && sentence.contains("Finish rotating keys in AzDrive")
         ),
         "{said:?}"
     );

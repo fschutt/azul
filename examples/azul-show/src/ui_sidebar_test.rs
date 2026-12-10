@@ -137,7 +137,7 @@ fn the_rails_quick_access_is_the_theme_colour_alone_and_nothing_stands_twice() {
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
     let labels: Vec<&str> = quick.iter().map(|q| q.label.as_str()).collect();
-    assert_eq!(labels, vec!["Next theme colour"], "a new slide, the next layout, the show and undo are the band's quadrant");
+    assert_eq!(labels, vec!["Next theme color"], "a new slide, the next layout, the show and undo are the band's quadrant");
     assert_eq!(quick.last().map(|q| q.tag), Some(Quick::ThemeColour.tag()));
     assert!(quick.iter().all(|q| q.tag < TAG_LIMIT));
     assert_eq!(TAG_LIMIT, azul_appkit::flow_rules::TAG_LIMIT, "the same limit the kit's quick buttons keep");

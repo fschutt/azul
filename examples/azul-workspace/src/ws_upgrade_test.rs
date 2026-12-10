@@ -430,29 +430,32 @@ fn section_of<'a>(file: &'a str, heading: &str) -> Vec<&'a str> {
     lines.take_while(|line| !line.starts_with("## ")).filter(|line| !line.trim().is_empty()).collect()
 }
 
-/// The words of the formal address: whole words, as written.
-const FORMAL: [&str; 8] = ["Sie", "Ihr", "Ihre", "Ihrem", "Ihren", "Ihrer", "Ihres", "Ihnen"];
+/// The words that address a person with "du": whole words, as written. A word that is only a possessive of a
+/// third person ("ihre Formeln") is not in the list.
+const INFORMAL: [&str; 26] = [
+    "du", "Du", "dich", "Dich", "dir", "Dir", "dein", "Dein", "deine", "Deine", "deinen", "Deinen", "deinem", "Deinem",
+    "deiner", "Deiner", "deines", "Deines", "euch", "Euch", "euer", "Euer", "eure", "Eure", "euren", "Euren",
+];
 
-fn formal_words(text: &str) -> Vec<&str> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|word| FORMAL.contains(word)).collect()
+fn informal_words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| INFORMAL.contains(word)).collect()
 }
 
 #[test]
-fn the_german_section_of_the_upgrade_is_in_informal_du() {
+fn the_german_section_of_the_upgrade_is_without_du() {
     let section = section_of(crate::l10n::DE, "## Das Upgrade des Mailservers (die Karte und das Blatt auf dem Tab Versionen)");
     assert!(section.len() > 50, "the section is there: {} lines", section.len());
-    let formal: Vec<&str> = section.iter().flat_map(|line| formal_words(line)).collect();
-    assert!(formal.is_empty(), "formal words in the section: {formal:?}");
-    assert!(section.iter().any(|line| line.contains("Du ") || line.contains("du ") || line.contains("deine")), "the section speaks to the reader as du");
+    let informal: Vec<&str> = section.iter().flat_map(|line| informal_words(line)).collect();
+    assert!(informal.is_empty(), "informal words in the section: {informal:?}");
 }
 
 #[test]
-fn the_german_words_of_the_steps_and_the_end_of_the_upgrade_are_in_du_too() {
+fn the_german_words_of_the_steps_and_the_end_of_the_upgrade_are_without_du_too() {
     let de = crate::l10n::DE;
     let words: Vec<&str> = de.lines().filter(|line| line.starts_with("azworkspace-upgrade-")).collect();
     assert!(words.len() > 100);
-    let formal: Vec<&str> = words.iter().flat_map(|line| formal_words(line)).collect();
-    assert!(formal.is_empty(), "formal words in the words of the upgrade: {formal:?}");
+    let informal: Vec<&str> = words.iter().flat_map(|line| informal_words(line)).collect();
+    assert!(informal.is_empty(), "informal words in the words of the upgrade: {informal:?}");
 }
 
 #[test]
