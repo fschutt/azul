@@ -22,7 +22,8 @@
 # A third-party crate that is urgent for a security fix and not approved by the owner uses a dated block
 # in .github/workflows/supply-chain.yml instead. cooldown-exempt.txt stays for the crates azul publishes.
 #
-# Every field is required:
+# Every field is required. Each entry needs a reason line and the date of the owner's approval. The guard
+# stops with an error if a field is missing or unknown:
 #
 # [[approved]]
 # name = "crate-name"
@@ -32,3 +33,39 @@
 # reason = "why this version, in one sentence"
 # approved_by = "owner"
 # approved = "2026-12-10"             # date of the approval
+
+[[approved]]
+name = "crypto-bigint"
+version = "0.7.12"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
+published = "2026-12-07"
+reason = "Constant-time big integers under p384, ECDSA and the post-quantum crates. This release removes a modulus-dependent branch and allocation in BoxedMontyParams::new."
+approved_by = "owner"
+approved = "2026-12-10"
+
+[[approved]]
+name = "ctutils"
+version = "0.4.9"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+published = "2026-12-06"
+reason = "Constant-time helpers that crypto-bigint, module-lattice, ml-dsa and hybrid-array depend on."
+approved_by = "owner"
+approved = "2026-12-10"
+
+[[approved]]
+name = "slh-dsa"
+version = "0.2.0"
+checksum = "0dd7976c8380341ee0de5d3f492465e8dd7d4f8a8d77819676346de9143313a8"
+published = "2026-12-03"
+reason = "SLH-DSA root signatures of azul-crypto suite 4. It is the only release of the 0.2 line and sits on digest 0.11, signature 3 and rand_core 0.10 like the rest of the stack."
+approved_by = "owner"
+approved = "2026-12-10"
+
+[[approved]]
+name = "curve25519-dalek"
+version = "5.1.0"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
+published = "2026-11-29"
+reason = "Under ed25519-dalek 3.0.0 and x25519-dalek 3.0.0, so in every suite. This release fixes the AVX-512 IFMA backend returning invalid points."
+approved_by = "owner"
+approved = "2026-12-10"
