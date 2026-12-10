@@ -5,7 +5,7 @@
 #       --codegen generates the bindings first (cargo run -r -p azul-doc codegen all): ANY command that builds azul-dll
 #       (cargo test -p azul-dll ..., cargo check -p azul-dll ...) needs it
 #   scripts/remote.sh status <id>                                               queued | in_progress | success | failure
-#   scripts/remote.sh wait <id>                                                 poll until it is done; exit 0 when it succeeded
+#   scripts/remote.sh wait <id>                                                 poll until the command is done and its files are uploaded; exit 0 when it succeeded
 #   scripts/remote.sh log <id> [lines]                                          the end of the log (default 150 lines), also while it runs
 #   scripts/remote.sh download <id> <dir>                                       the uploaded log and files
 #
@@ -35,6 +35,9 @@ job_id() { gh run view "$1" --repo "$REPO" --json jobs --jq '.jobs[0].databaseId
 # cached in ${TMPDIR:-/tmp}/remote-sh-cache; python on purpose: bash 3.2 splitting a 400 KB answer is quadratic).
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 run_state() { python3 "$HERE/gh_cond.py" state "repos/$REPO/actions/runs/$1" "run-$(printf '%s' "$REPO" | tr '/' '_')-$1"; }
+# command_state <id>: like run_state, but the verdict of the COMMAND, as soon as its log and files are uploaded. The runner needs a minute
+# more (the median is 44 s, the longest seen 163 s) to save its build cache; nobody needs to wait for that.
+command_state() { python3 "$HERE/gh_cond.py" command "repos/$REPO/actions/runs/$1/jobs" "jobs-$(printf '%s' "$REPO" | tr '/' '_')-$1"; }
 
 case "$cmd" in
   run)
@@ -76,11 +79,13 @@ case "$cmd" in
     ;;
   wait)
     # Every agent and every coordinator shares ONE token with a 5000/h REST quota: 60 s polls of ~20 runs plus
-    # log downloads emptied it (2026-11-26 08:50). Poll every REMOTE_POLL_SECONDS (default 180), and treat a
-    # failed or empty API answer (rate limit, network) as "no verdict yet", never as a failed run.
+    # log downloads emptied it (2026-11-26 08:50). That was before the conditional requests: an answer 304 costs
+    # nothing, and the jobs of a run change a few times in ten minutes. Poll every REMOTE_POLL_SECONDS (default 60:
+    # 180 s added 90 s to the wait on average), and treat a failed or empty API answer (rate limit, network) as
+    # "no verdict yet", never as a failed run. The wait ends when the command is done and its files are uploaded.
     fails=0
     while true; do
-      if s="$(run_state "$1")" && [ -n "$s" ]; then
+      if s="$(command_state "$1")" && [ -n "$s" ]; then
         fails=0
         case "$s" in
           success) echo success; exit 0;;
@@ -89,9 +94,9 @@ case "$cmd" in
         esac
       else
         fails=$((fails + 1))
-        if [ "$fails" -ge 30 ]; then echo "api-unavailable"; exit 2; fi
+        if [ "$fails" -ge 90 ]; then echo "api-unavailable"; exit 2; fi
       fi
-      sleep "${REMOTE_POLL_SECONDS:-180}"
+      sleep "${REMOTE_POLL_SECONDS:-60}"
     done
     ;;
   log)
