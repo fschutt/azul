@@ -74,4 +74,6 @@ mod tools_restore_tests;
 #[cfg(test)]
 mod tools_spec_tests;
 #[cfg(test)]
+mod transport_tests;
+#[cfg(test)]
 mod upload_tests;

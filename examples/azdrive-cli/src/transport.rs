@@ -13,6 +13,9 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 pub const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
 /// An answer's body is at most this big (S3's largest single PUT).
 pub const MAX_BODY: u64 = 5 * 1024 * 1024 * 1024;
+/// How many hosts a transport remembers the key exchange group of: the nodes and the token servers
+/// of one drive are a handful.
+pub const TLS_MEMORY_HOSTS: usize = 64;
 
 /// azul-storage's [`Transport`] over ureq.
 #[derive(Debug, Clone)]
@@ -30,10 +33,16 @@ impl UreqTransport {
     /// A transport that trusts the Mozilla roots.
     #[must_use]
     pub fn new() -> UreqTransport {
+        UreqTransport::with_root_certs(ureq::tls::RootCerts::WebPki)
+    }
+
+    /// A transport that trusts `roots` (a test's throw-away root, or the Mozilla roots).
+    #[must_use]
+    pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqTransport {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
             .unversioned_rustls_crypto_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
-            .root_certs(ureq::tls::RootCerts::WebPki)
+            .root_certs(roots)
             .build();
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
@@ -42,9 +51,15 @@ impl UreqTransport {
             .timeout_global(Some(TIMEOUT))
             .timeout_resolve(Some(DNS_LOOKUP_TIMEOUT))
             .build();
-        UreqTransport {
-            agent: ureq::Agent::new_with_config(config),
-        }
+        // The connector keeps one TLS configuration and the group each host took, so a host
+        // without the first hybrid group costs its retry once (every request sets timeouts, and
+        // ureq builds a configuration for each such request).
+        let agent = ureq::Agent::with_parts(
+            config,
+            rustls_rustcrypto::ureq_connector::connector(TLS_MEMORY_HOSTS),
+            ureq::unversioned::resolver::DefaultResolver::default(),
+        );
+        UreqTransport { agent }
     }
 }
 
