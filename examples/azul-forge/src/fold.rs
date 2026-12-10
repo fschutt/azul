@@ -89,6 +89,12 @@ impl PackSet {
         self.packs.get(id)
     }
 
+    /// The ids of every pack of the set, in id order.
+    #[must_use]
+    pub fn ids(&self) -> Vec<HashId> {
+        self.packs.keys().cloned().collect()
+    }
+
     /// The ids of every entity the set has a pack for, in id order.
     #[must_use]
     pub fn entities(&self) -> Vec<HashId> {
