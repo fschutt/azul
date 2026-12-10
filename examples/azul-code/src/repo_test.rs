@@ -45,6 +45,17 @@ fn a_folder_below_a_repository_gets_the_place_of_its_remote_and_the_top_of_the_t
 }
 
 #[test]
+fn the_place_knows_its_folder_and_offers_the_copy_but_no_check_out() {
+    let dir = scratch("copy");
+    repository(&dir, Some("git@github.com:Acme/Widgets.git"));
+    let (root, place) = open_place(Some(&dir)).expect("a place");
+    assert_eq!(place.folder.as_deref(), Some(root.display().to_string().as_str()));
+    assert_eq!(place.copy_offered, can_run_programs(), "a device that runs git can read the copy");
+    assert!(!place.checkout, "AzCode has no Check out of its own");
+    let _cleanup = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_page_stays_while_its_tab_is_in_front_and_goes_when_another_is() {
     let mut state = RepoState { shown: true, over: Some(String::from("a")), ..RepoState::default() };
     state.settle(Some("a"));

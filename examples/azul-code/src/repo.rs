@@ -38,7 +38,8 @@ use azul_forge_ui::{
     accounts_page::{accounts_page_dom, AccountsEnv, AccountsPage, MigrateTarget},
     action::{Action as ForgeAction, Bound},
     mapping::RepoRow,
-    place::{Done, ForgeEnv, Job, Place, Screen, Step},
+    copy::GitCopy,
+    place::{CopyOpener, Done, ForgeEnv, Job, Place, Screen, Step},
     place_view::place_dom,
 };
 use azul_storage::keyring::Asking;
@@ -253,7 +254,10 @@ fn make_env(data_root: &Path) -> ForgeEnv {
     // The page was asked for by the user: the system may ask for the keyring's unlock. The reads are on a Thread.
     let grants = GrantStore::new(Arc::new(azlin_keyring(Asking::User)));
     let doors = RealDoors::new(Arc::new(AzulTransport::foreign(USER_AGENT)), Arc::new(ProcessSpawner::default()));
-    ForgeEnv { index: IndexFile::at(path), grants, doors: Arc::new(doors), refresher: None, copy: None }
+    // The copy of the forge in the repository's refs is read with `git`, which a phone does not run.
+    let copy: Option<Arc<dyn CopyOpener>> =
+        can_run_programs().then(|| Arc::new(GitCopy::new(Arc::new(ProcessSpawner::default()))) as Arc<dyn CopyOpener>);
+    ForgeEnv { index: IndexFile::at(path), grants, doors: Arc::new(doors), refresher: None, copy }
 }
 
 /// The file of the account index: the shared one of the Azlin apps, or - when their config is switched off - one in AzCode's
@@ -272,7 +276,10 @@ pub fn open_place(folder: Option<&Path>) -> Result<(PathBuf, Place), Why> {
     let repo = origin::find_repo(folder).ok_or(Why::NoRepository)?;
     let url = origin::remote_url(folder).ok_or(Why::NoRemote)?;
     let remote = remote_url::parse(&url).map_err(|_| Why::NotAForge)?;
-    Ok((repo.root, Place::new(remote)))
+    let mut place = Place::new(remote);
+    // AzCode has no Check out of its own yet: the page does not offer one.
+    place.set_folder(Some(repo.root.display().to_string()), can_run_programs(), false);
+    Ok((repo.root, place))
 }
 
 /// Runs `command` of the page.
