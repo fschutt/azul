@@ -10,7 +10,6 @@ use crate::seam::{FailingEntropy, SeededEntropy};
 use crate::space::DedupChoice;
 
 struct Party {
-    bundle: KeyBundle,
     keys: StrongKeys,
     device: DeviceId,
 }
@@ -18,7 +17,7 @@ struct Party {
 fn party(seed: u64, device: u8) -> Party {
     let bundle = KeyBundle::generate(&mut SeededEntropy::from_u64(seed)).expect("a bundle");
     let keys = StrongKeys::from_bundle(&bundle).expect("strong keys");
-    Party { bundle, keys, device: DeviceId::from_bytes([device; 16]) }
+    Party { keys, device: DeviceId::from_bytes([device; 16]) }
 }
 
 fn directory(parties: &[&Party]) -> MapStrongDirectory {
