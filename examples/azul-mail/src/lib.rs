@@ -111,6 +111,8 @@ mod l10n;
 #[cfg(test)]
 mod l10n_tests;
 #[cfg(test)]
+mod ai_local_test;
+#[cfg(test)]
 mod real_pop3_test;
 #[cfg(test)]
 mod real_server_test;
@@ -158,7 +160,7 @@ use azmail_core::testutil;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use account::{Account, Secret};
@@ -1571,6 +1573,8 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
     };
     // The provider the person allowed for sorting mail, if any: read here, the worker uses it.
     let ai = azul_appkit::ai_remote::chosen_of(&s.kit, azul_localai::remote_settings::Use::Mail);
+    // The models folder of this computer, read here too: the worker loads the model it finds there when no provider is allowed.
+    let models = azul_appkit::ai_page::models_root_of(&s.kit);
     let init = SyncInit {
         thread,
         account,
@@ -1587,7 +1591,7 @@ pub(crate) fn start_sync_for(s: &mut MailApp, info: &mut CallbackInfo, app: RefA
         categorize: s.show_chips,
         tls_memory: s.tls_memory.clone(),
     };
-    info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai }), app, sync_thread));
+    info.add_thread(thread, Thread::create(RefAny::new(SyncJob { init, ai, models }), app, sync_thread));
 }
 
 /// Stops a running Send / Receive: the thread sees TerminateThread between batches, writes what
@@ -1600,10 +1604,12 @@ pub(crate) fn stop_sync(s: &mut MailApp, info: &mut CallbackInfo) {
     }
 }
 
-/// What the sync thread is handed: the job, and the provider the person allowed for sorting mail (`None`: the models on this device).
+/// What the sync thread is handed: the job, the provider the person allowed for sorting mail (`None`: the models on this device), and
+/// the models folder of this computer (where the models on this device are).
 struct SyncJob {
     init: SyncInit,
     ai: Option<azul_localai::remote::Remote>,
+    models: PathBuf,
 }
 
 /// What the sync thread starts with.
@@ -1667,9 +1673,9 @@ struct SyncMessage {
 /// account, the outbox first (the copies it files in Sent go into the drive with this
 /// Send/Receive), then the drive's folders. The connections block here, never in a callback.
 extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiver: ThreadReceiver) {
-    let Some((job, ai)) = init
+    let Some((job, ai, models)) = init
         .downcast_ref::<SyncJob>()
-        .map(|job| (SyncInit::clone(&job.init), job.ai.clone()))
+        .map(|job| (SyncInit::clone(&job.init), job.ai.clone(), job.models.clone()))
     else {
         return;
     };
@@ -1692,7 +1698,7 @@ extern "C" fn sync_thread(mut init: RefAny, mut sender: ThreadSender, mut receiv
         // An OAuth account's access token that runs out is renewed before the sign-in.
         match renew_oauth(&job, &mut sender) {
             Ok(job) => {
-                let outcome = run_sync(&job, ai.as_ref(), &mut sender, &mut receiver);
+                let outcome = run_sync(&job, ai.as_ref(), &models, &mut sender, &mut receiver);
                 (outcome, retry_outboxes(&job))
             }
             Err(why) => (Err(SyncError::Auth(why)), Vec::new()),
@@ -2049,6 +2055,7 @@ fn run_azlin_sync(
 fn run_sync(
     job: &SyncInit,
     ai: Option<&azul_localai::remote::Remote>,
+    models: &Path,
     sender: &mut ThreadSender,
     receiver: &mut ThreadReceiver,
 ) -> Result<SyncReport, SyncError> {
@@ -2099,24 +2106,45 @@ fn run_sync(
     }
     // The sorting (File > Options > On-device AI, `ai-rules.json`): the words decide at once, and a model only for what the words
     // cannot decide. The model is the provider the person allowed for sorting mail (their own key; the text of a mail goes there),
-    // else the models on this device, none of which is loaded in this pass yet: a rule that needs a model then makes no verdict and
-    // the mail stays where it is.
+    // else the Kev model on this device, loaded when the first question reaches it. Without one, a rule that needs a model makes no
+    // verdict and the mail stays where it is.
     match ai_run::read_rules(&job.azmail_root, &job.account.id) {
         Ok((ai_rules, _notes)) if !ai_rules.is_empty() => {
             let limits = azul_localai::limits::Limits::DEFAULT;
             if let Some(remote) = ai {
                 sort_with_provider(&mut report, &store, &ai_rules, remote, &limits);
             } else {
-                match ai_run::after_sync(&store, &ai_rules, None, &limits, &|| false) {
-                    Ok(outcome) => report.ai = Some(outcome),
-                    Err(why) => report.ai_problem = Some(why.to_string()),
-                }
+                sort_with_local(&mut report, &store, &ai_rules, models, &limits);
             }
         }
         Ok(_) => {}
         Err(why) => report.ai_problem = Some(why),
     }
     Ok(report)
+}
+
+/// The sorting pass with the Kev model of this device (`models` is the models folder): the words decide first, and the model answers
+/// what they cannot, loaded when the first question reaches it and freed when the pass ends. With no Kev model installed only the words
+/// decide. A model or a runtime that cannot be loaded stops the pass at that mail, keeps what was decided before it, and its sentence
+/// is kept in `report.ai_problem`.
+fn sort_with_local(
+    report: &mut SyncReport,
+    store: &MailStore,
+    rules: &[azul_localai::sorter::Rule],
+    models: &Path,
+    limits: &azul_localai::limits::Limits,
+) {
+    let models = azul_localai::store::ModelStore::at(models);
+    let mut kev = azul_localai::local::LocalKev::of(&models);
+    let classifier = kev.as_mut().map(|kev| kev as &mut dyn azul_localai::ask::Classifier);
+    match ai_run::after_sync(store, rules, classifier, limits, &|| false) {
+        Ok(outcome) => report.ai = Some(outcome),
+        Err(why) => report.ai_problem = Some(kev.as_ref().and_then(|k| k.problem()).map_or_else(|| why.to_string(), str::to_string)),
+    }
+    // The only Kev file here is the ONNX one of the catalog: say why the words decide alone.
+    if report.ai_problem.is_none() {
+        report.ai_problem = azul_localai::local::kev_onnx_only(&models).map(str::to_string);
+    }
 }
 
 /// The sorting pass with the provider the person allowed. The key is read from the keyring here, in the background (the system never

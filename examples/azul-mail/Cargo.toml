@@ -40,7 +40,7 @@ azcloud-kit = { path = "../azcloud-kit" }
 # Its features come from AzMail's (`encryption` below), so `--no-default-features` is plain.
 azul-mail-core = { path = "../azul-mail-core", default-features = false }
 # The on-device sorting pass (ai_run.rs): rules, the words first, a model for the rest. No azul types.
-azul-localai = { path = "../azul-localai" }
+azul-localai = { path = "../azul-localai", features = ["loader"] }
 # The same features azul-layout builds chrono with: UTC dates for the files, local dates for the list.
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # A sync IMAP client over any Read + Write stream (it runs on an azul Thread). No TLS feature: the
