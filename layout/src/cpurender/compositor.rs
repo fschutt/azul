@@ -13669,7 +13669,9 @@ mod autotest_generated {
 
     /// The fallback maps the changed window through the scroll stack, and a frame whose offset
     /// changed with the structure is in the changed window: its items are damaged where they were
-    /// and where they are, no full repaint.
+    /// and where they are, no full repaint. The frame is 200 tall: a bar that scrolled to y = 60
+    /// shows in it. In a frame of 50 it would lie under the clip and show nothing, and no damage
+    /// would be due there.
     #[test]
     fn windowed_damage_respects_scroll_offsets() {
         let red = ColorU {
@@ -13679,12 +13681,12 @@ mod autotest_generated {
             a: 255,
         };
         let old = dlist(vec![
-            push_scroll(1, 0.0, 0.0, 100.0, 50.0),
+            push_scroll(1, 0.0, 0.0, 100.0, 200.0),
             rect_item(0.0, 100.0, 100.0, 10.0, red),
             DisplayListItem::PopScrollFrame,
         ]);
         let new = dlist(vec![
-            push_scroll(1, 0.0, 0.0, 100.0, 50.0),
+            push_scroll(1, 0.0, 0.0, 100.0, 200.0),
             rect_item(0.0, 100.0, 100.0, 10.0, red),
             rect_item(0.0, 112.0, 100.0, 10.0, red),
             DisplayListItem::PopScrollFrame,
