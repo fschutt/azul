@@ -397,6 +397,8 @@ pub(crate) enum Sheet {
     Vm(crate::ws_vm_picker::VmSheet),
     /// The form of the copy to the drive, or the question before its inputs are forgotten.
     Drive(crate::ws_drive::DriveSheet),
+    /// The upgrade of the mail server: the look, the list, what changes, the steps, the end.
+    Upgrade(crate::ws_upgrade_sheets::UpSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -539,6 +541,8 @@ pub(crate) struct Ws {
     pub(crate) vm: crate::ws_vm_picker::VmUi,
     /// What the copy to the drive knows beyond the workspace file.
     pub(crate) drive_ui: crate::ws_drive::DriveUi,
+    /// What the upgrade of the mail server holds: the look, the steps, the way it ended.
+    pub(crate) upgrade: crate::ws_upgrade::UpUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// The history of the numbers, the alerts, and the work that keeps them.
@@ -618,6 +622,7 @@ impl Ws {
             pages_ui: crate::ws_pages::PagesUi::default(),
             vm: crate::ws_vm_picker::VmUi::default(),
             drive_ui: crate::ws_drive::DriveUi::default(),
+            upgrade: crate::ws_upgrade::UpUi::default(),
             unreadable,
             monitor,
         }

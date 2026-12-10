@@ -1,0 +1,205 @@
+[
+  {
+    "name": "azworkspace_phone_upgrade_card",
+    "description": "The Upgrade card on the Versions tab of a server on the phone's layout (Pixel 8, 412 x 915, flora): under the card of the mail program, the card names the new version, says that Azlin makes a copy first and that every step is shown before it starts, and has Upgrade. Where an upgrade was begun and may not be finished, a yellow line and Look at the server take its place.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "upgrade"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-versions"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-upgrade-card-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-upgrade-open-srv-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-upgrade-show-srv-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-upgrade-card-pending-srv-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-upgrade-sheet"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "You can upgrade to v1.3.0."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Azlin makes a copy first. You see every step before it starts."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "versions"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.upgrade_card",
+        "equals": "available"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Versions: the mail program card now has an Upgrade card under it; it names the new version and says that a copy is made first and that every step is shown before it starts"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "upgrade-pending"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-upgrade-card-pending-srv-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-upgrade-open-srv-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-upgrade-show-srv-1"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-upgrade-sheet"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "An upgrade was begun here and may not be finished."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.upgrade_pending",
+        "equals": 1
+      },
+      {
+        "op": "print",
+        "text": "SHOT The Upgrade card of a server where an upgrade was begun and may not be finished: a yellow line and Look at the server"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

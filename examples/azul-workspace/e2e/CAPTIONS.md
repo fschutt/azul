@@ -616,6 +616,37 @@ The first setup on the phone's layout (Pixel 8, 412 x 915, flora): thirteen page
 14. Welcome back: the user stopped at step 7 and everything answered is still there, Continue or Start again
 
 
+## workspace_desktop_upgrade_card
+
+The Upgrade card on the Versions tab of a server on a desktop window (1280 x 800, flora): under the card of the mail program, the card names the new version, says that Azlin makes a copy first and that every step is shown before it starts, and has Upgrade. Where an upgrade was begun and may not be finished, a yellow line and Look at the server take its place.
+
+1. Versions: the mail program card now has an Upgrade card under it; it names the new version and says that a copy is made first and that every step is shown before it starts
+2. The Upgrade card of a server where an upgrade was begun and may not be finished: a yellow line and Look at the server
+
+## workspace_desktop_upgrade_steps
+
+The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), before anything is changed: the look at the server with the check of the room, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, the room that is not enough, and a server that cannot be reached.
+
+1. The look at the server: what runs, the new version, the check of the room, where the copy is made, the firewall and that no earlier upgrade waits; nothing is changed, and Continue is the way on
+2. The room is not enough: the line of the room is red with the megabytes needed and free, and there is no Continue
+3. The server cannot be reached: the sheet says so, says that nothing was changed, and offers Look again
+4. What changes: the two versions, that incoming mail waits, where the copy is and that it is never deleted, that Azlin goes back by itself when a step fails and does not try again; the notes ask to be read, so the button waits for the tick
+5. The same page after I read the notes is ticked: Upgrade now is the one button that starts the work
+
+## workspace_desktop_upgrade_run
+
+The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flora), while the work runs and after: the steps, the way it ended (the new version runs, the old one is back, the old one could not be put back, the connection broke), an upgrade that was begun and not ended with Continue and Go back, and what each of them does.
+
+1. The steps while the work runs: four are done or running, the ones to come are grey, and Hide shuts the sheet without stopping the work
+2. The upgrade ended: the new version runs, where the copy from before is, and every step with its tick
+3. The new version did not start: the check step is red, the old version runs again with the mail as it was, and the data of the failed try is kept
+4. The old version could not be put back: red lines, incoming mail stays paused, and the words say not to delete anything
+5. The connection broke after the copy: the steps so far, the sentence that Azlin does nothing more by itself, and Look at the server
+6. An upgrade that was begun and not ended: how far it got, where the copy is, and the two ways on: Continue the upgrade and Go back
+7. What Continue does: the steps that are left, not the ones that are done, and that Azlin goes back by itself if one fails
+8. What Go back does: the old version again, the copy put back when the new one had started, the data of the failed try moved aside and not deleted, port 25 opened
+9. After Go back: the old version runs again with the mail as it was, and nothing says that something failed
+
 ## workspace_desktop_vm_picker
 
 Get a server, the last tab of the Servers section, on a desktop window (1280 x 800, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as dialogs. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.
@@ -638,6 +669,37 @@ Get a server on a desktop window (1280 x 800, flora): two states of the order pa
 
 1. The call never reached the provider: the user looked at the account, found no server and closed the order; it leaves the list, nothing was sent again and a new order asks again
 2. The watch is on and a plan of BuyVM is back in stock: the notice names the plan, the place and the price, and nothing is added to a cart
+
+## workspace_phone_upgrade_card
+
+The Upgrade card on the Versions tab of a server on the phone's layout (Pixel 8, 412 x 915, flora): under the card of the mail program, the card names the new version, says that Azlin makes a copy first and that every step is shown before it starts, and has Upgrade. Where an upgrade was begun and may not be finished, a yellow line and Look at the server take its place.
+
+1. Versions: the mail program card now has an Upgrade card under it; it names the new version and says that a copy is made first and that every step is shown before it starts
+2. The Upgrade card of a server where an upgrade was begun and may not be finished: a yellow line and Look at the server
+
+## workspace_phone_upgrade_steps
+
+The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), before anything is changed: the look at the server with the check of the room, the page that says what changes with the tick for notes that ask to be read first and the one button that starts the work, the room that is not enough, and a server that cannot be reached.
+
+1. The look at the server: what runs, the new version, the check of the room, where the copy is made, the firewall and that no earlier upgrade waits; nothing is changed, and Continue is the way on
+2. The room is not enough: the line of the room is red with the megabytes needed and free, and there is no Continue
+3. The server cannot be reached: the sheet says so, says that nothing was changed, and offers Look again
+4. What changes: the two versions, that incoming mail waits, where the copy is and that it is never deleted, that Azlin goes back by itself when a step fails and does not try again; the notes ask to be read, so the button waits for the tick
+5. The same page after I read the notes is ticked: Upgrade now is the one button that starts the work
+
+## workspace_phone_upgrade_run
+
+The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 x 915, flora), while the work runs and after: the steps, the way it ended (the new version runs, the old one is back, the old one could not be put back, the connection broke), an upgrade that was begun and not ended with Continue and Go back, and what each of them does.
+
+1. The steps while the work runs: four are done or running, the ones to come are grey, and Hide shuts the sheet without stopping the work
+2. The upgrade ended: the new version runs, where the copy from before is, and every step with its tick
+3. The new version did not start: the check step is red, the old version runs again with the mail as it was, and the data of the failed try is kept
+4. The old version could not be put back: red lines, incoming mail stays paused, and the words say not to delete anything
+5. The connection broke after the copy: the steps so far, the sentence that Azlin does nothing more by itself, and Look at the server
+6. An upgrade that was begun and not ended: how far it got, where the copy is, and the two ways on: Continue the upgrade and Go back
+7. What Continue does: the steps that are left, not the ones that are done, and that Azlin goes back by itself if one fails
+8. What Go back does: the old version again, the copy put back when the new one had started, the data of the failed try moved aside and not deleted, port 25 opened
+9. After Go back: the old version runs again with the mail as it was, and nothing says that something failed
 
 ## workspace_phone_vm_picker
 

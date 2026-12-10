@@ -53,7 +53,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
 
 /// What the app holds of the newest version, as the core crate's card wants it. A try that was not
 /// made yet reads as offline (and says nothing: the page only names a reason after a real try).
-fn refresh_of(releases: &Releases) -> Refresh {
+pub(crate) fn refresh_of(releases: &Releases) -> Refresh {
     Refresh {
         cache: releases.cache.clone().unwrap_or_default(),
         state: releases.last.clone().unwrap_or_else(|| RefreshState::Offline(Words::new("azworkspace-upgrade-offline"))),
@@ -91,6 +91,7 @@ fn server_part(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
                 // certificate; it keeps no record of that request yet
                 let full = upgrade::card(&refresh_of(&ws.releases), Some(facts), now, false);
                 parts.push(mail_card(app, id, &full, ws.releases.last.as_ref()));
+                parts.push(crate::ws_upgrade_sheets::card(ws, app, id, &full));
                 if !full.programs.is_empty() {
                     parts.push(lines_card(id, "sync", "azworkspace-versions-sync", &full.programs, None));
                 }
@@ -170,9 +171,6 @@ fn mail_card(app: &RefAny, id: &str, card_: &UpgradeCard, last: Option<&RefreshS
             rows.push(muted(&t_args("azworkspace-versions-last-checked", &[("ago", Arg::from(ago))])).with_id(format!("workspace-versions-checked-{id}").as_str()));
         }
         Freshness::Never => rows.push(muted(&reason.unwrap_or_else(|| t("azworkspace-versions-never")))),
-    }
-    if card_.state == UpgradeState::Available {
-        rows.push(muted(&t("azworkspace-versions-by-hand")));
     }
     card(&format!("workspace-versions-mail-{id}"), rows)
 }

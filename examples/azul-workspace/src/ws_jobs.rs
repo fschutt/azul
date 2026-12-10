@@ -120,6 +120,8 @@ pub(crate) enum WsJob {
     Publish(Box<crate::ws_publish::Job>),
     /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
     Vm(Box<crate::ws_vm_jobs::Job>),
+    /// Work of the upgrade of the mail server: the look at the server, the steps.
+    Upgrade(Box<crate::ws_upgrade::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
     /// Look at the steps of the install on the server, change nothing.
@@ -160,6 +162,7 @@ impl WsJob {
             WsJob::Drive(_) => "drive",
             WsJob::Publish(_) => "publish",
             WsJob::Vm(_) => "vm",
+            WsJob::Upgrade(_) => "upgrade",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -228,6 +231,8 @@ pub(crate) enum WsResult {
     Publish(Box<crate::ws_publish::Answer>),
     /// What the work of "Get a server" found.
     Vm(Box<crate::ws_vm_jobs::Answer>),
+    /// What the work of the upgrade found, or a step of it that began or ended.
+    Upgrade(Box<crate::ws_upgrade::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
@@ -636,6 +641,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
         WsJob::Publish(job) => WsResult::Publish(Box::new(crate::ws_publish::run(*job))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
+        WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
@@ -896,6 +902,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Drive(answer) => crate::ws_drive::apply(ws, *answer),
         WsResult::Publish(answer) => crate::ws_publish::apply(ws, *answer),
         WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
+        WsResult::Upgrade(answer) => crate::ws_upgrade::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
@@ -1079,7 +1086,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     };
     let m = &mut *guard;
     // a save is no work the window shows, and neither is the monitor's: only the other answers end a "running"
-    if !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
+    let progress = matches!(&result, WsResult::Upgrade(answer) if crate::ws_upgrade::is_progress(answer));
+    if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let next = apply(&mut m.ws, result);

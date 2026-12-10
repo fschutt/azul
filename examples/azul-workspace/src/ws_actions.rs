@@ -111,6 +111,8 @@ pub(crate) enum Act {
     Publish(crate::ws_publish::PublishAct),
     /// A button of "Get a server".
     Vm(crate::ws_vm_picker::VmAct),
+    /// A button of the upgrade of the mail server.
+    Upgrade(crate::ws_upgrade::UpAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
     /// A button of the Runners section.
@@ -556,6 +558,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
         Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
         Act::Vm(act) => crate::ws_vm_picker::reduce(ws, act, &mut out),
+        Act::Upgrade(act) => crate::ws_upgrade::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::AddDomain => {

@@ -389,6 +389,8 @@ pub(crate) struct SampleSsh {
     port25: crate::ws_mail_fakes::Port25Sample,
     /// What the server says about the look at a relay.
     relay: crate::ws_mail_fakes::RelaySample,
+    /// The program and the data the upgrade changes, and the marker it leaves.
+    upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>,
 }
 
 impl SampleSsh {
@@ -407,9 +409,18 @@ impl SampleSsh {
         SampleSsh { relay, ..SampleSsh::with_port25(port25) }
     }
 
+    /// A sample server that goes wrong the way `upgrade` says, when an upgrade is run on it.
+    pub(crate) fn with_upgrade(upgrade: Arc<crate::ws_upgrade_fakes::UpgradeServer>) -> SampleSsh {
+        SampleSsh { upgrade, ..SampleSsh::default() }
+    }
+
     /// What the look at the running server prints.
     fn health(&self) -> String {
-        let mut text = String::from("SERVICE=active\nREADY=200\nVERSION=Stalwart Mail Server 1.2.4\n");
+        let version = self.upgrade.version();
+        if !self.upgrade.running() {
+            return format!("SERVICE=failed\nREADY=000\nVERSION=Stalwart Mail Server {version}\nDISK_PCT=41\n");
+        }
+        let mut text = format!("SERVICE=active\nREADY=200\nVERSION=Stalwart Mail Server {version}\n");
         for port in [25, 80, 143, 443, 465, 587, 993, 4190, 8080] {
             text.push_str(&format!("LISTEN=0.0.0.0:{port} users:((\"stalwart\",pid=1,fd=3))\n"));
         }
@@ -434,6 +445,9 @@ impl SshTransport for SampleSsh {
 
     fn run(&self, target: &Target, script: &str, _timeout: Duration) -> Outcome<azworkspace_core::ssh::Output> {
         let said = |stdout: String| Ok(azworkspace_core::ssh::Output { stdout, ..azworkspace_core::ssh::Output::default() });
+        if let Some(answer) = self.upgrade.answer(&target.host, script) {
+            return answer;
+        }
         if script.contains("AZ-TEST-SENT=") {
             // the test mail of a new mailbox: the server took it and the mailbox holds it
             let nonce = script.lines().find_map(|line| line.strip_prefix("NONCE=")).unwrap_or_default().trim_matches('\'');
@@ -449,7 +463,7 @@ impl SshTransport for SampleSsh {
             return said("AZ-STATE=changed\n".to_string());
         }
         if script.contains("AZ-STALWART=") {
-            return said(sample_facts(azul_appkit::update::unix_now()));
+            return said(self.upgrade.facts(&sample_facts(azul_appkit::update::unix_now())));
         }
         if script.contains("healthz/ready") {
             return said(self.health());
