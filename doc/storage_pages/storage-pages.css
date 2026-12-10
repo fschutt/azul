@@ -33,7 +33,7 @@
     min-width: 0;
     width: 100%;
     max-width: 560px;
-    justify-self: end;
+    margin: 0 auto;
     background-color: var(--fl-sur);
     background-image: var(--fl-grain);
     color: var(--fl-ink);
@@ -142,8 +142,8 @@
     border-radius: var(--fl-r);
 }
 
-.hero .sdk-price-box a:not(.btn),
-.hero .sdk-price-box a:not(.btn):visited {
+.sdk-price-box a:not(.btn),
+.sdk-price-box a:not(.btn):visited {
     color: var(--color-accent);
     font-weight: 600;
     text-decoration: underline;
@@ -151,22 +151,13 @@
     text-underline-offset: 0.18em;
 }
 
-.hero .sdk-price-box a:not(.btn):hover {
+.sdk-price-box a:not(.btn):hover {
     color: var(--color-accent-hover);
     text-decoration-color: currentColor;
 }
 
 @media (max-width: 980px) and (min-width: 769px) {
     .sdk-price-grid { grid-template-columns: minmax(0, 1fr); }
-}
-
-@media (max-width: 768px) {
-    /* flora.css gives .hero .hero-content order: 2 on mobile; order: 3 keeps the pricing card below the headline. */
-    .hero .sdk-price-box {
-        order: 3;
-        justify-self: stretch;
-        max-width: none;
-    }
 }
 
 @media (max-width: 480px) {

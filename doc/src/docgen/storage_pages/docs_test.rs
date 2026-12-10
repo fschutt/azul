@@ -85,10 +85,9 @@ fn every_picture_of_the_content_file_is_somewhere_on_the_two_pages() {
         .filter_map(|n| n.strip_prefix("figure:").map(str::to_string))
         .collect();
     for p in &content.pictures {
-        let in_hero = content.hero.picture == p.id;
         let in_showcase = content.showcase.blocks.iter().any(|b| b.picture == p.id);
         let in_docs = docs_ids.contains(&p.id);
-        assert!(in_hero || in_showcase || in_docs, "the picture `{}` is shown nowhere", p.id);
+        assert!(in_showcase || in_docs, "the picture `{}` is shown nowhere", p.id);
     }
     for id in &docs_ids {
         assert!(content.picture(id).is_some(), "the docs show `{id}`, which is not listed");

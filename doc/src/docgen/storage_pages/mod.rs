@@ -200,14 +200,16 @@ pub fn sdk_page_full(
         })
         .unwrap_or_default();
     let main = format!(
-        "{hero}{about}{blocks}{picker}\n{script}\n{prism}\n",
+        "{hero}{prices}{about}{blocks}{picker}\n{script}\n{prism}\n",
         hero = product_page::top_html_with_media(
             product_page::heading_of(&product.name, headline),
             intro,
             &docs_button,
             "",
-            &sdk_pricing_box_html(),
+            &product_page::hero_picture_slot(&product.id),
         ),
+        // the price box is the first block under the band, where the picture of the product took its place
+        prices = product_page::hero_media_block_html(&sdk_pricing_box_html()),
         blocks = product_page::feature_sections_html(&sdk_features(snippets, examples, &tabs), "Use cases"),
         picker = super::get_language_picker_script(),
         script = example_block::script_html(
@@ -226,7 +228,7 @@ pub fn sdk_page_full(
 }
 
 /// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download AzCtl`,
-/// which leads to the page of the tool, and `ISO Releases`) and, beside them, a picture of AzCtl.
+/// which leads to the page of the tool, and `ISO Releases`) and, beside them, the hero picture (AzCtl on a desktop, AzDrive on a phone).
 fn server_hero_html(product: &Product, content: &server::Content, releases_path: &str) -> String {
     let tool_path = super::tool_pages::path_of(&product.id).unwrap_or_default();
     let buttons = downloads::server_hero_buttons_html(
@@ -236,27 +238,13 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
         "ISO Releases",
         releases_path,
     );
-    let picture = content
-        .picture(&content.hero.picture)
-        .map(|p| {
-            format!(
-                "<div class=\"hero-image-wrapper sp-hero-picture\">\n\
-                 <img class=\"hero-image\" src=\"/{}/{}\" alt=\"{}\" width=\"{}\" height=\"{}\">\n</div>\n",
-                server::IMAGE_DIR,
-                esc(&p.file),
-                esc(&p.alt),
-                p.width,
-                p.height
-            )
-        })
-        .unwrap_or_default();
     let actions = format!("{buttons}{}", super::tool_pages::hero_line_html(&product.id));
     product_page::top_html_with_media(
         product_page::heading_of(&product.name, product_page::headline_of(&product.id).as_deref()),
         Some(&content.hero.text),
         &actions,
         "",
-        &picture,
+        &product_page::hero_picture_slot(&product.id),
     )
 }
 
