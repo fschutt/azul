@@ -320,7 +320,7 @@ fn serve(
         .into_iter()
         .map(rustls::pki_types::CertificateDer::from)
         .collect();
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pkcs8.into());
+    let key = PrivateKeyDer::Pkcs8(cert.key_pkcs8.into());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("the provider's protocol versions")
