@@ -115,10 +115,16 @@ fn span_opt(enc: &mut Enc, value: Option<azlin_seams::Span>) {
 }
 
 fn keys(enc: &mut Enc, value: &PublicKeys) {
-    let PublicKeys { sign, kx, pq } = value;
+    let PublicKeys {
+        sign,
+        kx,
+        pq,
+        strong,
+    } = value;
     enc.raw(sign);
     enc.raw(kx);
     enc.opt(pq.as_deref(), |enc, pq| enc.bytes(pq));
+    enc.opt(strong.as_deref(), |enc, strong| enc.bytes(strong));
 }
 
 fn member(enc: &mut Enc, value: &Member) {

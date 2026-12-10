@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 
 use azlin_seams::{
     hash32, max_sig_len, mutant, signing_input, AccountId, ByteCount, DeviceId, Domain, Hash32,
-    SigAlg, SignatureVerifier, SpaceId, Stamp, VerifyError,
+    SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyError,
 };
 
 use crate::access::SpaceAccess;
@@ -482,7 +482,11 @@ impl AppendLog {
         };
         if !mutant!("sync_log_signature_unchecked") {
             let preimage = record_preimage(&self.id, r.author, &r.body);
-            if let Err(error) = v.verify(SigAlg::Ed25519, key.as_bytes(), &preimage, &r.sig) {
+            let signer = match who.author_strong_key(r.author) {
+                Some(bundle) => SignerKey::strong(bundle),
+                None => SignerKey::ed25519(*key.as_bytes()),
+            };
+            if let Err(error) = signer.verify(v, &preimage, &r.sig) {
                 return Err(AppendRefusal::BadSignature(error));
             }
         }

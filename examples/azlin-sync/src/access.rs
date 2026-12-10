@@ -35,4 +35,12 @@ pub trait SpaceAccess {
 
     /// The key the signatures of `device` are verified with; `None` when it has none.
     fn author_key(&self, device: DeviceId) -> Option<VerifyKey>;
+
+    /// The signing bundle of suite 3 of `device` (`VerifyKeys::to_bytes`, 2,624 bytes), when it has
+    /// one. A device that has one signs its records with a signature set of suite 3 and with nothing
+    /// else, so the registry holds a record to the strongest suite of its author's key. `None` for a
+    /// device with an Ed25519 key only, and for glue that does not know bundles.
+    fn author_strong_key(&self, _device: DeviceId) -> Option<Vec<u8>> {
+        None
+    }
 }

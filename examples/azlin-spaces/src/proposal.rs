@@ -23,7 +23,7 @@ use azlin_chain::ChainRefusal;
 use azlin_keys::DirectoryError;
 use azlin_seams::{
     hash32, max_sig_len, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash32,
-    RestoreEpoch, SigAlg, SignatureVerifier, SpaceId, Stamp, VerifyAt,
+    RestoreEpoch, SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyAt,
 };
 
 use crate::admit::SpaceRefusal;
@@ -184,6 +184,30 @@ fn key_refusal(why: DirectoryError) -> SpaceRefusal {
     }
 }
 
+/// The key a device signs with at `at`: its signing bundle of suite 3 when the directory has one, else
+/// its Ed25519 key. The bundle decides, so a classic signature of a device that has one is refused.
+///
+/// Implements planning/architecture.md section 5.9 (every entry is signed by a device, with the
+/// strongest suite its key has).
+///
+/// Caller: `verify_entry`.
+fn signer_key(
+    keys: &dyn DeviceDirectory,
+    device: &DeviceId,
+    at: Stamp,
+) -> Result<SignerKey, SpaceRefusal> {
+    let key = keys
+        .verify_key(device, VerifyAt::Time(at))
+        .map_err(key_refusal)?;
+    match keys
+        .strong_key(device, VerifyAt::Time(at))
+        .map_err(key_refusal)?
+    {
+        Some(bundle) => Ok(SignerKey::strong(bundle)),
+        None => Ok(SignerKey::ed25519(*key.as_bytes())),
+    }
+}
+
 /// Checks the signatures of an entry and makes the `SpaceProposal` that `admit` takes. `keys` is the
 /// device directory (the key valid for a device at the stamp `at`), `v` the signature seam
 /// (`azlin_seams::Ed25519Verifier` in production, `FakeScheme` in tests).
@@ -208,12 +232,8 @@ pub fn verify_entry(
     if !e.is_intact() && !mutant!("spaces_hash_unchecked") {
         return Err(SpaceRefusal::Chain(ChainRefusal::Corrupt));
     }
-    let key = keys
-        .verify_key(&e.signer, VerifyAt::Time(at))
-        .map_err(key_refusal)?;
-    let signed = v
-        .verify(SigAlg::Ed25519, key.as_bytes(), &e.preimage, &e.sig)
-        .is_ok();
+    let key = signer_key(keys, &e.signer, at)?;
+    let signed = key.verify(v, &e.preimage, &e.sig).is_ok();
     if !signed && !mutant!("spaces_signature_unchecked") {
         return Err(SpaceRefusal::BadSignature);
     }
@@ -222,17 +242,11 @@ pub fn verify_entry(
         if cosigners.contains(&cosig.device) {
             continue;
         }
-        let Ok(cosigner_key) = keys.verify_key(&cosig.device, VerifyAt::Time(at)) else {
+        let Ok(cosigner_key) = signer_key(keys, &cosig.device, at) else {
             continue;
         };
         let holds = mutant!("spaces_cosig_unchecked")
-            || v.verify(
-                SigAlg::Ed25519,
-                cosigner_key.as_bytes(),
-                &e.preimage,
-                &cosig.sig,
-            )
-            .is_ok();
+            || cosigner_key.verify(v, &e.preimage, &cosig.sig).is_ok();
         if holds {
             cosigners.push(cosig.device);
         }

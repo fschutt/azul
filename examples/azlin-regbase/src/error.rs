@@ -50,6 +50,24 @@ pub enum BoundError {
         /// The limit.
         max: usize,
     },
+    /// A byte string that is not exactly the length its suite gives.
+    #[error("{what}: {len} bytes, the suite gives {want}")]
+    WrongLength {
+        /// Which type refused.
+        what: &'static str,
+        /// The length offered.
+        len: usize,
+        /// The length the suite gives.
+        want: usize,
+    },
+    /// A suite that is unknown or cannot both seal and sign.
+    #[error("{what}: suite {suite} is not a suite of the registry that seals and signs")]
+    UnknownSuite {
+        /// Which type refused.
+        what: &'static str,
+        /// The suite id offered.
+        suite: u16,
+    },
     /// A byte string that must not be empty.
     #[error("{what}: must not be empty")]
     Empty {
@@ -60,24 +78,6 @@ pub enum BoundError {
     /// digits and underscore).
     #[error("{what}: not an allowed character")]
     BadChar {
-        /// Which type refused.
-        what: &'static str,
-    },
-    /// A key bundle that is not the size of its suite. The size comes from the suite, so a bundle
-    /// of another suite has another size.
-    #[error("{what}: {len} bytes, the suite's bundle is {expected}")]
-    WrongSize {
-        /// Which type refused.
-        what: &'static str,
-        /// The length offered.
-        len: usize,
-        /// The length the suite gives.
-        expected: usize,
-    },
-    /// A key bundle of a suite that has no such keys, with a key that is not valid, or two bundles
-    /// of different suites. Nothing of the bytes is named.
-    #[error("{what}: not a usable key bundle")]
-    BadKey {
         /// Which type refused.
         what: &'static str,
     },

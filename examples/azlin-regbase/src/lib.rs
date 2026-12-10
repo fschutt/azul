@@ -13,10 +13,10 @@
 //! | [`ids`] | `FamilyId`, `CredentialNonce`, `TokenHash`, `VoterId`, `MetaGroupId`, `MetaGroupEpoch`, `LogIndex`, `KeyEpoch`, `Generation`; the ids of azlin-keys re-exported |
 //! | [`time`] | `LeaderTime` (the leader's stamp), `LeaderClock`, `DayStart` ("Times are day starts", D37) |
 //! | [`bytes`] | `SealedBlob`, `SignedBytes`, `SmallText`, `Features`, `RegionSet`, `UsedHashes`, `ClientVersion`: bounded, refusing, never truncating |
-//! | [`columns`] | `KemPub`, `SigPub`, `KeyColumns`: the key columns under a suite, sized by the suite |
 //! | [`enums`] | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch` (from azlin-seams), `EntitlementState`, `RefusalWord` |
 //! | [`anchors`] | `KeyWindow`, `AnchorSet`: the keys a verifier trusts, replicated state |
 //! | [`sign`] | `signing_input` (azlin-keys' rule, re-exported), `PublicKey32`, `Signature64`, the three proof domains |
+//! | [`strong`] | `StrongColumns`: the `kem_pub` and `sig_pub` columns of suite 3, sized by the suite |
 //! | [`proof`] | `Challenge`, `KeyProof`, `StrongKeyProof`, `ProofPurpose`, `proof_message`, `verify_key_proof`, `verify_strong_key_proof`: "device key or token" |
 //! | [`error`] | the typed refusals |
 //!
@@ -43,12 +43,12 @@
 
 pub mod anchors;
 pub mod bytes;
-pub mod columns;
 pub mod enums;
 pub mod error;
 pub mod ids;
 pub mod proof;
 pub mod sign;
+pub mod strong;
 pub mod time;
 
 pub use anchors::{AnchorSet, KeyWindow, ANCHOR_WINDOWS_MAX};
@@ -56,7 +56,6 @@ pub use bytes::{
     ClientVersion, Features, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText, UsedHashes,
     FEATURES_MAX, REGIONS_MAX, SEALED_BLOB_MAX, SIGNED_BYTES_MAX, SMALL_TEXT_MAX, USED_HASHES_KEPT,
 };
-pub use columns::{KemPub, KeyColumns, SigPub};
 pub use enums::{
     AccountKind, AccountRole, EntitlementState, MemberKind, PolicyEpoch, RefusalWord, UnknownWord,
 };
@@ -70,4 +69,5 @@ pub use proof::{
     verify_strong_key_proof, Challenge, KeyProof, ProofPurpose, StrongKeyProof,
 };
 pub use sign::{signing_input, Domain, PublicKey32, Signature64};
+pub use strong::{strong_columns_len, strong_columns_len_max, StrongColumns};
 pub use time::{DayStart, LeaderClock, LeaderTime};

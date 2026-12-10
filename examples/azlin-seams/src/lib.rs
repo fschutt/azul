@@ -14,6 +14,7 @@
 //! | `Digest`, `HashVersion`, `digest`, `DigestWriter` | a digest with its version: BLAKE3 32 bytes (version 1) or SHA-384 48 bytes (version 2) | [`hash`] |
 //! | `ByteCount` | the one size type: checked arithmetic, `kib`/`mib`/`gib` | [`bytes`] |
 //! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `SetVerifier`, `sign_set`, `max_sig_len`, `FakeScheme` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
+//! | `MixedVerifier`, `SignerKey` | the verifier of a composition that reads Ed25519 keys and signature sets of suite 3, and the key a signer signs with | [`mixed`] |
 //! | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch`, `RestoreEpoch` | the shared enums and counters of the registry, policy, team log, spaces and restores | [`vocab`] |
 //! | `mutant!` | the mutation guard: false unless the feature `mutants` is on AND `AZLIN_MUTANT` names the id | [`mutants`] |
 //! | `sim::Rng`, `sim::minimize` | the seeded generator and the shrinker of every simulation test | [`sim`] |
@@ -67,6 +68,7 @@ pub mod mutants;
 
 pub mod bytes;
 pub mod hash;
+pub mod mixed;
 pub mod sim;
 pub mod verify;
 pub mod vocab;
@@ -81,6 +83,7 @@ pub use azlin_keys::{
 };
 
 pub use bytes::ByteCount;
+pub use mixed::{MixedVerifier, SignerKey};
 pub use hash::{digest, hash32, Digest, DigestError, DigestWriter, Hash32, HashVersion};
 pub use verify::{
     max_sig_len, sign_set, Ed25519Verifier, FakeScheme, SetVerifier, SigAlg, SignatureVerifier,

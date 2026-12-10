@@ -31,10 +31,9 @@ use core::fmt;
 
 use azlin_keys::sign::{sign_preimage, verify_preimage};
 use azlin_keys::{Entropy, EntropyError, SignKeypair};
-use azul_crypto::sig::{self, sigset_len, SigSet, SigningKeys, Verdict};
+use azul_crypto::sig::{self, sigset_len, SigSet, SigningKeys, Verdict, VerifyKeys};
 use azul_crypto::{Policy, Rng, SuiteId};
 
-use crate::columns::SigPub;
 use crate::error::ProofError;
 use crate::ids::AccountId;
 use crate::sign::{
@@ -249,14 +248,17 @@ fn strong_body(account: &AccountId, subject: &[u8; 16], challenge: &Challenge) -
     .concat()
 }
 
-/// Whether `proof` is a valid signature set by `public` over exactly this purpose, account,
+/// Whether `proof` is a valid signature set by `keys` over exactly this purpose, account,
 /// subject and the proof's own challenge. Every component of the suite must verify. A proof for
 /// another purpose, account, subject or challenge, a changed set, a set of another suite, a set
 /// with a record more or less and another key are all [`ProofError::Bad`]; nothing panics on any
 /// input.
 ///
-/// Pure, as [`verify_key_proof`]: whether the challenge is fresh and `public` is the registered
-/// key is the caller's.
+/// Pure, as [`verify_key_proof`]: whether the challenge is fresh and `keys` are the registered
+/// keys is the caller's. The caller makes `keys` from the `sig_pub` column of the row
+/// (`VerifyKeys::from_bytes(columns.suite(), columns.sig_pub())`, see [`crate::StrongColumns`]).
+/// The Ed25519 component is checked as `verify_strict` checks it, so a key of small order never
+/// verifies.
 ///
 /// Implements planning/architecture.md section 2.4 ("refresh: device key or token") and CRYPTO-40.
 ///
@@ -265,20 +267,19 @@ pub fn verify_strong_key_proof(
     purpose: ProofPurpose,
     account: &AccountId,
     subject: &[u8; 16],
-    public: &SigPub,
+    keys: &VerifyKeys,
     proof: &StrongKeyProof,
 ) -> Result<(), ProofError> {
-    if !sigset_len(public.suite()).is_ok_and(|len| len == proof.signature.len()) {
+    if !sigset_len(keys.suite).is_ok_and(|len| len == proof.signature.len()) {
         return Err(ProofError::Bad);
     }
-    let keys = public.to_verify_keys().map_err(|_| ProofError::Bad)?;
     let policy = Policy::strongest();
     let set = SigSet::from_bytes(&proof.signature, &policy.limits).map_err(|_| ProofError::Bad)?;
-    if set.suite != public.suite() {
+    if set.suite != keys.suite {
         return Err(ProofError::Bad);
     }
     let body = strong_body(account, subject, &proof.challenge);
-    match sig::verify(&policy, &keys, purpose.domain().as_str(), &body, &set) {
+    match sig::verify(&policy, keys, purpose.domain().as_str(), &body, &set) {
         Verdict::Verified(_) => Ok(()),
         Verdict::Unverified(_) => Err(ProofError::Bad),
     }

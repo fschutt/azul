@@ -321,6 +321,20 @@ pub enum VerifyAt {
 pub trait DeviceDirectory {
     /// The signing key of `device` at `at`.
     fn verify_key(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKey, DirectoryError>;
+
+    /// The signing bundle of suite 3 of `device` at `at` (`VerifyKeys::to_bytes`, 2,624 bytes: the
+    /// Ed25519 key of [`DeviceDirectory::verify_key`] and the ML-DSA-87 key), when the device has one.
+    /// A device that has one signs with a signature set of suite 3 and with nothing else, so the
+    /// directory is where a signature is held to the strongest suite of its key. The answer is `None`
+    /// for a device with an Ed25519 key only, and that is the answer of a directory that does not know
+    /// bundles. The errors are those of `verify_key`.
+    fn strong_key(
+        &self,
+        _device: &DeviceId,
+        _at: VerifyAt,
+    ) -> Result<Option<Vec<u8>>, DirectoryError> {
+        Ok(None)
+    }
 }
 
 /// Verifies `sig` over `msg` under `domain` with the key the directory names for `device` at `at`.

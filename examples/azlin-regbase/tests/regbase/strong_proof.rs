@@ -3,11 +3,12 @@
 
 use azlin_regbase::{
     sign_strong_key_proof, verify_strong_key_proof, AccountId, Challenge, DeviceId, KeyProof,
-    ProofError, ProofPurpose, SigPub, StrongKeyProof,
+    ProofError, ProofPurpose, StrongColumns, StrongKeyProof,
 };
+use azul_crypto::kem::kem_keygen;
 use azul_crypto::registry::{SUITE_ROOT_1024, SUITE_STRONG_1024};
 use azul_crypto::rng::testing::SeqRng;
-use azul_crypto::sig::{sig_keygen, sigset_len, SigSet, SigningKeys};
+use azul_crypto::sig::{sig_keygen, sigset_len, SigSet, SigningKeys, VerifyKeys};
 use azul_crypto::{RngError, SuiteId};
 
 fn stream(seed: u8) -> SeqRng {
@@ -26,12 +27,15 @@ fn challenge(n: u8) -> Challenge {
     Challenge::from_bytes([n; 16])
 }
 
-/// A device: its signing keys and its `sig_pub` column.
-fn device(seed: u8) -> (SigningKeys, SigPub) {
+/// A device: its signing keys and the keys its `sig_pub` column gives, read back from the bytes
+/// of the column as a registry reads them.
+fn device(seed: u8) -> (SigningKeys, VerifyKeys) {
     let (verify, keys) = sig_keygen(SUITE_STRONG_1024, &mut stream(seed)).unwrap();
+    let column = verify.to_bytes();
+    assert_eq!(column.len(), 2624);
     (
         keys,
-        SigPub::new(SUITE_STRONG_1024, verify.to_bytes()).unwrap(),
+        VerifyKeys::from_bytes(SUITE_STRONG_1024, &column).unwrap(),
     )
 }
 
@@ -49,7 +53,7 @@ fn proof_for(purpose: ProofPurpose, keys: &SigningKeys) -> StrongKeyProof {
 
 fn verify(
     purpose: ProofPurpose,
-    public: &SigPub,
+    public: &VerifyKeys,
     proof: &StrongKeyProof,
 ) -> Result<(), ProofError> {
     verify_strong_key_proof(purpose, &account(1), &subject(2), public, proof)
@@ -205,4 +209,20 @@ fn crypto_40_no_randomness_is_no_proof_and_debug_prints_the_length_only() {
     assert!(text.contains("len 4765"), "{text}");
     assert!(text.len() < 100, "{text}");
     assert_eq!(verify(ProofPurpose::Refresh, &public, &proof), Ok(()));
+}
+
+#[test]
+fn crypto_40_the_keys_of_a_proof_come_from_the_sig_pub_column_of_a_row() {
+    // The row as a registry stores it: both bundles under the suite (4,291 bytes). The keys that
+    // check a proof are read back from the `sig_pub` column.
+    let (verify_keys, keys) = sig_keygen(SUITE_STRONG_1024, &mut stream(7)).unwrap();
+    let (kem_public, _) = kem_keygen(SUITE_STRONG_1024, &mut stream(8)).unwrap();
+    let stored =
+        StrongColumns::new(SUITE_STRONG_1024, kem_public.bytes, verify_keys.to_bytes()).unwrap();
+    let row = StrongColumns::from_bytes(&stored.to_bytes()).unwrap();
+    assert_eq!(row.to_bytes().len(), 4291);
+    let from_row = VerifyKeys::from_bytes(row.suite(), row.sig_pub()).unwrap();
+    assert_eq!(from_row, verify_keys);
+    let proof = proof_for(ProofPurpose::EnrollFinish, &keys);
+    assert_eq!(verify(ProofPurpose::EnrollFinish, &from_row, &proof), Ok(()));
 }
