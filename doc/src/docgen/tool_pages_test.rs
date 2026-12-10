@@ -538,62 +538,36 @@ fn every_link_of_the_server_tools_points_at_a_page_the_build_writes() {
 }
 
 #[test]
-fn the_hero_of_the_storage_ci_and_pages_pages_has_one_line_with_the_link_of_their_tool_and_no_other_page_has_one() {
-    let line = |href: &str, name: &str| format!("<p class=\"hero-tool\">Server tool: <a href=\"{href}\">{name}</a></p>\n");
-    for (product, href, name) in [("ci", "/ci/ctl", "AzCI"), ("pages", "/pages/proxy", "AzPageProxy"), ("storage", "/storage/ctl", "AzCtl")] {
-        assert_eq!(hero_line_html(product), line(href, name), "{product}");
-    }
-    assert!(hero_line_html("workspace").is_empty(), "azdrive is no menu tool");
-    assert!(hero_line_html("ui").is_empty());
+fn no_page_has_a_line_about_a_server_tool_under_its_title() {
     let all = product_page::pages(&SiteMap::embedded());
-    let hero = |html: &str| {
-        let from = html.find("<section class=\"hero\"").unwrap();
-        let rest = &html[from..];
-        rest[..rest.find("</section>").unwrap()].to_string()
-    };
-    for (page, href, name, button) in [
-        ("ci", "/ci/ctl", "AzCI", "Download AzCI"),
-        ("pages", "/pages/proxy", "AzPageProxy", "Download AzPageProxy"),
-    ] {
-        let html = &all.iter().find(|(p, _)| p == page).unwrap_or_else(|| panic!("{page}")).1;
-        let top = hero(html);
-        assert_eq!(top.matches("hero-tool").count(), 1, "{page}");
-        assert!(top.contains(&line(href, name)), "{page}: {top}");
-        assert!(top.contains(&format!(">{button}</a>")), "{page}: the button stays");
-        assert!(top.find("app-actions").unwrap() < top.find("hero-tool").unwrap(), "{page}: the line is under the buttons");
-        assert!(top.find("hero-subtitle").unwrap() < top.find("app-actions").unwrap(), "{page}: the text is above the buttons");
-    }
-    for (page, html) in &all {
-        // the page of the Storage Server is written by `storage_pages`, which has its own test below
-        if !["ci", "pages", "storage"].contains(&page.as_str()) {
-            assert!(!hero(html).contains("hero-tool"), "{page}");
-        }
-    }
     let content = server::Content::parse(&server::content_text()).unwrap();
     let storage = crate::docgen::storage_pages::server_page(map().product("storage").unwrap(), &content, "/storage/releases");
-    let top = hero(&storage);
-    assert!(top.contains(&line("/storage/ctl", "AzCtl")), "{top}");
-    assert!(top.contains(">Download AzCtl</a>"), "the button stays");
-    assert!(top.find("btn-primary").unwrap() < top.find("hero-tool").unwrap(), "the line is under the buttons");
+    let mut pages: Vec<(String, String)> = all;
+    pages.push(("storage".to_string(), storage));
+    for (page, html) in &pages {
+        let from = html.find("<section class=\"hero\"").unwrap_or_else(|| panic!("{page}: no top band"));
+        let rest = &html[from..];
+        let top = &rest[..rest.find("</section>").unwrap()];
+        assert!(!top.contains("hero-tool") && !top.contains("Server tool"), "{page}: {top}");
+    }
     let css = include_str!("../../templates/flora.css");
-    assert!(css.contains(".hero .hero-tool {"));
+    assert!(!css.contains(".hero-tool"), "the rule of the line is gone");
 }
 
 #[test]
 fn the_words_of_the_menus_are_checked_and_a_product_has_at_most_one_tool_in_them() {
-    let menu = |title: &str, line: &str| format!("[menu]\ntitle = \"{title}\"\nline = \"{line}\"\n");
+    let menu = |title: &str| format!("[menu]\ntitle = \"{title}\"\n");
     let listed = MINIMAL.replace("source = \"none\"", "source = \"none\"\nmenu = true");
-    let ok = format!("{}{listed}", menu("Server tools", "Server tool"));
+    let ok = format!("{}{listed}", menu("Server tools"));
     assert!(broken(&ok).is_empty(), "{:?}", broken(&ok));
     let has = |text: String, words: &str| {
         let problems = broken(&text);
         assert!(problems.iter().any(|p| p.contains(words)), "{words}: {problems:?}");
     };
-    has(format!("{}{listed}", menu("The tools of the server side", "Server tool")), "the title is one to three words");
-    has(format!("{}{listed}", menu("Server tools", "")), "the line is one to three words");
+    has(format!("{}{listed}", menu("The tools of the server side")), "the title is one to three words");
     has(listed.clone(), "the title is one to three words");
     let twice = listed.clone() + &listed.replace("/ci/more", "/ci/other").replace("Thing", "Other");
-    has(format!("{}{twice}", menu("Server tools", "Server tool")), "has another tool in the menus");
+    has(format!("{}{twice}", menu("Server tools")), "has another tool in the menus");
     // a file with no tool in the menus needs no words
     assert!(broken(MINIMAL).is_empty());
 }

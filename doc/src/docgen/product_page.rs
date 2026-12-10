@@ -708,14 +708,12 @@ pub fn page_html_with_hero_media(
     } else {
         String::new()
     };
-    // The buttons, then one line with the server tool of the product when it has one.
-    let actions = format!("{}{}", buttons_html(buttons), super::tool_pages::hero_line_html(&product.id));
     let main = format!(
         "{}{under_the_band}{blocks}{script}{closing}",
         top_html_with_media(
             heading_of(&product.name, headline),
             intro,
-            &actions,
+            &buttons_html(buttons),
             "",
             &hero_picture_slot(&product.id)
         ),

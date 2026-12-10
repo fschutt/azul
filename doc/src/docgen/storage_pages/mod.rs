@@ -237,11 +237,10 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
         "ISO Releases",
         releases_path,
     );
-    let actions = format!("{buttons}{}", super::tool_pages::hero_line_html(&product.id));
     product_page::top_html_with_media(
         product_page::heading_of(&product.name, product_page::headline_of(&product.id).as_deref()),
         Some(&content.hero.text),
-        &actions,
+        &buttons,
         "",
         &product_page::hero_picture_slot(&product.id),
     )

@@ -5,7 +5,7 @@
 //! `doc/tool_pages.toml`. The pages are not in the sitemap and they carry `noindex`. The page of the
 //! product has a button that leads here (`[[page.button]]` in `doc/product_pages.toml`, labelled
 //! `Download <name>`). The tools with `menu = true` are also the group "Server tools" of the flyovers,
-//! the drawer and the footer, and one line under the title of the page of their product.
+//! the drawer and the footer.
 //!
 //! The boxes show the real files. The address of a file comes from one function,
 //! [`downloads::release_asset_url`], so the day the downloads go through another host, one place changes.
@@ -110,7 +110,7 @@ pub struct Tool {
     /// Markdown: where the tool fits, with a link to the page of its product.
     pub fits: String,
     /// True for a server tool the menus link: the group "Server tools" of the flyovers, the drawer and
-    /// the footer, and the line under the title of the page of its product. One tool for each product.
+    /// the footer. One tool for each product.
     #[serde(default)]
     pub menu: bool,
 }
@@ -121,8 +121,6 @@ pub struct Tool {
 pub struct MenuWords {
     /// The title of the group, in the flyovers, the drawer and the footer.
     pub title: String,
-    /// The words before the link under the title of the page of a product.
-    pub line: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,21 +175,6 @@ pub fn footer_html() -> String {
         title = esc(&tools.title),
         links = links_html(&tools),
     )
-}
-
-/// The line under the title of the page of a product that has a server tool: `Server tool: AzCI`,
-/// with the name as the link. Empty for a product with no tool in the menus.
-pub fn hero_line_html(product: &str) -> String {
-    let content = read();
-    match content.tools.iter().find(|t| t.menu && t.product == product) {
-        Some(tool) => format!(
-            "<p class=\"hero-tool\">{}: <a href=\"{}\">{}</a></p>\n",
-            esc(&content.menu.line),
-            esc(&tool.path),
-            esc(&tool.name)
-        ),
-        None => String::new(),
-    }
 }
 
 /// The tools of the data file (in live mode, the file of the checkout). A test keeps it valid.
@@ -332,16 +315,14 @@ pub fn validate_menu(menu: &MenuWords, tools: &[Tool]) -> Vec<String> {
     if listed.is_empty() {
         return problems;
     }
-    for (what, text) in [("title", &menu.title), ("line", &menu.line)] {
-        if text.trim().is_empty() || text.split_whitespace().count() > 3 {
-            problems.push(format!("[menu] the {what} is one to three words"));
-        }
+    if menu.title.trim().is_empty() || menu.title.split_whitespace().count() > 3 {
+        problems.push("[menu] the title is one to three words".to_string());
     }
     let mut products: Vec<&str> = Vec::new();
     for tool in listed {
         if products.contains(&tool.product.as_str()) {
             problems.push(format!(
-                "the tool `{}`: the product `{}` has another tool in the menus; the line under its title holds one",
+                "the tool `{}`: the product `{}` has another tool in the menus; a product has one",
                 tool.name, tool.product
             ));
         }

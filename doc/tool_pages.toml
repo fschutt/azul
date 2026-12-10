@@ -19,11 +19,9 @@
 # dates and nothing about what is planned.
 
 # THE MENUS. A tool with `menu = true` is linked in the group `title` of every flyover, of the drawer and of the
-# footer, and under the title of the page of its product (`line`, then the name as a link). A product has at most
-# one such tool. The words are plain: the group names the tools, the line says what the link is.
+# footer. A product has at most one such tool.
 [menu]
 title = "Server tools"
-line = "Server tool"
 
 [[tool]]
 path = "/storage/ctl"
