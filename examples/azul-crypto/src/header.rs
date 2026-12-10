@@ -25,7 +25,8 @@ use crate::ids::{KeyId, SuiteId, KEY_ID_BYTES};
 pub const MAGIC: [u8; 3] = *b"AZX";
 /// The size of the binary header in bytes.
 pub const HEADER_BYTES: usize = 24;
-/// A record with no cryptographic protection: nothing in it is secret.
+/// A record that this crate does not seal. A file with no secret in it is plain. So is a text that
+/// the key store of the operating system holds: the store protects it, not a suite.
 pub const SUITE_PLAIN: SuiteId = SuiteId(0);
 /// The id of a record that is under no key: sixteen zero bytes, as thirty-two hex digits.
 pub static NO_KEY_HEX: &str = "00000000000000000000000000000000";

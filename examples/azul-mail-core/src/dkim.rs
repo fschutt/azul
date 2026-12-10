@@ -26,8 +26,11 @@ use crate::account::Secret;
 /// key gets a new selector and the old record can stay until no mail signed with it is in
 /// flight any more).
 pub const SELECTOR_PREFIX: &str = "azmail";
-/// The bits of a generated key (RFC 8301: at least 1024, 2048 recommended; 4096 does not fit
-/// every DNS provider's TXT field). micromail's generator makes this size.
+/// The bits of a generated key. DKIM is RSA (RFC 6376), which is weaker than suite 3. The peer that
+/// fixes the size is the verifier: RFC 6376 section 3.3.3 says a verifier MUST read keys of 512
+/// to 2048 bits and MAY read larger ones. RFC 8301 asks for at least 1024 and recommends 2048. A
+/// 4096-bit key also does not fit every DNS provider's TXT field. micromail's generator makes
+/// this size.
 pub const KEY_BITS: usize = 2048;
 /// DNS type TXT.
 const DNS_TYPE_TXT: u16 = 16;

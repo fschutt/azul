@@ -7,10 +7,13 @@
 //! one byte of flags. The JSON files of the Workspace carry the same fields as the first members
 //! of the object ([`Header`] serialised).
 //!
-//! The suite `0` ([`SUITE_PLAIN`]) is the one suite this crate writes: the record is plain text
-//! and no secret is in it. A record under any other suite is read only when the caller lists the
-//! suite in its accepted list ([`Header::accepted`]); an unknown suite is an error with its
-//! number, never skipped and never taken for another one.
+//! The suite `0` ([`SUITE_PLAIN`]) is the one suite this crate writes: the record is plain text.
+//! It is either a file with no secret in it, or a text that the key store of the operating system
+//! holds (a saved key, a refresh token). The store protects that text, not a suite.
+//!
+//! A record under any other suite is read only when the caller lists the suite in its accepted
+//! list ([`Header::accepted`]). An unknown suite is an error with its number, never skipped and
+//! never taken for another one.
 //!
 //! The binary layout, the kinds and the order of the checks are `azul_crypto::header`. This module
 //! keeps the form of the JSON files and says the refusals in the words of the app.
@@ -25,7 +28,7 @@ use crate::words::{Outcome, Words};
 
 pub use azul_crypto::header::{Kind, HEADER_BYTES, MAGIC, NO_KEY_HEX as NO_KEY};
 
-/// A record with no cryptographic protection: nothing in it is secret.
+/// A record that this crate does not seal: a file with no secret, or a text of the key store.
 pub const SUITE_PLAIN: u16 = azul_crypto::header::SUITE_PLAIN.0;
 
 /// The words of the app for a refusal of `azul-crypto`. `magic` is what the record said.

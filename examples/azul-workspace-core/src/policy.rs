@@ -19,6 +19,10 @@ pub use azul_crypto::policy::{PeerRule, MAX_NAME_BYTES, MAX_REASON_BYTES, RULE_S
 
 /// The key exchanges the client offers, the strongest first. `sntrup761x25519-sha512@openssh.com`
 /// is the name OpenSSH 8.5 to 9.8 gives the exchange that 9.9 calls `sntrup761x25519-sha512`.
+///
+/// These are weaker than suite 3: ML-KEM-768 or sntrup761 with X25519. The peer that fixes it is the
+/// SSH server. OpenSSH offers only these two hybrid exchanges. A server that offers neither is
+/// refused unless the user sets a rule.
 pub static STRONG_KEX: [&str; 3] = ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"];
 
 /// Whether `kex` is one of [`STRONG_KEX`].
