@@ -66,7 +66,7 @@ pub struct GroupApp {
 /// slug of its page under `/apps`.
 ///
 /// The app that holds the suite together is one entry with `suite = true`. It has no card: it has a
-/// section of its own on the front page above the cards, the entry Workspace in The suite and its place first
+/// section of its own on the front page above the cards, the entry Workspace in the group Suite and its place first
 /// in the list of apps. Its name, address, words, picture and downloads all follow this entry.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

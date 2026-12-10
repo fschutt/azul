@@ -22,7 +22,7 @@ status = "beta"
 beta = true
 
 [[product.group]]
-title = "The suite"
+title = "Suite"
 
 [[product.group.page]]
 id = "workspace"
