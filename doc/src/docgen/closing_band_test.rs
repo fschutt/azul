@@ -276,3 +276,40 @@ fn the_css_has_the_rules_of_the_picture_and_it_stays_on_a_phone() {
     let ui = include_str!("../../templates/ui-landing.css");
     assert!(ui.contains(".ui-hero-side .hero-devices {"), "/ui puts the picture in the right column");
 }
+
+#[test]
+fn the_shell_of_a_product_page_ends_its_main_part_with_the_marker_before_the_footer() {
+    for product in ["ci", "pages", "sdk", "storage"] {
+        let html = crate::docgen::product_page::shell("Title - Azlin", "blue", product, "<p>Blocks.</p>");
+        let at = html.find(&marker(product)).unwrap_or_else(|| panic!("{product}: no marker"));
+        assert_eq!(html.matches(MARKER_START).count(), 1, "{product}");
+        let main_end = html[..at].rfind("<p>Blocks.</p>").expect("the blocks come before the marker");
+        assert!(main_end < at);
+        assert_eq!(html[main_end..at].trim_end(), "<p>Blocks.</p>", "{product}: nothing between the blocks and the marker");
+        let footer = html.find("<footer").expect("the footer");
+        assert!(at < footer, "{product}: the marker is above the footer");
+    }
+}
+
+#[test]
+fn the_shell_of_a_page_that_is_no_front_page_of_a_product_has_no_marker() {
+    for id in ["app-drive", "workspace-apps", "workspace-faq", "storage-docs", "sdk-docs", "storage-releases"] {
+        let html = crate::docgen::product_page::shell("Title - Azlin", "blue", id, "<p>Blocks.</p>");
+        assert!(!html.contains(MARKER_START), "{id}");
+    }
+}
+
+#[test]
+fn the_two_templates_that_are_no_product_pages_carry_the_markers_of_their_product() {
+    let front = include_str!("../../templates/azlin-index.template.html");
+    assert!(front.contains(&hero_devices::marker("workspace")), "the front page has no place for its picture");
+    assert!(front.contains(&marker("workspace")), "the front page has no closing band");
+    assert!(front.find(&marker("workspace")).unwrap() < front.find("</main>").unwrap());
+    assert!(front.find(&hero_devices::marker("workspace")).unwrap() < front.find("</section>").unwrap(), "the picture is in the top band");
+    let ui = include_str!("../../templates/index.template.html");
+    assert!(ui.contains(&hero_devices::marker("ui")) && ui.contains(&marker("ui")));
+    assert!(ui.find(&marker("ui")).unwrap() < ui.find("</main>").unwrap());
+    let hero_end = ui.find("</section>").unwrap();
+    assert!(ui.find(&hero_devices::marker("ui")).unwrap() < hero_end, "the picture is in the top band of /ui");
+    assert!(ui.find("ui-hero-side").unwrap() < ui.find(&hero_devices::marker("ui")).unwrap(), "the picture of /ui is in its right column");
+}
