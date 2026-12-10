@@ -103,7 +103,6 @@ pub fn sdk_features(snippets: &Snippets, examples: &[Example], tabs: &str) -> Ve
         .map(|b| Feature {
             name: b.name,
             text: b.text,
-            status: None,
             image: None,
             code: b.code,
             ..Feature::default()

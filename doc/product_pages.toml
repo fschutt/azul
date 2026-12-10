@@ -4,10 +4,13 @@
 #
 # A feature may also carry a compact list (`items`, at most 8 lines of at most 14 words), a flag of one
 # or two words beside its heading (`flag`, for example Preliminary), a picture (`image`: `src`, `alt`,
-# `width`, `height`), code (`code`: HTML that is already rendered), a diagram (`diagram`: see doc/src/docgen/diagram.rs) or a
-# printed terminal session (`terminal`: a line that starts with "$ " is a command, the others are output). A block
-# with one of them stands in two columns, as the blocks of /sdk do. A page may have an `intro`: what the
-# product is, and an optional `hero_terminal` or `hero_diagram` beside the headline in the hero band.
+# `width`, `height`), code (`code`: HTML that is already rendered) or a printed terminal session
+# (`terminal`: a line that starts with "$ " is a command, the others are its output; each command
+# gets a panel of its own). A block with one of them stands in two columns, as the blocks of /sdk do.
+# A feature has no `status` key: the pages show no "planned" label, and the beta bar at the top says
+# that the product is not shipped. A page may have an `intro`: what the product is, and an optional
+# `hero_terminal` or `hero_diagram` beside the title in the hero band. The title in the band is the
+# headline of the page (doc/page_headlines.toml), and the product name when it has none.
 # Information from the planning may be public. Keep out code, keys, secrets, host names and internal names.
 
 [[page]]
@@ -146,37 +149,6 @@ items = [
 name = "Instant share links or your own custom domain"
 text = "Share an encrypted link where the decryption key stays in the URL fragment and storage servers see only ciphertext. For public HTTPS and custom domains, AzWorkspace configures AzPageProxy VMs to sync the public link and serve the internet."
 
-[page.feature.diagram]
-alt = "Two chains side by side. Encrypted link: a visitor opens the share link, and the browser decrypts the page with the key in the URL fragment. Custom domain: a visitor opens your domain over HTTPS, and AzPageProxy on your VM syncs, caches and serves the site."
-
-[[page.feature.diagram.column]]
-title = "Encrypted link"
-[[page.feature.diagram.column.box]]
-label = "Share link"
-note = "key stays in URL fragment"
-
-[[page.feature.diagram.column.box]]
-label = "Browser loader"
-note = "decrypts locally on device"
-
-[[page.feature.diagram.column.box]]
-label = "Storage ring"
-note = "sees ciphertext only"
-
-[[page.feature.diagram.column]]
-title = "Custom domain"
-[[page.feature.diagram.column.box]]
-label = "Your domain"
-note = "copy DNS lines"
-
-[[page.feature.diagram.column.box]]
-label = "AzPageProxy VM"
-note = "syncs link, caches, HTTPS"
-
-[[page.feature.diagram.column.box]]
-label = "Storage ring"
-note = "sees ciphertext only"
-
 [[page.feature]]
 name = "Previews, passwords and team access"
 text = "Turn any build into a time-limited branch preview that expires automatically, or gate a page behind a password. Restrict internal tools and runbooks to signed-in workspace members without running an auth server."
@@ -194,26 +166,3 @@ items = [
   "Pages run sandboxed with network access off by default",
   "API keys stay on one host device that processes queued requests",
 ]
-
-[page.feature.diagram]
-alt = "Two chains side by side. Visitor device: the visitor runs the page inside a local sandbox and appends a request to the space log. Host device: one designated device holds the secret API key, runs the request and writes the result back."
-
-[[page.feature.diagram.column]]
-title = "Visitor device"
-[[page.feature.diagram.column.box]]
-label = "Sandboxed page"
-note = "no secrets or raw network"
-
-[[page.feature.diagram.column.box]]
-label = "Ordered space log"
-note = "appends synced request"
-
-[[page.feature.diagram.column]]
-title = "Host device"
-[[page.feature.diagram.column.box]]
-label = "Holds API key"
-note = "never synced to visitors"
-
-[[page.feature.diagram.column.box]]
-label = "Processes request"
-note = "writes result back to log"

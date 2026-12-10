@@ -196,7 +196,6 @@ fn the_sdk_page_shows_its_blocks_above_the_use_cases() {
     let about = vec![Feature {
         name: "What the Sync SDK is".to_string(),
         text: "It adds backup and sync to your own app.".to_string(),
-        status: Some("planned".to_string()),
         image: None,
         code: None,
         ..Feature::default()
@@ -205,7 +204,7 @@ fn the_sdk_page_shows_its_blocks_above_the_use_cases() {
     let first = html.find("What the Sync SDK is").unwrap();
     let cases = first_use_case_at(&html);
     assert!(first < cases, "the blocks of the page come before the use cases");
-    assert_eq!(html.matches("Status: planned").count(), 1, "only the block of the data file has the label");
+    assert!(!html.contains("Status: planned") && !html.contains("pf-status"), "a block has no label");
 }
 
 #[test]
@@ -398,7 +397,7 @@ fn the_sdk_page_is_short_has_a_docs_button_and_says_no_status() {
     let pages = extend(Vec::new(), &map, &installation()).unwrap();
     let sdk = &pages.iter().find(|(p, _)| p == "sdk").unwrap().1;
     assert!(sdk.contains("<a class=\"btn btn-primary\" href=\"/sdk/docs\">Documentation</a>"), "{sdk}");
-    // The label of a block is a span with the words "Status: planned". The words alone are not checked:
+    // The label of a block was a span with the words "Status: planned". The words alone are not checked:
     // the Pascal example has a variable `Status: TAzSyncStatus`.
     assert!(!sdk.contains("<span class=\"pf-status\"") && !sdk.contains("<span class=\"pf-flag\""));
     assert!(!sdk.contains("Status: planned"));

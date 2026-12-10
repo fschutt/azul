@@ -1,8 +1,8 @@
 //! The pages of the products that are not shipped: a title, and one block for each feature.
 //!
 //! The text is in `doc/product_pages.toml`. A feature has a name and one or two short sentences. It may carry a
-//! label (`status = "planned"` shows "Status: planned"), a picture, code, a diagram or a terminal session. The label comes off
-//! when the feature ships.
+//! picture, code or a terminal session. The pages show no "planned" label: the beta bar at the top of a
+//! page says that the product is not shipped, and a `status` key in the data file is refused.
 //!
 //! [`feature_blocks_html`] and [`page_html`] take the features as a list, so a page can be fed
 //! from another data file. The pages take the colors of their product through `<html
@@ -10,7 +10,6 @@
 
 use serde_derive::Deserialize;
 
-use super::diagram::{self, Diagram};
 use super::example_block;
 use super::orb;
 use super::site_map::{Product, SiteMap};
@@ -27,9 +26,6 @@ pub static LANDING_CSS_LINK: &str = "<link rel=\"stylesheet\" href=\"/ui-landing
 
 /// The features of the pages, compiled into the binary.
 static EMBEDDED: &str = include_str!("../../product_pages.toml");
-
-/// The statuses a feature may carry.
-pub static STATUSES: &[&str] = &["planned"];
 
 /// Built-in right-column hero architecture diagrams.
 pub static HERO_DIAGRAMS: &[&str] = &["sharedot_mesh"];
@@ -64,22 +60,15 @@ pub struct Feature {
     /// most [`ITEM_WORDS_MAX`] words.
     #[serde(default)]
     pub items: Vec<String>,
-    /// One or two words in the style of the status label, beside the heading, for example
+    /// One or two words in the style of a small label, beside the heading, for example
     /// `Preliminary`.
     #[serde(default)]
     pub flag: Option<String>,
-    /// `planned` shows the label "Status: planned". A feature that has shipped has none.
-    #[serde(default)]
-    pub status: Option<String>,
     #[serde(default)]
     pub image: Option<Image>,
     /// Code that is already rendered as HTML.
     #[serde(default)]
     pub code: Option<String>,
-    /// A diagram for the right column, drawn as inline SVG in the colors of the product, where
-    /// other pages show code.
-    #[serde(default)]
-    pub diagram: Option<Diagram>,
     /// A printed terminal session for the right column: a line that starts with `$ ` is a command,
     /// every other line is output. The page says whether the program exists, so a session for a
     /// product that is planned carries the beta bar of the page and no label of its own.
@@ -164,8 +153,9 @@ pub fn parse(text: &str) -> Result<Vec<PageData>, Vec<String>> {
     }
 }
 
-/// The keys that the data of the pages does not have: `headline` of a page (the headlines have a file
-/// of their own). It is refused with a message that says what to do, and not as an unknown key.
+/// The keys that the data of the pages no longer has: `status` of a feature (the pages show no
+/// "planned" label any more) and `headline` of a page (the headlines have a file of their own).
+/// They are refused with a message that says what to do, and not as unknown keys.
 fn refused_keys(text: &str) -> Vec<String> {
     let Ok(value) = toml::from_str::<toml::Value>(text) else {
         return Vec::new();
@@ -179,6 +169,17 @@ fn refused_keys(text: &str) -> Vec<String> {
                 "the page of `{product}` has a `headline` key. The headlines are in doc/page_headlines.toml. \
                  Remove the line."
             ));
+        }
+        let features = page.get("feature").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+        for feature in &features {
+            if feature.get("status").is_some() {
+                let name = feature.get("name").and_then(|n| n.as_str()).unwrap_or("?");
+                out.push(format!(
+                    "the page of `{product}`: `{name}` has a `status` key. The pages show no \"planned\" \
+                     label, because the beta bar at the top says that the product is not shipped. \
+                     Remove the line."
+                ));
+            }
         }
     }
     out
@@ -352,14 +353,8 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
                     "{what}: `{name}` must be one or two sentences of at most {TEXT_WORDS_MAX} words"
                 ));
             }
-            let shown = [feature.code.is_some(), feature.diagram.is_some(), !feature.terminal.is_empty()];
-            if shown.iter().filter(|s| **s).count() > 1 {
-                problems.push(format!("{what}: `{name}` has one of code, diagram and terminal"));
-            }
-            if let Some(d) = &feature.diagram {
-                for problem in diagram::validate(d) {
-                    problems.push(format!("{what}: the diagram of `{name}`: {problem}"));
-                }
+            if feature.code.is_some() && !feature.terminal.is_empty() {
+                problems.push(format!("{what}: `{name}` has one of code and terminal"));
             }
             if !feature.terminal.is_empty() {
                 if feature.terminal.len() > TERMINAL_LINES_MAX
@@ -388,11 +383,6 @@ pub fn validate(pages: &[PageData], map: &SiteMap) -> Vec<String> {
                     problems.push(format!("{what}: the flag of `{name}` is one or two words"));
                 }
             }
-            if let Some(status) = &feature.status {
-                if !STATUSES.contains(&status.as_str()) {
-                    problems.push(format!("{what}: `{name}` has the status `{status}`"));
-                }
-            }
             if let Some(image) = &feature.image {
                 if image.alt.trim().is_empty() || image.width == 0 || image.height == 0 {
                     problems.push(format!(
@@ -419,14 +409,10 @@ fn is_pair(feature: &Feature) -> bool {
     feature.image.is_some() || right_column(feature).is_some()
 }
 
-/// The right column of a block: its code as it is, or its diagram, or the panel of its terminal
-/// session.
+/// The right column of a block: its code as it is, or the panels of its terminal session.
 fn right_column(feature: &Feature) -> Option<String> {
     if let Some(code) = &feature.code {
         return Some(code.clone());
-    }
-    if let Some(d) = &feature.diagram {
-        return Some(diagram::svg_html(d));
     }
     if !feature.terminal.is_empty() {
         return Some(example_block::terminal_column_html(&feature.terminal));
@@ -456,14 +442,6 @@ fn words_html(feature: &Feature) -> String {
     out
 }
 
-fn status_html(feature: &Feature) -> String {
-    feature
-        .status
-        .as_ref()
-        .map(|status| format!("<span class=\"pf-status\">Status: {}</span>\n", esc(status)))
-        .unwrap_or_default()
-}
-
 fn image_html(image: &Image) -> String {
     format!(
         "<img class=\"pf-shot\" src=\"{}\" alt=\"{}\" width=\"{}\" height=\"{}\" loading=\"lazy\">\n",
@@ -475,15 +453,14 @@ fn image_html(image: &Image) -> String {
 }
 
 /// The blocks of a list of features that have words only, as `<li>`s of a list: the name, the
-/// sentence, the list and the status label. A block with a picture or code is not a card of the
+/// sentence and the list. A block with a picture or code is not a card of the
 /// list but a section of its own, see [`feature_sections_html`].
 pub fn feature_blocks_html(features: &[Feature]) -> String {
     let mut out = String::new();
     for feature in features.iter().filter(|f| !is_pair(f)) {
         out.push_str(&format!(
-            "<li class=\"pf\">\n{}{}</li>\n",
-            words_html(feature),
-            status_html(feature)
+            "<li class=\"pf\">\n{}</li>\n",
+            words_html(feature)
         ));
     }
     out
@@ -504,9 +481,8 @@ fn feature_intro_html(feature: &Feature) -> String {
         description.push_str("</ul>\n");
     }
     format!(
-        "<div class=\"feature-intro\">\n<h2 class=\"feature-title\">{name}{flag}</h2>\n<div class=\"description\">\n{description}</div>\n{status}</div>\n",
+        "<div class=\"feature-intro\">\n<h2 class=\"feature-title\">{name}{flag}</h2>\n<div class=\"description\">\n{description}</div>\n</div>\n",
         name = esc(&feature.name),
-        status = status_html(feature),
     )
 }
 
@@ -563,6 +539,13 @@ pub fn feature_sections_html(features: &[Feature], label: &str) -> String {
             feature_blocks_html(features)
         );
     }
+    editorial_sections_html(features)
+}
+
+/// The features of a product page as sections, one under the other: a block with a picture, code or
+/// a terminal session stands in two columns, any other block in one. There is no list of cards, so a
+/// page that has only words keeps the look of the pages that have sessions.
+pub fn editorial_sections_html(features: &[Feature]) -> String {
     let mut out = String::new();
     for feature in features {
         if is_pair(feature) {
@@ -807,7 +790,7 @@ pub fn page_html_with_hero_media(
     hero_diagram: Option<&str>,
     headline: Option<&str>,
 ) -> String {
-    let blocks = feature_sections_html(features, "Features");
+    let blocks = editorial_sections_html(features);
     let media = if !hero_terminal.is_empty() {
         hero_terminal_html(hero_title, hero_terminal)
     } else {

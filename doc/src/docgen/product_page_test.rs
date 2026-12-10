@@ -37,7 +37,6 @@ fn feature(name: &str, text: &str) -> Feature {
     Feature {
         name: name.to_string(),
         text: text.to_string(),
-        status: None,
         image: None,
         code: None,
         ..Feature::default()
@@ -76,7 +75,6 @@ fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
     );
     for f in &data.features {
         assert!(is_pair(f) && !f.terminal.is_empty(), "{}: every /ci block is a 2-column terminal section", f.name);
-        assert!(f.status.is_none(), "{}: no planned label on /ci", f.name);
         let flag = f
             .flag
             .as_ref()
@@ -90,11 +88,10 @@ fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
     assert!(!html.contains("The deploy runs through AzDrive"), "legacy deploy blurb removed");
 }
 #[test]
-fn the_label_is_a_separate_small_element_that_a_feature_can_lose() {
-    let mut f = feature("A", "One sentence.");
-    assert!(!feature_blocks_html(&[f.clone()]).contains("pf-status"));
-    f.status = Some("planned".into());
-    assert!(feature_blocks_html(&[f]).contains("<span class=\"pf-status\">Status: planned</span>"));
+fn a_feature_has_no_planned_label_and_the_stylesheet_has_no_rule_for_one() {
+    let html = feature_blocks_html(&[feature("A", "One sentence.")]);
+    assert!(!html.contains("pf-status") && !html.contains("Status:"), "{html}");
+    assert!(!include_str!("../../templates/flora.css").contains(".pf-status"), "the rule of the label is gone");
 }
 
 /// A page holds a title, the sentences that say what the product is, and its features. No summary,
@@ -314,18 +311,16 @@ fn the_sign_up_takes_sharedot_pages() {
     assert!(line.split('"').nth(1).unwrap().split(',').any(|id| id == "pages"), "{line}");
 }
 
-/// ShareDot Pages mixes important two-column architecture diagrams with words-only editorial
-/// feature sections, with no planned labels and no boxed `.pf` card grids.
+/// ShareDot Pages has one picture, in the hero band. Its features are words under it, as plain
+/// sections one below the other, with no planned label and no boxed `.pf` card grid.
 #[test]
-fn sharedot_pages_uses_selective_diagrams_and_editorial_sections_with_no_planned_label() {
+fn sharedot_pages_has_its_picture_in_the_hero_and_its_features_are_plain_sections() {
     let page = data_of("pages");
     assert!(page.features.len() >= 4);
-    let with_diagram = page.features.iter().filter(|f| f.diagram.is_some()).count();
-    let without_diagram = page.features.iter().filter(|f| f.diagram.is_none()).count();
-    assert!(with_diagram >= 2 && without_diagram >= 2, "diagrams appear selectively on important sections only");
-    for f in &page.features {
-        assert!(f.status.is_none(), "{}: no planned label on /pages", f.name);
-    }
+    assert!(page.features.iter().all(|f| !is_pair(f)), "no feature has a right column");
+    let html = written("pages");
+    assert_eq!(html.matches("<section class=\"feature-section\"").count(), page.features.len());
+    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid: {html}");
 }
 /// The mechanism stays: a product whose pages are all planned is hidden. One line on the page of
 /// ShareDot Pages hides it again. It then has no tab, no flyover, no drawer entry, no page, no
@@ -364,9 +359,21 @@ fn a_page_names_a_product_of_the_site_map() {
 }
 
 #[test]
-fn a_status_must_be_known() {
-    let odd = "[[page.feature]]\nname = \"A\"\ntext = \"One.\"\nstatus = \"soon\"\n";
-    assert!(broken(odd).iter().any(|p| p.contains("status `soon`")));
+fn a_status_key_is_refused_with_a_message_that_says_what_to_do() {
+    for status in ["planned", "soon"] {
+        let odd = format!("[[page.feature]]\nname = \"A\"\ntext = \"One.\"\nstatus = \"{status}\"\n");
+        let problems = broken(&odd);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("`A` has a `status` key") && problems[0].contains("no \"planned\" label") && problems[0].contains("Remove the line"),
+            "{problems:?}"
+        );
+    }
+    // The key is refused whichever page and feature carries it, and the others are not touched.
+    let two = "[[page.feature]]\nname = \"A\"\ntext = \"One.\"\n[[page.feature]]\nname = \"B\"\ntext = \"Two.\"\nstatus = \"planned\"\n";
+    let problems = broken(two);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("`B` has a `status` key") && problems[0].contains("page of `ci`"), "{problems:?}");
 }
 
 #[test]
@@ -440,7 +447,6 @@ fn a_block_may_list_items_under_its_text_and_carry_a_flag_beside_its_heading() {
     let mut f = feature("Prices", "One short sentence.");
     f.flag = Some("Preliminary".into());
     f.items = vec!["First tier: a line".into(), "Second tier: a line".into()];
-    f.status = Some("planned".into());
     let html = feature_blocks_html(&[f]);
     assert!(html.contains("<h2>Prices <span class=\"pf-flag\">Preliminary</span></h2>"), "{html}");
     assert!(
@@ -448,7 +454,7 @@ fn a_block_may_list_items_under_its_text_and_carry_a_flag_beside_its_heading() {
         "{html}"
     );
     let at = |n: &str| html.find(n).unwrap();
-    assert!(at("<p>One short sentence.</p>") < at("pf-items") && at("pf-items") < at("pf-status"), "{html}");
+    assert!(at("<p>One short sentence.</p>") < at("pf-items"), "{html}");
     assert!(!feature_blocks_html(&[feature("A", "B.")]).contains("pf-items"));
 }
 
@@ -508,15 +514,15 @@ fn at(html: &str, needle: &str) -> usize {
 #[test]
 fn a_block_with_a_picture_is_a_section_of_the_example_kind_with_the_picture_in_the_second_column() {
     let mut f = feature("Images", "Every server boots the same image.");
-    f.status = Some("planned".into());
     f.image = Some(picture());
     let html = feature_sections_html(&[f], "Features");
     assert!(html.starts_with("<section class=\"feature-section\" aria-label=\"Images\">\n<div class=\"container\">\n<div class=\"ui-example-grid pf-image-only\">"), "{html}");
     assert!(!html.contains("<li") && !html.contains("pf-list"), "no card of a list: {html}");
-    // The words and the label are in the first column, the picture in the second.
+    // The words are in the first column, the picture in the second.
     let intro = at(&html, "<div class=\"feature-intro\">");
     let image = at(&html, "<div class=\"feature-image\">");
-    assert!(intro < at(&html, "<h2 class=\"feature-title\">Images</h2>") && at(&html, "pf-status") < image, "{html}");
+    assert!(intro < at(&html, "<h2 class=\"feature-title\">Images</h2>") && at(&html, "<h2 class=\"feature-title\">Images</h2>") < image, "{html}");
+    assert!(!html.contains("pf-status"), "no label: {html}");
     assert!(html.contains("<div class=\"feature-image\">\n<div class=\"screenshot-wrapper\">\n<img class=\"pf-shot\" src=\"/shots/a.webp\" alt=\"The window\" width=\"640\" height=\"400\" loading=\"lazy\">\n</div>\n</div>"), "{html}");
     assert!(!html.contains("feature-code"), "{html}");
 }
@@ -568,18 +574,16 @@ fn no_card_of_the_old_two_column_kind_is_left() {
 #[test]
 fn a_block_without_a_picture_and_code_stays_one_plain_block() {
     let mut f = feature("Plain", "Only words.");
-    f.status = Some("planned".into());
     f.items = vec!["One line".into()];
     let html = feature_blocks_html(&[f]);
     assert_eq!(
         html,
-        "<li class=\"pf\">\n<h2>Plain</h2>\n<p>Only words.</p>\n<ul class=\"pf-items\">\n<li>One line</li>\n</ul>\n\
-         <span class=\"pf-status\">Status: planned</span>\n</li>\n"
+        "<li class=\"pf\">\n<h2>Plain</h2>\n<p>Only words.</p>\n<ul class=\"pf-items\">\n<li>One line</li>\n</ul>\n</li>\n"
     );
 }
 
 #[test]
-fn the_page_of_a_two_column_block_links_the_stylesheet_of_ui_and_no_other_page_does() {
+fn a_page_with_features_links_the_stylesheet_of_ui_and_a_page_without_features_does_not() {
     let m = map();
     let product = m.product("storage").unwrap();
     let mut f = feature("With a picture", "Words.");
@@ -587,7 +591,11 @@ fn the_page_of_a_two_column_block_links_the_stylesheet_of_ui_and_no_other_page_d
     let with = page_html(product, &[f]);
     assert_eq!(with.matches("href=\"/ui-landing.css\"").count(), 1, "{with}");
     assert!(at(&with, "href=\"/flora.css\"") < at(&with, "href=\"/ui-landing.css\""), "after flora.css, which it builds on");
-    let without = page_html(product, &[feature("Plain", "Words.")]);
+    // A block of words only is a plain section of the same kind, so it takes its layout from the same
+    // stylesheet. Only a page without features has no use for it.
+    let plain = page_html(product, &[feature("Plain", "Words.")]);
+    assert_eq!(plain.matches("href=\"/ui-landing.css\"").count(), 1, "{plain}");
+    let without = page_html(product, &[]);
     assert!(!without.contains("ui-landing.css"), "{without}");
     assert!(!with.contains("<!-- HEAD -->") && !without.contains("<!-- HEAD -->"), "the marker is always replaced");
 }
@@ -650,7 +658,6 @@ fn the_pages_page_does_not_promise_a_domain_set_up_in_one_click() {
         assert!(!svg.contains(gone), "`{gone}` promised a set-up that no provider offers yet");
     }
     let html = written("pages");
-    assert!(html.contains(">copy DNS lines</text>"), "the custom domain box names the real path");
     assert!(!html.contains("DNS managed in AzWorkspace"));
     let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
     for promise in ["one-click domain", "one click domain", "Domain Connect"] {
@@ -694,7 +701,6 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
     assert_eq!(sessions.len(), data.features.len(), "every /ci block has a terminal session");
     let html = written("ci");
     for f in &sessions {
-        assert!(f.status.is_none(), "{}: an example stands under the beta bar and has no label", f.name);
         assert!(f.terminal[0].starts_with("$ "), "{}", f.name);
         for line in f.terminal.iter().filter_map(|l| l.strip_prefix("$ ")) {
             assert!(
@@ -849,13 +855,13 @@ fn a_session_must_start_with_a_command_and_stay_short_and_a_block_has_one_right_
     f.terminal = vec!["$ azci ls".to_string()];
     f.code = Some("<pre>x</pre>".to_string());
     page.features = vec![f];
-    assert!(validate(&[page], &map).iter().any(|p| p.contains("one of code, diagram and terminal")));
+    assert!(validate(&[page], &map).iter().any(|p| p.contains("one of code and terminal")));
 }
 
-// ---- diagrams on the page of ShareDot Pages ----------------------------------------------------
+// ---- the picture on the page of ShareDot Pages ------------------------------------------------
 
 #[test]
-fn the_page_of_sharedot_pages_shows_hero_mesh_and_selective_diagrams_without_code_blocks() {
+fn the_page_of_sharedot_pages_shows_the_hero_mesh_and_no_diagram_or_code_block_further_down() {
     let html = written("pages");
     let hero = hero_of(&html);
     assert!(hero.contains("class=\"hero-diagram\"") && hero.contains("class=\"pages-hero-svg\""), "{hero}");
@@ -869,36 +875,10 @@ fn the_page_of_sharedot_pages_shows_hero_mesh_and_selective_diagrams_without_cod
     for code in ["<pre", "<code", "code-panel", "install-commands", "copy-btn", "example-code", "data-copy"] {
         assert!(!body.contains(code), "the page has no code block: {code}");
     }
-    let data = data_of("pages");
-    let diagrams = data.features.iter().filter(|f| f.diagram.is_some()).count();
-    assert!(diagrams >= 2 && diagrams < data.features.len(), "selective diagrams only");
-    assert_eq!(html.matches("<svg class=\"dg-svg\"").count(), diagrams);
-    assert_eq!(html.matches("<section class=\"feature-section\"").count(), data.features.len());
-    assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed .pf cards on /pages");
-    assert!(html.contains("<div class=\"feature-code\">\n<svg"), "a diagram takes the right column");
+    assert_eq!(body.matches("<svg").count(), 1, "the hero picture is the only picture on the page");
+    assert!(!html.contains("dg-svg") && !html.contains("<div class=\"feature-code\">"), "no diagram below the hero");
     assert!(!body.contains("navigator.clipboard"), "no script that copies a command");
     assert!(!html.contains("zip of WebAssembly"), "old internal copywriting removed");
-}
-
-#[test]
-fn every_diagram_of_every_page_has_an_alt_text_and_its_words_on_the_page() {
-    let mut seen = 0;
-    for data in embedded() {
-        for f in data.features.iter().filter(|f| f.diagram.is_some()) {
-            let d = f.diagram.as_ref().unwrap();
-            let html = pair_section_html(f);
-            seen += 1;
-            assert!(!d.alt.trim().is_empty(), "{}", f.name);
-            assert!(html.contains(&format!("role=\"img\" aria-label=\"{}\"", esc(&d.alt))), "{}: {html}", f.name);
-            assert!(html.contains("<title>"), "{}", f.name);
-            for column in &d.columns {
-                for b in &column.boxes {
-                    assert!(b.label.split_whitespace().all(|w| html.contains(&esc(w))), "{}: {}", f.name, b.label);
-                }
-            }
-        }
-    }
-    assert!(seen >= 2);
 }
 
 // ---- the headline of a page --------------------------------------------------------------------
@@ -1151,15 +1131,13 @@ fn the_hero_picture_of_sharedot_pages_has_the_orbs_the_flow_and_text_a_phone_can
 }
 
 #[test]
-fn only_the_important_sections_of_pages_have_a_diagram_and_the_hero_has_one_picture() {
+fn the_hero_has_one_picture_and_the_sections_below_it_have_none() {
     let html = written("pages");
     assert_eq!(html.matches("class=\"hero-diagram\"").count(), 1, "one picture in the hero");
     assert_eq!(html.matches("class=\"pages-hero-svg\"").count(), 1);
-    let data = data_of("pages");
-    let with = data.features.iter().filter(|f| f.diagram.is_some()).count();
-    assert!(with >= 1 && with * 2 <= data.features.len(), "diagrams on the important sections only: {with} of {}", data.features.len());
-    // the section that shows the user's own steps has no diagram
-    assert!(data.features.iter().filter(|f| f.name.contains("Publish from a folder")).all(|f| f.diagram.is_none()));
+    let body = &html[html.find("<main").unwrap()..html.find("</main>").unwrap()];
+    let from = body.find("</section>").unwrap();
+    assert!(!body[from..].contains("<svg"), "no picture below the hero band");
 }
 
 #[test]

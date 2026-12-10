@@ -328,7 +328,7 @@ fn the_showcase_blocks_are_features_with_commands_and_a_picture_where_the_block_
             assert!(image.width > 0 && image.height > 0 && !image.alt.is_empty());
             with_picture += 1;
         }
-        assert!(f.status.is_none() && f.flag.is_none() && f.items.is_empty(), "no label, no chip, no list");
+        assert!(f.flag.is_none() && f.items.is_empty(), "no chip, no list");
     }
     assert!(with_picture >= 10 && with_picture < features.len(), "the pictures of AzCtl stay, and some blocks are commands only");
 }
