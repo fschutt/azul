@@ -2337,6 +2337,7 @@ name = "azul-workspace-core"
 version = "0.1.0"
 dependencies = [
  "azlin-metrics",
+ "azlin-secrets",
  "azul-appkit",
  "azul-crypto",
  "azul-directory",

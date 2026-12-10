@@ -13,7 +13,7 @@
 //!
 //! # The tests' keyring (cargo feature `memory-keyring`)
 //!
-//! With the feature every [`AzulKeyring`] - [`azlin_keyring`] builds the Azlin apps' one, and no
+//! With the feature every [`AzulKeyring`] - [`azlin_keyring`] builds the Azlin apps' one, [`azlin_keyring_of`] one of another service, and no
 //! other code builds one - keeps its entries in a map of this process: no call into azul, no
 //! system keychain, no file, no lock folder of the user's, and [`KeyringStore::protection`] says
 //! [`Protection::Memory`]. It is what a TEST build of an app needs: the libazul the tests link is
@@ -123,10 +123,25 @@ pub const MEMORY_KEYRING_MARKER: &str =
 /// held under this process's locks, and the binary holds `MEMORY_KEYRING_MARKER`.
 #[must_use]
 pub fn azlin_keyring(asking: Asking) -> AzulKeyring {
+    keyring_in(KeyringNamespace::azlin_shared(), asking)
+}
+
+/// The keyring of the service `service` (reverse-DNS), built where [`azlin_keyring`] builds the
+/// Azlin apps' one: with the same locks, the same policy and, in a test build, the same map of the
+/// process. For a library that names its own service: the secrets library of AzCI and AzWorkspace
+/// keeps its tokens and keys in `io.azlin.ci`, and both apps must read the same items. A blank
+/// `service` is the app's own namespace.
+#[must_use]
+pub fn azlin_keyring_of(service: &str, asking: Asking) -> AzulKeyring {
+    keyring_in(KeyringNamespace::named(service), asking)
+}
+
+/// The one function that makes a keyring: `new` for a keyring that may ask, `quiet` for one that
+/// never does.
+fn keyring_in(namespace: KeyringNamespace, asking: Asking) -> AzulKeyring {
     // A binary that builds the Azlin keyring in a build with the feature keeps the marker.
     #[cfg(feature = "memory-keyring")]
     backing::keep_marker();
-    let namespace = KeyringNamespace::azlin_shared();
     let keyring = match asking {
         Asking::User => AzulKeyring::new(namespace),
         Asking::Never => AzulKeyring::quiet(namespace),
@@ -403,6 +418,21 @@ mod tests {
         other.delete(entry).unwrap();
         never.delete(entry).unwrap();
         assert_eq!(user.get(entry), Ok(None));
+    }
+
+    #[test]
+    fn a_keyring_of_another_service_shares_its_own_entries_and_is_apart_from_the_azlin_ones() {
+        let entry = "azul-storage/tests/memory-keyring/service";
+        let user = azlin_keyring_of("io.azlin.ci", Asking::User);
+        let never = azlin_keyring_of("io.azlin.ci", Asking::Never);
+        let azlin = azlin_keyring(Asking::User);
+        assert_eq!(user.namespace().as_str(), "io.azlin.ci");
+        assert!(!user.is_quiet() && never.is_quiet());
+        user.set(entry, "kept").unwrap();
+        assert_eq!(never.get(entry).unwrap().as_deref(), Some("kept"));
+        assert_eq!(azlin.get(entry), Ok(None), "the Azlin namespace does not see it");
+        user.delete(entry).unwrap();
+        assert_eq!(never.get(entry), Ok(None));
     }
 
     /// Whether the file at `path` holds `needle` (read in chunks; a needle cut by a chunk's end is

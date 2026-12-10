@@ -55,6 +55,7 @@
 //! | [`groups_directory`] | the people and groups as the company directory the other apps read |
 //! | [`runners`] | the runner machines: what each may do, which secret names it may see, which agents may send it runs, the compute opt-in |
 //! | [`secret_stores`] | the seam to the shared library of secrets: stores, scopes, the secrets in a store, the library's refusals as words, and the question to the person before a value is shown |
+//! | [`secret_stores_library`] | the one adapter from that seam to the library `azlin-secrets`: the keyring of the app as bytes, one lock around the library, a late start, and the library's refusals as the seam's kinds; it holds no rule |
 //! | [`secret_stores_fake`] | the stores in memory for the tests and the sample run, with the same kinds of refusal as the library, and the stand-ins of a build without it |
 //! | [`secrets_flow`] | what the window does with them: connect with the checks of what was typed, the user check before a value, Edit with its conflict, Rotate, and the delete that takes a name away from the runners and puts it back when the library does not delete |
 //! | [`runners_sample`] | a workspace with runners, for the pictures and the tests of the screens |
@@ -134,6 +135,7 @@ pub mod runners;
 pub mod runners_sample;
 pub mod secret_stores;
 pub mod secret_stores_fake;
+pub mod secret_stores_library;
 pub mod secrets_flow;
 pub mod server_files;
 pub mod signer_client;
