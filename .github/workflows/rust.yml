@@ -1244,8 +1244,10 @@ jobs:
           set -o pipefail
           rustup target add wasm32-unknown-unknown
           sh examples/azlin-mail-worker/build-wasm.sh
+          # A failing test fails this step here, through pipefail. The summary below is only a printout: Node writes
+          # `ℹ pass 27` to a terminal and `# pass 27` (TAP) to a pipe, and a grep that finds neither must not fail the step.
           (cd examples/azlin-mail-worker && npm test) 2>&1 | tee azlin-mail-worker-tests.txt
-          grep -E '^ℹ (pass|fail)' azlin-mail-worker-tests.txt
+          grep -E '^(ℹ|#) (pass|fail)' azlin-mail-worker-tests.txt || true
 
       # The Azlin engine's own crates: the wire codec, the chains, the content store, the
       # credentials, the keys, the links, the policy, the team log, the transparency log and the
