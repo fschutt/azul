@@ -176,20 +176,7 @@ pub fn write_site(
     // Animated foam decoration for the landing hero (copied from the
     // erp-site design; that repo ships no hero video, so only the SVG).
     fs::copy(templates_dir.join("foam.svg"), root_dir.join("foam.svg"))?;
-    // Native AzWriter window (the document editor in
-    // examples/azul-writer, KDE Plasma Wayland, cropped to the window)
-    // shown above the foam blob in the marketing hero.
-    // Optional so a missing capture never breaks a deploy.
-    match fs::copy(
-        templates_dir.join("azwriter-hero.png"),
-        root_dir.join("azwriter-hero.png"),
-    ) {
-        Ok(_) => {}
-        Err(e) => eprintln!(
-            "  [WARN] azwriter-hero.png missing, hero shows foam only: {}",
-            e
-        ),
-    }
+    // The hero of the front page is a picture of the run of the screenshots (docgen/hero_devices.rs), no file of the templates.
     // Landing-only stylesheet for the /ui docs index (debug mode links
     // it externally; production inlines it — see get_landing_head_tags).
     fs::copy(

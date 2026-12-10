@@ -222,14 +222,57 @@ fn a_site_is_filled_page_by_page_and_the_lint_finds_a_marker_that_is_left() {
     assert!(left[0].starts_with("x.html still has the marker"), "{left:?}");
 }
 
+/// The block of the rule that opens at the start of `text` (`@media ... { ... }`), from its first brace to the one that closes it.
+fn block_at(text: &str) -> &str {
+    let open = text.find('{').expect("a block opens");
+    let mut depth = 0;
+    for (i, c) in text[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[open..open + i + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("the block is not closed");
+}
+
 #[test]
-fn the_css_has_the_rules_of_the_band_and_of_the_phone() {
+fn the_css_has_the_rules_of_the_band_and_a_phone_rule_that_stacks_the_buttons() {
     let css = include_str!("../../templates/flora.css");
-    assert!(css.contains(".cta-band {"), "flora.css has no rule for the band");
-    assert!(css.contains(".cta-band-actions"), "flora.css has no rule for the buttons of the band");
-    // the buttons stand one under the other and as wide as the phone, on a narrow screen
-    let at = css.rfind(".cta-band-actions").unwrap();
-    let phone = css[..at].rfind("@media (max-width: 600px)").expect("a phone rule before the last rule of the buttons");
-    assert!(css[phone..].contains("flex-direction: column"), "the buttons are stacked on a phone");
-    assert!(css[phone..].contains("width: 100%"), "the buttons are as wide as the phone");
+    let band = css.find(".cta-band {").expect("flora.css has no rule for the band");
+    let rule = block_at(&css[band..]);
+    assert!(rule.contains("var(--fl-band)"), "the band has the colour of the top band: {rule}");
+    assert!(rule.contains("text-align: center"), "{rule}");
+    assert!(!rule.contains("background-image"), "the band has no picture: {rule}");
+    assert!(css.contains(".cta-band-actions {"), "flora.css has no rule for the buttons of the band");
+    // the rule for a phone follows the rules of the band: one under the other, as wide as the screen
+    let phone = css[band..].find("@media (max-width: 600px) {").map(|i| band + i).expect("a rule for a phone after the rules of the band");
+    let block = block_at(&css[phone..]);
+    assert!(block.contains(".cta-band-actions {") && block.contains("flex-direction: column"), "the buttons are stacked on a phone: {block}");
+    assert!(block.contains("width: 100%"), "the buttons are as wide as the phone: {block}");
+    assert!(block.contains(".cta-band h2") && block.contains(".cta-band {"), "the band is lower and its line smaller on a phone: {block}");
+}
+
+#[test]
+fn the_css_has_the_rules_of_the_picture_and_it_stays_on_a_phone() {
+    let css = include_str!("../../templates/flora.css");
+    let picture = css.find(".hero .hero-devices {").expect("flora.css has no rule for the picture of the top band");
+    let rule = block_at(&css[picture..]);
+    assert!(rule.contains("order: 2") && rule.contains("min-width: 0") && rule.contains("max-width"), "{rule}");
+    let image = css.find(".hero-devices-img {").expect("flora.css has no rule for the image");
+    assert!(block_at(&css[image..]).contains("drop-shadow"), "the shadow follows the cut corners");
+    assert!(block_at(&css[image..]).contains("width: 100%"));
+    // a phone: the picture is centred under the words, and nothing hides it at any width
+    let phone = css[picture..].find("@media (max-width: 768px) {").map(|i| picture + i).expect("a rule for a phone after the picture");
+    assert!(block_at(&css[phone..]).contains(".hero .hero-devices"), "{}", block_at(&css[phone..]));
+    for hidden in css.match_indices("hero-devices").map(|(i, _)| block_at(&css[i..]).to_string()) {
+        assert!(!hidden.contains("display: none"), "the picture is hidden: {hidden}");
+    }
+    let ui = include_str!("../../templates/ui-landing.css");
+    assert!(ui.contains(".ui-hero-side .hero-devices {"), "/ui puts the picture in the right column");
 }
