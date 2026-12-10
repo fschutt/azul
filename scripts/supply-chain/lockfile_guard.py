@@ -36,6 +36,10 @@ newer version, another version or another checksum of the same crate falls under
 so a transitive update or a quick rebuild cannot slide in behind an approval. Every other check
 (yanked, cksum, cargo-deny and cargo-audit, cargo-vet, the build-script policy) still applies.
 
+A version whose publish date crates.io did not give (rate limit, outage) is a violation, not a pass:
+the lookup is tried again with a pause, a failed lookup is never cached, and what stays unanswered
+is reported as UNKNOWN-AGE. An unknown age is not an old age.
+
 Cooldown needs one crates.io API request per crate and that API is rate-limited,
 so by default it runs only over versions that CHANGED against a base ref
 (`--changed-only`), which is both the fast path and the interesting one: a
@@ -203,20 +207,45 @@ def fetch_index(names: list[str], cache: Cache, workers: int = 12) -> dict:
     return {n: cache.get(f"idx:{n}") or {} for n in names}
 
 
-def fetch_published(pkgs: list[dict], cache: Cache, delay: float = 0.6) -> dict:
-    """{(name, version): iso8601}. Serialised — the crates.io API is rate
-    limited and a gate that gets itself 429'd is a gate that fails open."""
+def _created_at(name: str, version: str, attempts: int, pause: float) -> tuple[str, bool]:
+    """(date, answered). `answered` is False when crates.io did not give a real answer: rate limit,
+    server error, timeout. A 404 is an answer (the version is not on crates.io) with an empty date."""
+    for n in range(attempts):
+        try:
+            body = _get(f"{API}/{name}/{version}")
+            return json.loads(body)["version"]["created_at"], True
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return "", True
+            if e.code != 429 and e.code < 500:
+                return "", False
+        except Exception:
+            pass
+        if n + 1 < attempts:
+            time.sleep(pause * 2 ** n)
+    return "", False
+
+
+def fetch_published(pkgs: list[dict], cache: Cache, delay: float = 0.6, attempts: int = 4,
+                    pause: float = 2.0, give_up_after: int = 5) -> dict:
+    """{(name, version): iso8601} for the versions crates.io gave a date for. Serialised: the
+    crates.io API is rate limited. A version that is missing from the result got no date, and the
+    caller must treat that as a failure and never as "old enough". A gate that gets itself 429'd
+    and then passes is a gate that fails open.
+
+    A rate limit or a server error is tried again with a growing pause. A failed lookup is not
+    cached. After `give_up_after` lookups in a row without an answer the rest is left unasked, so a
+    dead API ends the run in a minute instead of in an hour."""
     out = {}
+    failed_in_a_row = 0
     for p in pkgs:
         key = f"pub:{p['name']}:{p['version']}"
         hit = cache.get(key)
-        if hit is None:
-            try:
-                body = _get(f"{API}/{p['name']}/{p['version']}")
-                hit = json.loads(body)["version"]["created_at"]
-            except Exception:
-                hit = ""
-            cache.put(key, hit)
+        if not hit and failed_in_a_row < give_up_after:
+            hit, answered = _created_at(p["name"], p["version"], attempts, pause)
+            if hit:
+                cache.put(key, hit)
+            failed_in_a_row = 0 if answered else failed_in_a_row + 1
             time.sleep(delay)
         if hit:
             out[(p["name"], p["version"])] = hit
@@ -391,12 +420,18 @@ def main() -> int:
                                and (p["name"], p["version"]) not in approved_ids], cache)
         now = datetime.now(timezone.utc)
         young = []
+        no_date = []
         skipped = sum(1 for p in scope if p["name"] in exempt)
         for p in scope:
             if p["name"] in exempt or (p["name"], p["version"]) in approved_ids:
                 continue
             iso = pub.get((p["name"], p["version"]))
             if not iso:
+                # No date means the age is unknown. An unknown age is not an old age.
+                no_date.append(p)
+                violations.append({"kind": "UNKNOWN-AGE",
+                                   "crate": f'{p["name"]} {p["version"]}',
+                                   "detail": "crates.io gave no publish date, so the floor could not be checked"})
                 continue
             when = datetime.fromisoformat(iso.replace("Z", "+00:00"))
             age = (now - when).days
@@ -407,6 +442,7 @@ def main() -> int:
                                    "detail": f"published {age}d ago, minimum is {args.min_age_days}d"})
         md.append(f"- **cooldown ({args.min_age_days}d)**: "
                   + (f"❌ {len(young)} version(s) too new" if young
+                     else f"❌ {len(no_date)} version(s) without a publish date" if no_date
                      else f"✅ all {len(pub)} checked versions are at least {args.min_age_days} days old")
                   + (f" ({skipped} first-party crate(s) exempt)" if skipped else "")
                   + (f" ({len(approved_in_scope)} approved version(s) skip the floor: "

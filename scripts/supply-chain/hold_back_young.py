@@ -80,6 +80,11 @@ def young_versions(min_age: int, base_ref: str, exempt: set[str], cache: lg.Cach
     approved = lg.load_approved(lg.APPROVED_FILE)
     scope = [p for p in scope if not lg.is_approved(p, approved)]
     pub = lg.fetch_published(scope, cache)
+    unknown = [f'{p["name"]} {p["version"]}' for p in scope if (p["name"], p["version"]) not in pub]
+    if unknown:
+        raise SystemExit(f"error: crates.io gave no publish date for {len(unknown)} version(s), so the age "
+                         f"cannot be checked: {', '.join(unknown[:8])}{' ...' if len(unknown) > 8 else ''}. "
+                         "Run it again later.")
     now = datetime.now(timezone.utc)
     out = []
     for p in scope:
@@ -127,7 +132,9 @@ def pick_target(name: str, candidates: list[str], in_base: set[tuple[str, str]],
         if (name, cand) in in_base:
             return cand
         d = lg.fetch_published([{"name": name, "version": cand}], cache).get((name, cand))
-        if d and (datetime.now(timezone.utc) - datetime.fromisoformat(d.replace("Z", "+00:00"))).days >= min_age:
+        if not d:
+            raise SystemExit(f"error: crates.io gave no publish date for {name} {cand}. Run it again later.")
+        if (datetime.now(timezone.utc) - datetime.fromisoformat(d.replace("Z", "+00:00"))).days >= min_age:
             return cand
     return None
 
