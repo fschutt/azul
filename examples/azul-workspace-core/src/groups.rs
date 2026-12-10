@@ -13,7 +13,8 @@
 //!   "Everyone" sits in no group and holds none. Every active person who is not a guest is in it,
 //!   with no row saved.
 //! - Membership goes up. A person in a subgroup is also in every group above it. Rows hold only the
-//!   direct memberships.
+//!   direct memberships. One switch of the owner keeps a guest in the groups it was put into: then
+//!   a guest counts for no group above (`Groups::guest_membership_goes_up`).
 //! - Rights go down. An admin or owner of a group acts on that group and all below it. A member of
 //!   a subgroup gets no right in a group above. Owners and admins of the workspace act everywhere.
 //! - A membership may end on a day. From that day it counts as gone.
@@ -197,10 +198,19 @@ pub struct Groups {
     /// The workspace's own rules: what the groups make stricter.
     #[serde(default)]
     pub account_policy: Policy,
+    /// Whether a guest, who was put into a project, counts for the groups above it. On (the
+    /// default): membership goes up for everybody, a guest included, so a guest of one project
+    /// shows up in the team that holds it. Off: a guest is only in the groups it was put into.
+    #[serde(default = "yes")]
+    pub guest_membership_goes_up: bool,
 }
 
 fn first_number() -> u64 {
     1
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// The group "everyone".
@@ -210,7 +220,7 @@ fn everyone() -> Group {
 
 impl Default for Groups {
     fn default() -> Groups {
-        Groups { groups: vec![everyone()], memberships: Vec::new(), counter: 1, rev: 0, account_policy: Policy::default() }
+        Groups { groups: vec![everyone()], memberships: Vec::new(), counter: 1, rev: 0, account_policy: Policy::default(), guest_membership_goes_up: true }
     }
 }
 
@@ -538,13 +548,22 @@ impl Workspace {
         if closure == Closure::Effective {
             for below in self.groups.descendants(group) {
                 for m in self.groups.direct_members(&below.id, today) {
-                    if self.person(&m.person).is_some() && !out.iter().any(|v| v.person.eq_ignore_ascii_case(&m.person)) {
+                    // a member of a group below counts here only when its membership goes up
+                    let climbs = self.person(&m.person).is_some_and(|p| self.membership_climbs(p));
+                    if climbs && !out.iter().any(|v| v.person.eq_ignore_ascii_case(&m.person)) {
                         out.push(MemberView { person: m.person.clone(), role: GroupRole::Member, expires_on: m.expires_on, added_by: String::new(), added_on: 0, via: Some(below.id.clone()) });
                     }
                 }
             }
         }
         out
+    }
+
+    /// Whether what a person is a member of counts for the groups above it: everybody's does, and a
+    /// guest's does unless the owner turned that off ([`Groups::guest_membership_goes_up`]).
+    #[must_use]
+    pub fn membership_climbs(&self, person: &Person) -> bool {
+        person.role != Role::Guest || self.groups.guest_membership_goes_up
     }
 
     /// The groups of a person. `Direct`: those they were put into. `Effective`: also every group
@@ -556,7 +575,7 @@ impl Workspace {
         let mut out: Vec<GroupOfPerson> =
             self.groups.direct_groups(&address, today).into_iter().filter(|m| self.groups.get(&m.group).is_some()).map(|m| GroupOfPerson { group: m.group.clone(), role: m.role, via: None }).collect();
         if closure == Closure::Effective {
-            let direct: Vec<Id> = out.iter().map(|g| g.group.clone()).collect();
+            let direct: Vec<Id> = if self.membership_climbs(found) { out.iter().map(|g| g.group.clone()).collect() } else { Vec::new() };
             for start in direct {
                 let path = self.groups.path_from_top(&start);
                 for above in path.iter().filter(|g| g.id != start) {

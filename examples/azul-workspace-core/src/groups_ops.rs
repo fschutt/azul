@@ -396,6 +396,24 @@ impl Workspace {
         self.add_member(c, group, &address, existing.role, expires_on)
     }
 
+    /// Turns on or off that a guest counts for the groups above the ones it was put into. A
+    /// guest who is in a project then is, or is not, in the team and the department that hold it.
+    ///
+    /// # Errors
+    ///
+    /// The actor is no owner of the workspace (`azworkspace-groups-not-allowed`) or is unknown.
+    pub fn set_guest_membership_goes_up(&mut self, c: &GroupCtx<'_>, up: bool) -> Outcome<()> {
+        let person = self.person(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
+        if person.role != Role::Owner {
+            return Err(Words::new("azworkspace-groups-not-allowed"));
+        }
+        if self.groups.guest_membership_goes_up != up {
+            self.groups.guest_membership_goes_up = up;
+            self.groups.rev += 1;
+        }
+        Ok(())
+    }
+
     /// Takes a person out of a group. Taking out an admin or an owner needs an owner.
     ///
     /// # Errors
@@ -472,8 +490,11 @@ impl Workspace {
         let direct = self.groups.direct_groups(&me, today);
         let left: Vec<Id> = direct.iter().map(|m| m.group.clone()).collect();
         let mut rekey: Vec<Id> = Vec::new();
+        // a guest that stays in its groups could read no group above them, so none is re-keyed for it
+        let climbs = self.membership_climbs(person);
         for start in &left {
-            for g in self.groups.path_from_top(start) {
+            let reached = if climbs { self.groups.path_from_top(start) } else { self.groups.get(start).into_iter().collect() };
+            for g in reached {
                 if !rekey.contains(&g.id) {
                     rekey.push(g.id.clone());
                 }

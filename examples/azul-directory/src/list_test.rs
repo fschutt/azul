@@ -297,3 +297,96 @@ fn members_and_groups_come_back_sorted_by_id() {
     let group_ids: Vec<String> = directory.groups().into_iter().map(|g| g.id).collect();
     assert_eq!(group_ids, ids(&["all", "docs", "eng", "rel", "sales"]));
 }
+
+// ---- guests that stay in the groups they were put into ----
+
+fn staying() -> ListDirectory {
+    ListDirectory::new_with(
+        people(),
+        tree(),
+        vec![pair("eng", "anna"), pair("docs", "ben"), pair("rel", "clara"), pair("rel", "emil")],
+        true,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_guest_that_stays_is_only_in_the_group_it_was_put_into() {
+    let directory = staying();
+    assert!(directory.guests_stay());
+    assert_eq!(directory.groups_of("emil"), ids(&["rel"]));
+    assert!(directory.is_member("emil", "rel"));
+    assert!(!directory.is_member("emil", "docs"));
+    assert!(!directory.is_member("emil", "eng"));
+    // the others still climb
+    assert_eq!(directory.groups_of("clara"), ids(&["all", "docs", "eng", "rel"]));
+}
+
+#[test]
+fn a_group_expands_without_the_guests_of_the_groups_below_it() {
+    let directory = staying();
+    assert_eq!(directory.expand("rel"), ids(&["clara", "emil"]));
+    assert_eq!(directory.expand("docs"), ids(&["ben", "clara"]));
+    assert_eq!(directory.expand("eng"), ids(&["anna", "ben", "clara"]));
+}
+
+#[test]
+fn a_guest_put_straight_into_a_higher_group_is_in_it_whatever_the_choice() {
+    let pairs = vec![pair("docs", "emil"), pair("rel", "clara")];
+    let staying = ListDirectory::new_with(people(), tree(), pairs.clone(), true).unwrap();
+    let climbing = ListDirectory::new_with(people(), tree(), pairs, false).unwrap();
+    assert_eq!(staying.expand("docs"), ids(&["clara", "emil"]));
+    assert_eq!(climbing.expand("docs"), ids(&["clara", "emil"]));
+    assert_eq!(staying.groups_of("emil"), ids(&["docs"]));
+    assert_eq!(climbing.groups_of("emil"), ids(&["docs", "eng"]));
+}
+
+#[test]
+fn the_default_is_that_membership_goes_up_for_a_guest_too() {
+    let directory = sample();
+    assert!(!directory.guests_stay());
+    assert_eq!(directory.groups_of("emil"), ids(&["docs", "eng", "rel"]));
+    assert_eq!(directory.expand("eng"), ids(&["anna", "ben", "clara", "emil"]));
+}
+
+#[test]
+fn the_two_ways_to_count_agree_when_guests_stay() {
+    let directory = staying();
+    let sets = directory.all_sets();
+    for group in directory.groups() {
+        let walked: BTreeSet<MemberId> = directory.expand(&group.id).into_iter().collect();
+        assert_eq!(sets.get(&group.id), Some(&walked), "{}", group.id);
+    }
+}
+
+#[test]
+fn turning_the_choice_on_changes_the_version_and_names_the_groups_that_lose_the_guest() {
+    let mut directory = sample();
+    assert_eq!(directory.version(), 1);
+    let version = directory
+        .update_with(
+            people(),
+            tree(),
+            vec![pair("eng", "anna"), pair("docs", "ben"), pair("rel", "clara"), pair("rel", "emil")],
+            true,
+        )
+        .unwrap();
+    assert_eq!(version, 2);
+    assert!(directory.guests_stay());
+    let changes = directory.changes_since(1).expect("a feed");
+    assert!(changes.contains(&Change::MembersOf("docs".to_string())));
+    assert!(changes.contains(&Change::MembersOf("eng".to_string())));
+    assert!(!changes.contains(&Change::MembersOf("rel".to_string())), "the guest is still in the project");
+}
+
+#[test]
+fn turning_the_choice_on_with_no_guest_below_changes_nothing_but_the_choice() {
+    let mut directory = ListDirectory::new(people(), tree(), vec![pair("docs", "ben"), pair("rel", "clara")]).unwrap();
+    let version = directory.version();
+    let same = directory.update_with(people(), tree(), vec![pair("docs", "ben"), pair("rel", "clara")], true).unwrap();
+    assert_eq!(same, version);
+    assert!(directory.guests_stay());
+    // and a plain update keeps the choice
+    directory.update(people(), tree(), vec![pair("docs", "ben")]).unwrap();
+    assert!(directory.guests_stay());
+}

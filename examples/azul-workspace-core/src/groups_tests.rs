@@ -686,6 +686,7 @@ fn repairing_drops_what_cannot_hold_and_says_so() {
         counter: 9,
         rev: 4,
         account_policy: crate::group_policy::Policy::business(),
+        guest_membership_goes_up: true,
     };
     let notes = ws.heal_groups(&limits);
     let keys: Vec<&str> = notes.iter().map(|n| n.key.as_str()).collect();

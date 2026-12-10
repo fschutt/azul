@@ -70,7 +70,7 @@ impl Workspace {
     /// happen with a workspace that was made through its commands.
     pub fn directory(&self, today: u32) -> Result<ListDirectory, DirectoryError> {
         let (members, groups, pairs) = self.directory_parts(today);
-        ListDirectory::new(members, groups, pairs)
+        ListDirectory::new_with(members, groups, pairs, !self.groups.guest_membership_goes_up)
     }
 
     /// Brings a kept directory up to date with the workspace as of `today`. Returns its version.
@@ -80,7 +80,7 @@ impl Workspace {
     /// A cap of the directory was hit. The directory was not changed.
     pub fn refresh_directory(&self, today: u32, target: &mut ListDirectory) -> Result<u64, DirectoryError> {
         let (members, groups, pairs) = self.directory_parts(today);
-        target.update(members, groups, pairs)
+        target.update_with(members, groups, pairs, !self.groups.guest_membership_goes_up)
     }
 
     /// Whether the directory built now reads the same as one the caller holds.

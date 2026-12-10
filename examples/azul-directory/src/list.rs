@@ -38,6 +38,9 @@ pub struct ListDirectory {
     steps: VecDeque<(u64, Vec<Change>)>,
     /// The oldest version `changes_since` can answer from.
     floor: u64,
+    /// A guest stays in the groups it was put into and does not count for the groups above them.
+    /// Off: membership goes up for everybody, a guest included.
+    guests_stay: bool,
 }
 
 impl ListDirectory {
@@ -55,9 +58,30 @@ impl ListDirectory {
         groups: Vec<Group>,
         memberships: Vec<(GroupId, MemberId)>,
     ) -> Result<ListDirectory, DirectoryError> {
-        let mut directory = ListDirectory::default();
+        ListDirectory::new_with(members, groups, memberships, false)
+    }
+
+    /// As [`ListDirectory::new`], with the choice for guests: `guests_stay` keeps a guest in the
+    /// groups it was put into and out of the groups above them.
+    ///
+    /// # Errors
+    ///
+    /// A cap was hit.
+    pub fn new_with(
+        members: Vec<Member>,
+        groups: Vec<Group>,
+        memberships: Vec<(GroupId, MemberId)>,
+        guests_stay: bool,
+    ) -> Result<ListDirectory, DirectoryError> {
+        let mut directory = ListDirectory { guests_stay, ..ListDirectory::default() };
         directory.update(members, groups, memberships)?;
         Ok(directory)
+    }
+
+    /// Whether a guest stays in the groups it was put into and does not count for the groups above.
+    #[must_use]
+    pub fn guests_stay(&self) -> bool {
+        self.guests_stay
     }
 
     /// Replaces the content. When something changed, the version goes up by one and the feed gets
@@ -72,6 +96,24 @@ impl ListDirectory {
         groups: Vec<Group>,
         memberships: Vec<(GroupId, MemberId)>,
     ) -> Result<u64, DirectoryError> {
+        let guests_stay = self.guests_stay;
+        self.update_with(members, groups, memberships, guests_stay)
+    }
+
+    /// As [`ListDirectory::update`], with the choice for guests. A change of the choice that
+    /// changes who is in a group is a change like any other: the version goes up and the feed
+    /// names the groups.
+    ///
+    /// # Errors
+    ///
+    /// A cap was hit. Nothing was changed.
+    pub fn update_with(
+        &mut self,
+        members: Vec<Member>,
+        groups: Vec<Group>,
+        memberships: Vec<(GroupId, MemberId)>,
+        guests_stay: bool,
+    ) -> Result<u64, DirectoryError> {
         if members.len() > MAX_MEMBERS {
             return Err(DirectoryError::TooMany { what: "members", max: MAX_MEMBERS });
         }
@@ -81,9 +123,10 @@ impl ListDirectory {
         if memberships.len() > MAX_MEMBERSHIPS {
             return Err(DirectoryError::TooMany { what: "memberships", max: MAX_MEMBERSHIPS });
         }
-        let next = ListDirectory::built(members, groups, memberships);
+        let next = ListDirectory::built(members, groups, memberships, guests_stay);
         let changes = self.diff(&next);
         if changes.is_empty() {
+            self.guests_stay = guests_stay;
             return Ok(self.version);
         }
         let version = self.version.saturating_add(1);
@@ -103,6 +146,7 @@ impl ListDirectory {
         members: Vec<Member>,
         groups: Vec<Group>,
         memberships: Vec<(GroupId, MemberId)>,
+        guests_stay: bool,
     ) -> ListDirectory {
         let members: BTreeMap<MemberId, Member> =
             members.into_iter().map(|m| (m.id.clone(), m)).collect();
@@ -122,7 +166,7 @@ impl ListDirectory {
                 }
             }
         }
-        ListDirectory { members, groups, direct, children, ..ListDirectory::default() }
+        ListDirectory { members, groups, direct, children, guests_stay, ..ListDirectory::default() }
     }
 
     /// What differs between this directory and `next`.
@@ -150,6 +194,12 @@ impl ListDirectory {
 
     fn counts_for_everyone(member: &Member) -> bool {
         member.active && member.kind == MemberKind::Person && member.role != Role::Guest
+    }
+
+    /// Whether a member of a group counts for the groups above it: everybody does, and a guest
+    /// does not when guests stay.
+    fn climbs(&self, member: &str) -> bool {
+        !self.guests_stay || self.members.get(member).is_none_or(|m| m.role != Role::Guest)
     }
 
     /// The depth of a group: how many groups lie above it, at most `MAX_DEPTH + 1`.
@@ -202,7 +252,7 @@ impl ListDirectory {
             }
             if let Some(parent) = &group.parent {
                 if parent != *id && self.groups.contains_key(parent) {
-                    sets.entry(parent.clone()).or_default().extend(own.iter().cloned());
+                    sets.entry(parent.clone()).or_default().extend(own.iter().filter(|m| self.climbs(m)).cloned());
                 }
             }
             sets.insert((*id).clone(), own);
@@ -274,7 +324,8 @@ impl Directory for ListDirectory {
                 }
                 if let Some(direct) = self.direct.get(id) {
                     for member in direct {
-                        if self.members.get(member).is_some_and(|m| m.active) {
+                        // a member of a group below counts here only when it climbs
+                        if self.members.get(member).is_some_and(|m| m.active) && (depth == 0 || self.climbs(member)) {
                             found.insert(member.clone());
                         }
                     }
@@ -300,7 +351,9 @@ impl Directory for ListDirectory {
         for (group, members) in &self.direct {
             if members.contains(member) {
                 out.insert(group.clone());
-                out.extend(self.ancestors(group).into_iter().cloned());
+                if self.climbs(member) {
+                    out.extend(self.ancestors(group).into_iter().cloned());
+                }
             }
         }
         if ListDirectory::counts_for_everyone(found) {
