@@ -684,21 +684,31 @@ pub(crate) fn day_text(style: azul_appkit::l10n::DateStyle, day: NaiveDate) -> S
     )
 }
 
-/// Three 64-bit draws of `azul_storage::ids::random_seed` for a room id (130 of the bits are
-/// used).
-pub(crate) fn room_entropy() -> [u64; 3] {
-    use azul_storage::ids::random_seed;
-    [random_seed(), random_seed(), random_seed()]
+/// Three 64-bit words from the operating system's random source for a room id (130 of the bits
+/// are used). `None` when the source fails.
+pub(crate) fn room_entropy() -> Option<[u64; 3]> {
+    use azul_crypto::rng::{OsRng, Rng};
+    let mut bytes = [0u8; 24];
+    OsRng.fill(&mut bytes).ok()?;
+    let mut words = [0u64; 3];
+    for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(8)) {
+        let mut le = [0u8; 8];
+        le.copy_from_slice(chunk);
+        *word = u64::from_le_bytes(le);
+    }
+    bytes.fill(0);
+    Some(words)
 }
 
 /// A new meeting link for an event: made here with an invite secret of its own (AzMeet's
-/// `invite.rs`), pending until the meeting server has its room.
-pub(crate) fn new_meeting(server: &str) -> Meeting {
-    meeting::pending_encrypted_meeting(
+/// `invite.rs`), pending until the meeting server has its room. `None` when the system gives no
+/// random bytes: no link is made then.
+pub(crate) fn new_meeting(server: &str) -> Option<Meeting> {
+    Some(meeting::pending_encrypted_meeting(
         server,
-        &meeting::new_room_id(room_entropy()),
-        &meet_invite::secret_from(room_entropy()),
-    )
+        &meeting::new_room_id(room_entropy()?),
+        &meet_invite::new_secret()?,
+    ))
 }
 
 // ==== The window ====

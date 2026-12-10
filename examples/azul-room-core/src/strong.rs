@@ -48,6 +48,13 @@ pub const SAFETY_CHARS: usize = 52;
 /// The characters in one group of a shown safety code.
 pub const SAFETY_GROUP: usize = 4;
 
+/// The bytes of a sealed copy of a room key: the key and an invite secret of the new length in
+/// an envelope of suite 3 (1,817 today). The number is read from `azul-crypto`.
+#[must_use]
+pub fn sealed_copy_len() -> usize {
+    azul_crypto::seal::sealed_len(SUITE, KEY_LEN + crate::invite::SECRET_LEN).unwrap_or(2048)
+}
+
 /// The bytes of a KEM public bundle of suite 3 (P-384 point 97 + ML-KEM-1024 key 1,568 = 1,665).
 /// The number is read from `azul-crypto`, never written down here.
 #[must_use]

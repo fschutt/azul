@@ -31,9 +31,9 @@ use crate::strong::{self, StrongKeys};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
-/// The id alphabet (lower-case Crockford base32): room ids and invite secrets.
+/// The id alphabet (lower-case Crockford base32): room ids and invite secrets (`invite.rs`).
 pub const ID_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-/// The characters of a room id or an invite secret (130 random bits).
+/// The characters of a room id (130 random bits).
 pub const ID_LEN: usize = 26;
 /// The bytes of a key, a seed, a public key.
 pub const KEY_LEN: usize = 32;
@@ -81,7 +81,7 @@ pub fn random_bytes(buf: &mut [u8]) -> Result<(), CryptoError> {
     OsRng.fill(buf).map_err(|_| CryptoError::Random)
 }
 
-/// 26 random characters of the id alphabet (130 bits): a room id, or an invite secret.
+/// 26 random characters of the id alphabet (130 bits): a room id.
 pub fn random_id() -> Result<String, CryptoError> {
     let mut bytes = [0u8; ID_LEN];
     random_bytes(&mut bytes)?;
@@ -93,10 +93,15 @@ pub fn random_id() -> Result<String, CryptoError> {
     Ok(id)
 }
 
-/// Whether `text` is 26 characters of the id alphabet: a room id, or an invite secret.
+/// Whether `text` is 26 characters of the id alphabet: a room id.
 #[must_use]
 pub fn is_id(text: &str) -> bool {
     text.len() == ID_LEN && text.bytes().all(|b| ID_ALPHABET.contains(&b))
+}
+
+/// 52 random characters of the id alphabet (260 bits): a new invite secret.
+pub fn random_secret() -> Result<String, CryptoError> {
+    crate::invite::new_secret().ok_or(CryptoError::Random)
 }
 
 /// A new message id: 16 random bytes in hex.
@@ -613,11 +618,11 @@ impl Clone for Invite {
 }
 
 impl Invite {
-    /// The invite of room `room` with secret `secret` (26 characters of the id alphabet); `None`
-    /// for a secret that is none.
+    /// The invite of room `room` with secret `secret` (52 characters of the id alphabet, or 26
+    /// of a link made before); `None` for a secret that is none.
     #[must_use]
     pub fn new(room: &str, secret: &str) -> Option<Invite> {
-        if !is_id(secret) {
+        if !crate::invite::is_secret(secret) {
             return None;
         }
         // The signing key as `invite.rs` derives it (AzCalendar's links use that file).
@@ -636,9 +641,9 @@ impl Invite {
         })
     }
 
-    /// A new random invite for `room`.
+    /// A new random invite for `room`, with a secret of 260 bits.
     pub fn generate(room: &str) -> Result<Invite, CryptoError> {
-        let secret = Zeroizing::new(random_id()?);
+        let secret = Zeroizing::new(random_secret()?);
         Invite::new(room, &secret).ok_or(CryptoError::Malformed("an invite secret"))
     }
 
@@ -669,7 +674,7 @@ impl Invite {
     /// The proof that the device with these keys holds the link (version 2: its KEM and signature
     /// key bundles). The invite key is an Ed25519 key that every holder of the link derives, so
     /// this is a proof of the link's secret and nothing more. The service checks it, and so does
-    /// every device. The secret is 130 bits, and it is short lived (CRYPTO.md section 12).
+    /// every device. The secret is 260 bits (CRYPTO.md section 12).
     #[must_use]
     pub fn proof_v2(&self, device: &str, kem: &str, sig_pk: &str) -> String {
         hex(&self.sign.sign(strong::proof_input(&self.room, device, kem, sig_pk).as_bytes()))
@@ -860,7 +865,7 @@ fn key_and_secret(plain: &[u8], key_id: &str) -> Result<(RoomKey, Zeroizing<Stri
     }
     let secret = std::str::from_utf8(&plain[KEY_LEN..])
         .ok()
-        .filter(|s| is_id(s))
+        .filter(|s| crate::invite::is_secret(s))
         .ok_or(CryptoError::Malformed("an invite secret"))?;
     Ok((key, Zeroizing::new(secret.to_string())))
 }
