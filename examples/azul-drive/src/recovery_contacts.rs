@@ -531,7 +531,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                     app,
                     Field::Code,
                     code,
-                    "XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX",
+                    crate::recovery::CODE_PLACEHOLDER,
                     Some(ids::CONTACTS_CODE),
                 ),
             ]);
@@ -760,7 +760,7 @@ pub(crate) fn dialog_parts(page: &Page, s: &DriveState, app: &RefAny) -> (String
                     app,
                     Field::Share(i),
                     share,
-                    "azlin-share-reply:... or S1-XXXXXXXX-XXXXX-...",
+                    "azlin-share-reply:... or S1-XXXXXXXX-XXXX-...",
                     Some(ids::contacts_answer_box(i)),
                 ));
             }
