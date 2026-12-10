@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 200] = [
+pub(crate) static SCENES: [&str; 202] = [
     "overview",
     "servers",
     "server-detail",
@@ -224,6 +224,8 @@ pub(crate) static SCENES: [&str; 200] = [
     "buy-unknown",
     "buy-unknown-restart",
     "buy-dismissed",
+    "buy-limits",
+    "buy-over-limit",
     "buy-expiry",
     "mail-relay",
     "mail-relay-on",

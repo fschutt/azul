@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_buy_outcomes",
-    "description": "Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.",
+    "description": "Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. A price above your limit. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.",
     "only_on": [
       "linux",
       "windows",
@@ -1087,6 +1087,106 @@
       {
         "op": "print",
         "text": "SHOT You looked at your account, found no such name and closed the purchase. Nothing was bought. A new purchase asks for the price again."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-over-limit"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-limits"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-open"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-waiting"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-buy-receipt"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_limit_one",
+        "equals": "5.00"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_said",
+        "equals": "azworkspace-reg-over-cap"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_open",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_charges",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": true
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-said"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-said",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The limit for one name is 5 and the name costs more. The purchase is stopped before anything is sent. The words say which limit it was and where to raise it. Nothing was bought."
       },
       {
         "op": "take_screenshot"

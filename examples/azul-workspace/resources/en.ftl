@@ -1524,7 +1524,7 @@ azworkspace-reg-no-contact = Your Cloudflare account has no contact for the owne
 azworkspace-reg-no-funds = Your Cloudflare account cannot pay this. Nothing was bought.
 azworkspace-reg-no-payment = Your Cloudflare account has no way to pay. Add one at Cloudflare. Nothing was bought.
 azworkspace-reg-no-price = Cloudflare gave no price for { $name }. Nothing was bought.
-azworkspace-reg-over-cap = { $price } { $currency } is more than your limit of { $cap } { $currency } for one name. Nothing was bought. You can raise the limit in the settings.
+azworkspace-reg-over-cap = { $price } { $currency } is more than your limit of { $cap } { $currency } for one name. Nothing was bought. You can raise the limit under Domains, in the card Spending limits.
 azworkspace-reg-over-day = After the { $spent } { $currency } of the last day, { $price } { $currency } is more than your limit of { $cap } { $currency } for one day. Nothing was bought.
 azworkspace-reg-pending = A purchase of { $name } is still open. Look at your Cloudflare account first.
 azworkspace-reg-poll-timeout = Cloudflare is still working on { $name }. Azlin looks again when you open it.
@@ -2061,6 +2061,17 @@ azworkspace-buy-expires-red = { $days ->
    *[other] { $name } runs out in { $days } days, on { $date }. Renew it at { $seller } now.
 }
 azworkspace-buy-expired = { $name } ran out on { $date }. Renew it at { $seller } before someone else takes it.
+azworkspace-buy-limits-title = Spending limits
+azworkspace-buy-limits-lead = Azlin stops a purchase above these limits. They are in { $currency }. They protect you from a typing mistake.
+azworkspace-buy-limit-one = Most for one name
+azworkspace-buy-limit-day = Most in one day
+azworkspace-buy-limit-placeholder = 50.00
+azworkspace-buy-limits-save = Save the limits
+azworkspace-buy-limits-saved = The limits are saved.
+azworkspace-buy-limits-unreadable = The file of your limits cannot be read. The standard limits are in force.
+azworkspace-buy-limits-write = The limits cannot be saved. They stay as they were.
+azworkspace-buy-limit-shape = A limit is a number, like 50 or 49.90.
+azworkspace-buy-busy-limits = Azlin saves the limits.
 
 # Follow-up lane: the slips of the checklist path, named under a row (WS-27)
 azworkspace-adv-hint-doubled-name = A line of this type is at { $found }. Your provider added the domain to the name for you. Enter only { $name } in the name field.

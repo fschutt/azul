@@ -27,6 +27,9 @@ use azworkspace_testbeds::{
 
 use crate::{ws_buy::Seller, ws_vm_fakes::Lose};
 
+/// The file, in the folder of the workspace, that holds the limits of the spending.
+pub(crate) const LIMITS_FILE: &str = "registrar-limits.json";
+
 /// The Cloudflare key of the sample account: the one every scene types (it may use the Registrar).
 pub(crate) const SAMPLE_BUY_TOKEN: &str = crate::ws_fakes::SAMPLE_CF_TOKEN;
 
@@ -184,19 +187,21 @@ pub(crate) struct BuyServices {
     pub(crate) pace: Arc<dyn Pace>,
     /// The simulators of a sample run; `None` in a run for users.
     pub(crate) world: Option<BuyWorld>,
+    /// `None`: the limits are a file in the folder of the workspace. `Some`: a place in memory.
+    pub(crate) limits: Option<Arc<dyn JournalStore>>,
 }
 
 impl BuyServices {
     /// The real world: the files and the real clock.
     pub(crate) fn real() -> BuyServices {
-        BuyServices { journals: None, pace: Arc::new(SystemPace), world: None }
+        BuyServices { journals: None, pace: Arc::new(SystemPace), world: None, limits: None }
     }
 
     /// The stand-ins: journals in memory, a clock that only counts, and `world`.
     pub(crate) fn sample(world: BuyWorld) -> BuyServices {
         let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(0);
         let journals: [Arc<dyn JournalStore>; 2] = [Arc::new(MemoryJournal::new()), Arc::new(MemoryJournal::new())];
-        BuyServices { journals: Some(journals), pace: Arc::new(CountingPace::at(now)), world: Some(world) }
+        BuyServices { journals: Some(journals), pace: Arc::new(CountingPace::at(now)), world: Some(world), limits: Some(Arc::new(MemoryJournal::new())) }
     }
 
     /// The journal of `seller`: the file in `dir`, or the one in memory of a sample run.
@@ -204,6 +209,14 @@ impl BuyServices {
         match &self.journals {
             Some(journals) => journals[seller.index()].clone(),
             None => Arc::new(FileJournal::new(&dir.join(seller.journal_file()))),
+        }
+    }
+
+    /// Where the limits of the spending are kept: the file in `dir`, or the place in memory of a sample run.
+    pub(crate) fn limits_in(&self, dir: &Path) -> Arc<dyn JournalStore> {
+        match &self.limits {
+            Some(store) => store.clone(),
+            None => Arc::new(FileJournal::new(&dir.join(LIMITS_FILE))),
         }
     }
 

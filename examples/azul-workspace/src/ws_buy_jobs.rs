@@ -72,6 +72,8 @@ pub(crate) enum Job {
     Dismiss { env: Env, seller: Seller, name: String },
     /// Asks the registry when the names run out.
     Expiry { env: Env, names: Vec<String> },
+    /// Keeps the limits of the spending in the folder of the workspace; `said` is what the cut said.
+    Limits { env: Env, settings: BuySettings, said: Option<Words> },
 }
 
 /// What became of a typed key.
@@ -89,7 +91,7 @@ pub(crate) enum Keep {
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
     /// The journals as read after the look at the open purchases, and what the look found.
-    Loaded { books: Box<[Result<Books, Words>; 2]>, looked: Vec<(Seller, Intent, Looked)> },
+    Loaded { books: Box<[Result<Books, Words>; 2]>, looked: Vec<(Seller, Intent, Looked)>, limits: Outcome<Option<BuySettings>> },
     /// Which keys the key store holds.
     Keys { found: [Outcome<bool>; 2] },
     Key { seller: Seller, result: Outcome<KeyState>, keep: Keep },
@@ -99,6 +101,7 @@ pub(crate) enum Answer {
     Polled { seller: Seller, result: Outcome<Option<Followed>>, books: Option<Books> },
     Dismissed { seller: Seller, result: Outcome<usize>, books: Option<Books> },
     Expiry { found: Vec<Expiry> },
+    Limits { settings: BuySettings, said: Option<Words>, result: Outcome<()> },
 }
 
 /// What both registrars of the app can do, so that a job picks one and does not care which. The
@@ -297,7 +300,24 @@ fn load(env: &Env, limits: &Limits) -> Answer {
             found.extend(look_open(env, seller, &journal, now, limits).into_iter().map(|(intent, looked)| (seller, intent, looked)));
         }
     }
-    Answer::Loaded { books: Box::new([read_books(env, Seller::Cloudflare), read_books(env, Seller::Epik)]), looked: found }
+    Answer::Loaded { books: Box::new([read_books(env, Seller::Cloudflare), read_books(env, Seller::Epik)]), looked: found, limits: read_limits(env) }
+}
+
+/// The limits as saved, cut into their range. `None`: nothing was saved yet.
+fn read_limits(env: &Env) -> Outcome<Option<BuySettings>> {
+    let unreadable = || Words::new("azworkspace-buy-limits-unreadable");
+    let Some(bytes) = env.buy.limits_in(&env.dir).load().map_err(|_| unreadable())? else { return Ok(None) };
+    let saved: BuySettings = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    // the premium switch is not the user's to turn on in this window
+    let (settings, _said) = BuySettings { premium: false, ..saved }.clamped();
+    Ok(Some(settings))
+}
+
+/// Keeps the limits.
+fn write_limits(env: &Env, settings: &BuySettings) -> Outcome<()> {
+    let failed = || Words::new("azworkspace-buy-limits-write");
+    let bytes = serde_json::to_vec_pretty(settings).map_err(|_| failed())?;
+    env.buy.limits_in(&env.dir).save(&bytes).map_err(|_| failed())
 }
 
 /// Makes the confirmation from what the screen showed and buys once.
@@ -381,6 +401,10 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
             Answer::Dismissed { seller, result, books: read_books(&env, seller).ok() }
         }
         Job::Expiry { env, names } => Answer::Expiry { found: expiry(&env, &names, limits) },
+        Job::Limits { env, settings, said } => {
+            let result = write_limits(&env, &settings);
+            Answer::Limits { settings, said, result }
+        }
     }
 }
 

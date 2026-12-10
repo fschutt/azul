@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_buy_start",
-    "description": "Get a domain on a desktop window (1280 x 800, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.",
+    "description": "Get a domain on a desktop window (1280 x 800, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. The limits of the spending. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.",
     "only_on": [
       "linux",
       "windows",
@@ -929,6 +929,97 @@
       {
         "op": "print",
         "text": "SHOT The second seller is Epik. It has the same cards, with its own key and its own price. It charges the balance of the Epik account."
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "buy-limits"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-limits"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-limit-one"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-limit-day"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-limits-save"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_limit_one",
+        "equals": "80.00"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_limit_day",
+        "equals": "150.00"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.notice",
+        "equals": "azworkspace-buy-limits-saved"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.buy_register_calls",
+        "equals": 0
+      },
+      {
+        "op": "assert_response",
+        "path": "result.phone",
+        "equals": false
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-buy-limits"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-buy-limits",
+        "block": "start",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The card Spending limits holds the most one name may cost and the most one day may cost. They were typed as 80 and 150 and are kept in the folder of the workspace. Azlin stops a purchase above them."
       },
       {
         "op": "take_screenshot"

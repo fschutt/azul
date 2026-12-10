@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-static SCENES: [&str; 23] = [
+static SCENES: [&str; 25] = [
     "buy",
     "buy-key",
     "buy-dns-only",
@@ -52,6 +52,8 @@ static SCENES: [&str; 23] = [
     "buy-unknown",
     "buy-unknown-restart",
     "buy-dismissed",
+    "buy-limits",
+    "buy-over-limit",
     "buy-expiry",
 ];
 
@@ -96,6 +98,8 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
     put("buy_receipt", buy.receipt.as_ref().map(|(_, receipt)| receipt.name.clone()).into());
     put("buy_said", buy.said.as_ref().map(|words| words.key.clone()).into());
     put("buy_expiry", buy.expiry.len().into());
+    put("buy_limit_one", buy.settings.per_purchase.to_string().into());
+    put("buy_limit_day", buy.settings.per_day.to_string().into());
     put("buy_register_calls", world.map(|world| world.account().registrar.register_calls().len()).into());
     put("buy_charges", world.map(|world| world.account().registrar.ledger().len()).into());
     put("buy_epik_creates", world.map(|world| world.epik().epik_create_calls().len()).into());
@@ -176,6 +180,13 @@ pub(crate) fn buy_now(ws: &mut Ws) {
 /// The simulators of the window's web.
 pub(crate) fn world_of(ws: &Ws) -> Option<BuyWorld> {
     ws.services.buy.world.clone()
+}
+
+/// The limits are typed as a user types them, and kept.
+pub(crate) fn set_limits(ws: &mut Ws, per_purchase: &str, per_day: &str) {
+    ws.drafts.buy.per_purchase = per_purchase.to_string();
+    ws.drafts.buy.per_day = per_day.to_string();
+    press(ws, Act::Buy(BuyAct::LimitsSave));
 }
 
 /// The next registration of the Cloudflare simulator follows `how`.
@@ -337,6 +348,18 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             confirmation(ws, Seller::Cloudflare, NAME_FREE);
             buy_now(ws);
             press(ws, Act::Buy(BuyAct::Dismiss(Seller::Cloudflare, NAME_FREE.to_string())));
+        }
+        "buy-limits" => {
+            // the limits are typed, cut into their range and kept: 80 for one name and 150 for a day
+            start(ws, name);
+            set_limits(ws, "80", "150");
+        }
+        "buy-over-limit" => {
+            // a limit below the price: the purchase is stopped before anything is sent
+            start(ws, name);
+            set_limits(ws, "5", "10");
+            confirmation(ws, Seller::Cloudflare, NAME_FREE);
+            buy_now(ws);
         }
         "buy-expiry" => {
             // three names of the workspace: one that runs out in 40 days, one in 9, one that ran out

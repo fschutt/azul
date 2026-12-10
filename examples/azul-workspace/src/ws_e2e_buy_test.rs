@@ -268,3 +268,17 @@ fn a_run_for_users_has_no_simulator_ledgers_in_its_state() {
         assert!(found[key].is_null(), "{key}");
     }
 }
+
+#[test]
+fn the_limits_scene_has_the_limits_that_were_typed_and_the_over_limit_scene_stops_the_purchase() {
+    let (_, found) = shown("buy-limits");
+    assert_eq!(found["buy_limit_one"], "80.00");
+    assert_eq!(found["buy_limit_day"], "150.00");
+    assert_eq!(found["notice"], "azworkspace-buy-limits-saved");
+    let (_, found) = shown("buy-over-limit");
+    assert_eq!(found["buy_limit_one"], "5.00");
+    assert_eq!(found["buy_said"], "azworkspace-reg-over-cap");
+    assert_eq!(found["buy_register_calls"], 0);
+    assert_eq!(found["buy_charges"], 0);
+    assert_eq!(found["buy_open"], 0);
+}

@@ -234,3 +234,12 @@ fn a_fact_has_its_label_its_value_and_its_id() {
     let dom = fact("azworkspace-buy-label-name", "fresh-start.com", "a-fact");
     assert!(has_id(&dom, "a-fact"));
 }
+
+#[test]
+fn the_limits_card_has_two_fields_and_a_save_button_on_every_state_of_the_start() {
+    let _words = crate::l10n::in_english();
+    for name in ["buy", "buy-quote", "buy-receipt", "buy-waiting", "buy-unknown", "buy-limits"] {
+        let dom = cards(name);
+        assert_ids(&dom, &["workspace-buy-limits", "workspace-buy-limit-one", "workspace-buy-limit-day", "workspace-buy-limits-save"], &[], name);
+    }
+}

@@ -912,7 +912,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Drive(field) => crate::ws_drive::enter(*field),
         Field::VmToken => Some(Act::Vm(crate::ws_vm_picker::VmAct::TokenSave)),
         Field::VmAddress => Some(Act::Vm(crate::ws_vm_picker::VmAct::Paste)),
-        Field::Buy(crate::ws_buy::BuyField::Key) => Some(Act::Buy(crate::ws_buy::BuyAct::KeySave)),
+        Field::Buy(field) => crate::ws_buy::enter(*field),
         _ => None,
     };
     match act {

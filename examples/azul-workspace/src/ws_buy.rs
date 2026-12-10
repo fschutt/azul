@@ -25,7 +25,7 @@ use azworkspace_core::{
     checks::Level,
     providers::MAX_KEY_CHARS,
     registrar::{
-        Buy, BuySettings, Followed, Intent, Looked, Order, Quote, Receipt, RegState, Shown, EXPIRY_RED_DAYS, EXPIRY_YELLOW_DAYS, POLL_EVERY_SECS, POLL_FOR_SECS,
+        Buy, BuySettings, Followed, Intent, Looked, Money, Order, Quote, Receipt, RegState, Shown, EXPIRY_RED_DAYS, EXPIRY_YELLOW_DAYS, POLL_EVERY_SECS, POLL_FOR_SECS,
     },
     registrar_epik,
     stalwart_plan::Secret,
@@ -130,12 +130,20 @@ impl KeyState {
 pub(crate) enum BuyField {
     /// The key typed for the seller. In memory only.
     Key,
+    /// The most one purchase may cost.
+    PerPurchase,
+    /// The most that may be spent in one day.
+    PerDay,
 }
 
 /// The texts typed in this flow. `Debug` prints the key as `***`, whether it is filled or not.
 #[derive(Clone, Default)]
 pub(crate) struct BuyDrafts {
     pub(crate) key: String,
+    /// The limit for one purchase, as typed.
+    pub(crate) per_purchase: String,
+    /// The limit for one day, as typed.
+    pub(crate) per_day: String,
 }
 
 impl fmt::Debug for BuyDrafts {
@@ -150,6 +158,8 @@ impl BuyDrafts {
     pub(crate) fn get(&self, field: BuyField) -> &str {
         match field {
             BuyField::Key => &self.key,
+            BuyField::PerPurchase => &self.per_purchase,
+            BuyField::PerDay => &self.per_day,
         }
     }
 
@@ -157,6 +167,8 @@ impl BuyDrafts {
     pub(crate) fn set(&mut self, field: BuyField, text: &str) {
         match field {
             BuyField::Key => self.key = text.to_string(),
+            BuyField::PerPurchase => self.per_purchase = text.to_string(),
+            BuyField::PerDay => self.per_day = text.to_string(),
         }
     }
 }
@@ -315,6 +327,8 @@ pub(crate) enum BuyAct {
     CloseReceipt,
     /// The registry is asked when the names of the workspace run out.
     LookExpiry,
+    /// The two limits as typed are cut into their range and kept in the folder of the workspace.
+    LimitsSave,
 }
 
 impl BuyAct {
@@ -451,6 +465,56 @@ pub(crate) fn reduce(ws: &mut Ws, act: BuyAct, out: &mut Vec<Effect>) {
         BuyAct::UseName(name) => use_name(ws, &name, out),
         BuyAct::CloseReceipt => ws.buy.receipt = None,
         BuyAct::LookExpiry => look_expiry(ws, out),
+        BuyAct::LimitsSave => limits_save(ws, out),
+    }
+}
+
+/// What the Enter key does in a field of this flow.
+pub(crate) fn enter(field: BuyField) -> Option<Act> {
+    Some(Act::Buy(match field {
+        BuyField::Key => BuyAct::KeySave,
+        BuyField::PerPurchase | BuyField::PerDay => BuyAct::LimitsSave,
+    }))
+}
+
+/// The limits as typed are checked, cut into their range (`BuySettings::clamped`), and kept. The
+/// premium switch stays off: the app does not sell premium names.
+fn limits_save(ws: &mut Ws, out: &mut Vec<Effect>) {
+    if let Some(words) = refused(ws) {
+        ws.notice = Some(words);
+        return;
+    }
+    let typed = (Money::parse(ws.drafts.buy.per_purchase.trim()), Money::parse(ws.drafts.buy.per_day.trim()));
+    let (Some(per_purchase), Some(per_day)) = typed else {
+        ws.notice = Some(Words::new("azworkspace-buy-limit-shape"));
+        return;
+    };
+    let wanted = BuySettings { currency: ws.buy.settings.currency.clone(), per_purchase, per_day, premium: false };
+    let (settings, said) = wanted.clamped();
+    let job = Job::Limits { env: env(ws), settings, said: said.into_iter().next() };
+    start(ws, "azworkspace-buy-busy-limits", job, out);
+}
+
+/// The limits are kept: they are what the next purchase is held to, and what the fields show.
+fn limits_apply(ws: &mut Ws, settings: BuySettings) {
+    ws.drafts.buy.per_purchase = settings.per_purchase.to_string();
+    ws.drafts.buy.per_day = settings.per_day.to_string();
+    ws.buy.settings = settings;
+}
+
+/// The limits as read from the folder of the workspace. The fields show the limits in force unless
+/// the user is typing in them.
+fn limits_loaded(ws: &mut Ws, read: Outcome<Option<BuySettings>>) {
+    match read {
+        Ok(Some(settings)) => ws.buy.settings = settings,
+        Ok(None) => {}
+        Err(words) => ws.notice = Some(words),
+    }
+    if ws.drafts.buy.per_purchase.is_empty() {
+        ws.drafts.buy.per_purchase = ws.buy.settings.per_purchase.to_string();
+    }
+    if ws.drafts.buy.per_day.is_empty() {
+        ws.drafts.buy.per_day = ws.buy.settings.per_day.to_string();
     }
 }
 
@@ -624,7 +688,8 @@ fn looked(ws: &mut Ws, seller: Seller, intent: &Intent, found: Looked) {
 }
 
 /// The journals as read, and what the look at the open purchases found.
-fn loaded(ws: &mut Ws, books: [Result<Books, Words>; 2], found: Vec<(Seller, Intent, Looked)>) {
+fn loaded(ws: &mut Ws, books: [Result<Books, Words>; 2], found: Vec<(Seller, Intent, Looked)>, limits: Outcome<Option<BuySettings>>) {
+    limits_loaded(ws, limits);
     for (index, read) in books.into_iter().enumerate() {
         match read {
             Ok(read) => ws.buy.books[index] = read,
@@ -749,7 +814,7 @@ fn polled(ws: &mut Ws, seller: Seller, result: Outcome<Option<Followed>>) {
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let mut next = Next::default();
     match answer {
-        Answer::Loaded { books, looked: found } => loaded(ws, *books, found),
+        Answer::Loaded { books, looked: found, limits } => loaded(ws, *books, found, limits),
         Answer::Keys { found } => {
             for (index, present) in found.into_iter().enumerate() {
                 match present {
@@ -801,6 +866,13 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
         }
         Answer::Expiry { found } => ws.buy.expiry = found,
+        Answer::Limits { settings, said, result } => match result {
+            Ok(()) => {
+                limits_apply(ws, settings);
+                ws.notice = Some(said.unwrap_or_else(|| Words::new("azworkspace-buy-limits-saved")));
+            }
+            Err(words) => ws.notice = Some(words),
+        },
     }
     next
 }

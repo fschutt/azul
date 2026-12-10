@@ -109,7 +109,27 @@ pub(crate) fn domains_card(m: &Manager, app: &RefAny) -> Vec<Dom> {
     let mut out = purchases(m, app);
     out.push(card("workspace-buy-start", inside));
     out.extend(after);
+    out.push(limits_card(&m.ws, app));
     out
+}
+
+/// The limits of the spending: what one purchase and one day may cost. Azlin stops a purchase above
+/// them. They are cut into a realistic range and kept in the folder of the workspace.
+fn limits_card(ws: &Ws, app: &RefAny) -> Dom {
+    let currency = ws.buy.settings.currency.as_str();
+    let field_of = |which: BuyField, value: &str, label: &str, id: &str| field(app, Field::Buy(which), value, label, "azworkspace-buy-limit-placeholder", id, "gap: 3px; flex-grow: 1; min-width: 130px;");
+    card(
+        "workspace-buy-limits",
+        vec![
+            heading(&t("azworkspace-buy-limits-title")),
+            muted(&t_args("azworkspace-buy-limits-lead", &[("currency", Arg::from(currency))])),
+            controls(vec![
+                field_of(BuyField::PerPurchase, &ws.drafts.buy.per_purchase, "azworkspace-buy-limit-one", "workspace-buy-limit-one"),
+                field_of(BuyField::PerDay, &ws.drafts.buy.per_day, "azworkspace-buy-limit-day", "workspace-buy-limit-day"),
+                button(app, "azworkspace-buy-limits-save", "workspace-buy-limits-save", act(BuyAct::LimitsSave)),
+            ]),
+        ],
+    )
 }
 
 /// "Buy it here": who sells the name, the key of the seller, and the price the seller gives. For a

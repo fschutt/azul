@@ -802,7 +802,7 @@ The switch for guests on the Groups tab on the phone's layout (Pixel 8, 412 x 91
 
 ## workspace_desktop_buy_start
 
-Get a domain on a desktop window (1280 x 800, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on a desktop window (1280 x 800, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. The limits of the spending. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. Get a domain, on the Domains section of a workspace with no domain. One field takes the name. One button asks the registry. Nothing is offered before that.
 2. The registry says the name looks free. Cloudflare and Epik are the two sellers. One field takes the key of the seller and hides what is typed. The key stays in the key store of this computer.
@@ -813,10 +813,11 @@ Get a domain on a desktop window (1280 x 800, flora). The start on the Domains s
 7. Cloudflare does not sell this ending through its interface. Azlin says so and offers the page of Cloudflare.
 8. The same offer on the web address page of the first setup, for a person with no domain. The price is asked at Cloudflare. The review button is the same.
 9. The second seller is Epik. It has the same cards, with its own key and its own price. It charges the balance of the Epik account.
+10. The card Spending limits holds the most one name may cost and the most one day may cost. They were typed as 80 and 150 and are kept in the folder of the workspace. Azlin stops a purchase above them.
 
 ## workspace_phone_buy_start
 
-Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The start on the Domains section. The key of the seller. The price. A taken name, a premium name and an ending the seller does not sell through its interface. The same offer on the first setup. The second seller, Epik. The limits of the spending. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. Get a domain, on the Domains section of a workspace with no domain. One field takes the name. One button asks the registry. Nothing is offered before that.
 2. The registry says the name looks free. Cloudflare and Epik are the two sellers. One field takes the key of the seller and hides what is typed. The key stays in the key store of this computer.
@@ -827,6 +828,7 @@ Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The start on the
 7. Cloudflare does not sell this ending through its interface. Azlin says so and offers the page of Cloudflare.
 8. The same offer on the web address page of the first setup, for a person with no domain. The price is asked at Cloudflare. The review button is the same.
 9. The second seller is Epik. It has the same cards, with its own key and its own price. It charges the balance of the Epik account.
+10. The card Spending limits holds the most one name may cost and the most one day may cost. They were typed as 80 and 150 and are kept in the folder of the workspace. Azlin stops a purchase above them.
 
 ## workspace_desktop_buy_sheets
 
@@ -846,7 +848,7 @@ Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). The confirmation
 
 ## workspace_desktop_buy_outcomes
 
-Get a domain on a desktop window (1280 x 800, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on a desktop window (1280 x 800, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. A price above your limit. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. The seller answered 201 and the name is registered. The receipt shows the name, what was paid, the dates and the seller. One button uses the name in the workspace.
 2. The seller answered 202 and works on it. Azlin only looks, every few seconds. It does not buy again and has no button that could.
@@ -858,10 +860,11 @@ Get a domain on a desktop window (1280 x 800, flora). What comes back after the 
 8. The call never reached the seller, and Azlin does not know for sure. It asks by name and never buys again. Only you close the purchase, after a look at your account.
 9. The app was closed and opened again. Azlin read its journal and asked the seller by name. The purchase that is not known is still open. Nothing was bought again.
 10. You looked at your account, found no such name and closed the purchase. Nothing was bought. A new purchase asks for the price again.
+11. The limit for one name is 5 and the name costs more. The purchase is stopped before anything is sent. The words say which limit it was and where to raise it. Nothing was bought.
 
 ## workspace_phone_buy_outcomes
 
-Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
+Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back after the confirmation. A receipt at once. A purchase the seller works on. The receipt after the looks. A purchase that needs you. No funds at Cloudflare and at Epik. A lost answer. A purchase that is not known, also after a restart. A purchase you closed. A price above your limit. Everything runs against the simulators of the testbeds. No real registrar is asked and nothing is bought.
 
 1. The seller answered 201 and the name is registered. The receipt shows the name, what was paid, the dates and the seller. One button uses the name in the workspace.
 2. The seller answered 202 and works on it. Azlin only looks, every few seconds. It does not buy again and has no button that could.
@@ -873,6 +876,7 @@ Get a domain on the phone's layout (Pixel 8, 412 x 915, flora). What comes back 
 8. The call never reached the seller, and Azlin does not know for sure. It asks by name and never buys again. Only you close the purchase, after a look at your account.
 9. The app was closed and opened again. Azlin read its journal and asked the seller by name. The purchase that is not known is still open. Nothing was bought again.
 10. You looked at your account, found no such name and closed the purchase. Nothing was bought. A new purchase asks for the price again.
+11. The limit for one name is 5 and the name costs more. The purchase is stopped before anything is sent. The words say which limit it was and where to raise it. Nothing was bought.
 
 ## workspace_desktop_buy_expiry
 

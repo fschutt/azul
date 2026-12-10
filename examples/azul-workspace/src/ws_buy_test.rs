@@ -478,3 +478,63 @@ fn the_state_op_names_of_the_flow_are_there() {
         assert!(!state.name().is_empty());
     }
 }
+
+#[test]
+fn the_limits_are_typed_cut_into_their_range_and_kept_for_the_next_start() {
+    let mut ws = window("test-limits");
+    crate::ws_e2e_buy::set_limits(&mut ws, "80", "150");
+    assert_eq!(ws.buy.settings.per_purchase.to_string(), "80.00");
+    assert_eq!(ws.buy.settings.per_day.to_string(), "150.00");
+    assert!(!ws.buy.settings.premium, "the switch for premium names is never turned on by the window");
+    assert_eq!(ws.drafts.buy.per_purchase, "80.00");
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-buy-limits-saved"));
+    // the window starts again: what was typed is gone and what was kept is read
+    ws.buy = BuyUi::default();
+    ws.drafts.buy = BuyDrafts::default();
+    press(&mut ws, Act::Buy(BuyAct::Load));
+    assert_eq!(ws.buy.settings.per_purchase.to_string(), "80.00");
+    assert_eq!(ws.buy.settings.per_day.to_string(), "150.00");
+    assert_eq!(ws.drafts.buy.per_day, "150.00", "the fields show the limits in force");
+}
+
+#[test]
+fn a_limit_outside_the_range_is_cut_and_the_notice_says_what_was_changed() {
+    let mut ws = window("test-limits-cut");
+    crate::ws_e2e_buy::set_limits(&mut ws, "0", "99999");
+    assert_eq!(ws.buy.settings.per_purchase.to_string(), "1.00");
+    assert_eq!(ws.buy.settings.per_day.to_string(), "5000.00");
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-reg-cap-changed"));
+    // the day never allows less than one purchase
+    crate::ws_e2e_buy::set_limits(&mut ws, "100", "20");
+    assert_eq!(ws.buy.settings.per_purchase.to_string(), "100.00");
+    assert_eq!(ws.buy.settings.per_day.to_string(), "100.00");
+}
+
+#[test]
+fn a_limit_that_is_no_number_is_told_so_and_nothing_is_saved() {
+    let mut ws = window("test-limits-shape");
+    for (one, day) in [("abc", "100"), ("50", ""), ("-5", "10"), ("1e3", "10")] {
+        ws.drafts.buy.per_purchase = one.to_string();
+        ws.drafts.buy.per_day = day.to_string();
+        let out = effects(&mut ws, BuyAct::LimitsSave);
+        assert!(out.is_empty(), "{one:?} {day:?}");
+        assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-buy-limit-shape"), "{one:?} {day:?}");
+    }
+    assert_eq!(ws.buy.settings, BuySettings::default());
+}
+
+#[test]
+fn the_enter_key_saves_the_key_in_the_key_field_and_the_limits_in_the_limit_fields() {
+    assert!(matches!(enter(BuyField::Key), Some(Act::Buy(BuyAct::KeySave))));
+    assert!(matches!(enter(BuyField::PerPurchase), Some(Act::Buy(BuyAct::LimitsSave))));
+    assert!(matches!(enter(BuyField::PerDay), Some(Act::Buy(BuyAct::LimitsSave))));
+}
+
+#[test]
+fn a_price_above_the_limit_is_refused_before_anything_is_sent() {
+    let mut ws = window("test-over-limit");
+    crate::ws_e2e::scene(&mut ws, "buy-over-limit").expect("a scene");
+    assert_eq!(ws.buy.said.as_ref().map(|words| words.key.as_str()), Some("azworkspace-reg-over-cap"));
+    assert_eq!(world_of(&ws).map(|world| world.account().registrar.register_calls().len()), Some(0));
+    assert_eq!(ws.buy.open_count(), 0);
+}

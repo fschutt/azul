@@ -314,8 +314,39 @@ fn the_expiry_job_reads_only_what_the_registry_says_and_skips_what_it_does_not_k
 #[test]
 fn the_look_with_no_journal_entry_has_nothing_to_look_at_and_calls_nobody() {
     let ws = window("jobs-load-empty");
-    let Answer::Loaded { books, looked } = run(Job::Load { env: env_of(&ws) }, &limits()) else { panic!("the books") };
+    let Answer::Loaded { books, looked, .. } = run(Job::Load { env: env_of(&ws) }, &limits()) else { panic!("the books") };
     assert!(looked.is_empty());
     assert!(books.iter().all(|read| read.as_ref().is_ok_and(|books| books.intents.is_empty() && books.receipts.is_empty())));
     assert_eq!(world(&ws).account().registrar.check_calls().len(), 0);
+}
+
+#[test]
+fn the_limits_are_written_to_the_place_of_the_run_and_read_again_by_the_next_load() {
+    let ws = window("jobs-limits");
+    let Answer::Loaded { limits: first, .. } = run(Job::Load { env: env_of(&ws) }, &limits()) else { panic!("the books") };
+    assert_eq!(first, Ok(None), "nothing was saved yet");
+    let wanted = BuySettings { per_purchase: azworkspace_core::registrar::Money::from_units(80), per_day: azworkspace_core::registrar::Money::from_units(150), ..BuySettings::default() };
+    let Answer::Limits { result, .. } = run(Job::Limits { env: env_of(&ws), settings: wanted.clone(), said: None }, &limits()) else { panic!("an answer about the limits") };
+    assert_eq!(result, Ok(()));
+    let Answer::Loaded { limits: again, .. } = run(Job::Load { env: env_of(&ws) }, &limits()) else { panic!("the books") };
+    assert_eq!(again, Ok(Some(wanted)));
+}
+
+#[test]
+fn limits_that_were_saved_with_the_premium_switch_on_come_back_with_it_off_and_cut_into_range() {
+    let ws = window("jobs-limits-hand");
+    let by_hand = BuySettings { premium: true, per_purchase: azworkspace_core::registrar::Money::from_units(9000), ..BuySettings::default() };
+    ws.services.buy.limits_in(&ws.dir).save(&serde_json::to_vec(&by_hand).expect("json")).expect("the place takes it");
+    let Answer::Loaded { limits: read, .. } = run(Job::Load { env: env_of(&ws) }, &limits()) else { panic!("the books") };
+    let read = read.expect("readable").expect("saved");
+    assert!(!read.premium);
+    assert_eq!(read.per_purchase.to_string(), "5000.00");
+}
+
+#[test]
+fn a_limits_file_that_is_no_json_is_told_so_and_the_standard_limits_stay() {
+    let ws = window("jobs-limits-garbage");
+    ws.services.buy.limits_in(&ws.dir).save(b"not json at all").expect("the place takes it");
+    let Answer::Loaded { limits: read, .. } = run(Job::Load { env: env_of(&ws) }, &limits()) else { panic!("the books") };
+    assert_eq!(read.expect_err("unreadable").key, "azworkspace-buy-limits-unreadable");
 }

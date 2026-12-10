@@ -120,6 +120,19 @@ fn a_sample_run_has_one_journal_in_memory_for_each_seller_and_a_clock_that_only_
 }
 
 #[test]
+fn the_limits_of_a_sample_run_are_one_place_in_memory_and_those_of_a_run_for_users_are_a_file_in_the_folder() {
+    let dir = std::path::Path::new("/azworkspace-test-nothing-is-written-here");
+    let sample = BuyServices::sample(BuyWorld::new());
+    sample.limits_in(dir).save(b"{}").expect("the place in memory takes it");
+    assert_eq!(sample.limits_in(dir).load().expect("readable"), Some(b"{}".to_vec()), "every look is at the same place");
+    assert!(sample.journal_in(dir, Seller::Cloudflare).load().expect("readable").is_none(), "the limits are not in a journal");
+    let folder = crate::ws_e2e::scratch().join("fakes-limits");
+    BuyServices::real().limits_in(&folder).save(b"{}").expect("the file is written");
+    assert!(folder.join(LIMITS_FILE).is_file());
+    assert_eq!(LIMITS_FILE, "registrar-limits.json");
+}
+
+#[test]
 fn the_epik_account_of_the_world_has_twenty_dollars_and_one_name_for_sale() {
     let world = BuyWorld::new();
     assert_eq!(world.epik().epik_balance_cents(), 2000);

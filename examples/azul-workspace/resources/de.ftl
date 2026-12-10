@@ -1524,7 +1524,7 @@ azworkspace-reg-no-contact = Dein Cloudflare-Konto hat keinen Kontakt für den I
 azworkspace-reg-no-funds = Dein Cloudflare-Konto kann das nicht bezahlen. Es wurde nichts gekauft.
 azworkspace-reg-no-payment = Dein Cloudflare-Konto hat keine Zahlungsart. Trage bei Cloudflare eine ein. Es wurde nichts gekauft.
 azworkspace-reg-no-price = Cloudflare hat keinen Preis für { $name } genannt. Es wurde nichts gekauft.
-azworkspace-reg-over-cap = { $price } { $currency } sind mehr als deine Grenze von { $cap } { $currency } für einen Namen. Es wurde nichts gekauft. Du kannst die Grenze in den Einstellungen erhöhen.
+azworkspace-reg-over-cap = { $price } { $currency } sind mehr als deine Grenze von { $cap } { $currency } für einen Namen. Es wurde nichts gekauft. Du kannst die Grenze unter Domains in der Karte Ausgabengrenzen erhöhen.
 azworkspace-reg-over-day = Nach den { $spent } { $currency } des letzten Tages sind { $price } { $currency } mehr als deine Grenze von { $cap } { $currency } für einen Tag. Es wurde nichts gekauft.
 azworkspace-reg-pending = Ein Kauf von { $name } ist noch offen. Sieh zuerst in dein Cloudflare-Konto.
 azworkspace-reg-poll-timeout = Cloudflare arbeitet noch an { $name }. Azlin sieht wieder nach, wenn du es öffnest.
@@ -2840,3 +2840,14 @@ azworkspace-buy-expires-red = { $days ->
    *[other] { $name } läuft in { $days } Tagen ab, am { $date }. Verlängere den Namen jetzt bei { $seller }.
 }
 azworkspace-buy-expired = { $name } ist am { $date } abgelaufen. Verlängere den Namen bei { $seller }, bevor jemand anderes ihn nimmt.
+azworkspace-buy-limits-title = Ausgabengrenzen
+azworkspace-buy-limits-lead = Azlin hält einen Kauf an, der über diesen Grenzen liegt. Die Grenzen gelten in { $currency } und schützen dich vor einem Tippfehler.
+azworkspace-buy-limit-one = Höchstens für einen Namen
+azworkspace-buy-limit-day = Höchstens an einem Tag
+azworkspace-buy-limit-placeholder = 50.00
+azworkspace-buy-limits-save = Grenzen speichern
+azworkspace-buy-limits-saved = Die Grenzen sind gespeichert.
+azworkspace-buy-limits-unreadable = Die Datei mit deinen Grenzen lässt sich nicht lesen. Es gelten die Standardgrenzen.
+azworkspace-buy-limits-write = Die Grenzen lassen sich nicht speichern. Es bleibt bei den alten.
+azworkspace-buy-limit-shape = Eine Grenze ist eine Zahl, zum Beispiel 50 oder 49.90.
+azworkspace-buy-busy-limits = Azlin speichert die Grenzen.
