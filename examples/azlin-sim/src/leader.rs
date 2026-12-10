@@ -841,6 +841,7 @@ impl World {
     }
 
     fn l_restore_build(&mut self, job: &mut Job) {
+        eprintln!("DBG L.restore.build begins: restoring was {} leader.epoch {} up {} faulted {}", self.leader.restoring, self.leader.epoch, self.leader.up, self.leader.faulted);
         self.leader.restoring = true;
         job.gen = self.leader.gen;
         let copies = self.leader.offsite.len();
@@ -1033,6 +1034,7 @@ impl World {
     }
 
     fn l_restore_broadcast(&mut self, job: &mut Job) {
+        eprintln!("DBG L.restore.broadcast skip_rest {} announce {} records {:?}", job.skip_rest, job.announce, job.records.iter().map(|r| r.epoch.get()).collect::<Vec<_>>());
         self.leader.restoring = false;
         if job.skip_rest || !job.announce {
             return;

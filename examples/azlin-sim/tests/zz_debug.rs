@@ -62,3 +62,47 @@ fn zz_seed11() {
         ],
     );
 }
+
+mod s109 {
+    use azlin_seams::sim::Rng;
+    use azlin_sim::draw::below;
+    use azlin_sim::{small_world, DiskFault, Profile, Scenario, SigChoice, Steps, Verdict};
+
+    fn schedule(seed: u64, lying: bool) -> Vec<azlin_sim::Step> {
+        let mut rng = Rng::new(0x5_1_09 + seed);
+        let mut steps = Steps::with_salt(seed as u32);
+        for _ in 0..50 {
+            match below(&mut rng, 14) {
+                0 | 1 | 2 => {
+                    steps = steps.append(
+                        below(&mut rng, 2) as u8,
+                        below(&mut rng, 2) as u8,
+                        below(&mut rng, 500) as u16,
+                    )
+                }
+                3 | 4 => steps = steps.poll(below(&mut rng, 3) as u8, 1 + below(&mut rng, 4) as u8),
+                5 => steps = steps.tick(1 + below(&mut rng, 6) as u32),
+                6 | 7 => steps = steps.deliver(1 + below(&mut rng, 4) as u8),
+                8 => steps = steps.crash(0),
+                9 => steps = steps.restart(0, false),
+                10 => steps = steps.head_tick(),
+                11 => steps = steps.offsite(),
+                12 if lying => steps = steps.disk(0, DiskFault::Lie),
+                12 => steps = steps.poll(0, 6),
+                _ => steps = steps.disaster(below(&mut rng, 4) as u8, SigChoice::Map, true),
+            }
+        }
+        steps.quiesce().build()
+    }
+
+    #[test]
+    fn zz_s109_seed9() {
+        let seed = 9u64;
+        let config = small_world().with_profile(Profile::Calm);
+        let scenario = Scenario::new(0x5_1_09 + seed, config).expect("valid");
+        let outcome = scenario.replay(&schedule(seed, false));
+        if let Verdict::Red(f) = &outcome.verdict {
+            eprintln!("DBG s109 red {} at {}: {}", f.invariant.name(), f.at_step, f.message);
+        }
+    }
+}
