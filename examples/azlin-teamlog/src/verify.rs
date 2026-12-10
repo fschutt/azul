@@ -19,7 +19,7 @@
 //! was signed.
 
 use azlin_chain::ChainRefusal;
-use azlin_seams::{mutant, ByteCount, DeviceId, SigAlg, SignatureVerifier};
+use azlin_seams::{max_sig_len, mutant, ByteCount, DeviceId, SigAlg, SignatureVerifier};
 
 use crate::admit::{Invalid, Refusal};
 use crate::decode::{canonical_of, EntryDecoder};
@@ -27,7 +27,7 @@ use crate::hash::entry_hash;
 use crate::ops::{Op, SEALED_MAX};
 use crate::proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, VerifiedSigner, ASSERTIONS_MAX, COSIGS_MAX,
-    PREIMAGE_MAX, SIG_MAX_LEN,
+    PREIMAGE_MAX,
 };
 use crate::state::TeamState;
 
@@ -41,10 +41,13 @@ fn check_shape(e: &RawEntry) -> Result<(), Refusal> {
     if ByteCount::of_len(e.preimage.len()) > PREIMAGE_MAX {
         return Err(too_big("the preimage of an entry"));
     }
-    if e.sig.len() > SIG_MAX_LEN {
+    // The cap of a signature is the length of the longest signature set of a suite, from the
+    // registry: a signature of the strongest suite (4,765 bytes) must fit.
+    let sig_cap = max_sig_len();
+    if e.sig.len() > sig_cap {
         return Err(too_big("the signature of an entry"));
     }
-    if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|(_, sig)| sig.len() > SIG_MAX_LEN) {
+    if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|(_, sig)| sig.len() > sig_cap) {
         return Err(too_big("the cosignatures of an entry"));
     }
     if e.assertions.len() > ASSERTIONS_MAX {
