@@ -81,7 +81,8 @@ generations.
 ## 4. Rooms, links and the invite secret
 
 AzMeet mints a room itself: the room id (26 random characters of the id alphabet, 130 bits) and
-the **invite secret** `s` (26 more, 130 bits). The room is registered with the Worker by
+the **invite secret** `s` (52 characters, 260 bits; a link made before has 26, which still opens).
+The room is registered with the Worker by
 `POST /rooms {room, invite_key, kind, starts_at, ends_at}` (the Worker's "links made offline"
 path, which AzCalendar uses too). The link is
 
@@ -326,9 +327,18 @@ azmeet/v2/proof    room, device, kem, sig_pk          (signed by the invite key,
 azmeet/v2/admit    room, device, kem, sig_pk
 azmeet/v2/key      room, key_id, epoch, members (sorted, comma-joined)
 azmeet/v2/msg      room, id, key_id, SHA-256 hex of the base64 body
+azmeet/v3/msg      room, id, key_id, SHA-384 hex of the base64 body
 azmeet/v2/peer     room, node_id, ticket
 ```
 
+The text of a message has two versions (CRYPTO-D1-7). Version 3 hashes the body with SHA-384, the
+hash of the strong suite. Version 2 hashed it with SHA-256. A device always reads both: it checks
+the set over the text of version 3 first, then over the text of version 2. A device signs over
+version 3 only when the service says it checks it. The sync answer carries `message_texts`, the
+list of versions the Worker checks, `[2, 3]` once it is deployed. A service from before has no such
+field, and the device signs over version 2. A newer app therefore works with an older Worker, and
+the owner's deploy of the Worker needs no moment at which the app breaks. The Worker accepts both
+versions, version 3 first. The signed request of section 11 is not a message and stays on SHA-256.
 The bare Ed25519 part before the dot is a signature of the same text. **The Worker checks only that
 part**, as access control: Cloudflare's WebCrypto has no ML-DSA. The Worker also checks that the
 Ed25519 part of `sig_pk` is the device. The set after the dot is what the other devices check. A
@@ -344,8 +354,14 @@ Each member gets its own envelope: `azul_crypto::seal::seal_to` with the policy 
 is P-384 and ML-KEM-1024 followed by XChaCha20-Poly1305. The plaintext is the room key and the
 invite secret, as in version 1. The context is `azmeet/v2/seal`, room, key id, epoch, sender and
 recipient, so a copy cannot be moved to another key, epoch, sender or recipient. An envelope is
-about 1,800 bytes, 2,400 base64 characters. A device of version 2 also opens a copy of version 1
-that an older device sealed to it before.
+1,817 bytes with a secret of 52 characters (1,791 with one of 26), 2,424 base64 characters. A
+device of version 2 also opens a copy of version 1 that an older device sealed to it before.
+
+A new key is sealed off the thread that draws the window (CRYPTO-43c). Sealing one copy takes a few
+milliseconds, so a room of 100 members takes a few hundred. The room draws the key, signs the
+key's record and notes the key as the one in flight (`ChatRoom::next_work` with `defer`). It gives
+the app a `KeyJob`. The thread that sends the request seals the copies and signs the request for
+the body it made (`KeyJob::build`, `Identity::request_signer`). The answer is taken as before.
 
 ### The safety code
 
@@ -355,23 +371,84 @@ the SHA-384 identifier hash (`HashRole::Id`) of `azmeet/v2/safety\n`, the signat
 the KEM bundle. Both bundles are in it, so a change to either key changes the code. People compare
 it as before, by reading it out or side by side. Version 1 showed 20 digits, about 66 bits.
 
-### The invite secret stays at 130 bits
+The window shows the code in blocks (CRYPTO-43e). Every group of four is a block of its own, set in
+a monospace face, that is never broken and can be selected. The blocks wrap as a row of boxes does,
+so a line ends on a group boundary and nothing runs over the edge of a phone's width (412 dp). A
+test checks the arithmetic (`code_blocks.rs`).
 
-The room id and the invite secret are 26 characters of the id alphabet each, as in version 1. This
-was decided for version 2 and is written down here.
+### The safety words of a direct call
 
-- The secret is in the link. People read it out, type it and put it in a QR code. A longer secret
-  makes that worse for a gain that is small.
-- 130 bits are far beyond a classical search. Against a quantum search the cost is about 2^65
-  sequential steps, which do not parallelise well, for a secret that lives as long as the room.
+Two people who call each other directly compare words. Version 1 showed four words of a table of 256
+words: 32 bits. That is too little against a person who can generate keys until the words fit.
+Version 2 shows 16 words, 128 bits (CRYPTO-43d). They are the first 16 bytes of the SHA-384
+identifier hash of `azmeet/v2/direct-call\n`, the lower endpoint id, a new line, the higher id and
+a new line (ids in lower case). The same two ids give the same words on both sides, whoever calls.
+The words show in four blocks of four words, as the safety code shows in groups.
+
+The two sides agree on the version by a field of the call's first messages. `Hello` and `Accept`
+carry `safety` (2 for words of version 2). A peer that has no such field is a peer of version 1: both
+sides show the four words of version 1, and the prompt says so.
+
+
+### The invite secret is 260 bits
+
+The room id is 26 characters of the id alphabet, 130 bits, as in version 1. A new invite secret is
+52 characters of the same alphabet, 260 bits, from the system's random source (CRYPTO-D1-16). The
+secret used to be 130 bits (26 characters). That was a decision for version 2, and it is reversed.
+
+- A link made before has a secret of 26 characters. It still opens. `invite::is_secret` takes both
+  lengths, and no program makes a secret of 26 characters any more. The sealed copies of a room key
+  carry the secret of their room, so an old room keeps its old secret.
+- Against a quantum search 260 bits cost about 2^130 sequential steps. That is out of reach for
+  the life of a link, and no longer a thing to argue about.
+- A longer secret makes the link longer: 26 characters of the room and 52 of the secret. It is
+  pasted or put in a QR code. People do not read it out. The safety code and the safety words are
+  what people read out.
+- A program that is older than this change reads a link with a secret of 52 characters as a link
+  without a secret, and knocks. It does not join a wrong room.
 - The secret only opens the names (XChaCha20-Poly1305 under a key from HKDF) and signs the proof
-  that a device holds the link. The service never sees it. It sees the public invite key.
+  that a device holds the link. The service never sees it. It sees the public invite key. The
+  service does not check the length of anything of the fragment.
 - The proof is an Ed25519 signature of the invite key, so the service can check it. A computer that
   could break Ed25519 could derive the invite key's private half from the public one the service
   holds, and pose as a holder of the link. That is the one place where version 2 is not
   post-quantum. It is access control at the service and at the devices, not confidentiality: the
   messages stay sealed to suite 3. It ends when the service can check a post-quantum signature. The
-  trigger is a service platform with ML-DSA, or the room service moving off Cloudflare Workers.
+  trigger is a service platform with ML-DSA, or the room service moving off Cloudflare Workers. The
+  measurement for that is in "A post-quantum proof at the Worker" below.
+
+### A post-quantum proof at the Worker
+
+The question (CRYPTO-43b) is whether the room Worker can check a signature set of suite 3, so that
+the proof of the link and the messages would not rest on Ed25519 alone. The answer is yes. The
+crate `libs/room-wasm` (package `azlin-room-wasm`) is a `wasm32-unknown-unknown` module of the technique of
+`azlin-drop-wasm`. It exports `az_alloc`, `az_free` and `az_verify_set`, and it imports nothing.
+`az_verify_set` takes the key bundle, the domain, the text and the set, and it answers 1 only when
+both Ed25519 and ML-DSA-87 verify. The measurement ran on the runner with Node 22 (V8 12.4):
+
+| What | Number |
+|---|---|
+| module | 171,752 bytes (61,319 gzip, 48,887 brotli) |
+| compile, once per isolate | 38.5 ms |
+| instantiate | 0.05 ms |
+| the very first check of the very first instance | 19.5 ms (V8 compiles lazily) |
+| the first check of a new instance | 1.9 ms on average |
+| a later check of one instance | 1.09 ms on average |
+| a broken set | 0.65 ms |
+| memory | 1.2 MB |
+| WebCrypto Ed25519 import and verify, for comparison | 0.26 ms |
+
+The free plan of Workers allows 10 ms of CPU for a request and 3 MB for the script. The module is
+far inside both. A check costs about 1.1 ms, so a request that checks one set is fine. The first
+check in a fresh isolate costs about 19 ms, over the 10 ms: warm the instance up in the global scope
+of the Worker, where a start is not billed as a request. The numbers are Node's. They must be
+measured again on a real deployment.
+
+What is not done: the Worker does not call the module yet. A proof of the link by a set needs a
+suite 3 key bundle that every holder of the link derives from the secret, a `pq.js` in the Worker,
+a migration of the stored invite key, a switch that is set with the deploy (like `REQUIRE_KEM`),
+and Worker tests. The old Ed25519 proof stays accepted until every client sends the new one. The
+Worker's code is in a private repository and the deploy is the owner's step.
 
 ### Sizes and limits
 
@@ -384,8 +461,8 @@ was decided for version 2 and is written down here.
 | body of a key upload | 1 MiB (was 64 KiB) |
 | the identity secret in the keyring | 94 bytes, unchanged |
 
-A key upload holds one envelope for each member, about 2,570 bytes each with the recipient and the
-member list. 100 members are about 257 KB. A read of the roster for 100 members is about 1.3 MB,
+A key upload holds one envelope for each member, about 2,600 bytes each with the recipient and the
+member list. 100 members are about 260 KB. A read of the roster for 100 members is about 1.3 MB,
 because every record carries its bundles and its set. A message is a sealed body of at most 8,192
 characters and a signature of about 6,500, so about 15 KB.
 
