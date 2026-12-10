@@ -44,7 +44,6 @@ fn write_the_golden_files() {
     println!("GOLDEN container_v1 data_key {}", hex(data_key.as_bytes()));
     println!("GOLDEN container_v1 device_key {}", hex(device.key.as_bytes()));
     println!("GOLDEN container_v1 device_slot {}", device.slot_id);
-    println!("GOLDEN container_v1 header {}", String::from_utf8_lossy(&container.to_bytes()[16..]).chars().take(1200).collect::<String>());
 
     // A whole vault file of version 1, with the sample vault and a device slot.
     let (bytes, state) = create_file("master", &sample_vault());
