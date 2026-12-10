@@ -92157,6 +92157,20 @@
                                 },
                                 "fn_body": "object.len()"
                             },
+                            "is_empty": {
+                                "doc": [
+                                    "Whether there are no bytes"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                    "fn_body": "object.len() == 0"
+                                },
                             "get_bytes": {
                                 "doc": [
                                     "The bytes, borrowed (valid while this handle lives)"

@@ -86,8 +86,8 @@ impl LanguageGenerator for RustGenerator {
         //     which is exactly how this module is structured.
         //   non_upper_case_globals (253) — constant names come from api.json and
         //     must match the C ABI spelling, not Rust convention.
-        //   variant_size_differences (234) — FFI enum layout is dictated by
-        //     api.json; the generator has no freedom to box a large variant.
+        //   variant_size_differences (234) and clippy::large_enum_variant (57) — FFI enum
+        //     layout is dictated by api.json; the generator has no freedom to box a large variant.
         //   elided_lifetimes_in_paths (59), let_underscore_drop (51),
         //   missing_copy_implementations / missing_debug_implementations (127).
         //
@@ -100,6 +100,7 @@ impl LanguageGenerator for RustGenerator {
         builder.line("    unreachable_pub,");
         builder.line("    non_upper_case_globals,");
         builder.line("    variant_size_differences,");
+        builder.line("    clippy::large_enum_variant,");
         builder.line("    elided_lifetimes_in_paths,");
         builder.line("    let_underscore_drop,");
         builder.line("    missing_copy_implementations,");
@@ -865,15 +866,15 @@ impl RustGenerator {
         builder.line("}");
         builder.blank();
 
-        // Into<String> implementation
+        // The conversion to `String`: a `From` gives the `Into` for free (clippy: from_over_into)
         builder.line(&format!(
-            "impl Into<alloc::string::String> for {}String {{",
+            "impl From<{}String> for alloc::string::String {{",
             prefix
         ));
         builder.indent();
-        builder.line("fn into(self) -> alloc::string::String {");
+        builder.line(&format!("fn from(value: {}String) -> alloc::string::String {{", prefix));
         builder.indent();
-        builder.line("self.into_string()");
+        builder.line("value.into_string()");
         builder.dedent();
         builder.line("}");
         builder.dedent();
@@ -1329,9 +1330,6 @@ impl RustGenerator {
             let prefixed_name = config.apply_prefix(&enum_def.name);
             let prefixed_inner = config.apply_prefix(inner_type);
 
-            // Check if this type derives Copy - if so, we don't need forget
-            let is_copy = enum_def.derives.contains(&"Copy".to_string());
-
             builder.line(&format!("impl {} {{", prefixed_name));
             builder.indent();
 
@@ -1346,21 +1344,16 @@ impl RustGenerator {
                 prefixed_inner
             ));
             builder.indent();
-            builder.line("match &self {");
+            // `ManuallyDrop` keeps `self` from being dropped after the payload is moved out. `mem::forget` says
+            // the same, but clippy reports it on every type without drop glue (forget_non_drop), and the
+            // generator does not know which those are.
+            builder.line("let this = core::mem::ManuallyDrop::new(self);");
+            builder.line("match &*this {");
             builder.indent();
-            builder.line(&format!("{}::Some(val) => {{", prefixed_name));
-            builder.indent();
-            builder.line("let v = unsafe { core::ptr::read(val) };");
-            // For Copy types, forget does nothing and generates a warning
-            // For non-Copy types, we need forget to prevent double-drop
-            if is_copy {
-                builder.line("let _ = self;");
-            } else {
-                builder.line("core::mem::forget(self);");
-            }
-            builder.line("Some(v)");
-            builder.dedent();
-            builder.line("}");
+            builder.line(&format!(
+                "{}::Some(val) => Some(unsafe {{ core::ptr::read(val) }}),",
+                prefixed_name
+            ));
             builder.line(&format!("{}::None => None,", prefixed_name));
             builder.dedent();
             builder.line("}");
@@ -1491,17 +1484,19 @@ impl RustGenerator {
             builder.line("}");
             builder.blank();
 
-            // Default implementation (returns None)
-            builder.line(&format!("impl Default for {} {{", prefixed_name));
-            builder.indent();
-            builder.line("fn default() -> Self {");
-            builder.indent();
-            builder.line(&format!("{}::None", prefixed_name));
-            builder.dedent();
-            builder.line("}");
-            builder.dedent();
-            builder.line("}");
-            builder.blank();
+            // Default implementation (returns None): `generate_enum` derives it where it can
+            if !option_default_is_derived(enum_def, config) {
+                builder.line(&format!("impl Default for {} {{", prefixed_name));
+                builder.indent();
+                builder.line("fn default() -> Self {");
+                builder.indent();
+                builder.line(&format!("{}::None", prefixed_name));
+                builder.dedent();
+                builder.line("}");
+                builder.dedent();
+                builder.line("}");
+                builder.blank();
+            }
         }
     }
 
@@ -2669,6 +2664,9 @@ impl RustGenerator {
     }
 
     fn generate_reexports(&self, builder: &mut CodeBuilder, inner_module: &str) {
+        // The file is `include!`d into a private module of azul-dll; the glob stays `pub` for the modules that
+        // include it as a public one.
+        builder.line("#[allow(unreachable_pub)]");
         builder.line(&format!("pub use {}::dll::*;", inner_module));
     }
 
@@ -2950,6 +2948,10 @@ impl RustGenerator {
         if need_derive_clone {
             builder.line("#[derive(Clone)]");
         }
+        let default_is_derived = option_default_is_derived(enum_def, config);
+        if default_is_derived {
+            builder.line("#[derive(Default)]");
+        }
 
         // Repr attribute - automatically determine based on whether enum has variant data
         // Enums with variant data (tagged unions) need repr(C, u8) for proper C ABI
@@ -2976,6 +2978,9 @@ impl RustGenerator {
         for variant in &enum_def.variants {
             match &variant.kind {
                 EnumVariantKind::Unit => {
+                    if default_is_derived && variant.name == "None" {
+                        builder.line("#[default]");
+                    }
                     builder.line(&format!("{},", variant.name));
                 }
                 EnumVariantKind::Tuple(types) => {
@@ -4828,6 +4833,7 @@ impl RustGenerator {
                         false,            // keep_self_name
                         false,            // force_clone_self
                         &BTreeSet::new(), // skip_args - empty, we want to transmute all args
+                        &types_that_are_their_own_external(ir, config),
                     )
                 } else {
                     // No fn_body - generate error or stub
@@ -5460,6 +5466,46 @@ impl RustGenerator {
 // ============================================================================
 // Helper Functions
 // ============================================================================
+
+/// Whether an Option mirror gets its `Default` (the `None` variant) from `#[derive(Default)]`.
+///
+/// The shape is the one `generate_option_convenience_methods` uses for an Option: a `Some` that carries one field
+/// and a unit `None`. That function is only run where there are C-ABI functions, and it wrote the `impl Default` by
+/// hand before; clippy's `derivable_impls` asked for the derive. A mirror in a mode without those functions keeps
+/// the `Default` it gets from the trait emitters.
+fn option_default_is_derived(enum_def: &EnumDef, config: &CodegenConfig) -> bool {
+    if matches!(config.cabi_functions, CAbiFunctionMode::None) || !enum_def.generic_params.is_empty() {
+        return false;
+    }
+    let some_has_one_field = enum_def.variants.iter().any(|v| {
+        v.name == "Some" && matches!(&v.kind, EnumVariantKind::Tuple(types) if types.len() == 1)
+    });
+    let none_is_unit = enum_def
+        .variants
+        .iter()
+        .any(|v| v.name == "None" && matches!(v.kind, EnumVariantKind::Unit));
+    some_has_one_field && none_is_unit
+}
+
+/// The mirror types that are the very type they mirror, so that a transmute between them says nothing
+/// (clippy: `useless_transmute`): a type alias of a primitive (`GLuint = u32`), and a callback typedef whose
+/// arguments and result are primitives or `c_void` pointers (`RefAnyDestructorType`). Names carry the config's prefix.
+fn types_that_are_their_own_external(ir: &CodegenIR, config: &CodegenConfig) -> BTreeSet<String> {
+    let mut same = BTreeSet::new();
+    for alias in &ir.type_aliases {
+        if alias.generic_args.is_empty() && alias.monomorphized_def.is_none() && is_primitive_type(&alias.target) {
+            same.insert(config.apply_prefix(&alias.name));
+        }
+    }
+    for typedef in &ir.callback_typedefs {
+        let args_plain = typedef.args.iter().all(|a| is_primitive_type(&a.type_name));
+        let ret_plain = typedef.return_type.as_deref().is_none_or(is_primitive_type);
+        if args_plain && ret_plain {
+            same.insert(config.apply_prefix(&typedef.name));
+        }
+    }
+    same
+}
 
 fn is_primitive_type(type_name: &str) -> bool {
     matches!(

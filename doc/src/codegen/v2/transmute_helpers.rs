@@ -119,6 +119,7 @@ pub fn generate_transmuted_fn_body(
     force_clone_self: bool, /* If true, always clone self (for PyO3 methods where API says self
                            * by-value) */
     skip_args: &BTreeSet<String>, // Arguments to skip (already converted with _ffi suffix)
+    same_type: &BTreeSet<String>, // Types that are their own external type (`GLuint = u32`): no transmute
 ) -> String {
     let self_var = to_snake_case(class_name);
     // Legacy variant: class name lowercased without underscores (e.g., "TextInput" -> "textinput")
@@ -353,7 +354,7 @@ pub fn generate_transmuted_fn_body(
 
         // A type that is its own external type (`bool`, `u32`, `f32`, ...) needs no transmute:
         // clippy calls it `useless_transmute`, and a rebinding of the same name says nothing.
-        if external_type == base_type {
+        if external_type == base_type || same_type.contains(&base_type) {
             if var_name != arg_name.as_str() {
                 lines.push(format!("    let {var_name} = {arg_name};"));
             }
@@ -497,7 +498,7 @@ pub fn generate_transmuted_fn_body(
         // the step had to say. The sibling emitters in lang_rust.rs already
         // wrap theirs; this one did not.
         // The type of a `bool` or a `u32` result is the same on both sides: no transmute (`useless_transmute`).
-        if return_external == return_type {
+        if return_external == return_type || same_type.contains(return_type) {
             lines.push("    __result".to_string());
         } else {
             lines.push(format!(
