@@ -91,6 +91,11 @@ fn groups_html(product: &Product, active: &str, class: &str) -> String {
 ///
 /// `active` is the id of the page being built. The tab of its product is the sunken button of
 /// the strip. The others are raised. The item the orb opens carries `data-orb`.
+///
+/// A tab holds two labels: the name of the product (`fl-tab-long`) and its short label
+/// (`fl-tab-short`). The stylesheet shows the long one while the strip has room and the short one
+/// when it has not. The accessible name is the name of the product (`aria-label`), so the short
+/// label is only for the eye.
 pub fn tabs_html(map: &SiteMap, active: &str) -> String {
     let orb = orb_product(map, active).map(|p| p.id.as_str());
     let mut out = String::from("<ul class=\"nav-links\">\n");
@@ -103,13 +108,16 @@ pub fn tabs_html(map: &SiteMap, active: &str) -> String {
         };
         out.push_str(&format!(
             "<li class=\"nav-item\" data-accent=\"{accent}\"{target}>\n\
-             <a class=\"btn btn-primary fl-tab\" href=\"{href}\"{state} aria-expanded=\"false\" \
-             aria-controls=\"fly-{id}\">{name}</a>\n{fly}</li>\n",
+             <a class=\"btn btn-primary fl-tab\" href=\"{href}\"{state} aria-label=\"{name}\" \
+             aria-expanded=\"false\" aria-controls=\"fly-{id}\">\
+             <span class=\"fl-tab-long\">{name}</span>\
+             <span class=\"fl-tab-short\" aria-hidden=\"true\">{short}</span></a>\n{fly}</li>\n",
             accent = product.accent,
             href = esc(&home.href),
             state = product_state(product, active),
             id = product.id,
             name = esc(&product.name),
+            short = esc(&product.short),
             fly = flyover_html(product, active),
         ));
     }

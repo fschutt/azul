@@ -8,6 +8,8 @@
 //   - on keyboard focus of its tab, and on ArrowDown or ArrowUp from the tab;
 //   - on the first tap on a touch screen. The second tap follows the link;
 //   - from the orb: the flyover of the current product opens on hover, focus and tap of the orb.
+// Below 900px there are no flyovers: the tabs are plain links in a row that scrolls sideways, and the
+// orb opens the panel with the same pages.
 // It closes on Escape, when focus leaves it, when the pointer has left it for a moment and on a
 // press outside. Arrow keys move between the links. Home and End jump to the first and the last.
 (function () {
@@ -24,6 +26,7 @@
   var timer = 0;
   var pointer = 'mouse';
   var quiet = false; // true while the script moves the focus itself
+  var narrow = window.matchMedia ? window.matchMedia('(max-width: 900px)') : { matches: false };
 
   function keyboardFocus(el) {
     try { return el.matches(':focus-visible'); } catch (e) { return true; }
@@ -36,7 +39,7 @@
 
   function show(item) {
     window.clearTimeout(timer);
-    if (open === item) return;
+    if (narrow.matches || open === item) return;
     if (open) hide(open);
     open = item;
     item.setAttribute('data-open', '');
@@ -195,6 +198,32 @@
 
   // A page that comes back from the history shows no open card.
   window.addEventListener('pageshow', function () { if (open) hide(open); });
+
+  // ---- the row of tabs on a phone --------------------------------------------------------------
+  // Below 900px the six tabs may not fit beside the socket, and the row scrolls sideways. The tab of the
+  // current product is brought to the middle, and the edges that hide more tabs are marked, so the CSS
+  // can fade them.
+  var row = nav.querySelector('.nav-links');
+  if (row) {
+    var edges = function () {
+      var max = row.scrollWidth - row.clientWidth;
+      row.classList.toggle('more-l', row.scrollLeft > 2);
+      row.classList.toggle('more-r', row.scrollLeft < max - 2);
+    };
+    var current = row.querySelector('.fl-tab[aria-current]');
+    var center = function () {
+      if (!current || !narrow.matches) return;
+      var box = current.parentNode.getBoundingClientRect();
+      var from = row.getBoundingClientRect();
+      row.scrollLeft += (box.left - from.left) - (row.clientWidth - box.width) / 2;
+    };
+    row.addEventListener('scroll', edges, { passive: true });
+    window.addEventListener('resize', function () { center(); edges(); });
+    center();
+    edges();
+    // the first layout may come after the script (fonts): once more when the page is loaded
+    window.addEventListener('load', function () { center(); edges(); });
+  }
 
   // ---- the beta banner ---------------------------------------------------------------------------
   // The close button hides the bar and remembers it per product. Storage may be blocked: then the bar

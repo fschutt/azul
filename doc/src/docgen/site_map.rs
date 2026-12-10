@@ -23,6 +23,9 @@ static EMBEDDED: &str = include_str!("../../site_map.toml");
 /// The color sets flora.css defines as `--site-accent-<name>`.
 pub static ACCENTS: &[&str] = &["blue", "green", "pink", "red", "violet", "black"];
 
+/// The longest short label of a tab, in characters.
+pub const SHORT_MAX: usize = 10;
+
 /// Where a product stands.
 pub static STATUSES: &[&str] = &["available", "beta", "planned"];
 
@@ -96,6 +99,9 @@ pub struct Redirect {
 pub struct Product {
     pub id: String,
     pub name: String,
+    /// The label of the tab when the strip is too narrow for `name`: one word of at most
+    /// [`SHORT_MAX`] characters. The tab shows it, and its accessible name stays `name`.
+    pub short: String,
     /// The color set of the product, one of [`ACCENTS`].
     pub accent: String,
     /// One of [`STATUSES`].
@@ -206,6 +212,7 @@ impl SiteMap {
         let mut problems = Vec::new();
         let mut ids: BTreeSet<&str> = BTreeSet::new();
         let mut product_ids: BTreeSet<&str> = BTreeSet::new();
+        let mut shorts: BTreeSet<&str> = BTreeSet::new();
         for product in &self.products {
             let what = format!("product `{}`", product.id);
             if !product_ids.insert(&product.id) {
@@ -213,6 +220,27 @@ impl SiteMap {
             }
             if product.name.trim().is_empty() {
                 problems.push(format!("{what} needs a name"));
+            }
+            if product.short.trim().is_empty() {
+                problems.push(format!("{what} needs a short label for its tab"));
+            } else if product.short.split_whitespace().count() != 1
+                || product.short != product.short.trim()
+            {
+                problems.push(format!(
+                    "{what} has the short label `{}`; it is one word",
+                    product.short
+                ));
+            } else if product.short.chars().count() > SHORT_MAX {
+                problems.push(format!(
+                    "{what} has the short label `{}`; it has at most {SHORT_MAX} characters",
+                    product.short
+                ));
+            }
+            if !product.short.trim().is_empty() && !shorts.insert(&product.short) {
+                problems.push(format!(
+                    "{what} has the short label `{}`, which another product has",
+                    product.short
+                ));
             }
             if !ACCENTS.contains(&product.accent.as_str()) {
                 problems.push(format!(
