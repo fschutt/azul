@@ -96,7 +96,7 @@ fn transformed_round_trip(name: &str, plain: &[u8], transform: TransformId) -> V
     assert!(summary.compressed, "{name}");
     // The index, the quota and the final check see the original file.
     assert_eq!(summary.plaintext_size, plain.len() as u64, "{name}");
-    assert_eq!(summary.blake3, *blake3::hash(plain).as_bytes(), "{name}");
+    assert_eq!(summary.blake3, azul_crypto::hash::blake3_256(plain), "{name}");
     assert_eq!(summary.object_len, object.len() as u64, "{name}");
     let (stored, _) = encrypt(plain, ObjectId::generate().unwrap(), &drive, &never()).unwrap();
     assert!(
@@ -294,7 +294,7 @@ fn x_delta_azdrive_keys_44_naming_the_marker_folder_drops_the_markers_that_expir
     let dir = std::env::temp_dir().join(format!("azl1-marker-sweep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let hash_of = |content: &[u8]| blake3::hash(content).to_hex().to_string();
+    let hash_of = |content: &[u8]| crate::meta::hex(&azul_crypto::hash::blake3_256(content));
     let expired = dir.join(format!("{}.analysing", hash_of(b"expired")));
     let fresh = dir.join(format!("{}.decoding", hash_of(b"fresh")));
     std::fs::write(&expired, "analysing 2\n").unwrap();

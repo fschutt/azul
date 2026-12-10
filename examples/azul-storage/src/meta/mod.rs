@@ -54,8 +54,8 @@
 //!   ranges once it is sealed.
 //!
 //! What a drive index needs is small: git objects byte-identical to git's
-//! (so `git-remote-azlin` can hand them to plain git), SHA-256 (sha2 is a
-//! dependency already), a pack whose sealed chunks can be read in ranges, and
+//! (so `git-remote-azlin` can hand them to plain git), SHA-256 (from the hash role of
+//! `azul-crypto`), a pack whose sealed chunks can be read in ranges, and
 //! a three-way merge of trees whose conflicts are files to keep or rename,
 //! never text to merge. That is this module, with no new crate.
 //!

@@ -65,8 +65,8 @@ mod imp {
 
     pub fn mark(path: &Path, now: i64) -> std::io::Result<bool> {
         let c = c_path(path)?;
-        let event = blake3::hash(path.as_os_str().as_bytes()).to_hex();
-        let value = super::macos_value(now, &event.as_str()[..32]);
+        let event = crate::checked::blake3_hex(path.as_os_str().as_bytes());
+        let value = super::macos_value(now, &event[..32]);
         // SAFETY: both strings are NUL-terminated and live across the call; the value is
         // `value.len()` bytes. XATTR_NOFOLLOW: a link swapped in is never marked through.
         let rc = unsafe {

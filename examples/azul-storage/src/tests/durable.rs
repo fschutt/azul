@@ -116,7 +116,7 @@ fn the_steps_of_a_publish_come_in_the_order_stage_write_sync_check_rename_syncdi
     assert_eq!(landed.len, 2);
     assert_eq!(
         landed.blake3,
-        Some(*blake3::hash(b"{}").as_bytes()),
+        Some(azul_crypto::hash::blake3_256(b"{}")),
         "the receipt names the bytes that were written"
     );
     assert_eq!(fs::read(tmp.path().join("doc.json")).unwrap(), b"{}");

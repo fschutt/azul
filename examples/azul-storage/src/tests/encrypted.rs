@@ -178,7 +178,7 @@ fn the_metadata_names_the_blake3_of_the_plaintext() {
     let drive = new_drive();
     drive.put("notes/a.txt", b"hello").unwrap();
     let shown = drive.metadata("notes/a.txt").unwrap();
-    let want = blake3::hash(b"hello").to_hex().to_string();
+    let want = crate::meta::hex(&azul_crypto::hash::blake3_256(b"hello"));
     assert!(
         shown.contains(&(crate::CONTENT_HASH_METADATA.to_string(), want)),
         "{shown:?}"

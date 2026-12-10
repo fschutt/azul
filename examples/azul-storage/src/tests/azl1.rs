@@ -77,7 +77,7 @@ fn round_trip(plain: &[u8], options: &WriteOptions) -> (Vec<u8>, ObjectSummary) 
     assert_eq!(summary.object_id, object_id);
     assert_eq!(summary.object_len, object.len() as u64);
     assert_eq!(summary.plaintext_size, plain.len() as u64);
-    assert_eq!(summary.blake3, *blake3::hash(plain).as_bytes());
+    assert_eq!(summary.blake3, azul_crypto::hash::blake3_256(plain));
     assert_eq!(
         summary.segment_count,
         segment_count(plain.len() as u64, options.segment_size)

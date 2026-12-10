@@ -116,7 +116,7 @@ fn small_files_written_together_share_one_pack_and_each_reads_back() {
         let entry = drive.entry(path).unwrap();
         let object = entry.object.unwrap();
         let packed = object.packed.as_ref().expect("a small file is packed");
-        assert_eq!(object.blake3, *blake3::hash(bytes).as_bytes(), "its own BLAKE3");
+        assert_eq!(object.blake3, azul_crypto::hash::blake3_256(bytes), "its own BLAKE3");
         assert_eq!(drive.head(path).unwrap().size, bytes.len() as u64);
         assert!(packed.pack.object_len <= PACK_MAX);
     }
@@ -890,7 +890,7 @@ fn a_small_json_file_is_packed_with_a_shipped_dictionary_and_a_small_jpeg_throug
 
 #[test]
 fn a_record_of_a_codec_this_build_does_not_write_is_refused_by_name() {
-    let hash = *blake3::hash(b"hello").as_bytes();
+    let hash = azul_crypto::hash::blake3_256(b"hello");
     for codec in [3u8, 6, 200] {
         let record = [codec, b'h', b'e', b'l', b'l', b'o'];
         assert!(

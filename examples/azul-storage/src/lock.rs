@@ -172,9 +172,9 @@ impl LockDir {
         if readable.is_empty() {
             readable.push_str("lock");
         }
-        let hash = blake3::hash(name.as_bytes()).to_hex();
+        let hash = crate::checked::blake3_hex(name.as_bytes());
         self.dir
-            .join(format!("{readable}.{}.lock", &hash.as_str()[..16]))
+            .join(format!("{readable}.{}.lock", &hash[..16]))
     }
 
     /// Takes the lock `name`, waiting up to `wait` for its holder - in this process or another.

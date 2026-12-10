@@ -10,7 +10,17 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use azul_crypto::hash::{blake3_256, Blake3Hasher};
+
 use crate::beneath::{BeneathError, FileId, Root};
+
+/// The BLAKE3-256 of `bytes` as 64 lowercase hex digits. The hash of a file and the names of lock
+/// files, scratch folders and upload records are written this way. What is on disk keeps its name.
+/// The hash comes from the hash role of `azul-crypto`.
+#[must_use]
+pub(crate) fn blake3_hex(bytes: &[u8]) -> String {
+    crate::meta::hex(&blake3_256(bytes))
+}
 
 /// What a local file must still be when its upload completes: what a scan found of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +58,7 @@ impl FileCheck {
     /// Whether `bytes` are the named ones.
     #[must_use]
     pub fn names(&self, bytes: &[u8]) -> bool {
-        blake3::hash(bytes).to_hex().as_str() == self.blake3
+        blake3_hex(bytes) == self.blake3
     }
 }
 
@@ -114,12 +124,12 @@ pub fn modified_ns(meta: &Metadata) -> u64 {
 ///
 /// When it cannot be read.
 pub fn hash_file(mut file: File) -> io::Result<String> {
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = Blake3Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
-            return Ok(hasher.finalize().to_hex().to_string());
+            return Ok(crate::meta::hex(&hasher.snapshot()));
         }
         hasher.update(&buf[..n]);
     }
@@ -130,7 +140,7 @@ pub fn hash_file(mut file: File) -> io::Result<String> {
 /// [`HashCheck::changed`] says why.
 pub struct HashCheck<R> {
     inner: R,
-    hasher: blake3::Hasher,
+    hasher: Blake3Hasher,
     expected: String,
     read: u64,
     ended: bool,
@@ -141,7 +151,7 @@ impl<R: Read> HashCheck<R> {
     pub fn new(inner: R, expected: &str) -> HashCheck<R> {
         HashCheck {
             inner,
-            hasher: blake3::Hasher::new(),
+            hasher: Blake3Hasher::new(),
             expected: expected.to_string(),
             read: 0,
             ended: false,
@@ -184,10 +194,14 @@ impl<R: Read> Read for HashCheck<R> {
             return Ok(n);
         }
         self.ended = true;
-        if self.hasher.finalize().to_hex().as_str() != self.expected {
+        if crate::meta::hex(&self.hasher.snapshot()) != self.expected {
             self.changed = true;
             return Err(changed());
         }
         Ok(0)
     }
 }
+
+#[cfg(test)]
+#[path = "checked_hash_test.rs"]
+mod checked_hash_test;

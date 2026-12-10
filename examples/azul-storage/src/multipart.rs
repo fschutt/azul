@@ -247,7 +247,7 @@ fn fingerprint_of(file: &File) -> Result<Fingerprint, DriveError> {
     Ok(Fingerprint {
         size: meta.len(),
         modified_ns: crate::checked::modified_ns(&meta),
-        prefix_blake3: blake3::hash(&prefix).to_hex().to_string(),
+        prefix_blake3: crate::checked::blake3_hex(&prefix),
     })
 }
 
@@ -302,8 +302,8 @@ fn state_path(folder: &Path, drive: &S3Drive, key: &str, source: &Path) -> PathB
         key,
         source.display()
     );
-    let hash = blake3::hash(name.as_bytes()).to_hex();
-    folder.join(format!("upload-{}.json", &hash.as_str()[..32]))
+    let hash = crate::checked::blake3_hex(name.as_bytes());
+    folder.join(format!("upload-{}.json", &hash[..32]))
 }
 
 fn read_state(path: &Path) -> Option<UploadState> {
@@ -385,8 +385,8 @@ struct HeldStream {
 
 /// Where the record of the streamed upload `upload_id` lives.
 fn stream_record_path(folder: &Path, upload_id: &str) -> PathBuf {
-    let hash = blake3::hash(upload_id.as_bytes()).to_hex();
-    folder.join(format!("stream-{}.json", &hash.as_str()[..32]))
+    let hash = crate::checked::blake3_hex(upload_id.as_bytes());
+    folder.join(format!("stream-{}.json", &hash[..32]))
 }
 
 /// Whether `path` is a streamed upload's record (not a file upload's state file).

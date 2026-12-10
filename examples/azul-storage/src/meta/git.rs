@@ -28,7 +28,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use sha2::{Digest, Sha256};
+use azul_crypto::compat::sha256;
 
 use super::{
     bucket::Bucket,
@@ -112,7 +112,7 @@ pub fn git_pack(objects: &Objects, ids: &[ObjectId]) -> Result<Vec<u8>, MetaErro
         pack_object_header(kind, body.len(), &mut out);
         out.extend_from_slice(&zlib_stored(body));
     }
-    let trailer = Sha256::digest(&out);
+    let trailer = sha256(&out);
     out.extend_from_slice(&trailer);
     Ok(out)
 }

@@ -50,6 +50,8 @@
     )
 )]
 
+use azul_crypto::{ct::ct_eq, hash::blake3_256};
+
 use crate::{
     crypto::{
         azl1,
@@ -260,7 +262,7 @@ pub fn open_shared_entry(
         .map_err(|e| e.for_key(name))?;
     let plain = azl1::decrypt_expecting(object_bytes, &entry.object, &file_key, Some(entry.size))
         .map_err(|e| e.for_key(name))?;
-    if plain.len() as u64 != entry.size || *blake3::hash(&plain).as_bytes() != entry.blake3 {
+    if plain.len() as u64 != entry.size || !ct_eq(&blake3_256(&plain), &entry.blake3) {
         return Err(CryptoError::Damaged(String::from(
             "the object is not the file the share names",
         ))

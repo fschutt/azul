@@ -113,7 +113,7 @@ fn noise(i: usize, n: usize) -> String {
     let mut out = String::new();
     let mut k = 0;
     while out.len() < n {
-        out.push_str(&blake3::hash(format!("{i}-{k}").as_bytes()).to_hex());
+        out.push_str(&crate::meta::hex(&azul_crypto::hash::blake3_256(format!("{i}-{k}").as_bytes())));
         k += 1;
     }
     out.truncate(n);

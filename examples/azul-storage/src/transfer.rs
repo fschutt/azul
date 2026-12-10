@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use azul_crypto::hash::Blake3Hasher;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -207,7 +208,7 @@ struct RangeReader<'a> {
     buffer: Vec<u8>,
     at: usize,
     /// The bytes streamed, hashed as they come: kept only for an object whose drive names no tag.
-    streamed: Option<blake3::Hasher>,
+    streamed: Option<Blake3Hasher>,
     /// Heard between the ranges of the second reading (the first one is the upload's, which asks
     /// the same `ctl` before every read).
     ctl: &'a dyn Ctl,
@@ -231,7 +232,7 @@ impl<'a> RangeReader<'a> {
         ctl: &'a dyn Ctl,
     ) -> RangeReader<'a> {
         // No tag: the look at the end can tell a size and a date and nothing more.
-        let streamed = before.etag.is_none().then(blake3::Hasher::new);
+        let streamed = before.etag.is_none().then(Blake3Hasher::new);
         RangeReader {
             drive,
             key,
@@ -295,7 +296,7 @@ impl<'a> RangeReader<'a> {
         }
         // Kept until the second reading ends well: a stop in the middle of it leaves the end unvouched
         // for, and a read asked again reads again.
-        if let Some(streamed) = self.streamed.as_ref().map(blake3::Hasher::finalize) {
+        if let Some(streamed) = self.streamed.as_ref().map(Blake3Hasher::snapshot) {
             self.read_again(streamed)?;
         }
         self.whole = true;
@@ -306,9 +307,9 @@ impl<'a> RangeReader<'a> {
     /// that were streamed: another hash, or an object that is shorter or longer now, is a copy of
     /// two versions ([`RangeReader::changed`]); a reading that fails vouches for nothing. A stop of
     /// `ctl` is heard before every range.
-    fn read_again(&mut self, streamed: blake3::Hash) -> std::io::Result<()> {
+    fn read_again(&mut self, streamed: [u8; 32]) -> std::io::Result<()> {
         let size = self.before.size;
-        let mut again = blake3::Hasher::new();
+        let mut again = Blake3Hasher::new();
         let mut offset = 0u64;
         while offset < size {
             if self.ctl.cancelled() {
@@ -336,7 +337,7 @@ impl<'a> RangeReader<'a> {
                 }
             }
         }
-        if again.finalize() != streamed {
+        if again.snapshot() != streamed {
             self.changed = true;
             return Err(self.torn());
         }
@@ -436,8 +437,8 @@ fn hidden_sibling(dest: &Path, tail: &str) -> PathBuf {
             }
             cut.push(c);
         }
-        let hash = blake3::hash(name.as_bytes()).to_hex();
-        format!("{cut}~{}", &hash.as_str()[..8])
+        let hash = crate::checked::blake3_hex(name.as_bytes());
+        format!("{cut}~{}", &hash[..8])
     };
     dest.with_file_name(format!(".{stem}.{tail}"))
 }
