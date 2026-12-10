@@ -49,14 +49,14 @@ fn release_links(html: &str, repo: &str) -> Vec<String> {
 fn the_content_file_has_azctl_first_and_iso_second() {
     let content = Content::parse(CONTENT).unwrap();
     let labels: Vec<&str> = content.download.iter().map(|d| d.label.as_str()).collect();
-    assert_eq!(labels, ["Download AzCtl", "Download ISO"]);
+    assert_eq!(labels, ["Download Control Plane", "Download ISO"]);
     assert!(content.downloads.is_some());
 }
 
 #[test]
 fn the_download_of_azctl_lists_a_file_for_every_system_and_the_page_has_no_system_script() {
     let content = Content::parse(CONTENT).unwrap();
-    let azctl = content.download.iter().find(|d| d.label == "Download AzCtl").unwrap();
+    let azctl = content.download.iter().find(|d| d.label == "Download Control Plane").unwrap();
     assert_eq!(azctl.files[0].file, "AzCtl-linux-x86_64.tar.gz");
     for file in [
         "AzCtl-macos-arm64.tar.gz",
@@ -91,7 +91,7 @@ fn the_hero_has_download_azctl_primary_to_the_tool_page_and_iso_releases_seconda
     let row = &html[from..from + html[from..].find("</div>").unwrap()];
     assert_eq!(row.matches("class=\"btn btn-primary\"").count(), 1, "one accent stone");
     assert_eq!(row.matches("class=\"btn btn-secondary\"").count(), 1, "one secondary button (ISO Releases)");
-    assert!(row.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download AzCtl</a>"), "{row}");
+    assert!(row.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download Control Plane</a>"), "{row}");
     assert!(!row.contains(" for "), "the label names no system: {row}");
     assert!(row.contains("<a class=\"btn btn-secondary\" href=\"/storage/releases\">ISO Releases</a>"), "{row}");
     assert!(!row.contains("Documentation"), "Documentation moved to /storage/releases: {row}");

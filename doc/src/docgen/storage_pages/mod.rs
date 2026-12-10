@@ -226,7 +226,7 @@ pub fn sdk_page_full(
     ))
 }
 
-/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download AzCtl`,
+/// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download Control Plane`,
 /// which leads to the page of the tool, and `ISO Releases`) and, beside them, the hero picture (AzCtl on a desktop, AzDrive on a phone).
 fn server_hero_html(product: &Product, content: &server::Content, releases_path: &str) -> String {
     let tool_path = super::tool_pages::path_of(&product.id).unwrap_or_default();

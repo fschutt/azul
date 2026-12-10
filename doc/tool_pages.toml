@@ -12,7 +12,7 @@
 # `source` says where the files are: `none` (no file is published: every box says "Not yet available"),
 # `server-tools` (the release `server-tools-<version>` of this repository, listed in
 # examples/azlin-deliver/server-binaries.json) or `storage` (the release of the Storage Server,
-# doc/storage_pages/storage_server.toml, the download `Download AzCtl`). `platforms` are the boxes of the page,
+# doc/storage_pages/storage_server.toml, the download `Download Control Plane`). `platforms` are the boxes of the page,
 # shown in one fixed order. `files` names the file of each system that has one. A system with no file shows the grey box.
 #
 # The copy is Markdown. `install`, `use` and `fits` together are about 250 words without the code blocks.
@@ -23,13 +23,13 @@
 [[tool]]
 path = "/storage/ctl"
 product = "storage"
-name = "AzCtl"
-summary = "AzCtl is the operator app of the Storage Server. It opens as a window, and it runs in the terminal with the same commands."
+name = "Control Plane"
+summary = "Control Plane is the operator app of the Storage Server. It opens as a window, and it runs in the terminal with the same commands."
 source = "storage"
 platforms = ["linux-x86_64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
 files = { linux-x86_64 = "AzCtl-linux-x86_64.tar.gz", macos-arm64 = "AzCtl-macos-arm64.tar.gz", macos-x86_64 = "AzCtl-macos-x86_64.tar.gz", windows-x86_64 = "AzCtl-windows-x86_64.zip", android-arm64 = "AzCtl-android-arm64.apk" }
 install = """
-Download the file of your system. AzCtl is one file with nothing else to install. On Linux, unpack it and run it:
+Download the file of your system. Control Plane is one file with nothing else to install. On Linux, unpack it and run it:
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
@@ -58,14 +58,14 @@ azctl check
 A command that spends money or deletes data shows its plan first. `--dry-run` shows the plan and changes nothing.
 """
 fits = """
-AzCtl runs the cluster of a [Storage Server](/storage). The [documentation](/storage/docs) lists every command.
+Control Plane runs the cluster of a [Storage Server](/storage). The [documentation](/storage/docs) lists every command.
 """
 
 [[tool]]
 path = "/ci/ctl"
 product = "ci"
-name = "AzCI"
-summary = "AzCI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines."
+name = "Azlin CI"
+summary = "Azlin CI is the command line tool of WASM CI. You start a build or a test run in the terminal, and it runs on your own machines."
 source = "none"
 platforms = ["linux-x86_64", "linux-arm64", "macos-arm64", "macos-x86_64", "windows-x86_64", "android-arm64"]
 install = """
@@ -87,20 +87,20 @@ azci nodes
 ```
 """
 fits = """
-AzCI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines and where your secrets stay.
+Azlin CI is the command line of [WASM CI](/ci). That page shows how a run spreads over your machines and where your secrets stay.
 """
 
 [[tool]]
 path = "/pages/proxy"
 product = "pages"
-name = "AzPageProxy"
-summary = "AzPageProxy serves a page of yours on your own domain, over HTTPS. It syncs the page from your drive, keeps a copy ready, and answers visitors from that copy."
+name = "PageProxy"
+summary = "PageProxy serves a page of yours on your own domain, over HTTPS. It syncs the page from your drive, keeps a copy ready, and answers visitors from that copy."
 source = "none"
 platforms = ["linux-x86_64", "linux-arm64"]
 install = """
 No file is published yet. A published file shows in the box of its system.
 
-You do not install AzPageProxy by hand. AzWorkspace sets it up on a computer that you add as a Pages VM, the way it sets up your mail server.
+You do not install PageProxy by hand. AzWorkspace sets it up on a computer that you add as a Pages VM, the way it sets up your mail server.
 """
 use = """
 You work in AzDrive and AzWorkspace, not in a terminal.
@@ -110,7 +110,7 @@ Copy the page into your pages folder in AzDrive. In AzWorkspace, choose the Page
 A page without a Pages VM stays reachable by its share link.
 """
 fits = """
-AzPageProxy is the way to serve a page of [ShareDot Pages](/pages) on your own domain. The share link needs no server of yours, and AzPageProxy takes over when you want your own address.
+PageProxy is the way to serve a page of [ShareDot Pages](/pages) on your own domain. The share link needs no server of yours, and PageProxy takes over when you want your own address.
 """
 
 [[tool]]

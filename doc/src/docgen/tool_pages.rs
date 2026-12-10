@@ -1,4 +1,4 @@
-//! The pages of the tools: AzPageProxy, AzCI, AzCtl and the program of AzDrive for servers.
+//! The pages of the tools: PageProxy, Azlin CI, Control Plane and the program of AzDrive for servers.
 //!
 //! A tool page has the layout of an app page (`docgen::apps`): the title with two sentences and a
 //! `Download` button, a box for each system, then Install, Use and Where it fits. The data is
@@ -18,8 +18,8 @@
 //! | Tool | Release | Files |
 //! |---|---|---|
 //! | azdrive | `server-tools-<version>` of this repository, listed in `examples/azlin-deliver/server-binaries.json` | `azdrive-x86_64-unknown-linux-musl`, `azdrive-aarch64-unknown-linux-musl` |
-//! | AzCtl | `storage-latest` of the public downloads repository of the Storage Server | the files of `Download AzCtl` in `doc/storage_pages/storage_server.toml` |
-//! | AzCI, AzPageProxy | none | none yet |
+//! | Control Plane (AzCtl) | `storage-latest` of the public downloads repository of the Storage Server | the files of `Download Control Plane` in `doc/storage_pages/storage_server.toml` |
+//! | Azlin CI (AzCI), PageProxy (AzPageProxy) | none | none yet |
 
 use std::collections::BTreeMap;
 
@@ -79,7 +79,7 @@ pub enum Source {
     None,
     /// The release `server-tools-<version>` of this repository.
     ServerTools,
-    /// The release of the Storage Server, the download `Download AzCtl`.
+    /// The release of the Storage Server, the download `Download Control Plane`.
     Storage,
 }
 
@@ -317,8 +317,8 @@ pub fn storage_release(content: &server::Content) -> Result<Release, String> {
     let azctl = content
         .download
         .iter()
-        .find(|d| d.label == "Download AzCtl")
-        .ok_or_else(|| "the Storage Server data has no download `Download AzCtl`".to_string())?;
+        .find(|d| d.label == "Download Control Plane")
+        .ok_or_else(|| "the Storage Server data has no download `Download Control Plane`".to_string())?;
     let mut files: Vec<String> = azctl.files.iter().map(|f| f.file.clone()).collect();
     files.push(settings.checksums.file.clone());
     Ok(Release {

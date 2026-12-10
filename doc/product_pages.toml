@@ -27,7 +27,7 @@ hero_terminal = [
 ]
 
 [[page.button]]
-label = "Download AzCI"
+label = "Download Azlin CI"
 href = "/ci/ctl"
 
 [[page.feature]]
@@ -102,11 +102,11 @@ terminal = [
   "success (exit 0) in 34.8s",
 ]
 
-# The block that says how AzCI and AzDrive belong together. A picture of it goes in its `image` key (a
+# The block that says how Azlin CI and AzDrive belong together. A picture of it goes in its `image` key (a
 # `src`, an `alt`, a `width` and a `height`): the block stands in two columns once it has one.
 [[page.feature]]
 name = "Integrated with AzDrive"
-text = "AzCI is integrated with AzDrive: the logs and files of a run are kept in your drive, encrypted, and your team opens them there."
+text = "Azlin CI is integrated with AzDrive: the logs and files of a run are kept in your drive, encrypted, and your team opens them there."
 image = { src = "/heroes/ci-runs.webp", alt = "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job.", width = 600, height = 380 }
 
 # The content of this page is written elsewhere. Until it lands, it shows the title.
@@ -127,7 +127,7 @@ intro = "Put static files or a client-side WebAssembly app in AzDrive to go live
 hero_diagram = "sharedot_mesh"
 
 [[page.button]]
-label = "Download AzPageProxy"
+label = "Download PageProxy"
 href = "/pages/proxy"
 
 [[page.feature]]
@@ -136,7 +136,7 @@ text = "Drop a site or .sdt app into AzDrive, or deploy from WASM CI. Visitors n
 
 [[page.feature]]
 name = "Encrypted links or your own domain"
-text = "Send an encrypted link that opens in the browser. For your own domain, AzWorkspace connects AzPageProxy over HTTPS with DNS lines you copy."
+text = "Send an encrypted link that opens in the browser. For your own domain, AzWorkspace connects PageProxy over HTTPS with DNS lines you copy."
 
 [[page.feature]]
 name = "Previews, passwords, and team access"

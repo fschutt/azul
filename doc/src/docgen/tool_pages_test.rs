@@ -143,7 +143,7 @@ fn the_copy_of_every_page_is_short_and_has_the_three_parts() {
         for heading in ["<h2>Install</h2>", "<h2>Use</h2>", "<h2>Where it fits</h2>"] {
             assert!(html.contains(heading), "{}: {heading}", tool.name);
         }
-        assert!(html.contains("<pre><code class=\"language-bash\">") || tool.name == "AzPageProxy", "{}: the commands are code", tool.name);
+        assert!(html.contains("<pre><code class=\"language-bash\">") || tool.name == "PageProxy", "{}: the commands are code", tool.name);
     }
 }
 
@@ -235,7 +235,7 @@ fn the_page_of_azctl_links_the_files_of_the_storage_release_with_the_one_url_bui
     let html = written("/storage/ctl");
     let content = server::Content::parse(&server::content_text()).unwrap();
     let settings = content.downloads.as_ref().unwrap();
-    let azctl = content.download.iter().find(|d| d.label == "Download AzCtl").unwrap();
+    let azctl = content.download.iter().find(|d| d.label == "Download Control Plane").unwrap();
     let want: Vec<String> = azctl.files.iter().map(|f| downloads::url(settings, &f.file)).collect();
     assert_eq!(tile_links(&html), want);
     assert_eq!(
@@ -381,13 +381,13 @@ fn the_product_pages_have_a_button_that_leads_to_the_page_of_their_tool_and_it_n
             "{page}: {label} -> {href}"
         );
     };
-    button("pages", "Download AzPageProxy", "/pages/proxy");
-    button("ci", "Download AzCI", "/ci/ctl");
+    button("pages", "Download PageProxy", "/pages/proxy");
+    button("ci", "Download Azlin CI", "/ci/ctl");
     // the Storage Server page is built from its own data
     let content = server::Content::parse(&server::content_text()).unwrap();
     let map = SiteMap::embedded();
     let storage = crate::docgen::storage_pages::server_page(map.product("storage").unwrap(), &content, "/storage/releases");
-    assert!(storage.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download AzCtl</a>"), "{storage}");
+    assert!(storage.contains("<a class=\"btn btn-primary\" href=\"/storage/ctl\">Download Control Plane</a>"), "{storage}");
     assert_eq!(path_of("storage").as_deref(), Some("/storage/ctl"));
     assert_eq!(path_of("pages").as_deref(), Some("/pages/proxy"));
     assert_eq!(path_of("ci").as_deref(), Some("/ci/ctl"));
@@ -478,6 +478,7 @@ fn the_three_tools_are_pages_of_their_product_in_the_group_about() {
         assert!(page.noindex && !page.external && !page.planned, "{id}: carries noindex, is no link away");
         let group = product.groups.iter().find(|g| g.pages.iter().any(|p| p.id == id)).unwrap();
         assert_eq!(group.title, "About", "{id}");
+        assert_eq!(page.title, tool(href).name, "{id}: the entry of the menu is the name of the tool");
         assert_eq!(product_page::tile_for(id), product_page::tile_for(&product.id), "{id}: the band has the pattern of its product");
     }
     // no group "Server tools" in the map and none in any menu

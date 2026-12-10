@@ -280,7 +280,7 @@ pub fn write_site(
     for (path, html) in product_pages {
         write_page(root_dir, &path, &html, &mut written)?;
     }
-    // The pages of the tools (AzPageProxy, AzCI, AzCtl, the program of AzDrive for servers): the
+    // The pages of the tools (PageProxy, Azlin CI, Control Plane, the program of AzDrive for servers): the
     // layout of an app page, unlisted, found by the button of their product only.
     for (path, html) in docgen::tool_pages::pages(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
         write_page(root_dir, &path, &html, &mut written)?;

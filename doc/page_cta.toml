@@ -16,7 +16,7 @@ cta_title = "Your first window is waiting."
 
 [[cta]]
 product = "storage"
-cta_title = "Your servers are sitting idle. Start with AzCtl."
+cta_title = "Your servers are idle. Start with Control Plane."
 
 [[cta]]
 product = "sdk"

@@ -366,7 +366,7 @@ fn ci_page_for(heroes: Option<&[Hero]>) -> String {
 fn a_build_without_hero_pictures_leaves_the_picture_of_the_runs_out_of_its_block_and_the_check_of_the_site_passes() {
     let page = ci_page_for(Some(&[]));
     assert!(!page.contains("/heroes/"), "no hero picture in a block of a build without pictures");
-    assert_eq!(page.matches("AzCI is integrated with AzDrive").count(), 1, "the words of the block stay, once");
+    assert_eq!(page.matches("Azlin CI is integrated with AzDrive").count(), 1, "the words of the block stay, once");
     assert!(page.contains("Integrated with AzDrive"), "the block keeps its name");
     let site = site_with(&[("ci/index.html", &page)]);
     assert_eq!(verify_tree(site.path()), Vec::<String>::new());

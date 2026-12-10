@@ -74,7 +74,7 @@ fn every_ci_feature_is_a_two_column_terminal_section_with_no_planned_label() {
         "agents that build without tokens, and cloud jobs in encrypted memory, are covered"
     );
     for f in &data.features {
-        // every block is a terminal section, but the one that says how AzCI and AzDrive belong together
+        // every block is a terminal section, but the one that says how Azlin CI and AzDrive belong together
         assert!(
             is_pair(f) && !f.terminal.is_empty() || f.name == "Integrated with AzDrive" && f.terminal.is_empty(),
             "{}: every /ci block is a 2-column terminal section",
@@ -225,7 +225,7 @@ fn the_ci_page_leads_to_the_page_of_the_azci_tool_and_azdrive_is_a_block_further
     let written = pages(&map());
     let (_, html) = written.iter().find(|(p, _)| p == "ci").expect("the page of WASM CI");
     assert!(
-        html.contains("<a class=\"btn btn-primary\" href=\"/ci/ctl\">Download AzCI</a>"),
+        html.contains("<a class=\"btn btn-primary\" href=\"/ci/ctl\">Download Azlin CI</a>"),
         "{html}"
     );
     let hero = hero_of(html);
@@ -234,9 +234,9 @@ fn the_ci_page_leads_to_the_page_of_the_azci_tool_and_azdrive_is_a_block_further
         "AzDrive is no button of this page"
     );
     let top = html.find(hero).expect("the hero") + hero.len();
-    let block = html.find("Integrated with AzDrive").expect("the block that says how AzCI and AzDrive belong together");
+    let block = html.find("Integrated with AzDrive").expect("the block that says how Azlin CI and AzDrive belong together");
     assert!(top < block, "the block is below the top of the page");
-    assert_eq!(html.matches("AzCI is integrated with AzDrive").count(), 1, "one sentence says it");
+    assert_eq!(html.matches("Azlin CI is integrated with AzDrive").count(), 1, "one sentence says it");
 }
 
 /// The label of a button names the program, never a system: the choice of the system is on the page
@@ -265,7 +265,10 @@ fn no_button_of_a_product_page_names_a_system() {
 /// The text of the site map with the line `planned = true` back on the page of ShareDot Pages.
 fn map_with_pages_hidden() -> crate::docgen::site_map::SiteMap {
     let text = include_str!("../../site_map.toml");
-    let hidden_text = text.replace("href = \"/pages\"\n", "href = \"/pages\"\nplanned = true\n");
+    // the overview and the page of its tool: a product is hidden when all its pages are planned
+    let hidden_text = text
+        .replace("href = \"/pages\"\n", "href = \"/pages\"\nplanned = true\n")
+        .replace("href = \"/pages/proxy\"\n", "href = \"/pages/proxy\"\nplanned = true\n");
     assert_ne!(text, hidden_text, "the page of ShareDot Pages is where this test looks for it");
     crate::docgen::site_map::SiteMap::parse(&hidden_text).expect("the map is valid")
 }
@@ -736,7 +739,7 @@ fn the_examples_of_wasm_ci_are_printed_sessions_with_the_commands_of_the_plannin
     let data = data_of("ci");
     let sessions: Vec<&Feature> = data.features.iter().filter(|f| !f.terminal.is_empty()).collect();
     assert!(sessions.len() >= 4, "pipeline, nodes, queue, plan/watch and tools are shown");
-    // every block shows a session, except the block that says how AzCI and AzDrive belong together
+    // every block shows a session, except the block that says how Azlin CI and AzDrive belong together
     assert_eq!(sessions.len() + 1, data.features.len(), "every /ci block has a terminal session but one");
     let plain: Vec<&str> = data.features.iter().filter(|f| f.terminal.is_empty()).map(|f| f.name.as_str()).collect();
     assert_eq!(plain, ["Integrated with AzDrive"]);
