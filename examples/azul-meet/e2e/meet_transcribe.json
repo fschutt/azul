@@ -252,7 +252,7 @@
  },
  {
   "name": "azmeet_transcript_a_device_whose_recognizers_take_no_call_sound_says_so",
-  "description": "No recognizer on the device takes a call's sound (the public build ships without the built-in one): the call says \"No recognizer on this device accepts a call's sound\" and goes on, the button is off again.",
+  "description": "No recognizer on the device takes a call's sound (the public build ships without the built-in one): the call says \"No speech recognition engine available on this device\" and goes on, the button is off again.",
   "steps": [
    {
     "op": "set_mode",
@@ -332,7 +332,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "No recognizer on this device accepts a call's sound"
+    "text": "No speech recognition engine available on this device"
    },
    {
     "op": "assert_response",
@@ -438,7 +438,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "No recognizer on this device accepts a call's sound"
+    "text": "No speech recognition engine available on this device"
    },
    {
     "op": "assert_response",
@@ -540,7 +540,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "The notes are written, but this run keeps no files."
+    "text": "Notes were generated, but file saving is disabled for this session."
    },
    {
     "op": "assert_response",
@@ -637,7 +637,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "This run keeps no files, so there is nothing to write notes from."
+    "text": "File saving is disabled for this session, so notes cannot be created."
    },
    {
     "op": "assert_response",
