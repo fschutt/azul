@@ -131,11 +131,24 @@ pub struct Runners {
     pub counter: u64,
     /// Raised by every change. The signed settings carry it, so a runner takes the newest.
     pub rev: u64,
+    /// The settings that were last written to the folder of the drive, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<PublishedMark>,
+}
+
+/// What the last publish of the signed settings looked like: the revision and a short digest of
+/// the document, so that a change the revision does not count (an address) is seen too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedMark {
+    /// The revision the document carried.
+    pub rev: u64,
+    /// The first 16 bytes of the SHA-384 of the document, in hexadecimal.
+    pub digest: String,
 }
 
 impl Default for Runners {
     fn default() -> Runners {
-        Runners { secrets: Vec::new(), agents: Vec::new(), settings: Vec::new(), counter: 1, rev: 0 }
+        Runners { secrets: Vec::new(), agents: Vec::new(), settings: Vec::new(), counter: 1, rev: 0, published: None }
     }
 }
 

@@ -60,6 +60,7 @@
 //! | [`rep_look`] | one look at the reputation of a mail server: the reverse name from here, the block lists, the delivery counts and the DMARC reports from the server in one call |
 //! | [`reputation`] | the reputation panel: the reverse name confirmed forwards, SPF, DKIM, DMARC, TLS, the lists, the reports, the delivery rates and the warm-up advice, as rows of the one check list |
 //! | [`runner_settings`] | those decisions as a signed settings document, and the check a runner makes of a job against it |
+//! | [`runner_publish`] | the signed settings written to the folder of the drive: the signing key kept in the key store only, the public key beside the file, and where the published file stands against the workspace |
 //! | [`vm`] | "Get a server": order a server at the user's own provider account, billed-action safety, the guided path for BuyVM |
 //! | [`pages`] | the pages: Link or Proxy, address, Pages VMs, versions, rolling back, pausing, the DNS lines of a Proxy page |
 //! | [`page_link`] | a pasted share link read into what the workspace keeps and the part that opens the page, which it does not |
@@ -122,6 +123,7 @@ pub mod rep_dmarc_server;
 pub mod rep_dnsbl;
 pub mod rep_look;
 pub mod reputation;
+pub mod runner_publish;
 pub mod runner_settings;
 pub mod runners;
 pub mod runners_sample;
