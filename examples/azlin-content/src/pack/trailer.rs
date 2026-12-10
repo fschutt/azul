@@ -29,9 +29,7 @@ use std::collections::BTreeSet;
 
 use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits, Value};
 use azlin_keys::SpaceId;
-use chacha20poly1305::aead::{AeadInPlace, KeyInit};
-use chacha20poly1305::{Key, Tag, XChaCha20Poly1305, XNonce};
-use zeroize::Zeroizing;
+use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
 
 use super::header::{PackHeader, MAGIC};
 use super::{PackError, SealKey, MAX_CHUNKS};
@@ -167,26 +165,20 @@ pub(super) fn seal(
     nonce: &[u8; NONCE_LEN],
 ) -> Result<Vec<u8>, PackError> {
     let trailer_key = K_PACK_TRAILER.derive(&key.key);
-    // The key is 32 bytes and the nonce 24 by their array types: `from_slice` cannot see a wrong length.
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(trailer_key.expose()));
-    let mut out = Zeroizing::new(Vec::with_capacity(
-        NONCE_LEN
-            .saturating_add(plain.len())
-            .saturating_add(TAG_LEN),
-    ));
+    // The AEAD role returns `ciphertext || tag`. It refuses only a buffer past its own limit (2^38
+    // bytes): a length no trailer has.
+    let sealed = aead_seal_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        trailer_key.expose(),
+        nonce,
+        &associated_data(space, header),
+        plain,
+    )
+    .map_err(|_| PackError::TooLong)?;
+    let mut out = Vec::with_capacity(NONCE_LEN.saturating_add(sealed.len()));
     out.extend_from_slice(nonce);
-    out.extend_from_slice(plain);
-    let sealed = out.get_mut(NONCE_LEN..).ok_or(PackError::BadTrailer)?;
-    // The cipher refuses only a buffer past its own limit (2^38 bytes): a length no trailer has.
-    let tag = cipher
-        .encrypt_in_place_detached(
-            XNonce::from_slice(nonce),
-            &associated_data(space, header),
-            sealed,
-        )
-        .map_err(|_| PackError::TooLong)?;
-    out.extend_from_slice(&tag);
-    Ok(core::mem::take(&mut *out))
+    out.extend_from_slice(&sealed);
+    Ok(out)
 }
 
 /// What an authenticated trailer says: the lines, and the hash of the body the builder sealed.
@@ -226,21 +218,20 @@ pub(super) fn open(
     let (nonce, rest) = trailer
         .split_first_chunk::<NONCE_LEN>()
         .ok_or(PackError::SizesInconsistent)?;
-    let (ciphertext, tag) = rest
-        .split_last_chunk::<TAG_LEN>()
-        .ok_or(PackError::SizesInconsistent)?;
+    // A trailer too short to hold its tag is a size that does not fit, not a failed tag.
+    if rest.len() < TAG_LEN {
+        return Err(PackError::SizesInconsistent);
+    }
     let trailer_key = K_PACK_TRAILER.derive(&key.key);
-    // The key, nonce and tag are 32, 24 and 16 bytes by their array types (see `seal`).
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(trailer_key.expose()));
-    let mut plain = Zeroizing::new(ciphertext.to_vec());
-    cipher
-        .decrypt_in_place_detached(
-            XNonce::from_slice(nonce),
-            &associated_data(space, header),
-            plain.as_mut_slice(),
-            Tag::from_slice(tag),
-        )
-        .map_err(|_| PackError::Auth)?;
+    // The AEAD role takes `ciphertext || tag`: everything after the nonce.
+    let plain = aead_open_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        trailer_key.expose(),
+        nonce,
+        &associated_data(space, header),
+        rest,
+    )
+    .map_err(|_| PackError::Auth)?;
     parse_plain(header, &plain)
 }
 
