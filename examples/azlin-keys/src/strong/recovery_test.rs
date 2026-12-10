@@ -96,13 +96,13 @@ fn the_text_of_two_known_codes_is_fixed() {
 #[test]
 fn a_text_of_the_wrong_length_character_or_padding_is_refused() {
     let zeros = |n: usize| "0".repeat(n);
-    assert_eq!(StrongCode::parse(&zeros(51)).err(), Some(StrongError::Malformed("code-length")));
-    assert_eq!(StrongCode::parse(&zeros(53)).err(), Some(StrongError::Malformed("code-length")));
-    assert_eq!(StrongCode::parse("").err(), Some(StrongError::Malformed("code-length")));
+    assert_eq!(StrongCode::parse(&zeros(51)).err(), Some(StrongError::Crypto(CryptoError::Malformed("code-length"))));
+    assert_eq!(StrongCode::parse(&zeros(53)).err(), Some(StrongError::Crypto(CryptoError::Malformed("code-length"))));
+    assert_eq!(StrongCode::parse("").err(), Some(StrongError::Crypto(CryptoError::Malformed("code-length"))));
     // U is no symbol.
-    assert_eq!(StrongCode::parse(&format!("{}U", zeros(51))).err(), Some(StrongError::Malformed("code-character")));
+    assert_eq!(StrongCode::parse(&format!("{}U", zeros(51))).err(), Some(StrongError::Crypto(CryptoError::Malformed("code-character"))));
     // The last symbol holds one bit of the code and four padding bits: H is 17 and sets a padding bit.
-    assert_eq!(StrongCode::parse(&format!("{}H", zeros(51))).err(), Some(StrongError::Malformed("code-padding")));
+    assert_eq!(StrongCode::parse(&format!("{}H", zeros(51))).err(), Some(StrongError::Crypto(CryptoError::Malformed("code-padding"))));
     assert!(StrongCode::parse(&format!("{}G", zeros(51))).is_ok());
     // A text over the cap is refused before it is read.
     assert!(matches!(StrongCode::parse(&" ".repeat(300)), Err(StrongError::Crypto(_))));
@@ -119,9 +119,9 @@ fn a_code_draws_32_bytes_and_a_failing_source_makes_none() {
 
 #[test]
 fn the_check_value_is_the_first_four_bytes_of_its_derivation() {
-    // blake3 is the independent check: a test oracle of this crate.
+    // The primitive has its own known-answer tests in azul-crypto, so the role is the reference here.
     let bytes = [7u8; CODE_BYTES];
-    let derived = blake3::derive_key("azlin 2026-12 strong recovery code check v1", &bytes);
+    let derived = blake3_derive_key("azlin 2026-12 strong recovery code check v1", &bytes);
     let c = StrongCode::from_secret(Secret::from_bytes(bytes));
     assert_eq!(c.check_value().as_slice(), &derived[..CHECK_BYTES]);
     assert_ne!(code(1).check_value(), code(2).check_value());
