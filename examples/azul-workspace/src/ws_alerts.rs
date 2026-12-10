@@ -74,7 +74,7 @@ pub(crate) fn condition(rule: &Rule) -> String {
 /// Whether a silence covers the alert.
 fn is_silenced(state: &alerts::AlertState, active: &Active, now: Time) -> bool {
     state.silences.iter().any(|s| {
-        s.from <= now && now < s.until && s.rule.as_deref().map_or(true, |r| r == active.rule) && s.labels.iter().all(|(k, v)| active.key.label(k) == Some(v.as_str()))
+        s.from <= now && now < s.until && s.rule.as_deref().is_none_or(|r| r == active.rule) && s.labels.iter().all(|(k, v)| active.key.label(k) == Some(v.as_str()))
     })
 }
 

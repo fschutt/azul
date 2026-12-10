@@ -58,9 +58,6 @@ const FMT: u32 = 1;
 /// purpose: the support of the provider reads it.
 pub(crate) const DEFAULT_PURPOSE: &str = "Mail server of a small business";
 
-/// The most characters of a typed purpose, a name or a key.
-const TEXT_MAX: usize = 200;
-
 /// The most messages a day the page accepts.
 const VOLUME_DIGITS: usize = 6;
 

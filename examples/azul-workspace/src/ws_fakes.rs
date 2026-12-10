@@ -404,7 +404,7 @@ impl SampleSsh {
 
     /// A sample server that says `port25` about outgoing port 25 and `relay` about the look at a relay.
     pub(crate) fn with_relay(port25: crate::ws_mail_fakes::Port25Sample, relay: crate::ws_mail_fakes::RelaySample) -> SampleSsh {
-        SampleSsh { port25, relay, ..SampleSsh::default() }
+        SampleSsh { relay, ..SampleSsh::with_port25(port25) }
     }
 
     /// What the look at the running server prints.
