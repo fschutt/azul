@@ -1,0 +1,34 @@
+# cooldown-approved.toml: crate versions the OWNER approved for Cargo.lock although they are younger
+# than the 14-day floor.
+#
+# What the floor protects against: a version published from a stolen account is usually yanked within
+# hours, so a lock that takes nothing younger than 14 days never sees it. What this file protects
+# against: the same lock moving without anybody deciding it. A version listed here is a version that a
+# person looked at and put in the lock on purpose.
+#
+# An entry skips the floor only if name, version and checksum all equal the line in Cargo.lock.
+# A newer version, another version or another checksum of the same crate is under the floor again, so
+# a transitive update or a quick rebuild cannot slide in behind an approval. The checksum is copied
+# from Cargo.lock.
+#
+# Everything else still applies to an approved version: the yanked and checksum checks of
+# lockfile_guard.py, cargo-deny and cargo-audit (RUSTSEC), the cargo-vet exemption in
+# supply-chain/config.toml, and the build-script policy. Only the age is waived.
+#
+# Only the owner approves. An agent never adds an entry on its own: it sends a proposal line (name,
+# version, published date, why) and the owner decides. An entry that no longer matches a line of the
+# lock does no harm and is deleted at the next lock update.
+#
+# A third-party crate that is urgent for a security fix and not approved by the owner uses a dated block
+# in .github/workflows/supply-chain.yml instead. cooldown-exempt.txt stays for the crates azul publishes.
+#
+# Every field is required:
+#
+# [[approved]]
+# name = "crate-name"
+# version = "1.2.3"
+# checksum = "sha256 of the crate, copied from Cargo.lock"
+# published = "2026-12-09"            # date of the release on crates.io
+# reason = "why this version, in one sentence"
+# approved_by = "owner"
+# approved = "2026-12-10"             # date of the approval

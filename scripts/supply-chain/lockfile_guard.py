@@ -30,6 +30,12 @@ Four checks, in increasing cost:
                     into a non-event, because the malicious version is yanked
                     long before any build is allowed to resolve it.
 
+A version the OWNER approved for the lock skips the floor: cooldown-approved.toml names it with its
+checksum. The entry counts only when name, version and checksum all equal the line of Cargo.lock. A
+newer version, another version or another checksum of the same crate falls under the floor again,
+so a transitive update or a quick rebuild cannot slide in behind an approval. Every other check
+(yanked, cksum, cargo-deny and cargo-audit, cargo-vet, the build-script policy) still applies.
+
 Cooldown needs one crates.io API request per crate and that API is rate-limited,
 so by default it runs only over versions that CHANGED against a base ref
 (`--changed-only`), which is both the fast path and the interesting one: a
@@ -85,6 +91,45 @@ def parse_lock(path: Path) -> list[dict]:
                         "source": src.group(1) if src else None,
                         "checksum": cks.group(1) if cks else None})
     return out
+
+
+APPROVED_FIELDS = ("name", "version", "checksum", "published", "reason", "approved_by", "approved")
+APPROVED_FILE = Path(__file__).resolve().parent / "cooldown-approved.toml"
+
+
+def load_approved(path: Path | None) -> list[dict]:
+    """The [[approved]] entries of cooldown-approved.toml. A missing file is no approvals. A malformed
+    entry (a missing or unknown field, a line that is not `key = "value"`) stops the run: an approval
+    that cannot be read must never be read as 'no floor'. Regex, like parse_lock, for the same reason."""
+    if path is None or not path.is_file():
+        return []
+    entries: list[dict] = []
+    for blk in re.split(r"(?m)^\[\[approved\]\][ \t]*$", path.read_text(encoding="utf-8"))[1:]:
+        entry: dict = {}
+        for raw in blk.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("["):
+                break  # the next table
+            m = re.match(r'^([a-z_]+)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:#.*)?$', line)
+            if not m or m.group(1) not in APPROVED_FIELDS:
+                raise SystemExit(f"error: {path}: cannot read this line of an [[approved]] entry: {line}")
+            entry[m.group(1)] = m.group(2)
+        missing = [f for f in APPROVED_FIELDS if not entry.get(f)]
+        if missing:
+            raise SystemExit(f"error: {path}: an [[approved]] entry ({entry.get('name', '?')} "
+                             f"{entry.get('version', '?')}) lacks: {', '.join(missing)}")
+        entries.append(entry)
+    return entries
+
+
+def is_approved(pkg: dict, approved: list[dict]) -> bool:
+    """Whether the owner approved exactly this lock line: name AND version AND checksum equal."""
+    if not pkg.get("checksum"):
+        return False
+    return any(e["name"] == pkg["name"] and e["version"] == pkg["version"]
+               and e["checksum"] == pkg["checksum"] for e in approved)
 
 
 def index_path(name: str) -> str:
@@ -261,6 +306,8 @@ def main() -> int:
     ap.add_argument("--exempt-file", type=Path,
                     default=Path(__file__).resolve().parent / "cooldown-exempt.txt",
                     help="file of cooldown-exempt crate names, one per line")
+    ap.add_argument("--approved-file", type=Path, default=APPROVED_FILE,
+                    help="file of crate versions the owner approved for the lock (cooldown-approved.toml)")
     ap.add_argument("--changed-only", action="store_true")
     ap.add_argument("--base-ref", default="origin/master")
     ap.add_argument("--cache", type=Path, default=Path(".supply-chain-cache.json"))
@@ -329,12 +376,24 @@ def main() -> int:
                 line = line.split("#", 1)[0].strip()
                 if line:
                     exempt.add(line)
-        pub = fetch_published([p for p in scope if p["name"] not in exempt], cache)
+        approved = load_approved(args.approved_file)
+        approved_in_scope = [p for p in scope if p["name"] not in exempt and is_approved(p, approved)]
+        approved_ids = {(p["name"], p["version"]) for p in approved_in_scope}
+        # An entry that names a lock version with another checksum approves nothing: say so.
+        for p in scope:
+            if p["name"] in exempt or (p["name"], p["version"]) in approved_ids:
+                continue
+            for e in approved:
+                if e["name"] == p["name"] and e["version"] == p["version"]:
+                    sc.annotate("warning", f'{p["name"]} {p["version"]}: cooldown-approved.toml names this '
+                                f'version with another checksum, so it is not approved')
+        pub = fetch_published([p for p in scope if p["name"] not in exempt
+                               and (p["name"], p["version"]) not in approved_ids], cache)
         now = datetime.now(timezone.utc)
         young = []
         skipped = sum(1 for p in scope if p["name"] in exempt)
         for p in scope:
-            if p["name"] in exempt:
+            if p["name"] in exempt or (p["name"], p["version"]) in approved_ids:
                 continue
             iso = pub.get((p["name"], p["version"]))
             if not iso:
@@ -349,7 +408,10 @@ def main() -> int:
         md.append(f"- **cooldown ({args.min_age_days}d)**: "
                   + (f"❌ {len(young)} version(s) too new" if young
                      else f"✅ all {len(pub)} checked versions are at least {args.min_age_days} days old")
-                  + (f" ({skipped} first-party crate(s) exempt)" if skipped else ""))
+                  + (f" ({skipped} first-party crate(s) exempt)" if skipped else "")
+                  + (f" ({len(approved_in_scope)} approved version(s) skip the floor: "
+                     + ", ".join(f'{p["name"]} {p["version"]}' for p in approved_in_scope) + ")"
+                     if approved_in_scope else ""))
 
     cache.flush()
 
