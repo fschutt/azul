@@ -150,12 +150,6 @@ exclude = [
 # there is one ParsedFont. printpdf itself now comes from crates.io (0.10.0, in
 # dll/). Must NOT be an absolute path — breaks CI / `cargo metadata`.
 azul-css = { path = "css" }
-# rustls-rustcrypto: core, layout, doc, micromail and the examples depend on our published fork
-# rustls-rustcrypto-azul by a `package =` rename (crypto-bigint 0.7.6+, no rustls-webpki 0.102).
-# TEMPORARY git pin: the fork's 0.1.2 (the hybrid TLS groups `provider_hybrid()`, which layout's HTTPS
-# client uses) is not on crates.io yet. The publish_safety job refuses this line until it is
-# gone: publish the fork's 0.1.2, then delete the line (core and layout already require 0.1.2).
-rustls-rustcrypto-azul = { git = "https://github.com/fschutt/rustls-rustcrypto-azul", rev = "0dfdcb0776ec3c19b26928b75519ed54923ea5a4" }
 azul-core = { path = "core" }
 azul-layout = { path = "layout" }
 # agg-rust-azul (our fork) is never [patch]ed: publish the fork, then bump the pin in layout/Cargo.toml.
