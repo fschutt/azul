@@ -1210,7 +1210,9 @@ impl TypeTraits {
                 "Copy" => {
                     traits.is_copy = true;
                     traits.is_clone = true;
-                    // Don't set clone_is_derived - Copy with custom impl is rare but possible
+                    // A mirror of a `Copy` type derives `Clone` (`generate_struct` and `generate_enum` do it for
+                    // every `Copy` type), so no `impl Clone` may be written beside it.
+                    traits.clone_is_derived = true;
                 }
                 "Clone" => {
                     traits.is_clone = true;

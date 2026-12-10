@@ -4356,6 +4356,37 @@ impl RustGenerator {
 // ============================================================================
 
 impl RustGenerator {
+    /// The `# Safety` section of an exported C-ABI function.
+    ///
+    /// clippy's `missing_safety_doc` wants one on every `pub unsafe fn`, and the contract is the same for a
+    /// caller from C: what it may pass, and who owns the values after the call.
+    fn emit_safety_doc(builder: &mut CodeBuilder, func: &FunctionDef, byref: bool) {
+        builder.line("/// # Safety");
+        let text = if byref {
+            "`__ret`, when the function returns a value, must be valid for a write of that type. Every other pointer must point to a live, initialised value of its C type. The values that the plain function takes by value are moved out of their pointers: the caller must neither use nor free them afterwards."
+        } else if matches!(func.kind, FunctionKind::Delete) {
+            "`instance` must point to a live value of its C type. The value is dropped in place: the caller must not use it again."
+        } else if func.args.iter().any(|a| !matches!(a.ref_kind, ArgRefKind::Owned)) {
+            "Every pointer and reference argument must point to a live, initialised value of its C type, and a mutable one must not be aliased during the call. Arguments passed by value are moved into the function."
+        } else {
+            "Every argument must be an initialised value of its C type. It is moved into the function."
+        };
+        builder.line(&format!("/// {text}"));
+    }
+
+    /// The attribute line of a function whose body comes from api.json.
+    ///
+    /// A `fn_body` ends in `.into()` where the real type differs from the C-ABI type. Where the body already
+    /// returns the C-ABI type, that conversion is the identity, and the generator cannot see the type of a body
+    /// that people wrote. So a body with `.into()` allows `useless_conversion`, and no other body does.
+    fn body_allow_attr(body: &str) -> &'static str {
+        if body.contains(".into()") {
+            "#[allow(unused_variables, clippy::useless_conversion)]"
+        } else {
+            "#[allow(unused_variables)]"
+        }
+    }
+
     fn generate_function_definition(
         &self,
         builder: &mut CodeBuilder,
@@ -4421,7 +4452,7 @@ impl RustGenerator {
                 if is_export_only {
                     builder.line(&gate);
                 }
-                builder.line("#[allow(unused_variables)]");
+                builder.line(Self::body_allow_attr(&body));
                 builder.line("#[inline(never)]");
                 builder.line(&format!(
                     "unsafe extern \"C\" fn __body_{}({}){} {}",
@@ -4432,6 +4463,7 @@ impl RustGenerator {
                 }
                 builder.line("#[allow(unused_variables)]");
                 builder.line(&export_attr);
+                Self::emit_safety_doc(builder, func, false);
                 builder.line(&format!(
                     "pub unsafe extern \"C\" fn {}({}){} {{ __body_{}({}) }}",
                     func.c_name,
@@ -4444,8 +4476,9 @@ impl RustGenerator {
                 if is_export_only {
                     builder.line(&gate);
                 }
-                builder.line("#[allow(unused_variables)]");
+                builder.line(Self::body_allow_attr(&body));
                 builder.line(&export_attr);
+                Self::emit_safety_doc(builder, func, false);
                 builder.line(&format!(
                     "pub unsafe extern \"C\" fn {}({}){} {}",
                     func.c_name, args, return_str, body
@@ -4481,10 +4514,11 @@ impl RustGenerator {
         if is_export_only {
             builder.line(&format!("#[cfg(feature = \"{export_feature}\")]"));
         }
-        builder.line("#[allow(unused_variables)]");
+        builder.line(Self::body_allow_attr(&body_raw));
         builder.line(&format!(
             "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
         ));
+        Self::emit_safety_doc(builder, func, false);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}({}){} {}",
             func.c_name, args_raw, return_str, body_raw
@@ -4503,10 +4537,11 @@ impl RustGenerator {
         if is_export_only {
             builder.line(&format!("#[cfg(feature = \"{export_feature}\")]"));
         }
-        builder.line("#[allow(unused_variables)]");
+        builder.line(Self::body_allow_attr(&body_ctx));
         builder.line(&format!(
             "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
         ));
+        Self::emit_safety_doc(builder, func, false);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}WithCtx({}){} {}",
             func.c_name, args_ctx, return_str, body_ctx
@@ -4530,10 +4565,11 @@ impl RustGenerator {
         if is_export_only {
             builder.line(&format!("#[cfg(feature = \"{export_feature}\")]"));
         }
-        builder.line("#[allow(unused_variables)]");
+        builder.line(Self::body_allow_attr(&body));
         builder.line(&format!(
             "#[cfg_attr(feature = \"{export_feature}\", no_mangle)]"
         ));
+        Self::emit_safety_doc(builder, func, false);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}Struct({}){} {}",
             func.c_name, args_struct, return_str, body
@@ -4652,8 +4688,8 @@ impl RustGenerator {
                     .map(|a| a.name.as_str())
                     .unwrap_or("instance");
                 format!(
-                    "{{ core::ptr::drop_in_place({} as *mut {} as *mut {}); }}",
-                    arg_name, prefixed_name, external_path
+                    "{{ core::ptr::drop_in_place({} as *mut {}); }}",
+                    arg_name, external_path
                 )
             }
             FunctionKind::DeepCopy => {
@@ -4663,38 +4699,35 @@ impl RustGenerator {
                     .map(|a| a.name.as_str())
                     .unwrap_or("object");
                 format!(
-                    "{{ core::mem::transmute::<{}, {}>((*({}  as *const {} as *const \
-                     {})).clone()) }}",
-                    external_path, prefixed_name, arg_name, prefixed_name, external_path
+                    "{{ core::mem::transmute::<{}, {}>((*({} as *const {})).clone()) }}",
+                    external_path, prefixed_name, arg_name, external_path
                 )
             }
             FunctionKind::PartialEq => {
                 format!(
-                    "{{ (*(a as *const {} as *const {})) == (*(b as *const {} as *const {})) }}",
-                    prefixed_name, external_path, prefixed_name, external_path
+                    "{{ (*(a as *const {real})) == (*(b as *const {real})) }}",
+                    real = external_path
                 )
             }
             FunctionKind::PartialCmp => {
                 format!(
-                    "{{ match (*(a as *const {} as *const {})).partial_cmp(&*(b as *const {} as \
-                     *const {})) {{
+                    "{{ match (*(a as *const {real})).partial_cmp(&*(b as *const {real})) {{
         Some(core::cmp::Ordering::Less) => 0,
         Some(core::cmp::Ordering::Equal) => 1,
         Some(core::cmp::Ordering::Greater) => 2,
         None => 255,
     }} }}",
-                    prefixed_name, external_path, prefixed_name, external_path
+                    real = external_path
                 )
             }
             FunctionKind::Cmp => {
                 format!(
-                    "{{ match (*(a as *const {} as *const {})).cmp(&*(b as *const {} as *const \
-                     {})) {{
+                    "{{ match (*(a as *const {real})).cmp(&*(b as *const {real})) {{
         core::cmp::Ordering::Less => 0,
         core::cmp::Ordering::Equal => 1,
         core::cmp::Ordering::Greater => 2,
     }} }}",
-                    prefixed_name, external_path, prefixed_name, external_path
+                    real = external_path
                 )
             }
             FunctionKind::Hash => {
@@ -4706,10 +4739,9 @@ impl RustGenerator {
                 // The hasher is the same for every type: it lives once in `dll/src/ffi_glue.rs`
                 // and receives the type's `Hash::hash` as a function. Same SipHash 1-3 value.
                 format!(
-                    "{{ crate::ffi_glue::hash_value({arg} as *const {mirror} as *const {real} \
-                     as *const (), crate::ffi_glue::hash_fn_of::<{real}>()) }}",
+                    "{{ crate::ffi_glue::hash_value({arg} as *const {real} as *const (), \
+                     crate::ffi_glue::hash_fn_of::<{real}>()) }}",
                     arg = arg_name,
-                    mirror = prefixed_name,
                     real = external_path
                 )
             }
@@ -4736,12 +4768,11 @@ impl RustGenerator {
                     .unwrap_or_else(|| "azul_css::corety::AzString".to_string());
                 format!(
                     "{{ core::mem::transmute::<{string_path}, {prefix}String>(\
-                     crate::ffi_glue::debug_string({arg} as *const {mirror} as *const {real} \
-                     as *const (), crate::ffi_glue::debug_fmt_of::<{real}>())) }}",
+                     crate::ffi_glue::debug_string({arg} as *const {real} as *const (), \
+                     crate::ffi_glue::debug_fmt_of::<{real}>())) }}",
                     string_path = string_path,
                     prefix = config.type_prefix,
                     arg = arg_name,
-                    mirror = prefixed_name,
                     real = external_path
                 )
             }
@@ -5069,6 +5100,7 @@ impl RustGenerator {
                 params.push(format!("{}: {}{}", arg.name, ref_prefix, type_name));
             }
         }
+        Self::emit_safety_doc(builder, func, true);
         builder.line(&format!(
             "pub unsafe extern \"C\" fn {}Byref({}) {{",
             func.c_name,
@@ -5266,10 +5298,17 @@ impl RustGenerator {
             // expected name. The ctx field is named per the IR struct
             // definition — `ctx` for core/layout, `callable` for widget
             // callbacks — see `callback_ctx_field`.
+            // `cb` is both the field and, usually, the argument: say it once (clippy: redundant_field_names)
+            let cb_init = if arg.name == "cb" {
+                "cb".to_string()
+            } else {
+                format!("cb: {}", arg.name)
+            };
             prologue.push_str(&format!(
-                "let {arg} = {ty} {{ cb: {arg}, {field}: {ctx} }}; ",
+                "let {arg} = {ty} {{ {cb_init}, {field}: {ctx} }}; ",
                 arg = arg.name,
                 ty = wrapper_ty,
+                cb_init = cb_init,
                 field = ctx_field,
                 ctx = ctx_expr,
             ));

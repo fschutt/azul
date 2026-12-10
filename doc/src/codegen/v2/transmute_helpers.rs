@@ -351,6 +351,15 @@ pub fn generate_transmuted_fn_body(
             arg_name.as_str()
         };
 
+        // A type that is its own external type (`bool`, `u32`, `f32`, ...) needs no transmute:
+        // clippy calls it `useless_transmute`, and a rebinding of the same name says nothing.
+        if external_type == base_type {
+            if var_name != arg_name.as_str() {
+                lines.push(format!("    let {var_name} = {arg_name};"));
+            }
+            continue;
+        }
+
         // Generate transmute line based on reference/pointer type
         let transmute_line = if is_pointer {
             // Raw pointer types: *const T or *mut T
@@ -487,11 +496,16 @@ pub fn generate_transmuted_fn_body(
         // enough that GitHub truncates the build log and hides whatever else
         // the step had to say. The sibling emitters in lang_rust.rs already
         // wrap theirs; this one did not.
-        lines.push(format!(
-            "    unsafe {{ core::mem::transmute::<{ext}, {local}>(__result) }}",
-            ext = return_external,
-            local = return_type
-        ));
+        // The type of a `bool` or a `u32` result is the same on both sides: no transmute (`useless_transmute`).
+        if return_external == return_type {
+            lines.push("    __result".to_string());
+        } else {
+            lines.push(format!(
+                "    unsafe {{ core::mem::transmute::<{ext}, {local}>(__result) }}",
+                ext = return_external,
+                local = return_type
+            ));
+        }
     }
 
     // Join with newlines and wrap in block

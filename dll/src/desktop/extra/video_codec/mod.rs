@@ -1153,7 +1153,7 @@ struct RecorderInner {
     frames: u64,
 }
 
-/// Software RGBA-to-MP4 screen/frame recorder backed by a GStreamer `x264enc` subprocess (`fdsrc ! rawvideoparse ! videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`), serving as a C-ABI fallback when hardware encoding is unavailable (see `provision::VideoEncodeCheck`).
+/// Software RGBA-to-MP4 screen/frame recorder backed by a `GStreamer` `x264enc` subprocess (`fdsrc ! rawvideoparse ! videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`), serving as a C-ABI fallback when hardware encoding is unavailable (see `provision::VideoEncodeCheck`).
 #[repr(C)]
 pub struct ScreenRecorder {
     /// Opaque pointer to the underlying `ScreenRecorder` state.

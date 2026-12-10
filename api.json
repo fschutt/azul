@@ -25476,7 +25476,7 @@
                                         "`OptionString::Some(String)` when available, or `OptionString::None` if absent."
                                     ]
                                 },
-                                "fn_body": "object.get_node_text_content(target).map(|s| azul_css::AzString::from(s)).into()"
+                                "fn_body": "object.get_node_text_content(target).map(azul_css::AzString::from).into()"
                             },
                             "get_node_cursor_position": {
                                 "doc": [
@@ -51142,6 +51142,7 @@
                         "external": "azul_core::task::InstantPtrCloneCallback",
                         "custom_impls": [
                             "Clone",
+                            "Copy",
                             "Debug",
                             "Eq",
                             "Hash",
@@ -51168,6 +51169,7 @@
                         "external": "azul_core::task::InstantPtrDestructorCallback",
                         "custom_impls": [
                             "Clone",
+                            "Copy",
                             "Debug",
                             "Eq",
                             "Hash",
@@ -60961,6 +60963,7 @@
                         "external": "azul_layout::frame_tap::FrameTapCallback",
                         "custom_impls": [
                             "Clone",
+                            "Copy",
                             "Debug",
                             "Eq",
                             "From",
@@ -172682,7 +172685,7 @@
             },
             "gl": {
                 "doc": [
-                    "OpenGl helper types (`Texture`, `Gl`, etc.)"
+                    "`OpenGl` helper types (`Texture`, `Gl`, etc.)"
                 ],
                 "priority": 38.0,
                 "classes": {
@@ -187300,7 +187303,7 @@
                                         "`OptionU8VecRef::Some(U8VecRef)` when available, or `OptionU8VecRef::None` if absent."
                                     ]
                                 },
-                                "fn_body": "object.get_bytes().map(|b| azul_core::gl::U8VecRef::from(b)).into()"
+                                "fn_body": "object.get_bytes().map(azul_core::gl::U8VecRef::from).into()"
                             },
                             "get_size": {
                                 "doc": [
@@ -194979,6 +194982,7 @@
                         "external": "azul_core::task::GetSystemTimeCallback",
                         "custom_impls": [
                             "Clone",
+                            "Copy",
                             "Debug",
                             "Eq",
                             "Hash",
@@ -272944,7 +272948,7 @@
                     },
                     "PdfPageSize": {
                         "doc": [
-                            "A page's size in PDF points (1/72 inch), from its MediaBox."
+                            "A page's size in PDF points (1/72 inch), from its `MediaBox`."
                         ],
                         "external": "azul_dll::unified::pdf::PdfPageSize",
                         "derive": [
@@ -283915,7 +283919,7 @@
                 "classes": {
                     "ScreenRecorder": {
                         "doc": [
-                            "Software RGBA-to-MP4 screen/frame recorder backed by a GStreamer `x264enc` subprocess (`fdsrc ! rawvideoparse ! videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`), serving as a C-ABI fallback when hardware encoding is unavailable (see `provision::VideoEncodeCheck`)."
+                            "Software RGBA-to-MP4 screen/frame recorder backed by a `GStreamer` `x264enc` subprocess (`fdsrc ! rawvideoparse ! videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`), serving as a C-ABI fallback when hardware encoding is unavailable (see `provision::VideoEncodeCheck`)."
                         ],
                         "external": "azul_dll::unified::video_codec::ScreenRecorder",
                         "custom_impls": [
@@ -301896,7 +301900,7 @@
                     },
                     "StorageS3Config": {
                         "doc": [
-                            "The settings of an S3-compatible bucket: AWS S3, Cloudflare R2, MinIO."
+                            "The settings of an S3-compatible bucket: AWS S3, Cloudflare R2, `MinIO`."
                         ],
                         "external": "azul_storage_sdk::types::StorageS3Config",
                         "derive": [
