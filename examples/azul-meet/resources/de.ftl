@@ -376,4 +376,5 @@ azmeet-notes-empty = In dieser Besprechung wurde nichts gesagt, darum gibt es ke
 azmeet-notes-failed = Die Notizen konnten nicht geschrieben werden: { $why }
 azmeet-notes-no-folder = Dieser Lauf legt keine Dateien an, darum gibt es nichts, woraus Notizen entstehen könnten.
 azmeet-notes-not-saved = Die Notizen sind geschrieben, aber dieser Lauf legt keine Dateien an.
+azmeet-notes-local-problem = Das Modell auf diesem Computer hat die Notizen nicht geschrieben, darum stehen dort die wichtigen Sätze. Grund: { $why }
 azmeet-transcribe-title = Transkript

@@ -5,7 +5,9 @@
 //! The notes are written after a call, never during one. While a call is live the button is off and says why. The thread takes no
 //! lock the call takes. A call that begins stops a run that is going on (the stop flag of its job); the notes written before stay.
 //! The engine is the person's choice on the On-device AI page. Without a choice the key sentences are written, under the footer that
-//! says no model picked them ([`write_notes`] takes a generator of this device when there is one). With a provider they allowed for
+//! says no model picked them. With a writer model installed on this computer (the Qwen3 files of the On-device AI page), the notes are
+//! written by it ([`write_notes_here`]): the largest one that fits in the free memory, loaded when the text goes to it and freed when
+//! the notes are done. A runtime or a model that cannot be loaded gives the key sentences, and the room's view says why. With a provider they allowed for
 //! meeting notes, the transcript goes there on this thread ([`write_with_provider`](notes::write_with_provider)), the footer says so,
 //! and the room's view shows the badge "Sent to <provider>".
 //!
@@ -58,6 +60,9 @@ struct Job {
     voice: Voice,
     /// The provider the person allowed for meeting notes, read on the window's thread; `None` is this device.
     remote: Option<Remote>,
+    /// The models folder of this computer, and what the device has free in memory now, read on the window's thread.
+    models: PathBuf,
+    free_mb: Option<u64>,
     /// Set by the window when a call begins: the thread leaves the work at its next step and writes nothing.
     stop: Arc<AtomicBool>,
 }
@@ -79,6 +84,8 @@ pub(crate) struct Output {
 struct Done {
     meeting: String,
     result: Result<Output, Failure>,
+    /// Why the model of this device was not used, when one is installed and could not write: the notes are the key sentences then.
+    local_problem: Option<String>,
 }
 
 /// Why a run gave no notes.
@@ -248,13 +255,15 @@ fn writer(generator: Option<&mut dyn Generator>) -> Writer<'_> {
     }
 }
 
-/// THE call of notes: the summary of a meeting from its transcript (and chat) by `generator` through the trait of the store, or by the
-/// key sentences when there is none. The answer says which engine wrote it. A generator that fails gives the key sentences
-/// (`notes::write`). After a call only: the caller is the thread of "Write notes (after the call)".
+/// The summary of a meeting from its transcript (and chat) by `generator` through the trait of the store, or by the key sentences when
+/// there is none. The answer says which engine wrote it. A generator that fails gives the key sentences (`notes::write`). The thread of
+/// "Write notes (after the call)" calls [`write_notes_here`], which also says why a model of this computer did not write; the tests that
+/// hand in a generator of their own call this one.
 ///
 /// # Errors
 ///
 /// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
+#[cfg(test)]
 pub(crate) fn write_notes(
     title: &str,
     transcript: &str,
@@ -262,6 +271,17 @@ pub(crate) fn write_notes(
     generator: Option<&mut dyn Generator>,
     stop: &dyn Fn() -> bool,
 ) -> Result<Output, Failure> {
+    write_notes_checked(title, transcript, chat, generator, stop).map(|(output, _)| output)
+}
+
+/// The notes, and the key of the error of a model that was asked and failed (the notes are the key sentences then).
+fn write_notes_checked(
+    title: &str,
+    transcript: &str,
+    chat: Option<&str>,
+    generator: Option<&mut dyn Generator>,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Output, Option<&'static str>), Failure> {
     // The key sentences take a moment and read no flag; a model's steps would. The flag is read before and after.
     if stop() {
         return Err(Failure::Stopped);
@@ -271,15 +291,46 @@ pub(crate) fn write_notes(
         return Err(Failure::Stopped);
     }
     match written {
-        Ok(written) => Ok(Output { markdown: written.markdown, source: written.source, sent: None, empty: written.empty }),
+        Ok(written) => {
+            let model_error = written.model_error;
+            Ok((Output { markdown: written.markdown, source: written.source, sent: None, empty: written.empty }, model_error))
+        }
         Err(azul_localai::ask::AiError::Cancelled) => Err(Failure::Stopped),
         Err(e) => Err(Failure::Failed(t(e.key()))),
     }
 }
 
+/// The notes written on this computer by the writer model in `models` (the models folder): the largest installed Qwen3 file that fits
+/// in `free_mb` of free memory, loaded when the first piece of the transcript goes to it. With no writer installed the key sentences are
+/// written, as before. A runtime or a model that cannot be loaded, or that fails while it writes, gives the key sentences too: the
+/// second value says why (the sentence of the runtime), for the room's view. After a call only, like every call of notes.
+///
+/// # Errors
+///
+/// [`Failure::Stopped`] when `stop` said so; else the words of why the notes could not be written.
+pub(crate) fn write_notes_here(
+    models: &std::path::Path,
+    free_mb: Option<u64>,
+    title: &str,
+    transcript: &str,
+    chat: Option<&str>,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Output, Option<String>), Failure> {
+    let store = azul_localai::store::ModelStore::at(models);
+    let mut local = azul_localai::local::LocalWriter::of(&store, free_mb);
+    let generator = local.as_mut().map(|writer| writer as &mut dyn Generator);
+    let (output, model_error) = write_notes_checked(title, transcript, chat, generator, stop)?;
+    let problem = local.as_ref().and_then(|writer| match (model_error, writer.problem()) {
+        (_, Some(why)) => Some(why.to_string()),
+        (Some(key), None) => Some(t(key)),
+        (None, None) => None,
+    });
+    Ok((output, problem))
+}
+
 /// The notes written by the provider the person allowed for meeting notes: the transcript goes there, in pieces, on this thread. The
 /// footer of the notes says where it went. A provider that cannot be used gives the key sentences, and `sent` says why
-/// (`notes::write_with_provider`). After a call only, like [`write_notes`].
+/// (`notes::write_with_provider`). After a call only, like every call of notes.
 ///
 /// # Errors
 ///
@@ -329,15 +380,18 @@ extern "C" fn notes_thread(mut init: RefAny, mut sender: ThreadSender, _receiver
     let stop = job.stop.clone();
     let stopped = move || stop.load(Ordering::Relaxed);
     let transcript = transcript.unwrap_or_default();
-    let result = match &job.remote {
+    let (result, local_problem) = match &job.remote {
         // The person allowed a provider for meeting notes: the transcript goes there.
-        Some(remote) => write_notes_at(remote, &job.title, &transcript, chat.as_deref(), &stopped),
-        // No generator is configured on this device yet: the key sentences, in the language of the thread.
-        None => write_notes(&job.title, &transcript, chat.as_deref(), None, &stopped),
+        Some(remote) => (write_notes_at(remote, &job.title, &transcript, chat.as_deref(), &stopped), None),
+        // This computer: the writer model installed here, else the key sentences, in the language of the thread.
+        None => match write_notes_here(&job.models, job.free_mb, &job.title, &transcript, chat.as_deref(), &stopped) {
+            Ok((output, problem)) => (Ok(output), problem),
+            Err(failure) => (Err(failure), None),
+        },
     };
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_done,
-        RefAny::new(Done { meeting: job.meeting, result }),
+        RefAny::new(Done { meeting: job.meeting, result, local_problem }),
     )));
 }
 
@@ -373,7 +427,9 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
     s.notes.begin(room);
     let stop = Arc::new(AtomicBool::new(false));
     s.notes.hold(stop.clone());
-    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, stop };
+    let models = azul_appkit::ai_page::models_root_of(&s.kit);
+    let free_mb = azul_appkit::ai_page::free_ram_mb();
+    let job = Job { meeting: room.to_string(), title, inputs, voice: Voice::here(), remote, models, free_mb, stop };
     info.add_thread(ThreadId::unique(), Thread::create(RefAny::new(job), app, notes_thread));
 }
 
@@ -432,7 +488,10 @@ pub(crate) fn finished(meeting: &str, result: Result<Output, Failure>, keeps_fil
 
 /// The thread is done: the file is written (on the save thread), the room's view says how it went.
 fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
-    let Done { meeting, result } = done;
+    let Done { meeting, result, local_problem } = done;
+    if let Some(why) = &local_problem {
+        eprintln!("[azmeet] notes of {meeting}: the model of this device was not used: {why}");
+    }
     match &result {
         Err(Failure::Stopped) => eprintln!("[azmeet] notes of {meeting}: stopped"),
         Err(Failure::Failed(why)) => eprintln!("[azmeet] notes of {meeting}: {why}"),
@@ -447,10 +506,17 @@ fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
     if let (Some(root), Some(file)) = (root, done.file) {
         store::save(info, root, vec![file]);
     }
+    // A model of this device that could not write: the notes are the key sentences, and the room's view says why (a provider's reason
+    // is shown instead when there is one: a run has one engine).
+    let problem = done.problem.or_else(|| local_problem.map(|why| data_tree::say("azmeet-notes-local-problem", &[("why", Arg::from(why))])));
     s.notes.end(&meeting, done.status, done.excerpt);
-    s.notes.provider(done.sent, done.problem);
+    s.notes.provider(done.sent, problem);
 }
 
 #[cfg(test)]
 #[path = "write_notes_test.rs"]
 mod write_notes_test;
+
+#[cfg(test)]
+#[path = "write_notes_local_test.rs"]
+mod write_notes_local_test;

@@ -376,4 +376,5 @@ azmeet-notes-empty = Nothing was said in this meeting, so there are no notes.
 azmeet-notes-failed = The notes could not be written: { $why }
 azmeet-notes-no-folder = This run keeps no files, so there is nothing to write notes from.
 azmeet-notes-not-saved = The notes are written, but this run keeps no files.
+azmeet-notes-local-problem = The model on this computer did not write the notes, so the key sentences were written. Why: { $why }
 azmeet-transcribe-title = Transcript

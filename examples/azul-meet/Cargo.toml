@@ -31,7 +31,7 @@ azul-pim = { path = "../azul-pim" }
 azul-appkit = { path = "../azul-appkit", features = ["azul"] }
 azul-storage = { path = "../azul-storage" }
 # The notes of a meeting and the lines of its transcript, written on this device (notes.rs, transcript.rs). No azul types, no network.
-azul-localai = { path = "../azul-localai" }
+azul-localai = { path = "../azul-localai", features = ["loader"] }
 # chat.jsonl and meeting.json (already in the tree through azul-appkit).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
