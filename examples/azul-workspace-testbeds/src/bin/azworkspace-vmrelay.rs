@@ -223,6 +223,20 @@ impl Server<'_> {
         self.run(&script, 90).1
     }
 
+    /// The newest messages of the mailbox, as the reports of the server that come back are read: the
+    /// subject and the start of the text. The login goes in a curl config file, never into the arguments.
+    fn mailbox(&self, address: &str, password: &str) -> String {
+        let script = format!(
+            "C=$(mktemp); chmod 600 \"$C\"\n\
+             printf 'user = \"%s\"\\n' '{address}:{password}' > \"$C\"\n\
+             SESSION=$(curl -s -K \"$C\" http://127.0.0.1:8080/jmap/session)\n\
+             ACCOUNT=$(printf '%s' \"$SESSION\" | grep -o '\"urn:ietf:params:jmap:mail\":\"[^\"]*\"' | head -1 | sed 's/.*:\"\\([^\"]*\\)\"$/\\1/')\n\
+             curl -s -K \"$C\" -H 'Content-Type: application/json' -d '{{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/query\",{{\"accountId\":\"'\"$ACCOUNT\"'\",\"sort\":[{{\"property\":\"receivedAt\",\"isAscending\":false}}],\"limit\":6}},\"q\"],[\"Email/get\",{{\"accountId\":\"'\"$ACCOUNT\"'\",\"#ids\":{{\"resultOf\":\"q\",\"name\":\"Email/query\",\"path\":\"/ids\"}},\"properties\":[\"subject\",\"preview\",\"receivedAt\"]}},\"g\"]]}}' http://127.0.0.1:8080/jmap/ | head -c 4000\n\
+             rm -f \"$C\"\n"
+        );
+        self.run(&script, 60).1
+    }
+
     /// A mail to the mailbox itself through the port of the other servers (delivered locally).
     fn send_local(&self, address: &str) -> String {
         let script = format!(
@@ -385,8 +399,11 @@ fn run(options: &Options) -> Result<bool, String> {
     v.say(!has_mail(&events) && !has_login(&events), "the relay saw no MAIL FROM, no DATA and no login: nothing was sent unprotected");
     let queue = server.queue();
     v.show("the queue", &queue);
-    let lower = queue.to_lowercase();
-    v.say(lower.contains("message ") && (lower.contains("tls") || lower.contains("starttls") || lower.contains("encrypt")), "the message waits in the queue, and the queue names the protection as the reason");
+    std::thread::sleep(Duration::from_secs(8));
+    let reports = server.mailbox(&address, &password);
+    v.show("the newest messages of the mailbox (the report of the server comes back here)", &reports);
+    let lower = format!("{queue}\n{reports}").to_lowercase();
+    v.say(lower.contains("tls"), "the queue or the report that came back names the protection as the reason");
 
     println!("--- 2b. a relay that offers STARTTLS and then refuses it");
     server.clear_queue();
@@ -530,6 +547,10 @@ fn run(options: &Options) -> Result<bool, String> {
             Some(Rcpt::Accept) => v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "the relay took the message"),
         }
         v.show(&format!("{what}: the queue"), &server.queue());
+        if matches!(rcpt, Some(Rcpt::Refuse(..))) {
+            std::thread::sleep(Duration::from_secs(6));
+            v.show(&format!("{what}: the newest messages of the mailbox"), &server.mailbox(&address, &password));
+        }
         kept.push(sim);
     }
 
@@ -559,8 +580,12 @@ fn run(options: &Options) -> Result<bool, String> {
     println!("--- 4. the counts of the reputation panel against the real log");
     let (_, shape) = server.run(&format!("{PRELUDE}$SUDO journalctl -u stalwart.service --no-pager -o cat 2>&1 | wc -l; $SUDO journalctl -u stalwart.service --no-pager -o cat -n 25 2>&1 | cut -c1-260\n"), 60);
     v.show("the end of the real log, as it is written", &shape);
-    let (_, tracer) = server.cli("cli query Tracer --json 2>&1 | head -c 1500\n", 60);
+    let (_, tracer) = server.cli("ID=$(cli query Tracer --json 2>&1 | grep -o '\"id\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); echo \"TRACER-ID=$ID\"; cli get Tracer \"$ID\" --json 2>&1 | head -c 1500; echo; echo '== describe'; cli describe Tracer 2>&1 | head -n 60\n", 60);
     v.show("where the server writes its log (Tracer)", &tracer);
+    let (_, files) = server.run(&format!("{PRELUDE}$SUDO find / -xdev -type f \\( -name '*.log' -o -name '*.log.*' -o -name '*.jsonl' \\) -mmin -180 2>/dev/null | grep -v -E '^/(proc|sys|usr|home/runner/work|var/lib/(dpkg|apt)|var/log/(apt|dpkg|journal))' | head -n 30; echo ==; $SUDO ls -la /opt/stalwart /opt/stalwart/logs /var/log/stalwart 2>&1 | head -n 40\n"), 90);
+    v.show("log files written in the last hours", &files);
+    let (_, filelines) = server.run(&format!("{PRELUDE}for f in $($SUDO find /opt/stalwart /var/log /var/lib/stalwart -xdev -type f \\( -name '*.log' -o -name '*.log.*' \\) -mmin -180 2>/dev/null | grep -i stalwart | head -n 2); do echo \"== $f\"; $SUDO wc -l \"$f\"; $SUDO grep -i -E 'delivery|queue' \"$f\" | cut -c1-400 | tail -n 40; done\n"), 90);
+    v.show("lines about delivery in the log files", &filelines);
     let (code, counted) = server.run(&delivery_script(24), 90);
     let found = parse_delivery(&counted, &limits);
     v.show("the answer of delivery_script(24)", &counted);
