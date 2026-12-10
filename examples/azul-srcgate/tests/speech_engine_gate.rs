@@ -46,6 +46,16 @@ const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
 /// Folders that hold no sources of ours.
 const SKIPPED: &[&str] = &[".git", "node_modules", "third_party"];
 
+/// The log of the runner that is running this gate. `remote.yml` pipes the output of the command into this
+/// file in the checkout. A command that prints a `cargo metadata` dump puts the name of the feature into it, so
+/// the gate would read its own run. The log is no recipe: only the one at the root is skipped.
+const RUNNER_LOG: &str = "remote.log";
+
+/// Whether `relative` (a path with `/`, from the workspace) is the log of the runner at the root.
+fn is_runner_log(relative: &str) -> bool {
+    relative == RUNNER_LOG
+}
+
 /// A build directory: `target`, and the `target-<platform>` ones the build scripts and a runner's cache keep
 /// beside it (`CARGO_TARGET_DIR=target-android`): their fingerprints name the features a build had, which is
 /// no recipe.
@@ -139,6 +149,10 @@ fn nothing_that_ships_or_builds_for_others_names_the_static_speech_engine() {
     let mut found = Vec::new();
     let mut seen_definition = false;
     for path in files {
+        let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if is_runner_log(&relative) {
+            continue; // the log of the run that runs this gate
+        }
         if std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_TEXT_BYTES) {
             continue; // a picture, a font, a database: no recipe is that large
         }
@@ -148,7 +162,6 @@ fn nothing_that_ships_or_builds_for_others_names_the_static_speech_engine() {
         if !text.contains(FEATURE) && !text.contains("check_speech") {
             continue;
         }
-        let relative = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         if relative == "dll/Cargo.toml" {
             seen_definition = text.lines().any(|line| line.replace(' ', "") == format!("{FEATURE}=[]"));
         }
@@ -159,6 +172,17 @@ fn nothing_that_ships_or_builds_for_others_names_the_static_speech_engine() {
 }
 
 // ---- the rule itself, on planted and clean files ----
+
+#[test]
+fn the_log_of_the_runner_at_the_root_is_skipped_and_no_other_file_of_that_name_is() {
+    assert!(is_runner_log("remote.log"));
+    assert!(!is_runner_log("scripts/remote.log"), "a log in a folder is read");
+    assert!(!is_runner_log("remote.log.sh"));
+    assert!(!is_runner_log("remote.yml"));
+    // What the log holds is what a recipe may not: the line is a violation anywhere else.
+    let dump = "\"speech-engine-static\": [],\n";
+    assert_eq!(violations("scripts/remote.log", dump).len(), 1);
+}
 
 #[test]
 fn a_workflow_or_a_script_or_another_manifest_that_names_it_fails() {
