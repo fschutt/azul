@@ -18676,8 +18676,10 @@ impl LayoutWindow {
             self.focus_manager.clear_pending_contenteditable_focus();
 
             if timer_was_active {
-                // Need to stop the timer
+                // Need to stop the timer. The keyboard that was up for the field goes down with it, whoever moved
+                // the focus (a touch, a callback that set or cleared it, a rebuild): the shells drain the request.
                 self.text_edit_manager.blink.set_blink_timer_active(false);
+                self.text_edit_manager.request_soft_keyboard(false);
                 CursorBlinkTimerAction::Stop
             } else {
                 CursorBlinkTimerAction::NoChange

@@ -5503,6 +5503,12 @@ pub trait PlatformWindow {
                             }
                             azul_layout::CursorBlinkTimerAction::Stop => {
                                 self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
+                                // The focus went to a node that takes no text: the keyboard that was up for the field goes down.
+                                log_info!(
+                                    super::debug_server::LogCategory::Input,
+                                    "[keyboard] a focus set by the app left the field: the keyboard is asked to go down",
+                                );
+                                request_soft_keyboard_shared(self.get_layout_window_mut(), false);
                             }
                             azul_layout::CursorBlinkTimerAction::NoChange => {}
                         }
@@ -5532,6 +5538,12 @@ pub trait PlatformWindow {
                             | azul_layout::CursorBlinkTimerAction::Restart(_) => {}
                             azul_layout::CursorBlinkTimerAction::Stop => {
                                 self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
+                                // The app cleared the focus: the keyboard that was up for the field goes down.
+                                log_info!(
+                                    super::debug_server::LogCategory::Input,
+                                    "[keyboard] the app cleared the focus: the keyboard is asked to go down",
+                                );
+                                request_soft_keyboard_shared(self.get_layout_window_mut(), false);
                             }
                             azul_layout::CursorBlinkTimerAction::NoChange => {}
                         }

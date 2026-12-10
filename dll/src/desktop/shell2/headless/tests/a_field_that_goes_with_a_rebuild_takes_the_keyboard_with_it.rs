@@ -103,3 +103,23 @@ fn a_rebuild_that_keeps_the_field_leaves_the_keyboard_alone() {
     );
     assert!(lw.text_edit_manager.blink.is_blink_timer_active(), "and its caret still blinks");
 }
+
+#[test]
+fn a_focus_that_an_app_clears_takes_the_keyboard_with_it() {
+    let state = Arc::new(RefCell::new(RefAny::new(Page::Field)));
+    let mut window = window_with_the_field(&state);
+
+    let lw = window.common.layout_window.as_mut().expect("the window has a layout");
+    let ws = lw.current_window_state.clone();
+    lw.focus_manager.set_focused_node(None);
+    let action = lw.handle_focus_change_for_cursor_blink(None, &ws);
+    assert!(
+        matches!(action, azul_layout::CursorBlinkTimerAction::Stop),
+        "the caret of the field stops"
+    );
+    assert_eq!(
+        lw.text_edit_manager.take_soft_keyboard_request(),
+        Some(false),
+        "the keyboard that was up for the field goes down, whichever shell path moved the focus"
+    );
+}

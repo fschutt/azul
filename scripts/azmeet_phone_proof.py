@@ -547,6 +547,16 @@ def make_device(args, logs, out, worker):
     return DesktopPhone(args, logs, out, worker)
 
 
+def busiest(count=6):
+    """The processes that take most of this computer's processor right now ("%CPU command"): what starves the peers when their rates fall."""
+    flags = ["-Ao", "pcpu,comm", "-r"] if sys.platform == "darwin" else ["-eo", "pcpu,comm", "--sort=-pcpu"]
+    try:
+        out = subprocess.run(["ps"] + flags, capture_output=True, text=True, timeout=20).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return ["%s %s" % (line.split()[0], os.path.basename(line.split(None, 1)[1])) for line in out[1:1 + count] if len(line.split(None, 1)) == 2]
+
+
 def observe(observers, window, deadline, procs, label, phone_name=PHONE, phone_min_fps=None):
     """Every observer hears and sees the peers (Ada, Ben) it is not, over `window` seconds; every peer sees the phone in the call.
     Returns {observer: (first report, second report)}."""
@@ -558,7 +568,9 @@ def observe(observers, window, deadline, procs, label, phone_name=PHONE, phone_m
                 for p in o.report().get("peers", [])) for w in want), deadline, procs, interval=1.0)
     first = {o.name: o.report() for o in observers}
     use_a = {o.name: o.use() for o in observers}
-    time.sleep(window)
+    time.sleep(window / 2.0)
+    metric("machine.busiest_%s" % label, busiest())
+    time.sleep(window / 2.0)
     second = {o.name: o.report() for o in observers}
     use_b = {o.name: o.use() for o in observers}
     detail = {}

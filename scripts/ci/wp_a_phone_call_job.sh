@@ -21,6 +21,9 @@ set +e
 platform="${1:?android or ios}"
 out=demo-out/phone-call
 mkdir -p "$out"
+# A macOS runner indexes what the builds write while the call runs (the iOS run 48556547383: load 540 at the start, the peers' event pump at 3 Hz,
+# their audio at half the real time). Its indexing goes off for this job.
+[ "$(uname -s)" = Darwin ] && sudo -n mdutil -a -i off > /dev/null 2>&1
 
 # 1. the simulated peers: the desktop AzMeet, release build (scripts/ci/wp_a_call_proof.sh builds the same)
 cargo build --release -p azul-dll --features build-dll,test-hooks 2>&1 | tail -3
@@ -70,7 +73,7 @@ bash scripts/ci/e2e_job.sh "$platform" AzMeet -
 echo "=== STEP e2e_job (session call, $platform): exit $?"
 
 # 4b. the engine's own test of the keyboard that goes down with the field it was up for (dll/src/desktop/shell2/headless/tests/)
-cargo test -p azul-dll --lib --features build-dll -- a_field_that_a_rebuild a_focus_that_a_rebuild a_rebuild_that_keeps_the_field > "$out/engine-keyboard-tests.txt" 2>&1
+cargo test -p azul-dll --lib --features build-dll -- a_field_that_a_rebuild a_focus_that_a_rebuild a_focus_that_an_app a_rebuild_that_keeps_the_field > "$out/engine-keyboard-tests.txt" 2>&1
 echo "=== STEP engine keyboard tests: exit $?"
 grep -E "^test |^test result|panicked|^error" "$out/engine-keyboard-tests.txt" | head -12
 

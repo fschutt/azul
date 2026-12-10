@@ -197,7 +197,11 @@ def check_hears(observer, source, report_a, report_b, label):
     others = [n for n in PITCH if n not in (source,)]
     wrong = hz is not None and any(abs(hz - PITCH[n]) <= PITCH_TOLERANCE_HZ for n in others)
     check("%s: %s's audio of %s is not another person's pitch" % (label, observer, source), hz is not None and not wrong, "")
-    check("%s: %s hears %s loud enough" % (label, observer, source), audio.get("level_db", -90) > -40, "%.1f dB" % audio.get("level_db", -90))
+    # The level is the loudest packet of the last second, and a pulsed tone has its silence: one report can fall in a second the
+    # speaker side played nothing (one Android run read -90 dB beside the right pitch and the full rate). The louder of the
+    # window's two reports is the level the call had.
+    level = max(((e or {}).get("audio") or {}).get("level_db", -90) for e in (ea, eb))
+    check("%s: %s hears %s loud enough" % (label, observer, source), level > -40, "%.1f dB" % level)
     if ea is not None and ea.get("audio"):
         grown = audio.get("samples", 0) - ea["audio"].get("samples", 0)
         seconds = (report_b["now_ms"] - report_a["now_ms"]) / 1000.0
