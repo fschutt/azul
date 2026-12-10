@@ -116,7 +116,7 @@ fn the_png_is_a_png_of_the_size_with_a_clear_corner_a_disc_and_a_white_arrow() {
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
         let mut reader = decoder.read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size()];
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut buf).unwrap();
         assert_eq!((info.width, info.height), (size, size));
         assert_eq!(info.color_type, png::ColorType::Rgba);

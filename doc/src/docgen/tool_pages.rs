@@ -392,7 +392,7 @@ pub fn page_html(map: &SiteMap, tool: &Tool, release: Option<&Release>) -> Resul
             .ok_or_else(|| format!("the product `{}` has no public page", product.id))?,
     };
     let button = "<p class=\"app-actions\"><a class=\"btn btn-primary app-main\" href=\"#downloads\">Download</a></p>\n";
-    let top = top_html(&tool.name, Some(&tool.summary), button, "");
+    let top = top_html(&tool.name, Some(tool.summary.as_str()), button, "");
     let body = format!(
         "<h2 id=\"downloads\">Downloads</h2>\n{}{}<div class=\"app-copy\">\n<h2>Install</h2>\n{}<h2>Use</h2>\n{}<h2>Where it fits</h2>\n{}</div>\n",
         boxes_html(tool, release)?,
