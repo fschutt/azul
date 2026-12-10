@@ -145,7 +145,7 @@ fn the_words_of_the_cards_in_the_picture() {
     assert_eq!(how_text(cli.how), "Signed in with the gh CLI. No token is kept here.");
     assert_eq!(health_text(cli.health), "Works");
     assert_eq!(groups_text(&cli), "Orgs: acme, platform-team");
-    assert_eq!(scopes_text(&cli), "Scopes: as gh holds them");
+    assert_eq!(scopes_text(&cli), "Scopes managed by gh");
     assert_eq!(reach_text(&cli), "Reaches the forge: gh CLI, then read-only");
     let token = row("fschutt", How::Token, Health::ExpiresIn(23), Groups::Personal, &[], &[Door::Token, Door::ReadOnly]);
     assert_eq!(health_text(token.health), "Expires in 23 days");

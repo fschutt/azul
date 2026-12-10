@@ -56,7 +56,7 @@ fn az_k4_the_removal_does_not_say_the_device_can_no_longer_open_the_drive() {
     for (locale, keeps, new_keys, old_claim) in [
         (
             "en-US",
-            "still has the drive's key",
+            "still holds the current drive key",
             "new keys",
             "can no longer open the drive",
         ),

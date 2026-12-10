@@ -778,7 +778,7 @@ mod tests {
         assert_eq!(folder_label(Role::Inbox, "INBOX"), "Inbox");
         assert_eq!(folder_label(Role::Sent, "Sent"), "Sent Items");
         assert_eq!(folder_label(Role::Trash, "Trash"), "Deleted Items");
-        assert_eq!(folder_label(Role::Spam, "Spam"), "Junk E-mail");
+        assert_eq!(folder_label(Role::Spam, "Spam"), "Junk Email");
         assert_eq!(folder_label(Role::Drafts, "Entwürfe"), "Drafts");
         assert_eq!(folder_label(Role::Other, "Work/Projects"), "Projects");
         assert_eq!(folder_label(Role::Other, "Receipts"), "Receipts");
@@ -813,7 +813,7 @@ mod tests {
                 ("inbox", "Inbox", 3),
                 ("drafts", "Drafts", 0),
                 ("sent", "Sent Items", 0),
-                ("spam", "Junk E-mail", 4),
+                ("spam", "Junk Email", 4),
                 ("Lonely.Child", "Lonely/Child", 0),
                 ("Receipts", "Receipts", 0),
                 ("Work", "Work", 2),
