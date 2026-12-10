@@ -112,6 +112,7 @@ fn rig(name: &str, refuse: bool) -> Rig {
                 grants: memory_grants(),
                 doors: Arc::new(doors),
                 refresher: None,
+                copy: None,
             },
             spawner: Some(spawner.clone()),
             git_config: Some(config.clone()),

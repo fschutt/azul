@@ -38,6 +38,10 @@ static TABS: [RepoTab; 4] = [
     RepoTab::Actions,
 ];
 
+/// The tabs of a place that reads the copy in the repository's own refs: it holds issues and pull
+/// requests only.
+static COPY_TABS: [RepoTab; 2] = [RepoTab::Issues, RepoTab::Pulls];
+
 /// The login in an account id (`github.com:mia-k`).
 fn login_of(id: &AccountId) -> String {
     id.as_str()
@@ -48,7 +52,11 @@ fn login_of(id: &AccountId) -> String {
 /// The row of tabs under the title, the selected one filled.
 #[must_use]
 pub fn tabs_dom(selected: RepoTab, bound: &Bound) -> Dom {
-    let pills: Vec<Dom> = TABS
+    tabs_of(&TABS, selected, bound)
+}
+
+fn tabs_of(tabs: &[RepoTab], selected: RepoTab, bound: &Bound) -> Dom {
+    let pills: Vec<Dom> = tabs
         .iter()
         .map(|tab| {
             let on = *tab == selected;
@@ -63,6 +71,25 @@ pub fn tabs_dom(selected: RepoTab, bound: &Bound) -> Dom {
         })
         .collect();
     pieces::flex_row("padding: 8px 16px; flex-shrink: 0;", pills)
+}
+
+/// The line under the tabs that changes where the lists are read from: "Read the copy in this
+/// repository" while the host answers, "Read from the host" while the copy does. Nothing where the
+/// app cannot read a copy.
+fn mode_dom(place: &Place, bound: &Bound) -> Option<Dom> {
+    let (key, action) = if place.use_copy {
+        ("azforge-copy-leave", Action::UseHost)
+    } else if place.copy_offered {
+        ("azforge-copy-use", Action::UseCopy)
+    } else {
+        return None;
+    };
+    Some(pieces::flex_row(
+        "padding: 0px 16px 6px 16px; flex-shrink: 0;",
+        vec![Button::create(AzString::from(t(key)))
+            .with_on_click(bound.data_for(action), crate::action::on_click)
+            .dom()],
+    ))
 }
 
 /// The question that several accounts fit: one button per account.
@@ -131,14 +158,22 @@ pub fn place_dom(place: &Place, now_ms: i64, wide: bool, bound: &Bound) -> Dom {
             Screen::Actions => actions_dom(&place.actions, now_ms, wide, bound),
         }
     };
-    Dom::create_div()
+    let tabs = if place.use_copy {
+        tabs_of(&COPY_TABS, place.screen.tab(), bound)
+    } else {
+        tabs_dom(place.screen.tab(), bound)
+    };
+    let mut page = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(tabs_dom(place.screen.tab(), bound))
-        .with_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;")
-                .with_child(content),
-        )
+        .with_child(tabs);
+    if let Some(mode) = mode_dom(place, bound) {
+        page = page.with_child(mode);
+    }
+    page.with_child(
+        Dom::create_div()
+            .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto;")
+            .with_child(content),
+    )
 }
 
 #[cfg(test)]

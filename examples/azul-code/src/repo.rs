@@ -253,7 +253,7 @@ fn make_env(data_root: &Path) -> ForgeEnv {
     // The page was asked for by the user: the system may ask for the keyring's unlock. The reads are on a Thread.
     let grants = GrantStore::new(Arc::new(azlin_keyring(Asking::User)));
     let doors = RealDoors::new(Arc::new(AzulTransport::foreign(USER_AGENT)), Arc::new(ProcessSpawner::default()));
-    ForgeEnv { index: IndexFile::at(path), grants, doors: Arc::new(doors), refresher: None }
+    ForgeEnv { index: IndexFile::at(path), grants, doors: Arc::new(doors), refresher: None, copy: None }
 }
 
 /// The file of the account index: the shared one of the Azlin apps, or - when their config is switched off - one in AzCode's

@@ -91,6 +91,7 @@ fn env(name: &str, doors: &Arc<Doors>) -> ForgeEnv {
         grants: memory_grants(),
         doors: doors.clone(),
         refresher: None,
+        copy: None,
     }
 }
 
@@ -564,7 +565,7 @@ fn a_pull_request_is_checked_out_by_the_app_and_only_where_the_folder_is_on_this
     let step = place.act(Action::Checkout(number), &env, NOW);
     assert!(step.outward.is_none() && !step.redraw && step.job.is_none());
 
-    place.set_local(true);
+    place.set_folder(Some(String::from("/work/payments-api")), false, true);
     assert!(place.page.offers.checkout, "the open page has the button at once");
     let step = place.act(Action::Checkout(number), &env, NOW);
     assert_eq!(step.outward, Some(Action::Checkout(number)));
@@ -577,3 +578,91 @@ fn a_pull_request_is_checked_out_by_the_app_and_only_where_the_folder_is_on_this
     assert!(place.page.offers.checkout);
     assert!(place.forge.is_some());
 }
+
+/// Opens a copy made of the stand-in, like the one a migration leaves in the refs.
+struct StandInCopy;
+
+impl CopyOpener for StandInCopy {
+    fn open(&self, remote: &RemoteRef, _folder: &str, forge: Option<ForgeKind>) -> Result<OpenedCopy, ForgeError> {
+        use azul_forge::{
+            drain::{DrainContext, DrainOptions},
+            github::GithubProvider,
+            hasher::CryptoHasher,
+            http::Session,
+            migrate::copy,
+            offline::OfflineProvider,
+            store::ShardStore,
+            testkit::MemRepo,
+        };
+        let standin = Arc::new(StandIn::payments_api(stamp()));
+        let mut host = GithubProvider::new(Session::new(Box::new(standin), ApiRoot::github_com()), "github.com");
+        let context =
+            DrainContext::new(forge.unwrap_or(ForgeKind::Github), &remote.host, RepoPath::new("acme", "payments-api"));
+        let mut store = ShardStore::new(MemRepo::new());
+        copy(&mut host, &context, &mut store, &CryptoHasher, &DrainOptions::default(), 2_000).expect("copy");
+        let provider = OfflineProvider::load(&store, &CryptoHasher, &context).expect("load");
+        Ok(OpenedCopy {
+            drained_ms: provider.drained_ms(),
+            provider: Box::new(provider),
+        })
+    }
+}
+
+#[test]
+fn the_lists_read_the_copy_in_the_folder_and_the_host_again_on_request() {
+    let doors = Doors::new();
+    let mut env = env("copy", &doors);
+    env.copy = Some(Arc::new(StandInCopy));
+    let mut place = opened_place(&env);
+    place.set_folder(Some(String::from("/work/payments-api")), true, false);
+    assert!(place.copy_offered && !place.use_copy, "the host answers until the person asks for the copy");
+
+    let step = place.act(Action::UseCopy, &env, NOW);
+    assert!(step.redraw && step.job.is_some() && place.use_copy);
+    assert_eq!(place.screen, Screen::Issues, "the copy holds issues and pull requests only");
+    assert!(settle(&mut place, step));
+    assert!(matches!(place.source, Source::Offline { drained_ms: Some(_), .. }), "{:?}", place.source);
+    assert!(place.problem.is_none(), "{:?}", place.problem);
+    assert!(!place.items.items.is_empty(), "{:?}", place.items.error);
+    assert_eq!(place.offers, Offers::default(), "a copy has no writes");
+
+    // The opened copy is kept: the next click asks it again.
+    let step = place.act(Action::SetState(StateFilter::Closed), &env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(matches!(place.source, Source::Offline { .. }));
+
+    let step = place.act(Action::UseHost, &env, NOW);
+    assert!(step.job.is_some() && !place.use_copy);
+    assert!(settle(&mut place, step));
+    assert!(matches!(place.source, Source::Public { .. }), "{:?}", place.source);
+}
+
+#[test]
+fn a_place_that_cannot_read_a_copy_does_not_offer_it() {
+    let doors = Doors::new();
+    let env = env("nocopy", &doors);
+    let mut place = opened_place(&env);
+    place.set_folder(Some(String::from("/work")), false, true);
+    assert!(!place.copy_offered);
+    let step = place.act(Action::UseCopy, &env, NOW);
+    assert!(step.job.is_none() && !place.use_copy, "a stray action does nothing");
+    place.set_folder(None, true, true);
+    assert!(!place.checkout, "no folder, no check-out");
+    assert!(!place.copy_offered, "no folder, no copy");
+}
+
+#[test]
+fn a_copy_that_cannot_be_opened_says_so_and_the_host_is_one_click_away() {
+    let doors = Doors::new();
+    let env = env("nocopyreader", &doors);
+    let mut place = opened_place(&env);
+    place.set_folder(Some(String::from("/work")), true, false);
+    let step = place.act(Action::UseCopy, &env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(place.problem.is_some(), "the device has no reader for the copy");
+    let step = place.act(Action::UseHost, &env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(place.problem.is_none(), "{:?}", place.problem);
+    assert!(matches!(place.source, Source::Public { .. }));
+}
+

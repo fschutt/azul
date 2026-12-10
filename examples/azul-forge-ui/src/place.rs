@@ -56,6 +56,37 @@ pub struct ForgeEnv {
     pub doors: Arc<dyn DoorMaker>,
     /// Renews a token near its end; `None` when no sign-in of this build can.
     pub refresher: Option<Arc<dyn Refresher>>,
+    /// Reads the copy of a repository's issues and pull requests that its own refs hold; `None`
+    /// where the device has no git (a phone).
+    pub copy: Option<Arc<dyn CopyOpener>>,
+}
+
+/// The copy of the issues and pull requests in a repository's own refs, opened for reading.
+pub struct OpenedCopy {
+    /// Answers the lists and the item page from the copy; the rest is not found.
+    pub provider: Box<dyn Provider + Send>,
+    /// When the host was last read into the copy (UTC milliseconds); `None` when never.
+    pub drained_ms: Option<i64>,
+}
+
+impl std::fmt::Debug for OpenedCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenedCopy").field("drained_ms", &self.drained_ms).finish_non_exhaustive()
+    }
+}
+
+/// How an app reads the copy in a folder. It is the app's part because only the app knows how the
+/// device runs git.
+pub trait CopyOpener: Send + Sync {
+    /// Reads the copy of `remote` that the repository in `folder` holds. `forge` is the kind of
+    /// host that answered before, when one did. A repository with no copy yet answers with an
+    /// empty one. Blocks: a worker thread calls it.
+    ///
+    /// # Errors
+    ///
+    /// [`ForgeError::Store`] when the refs cannot be read; [`ForgeError::Limit`] for a host of no
+    /// known kind.
+    fn open(&self, remote: &RemoteRef, folder: &str, forge: Option<ForgeKind>) -> Result<OpenedCopy, ForgeError>;
 }
 
 impl std::fmt::Debug for ForgeEnv {
@@ -143,6 +174,12 @@ pub struct RepoJob {
     chosen: Option<AccountId>,
     env: ForgeEnv,
     link: Option<Reach>,
+    /// Read the copy in `folder` and not the host.
+    copy: bool,
+    copy_link: Option<OpenedCopy>,
+    folder: Option<String>,
+    /// The kind of host that answered before; the copy is named after it.
+    forge: Option<ForgeKind>,
     now_ms: i64,
 }
 
@@ -174,6 +211,7 @@ pub struct RepoDone {
     result: Result<Loaded, Blocked>,
     source: Option<Source>,
     link: Option<Reach>,
+    copy_link: Option<OpenedCopy>,
 }
 
 impl std::fmt::Debug for RepoDone {
@@ -287,6 +325,9 @@ impl RepoJob {
     #[must_use]
     pub fn run(mut self) -> RepoDone {
         let serial = self.serial;
+        if self.copy {
+            return self.run_copy();
+        }
         let mut reach = match self.link.take() {
             Some(reach) => reach,
             None => match self
@@ -300,6 +341,7 @@ impl RepoJob {
                         result: Err(Blocked::Ask(ids)),
                         source: None,
                         link: None,
+                        copy_link: None,
                     }
                 }
                 Err(blocked) => {
@@ -308,6 +350,7 @@ impl RepoJob {
                         result: Err(blocked),
                         source: None,
                         link: None,
+                        copy_link: None,
                     }
                 }
             },
@@ -326,6 +369,41 @@ impl RepoJob {
             result: Ok(loaded),
             source: Some(source),
             link: Some(reach),
+            copy_link: None,
+        }
+    }
+
+    /// The same for the copy in the repository's own refs: opened when it is not yet, asked, given back.
+    fn run_copy(mut self) -> RepoDone {
+        let serial = self.serial;
+        let failed = |error: ForgeError| RepoDone {
+            serial,
+            result: Err(Blocked::Failed { error, account: None }),
+            source: None,
+            link: None,
+            copy_link: None,
+        };
+        let mut copy = match self.copy_link.take() {
+            Some(copy) => copy,
+            None => {
+                let (Some(opener), Some(folder)) = (self.env.copy.as_ref(), self.folder.as_ref()) else {
+                    return failed(ForgeError::Limit(String::from("this device has no folder to read a copy from")));
+                };
+                match opener.open(&self.remote, folder, self.forge) {
+                    Ok(copy) => copy,
+                    Err(error) => return failed(error),
+                }
+            }
+        };
+        let source = Source::Offline { host: self.remote.host.clone(), drained_ms: copy.drained_ms };
+        with_source(&mut self.request, &source);
+        let loaded = fetch(copy.provider.as_mut(), &self.request);
+        RepoDone {
+            serial,
+            result: Ok(loaded),
+            source: Some(source),
+            link: None,
+            copy_link: Some(copy),
         }
     }
 }
@@ -407,9 +485,15 @@ pub struct Place {
     pub compose: Option<Composer>,
     /// What the connection of the last answer allows: whether the list's button opens a form.
     pub offers: Offers,
-    /// The folder of this repository is on this computer, so a pull request can be checked out.
-    /// The app says so with [`Place::set_local`].
-    pub local: bool,
+    /// The folder of this repository on this computer. The app says so with [`Place::set_folder`]:
+    /// a pull request can then be checked out, and the copy in the folder's refs can be read.
+    pub folder: Option<String>,
+    /// The app can read the copy: the strip offers it.
+    pub copy_offered: bool,
+    /// The app can check out a pull request into the folder: the page offers it.
+    pub checkout: bool,
+    /// The views read the copy and not the host.
+    pub use_copy: bool,
     /// The kind of host that answered last; `None` before the first answer.
     pub forge: Option<ForgeKind>,
     pub items: ItemsView,
@@ -427,6 +511,7 @@ pub struct Place {
     /// The repository could not be opened. The strip says why; the views are as they were.
     pub problem: Option<ForgeError>,
     link: Option<Reach>,
+    copy_link: Option<OpenedCopy>,
     serial: u64,
 }
 
@@ -492,7 +577,10 @@ impl Place {
             name: String::new(),
             compose: None,
             offers: Offers::default(),
-            local: false,
+            folder: None,
+            copy_offered: false,
+            checkout: false,
+            use_copy: false,
             forge: None,
             items: ItemsView {
                 source: source.clone(),
@@ -549,6 +637,7 @@ impl Place {
             chosen: None,
             problem: None,
             link: None,
+            copy_link: None,
             serial: 0,
         }
     }
@@ -627,16 +716,24 @@ impl Place {
             remote: self.remote.clone(),
             chosen: self.chosen.clone(),
             env: env.clone(),
-            link: self.link.take(),
+            link: if self.use_copy { None } else { self.link.take() },
+            copy: self.use_copy,
+            copy_link: if self.use_copy { self.copy_link.take() } else { None },
+            folder: self.folder.clone(),
+            forge: self.forge,
             now_ms,
         }))
     }
 
-    /// Says whether the folder of this repository is on this computer. Then the page of a pull
-    /// request has a Check out button, and a click on it is an `outward` step for the app.
-    pub fn set_local(&mut self, local: bool) {
-        self.local = local;
-        self.page.offers.checkout = local;
+    /// Says where the folder of this repository is on this computer (`None`: nowhere), whether the
+    /// app can read the copy in its refs (the strip then offers it), and whether it can check out a
+    /// pull request there (the page then has a Check out button, and a click on it is an `outward`
+    /// step for the app).
+    pub fn set_folder(&mut self, folder: Option<String>, copy: bool, checkout: bool) {
+        self.copy_offered = copy && folder.is_some();
+        self.checkout = checkout && folder.is_some();
+        self.page.offers.checkout = self.checkout;
+        self.folder = folder;
     }
 
     /// Asks again for what the screen shows. The old content stays until the answer comes.
@@ -705,10 +802,33 @@ impl Place {
                 self.actions.toggle(*group);
                 return Step::draw();
             }
+            Action::UseCopy => {
+                if !self.copy_offered || self.use_copy {
+                    return Step::default();
+                }
+                self.use_copy = true;
+                self.copy_link = None;
+                self.problem = None;
+                self.compose = None;
+                // The copy holds the issues and the pull requests, nothing else.
+                if !matches!(self.screen, Screen::Issues | Screen::Pulls | Screen::Issue(_) | Screen::Pull(_)) {
+                    self.screen = Screen::Issues;
+                }
+                return self.reload(env, now_ms);
+            }
+            Action::UseHost => {
+                if !self.use_copy {
+                    return Step::default();
+                }
+                self.use_copy = false;
+                self.copy_link = None;
+                self.problem = None;
+                return self.reload(env, now_ms);
+            }
             Action::Checkout(number) => {
                 // The app does it, in the folder: the place only says which pull request.
                 let asked = matches!(self.screen, Screen::Pull(open) if open == *number);
-                if !self.local || !asked {
+                if !self.checkout || !asked {
                     return Step::default();
                 }
                 return Step {
@@ -993,6 +1113,11 @@ impl Place {
                 self.link = Some(link);
             }
         }
+        if let Some(copy) = done.copy_link {
+            if self.copy_link.is_none() && self.use_copy {
+                self.copy_link = Some(copy);
+            }
+        }
         if !current {
             return false;
         }
@@ -1053,13 +1178,13 @@ impl Place {
                 // The fields are built again empty; what was typed goes back into them.
                 view.draft = self.comment.clone();
                 view.name = self.name.clone();
-                view.offers.checkout = self.local;
+                view.offers.checkout = self.checkout;
                 self.page = view;
             }
             Loaded::Wrote(mut view) => {
                 self.comment = view.draft.clone();
                 self.name = view.name.clone();
-                view.offers.checkout = self.local;
+                view.offers.checkout = self.checkout;
                 self.page = view;
             }
             Loaded::Actions(mut view) | Loaded::Ran(mut view) => {
@@ -1080,7 +1205,7 @@ impl Place {
                     ItemKind::Change => Screen::Pull(created.number),
                 };
                 self.page = created.page;
-                self.page.offers.checkout = self.local;
+                self.page.offers.checkout = self.checkout;
             }
             Loaded::Refused(error) => {
                 if let Some(form) = self.compose.as_mut() {

@@ -46,8 +46,9 @@ use azul_forge_ui::{
     accounts_page::{accounts_page_dom, AccountsEnv, AccountsPage, MigrateTarget},
     action::{Action as ForgeAction, Bound},
     errors::error_text,
+    copy::GitCopy,
     mapping::RepoRow,
-    place::{Done, ForgeEnv, Job, Place as ForgePlace, Screen, Step},
+    place::{CopyOpener, Done, ForgeEnv, Job, Place as ForgePlace, Screen, Step},
     place_view::place_dom,
 };
 use azul_storage::keyring::Asking;
@@ -219,11 +220,15 @@ fn make_env(s: &DriveState) -> ForgeEnv {
         Arc::new(AzulTransport::foreign(crate::USER_AGENT)),
         Arc::new(ProcessSpawner::default()),
     );
+    // The copy in the folder's refs is read through git, which a phone has not.
+    let copy: Option<Arc<dyn CopyOpener>> =
+        can_run_programs().then(|| Arc::new(GitCopy::new(Arc::new(ProcessSpawner::default()))) as Arc<dyn CopyOpener>);
     ForgeEnv {
         index: IndexFile::at(path),
         grants,
         doors: Arc::new(doors),
         refresher: None,
+        copy,
     }
 }
 
@@ -275,8 +280,9 @@ fn open_place(s: &DriveState) -> Result<(Option<PathBuf>, ForgePlace), Why> {
         .ok_or(Why::NotAForge)?;
     let root = s.git.info().and_then(|info| info.work_dir.clone());
     let mut place = ForgePlace::new(remote);
-    // The folder is here: a pull request has a Check out button.
-    place.set_local(root.is_some());
+    // The folder is here: a pull request has a Check out button, and the copy can be read.
+    let programs = can_run_programs();
+    place.set_folder(root.as_ref().map(|root| root.display().to_string()), programs, programs);
     Ok((root, place))
 }
 
