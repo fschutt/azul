@@ -339,7 +339,7 @@ fn aead_error(error: &CryptoError) -> VaultError {
 }
 
 /// The words for a refusal of the password role.
-fn kdf_error(error: &CryptoError) -> VaultError {
+pub(crate) fn kdf_error(error: &CryptoError) -> VaultError {
     match error {
         CryptoError::CostOutOfRange {
             what: "kdf-memory-unavailable",

@@ -59,6 +59,7 @@ fn the_first_unlock_with_the_password_writes_the_file_anew_and_keeps_the_old_one
         panic!("not unlocked");
     };
     assert_eq!(opened.vault.items.len(), 3);
+    assert!(opened.renewed, "the window tells the user");
     let bytes = drive.get(&file_key(ID)).expect("the file");
     assert_eq!(&bytes[..5], b"AZX\x05\x02", "the layout of this build");
     let header = header_of(&drive);
@@ -76,7 +77,10 @@ fn the_second_unlock_has_nothing_to_make_new_and_leaves_the_file_alone() {
     let (_dir, drive) = drive_with_the_old_file();
     assert!(matches!(unlock_with_password(&drive, "master"), Done::Unlocked(_)));
     let written = drive.get(&file_key(ID)).expect("the file");
-    assert!(matches!(unlock_with_password(&drive, "master"), Done::Unlocked(_)));
+    let Done::Unlocked(second) = unlock_with_password(&drive, "master") else {
+        panic!("not unlocked");
+    };
+    assert!(!second.renewed, "nothing was made new this time");
     assert_eq!(drive.get(&file_key(ID)).expect("the file"), written);
 }
 
@@ -108,4 +112,19 @@ fn the_unlock_with_the_device_key_makes_the_device_slot_and_the_body_new() {
     assert_eq!(header.password_slot().map(|s| s.binding.as_str()), Some(BINDING_V1));
     assert!(matches!(unlock_with_password(&drive, "master"), Done::Unlocked(_)));
     assert_eq!(header_of(&drive).password_slot().map(|s| s.binding.as_str()), Some(BINDING));
+}
+
+#[test]
+fn the_note_on_the_create_screen_names_the_cost_a_new_vault_gets() {
+    use azpasswordcore::crypto::KdfParams;
+    assert_eq!(KdfParams::DEFAULT_ITERATIONS, 3);
+    let (mib, lanes) = (KdfParams::DEFAULT_MEMORY_KIB / 1024, KdfParams::DEFAULT_PARALLELISM);
+    let note = |text: &str| {
+        text.lines()
+            .find(|l| l.starts_with("azpasswordmanager-create-crypto-note ="))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+    assert!(note(include_str!("../resources/en.ftl")).contains(&format!("{mib} MiB, 3 passes, {lanes} lanes")));
+    assert!(note(include_str!("../resources/de.ftl")).contains(&format!("{mib} MiB, 3 Durchläufe, {lanes} Spuren")));
 }

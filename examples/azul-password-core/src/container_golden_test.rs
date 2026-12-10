@@ -215,6 +215,45 @@ fn a_whole_vault_file_of_version_1_opens_and_the_unlock_makes_it_new() {
 }
 
 #[test]
+fn a_save_of_a_whole_file_of_version_1_writes_the_new_layout_and_keeps_the_slots() {
+    let (state, mut vault) =
+        file::unlock(SAMPLE_V1, Unlock::Password("master"), &limits()).expect("opens");
+    let id = vault.items[0].id.clone();
+    vault.items[0].notes = "changed after the unlock".to_string();
+    let saved = file::save(Some(SAMPLE_V1), &state, &vault, NOW + 10, &limits()).expect("saved");
+    assert_eq!(&saved.bytes[..5], b"AZX\x05\x02");
+    let header = Container::peek(&saved.bytes, &limits()).expect("header");
+    assert_eq!(header.body_binding, BINDING);
+    // The slots are the file's: a save does not make them new.
+    assert!(header.slots.iter().all(|s| s.binding == BINDING_V1));
+    let (_, read) = file::unlock(&saved.bytes, Unlock::Password("master"), &limits()).expect("opens");
+    assert_eq!(read.get(&id).map(|i| i.notes.as_str()), Some("changed after the unlock"));
+    let device_key = key_of(SAMPLE_DEVICE_KEY);
+    assert!(file::unlock(&saved.bytes, Unlock::Device(&device_key), &limits()).is_ok());
+}
+
+#[test]
+fn a_new_master_password_on_a_file_of_version_1_makes_the_password_slot_new_and_copies_the_body() {
+    let (state, _) = file::unlock(SAMPLE_V1, Unlock::Password("master"), &limits()).expect("opens");
+    let (bytes, next) =
+        file::change_password(SAMPLE_V1, &state, "a new master password", cheap(), NOW + 10, &limits())
+            .expect("changed");
+    let before = Container::parse(SAMPLE_V1, &limits()).expect("parses");
+    let after = Container::parse(&bytes, &limits()).expect("parses");
+    assert_eq!(after.body, before.body, "nothing is sealed again");
+    assert_eq!(after.header.body_binding, BINDING_V1);
+    assert_eq!(after.header.password_slot().map(|s| s.binding.as_str()), Some(BINDING));
+    assert_eq!(next.data_key, state.data_key);
+    assert!(file::unlock(&bytes, Unlock::Password("a new master password"), &limits()).is_ok());
+    assert_eq!(
+        file::unlock(&bytes, Unlock::Password("master"), &limits()).err(),
+        Some(VaultError::WrongPassword)
+    );
+    // The device of the earlier build still opens it.
+    assert!(file::unlock(&bytes, Unlock::Device(&key_of(SAMPLE_DEVICE_KEY)), &limits()).is_ok());
+}
+
+#[test]
 fn the_device_unlock_of_a_whole_file_of_version_1_makes_its_slot_new() {
     let device_key = key_of(SAMPLE_DEVICE_KEY);
     let (state, vault) =

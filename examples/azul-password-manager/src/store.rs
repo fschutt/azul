@@ -11,7 +11,7 @@
 //! - `keys/exports/audit-<date>.txt` - an exported audit report (no secrets);
 //! - `keys/settings.json` - azul-appkit's settings file (theme, mode, AzPasswordManager's values).
 //!
-//! The work on them - list, create, unlock (Argon2id: a quarter second), save, change the master
+//! The work on them - list, create, unlock (Argon2id: about a second), save, change the master
 //! password, turn a device's unlock on or off - is [`run`] on a drive, called from an azul `Thread`
 //! (`jobs.rs`), never from a callback; plain Rust, tested on a temporary folder.
 //!
@@ -219,6 +219,9 @@ pub struct Opened {
     pub reenroll: bool,
     /// Copies of the vault a sync left next to the file, merged into it.
     pub merged_copies: usize,
+    /// The unlock made the file new: a slot and the body that an earlier build had sealed are sealed as
+    /// this build seals them. An older AzPasswordManager on another device cannot open the file then.
+    pub renewed: bool,
 }
 
 /// What a [`Work`] did.
@@ -368,6 +371,7 @@ fn open_file(
         upgraded: false,
         reenroll,
         merged_copies: 0,
+        renewed: rewritten.is_some(),
     };
     merge_copies(drive, rewritten.as_deref().unwrap_or(bytes), &mut opened, now);
     Ok(opened)
@@ -448,6 +452,7 @@ fn finish_upgrade(
         upgraded: true,
         reenroll,
         merged_copies: 0,
+        renewed: false,
     })
 }
 
@@ -577,6 +582,7 @@ pub fn run(drive: &dyn Drive, work: Work) -> Done {
                 upgraded: false,
                 reenroll: false,
                 merged_copies: 0,
+                renewed: false,
             })
         }
         Work::Unlock { key, password } => {

@@ -272,3 +272,22 @@ fn the_fingerprint_and_the_stored_digests_are_sha_256() {
     let json = serde_json::to_vec(&item).expect("json");
     assert_eq!(db::item_digest(&item), fingerprint(&json));
 }
+
+#[test]
+fn a_device_that_cannot_give_the_memory_is_told_how_much_was_asked() {
+    use azul_crypto::error::CryptoError;
+    let e = crate::crypto::kdf_error(&CryptoError::CostOutOfRange {
+        what: "kdf-memory-unavailable",
+        value: 524_288,
+        min: 0,
+        max: 0,
+    });
+    assert!(matches!(&e, VaultError::Unsupported(m) if m.contains("512 MiB")), "{e}");
+    let e = crate::crypto::kdf_error(&CryptoError::CostOutOfRange {
+        what: "kdf-passes",
+        value: 99,
+        min: 1,
+        max: 64,
+    });
+    assert!(matches!(&e, VaultError::Unsupported(m) if m.contains("kdf-passes")), "{e}");
+}
