@@ -932,6 +932,17 @@ body.nav-open .fl-orb .fl-orb-well-shadow { opacity: 1.35; }
                 filter var(--fl-pill-fade) var(--fl-ease);
 }
 
+/* A tab holds two labels: the name of the product and its short label (site_map.toml `short`).
+   The name shows while the strip has room. When it has not, the short label takes its place.
+   The accessible name of the tab is the name either way (aria-label), the short label is for the
+   eye. The six names, the lamp and the socket need about 860px. Below 1000px the short labels take
+   over, so the names never crowd the socket. */
+.fl-tab-short { display: none; }
+@media (max-width: 1000px) {
+    .nav-links .fl-tab-long { display: none; }
+    .nav-links .fl-tab-short { display: inline; }
+}
+
 .fl-tab.btn[aria-current]:hover,
 .nav-item[data-open] > .fl-tab.btn[aria-current] {
     border-color: var(--fl-gold-ht) var(--fl-gold-hr) var(--fl-gold-hb) var(--fl-gold-hl);
@@ -1101,31 +1112,56 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 .fl-fly a:visited {
     display: block;
     padding: 4px 10px;
-    border: 1px solid transparent;
     border-radius: var(--fl-r);
-    text-decoration: none;
     font-family: var(--font-ui);
     font-size: 17px;
     font-weight: 700;
     line-height: 1.35;
     color: var(--fl-ink);
-    transition: background var(--fl-dur) var(--fl-ease),
-                border-color var(--fl-dur) var(--fl-ease);
-}
-.fl-fly a:hover,
-.fl-fly a:focus-visible {
-    background: linear-gradient(var(--fl-hT), var(--fl-hB));
-    border-color: var(--fl-bd);
-}
-/* The page the reader is on is underlined in the color of its product. */
-.fl-fly a[aria-current="page"],
-.fl-m-group a[aria-current="page"] {
-    text-decoration: underline;
-    text-decoration-color: var(--tab-line, var(--tab-acc, var(--fl-acc)));
-    text-decoration-thickness: 2px;
-    text-underline-offset: 5px;
 }
 
+/* THE ENTRIES OF THE MENUS - the flyovers and the drawer. An entry is a word, not a button: it has
+   no box, no bevel and no face. The pointer, the keyboard focus and the finger draw a line under
+   the word, in the color of the product (--tab-hint: its color by day, its light edge at night).
+   The page the reader is on keeps the line and takes the color of the product for its word, so the
+   current page and the entry under the pointer differ by the color of the word. The line fades in
+   with the timing of the other links (--fl-dur). Hover is for a pointer that can hover: on a phone
+   a tap shows the line while the finger is down (:active) and leaves nothing lit afterwards. */
+.fl-fly a,
+.fl-fly a:visited,
+.mobile-menu li a,
+.mobile-menu li a:visited {
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 5px;
+    transition: text-decoration-color var(--fl-dur) var(--fl-ease),
+                color var(--fl-dur) var(--fl-ease);
+}
+.fl-fly a:focus-visible,
+.fl-fly a:active,
+.mobile-menu li a:focus-visible,
+.mobile-menu li a:active {
+    color: var(--fl-ink);
+    text-decoration-color: var(--tab-hint, var(--fl-acc));
+}
+@media (hover: hover) {
+    .fl-fly a:hover,
+    .mobile-menu li a:hover {
+        color: var(--fl-ink);
+        text-decoration-color: var(--tab-hint, var(--fl-acc));
+    }
+}
+.fl-fly a:focus-visible,
+.mobile-menu li a:focus-visible {
+    outline: 2px solid var(--focus-color);
+    outline-offset: 2px;
+}
+.fl-fly a[aria-current="page"],
+.mobile-menu li a[aria-current="page"] {
+    color: var(--tab-hint, var(--fl-acc));
+    text-decoration-color: var(--tab-hint, var(--fl-acc));
+}
 @media (prefers-reduced-motion: reduce) {
     .fl-fly { transition: none; }
 }
@@ -3009,29 +3045,50 @@ body.nav-open .mobile-menu {
     align-items: center;
     min-height: 42px;
     padding: 4px 16px 4px 40px;
-    border: 1px solid transparent;
     border-radius: var(--fl-r);
     font-family: var(--font-ui);
     font-size: 17px;
     font-weight: 600;
     line-height: 1.3;
     overflow-wrap: anywhere;
-    transition: background var(--fl-dur) var(--fl-ease),
-                border-color var(--fl-dur) var(--fl-ease);
-}
-.mobile-menu li a:hover,
-.mobile-menu li a:focus-visible {
-    background: linear-gradient(var(--fl-hT), var(--fl-hB));
-    border-color: var(--fl-bd);
-    color: var(--fl-ink);
 }
 
 body.nav-open { overflow: hidden; }
 
-/* Below 900px the strip drops its inline links entirely - the panel is the
-   navigation, and the socket is how you reach it. */
+/* Below 900px the row of tabs stays in the strip with the short labels, beside the socket that
+   opens the panel. A tab is a plain link here: its flyover would not fit, the panel lists the same
+   pages. When the six tabs do not fit, the row scrolls sideways inside the strip (never to a second
+   line, never the page), without a scrollbar. The script scrolls the tab of the current product
+   into view and marks the edges that hide more tabs (`more-l`, `more-r`), where the row fades. */
 @media (max-width: 900px) {
-    .navbar .nav-links { display: none; }
+    .navbar .nav-links {
+        --fl-pill-side: 9px;
+        --fl-pill-gap: 4px;
+        flex: 1 1 auto;
+        min-width: 0;
+        margin: -2px 0 -5px;
+        padding: 3px 2px 5px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        overscroll-behavior-x: contain;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+    .navbar .nav-links::-webkit-scrollbar { display: none; }
+    .navbar .nav-links.more-r {
+        -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+                mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+    }
+    .navbar .nav-links.more-l {
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 22px);
+                mask-image: linear-gradient(90deg, transparent, #000 22px);
+    }
+    .navbar .nav-links.more-l.more-r {
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 22px, #000 calc(100% - 22px), transparent);
+                mask-image: linear-gradient(90deg, transparent, #000 22px, #000 calc(100% - 22px), transparent);
+    }
+    .navbar .nav-item { flex: 0 0 auto; }
+    .fl-fly { display: none; }
 }
 
 /* ---- THE FOOTER -------------------------------------------------------

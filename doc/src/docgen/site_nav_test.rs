@@ -7,6 +7,7 @@ const MAP: &str = r#"
 [[product]]
 id = "alpha"
 name = "Alpha & Co"
+short = "Alpha"
 accent = "blue"
 status = "available"
 beta = false
@@ -42,6 +43,7 @@ external = true
 [[product]]
 id = "beta"
 name = "Beta"
+short = "Beta"
 accent = "green"
 status = "beta"
 beta = true
@@ -57,6 +59,7 @@ href = "/beta"
 [[product]]
 id = "gamma"
 name = "Gamma"
+short = "Gamma"
 accent = "red"
 status = "planned"
 beta = true
@@ -88,7 +91,10 @@ fn hrefs(html: &str) -> BTreeSet<String> {
 fn there_is_one_tab_per_public_product_in_the_order_of_the_map() {
     let html = tabs_html(&map(), "alpha-home");
     assert_eq!(html.matches("fl-tab\"").count(), 2, "{html}");
-    assert!(html.find("Alpha &amp; Co</a>").unwrap() < html.find("Beta</a>").unwrap());
+    assert!(
+        html.find("fl-tab-long\">Alpha &amp; Co</span>").unwrap()
+            < html.find("fl-tab-long\">Beta</span>").unwrap()
+    );
     assert!(
         !html.contains("Gamma"),
         "a product with no public page has no tab"
@@ -106,7 +112,7 @@ fn the_tabs_are_on_a_page_once() {
         "{html}"
     );
     for product in m.public_products() {
-        let tab = format!(">{}</a>\n<div class=\"fl-fly\"", esc(&product.name));
+        let tab = format!(">{}</span></a>\n<div class=\"fl-fly\"", esc(&product.short));
         assert_eq!(html.matches(&tab).count(), 1, "{}", product.name);
     }
 }
@@ -188,6 +194,8 @@ fn the_flyover_lists_the_groups_with_the_names_of_their_pages() {
 fn the_flyover_and_the_drawer_hold_names_and_no_sentence() {
     let m = map();
     for html in [tabs_html(&m, "alpha-home"), drawer_html(&m, "alpha-home")] {
+        // The only spans are the two labels of a tab.
+        let html = html.replace("<span class=\"fl-tab-long\">", "").replace("<span class=\"fl-tab-short\" aria-hidden=\"true\">", "");
         for tag in ["<small", "<span", "<i ", "<b>"] {
             assert!(!html.contains(tag), "{tag} in {html}");
         }
@@ -499,4 +507,173 @@ fn every_public_page_of_the_real_map_is_in_the_flyovers_and_the_drawer() {
             );
         }
     }
+}
+
+// ---- the short labels of the tabs --------------------------------------------------------------
+
+static FLORA: &str = include_str!("../../templates/flora.css");
+static DOCS_PRODUCT: &str = include_str!("../../templates/docs-product.css");
+static NAV_JS: &str = include_str!("../../templates/site-nav.js");
+
+/// The text of the rule of `css` that starts with `selector`, up to its closing brace.
+fn css_rule<'a>(css: &'a str, selector: &str) -> &'a str {
+    let start = css
+        .find(&format!("\n{selector} {{"))
+        .unwrap_or_else(|| panic!("the stylesheet has no rule `{selector}`"))
+        + 1;
+    // a rule inside an @media block is indented, and its brace is indented the same
+    let indent = &selector[..selector.len() - selector.trim_start().len()];
+    let end = css[start..].find(&format!("\n{indent}}}")).expect("the rule is never closed") + start;
+    &css[start..end]
+}
+
+/// The block of `css` that opens with `head`, up to its closing brace at the start of a line.
+fn css_block<'a>(css: &'a str, head: &str) -> &'a str {
+    let start = css
+        .find(head)
+        .unwrap_or_else(|| panic!("the stylesheet has no block `{head}`"));
+    let end = css[start..].find("\n}\n").expect("the block is never closed") + start;
+    &css[start..end]
+}
+
+#[test]
+fn every_tab_holds_the_long_and_the_short_label() {
+    let html = tabs_html(&map(), "alpha-home");
+    assert_eq!(html.matches("class=\"fl-tab-long\"").count(), 2, "{html}");
+    assert_eq!(html.matches("class=\"fl-tab-short\"").count(), 2, "{html}");
+    assert!(html.contains("<span class=\"fl-tab-long\">Alpha &amp; Co</span><span class=\"fl-tab-short\" aria-hidden=\"true\">Alpha</span>"), "{html}");
+    assert!(html.contains("<span class=\"fl-tab-long\">Beta</span><span class=\"fl-tab-short\" aria-hidden=\"true\">Beta</span>"), "{html}");
+}
+
+#[test]
+fn the_accessible_name_of_a_tab_is_the_long_name() {
+    let html = tabs_html(&map(), "alpha-home");
+    assert!(html.contains(" aria-label=\"Alpha &amp; Co\" aria-expanded=\"false\""), "{html}");
+    assert!(html.contains(" aria-label=\"Beta\" aria-expanded=\"false\""), "{html}");
+    assert!(
+        !html.contains("fl-tab-long\" aria-hidden"),
+        "the long label is not hidden from the reader: {html}"
+    );
+}
+
+#[test]
+fn the_real_tabs_carry_the_short_labels_of_the_site_map() {
+    let m = SiteMap::embedded();
+    let html = tabs_html(&m, "overview");
+    let shorts: Vec<&str> = m.public_products().iter().map(|p| p.short.as_str()).collect();
+    assert_eq!(shorts, ["Workspace", "GUI", "Storage", "Sync", "CI", "Pages"]);
+    for product in m.public_products() {
+        assert!(
+            html.contains(&format!(
+                "<span class=\"fl-tab-long\">{}</span><span class=\"fl-tab-short\" aria-hidden=\"true\">{}</span>",
+                esc(&product.name),
+                esc(&product.short)
+            )),
+            "{}: {html}",
+            product.name
+        );
+    }
+}
+
+#[test]
+fn the_drawer_has_room_and_shows_the_names_only() {
+    let html = drawer_html(&map(), "alpha-home");
+    assert!(!html.contains("fl-tab-short") && !html.contains("fl-tab-long"), "{html}");
+}
+
+#[test]
+fn the_stylesheet_shows_the_long_label_with_room_and_the_short_one_without() {
+    assert!(
+        css_rule(FLORA, ".fl-tab-short").contains("display: none"),
+        "the short label is hidden while the strip has room"
+    );
+    let narrow = css_block(FLORA, "@media (max-width: 1000px) {");
+    assert!(narrow.contains(".nav-links .fl-tab-long { display: none; }"), "{narrow}");
+    assert!(narrow.contains(".nav-links .fl-tab-short { display: inline; }"), "{narrow}");
+    assert!(!FLORA.contains("container-type"), "no container query: the strip is measured by a media query");
+}
+
+#[test]
+fn on_a_phone_the_row_of_tabs_stays_in_the_strip_and_scrolls_sideways() {
+    let phone = css_block(FLORA, "/* Below 900px the row of tabs stays in the strip");
+    assert!(!phone.contains(".navbar .nav-links { display: none; }"), "{phone}");
+    let row = css_rule(phone, "    .navbar .nav-links");
+    assert!(row.contains("overflow-x: auto"), "{row}");
+    assert!(row.contains("min-width: 0"), "{row}");
+    assert!(row.contains("scrollbar-width: none"), "no scrollbar: {row}");
+    assert!(!row.contains("flex-wrap"), "never a second line: {row}");
+    assert!(phone.contains(".navbar .nav-item { flex: 0 0 auto; }"), "{phone}");
+    assert!(phone.contains(".more-r") && phone.contains(".more-l"), "the edges fade: {phone}");
+    // a tab is a plain link on a phone: its flyover is not shown
+    assert!(phone.contains(".fl-fly { display: none; }"), "{phone}");
+}
+
+#[test]
+fn the_script_brings_the_current_tab_into_view_and_marks_the_hidden_edges() {
+    assert!(NAV_JS.contains("more-l") && NAV_JS.contains("more-r"));
+    assert!(NAV_JS.contains("scrollLeft"));
+    assert!(NAV_JS.contains("matchMedia('(max-width: 900px)')"));
+    assert!(
+        NAV_JS.contains("if (narrow.matches || open === item) return;"),
+        "no flyover opens on a phone, the tab is a plain link"
+    );
+}
+
+// ---- the entries of the menus: an underline, not a button ---------------------------------------
+
+#[test]
+fn an_entry_of_a_menu_has_no_box() {
+    for selector in [".fl-fly a,\n.fl-fly a:visited", ".mobile-menu li a"] {
+        let entry = css_rule(FLORA, selector);
+        for box_part in ["background", "border:", "border-color", "box-shadow"] {
+            assert!(!entry.contains(box_part), "{selector} has `{box_part}`: {entry}");
+        }
+    }
+    // the rules that drew the raised box under the pointer are gone
+    for old in [
+        ".fl-fly a:hover,\n.fl-fly a:focus-visible {\n    background",
+        ".mobile-menu li a:hover,\n.mobile-menu li a:focus-visible {\n    background",
+    ] {
+        assert!(!FLORA.contains(old), "{old}");
+    }
+}
+
+#[test]
+fn the_pointer_the_keyboard_and_a_finger_underline_an_entry_in_the_color_of_the_product() {
+    let rest = css_rule(
+        FLORA,
+        ".fl-fly a,\n.fl-fly a:visited,\n.mobile-menu li a,\n.mobile-menu li a:visited",
+    );
+    assert!(rest.contains("text-decoration: underline"), "{rest}");
+    assert!(rest.contains("text-decoration-color: transparent"), "{rest}");
+    assert!(rest.contains("text-decoration-color var(--fl-dur) var(--fl-ease)"), "the line fades in: {rest}");
+    let lit = css_rule(
+        FLORA,
+        ".fl-fly a:focus-visible,\n.fl-fly a:active,\n.mobile-menu li a:focus-visible,\n.mobile-menu li a:active",
+    );
+    assert!(lit.contains("text-decoration-color: var(--tab-hint"), "{lit}");
+    // hover is for a pointer that can hover: no sticky hover after a tap
+    let hover = css_block(FLORA, "@media (hover: hover) {\n    .fl-fly a:hover");
+    assert!(hover.contains(".mobile-menu li a:hover"), "{hover}");
+    assert!(hover.contains("text-decoration-color: var(--tab-hint"), "{hover}");
+    // the keyboard sees a ring as well as the line
+    let ring = css_rule(FLORA, ".fl-fly a:focus-visible,\n.mobile-menu li a:focus-visible");
+    assert!(ring.contains("outline: 2px solid var(--focus-color)"), "{ring}");
+}
+
+#[test]
+fn the_current_page_keeps_its_line_and_takes_the_color_of_its_product() {
+    let current = css_rule(FLORA, ".fl-fly a[aria-current=\"page\"],\n.mobile-menu li a[aria-current=\"page\"]");
+    assert!(current.contains("color: var(--tab-hint"), "{current}");
+    assert!(current.contains("text-decoration-color: var(--tab-hint"), "{current}");
+    for box_part in ["background", "border", "box-shadow"] {
+        assert!(!current.contains(box_part), "{current}");
+    }
+}
+
+#[test]
+fn the_contents_of_a_product_page_are_links_with_a_line_not_pills() {
+    assert!(!DOCS_PRODUCT.contains("border-radius: 999px"), "the chips are gone");
+    assert!(!DOCS_PRODUCT.contains("background: var(--fl-soft)"));
+    assert!(DOCS_PRODUCT.contains("text-decoration-color: var(--fl-acc)"));
 }

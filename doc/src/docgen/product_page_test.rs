@@ -170,7 +170,7 @@ fn a_page_has_the_navigation_once_the_beta_banner_and_the_title() {
             "{id}"
         );
         assert!(
-            html.contains("aria-current=\"page\" aria-expanded"),
+            html.contains("aria-current=\"page\" aria-label=\""),
             "{id}: the tab of the product is not lit"
         );
         assert!(html.contains("<span>Product still in Beta:</span>"), "{id}");
@@ -262,10 +262,10 @@ fn sharedot_pages_is_a_public_product_with_the_treatment_of_wasm_ci() {
 fn sharedot_pages_shows_in_the_strip_the_flyover_the_drawer_the_sitemap_and_the_search() {
     let map = crate::docgen::site_map::SiteMap::embedded();
     let tabs = crate::docgen::site_nav::tabs_html(&map, "workspace");
-    assert!(tabs.contains(">ShareDot Pages</a>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
+    assert!(tabs.contains(">ShareDot Pages</span>") && tabs.contains("id=\"fly-pages\""), "{tabs}");
     assert!(tabs.contains("data-accent=\"black\""), "{tabs}");
     assert!(
-        tabs.find(">WASM CI</a>").unwrap() < tabs.find(">ShareDot Pages</a>").unwrap(),
+        tabs.find(">WASM CI</span>").unwrap() < tabs.find(">ShareDot Pages</span>").unwrap(),
         "the tab comes after WASM CI"
     );
     let drawer = crate::docgen::site_nav::drawer_html(&map, "workspace");

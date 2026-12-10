@@ -6,6 +6,7 @@ const SMALL: &str = r#"
 [[product]]
 id = "alpha"
 name = "Alpha"
+short = "Alpha"
 accent = "blue"
 status = "available"
 beta = false
@@ -33,6 +34,7 @@ external = true
 [[product]]
 id = "beta"
 name = "Beta"
+short = "Beta"
 accent = "green"
 status = "planned"
 beta = true
@@ -1088,4 +1090,47 @@ fn the_build_checks_that_a_redirect_page_exists_and_forwards() {
         "<meta http-equiv=\"refresh\" content=\"0; url=/alpha/\">",
     );
     assert!(map.verify_tree(dir.path()).is_empty());
+}
+
+// ---- the short label of a tab ----------------------------------------------------------------
+
+#[test]
+fn every_product_has_a_short_label_of_one_word_and_at_most_ten_characters() {
+    let map = SiteMap::embedded();
+    let shorts: Vec<&str> = map.products.iter().map(|p| p.short.as_str()).collect();
+    assert_eq!(shorts, ["Workspace", "GUI", "Storage", "Sync", "CI", "Pages"]);
+    for short in shorts {
+        assert!(!short.is_empty() && short.chars().count() <= SHORT_MAX, "{short}");
+        assert_eq!(short.split_whitespace().count(), 1, "{short}");
+    }
+}
+
+#[test]
+fn a_missing_short_label_is_a_problem() {
+    let problems = broken("short = \"Alpha\"\n", "short = \"\"\n");
+    assert!(mentions(&problems, "needs a short label for its tab"), "{problems:?}");
+    let problems = broken("short = \"Alpha\"\n", "");
+    assert!(mentions(&problems, "missing field `short`"), "{problems:?}");
+}
+
+#[test]
+fn a_short_label_is_one_word() {
+    let problems = broken("short = \"Alpha\"", "short = \"Alpha One\"");
+    assert!(mentions(&problems, "it is one word"), "{problems:?}");
+    let problems = broken("short = \"Alpha\"", "short = \" Alpha\"");
+    assert!(mentions(&problems, "it is one word"), "{problems:?}");
+}
+
+#[test]
+fn a_short_label_has_at_most_ten_characters() {
+    let problems = broken("short = \"Alpha\"", "short = \"Elevenchars\"");
+    assert!(mentions(&problems, "at most 10 characters"), "{problems:?}");
+    // ten characters are fine
+    assert!(broken("short = \"Alpha\"", "short = \"Tencharsok\"\n").is_empty());
+}
+
+#[test]
+fn two_products_do_not_share_a_short_label() {
+    let problems = broken("short = \"Beta\"", "short = \"Alpha\"");
+    assert!(mentions(&problems, "which another product has"), "{problems:?}");
 }

@@ -39,9 +39,18 @@
     font-size: 15px;
     line-height: 1.3;
     color: var(--fl-soft1);
-    text-decoration: none;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 5px;
+    transition: text-decoration-color var(--fl-dur) var(--fl-ease),
+                color var(--fl-dur) var(--fl-ease);
 }
-.pd-toc a:hover { color: var(--color-text); }
+/* The entry under the pointer is underlined in the color of the product, not boxed. */
+@media (hover: hover) {
+    .pd-toc a:hover { color: var(--color-text); text-decoration-color: var(--fl-acc); }
+}
+.pd-toc a:active { color: var(--color-text); text-decoration-color: var(--fl-acc); }
 .pd-toc a[aria-current="true"] {
     color: var(--fl-acc);
     border-left-color: var(--fl-acc);
@@ -73,18 +82,17 @@
     .pd-toc ol {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 4px 16px;
         border-left: 0;
     }
     .pd-toc a,
     .pd-toc a:visited {
         margin: 0;
-        padding: 5px 13px;
-        border: 1px solid var(--fl-sep);
-        border-radius: 999px;
+        padding: 5px 2px;
+        border: 0;
         font-size: 14px;
     }
-    .pd-toc a[aria-current="true"] { background: var(--fl-soft); border-color: var(--fl-acc); }
+    .pd-toc a[aria-current="true"] { text-decoration-color: var(--fl-acc); }
     /* a table is as wide as its words: it scrolls in its own box, not the page */
     .pd-content table { display: block; overflow-x: auto; }
     .pd-content table td:first-child { white-space: normal; }
