@@ -413,7 +413,7 @@ fn the_sdk_page_is_short_has_a_docs_button_and_says_no_status() {
         assert!(!sdk.contains(gone), "`{gone}` is on the docs page, not here");
     }
     let docs = &pages.iter().find(|(p, _)| p == "sdk/docs").unwrap().1;
-    assert!(docs.contains("Login and storage") && docs.contains("One call replaces a leaked login."));
+    assert!(docs.contains("Login and storage") && docs.contains("One call replaces a leaked login: it rotates space keys"));
 }
 
 #[test]

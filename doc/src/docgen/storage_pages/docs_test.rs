@@ -204,7 +204,7 @@ fn the_sdk_api_tables_show_the_whole_surface_with_its_types_and_say_what_a_type_
     // the error says what went wrong in two ways, and a call can be unsupported
     assert!(html.contains("<code>kind: SyncErrorKind</code>"));
     assert!(html.contains("<strong>SyncErrorKind</strong> is one of"));
-    assert!(html.contains("of kind <code>Unsupported</code>"), "a call that a drive does not offer says so");
+    assert!(html.contains("unsupported calls return kind <code>Unsupported</code>"), "a call that a drive does not offer says so");
     for sentence in [
         "A type ending in",
         "is a list of strings",
@@ -219,12 +219,12 @@ fn the_sdk_api_tables_show_the_whole_surface_with_its_types_and_say_what_a_type_
 fn the_sdk_docs_carry_the_text_that_left_the_sdk_page() {
     let html = sdk_page();
     for held in [
-        "Back up a database dump every night.",
-        "One call replaces a leaked login.",
-        "The recovery code is a paper key.",
-        "Roles: manager, editor, viewer and uploader.",
-        "Conflicts never overwrite a file.",
-        "Credits are prepaid and never billed after use.",
+        "Nightly database backups.",
+        "One call replaces a leaked login: it rotates space keys, revokes the old device, and issues a new device key.",
+        "a paper recovery code",
+        "Roles: manager, editor, viewer, and uploader.",
+        "Two-way sync never overwrites conflicts: one copy keeps its name, the other gets the device name and date, and edits beat deletes.",
+        "Credits are prepaid and never billed after use, using the same fixed storage tiers as AzDrive.",
     ] {
         assert!(html.contains(held), "`{held}` is not on the docs page");
     }
