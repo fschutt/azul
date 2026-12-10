@@ -37,8 +37,7 @@ fn the_storage_docs_have_the_sections_of_the_owner_in_order_and_the_drive_comman
             "security-and-keys",
             "backups-from-the-command-line",
             "interface-and-buckets",
-            "selling-storage",
-            "planned"
+            "selling-storage"
         ]
     );
     assert_eq!(parsed.title, "Storage Server");
@@ -277,11 +276,12 @@ fn the_storage_docs_hold_the_long_material_in_the_words_without_cli_and_without_
         "Selling storage",
         "azctl check",
         "tar -xzf AzCtl-linux-x86_64.tar.gz",
-        "Cheaper storage for cold data.",
     ] {
         assert!(content.contains(held), "`{held}` is not on the docs page");
     }
     assert!(!content.contains("--cli"), "AzCtl is one program: a command is written as a subcommand");
+    // a page says what exists: nothing about parts that are not built
+    assert!(!content.contains("Cheaper storage for cold data") && !content.contains("not built yet"), "no Planned section");
     // what a customer does not need is not on the page: preset names, prices, hardware and security numbers,
     // rebuild times, protocol names of the planning
     for cut in ["stage0", "EUR ", "192 TB", "Gbit", "azlin/1", "5 to 31 hours", "preliminary"] {

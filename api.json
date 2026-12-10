@@ -7877,8 +7877,7 @@
                     "- Your rooms, with unread counts.",
                     "- A direct call to one computer by its address.",
                     "- Rooms and chats are end-to-end encrypted.",
-                    "- Transcripts written on your device, for the voices that allow it, and notes after the call.",
-                    "- Status: planned. Recording a meeting and a summary sent by mail."
+                    "- Transcripts written on your device, for the voices that allow it, and notes after the call."
                 ],
                 "sections": [
                     {
@@ -7998,7 +7997,7 @@
                     "",
                     "Inside a meeting, clear controls along the bottom let you mute your microphone, toggle your camera, share your screen, deafen incoming audio or leave the call. Switch between Speaker view, which places whoever is talking front and center, and Gallery view, which gives everyone an equal tile. A side panel beside the video stage lets you view the participant list, send messages in the call chat or check connection statistics without leaving the conversation.",
                     "",
-                    "You can ask for a transcript of the call. It is written on your device, for the voices whose people allowed it. After the call, Write notes turns the key sentences of the call into notes. Recording a meeting and a summary sent by mail are planned. For quick one-on-one conversations without creating a room or keeping history, Settings also offers a direct call option by address.",
+                    "You can ask for a transcript of the call. It is written on your device, for the voices whose people allowed it. After the call, Write notes turns the key sentences of the call into notes. For quick one-on-one conversations without creating a room or keeping history, Settings also offers a direct call option by address.",
                     "",
                     "## Transcripts and notes",
                     "",
@@ -10927,10 +10926,7 @@
                     "- Block a person, or report a message. A report stays on your device.",
                     "- Start a call from a conversation. The call card opens a meeting in AzMeet.",
                     "- Your chats are kept sealed on your device. A team drive folder can hold a sealed backup that only your key opens.",
-                    "- It speaks English and German.",
-                    "- Status: planned. Notifications on a phone while the app is closed.",
-                    "- Status: planned. Channel names that show to people who join by a link.",
-                    "- Status: planned. The people of your team, from the directory."
+                    "- It speaks English and German."
                 ],
                 "sections": [
                     {

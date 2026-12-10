@@ -10,8 +10,6 @@ It is for people who run their own storage and want servers that hold nothing re
 - A host that sells encrypted storage in fixed sizes to its own customers.
 - A developer who builds encrypted storage into an app.
 
-Parts under Planned are not built yet.
-
 ## Downloads
 
 <!-- insert:downloads -->
@@ -280,13 +278,3 @@ S3 is Amazon's storage service, and many products copy its HTTP interface. Stora
 ## Selling storage
 
 Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations. Every size you sell reserves its full space, so nothing is oversold. When a size no longer fits, it shows as temporarily unavailable, with a waiting list.
-
-## Planned
-
-These parts are not built yet.
-
-- **Sync SDK.** The [Sync SDK](/sdk/docs) will let your own app or service store encrypted data in the cluster.
-- **White label.** Offer Azlin's apps under your own name and domain, with the storage behind them.
-- **AzCtl for macOS.** A build for Apple silicon.
-- **A home PC.** One PC with a few disks, set up from a USB stick.
-- **Cheaper storage for cold data.** The cluster moves files that nobody reads to cheaper storage by itself. It copies a file back when someone reads it.

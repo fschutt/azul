@@ -207,7 +207,8 @@ fn the_rules_for_lines_catch_what_the_wording_guide_forbids() {
         ("<b>bold</b> text", "no HTML"),
         ("Pick a colour.", "British"),
         ("See https://example.org for it.", "public page"),
-        ("Status: soon", "only status"),
+        ("Status: soon", "no status line"),
+        ("- Status: planned. Save as Word.", "no status line"),
         ("Write to someone@example.org.", "public page"),
     ];
     for (line, expected) in cases {
@@ -222,11 +223,29 @@ fn the_rules_for_lines_catch_what_the_wording_guide_forbids() {
 }
 
 #[test]
-fn code_spans_may_hold_angle_brackets_and_the_status_line_may_say_planned() {
+fn code_spans_may_hold_angle_brackets() {
     let mut apps = everything();
-    apps.get_mut("AzWriter").unwrap().docs =
-        lines(&["- Each document is `<id>.md`.", "- Status: planned. Save as Word."]);
+    apps.get_mut("AzWriter").unwrap().docs = lines(&["- Each document is `<id>.md`."]);
     assert_eq!(problems_of(&apps), Vec::<String>::new());
+}
+
+#[test]
+fn a_planned_item_is_an_error_in_the_description_and_the_docs_and_the_changelog() {
+    for part in ["description", "docs", "changelog"] {
+        let mut apps = everything();
+        let item = lines(&["- Status: planned. Save as Word."]);
+        let copy = apps.get_mut("AzWriter").unwrap();
+        match part {
+            "description" => copy.description.extend(item),
+            "docs" => copy.docs.extend(item),
+            _ => copy.changelog[0].notes.extend(item),
+        }
+        let found = problems_of(&apps);
+        assert!(
+            found.iter().any(|p| p.contains("no status line") && p.contains("nothing about plans")),
+            "{part}: {found:?}"
+        );
+    }
 }
 
 #[test]
@@ -258,7 +277,7 @@ fn a_changelog_needs_an_entry_and_a_date_is_a_day() {
 }
 
 #[test]
-fn a_description_shows_its_intro_in_the_header_and_keeps_the_list_and_the_planned_items_apart() {
+fn a_description_shows_its_intro_in_the_header_and_the_list_in_the_points_and_shows_no_planned_item() {
     let mut c = copy();
     c.description = lines(&["An intro.", "A second line.", "", "- one", "- two", "- Status: planned. Three.", "- Status: planned. Four."]);
     let html = description_html(Some(&c));
@@ -268,11 +287,10 @@ fn a_description_shows_its_intro_in_the_header_and_keeps_the_list_and_the_planne
     let parts = description_parts(&c.description);
     assert_eq!(parts.intro, lines(&["An intro.", "A second line."]));
     assert_eq!(parts.features, lines(&["one", "two"]));
-    assert_eq!(parts.planned, lines(&["Three.", "Four."]));
-    assert_eq!(planned_html(Some(&c)), "<div class=\"app-copy app-planned\">\n<p><strong>Planned.</strong> Three. Four.</p>\n</div>\n");
     let points = points_html(Some(&c));
     assert_eq!(points.matches("<div class=\"app-point\">").count(), 2, "{points}");
-    assert!(!points.contains("<li>") && !points.contains("Three."), "{points}");
+    assert!(!points.contains("<li>") && !points.contains("Three.") && !points.contains("Four.") && !points.contains("lanned"), "{points}");
+    assert!(!html.contains("Three.") && !html.contains("lanned"), "{html}");
 }
 #[test]
 fn the_card_and_the_docs_have_their_own_classes() {
@@ -792,4 +810,32 @@ fn shot_markers_are_allowed_in_docs_and_rendered_as_figures() {
         "{html}"
     );
     assert!(html.contains("&lt;!-- shot:desktop:document --&gt;"), "fenced code block stays literal: {html}");
+}
+
+// ---- a product page says what exists ----------------------------------------------------------
+
+#[test]
+fn no_app_copy_in_api_json_has_a_planned_item_and_the_meeting_apps_promise_no_recording() {
+    let apps = the_real_copy();
+    for (package, copy) in &apps {
+        for (part, text) in [("card", &copy.card), ("description", &copy.description), ("docs", &copy.docs)] {
+            for line in text {
+                assert!(!line.contains("Status:"), "{package} {part}: {line}");
+                assert!(!line.to_lowercase().contains("are planned"), "{package} {part}: {line}");
+            }
+        }
+        assert!(!planned_free_page(copy).contains("Planned."), "{package}");
+    }
+    // what runs on the device is the transcript and the summary notes: no recording, no emailed summary
+    for package in ["AzMeet", "AzChat"] {
+        let copy = &apps[package];
+        let all: String = copy.description.iter().chain(copy.docs.iter()).cloned().collect::<Vec<_>>().join("\n");
+        assert!(!all.contains("Call recording") && !all.contains("emailed"), "{package}: {all}");
+    }
+    assert!(apps["AzMeet"].docs.iter().any(|l| l.contains("Write notes turns the key sentences of the call into notes.")));
+}
+
+/// The part of an app page that holds the points of the description.
+fn planned_free_page(copy: &AppCopy) -> String {
+    format!("{}{}", description_html(Some(copy)), points_html(Some(copy)))
 }
