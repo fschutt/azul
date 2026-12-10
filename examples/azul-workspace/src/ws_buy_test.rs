@@ -539,3 +539,15 @@ fn a_price_above_the_limit_is_refused_before_anything_is_sent() {
     assert_eq!(world_of(&ws).map(|world| world.account().registrar.register_calls().len()), Some(0));
     assert_eq!(ws.buy.open_count(), 0);
 }
+
+#[test]
+fn the_name_of_a_registrar_with_a_full_stop_does_not_double_it_at_the_end_of_the_line() {
+    let _words = crate::l10n::in_english();
+    let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(0);
+    let found = Expiry { name: "example.org".to_string(), expires: iso_from_unix(now + 40 * DAY), seller: Some("NameCheap, Inc.".to_string()) };
+    let (_, words) = expiry_line(&found, now).expect("yellow");
+    assert_eq!(words.get("seller"), Some("NameCheap, Inc"));
+    let nothing = Expiry { seller: Some(" . ".to_string()), ..found };
+    let (_, words) = expiry_line(&nothing, now).expect("yellow");
+    assert_eq!(words.get("seller"), Some("your registrar"));
+}

@@ -2056,11 +2056,11 @@ azworkspace-buy-expires-yellow = { $days ->
    *[other] { $name } runs out in { $days } days, on { $date }. Renew it at { $seller }.
 }
 azworkspace-buy-expires-red = { $days ->
-    [0] { $name } runs out today, { $date }. Renew it at { $seller } now.
-    [one] { $name } runs out in 1 day, on { $date }. Renew it at { $seller } now.
-   *[other] { $name } runs out in { $days } days, on { $date }. Renew it at { $seller } now.
+    [0] { $name } runs out today, { $date }. Renew it now at { $seller }.
+    [one] { $name } runs out in 1 day, on { $date }. Renew it now at { $seller }.
+   *[other] { $name } runs out in { $days } days, on { $date }. Renew it now at { $seller }.
 }
-azworkspace-buy-expired = { $name } ran out on { $date }. Renew it at { $seller } before someone else takes it.
+azworkspace-buy-expired = { $name } ran out on { $date }. Someone else may take it. Renew it at { $seller }.
 azworkspace-buy-limits-title = Spending limits
 azworkspace-buy-limits-lead = Azlin stops a purchase above these limits. They are in { $currency }. They protect you from a typing mistake.
 azworkspace-buy-limit-one = Most for one name

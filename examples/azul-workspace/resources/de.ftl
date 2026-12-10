@@ -2839,7 +2839,7 @@ azworkspace-buy-expires-red = { $days ->
     [one] { $name } läuft in 1 Tag ab, am { $date }. Verlängere den Namen jetzt bei { $seller }.
    *[other] { $name } läuft in { $days } Tagen ab, am { $date }. Verlängere den Namen jetzt bei { $seller }.
 }
-azworkspace-buy-expired = { $name } ist am { $date } abgelaufen. Verlängere den Namen bei { $seller }, bevor jemand anderes ihn nimmt.
+azworkspace-buy-expired = { $name } ist am { $date } abgelaufen. Jemand anderes könnte ihn nehmen. Verlängere den Namen bei { $seller }.
 azworkspace-buy-limits-title = Ausgabengrenzen
 azworkspace-buy-limits-lead = Azlin hält einen Kauf an, der über diesen Grenzen liegt. Die Grenzen gelten in { $currency } und schützen dich vor einem Tippfehler.
 azworkspace-buy-limit-one = Höchstens für einen Namen

@@ -886,7 +886,8 @@ pub(crate) fn expiry_line(found: &Expiry, now: i64) -> Option<(Level, Words)> {
     let expires = unix_from_iso(&found.expires)?;
     let days = expires.saturating_sub(now).div_euclid(86_400);
     let date = found.expires.get(..10).unwrap_or_default();
-    let seller = found.seller.clone().unwrap_or_else(|| t("azworkspace-buy-seller-unknown"));
+    // the sentence ends with the name of the registrar: the full stop of "Inc." is the sentence's
+    let seller = found.seller.as_deref().map(|name| name.trim().trim_end_matches('.').trim_end()).filter(|name| !name.is_empty()).map_or_else(|| t("azworkspace-buy-seller-unknown"), str::to_string);
     let words = |key: &str| Words::new(key).arg("name", &found.name).arg("days", days.max(0)).arg("date", date).arg("seller", &seller);
     if days < 0 {
         Some((Level::Fail, words("azworkspace-buy-expired")))
