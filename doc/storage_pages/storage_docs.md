@@ -2,9 +2,9 @@
 
 ## Overview
 
-Storage Server turns your servers and disks into a storage cluster that holds only encrypted data. You run it from one operator app, AzCtl, and can sell the space.
+Storage Server turns your servers and disks into an encrypted storage cluster managed from one operator app, AzCtl.
 
-It is for people who run their own storage and want servers that hold nothing readable.
+It is built for self-hosting encrypted storage where servers store only unreadable ciphertext.
 
 - A company that wants its files on servers it chooses, in places it chooses.
 - A host that sells encrypted storage in fixed sizes to its own customers.
@@ -28,16 +28,16 @@ On macOS, use `shasum -a 256 -c SHA256SUMS`. The ISO holds the Linux kernel and 
 
 ## Install and set up
 
-**1. Install AzCtl.** AzCtl is one program, the window and the command line together. It is one executable and needs nothing else. On Linux, unpack it and start it:
+**1. Install AzCtl.** AzCtl combines the desktop app and the CLI in the window and the command line together. It ships as a single executable with no external dependencies. On Linux, unpack and run it:
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
 ./AzCtl
 ```
 
-On its first start, AzCtl opens the Setup page. It is a checklist of everything a new environment needs, in order, and each line has a button to the screen that does it.
+On first launch, AzCtl opens the Setup checklist listing every step for a new environment in order, each linking directly to its configuration screen.
 
-**2. Try it on one computer.** AzCtl starts a complete test cluster on your own computer, with test drives and a payment sandbox. One button checks that a file goes in and comes back. The same from a terminal:
+**2. Try it on one computer.** Start a complete local test cluster with test drives and a payment sandbox, and verify end-to-end reads and writes with one click or in a terminal:
 
 ```bash
 azctl dev up --processes
@@ -59,7 +59,7 @@ azctl server add --name <name> --dc <datacenter> --profile <profile>
 
 ## AzCtl
 
-AzCtl is one window with a page for each job. Each page runs a command, and you can run the same command in a terminal as `azctl <command>`. Anything that costs money, deletes something or changes the fleet shows its plan first, and runs only after you confirm. The pictures show made-up data.
+AzCtl organizes each task into its own page backed by a matching `azctl <command>` in the terminal. Operations that spend money, delete data, or change the cluster always preview their plan first and wait for confirmation. Screenshots below use sample data.
 
 **Overview.** The whole fleet in one place: every server with its state, role and release.
 
@@ -120,7 +120,7 @@ azctl server list
 azctl map plan
 ```
 
-**Images.** Every server boots the same signed image for its processor type. The image keeps no state, so swapping it loses nothing. The page lists the versions of an image with their state, key and approvals.
+**Images.** Every server boots the same signed stateless image for its CPU architecture, so swapping or rolling back an image preserves all data. This page lists image versions with their status, signing key, and approvals.
 
 <!-- insert:figure:images -->
 
@@ -151,7 +151,7 @@ azctl prices show
 
 ## Commands
 
-AzCtl is also the command line. It is the same program with the same commands, so what the window shows, a command prints. Give it a command in a terminal.
+AzCtl works from the terminal as the same program with the same commands, printing the same information the GUI displays.
 
 | Command | What it does |
 |---|---|
@@ -174,12 +174,12 @@ AzCtl is also the command line. It is the same program with the same commands, s
 Three options work with every command:
 
 - `--env` names the environment, for example `trial` or `live`.
-- `--dry-run` shows the plan of a paid or destructive command and changes nothing.
+- `--dry-run` previews the plan of a paid or destructive command without making changes.
 - `--json` prints one JSON document instead of text.
 
 ## Data protection
 
-Every piece of data is split into 4 data parts and 2 parity parts on six different disks. Any 4 of the 6 rebuild it, so the cluster stores 1.5 bytes for each byte of data.
+Every object is split into 4 data parts and 2 parity parts across six separate disks. Any 4 of the 6 rebuild it, requiring 1.5x raw storage per byte stored.
 
 A signed cluster map limits how many parts of one piece may share a disk, a server or a datacenter. That rule sets what the cluster survives.
 
@@ -208,13 +208,13 @@ Servers run only images that you signed. A release reaches one test server first
 
 ## Backups from the command line
 
-`azdrive` is a second program, for people who run servers. It works in shell scripts, in cron, in CI jobs and in container sidecars. It uploads files and database dumps to a drive, and it seals them on the computer before they leave it.
+`azdrive` is a standalone server CLI for shell scripts, cron, CI jobs, and container sidecars. It encrypts files and database dumps locally before uploading them to a drive.
 
-**Who can read a backup.** A backup host holds only a public key. Every backup is sealed to that key on the host, before it leaves the computer. The host can make backups. It cannot read one. Restoring needs the secret key. The secret key stays on your own computer, not on the backup host.
+**Who can read a backup.** A backup host holds only a public key, encrypting every backup before upload so the host can create backups without reading them. Restoring requires the private key kept off the backup host on your own computer.
 
-If you lose the secret key, nobody can read the backups. There is no second key and no recovery.
+If you lose the private key, backups cannot be decrypted or recovered.
 
-A thief who takes a backup host reads no earlier backup. The thief can still use the storage credential of the host. So give the host a write-only credential, turn on versions in the bucket, and prune from another computer. This is advice. The test beds do not try it, because their S3 server has no versions and no access policies.
+Anyone compromising a backup host cannot read earlier backups, though they can still use the host's storage credentials. Give the host a write-only credential, enable bucket versioning, and prune from another computer (test beds do not verify this, because their S3 mock lacks versioning and access policies).
 
 **1. Make a key pair, and store the login on the host.** Make the key pair on your own computer. Copy `backups.pub` to each backup host, and keep `backups.key` at home. On the host, store the login. The link file says where the drive is. The credentials are a separate file with mode 0600.
 
@@ -243,7 +243,7 @@ azdrive restore db postgres postgres-shop --to shop_sample --secret-file backups
 
 Run again, it prints `azdrive: postgres database shop_sample is there already. Nothing is overwritten. To restore into it anyway, add --overwrite-confirm shop_sample`.
 
-**4. Find the databases on a server, then schedule the backup.** `azdrive backup detect` looks at what the computer has. For each database it finds, it prints the backup line and the schedule line. It changes nothing. `azdrive hook install` puts the job on the scheduler: launchd on a Mac, systemd when it runs, and cron otherwise. Without `--yes` it only prints the files and the commands.
+**4. Find the databases on a server, then schedule the backup.** `azdrive backup detect` inspects the machine without modifying it and prints the backup and schedule commands for each database found. `azdrive hook install` installs the job on launchd (macOS), systemd, or cron; add `--yes` to write files instead of only printing them.
 
 ```bash
 azdrive backup detect
@@ -255,12 +255,12 @@ azdrive hook status
 **What works today.**
 
 - PostgreSQL 14, MySQL 8.0, MariaDB 11, MongoDB 7, Redis 6 and SQLite each have a test against a real server in CI. Restore is built for PostgreSQL, MySQL, MariaDB, SQLite and Redis. MongoDB restores with `azdrive get BACKUP - --secret-file KEY | mongorestore --archive`. Any other database goes through `azdrive backup command`.
-- systemd, cron and launchd on macOS 15 are tested with real schedulers. The snippets of `azdrive hook print` for Kubernetes, Compose and `docker run` are printed text. Their output is unit-tested, and no cluster has run them.
+- systemd, cron and launchd on macOS 15 are tested with real schedulers. The Kubernetes, Compose, and `docker run` manifests printed by `azdrive hook print` are unit-tested templates, not yet run on a live cluster.
 - The Linux builds are static, for x86_64 and aarch64, and come with the server tools release. On macOS, build it from source. There is no Windows build.
 
 **What is not there yet.** The backup and restore of a whole folder. `login --pairing`, `login --device-code` and `link`. WAL and binlog hooks. ClickHouse, Elasticsearch and etcd as engines: use `azdrive backup command` for them. The Windows Task Scheduler. A test restore with `backup verify --restore-test`. `backup verify` works for every engine, and a test restore by hand is a restore into a new name.
 
-**What the tests cover.** The test beds run against an S3 server, versitygw, and not against Azlin storage. Their data is small, 5000 rows. There are no speed numbers, so this page quotes none.
+**What the tests cover.** Automated tests run against a local `versitygw` S3 server using 5,000-row fixtures rather than live Azlin storage. No throughput benchmarks are quoted on this page.
 
 ## Interface and buckets
 
@@ -279,7 +279,7 @@ S3 is Amazon's storage service, and many products copy its HTTP interface. Stora
 
 ## Selling storage
 
-Sell storage in fixed sizes to your own customers, up to what your disks hold. AzCtl counts active drives, signups and cancellations. Every size you sell reserves its full space, so nothing is oversold. When a size no longer fits, it shows as temporarily unavailable, with a waiting list.
+Sell storage in fixed sizes to your customers up to what your disks hold. AzCtl tracks active drives, signups, and cancellations. Each sold tier reserves its full space so capacity is never oversold. Once a size no longer fits, it appears as temporarily unavailable with a waiting list.
 
 ## Planned
 
@@ -289,4 +289,4 @@ These parts are not built yet.
 - **White label.** Offer Azlin's apps under your own name and domain, with the storage behind them.
 - **AzCtl for macOS.** A build for Apple silicon.
 - **A home PC.** One PC with a few disks, set up from a USB stick.
-- **Cheaper storage for cold data.** The cluster moves files that nobody reads to cheaper storage by itself. It copies a file back when someone reads it.
+- **Cheaper storage for cold data.** Automatically tier infrequently accessed files to lower-cost storage and copy them back when read.

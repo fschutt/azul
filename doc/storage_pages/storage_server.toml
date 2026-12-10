@@ -46,7 +46,7 @@ about = "The free software the ISO is built from, with checksums."
 
 # THE TOP OF THE PAGE: the title, a few plain sentences, the buttons. The picture stands beside them.
 [hero]
-text = "Turn your own servers and disks into a private, zero-knowledge cloud storage cluster. Use it to host encrypted backups and file sync for your company, or sell storage drives directly to your customers. Manage the entire cluster from one app, AzCtl, while your servers never hold a decryption key."
+text = "Turn your own servers and disks into a private, zero-knowledge storage cluster. Host encrypted backups and file sync for your team, or sell storage drives directly to customers. Manage the entire cluster from AzCtl while servers never hold a decryption key."
 picture = "overview"
 docs_label = "Documentation"
 
@@ -56,91 +56,91 @@ id = "overview"
 file = "overview.webp"
 width = 1100
 height = 570
-alt = "The Overview page of AzCtl with its sidebar: one degraded block, its three servers with state, role and release, and where they stand."
+alt = "AzCtl Overview page showing the sidebar, one degraded block, and three servers with their state, role, and release."
 
 [[picture]]
 id = "drives"
 file = "drives.webp"
 width = 855
 height = 665
-alt = "The Connections page counts active drives, signups and cancellations, devices in use, open connections and the drive pool."
+alt = "AzCtl Connections page showing active drives, signups, cancellations, connected devices, and the drive pool."
 
 [[picture]]
 id = "disks"
 file = "disks.webp"
 width = 855
 height = 505
-alt = "The Disks page draws each disk as a colored box, grouped by server, with filters for problems and disks being tested or emptied."
+alt = "AzCtl Disks page showing color-coded disks grouped by server, with filters for alerts, tests, and draining disks."
 
 [[picture]]
 id = "capacity"
 file = "capacity.webp"
 width = 855
 height = 355
-alt = "The Capacity page shows how full a block is against its thresholds and proposes the next step, with a Plan button."
+alt = "AzCtl Capacity page showing block usage against warning thresholds and a recommended expansion step."
 
 [[picture]]
 id = "images"
 file = "images.webp"
 width = 855
 height = 575
-alt = "The Images page lists the versions of one server image with their state, kernel size, key and approvals, and the next step on each row."
+alt = "AzCtl Images page listing server image versions with status, kernel size, signing key, and approvals."
 
 [[picture]]
 id = "releases"
 file = "releases.webp"
 width = 855
 height = 675
-alt = "The Releases page shows the release each server runs, the published releases, the rollout steps and the buttons to roll out, halt, resume and roll back."
+alt = "AzCtl Releases page showing running versions, available releases, rollout stages, and controls to pause or roll back."
 
 [[picture]]
 id = "runbooks"
 file = "runbooks.webp"
 width = 855
 height = 540
-alt = "The Runbooks page shows a started runbook with its steps ticked one by one, above the list of runbooks with a Start button each."
+alt = "AzCtl Runbooks page showing an active runbook checklist above the list of available runbooks."
 
 [[picture]]
 id = "prices"
 file = "prices.webp"
 width = 855
 height = 335
-alt = "The Prices page lists the ladder that new customers buy from, with each size's price by the month and by the year, and how many drives are sold."
+alt = "AzCtl Prices page showing storage tiers, monthly and annual pricing, and sold drive counts."
 
 [[picture]]
 id = "health"
 file = "health.webp"
 width = 855
 height = 555
-alt = "The Health page shows one check of the whole cluster, with a verdict and a row for each finding and its fix."
+alt = "AzCtl Health page showing a cluster verification summary and individual findings with remediation steps."
 
 [[picture]]
 id = "preview"
 file = "preview.webp"
 width = 855
 height = 400
-alt = "The preview of a cluster change shows the data that moves, the time it takes, and what the cluster survives before, during and after."
+alt = "Cluster change preview showing data to move, estimated duration, and fault tolerance before, during, and after."
 
 [[picture]]
 id = "wizard"
 file = "wizard.webp"
 width = 855
 height = 600
-alt = "Add a server, step 4: the report of the new server's hardware, with each finding and its fix."
+alt = "Add-server wizard step 4 showing hardware inspection results and any required fixes."
 
 [[picture]]
 id = "protection"
 file = "protection.webp"
 width = 855
 height = 182
-alt = "The Protection card: 4 data pieces and 2 spare pieces, and what the cluster survives with the changes that wait."
+alt = "Protection card showing the 4 data plus 2 parity shard layout and current cluster fault tolerance."
 
 [[picture]]
 id = "local"
 file = "local.webp"
 width = 855
 height = 246
-alt = "The local test cluster: the parts that start, with the buttons Check it works and Open AzDrive."
+alt = "Local test cluster window showing running components alongside verification and AzDrive launch buttons."
 
 # THE SHOWCASE: AzCtl, one block for each thing it does, with no heading above them. The words stand on the left
 # with the picture under them, and a printed terminal session stands on the right. Every `$ azctl ...` command is
@@ -195,7 +195,7 @@ terminal = [
 
 [[showcase.block]]
 name = "Read a server's log without logging in"
-text = "Servers boot a read-only image with no remote shell. They report their log lines and their boots, and you read them from your desk."
+text = "Servers boot a read-only image with no remote shell. Each node streams boot events and service logs directly to AzCtl."
 terminal = [
   "$ azctl node logs n2 --since 30m --level warn",
   "12:04:11  s3d   warn  n2/sdd: 4 read errors, served from parity",
@@ -212,7 +212,7 @@ terminal = [
 
 [[showcase.block]]
 name = "Check the network and the speed from one place"
-text = "Time the DNS answer, a ping, a TCP connect, the health check and the admin port of every server. Then measure upload and download through each block's endpoint."
+text = "Test DNS resolution, ping, TCP connectivity, health checks, and admin ports for every server, then measure upload and download speeds per endpoint."
 terminal = [
   "$ azctl net",
   "NODE  PING     TCP      /HEALTH  ADMIN    DNS  RDNS",
@@ -229,7 +229,7 @@ terminal = [
 
 [[showcase.block]]
 name = "See where every piece lies and what your cluster survives"
-text = "Every file is encrypted on the client and split into four data parts and two parity parts across separate disks and datacenters. Inspect cluster survival rules and trace any object down to its exact disks."
+text = "Client-side encryption splits every file into four data parts and two parity parts across separate disks and datacenters. Inspect cluster fault-tolerance rules and trace any object down to its exact disks."
 picture = "protection"
 terminal = [
   "$ azctl status",
@@ -339,7 +339,7 @@ terminal = [
 
 [[showcase.block]]
 name = "Back up the control data and test that it restores"
-text = "Export every table of the cluster's control data, encrypted, and upload it off-site every night. A drill opens an export and checks every table, so you know a restore works before you need one."
+text = "Export every cluster control table encrypted and upload it off-site every night. Automated restore drills open an archive and check every table before you ever need it."
 terminal = [
   "$ azctl backup schedule",
   "daily at 03:30, off-site, keep 14 days (timer written)",
@@ -354,7 +354,7 @@ terminal = [
 
 [[showcase.block]]
 name = "Keep certificates and DNS in order"
-text = "Each block's certificate renews itself two thirds into its life. One command shows when each one runs out, and which names a server still answers from an old DNS result."
+text = "Each block renews its TLS certificate automatically at two-thirds lifetime. One command lists upcoming expirations and any server still responding with stale DNS results."
 terminal = [
   "$ azctl cert status",
   "BLOCK  VALID UNTIL  DAYS LEFT  RENEWAL",
@@ -374,7 +374,7 @@ terminal = [
 
 [[showcase.block]]
 name = "Backups from the command line"
-text = "For people who run servers: one program that seals every backup on the host before it uploads, in shell scripts, cron, CI and containers. The host holds only a public key, so it can make backups and cannot read one."
+text = "Run one CLI program in cron, CI, containers, or shell scripts to encrypt backups locally before upload. Because the host holds only a public key, it can write backups and cannot read one."
 terminal = [
   "$ azdrive keygen bk",
   "secret key  ./bk.key (mode 0600)",

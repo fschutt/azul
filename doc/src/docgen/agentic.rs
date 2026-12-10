@@ -65,14 +65,13 @@ pub fn generate_llms_txt(api_data: &ApiData) -> String {
 
     out.push_str("# azul\n\n");
     out.push_str(
-        "> azul is a cross-platform, MIT-licensed GUI framework for building native desktop (and, \
-         soon, web) applications. It pairs a retained DOM/CSS UI model with an \
-         immediate-mode-style developer experience: a `LayoutCallback` maps your application data \
-         to a `Dom`, CSS styles it, and event callbacks mutate the data and request a re-layout. \
-         The whole API is exposed over a stable `repr(C)` ABI, so the same concepts are available \
-         from Rust (native) plus 10+ generated language bindings (C, C++, Python, and more). It \
-         ships headless rendering and a JSON-driven E2E test runner for windowless \
-         verification.\n\n",
+        "> azul is a cross-platform, MIT-licensed GUI framework for building native desktop apps \
+         (web support is in progress). It pairs a retained DOM/CSS UI model with an \
+         immediate-mode developer workflow: a `LayoutCallback` maps your application data to a \
+         `Dom`, CSS styles it, and event callbacks update the data and request a re-layout. The \
+         public API uses a stable `repr(C)` ABI, so the same concepts carry over from Rust to \
+         10+ generated language bindings (C, C++, Python, and more). It includes headless \
+         rendering and a JSON-driven E2E test runner for windowless verification.\n\n",
     );
 
     out.push_str("## Guide (concept pages, raw markdown)\n\n");
@@ -139,8 +138,8 @@ pub fn generate_llms_full_txt() -> String {
     let mut out = String::new();
     out.push_str("# azul — full documentation\n\n");
     out.push_str(
-        "This file concatenates every azul guide page in teaching order. It is meant to be pasted \
-         wholesale into an LLM context window. For the structured index see llms.txt.\n\n",
+        "This file concatenates every azul guide page in reading order for pasting into an LLM \
+         context window. For the structured index, see llms.txt.\n\n",
     );
 
     for g in ordered_guides() {
@@ -196,16 +195,16 @@ pub fn generate_skill_md(api_data: &ApiData) -> String {
     // --- Mental model + hello world -----------------------------------------
     s.push_str("## Mental model: a minimal Rust counter app\n\n");
     s.push_str(
-        "`App` owns the data + config; `WindowCreateOptions::create(layout_fn)` wires the layout \
-         callback; callbacks return `Update`. Minimal, correct against the current API:\n\n",
+        "`App` owns the data and config; `WindowCreateOptions::create(layout_fn)` wires the layout \
+         callback; callbacks return `Update`. Minimal counter example for the current API:\n\n",
     );
     s.push_str("```rust\n");
     s.push_str(MINIMAL_RUST_HELLO_WORLD);
     s.push_str("```\n\n");
     s.push_str(&format!(
-        "Notes that bite: every callback is `extern \"C\"`; `downcast_ref`/`downcast_mut` are \
-         runtime-checked and may fail (return `Update::DoNothing`); `data.clone()` bumps a \
-         refcount, it does not deep-copy; `with_css` is the consuming builder form of `set_css`. \
+        "Important rules: every callback is `extern \"C\"`; `downcast_ref`/`downcast_mut` are \
+         runtime-checked and can fail (return `Update::DoNothing`); `data.clone()` increments a \
+         refcount without deep-copying; `with_css` is the consuming builder form of `set_css`. \
          Full walk-through: {HTML_ROOT}/guide/hello-world/rust.md.\n\n"
     ));
 
@@ -254,10 +253,9 @@ pub fn generate_skill_md(api_data: &ApiData) -> String {
     // --- E2E + headless ------------------------------------------------------
     s.push_str("## Verification: headless rendering + E2E testing\n\n");
     s.push_str(
-        "Always verify your app builds and behaves before declaring done — and you can do it \
-         windowless:\n\n- **Headless render**: run with `AZ_BACKEND=headless` to execute the \
-         layout/render pipeline without opening a window (CI-friendly, lets you assert the \
-         DOM/layout was produced).\n- **E2E test runner**: set `AZ_E2E=<path-to-json>` (or pass \
+        "Verify builds and UI behavior without opening a window:\n\n- **Headless render**: run \
+         with `AZ_BACKEND=headless` to execute the layout/render pipeline without a display \
+         (CI-friendly, lets you assert the DOM/layout was produced).\n- **E2E test runner**: set \
          the JSON inline) to drive the app through a scripted sequence of synthetic events and \
          state assertions. The test JSON schema lives in `tests/e2e/*.json` in the repo.\n- \
          Assert application state by checking your data model after the scripted events, and \
