@@ -17,13 +17,14 @@ use azul_appkit::{l10n::t, pieces};
 use azul_forge::{
     caps::{Capabilities, Capability},
     error::ForgeError,
-    model::{ForgeKind, ItemState, MergeMethod, ReviewState},
+    model::{CheckState, ForgeKind, ItemState, MergeMethod, ReviewState},
     provider::Provider,
-    write::{ItemEdit, MergeRequest, NewReview, Openness},
+    write::{ItemEdit, MergeRequest, NewReview, Openness, Rerun},
 };
 
 use crate::{
     action::{on_click, Action, Bound, Field},
+    actions::{load_actions, ActionsRequest, ActionsView},
     code::card_css,
     page::{load_page, PageRequest, PageView},
     strip::Source,
@@ -51,6 +52,12 @@ pub struct Offers {
     pub approve: bool,
     pub merge: bool,
     pub squash: bool,
+    /// Every job of a finished run again (GitHub).
+    pub rerun_all: bool,
+    /// The failed jobs of a finished run again (GitHub and GitLab).
+    pub rerun_failed: bool,
+    /// Stop a run that has not ended.
+    pub cancel: bool,
 }
 
 impl Offers {
@@ -69,14 +76,106 @@ impl Offers {
             approve: caps.offers(Capability::Approve),
             merge: caps.offers(Capability::MergeMethods),
             squash: caps.offers(Capability::MergeMethods),
+            // GitLab can only retry what failed; it has no "all jobs again".
+            rerun_all: caps.offers(Capability::RunsRerun) && forge == ForgeKind::Github,
+            rerun_failed: caps.offers(Capability::RunsRerun),
+            cancel: caps.offers(Capability::RunsCancel),
         }
     }
 
-    /// Whether any control shows.
+    /// Whether any control of an item's page shows.
     #[must_use]
     pub fn any(&self) -> bool {
         self.comment || self.close_reopen || self.ready || self.approve || self.merge || self.squash
     }
+
+    /// Whether any control of a run shows.
+    #[must_use]
+    pub fn any_run(&self) -> bool {
+        self.rerun_all || self.rerun_failed || self.cancel
+    }
+}
+
+/// One thing a person asks of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOp {
+    /// Every job again.
+    RerunAll,
+    /// The failed jobs again.
+    RerunFailed,
+    /// Stop it.
+    Cancel,
+}
+
+/// What to do and to which run.
+#[derive(Debug, Clone)]
+pub struct RunWrite {
+    /// The runs, read again afterwards.
+    pub actions: ActionsRequest,
+    /// The run the change is about.
+    pub run_id: String,
+    pub op: RunOp,
+}
+
+/// Does `request.op` to the run through the provider's writes.
+///
+/// # Errors
+///
+/// [`ForgeError::Limit`] when the connection has no writes; the host's error otherwise.
+pub fn perform_run(provider: &mut dyn Provider, request: &RunWrite) -> Result<(), ForgeError> {
+    let repo = &request.actions.repo;
+    let Some(writer) = provider.writer() else {
+        return Err(ForgeError::Limit(String::from("this connection cannot change anything")));
+    };
+    match request.op {
+        RunOp::RerunAll => writer.rerun(repo, &request.run_id, Rerun::All),
+        RunOp::RerunFailed => writer.rerun(repo, &request.run_id, Rerun::Failed),
+        RunOp::Cancel => writer.cancel_run(repo, &request.run_id),
+    }
+}
+
+/// Does the change, then reads the runs again. A failure is on the page as its error.
+#[must_use]
+pub fn run_then_load(provider: &mut dyn Provider, request: &RunWrite) -> ActionsView {
+    let outcome = perform_run(provider, request);
+    let mut view = load_actions(provider, &request.actions);
+    if let Err(error) = outcome {
+        view.error = Some(error);
+    }
+    view
+}
+
+/// The buttons of the selected run: re-run, re-run the failed jobs, cancel. A button the host's
+/// flags do not allow is not there, and a run in progress is cancelled, not re-run.
+#[must_use]
+pub fn run_dom(view: &ActionsView, bound: &Bound) -> Option<Dom> {
+    let offers = &view.offers;
+    let run = view
+        .run
+        .as_ref()
+        .and_then(|id| view.runs.iter().find(|r| &r.id == id))
+        .filter(|_| offers.any_run())?;
+    let mut buttons: Vec<Dom> = Vec::new();
+    if run.state.is_done() {
+        if offers.rerun_all {
+            buttons.push(button("azforge-run-rerun", ButtonType::Default, Action::RunOp(RunOp::RerunAll), bound));
+        }
+        let failed = matches!(run.state, CheckState::Failure | CheckState::TimedOut);
+        if offers.rerun_failed && (failed || !offers.rerun_all) {
+            buttons.push(button(
+                "azforge-run-rerun-failed",
+                ButtonType::Default,
+                Action::RunOp(RunOp::RerunFailed),
+                bound,
+            ));
+        }
+    } else if offers.cancel {
+        buttons.push(button("azforge-run-cancel", ButtonType::Default, Action::RunOp(RunOp::Cancel), bound));
+    }
+    if buttons.is_empty() {
+        return None;
+    }
+    Some(pieces::flex_row("align-items: center; flex-wrap: wrap; margin-top: 8px;", buttons))
 }
 
 /// What to do and to which page.

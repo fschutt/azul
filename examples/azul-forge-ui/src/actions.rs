@@ -31,6 +31,7 @@ use crate::{
     loader::{keep, part, source_after},
     runlog::{self, Kind, Log},
     strip::{strip_dom, Source},
+    write_ui::{run_dom, Offers},
 };
 
 /// The Material icons the Actions tab draws.
@@ -73,6 +74,8 @@ pub struct ActionsView {
     pub toggled: Vec<usize>,
     pub loading: bool,
     pub error: Option<ForgeError>,
+    /// Which controls of a run show: what the host's flags allow, for the sign-in the runs were read with.
+    pub offers: Offers,
 }
 
 /// What to ask for.
@@ -128,6 +131,7 @@ pub fn load_actions(provider: &mut dyn Provider, request: &ActionsRequest) -> Ac
         toggled: Vec::new(),
         loading: false,
         error: None,
+        offers: Offers::default(),
     };
     match provider.runs(&request.repo, request.branch.as_deref(), 1) {
         Ok(page) => {
@@ -384,6 +388,9 @@ pub fn actions_dom(view: &ActionsView, now_ms: i64, wide: bool, bound: &Bound) -
                 )),
             ],
         ));
+    }
+    if let Some(buttons) = run_dom(view, bound) {
+        page.push(buttons);
     }
     let heading = |key: &str| pieces::text(t(key)).with_css("font-weight: bold; display: block; padding: 8px 10px;");
     let none = |key: &str| muted(t(key)).with_css("display: block; padding: 10px;");

@@ -43,7 +43,7 @@ use crate::{
     page::{load_page, PageRequest, PageView},
     strip::Source,
     tabs::RepoTab,
-    write_ui::{write_then_load, Offers, WriteOp, WriteRequest},
+    write_ui::{run_then_load, write_then_load, Offers, RunOp, RunWrite, WriteOp, WriteRequest},
 };
 
 /// What the app owns so that a job can open a repository: the account index, the grants, the doors.
@@ -106,6 +106,8 @@ enum Request {
     Actions(ActionsRequest),
     /// A change to an item, then the page again.
     Write(WriteRequest),
+    /// A change to a run, then the runs again.
+    RunOp(RunWrite),
 }
 
 /// What a job found.
@@ -121,6 +123,8 @@ enum Loaded {
     Actions(ActionsView),
     /// The page after a write: its error says what the host refused.
     Wrote(PageView),
+    /// The runs after a change to one: the error says what the host refused.
+    Ran(ActionsView),
 }
 
 /// Work for a thread: connect, ask, give the connection back. Made by [`Place::act`].
@@ -196,14 +200,21 @@ fn fetch(provider: &mut dyn Provider, request: &Request) -> Loaded {
         Request::Page(r) => Loaded::Page(load_page(provider, r)),
         Request::Actions(r) => Loaded::Actions(load_actions(provider, r)),
         Request::Write(r) => Loaded::Wrote(write_then_load(provider, r)),
+        Request::RunOp(r) => Loaded::Ran(run_then_load(provider, r)),
     }
 }
 
 /// Says which controls a page offers: what the host's flags allow, for the sign-in the page was
 /// read with.
 fn stamp_offers(loaded: &mut Loaded, reach: &mut Reach) {
-    if let Loaded::Page(view) | Loaded::Wrote(view) = loaded {
-        view.offers = Offers::of(reach.forge, &view.source, reach.provider.writer().is_some());
+    match loaded {
+        Loaded::Page(view) | Loaded::Wrote(view) => {
+            view.offers = Offers::of(reach.forge, &view.source, reach.provider.writer().is_some());
+        }
+        Loaded::Actions(view) | Loaded::Ran(view) => {
+            view.offers = Offers::of(reach.forge, &view.source, reach.provider.writer().is_some());
+        }
+        _ => {}
     }
 }
 
@@ -216,6 +227,7 @@ fn with_source(request: &mut Request, source: &Source) {
         Request::Page(r) => &mut r.source,
         Request::Actions(r) => &mut r.source,
         Request::Write(r) => &mut r.page.source,
+        Request::RunOp(r) => &mut r.actions.source,
     };
     *slot = source.clone();
 }
@@ -488,6 +500,7 @@ impl Place {
                 toggled: Vec::new(),
                 loading: true,
                 error: None,
+                offers: Offers::default(),
             },
             source,
             remote,
@@ -675,6 +688,39 @@ impl Place {
                     head,
                 });
                 self.page.loading = true;
+                return Step {
+                    redraw: true,
+                    job: Some(self.job_for(request, env, now_ms)),
+                    ..Step::default()
+                };
+            }
+            Action::RunOp(op) => {
+                let Some(run_id) = self.actions.run.clone().filter(|_| matches!(self.screen, Screen::Actions)) else {
+                    return Step::default();
+                };
+                // No button is shown without these, so a stray action does nothing.
+                let offers = &self.actions.offers;
+                let allowed = match op {
+                    RunOp::RerunAll => offers.rerun_all,
+                    RunOp::RerunFailed => offers.rerun_failed,
+                    RunOp::Cancel => offers.cancel,
+                };
+                if !allowed {
+                    return Step::default();
+                }
+                let request = Request::RunOp(RunWrite {
+                    actions: ActionsRequest {
+                        repo: self.repo.clone(),
+                        branch: None,
+                        run: Some(run_id.clone()),
+                        job: self.actions.job.clone(),
+                        source: self.source.clone(),
+                        now_ms,
+                    },
+                    run_id,
+                    op: *op,
+                });
+                self.actions.loading = true;
                 return Step {
                     redraw: true,
                     job: Some(self.job_for(request, env, now_ms)),
@@ -877,7 +923,7 @@ impl Place {
                 self.comment = view.draft.clone();
                 self.page = view;
             }
-            Loaded::Actions(mut view) => {
+            Loaded::Actions(mut view) | Loaded::Ran(mut view) => {
                 // The folds the person flipped stay while the same job is shown.
                 view.toggled = std::mem::take(&mut self.actions.toggled);
                 self.actions = view;

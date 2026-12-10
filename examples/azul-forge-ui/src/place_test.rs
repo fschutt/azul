@@ -433,3 +433,32 @@ fn a_refused_write_keeps_the_typed_text_in_the_place_and_in_the_page() {
     assert!(place.page.item.is_some());
     assert!(!place.page.loading);
 }
+
+#[test]
+fn the_runs_offer_their_buttons_only_to_a_signed_in_page_and_a_refused_one_says_why() {
+    let doors = Doors::new();
+    let env = env("run-controls", &doors);
+    // No sign-in: the runs are read, nothing can be changed, a stray action does nothing.
+    let mut place = opened_place(&env);
+    let step = place.act(Action::Tab(RepoTab::Actions), &env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(!place.actions.runs.is_empty(), "the stand-in has runs");
+    assert!(!place.actions.offers.any_run(), "{:?}", place.actions.offers);
+    let step = place.act(Action::RunOp(RunOp::RerunAll), &env, NOW);
+    assert!(step.job.is_none() && !step.redraw);
+    // Signed in: the buttons are there; the stand-in takes no writes, so the host says not found.
+    let doors = Doors::new();
+    let env = env("run-controls-in", &doors);
+    add(&env, "mia-k", Some("tok-live"));
+    let mut place = opened_place(&env);
+    let step = place.act(Action::Tab(RepoTab::Actions), &env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(place.actions.offers.rerun_all && place.actions.offers.cancel, "{:?}", place.actions.offers);
+    let step = place.act(Action::RunOp(RunOp::RerunAll), &env, NOW);
+    assert!(step.redraw && step.job.is_some());
+    assert!(place.actions.loading);
+    assert!(settle(&mut place, step));
+    assert!(place.actions.error.is_some(), "{:?}", place.actions.error);
+    assert!(!place.actions.runs.is_empty(), "the runs are read again");
+    assert!(!place.actions.loading);
+}
