@@ -2214,3 +2214,7 @@ mod hostile_headers {
         assert_eq!(reserve(RESERVE_CAP as u64 + 1), RESERVE_CAP);
     }
 }
+
+#[cfg(test)]
+#[path = "azl1_axz_test.rs"]
+mod azl1_axz_test;

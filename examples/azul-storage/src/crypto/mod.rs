@@ -28,13 +28,13 @@
 //! A drive's recovery code can be split 2-of-3 to trusted contacts: Shamir's secret sharing over
 //! GF(256) ([`shamir`]), the shares sealed to each contact's X25519 key ([`contacts`]).
 //!
-//! No primitive is made here; each comes from its crate: XChaCha20-Poly1305 and aead's STREAM
-//! (`chacha20poly1305`), X25519 (`x25519-dalek`), BLAKE3's hash, keyed hash and key derivation
-//! (`blake3`), Argon2id (`argon2`), AES-256-GCM (`aes-gcm`), HKDF (`hkdf`) and SHA-256
-//! (`sha2`) for the drops, the OS random source (`getrandom`). Every key derived from
-//! another one goes through BLAKE3's `derive_key` with a context string of its own (the
-//! `*_CONTEXT` constants): one key, one purpose. Secrets wipe themselves when dropped
-//! (`zeroize`) and print as `***`; nothing here logs.
+//! No primitive is named here. Every cipher, hash, key derivation and key exchange is a role of
+//! `azul-crypto`: the aead role (XChaCha20-Poly1305), BLAKE3's keyed hash and key derivation, the
+//! compare in constant time. Argon2id (`argon2`) and the recovery wrap's cipher stay in `keys` (the
+//! recovery wrap is symmetric). The OS random source comes from `getrandom`. Every key derived from
+//! another one goes through a key derivation with a context string of its own (the `*_CONTEXT`
+//! constants): one key, one purpose. Secrets wipe themselves when dropped (`zeroize`) and print as
+//! `***`; nothing here logs.
 
 // panic = "abort" in every shipped profile, and this module reads bytes other people wrote: no
 // unwrap, expect, panic, todo or unreachable in its shipped code (ARCH28 RF50).

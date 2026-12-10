@@ -293,6 +293,13 @@ pub static SSH_KEX: [(&str, SuiteId); 3] = [
     ("sntrup761x25519-sha512@openssh.com", SUITE_COMPAT_SSH_SNTRUP761X25519),
 ];
 
+#[path = "compat_azlin_boxes.rs"]
+mod azlin_boxes;
+pub use azlin_boxes::{
+    azlin_drop_v1_key_id, legacy_seal_azlin_contact_box_v1, legacy_seal_azlin_drop_v1, open_azlin_contact_box_v1, open_azlin_drop_v1,
+    AZLIN_CONTACT_BOX_V1_NONCE_BYTES, AZLIN_DROP_V1_KEY_ID_BYTES, AZLIN_DROP_V1_NONCE_BYTES,
+};
+
 #[cfg(test)]
 #[path = "compat_test.rs"]
 mod compat_test;

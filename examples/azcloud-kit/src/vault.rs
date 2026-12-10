@@ -1074,7 +1074,7 @@ mod in_drive {
         fn seal(&self, state: &VaultState) -> CloudResult<Vec<u8>> {
             let plain = serde_json::to_vec(state)
                 .map_err(|e| CloudError::failed(format!("the period vault: {e}")))?;
-            let (sealed, _) = azl1::encrypt(&plain, self.object, &self.drive.key, &WriteOptions::default())
+            let (sealed, _) = azl1::encrypt_in(azl1::DRIVE_LAYOUT, &plain, self.object, &self.drive.key, &WriteOptions::default())
                 .map_err(|e| CloudError::failed(format!("the period vault is not sealed: {e}")))?;
             Ok(sealed)
         }

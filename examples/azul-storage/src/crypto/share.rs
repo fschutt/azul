@@ -248,10 +248,11 @@ impl ShareManifest {
         if bytes.len() > MAX_MANIFEST_LEN {
             return Err(damaged("a share manifest larger than any share"));
         }
+        let sealing = key.derive(SHARE_MANIFEST_CONTEXT);
         let plain = if bytes.starts_with(&azul_crypto::header::MAGIC) {
-            ShareManifest::open_axz(bytes, key)?
+            ShareManifest::open_axz(bytes, &key.id(), &sealing)?
         } else {
-            ShareManifest::open_legacy(bytes, key)?
+            ShareManifest::open_legacy(bytes, &key.id(), &sealing)?
         };
         let json: ManifestJson =
             serde_json::from_slice(&plain).map_err(|_| damaged("a share manifest's contents"))?;
@@ -290,7 +291,11 @@ impl ShareManifest {
 
     /// The JSON of a manifest with the AZX header. The header is checked first (kind, suite,
     /// format version), then the share it names, then the seal.
-    fn open_axz(bytes: &[u8], key: &ShareKey) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    fn open_axz(
+        bytes: &[u8],
+        share: &KeyId,
+        sealing: &[u8; KEY_LEN],
+    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         if bytes.len() < AXZ_HEADER_LEN + TAG_LEN {
             return Err(damaged("not a share manifest"));
         }
@@ -300,22 +305,26 @@ impl ShareManifest {
         parsed
             .accepted(AzxKind::File, AXZ_VERSION, &[SUITE_STRONG_1024])
             .map_err(|e| CryptoError::Unsupported(format!("share manifest: {e}")))?;
-        if parsed.key_id.0 != key.id().0 {
+        if parsed.key_id.0 != share.0 {
             return Err(CryptoError::WrongKey);
         }
         let (nonce, sealed) = rest.split_at(NONCE_LEN);
         aead_open_with_nonce(
             AeadAlg::XChaCha20Poly1305,
-            &key.derive(SHARE_MANIFEST_CONTEXT)[..],
+            sealing,
             nonce,
-            &axz_aad(header, &key.id()),
+            &axz_aad(header, share),
             sealed,
         )
         .map_err(|_| CryptoError::WrongKey)
     }
 
     /// The JSON of a legacy manifest (magic `AZS1`).
-    fn open_legacy(bytes: &[u8], key: &ShareKey) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    fn open_legacy(
+        bytes: &[u8],
+        share: &KeyId,
+        sealing: &[u8; KEY_LEN],
+    ) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
         if bytes.len() < HEADER_LEN + TAG_LEN || &bytes[..4] != MAGIC {
             return Err(damaged("not a share manifest"));
         }
@@ -327,11 +336,15 @@ impl ShareManifest {
         }
         aead_open_with_nonce(
             AeadAlg::XChaCha20Poly1305,
-            &key.derive(SHARE_MANIFEST_CONTEXT)[..],
+            sealing,
             &bytes[5..HEADER_LEN],
-            &manifest_aad(&key.id()),
+            &manifest_aad(share),
             &bytes[HEADER_LEN..],
         )
         .map_err(|_| CryptoError::WrongKey)
     }
 }
+
+#[cfg(test)]
+#[path = "share_axz_test.rs"]
+mod share_axz_test;

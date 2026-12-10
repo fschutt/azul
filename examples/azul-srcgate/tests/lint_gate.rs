@@ -295,13 +295,6 @@ const LOWERED_ALLOWED: &[Allow] = &[
         "`into_array` is a `const fn`: its `unwrap` runs at compile time, where a table out of \
          range is a build error and not a panic of the program",
     ),
-    Allow::exactly(
-        "examples/azul-storage/src/meta/seal.rs",
-        LOWERED,
-        2,
-        "`hmac_parts` and the test double's `tag_mac`: `Hmac::new_from_slice` takes a key of any \
-         length, so its `expect` cannot fire (the attribute says so as its `reason`)",
-    ),
 ];
 
 fn lowering_gate(roots: &'static [Root], allowed: &'static [Allow]) -> Gate<'static> {
