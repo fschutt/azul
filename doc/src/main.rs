@@ -2055,6 +2055,20 @@ fn main() -> anyhow::Result<()> {
             let api_data = load_api_json(&api_path)?;
             return codegen::v2::subset_cmd::handle_subset_command(&api_data, rest);
         }
+        ["codegen", rest @ ..] if rest.contains(&"--subset") => {
+            // `codegen --subset <name> [--only c,rust,python] [--out <dir>]`: the bindings of one subset library
+            let mut run = match codegen::v2::subset_codegen::SubsetRun::parse(rest) {
+                Ok(run) => run,
+                Err(message) => anyhow::bail!("{message}"),
+            };
+            if let Some(start) = start_dir.as_deref() {
+                run.out_relative_to(start);
+            }
+            let api_data = load_api_json(&api_path)?;
+            println!("[codegen] Generating the subset {} using v2...\n", run.name);
+            codegen::v2::subset_codegen::generate_subset(&api_data, &project_root, &run)?;
+            return Ok(());
+        }
         ["codegen", rest @ ..] => {
             // `codegen [all] [--only rust] [--out <dir>]`: the arguments are checked before api.json is read
             let options = match codegen::v2::CodegenOptions::parse(rest) {
@@ -2834,6 +2848,9 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("    subset check [<name> | --all] - The closure, the leak guard (no window, dom, css or gl),");
     println!("                                    main_only, the lists against each other");
     println!("    subset print <name> [--types | --functions | --json]");
+    println!("    codegen --subset <name> [--only c,rust,python] [--out <dir>]");
+    println!("                                  - The bindings of one subset library into");
+    println!("                                    <out>/subsets/<name>/ (default out: target/codegen)");
     println!();
     println!("  testing:");
     println!("    reftest                       - Run all reftests (open report in browser)");

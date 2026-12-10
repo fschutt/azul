@@ -696,7 +696,7 @@ impl PythonGenerator {
         self.generate_helper_functions(builder);
         self.generate_from_into_impls(builder);
         self.generate_pyo3_traits(builder);
-        self.generate_callback_wrapper_types(builder);
+        self.generate_callback_wrapper_types(builder, &config.module);
         self.generate_callback_trampolines(builder, ir, config)?;
 
         Ok(())
@@ -816,12 +816,12 @@ impl<'py> IntoPyObject<'py> for AzString {
         );
     }
 
-    fn generate_callback_wrapper_types(&self, builder: &mut CodeBuilder) {
+    fn generate_callback_wrapper_types(&self, builder: &mut CodeBuilder, module: &str) {
         builder.line("// --- Python Wrapper Types for RefAny ---");
         builder.blank();
 
         builder.raw(
-            r#"/// Generic wrapper for Python user data stored in RefAny
+            &r#"/// Generic wrapper for Python user data stored in RefAny
 #[repr(C)]
 pub struct PyDataWrapper {
     pub _py_data: Option<Py<PyAny>>,
@@ -842,7 +842,7 @@ pub struct PyObjectWrapper {
 /// A value the runtime made (a file dialog's answer) on its way to a Python
 /// callback. Python cannot look inside; it hands the object back to a
 /// `downcast` (`FileOpenResult.downcast(result)`), which reads the RefAny.
-#[pyclass(name = "OpaqueRefAny", module = "azul", dict, unsendable)]
+#[pyclass(name = "OpaqueRefAny", module = "@MODULE@", dict, unsendable)]
 pub struct PyOpaqueRefAny {
     pub refany: azul_core::refany::RefAny,
 }
@@ -1004,7 +1004,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
     }
 }
 
-"#,
+"#.replace("@MODULE@", module),
         );
     }
 
@@ -1468,7 +1468,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             if !self.should_include_struct(struct_def, ir, config) {
                 continue;
             }
-            self.generate_struct_wrapper(builder, struct_def, prefix, ir);
+            self.generate_struct_wrapper(builder, struct_def, prefix, ir, &config.module);
         }
 
         builder.line(
@@ -1484,7 +1484,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             if !self.should_include_enum(enum_def, ir, config) {
                 continue;
             }
-            self.generate_enum_wrapper(builder, enum_def, prefix, ir);
+            self.generate_enum_wrapper(builder, enum_def, prefix, ir, &config.module);
         }
 
         builder.line(
@@ -1504,13 +1504,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
             if !self.should_include_struct(struct_def, ir, config) {
                 continue;
             }
-            self.generate_struct_wrapper(builder, struct_def, prefix, ir);
+            self.generate_struct_wrapper(builder, struct_def, prefix, ir, &config.module);
         }
         for enum_def in &aliases.enums {
             if !self.should_include_enum(enum_def, ir, config) {
                 continue;
             }
-            self.generate_enum_wrapper(builder, enum_def, prefix, ir);
+            self.generate_enum_wrapper(builder, enum_def, prefix, ir, &config.module);
         }
 
         Ok(())
@@ -1522,6 +1522,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         struct_def: &StructDef,
         prefix: &str,
         ir: &CodegenIR,
+        module: &str,
     ) {
         let name = format!("{}{}", prefix, struct_def.name);
         let c_api_type = format!("__dll_api_inner::dll::{}{}", prefix, struct_def.name);
@@ -1542,8 +1543,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         // field getter puts on the copy it returns, so a write to that copy
         // reaches the parent (see `__azul_write_back`).
         builder.line(&format!(
-            "#[pyclass(name = \"{}\", module = \"azul\", dict{})]",
-            struct_def.name, unsendable
+            "#[pyclass(name = \"{}\", module = \"{}\", dict{})]",
+            struct_def.name, module, unsendable
         ));
         builder.line("#[repr(transparent)]");
         builder.line(&format!("pub struct {} {{", name));
@@ -1574,6 +1575,7 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         enum_def: &EnumDef,
         prefix: &str,
         ir: &CodegenIR,
+        module: &str,
     ) {
         let name = format!("{}{}", prefix, enum_def.name);
         let c_api_type = format!("__dll_api_inner::dll::{}{}", prefix, enum_def.name);
@@ -1591,8 +1593,8 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         };
 
         builder.line(&format!(
-            "#[pyclass(name = \"{}\", module = \"azul\", dict{})]",
-            enum_def.name, unsendable
+            "#[pyclass(name = \"{}\", module = \"{}\", dict{})]",
+            enum_def.name, module, unsendable
         ));
         builder.line("#[repr(transparent)]");
         builder.line(&format!("pub struct {} {{", name));
@@ -3516,9 +3518,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for PyAppData {
         builder.blank();
 
         // Generate the #[pymodule] function that PyO3 needs for PyInit_azul
-        builder.line("/// PyO3 module definition - generates PyInit_azul");
+        builder.line(&format!("/// PyO3 module definition - generates PyInit_{}", config.module));
         builder.line("#[pymodule]");
-        builder.line("pub fn azul(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {");
+        builder.line(&format!("pub fn {}(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {{", config.module));
         builder.indent();
         builder.line("register_types(py, m)");
         builder.dedent();
