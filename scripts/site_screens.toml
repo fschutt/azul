@@ -618,7 +618,7 @@ steps = [
 package = "AzMail"
 slug = "mail"
 name = "Azlin Mail"
-# The sample inbox is examples/azul-mail/src/sample_showcase.rs: made-up messages in example domains.
+# The sample inbox is apps/mail/src/sample_showcase.rs: made-up messages in example domains.
 sample = true
 # 816314 bytes of the eight scenes measured in run 48386443355 (the two On-device AI scenes are gone: the Options window of
 # AzMail is not photographed by the runner).
@@ -880,7 +880,7 @@ steps = [
 
 # ---------------------------------------------------------------------------------------------------
 # AzChat starts with its sample team (`--sample`, the fixed time of 15 January 2027): the people, the conversations and their messages
-# are made up. The scenes are the first look and the thread of the scenario files in examples/azul-chat/e2e, on a phone and on a desktop,
+# are made up. The scenes are the first look and the thread of the scenario files in apps/chat/e2e, on a phone and on a desktop,
 # and the pages People and Storage and backup on a desktop. The backup page shows a team drive that is set up (`azchat_backup`): the
 # scene sends nothing and writes no file.
 # ---------------------------------------------------------------------------------------------------
@@ -1120,7 +1120,7 @@ steps = [
   { op = "click", text = "Next >" },
 ]
 
-# The scenes below are named scenes of the app (the op azworkspace_scene, examples/azul-workspace/src/ws_e2e.rs): a window with
+# The scenes below are named scenes of the app (the op azworkspace_scene, apps/workspace/src/ws_e2e.rs): a window with
 # invented servers, domains and mailboxes. No real server, domain or key is in them.
 
 [[app.scene]]
@@ -1399,7 +1399,7 @@ steps = [
   { op = "wait", ms = 800, real = true },
 ]
 
-# The two scenes below follow the scenario files code_nav_definition.json and code_panes.json of the app (examples/azul-code/e2e).
+# The two scenes below follow the scenario files code_nav_definition.json and code_panes.json of the app (apps/code/e2e).
 [[app.scene]]
 platform = "desktop"
 name = "Usages"

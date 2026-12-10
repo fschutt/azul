@@ -4,7 +4,7 @@
 #include <string.h>
 
 int main(int argc, char** argv) {
-    const char* svg_path = "../../examples/assets/svg/tiger.svg";
+    const char* svg_path = "../assets/svg/tiger.svg";
     if (argc > 1) svg_path = argv[1];
 
     FILE* f = fopen(svg_path, "rb");

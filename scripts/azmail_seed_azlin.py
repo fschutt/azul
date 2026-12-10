@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A mock mail account on the Azlin stack: signs up a test drive and fills its mailbox.
 
-The mailbox is files in the drive (examples/azul-mail/AZLIN_MAIL.md): every message one .eml
+The mailbox is files in the drive (apps/mail/AZLIN_MAIL.md): every message one .eml
 object under mail/<Folder>/, named <stamp>-<first 16 hex of SHA-256>.eml - what the customer's
 Cloudflare Email Worker will write later. This script is that Worker's stand-in:
 

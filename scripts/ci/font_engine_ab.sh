@@ -73,7 +73,7 @@ done
 
 first="$(echo "$variants" | awk '{print $1}')"
 for app in $apps; do
-  AZ_LINK_PATH="$base/$first" cargo build --release -p "$app" > "out/ab-build-$app.log" 2>&1 \
+  AZ_LINK_PATH="$base/$first" cargo build --release -p "$(python3 scripts/demo_apps.py cargo-package "$app")" > "out/ab-build-$app.log" 2>&1 \
     || { tail -30 "out/ab-build-$app.log"; echo "$app did not build"; exit 3; }
 done
 

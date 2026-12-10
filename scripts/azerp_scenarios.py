@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes AzERP's scenario files, examples/azul-erp/e2e/*.json, from one description of the steps.
+"""Writes AzERP's scenario files, apps/erp/e2e/*.json, from one description of the steps.
 
     python3 scripts/azerp_scenarios.py [--check]
 
@@ -22,7 +22,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "examples", "azul-erp", "e2e")
+OUT = os.path.join(HERE, "..", "apps", "erp", "e2e")
 
 DESKTOPS = ["linux", "macos", "windows"]
 PHONES = ["android", "ios"]
@@ -386,7 +386,7 @@ def main():
         if bad:
             print("not what scripts/azerp_scenarios.py writes:", ", ".join(bad))
             return 1
-        print("examples/azul-erp/e2e: %d files, as the generator writes them" % len(FILES))
+        print("apps/erp/e2e: %d files, as the generator writes them" % len(FILES))
         return 0
     if bad:
         print("stale files (nothing writes them any more; remove them by hand):", ", ".join(bad))

@@ -5,7 +5,7 @@
 //! "already joined", one user's computers. A device opened with `joined: false` has a keyring
 //! of its own that starts empty, as a new computer, a reinstalled one or a forgotten
 //! passphrase leaves it; `key_from: "recovery"` is such a device that unlocked with the
-//! recovery code at once. Everything below runs AzDrive's real key flows of azul-storage
+//! recovery code at once. Everything below runs AzDrive's real key flows of azlin-storage
 //! (`device::recover`, `seal_invite` / `adopt_invite`, `rotation::rotate`) through each
 //! device's own fault layer, so a partition or a refusal reaches them as it would reach the
 //! app.

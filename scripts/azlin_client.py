@@ -188,7 +188,7 @@ class Bucket:
         return self.client.fetch(url)
 
 
-# ---- the mailbox's names (examples/azul-mail/AZLIN_MAIL.md, azlin.rs) ----
+# ---- the mailbox's names (apps/mail/AZLIN_MAIL.md, azlin.rs) ----
 
 STAMP = re.compile(r'^\d{8}T\d{6}Z-[0-9a-f]{16}$')
 

@@ -1,0 +1,59 @@
+[package]
+name = "azlin-review"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schütt <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = "AzReview - ink-first code review"
+publish = false
+
+[dependencies]
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+# The shared app skeleton: switches, data root, settings.json, About, file jobs on a Thread.
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# serde (derive) and serde_json: both are in Cargo.lock already through azlin-appkit, the same specs. The
+# recorder's manifest, transcript and events are strict JSON schemas (recorder_manifest.rs,
+# recorder_events.rs); the agents' JSON is a small facade over serde_json (agent_json.rs: the CLIs'
+# envelopes, the APIs' bodies, the model's own reply).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# SHA-256 of the lines a code reference of a whiteboard covers, so that a published board can be checked against the file at
+# its revision (whiteboard_hash.rs): the hash role of azlin-crypto.
+azlin-crypto = { path = "../../libs/crypto" }
+# What AzReview and the phone companion say to each other (the host a Mac runs, the pairing, the iroh link behind the feature
+# `azul`): a workspace crate, so Cargo.lock gains the edge from AzReview to it and no external crate. Nothing listens until
+# the user turns the companion on (companion_plug.rs).
+azlin-review-link = { path = "../../libs/review-link", features = ["azul"] }
+
+[lib]
+name = "azul_review"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "AzReview"
+path = "src/main.rs"
+
+# What macOS shows when AzReview first asks for a permission (azul-doc's `bundle macos` writes them
+# into the Info.plist). Without a key the system refuses the app that asks (and, for the camera, kills it at the
+# first access): the microphone for the voice clips and the dictation, speech recognition for the dictation, the
+# camera for the presenter. A bare `target/release/AzReview` has no Info.plist: started from the Terminal it is
+# the Terminal's permissions that count (the Terminal holds speech and the microphone), so dictation listens;
+# as an .app the keys below are what the system's prompts say.
+[package.metadata.bundle]
+usage = [
+    "NSCameraUsageDescription=AzReview shows your camera in the recording window and records it with the session when you ask it to.",
+    "NSMicrophoneUsageDescription=AzReview records your voice clips and listens while you dictate a note with the pen at rest.",
+    "NSSpeechRecognitionUsageDescription=AzReview turns what you say, while the pen rests on the code, into a note.",
+    "NSCameraUsageDescription=AzReview records your camera while you present a review, so you can explain the code in a video.",
+    "NSLocalNetworkUsageDescription=AzReview talks to the AzReview companion on your phone over your local network, only while you have turned the phone companion on in the settings.",
+]
+
+[features]
+# Tests that need what a CI runner does not have are ignored unless their feature is on (OFF by default, in no workflow):
+# the real `claude -p` and its account (the evaluation of the agents through the real program, several calls a case):
+#   AZREVIEW_EVAL_MODEL=haiku AZREVIEW_EVAL_K=5 cargo test -p azlin-review --lib --features real-claude-tests -- real_claude --nocapture
+real-claude-tests = []
+# the keychain of the machine the test runs on (a locked login keychain asks its owner for a password):
+#   cargo test -p azlin-review --lib --features real-keychain-tests -- reading_an_item
+real-keychain-tests = []

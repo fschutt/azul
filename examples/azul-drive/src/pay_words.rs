@@ -1,6 +1,6 @@
-//! What Buy storage says of azul-pay's and azcloud-kit's parts, in the window's language: a
+//! What Buy storage says of azlin-pay's and azlin-cloud-kit's parts, in the window's language: a
 //! payment method's name, its provider's line, the popover's chip, the checkout machine's
-//! notices, an offer's price, a tier's size and price. azul-pay and azcloud-kit say them in
+//! notices, an offer's price, a tier's size and price. azlin-pay and azlin-cloud-kit say them in
 //! English (their tests, the command line); the words here are AzDrive's resources, the money
 //! and the decimals appkit's (`l10n::money`, `l10n::decimal`).
 

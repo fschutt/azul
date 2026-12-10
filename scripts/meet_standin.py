@@ -50,7 +50,7 @@ HEX128_RE = re.compile(r"^[0-9a-f]{128}$")
 CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
 REQUEST_SKEW_MS = 300_000
 MAX_PEERS = 50
-# The Worker's defaults (cf-workers/meet/src/handler.js, DEFAULTS), the numbers of examples/azul-room-core/src/limits.rs.
+# The Worker's defaults (cf-workers/meet/src/handler.js, DEFAULTS), the numbers of libs/room-core/src/limits.rs.
 MAX_MEMBERS = 100
 MAX_BODY_BYTES = 32 * 1024
 MAX_KEY_BODY_BYTES = 1024 * 1024

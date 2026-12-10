@@ -1,0 +1,53 @@
+[package]
+name = "azlin-show"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    AzShow - a PowerPoint-style presentation editor on the public azul API.
+    The family's frame (a sidebar of the open decks and their slides with a
+    rail of quick access, the tab ribbon, the status bar; a desktop's and a
+    phone's from one model), the slide canvas with selectable / movable /
+    resizable / rotatable objects and snapping guides next to the slide
+    thumbnails with sections and drag reorder, text edited in place with
+    AzWriter's rich text model, a notes pane that comes on demand, slide
+    sorter, outline and notes page views, the slide show full screen with a
+    presenter window (current, next, notes, timer). Decks are files:
+    show/<uuid>/deck.json and show/<uuid>/media/ through azlin-storage's
+    LocalDrive, and `.show` files that open as decks; PDF export through
+    azul's PDF path.
+"""
+publish = false
+
+[dependencies]
+azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
+azlin-storage = { path = "../../libs/storage" }
+azlin-storage-azul = { path = "../../libs/storage-azul" }
+# The app skeleton: switches, the data root, the settings file and page, the
+# shortcuts table, the undo / redo stack (`azul_appkit::UndoHistory`).
+azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }
+# The text boxes' rich text model (src/ir.rs, AzWriter's former IR) reads Markdown.
+pulldown-cmark = { version = "0.9", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# PowerPoint files in and out (package limits, the deck model and its writer): no libazul in it.
+azlin-office-core = { path = "../../libs/office-core", features = ["pptx", "crypto", "odf"] }
+# A `.show` file carries the deck's pictures inside it as base64 (the crate and the version azlin-storage uses).
+base64 = "0.22"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ctor = "0.2"
+
+[dev-dependencies]
+# The tests of the text patch build a small presentation package.
+zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
+
+[lib]
+name = "azshow"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "AzShow"
+path = "src/main.rs"

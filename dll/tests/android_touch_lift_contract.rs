@@ -12,7 +12,7 @@ use std::{fs, path::Path};
 
 /// The code of the Android shell: comments dropped, whitespace removed (rustfmt breaks the calls over lines).
 fn shell() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dll/src/desktop/shell2/android/mod.rs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/desktop/shell2/android/mod.rs");
     let src = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     src.lines()
         .map(|l| l.split("//").next().unwrap_or(""))

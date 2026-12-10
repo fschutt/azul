@@ -6,7 +6,7 @@ parent to run (commands below).
 
 ## What was built
 
-### 1. `examples/azul-storage` (lib `azul_storage`, workspace member, `publish = false`)
+### 1. `libs/storage` (lib `azul_storage`, workspace member, `publish = false`)
 
 The storage layer AzDrive and AzMail share. Durable data is files; one bucket (or folder) per
 user; the DB never holds content (user ruling, `azlin_cloud_storage_split`).
@@ -183,7 +183,7 @@ No new crate. `sha2 0.10.9` and `hmac 0.12.1` are already in Cargo.lock through
 `scripts/dependency-justifications.toml` (whose CI gate only covers css/core/layout/dll anyway) and
 covered by `supply-chain/` (imports / exemptions). Both new crates are `publish = false`
 workspace members. Cargo.lock got the two new package entries by hand (`AzDrive`,
-`azul-storage`); cargo will re-sort them if needed.
+`azlin-storage`); cargo will re-sort them if needed.
 
 ## Least sure to compile
 
@@ -208,15 +208,15 @@ workspace members. Cargo.lock got the two new package entries by hand (`AzDrive`
 ```sh
 # The storage crate: SigV4 vectors, keys, LocalDrive, S3Drive over a fake, XML, config, scope,
 # transfer. No libazul needed (feature `azul` off).
-cargo test --release -p azul-storage
+cargo test --release -p azlin-storage
 
 # The Python S3 server (stdlib only).
 python3 examples/azul-drive/scripts/test_s3_server.py
 
 # AzDrive: build (link-dynamic) and its view-model tests (browse.rs).
-AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p AzDrive
+AZ_LINK_PATH=$PWD/target/azul-lib cargo build --release -p azlin-drive
 AZ_LINK_PATH=$PWD/target/azul-lib DYLD_LIBRARY_PATH=$PWD/target/azul-lib \
-  cargo test --release -p AzDrive --lib
+  cargo test --release -p azlin-drive --lib
 
 # The e2e (libazul with the debug server, as for the AzCalendar / AzMeet scripts).
 python3 examples/azul-drive/scripts/browse.py --bin target/release/AzDrive [--keep-logs]

@@ -528,9 +528,9 @@ fn files_under(dir: &Path, exts: &[&str]) -> Vec<PathBuf> {
     out
 }
 
-/// Lays out every fixture under `../tests/<dir>` at 800 x 600.
+/// Lays out every fixture under `./<dir>` at 800 x 600.
 fn fixture_group(dirs: &[&str], exts: &[&str], loader: Loader) -> String {
-    let root = manifest_dir().join("../tests");
+    let root = manifest_dir().join(".");
     let mut out = String::new();
     let mut count = 0;
     for dir in dirs {

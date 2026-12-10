@@ -454,9 +454,9 @@ fn every_user_facing_callback_typedef_has_a_ctx_carrying_wrapper() {
 /// `Az<Kind>_createFromHostHandle`, `AzApp_set<Kind>Invoker`) for.
 fn engine_thunk_kinds() -> BTreeSet<String> {
     let mut engine = BTreeSet::new();
-    // The Sync SDK (the facade `azul-storage-sdk`) has one callback kind, the custom drive's
+    // The Sync SDK (the facade `azlin-storage-sdk`) has one callback kind, the custom drive's
     // `StorageDriveCallback`, with a thunk of its own in its own crate.
-    for dir in ["core/src", "layout/src", "dll/src", "examples/azul-storage-sdk/src"] {
+    for dir in ["core/src", "layout/src", "dll/src", "libs/storage-sdk/src"] {
         for entry in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)
@@ -604,9 +604,9 @@ fn engine_calls_callback_wrappers_through_invoke() {
         }
     }
     let mut offenders = Vec::new();
-    // The Sync SDK is a crate of its own (the facade `azul-storage-sdk`). It calls the callback of
+    // The Sync SDK is a crate of its own (the facade `azlin-storage-sdk`). It calls the callback of
     // a custom drive, so the rule holds for it too.
-    for dir in ["core/src", "layout/src", "dll/src", "examples/azul-storage-sdk/src"] {
+    for dir in ["core/src", "layout/src", "dll/src", "libs/storage-sdk/src"] {
         for entry in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)
@@ -1874,9 +1874,9 @@ fn all_exports() -> BTreeSet<String> {
             out.insert(ident(&line[p + "extern \"C\" fn ".len()..]));
         }
     }
-    // The Sync SDK is a crate of its own (the facade `azul-storage-sdk`): the thunks of its
+    // The Sync SDK is a crate of its own (the facade `azlin-storage-sdk`): the thunks of its
     // custom-drive callback are exported by libazul like those of core and layout.
-    for dir in ["core/src", "layout/src", "examples/azul-storage-sdk/src"] {
+    for dir in ["core/src", "layout/src", "libs/storage-sdk/src"] {
         for e in walkdir::WalkDir::new(repo_root().join(dir))
             .into_iter()
             .filter_map(Result::ok)

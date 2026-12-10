@@ -4,7 +4,7 @@
 //!
 //! Every value the cards show is the APP's (`DialogsDemo`): each widget is
 //! built from it and reports back into it, so a rebuild never loses a tick,
-//! a typed text or a recorded shortcut. AzSetup (examples/azul-setup) is the
+//! a typed text or a recorded shortcut. AzSetup (apps/setup) is the
 //! whole installer built from the same pieces.
 
 use azul::{
