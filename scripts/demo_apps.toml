@@ -267,7 +267,7 @@ permissions = ["android.permission.ACCESS_WIFI_STATE"]
 # the local-network traffic of the app and the messages go through the relay only.
 local_network = "AzChat finds the other devices of a conversation on your Wi-Fi to send messages to them directly."
 [app.ios.strings.de]
-NSLocalNetworkUsageDescription = "AzChat findet die anderen Geräte einer Unterhaltung in deinem WLAN, um Nachrichten direkt an sie zu senden."
+NSLocalNetworkUsageDescription = "AzChat findet die anderen Geräte einer Unterhaltung in Ihrem WLAN, um Nachrichten direkt an sie zu senden."
 
 # What AzChat opens: the links of a conversation (azlin://chat/<room>#<secret>) in a mail, a message or an invitation. The scheme is shared
 # with the other Azlin apps (azlin://meet/..., azlin://drive/...): `hosts` narrows Android's filter to the `chat` host, and on iOS (no host
