@@ -17,13 +17,20 @@ publish = false
 # The one crypto crate: sealing, hashes and the random source. No primitive crate is named in this
 # crate (the crypto gate of azul-srcgate checks it). `suite.rs` calls it for the sealing and the
 # hashes, `entropy.rs` for the random source.
-azul-crypto = { path = "../azul-crypto" }
+azul-crypto = { path = "../azul-crypto", default-features = false }
 zeroize = { version = "1.8", features = ["alloc"] }
 base64 = "0.22"
 # The deflate of a stream chunk (src/stream.rs): pure Rust, already in Cargo.lock (azcloud-kit, zip).
 miniz_oxide = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[features]
+default = ["os-rng"]
+# The operating system's random source (`OsEntropy`). A program that is given its random bytes by its
+# caller (azlin-drop-wasm, for the Email Worker) builds without it, and so without the host glue
+# that the random source of azul-crypto needs on wasm32-unknown-unknown.
+os-rng = ["azul-crypto/os-rng", "azul-crypto/wasm-js"]
 
 [lib]
 name = "azlin_drop"

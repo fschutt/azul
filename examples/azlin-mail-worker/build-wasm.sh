@@ -12,6 +12,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 target=${CARGO_TARGET_DIR:-$root/target}
 
+# The module is given its random bytes and asks for none: the getrandom under crypto-common gets the
+# backend that always says "unsupported", so no browser glue (wasm-bindgen) is in the module.
+RUSTFLAGS='--cfg getrandom_backend="unsupported"' \
 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 \
 CARGO_PROFILE_RELEASE_LTO=fat \
 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \

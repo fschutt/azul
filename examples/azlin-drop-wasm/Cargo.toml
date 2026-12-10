@@ -13,7 +13,8 @@ description = """
 publish = false
 
 [dependencies]
-azlin-drop = { path = "../azlin-drop" }
+# No random source of the operating system: the module is given its random bytes (see `Supplied`).
+azlin-drop = { path = "../azlin-drop", default-features = false }
 serde_json = "1"
 
 [lib]

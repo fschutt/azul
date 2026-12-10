@@ -30,7 +30,8 @@
 //! recipient key's id, the encapsulated keys, the nonce, and the sealed JSON
 //! `{"v":1,"share":"<42 hex>","label":"..."}`. The associated data is a label and the box's kind
 //! (a share for a contact, or a reply), so a share does not open as a reply and a reply does not
-//! open as a share. A box is about 1.9 KB before its hex.
+//! open as a share. A box is its JSON and 1,733 bytes more: 1,809 bytes for a share with a short
+//! label, 3,618 hex digits in its text.
 //!
 //! The boxes of the version before (AZC1: X25519 and XChaCha20-Poly1305, 93 bytes of header)
 //! are read, through the named reader of `azul-crypto::compat`, with the X25519 part of a key the

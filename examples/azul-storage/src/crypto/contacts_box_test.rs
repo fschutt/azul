@@ -7,8 +7,8 @@ use azul_crypto::compat::{legacy_seal_azlin_contact_box_v1, x25519_public_of};
 use super::*;
 use crate::crypto::keys::{MemberPublic, MemberSecret};
 
-/// The bytes of a new box beside its JSON. TEMPORARY: the runner tells.
-const ENVELOPE_OVERHEAD: usize = 0;
+/// The bytes of a new box beside its JSON: the AZX header, the keys, the nonce and the tag. Measured.
+const ENVELOPE_OVERHEAD: usize = 1733;
 
 /// Throw-away keys and bytes of these tests.
 const RECIPIENT: [u8; 32] = [0x33; 32];
@@ -127,16 +127,42 @@ fn a_new_box_is_an_envelope_for_the_key_it_is_sealed_to_and_its_size_is_known() 
     assert_eq!(sealed.len(), json_len + ENVELOPE_OVERHEAD, "the envelope's bytes beside the JSON");
 }
 
-// TEMPORARY: prints the vectors. Removed once they are in the tests.
+/// A box of the version before (AZC1), kept as bytes: share 2 of a split `01020304`, with the label
+/// `Felix`, for the key `[0x33; 32]`, written with the ephemeral key `[0x5a; 32]` and the nonce
+/// `[0xa5; 24]` by the code before the box became an envelope.
+const GOLDEN_BOX: &str = concat!(
+    "415a4331017b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14b0d08f35b4683381489afb",
+    "32825e59152d47d19bc9e050d6d5a954984c9d1e2ca5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5b54e07",
+    "b6998cf2b543bbce3cc877126984534b030f78c39f17b0da3a1b9dcb009ee9adc8851000d1a01eb4247eeac8c0d8382f",
+    "695734505c199a172ddd0e5400fc3061c5c9032437330d494e474532fc35694b7e24515554306e72c1",
+);
+
+/// The id the keyring names the key `[0x33; 32]` by.
+const GOLDEN_RECIPIENT_ID: &str = "9bf44a63b6c2aad676253e1288435128";
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
 #[test]
-#[ignore]
-fn print_vectors() {
+fn the_golden_box_is_what_the_old_sealer_makes_from_the_same_inputs() {
     let to = MemberSecret::from_bytes(RECIPIENT);
-    println!("VEC azc1.box {}", to_hex(&boxed(KIND_SHARE, &to.public(), &golden_json())));
-    println!("VEC azc1.recipient_id {}", to.public().id());
-    let key = MemberKey::generate().unwrap();
-    let public = ContactPublic::of_key(&key).unwrap();
-    let sealed = seal(KIND_SHARE, &golden_share(), "Felix", &public).unwrap();
-    println!("VEC azc1.new_overhead {}", sealed.len() - golden_json().len());
-    println!("VEC azc1.new_len {}", sealed.len());
+    assert_eq!(boxed(KIND_SHARE, &to.public(), &golden_json()), unhex(GOLDEN_BOX));
+}
+
+#[test]
+fn the_golden_box_opens_with_the_key_of_an_old_keyring_entry_and_only_with_it() {
+    let bytes = unhex(GOLDEN_BOX);
+    assert_eq!(&bytes[..4], b"AZC1");
+    assert_eq!(bytes.len(), HEADER_LEN + golden_json().len() + TAG_LEN);
+    let (share, label) = open(KIND_SHARE, &bytes, &old_key(RECIPIENT)).unwrap();
+    assert_eq!(share, golden_share());
+    assert_eq!(label, "Felix");
+    assert_eq!(open(KIND_SHARE, &bytes, &old_key([0x34; 32])).unwrap_err(), CryptoError::WrongKey);
+    assert!(open(KIND_REPLY, &bytes, &old_key(RECIPIENT)).is_err(), "a share is not a reply");
+    let text = format!("{SHARE_PREFIX}{}", GOLDEN_BOX);
+    assert_eq!(share_recipient(&text).as_deref(), Some(GOLDEN_RECIPIENT_ID));
+    assert_eq!(open_share(&text, &old_key(RECIPIENT)).unwrap().0, golden_share());
 }
