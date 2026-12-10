@@ -56,7 +56,9 @@ MUST_GATE = (
     "autofix_check",
     "clippy",
     "test_lib",
+    "test_lib_e2e_build",
     "test_lib_e2e",
+    "test_lib_e2e_total",
     "build_binaries",
     "e2e_headless",
 )
