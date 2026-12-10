@@ -1,4 +1,4 @@
-# AzDashboard's words in German (src/l10n.rs): Excel's and Power BI's terms, "Sie". The column
+# AzDashboard's words in German (src/l10n.rs): Excel's and Power BI's terms, formal, never "du". The column
 # titles are the last section.
 
 ## The window
@@ -41,8 +41,8 @@ azdashboard-picked-row = Zeile { $row }: { $column } { $value }
 azdashboard-picked-bar = { $name }: { $column } { $total } insgesamt
 azdashboard-charted =
     { $count ->
-        [one] 1 Zeile im Diagramm. Klicken Sie auf einen Punkt oder einen Balken, um ihn auszuwählen. Sie können auch mit Tab zu einem Diagramm gehen und die Eingabetaste drücken.
-       *[other] { $count } Zeilen im Diagramm. Klicken Sie auf einen Punkt oder einen Balken, um ihn auszuwählen. Sie können auch mit Tab zu einem Diagramm gehen und die Eingabetaste drücken.
+        [one] 1 Zeile im Diagramm. Zum Auswählen auf einen Punkt oder einen Balken klicken oder mit Tab zu einem Diagramm gehen und die Eingabetaste drücken.
+       *[other] { $count } Zeilen im Diagramm. Zum Auswählen auf einen Punkt oder einen Balken klicken oder mit Tab zu einem Diagramm gehen und die Eingabetaste drücken.
     }
 azdashboard-by-row = { $column } nach Zeile
 azdashboard-row-axis = Zeile (Tabellenreihenfolge)
