@@ -9,7 +9,7 @@ use crate::release::{release_seed_share, release_share, ReportCheck};
 use crate::shares::{split_seed, OfficerSecrets};
 use crate::testkit::{attestation_policy, audit_keys, platform_keys, release_keys, BrokenRng, Rig, TestRng, IMAGE_V1, IMAGE_V2, IMAGE_V3};
 use crate::wrap::open_recovered;
-use azul_crypto::kem::kem_keygen;
+use azul_crypto::kem::{kem_keygen, kem_secret_len};
 use azul_crypto::registry::{SUITE_HYBRID_768, SUITE_ROOT_1024, SUITE_STRONG_1024};
 use azul_crypto::seal::{peek, seal_to};
 use azul_crypto::sig::{sig_keygen, sign};
