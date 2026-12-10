@@ -9,6 +9,7 @@ fn labels(commands: &[(ActionSpec, Params)]) -> Vec<String> {
 
 #[test]
 fn the_registers_own_commands_are_the_views_actions_in_order() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets");
     assert_eq!(
@@ -26,6 +27,7 @@ fn the_registers_own_commands_are_the_views_actions_in_order() {
 
 #[test]
 fn a_form_open_over_the_page_offers_save_and_cancel() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets/new");
     assert_eq!(labels(&page_commands(&s)), ["Save", "Cancel"]);
@@ -33,6 +35,7 @@ fn a_form_open_over_the_page_offers_save_and_cancel() {
 
 #[test]
 fn with_no_record_selected_the_ribbon_has_no_record_commands() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets");
     assert!(record_commands(&s).is_empty());
@@ -40,6 +43,7 @@ fn with_no_record_selected_the_ribbon_has_no_record_commands() {
 
 #[test]
 fn a_selected_asset_offers_open_and_what_its_page_offers_where_the_conditions_hold() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets");
     // an asset in use: it can be checked out, not in
@@ -85,6 +89,7 @@ fn a_selected_asset_offers_open_and_what_its_page_offers_where_the_conditions_ho
 
 #[test]
 fn a_checked_out_asset_offers_check_in_and_not_check_out() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets");
     let out = s
@@ -104,6 +109,7 @@ fn a_checked_out_asset_offers_check_in_and_not_check_out() {
 
 #[test]
 fn on_the_records_own_page_the_commands_are_its_header_actions() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let id = s.state.book.assets[0].id.clone();
     s.state.open(&format!("/accounting/assets/{id}"));
@@ -118,6 +124,7 @@ fn on_the_records_own_page_the_commands_are_its_header_actions() {
 
 #[test]
 fn a_category_row_opens_its_edit_form() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/assets/categories");
     let id = s.state.book.categories[0].id.clone();
@@ -132,6 +139,7 @@ fn a_category_row_opens_its_edit_form() {
 
 #[test]
 fn the_reports_and_the_run_are_found_by_what_their_views_are() {
+    let _words = crate::l10n::in_english();
     let s = erp();
     assert_eq!(
         path_of(&s, ViewKind::Report).as_deref(),

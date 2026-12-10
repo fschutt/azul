@@ -17,6 +17,7 @@ fn action(kind: ActionKind) -> ActionSpec {
 
 #[test]
 fn only_delete_destroys() {
+    let _words = crate::l10n::in_english();
     assert!(destroys(&action(ActionKind::Named(String::from("delete")))));
     assert!(!destroys(&action(ActionKind::Named(String::from(
         "check_in"
@@ -29,6 +30,7 @@ fn only_delete_destroys() {
 
 #[test]
 fn a_desktop_or_a_closed_sheet_draws_nothing() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets");
     let id = s.state.book.assets[0].id.clone();

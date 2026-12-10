@@ -8,12 +8,14 @@ use super::*;
 
 #[test]
 fn the_widgets_are_built_for_the_form_the_kits_rule_answered() {
+    let _words = crate::l10n::in_english();
     assert_eq!(form_for(true), FormFactor::Phone);
     assert_eq!(form_for(false), FormFactor::Desktop);
 }
 
 #[test]
 fn the_handlers_hear_what_the_last_layout_pass_said() {
+    let _words = crate::l10n::in_english();
     let mut s = crate::fixtures_test::erp();
     s.phone = true;
     assert!(phone_now(&s));
@@ -23,6 +25,7 @@ fn the_handlers_hear_what_the_last_layout_pass_said() {
 
 #[test]
 fn choosing_a_page_closes_a_phones_drawer_and_nothing_else() {
+    let _words = crate::l10n::in_english();
     assert_eq!(
         after_choice(SidebarState::Expanded, true),
         SidebarState::Rail

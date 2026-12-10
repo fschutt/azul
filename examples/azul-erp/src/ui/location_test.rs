@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn a_page_of_a_module_says_the_module_and_its_own_name() {
+    let _words = crate::l10n::in_english();
     let place = place_of(("Assets", 0), None, "Fixed assets");
     assert_eq!(place.parents, [(String::from("Assets"), 0)]);
     assert_eq!(place.name, "Fixed assets");
@@ -11,6 +12,7 @@ fn a_page_of_a_module_says_the_module_and_its_own_name() {
 
 #[test]
 fn a_record_or_a_form_says_its_list_between_the_module_and_its_name() {
+    let _words = crate::l10n::in_english();
     let place = place_of(("Assets", 0), Some(("Register", 3)), "ThinkPad X1 Carbon");
     assert_eq!(
         place.parents,
@@ -22,6 +24,7 @@ fn a_record_or_a_form_says_its_list_between_the_module_and_its_name() {
 
 #[test]
 fn a_list_that_is_the_page_or_the_module_is_not_said_twice() {
+    let _words = crate::l10n::in_english();
     let same = place_of(("Assets", 0), Some(("Locations", 2)), "Locations");
     assert_eq!(same.parents.len(), 1, "{same:?}");
     let module = place_of(("Assets", 0), Some(("Assets", 0)), "Register");
@@ -32,6 +35,7 @@ fn a_list_that_is_the_page_or_the_module_is_not_said_twice() {
 
 #[test]
 fn the_window_says_where_it_is_on_every_page_the_views_route_to() {
+    let _words = crate::l10n::in_english();
     use crate::fixtures_test::erp;
     let mut s = erp();
     s.state.open("/accounting/assets");

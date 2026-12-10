@@ -20,6 +20,7 @@ fn sampled() -> State {
 
 #[test]
 fn a_new_state_shows_no_record() {
+    let _words = crate::l10n::in_english();
     let s = State::new(today());
     assert_eq!(s.selected, None);
     assert_eq!(s.selected_asset(), None);
@@ -27,6 +28,7 @@ fn a_new_state_shows_no_record() {
 
 #[test]
 fn choosing_a_row_shows_its_record() {
+    let _words = crate::l10n::in_english();
     let mut s = sampled();
     let id = s.book.assets[0].id.clone();
     s.select(Kind::Asset, &id);
@@ -46,6 +48,7 @@ fn choosing_a_row_shows_its_record() {
 
 #[test]
 fn another_page_shows_another_list_so_the_selection_goes() {
+    let _words = crate::l10n::in_english();
     let mut s = sampled();
     let id = s.book.assets[0].id.clone();
     s.select(Kind::Asset, &id);
@@ -64,6 +67,7 @@ fn another_page_shows_another_list_so_the_selection_goes() {
 
 #[test]
 fn deleting_an_asset_drops_the_selection() {
+    let _words = crate::l10n::in_english();
     let mut s = sampled();
     let id = s.book.assets[0].id.clone();
     s.select(Kind::Asset, &id);
@@ -73,6 +77,7 @@ fn deleting_an_asset_drops_the_selection() {
 
 #[test]
 fn a_form_opened_over_the_page_keeps_the_selection_of_the_page() {
+    let _words = crate::l10n::in_english();
     let mut s = sampled();
     let id = s.book.assets[0].id.clone();
     s.select(Kind::Asset, &id);
@@ -83,6 +88,7 @@ fn a_form_opened_over_the_page_keeps_the_selection_of_the_page() {
 
 #[test]
 fn the_book_counts_its_records_by_kind() {
+    let _words = crate::l10n::in_english();
     let s = sampled();
     assert_eq!(s.book.count(Kind::Asset), s.book.assets.len());
     assert_eq!(s.book.count(Kind::Category), s.book.categories.len());

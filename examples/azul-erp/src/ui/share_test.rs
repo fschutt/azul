@@ -5,6 +5,7 @@ use crate::fixtures_test::empty_erp;
 
 #[test]
 fn a_csv_that_comes_in_opens_the_import_page_with_its_preview() {
+    let _words = crate::l10n::in_english();
     let mut s = empty_erp();
     open_in(
         &mut s,
@@ -19,6 +20,7 @@ fn a_csv_that_comes_in_opens_the_import_page_with_its_preview() {
 
 #[test]
 fn bytes_that_are_not_a_csv_say_so_and_start_nothing() {
+    let _words = crate::l10n::in_english();
     let mut s = empty_erp();
     open_in(&mut s, "empty.csv", b"");
     assert!(s.state.import.is_none());
@@ -27,6 +29,7 @@ fn bytes_that_are_not_a_csv_say_so_and_start_nothing() {
 
 #[test]
 fn text_that_is_not_utf8_is_read_with_replacement_characters_never_a_crash() {
+    let _words = crate::l10n::in_english();
     let mut s = empty_erp();
     let mut bytes = b"Name;Cost\nPress \xFF;10,00\n".to_vec();
     bytes.push(b'\n');
@@ -37,6 +40,7 @@ fn text_that_is_not_utf8_is_read_with_replacement_characters_never_a_crash() {
 
 #[test]
 fn a_file_over_the_kits_cap_is_refused_with_its_sentence_and_nothing_is_imported() {
+    let _words = crate::l10n::in_english();
     let mut s = empty_erp();
     // the kit's own check of the size: the sentence names both sizes
     let refusal = azul_appkit::share::open_refusal(docs::MAX_OPEN_BYTES + 1, docs::MAX_OPEN_BYTES)
@@ -51,6 +55,7 @@ fn a_file_over_the_kits_cap_is_refused_with_its_sentence_and_nothing_is_imported
 /// first file of the request that can be opened and no more; a file that is gone says so and a file that did not arrive says why.
 #[test]
 fn a_file_the_system_hands_over_opens_the_import_page_and_one_that_did_not_arrive_says_why() {
+    let _words = crate::l10n::in_english();
     let dir = std::env::temp_dir().join(format!("azerp-open-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder of its own");
     let csv = dir.join("handed.csv");

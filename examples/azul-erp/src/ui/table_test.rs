@@ -37,6 +37,7 @@ fn view_at(top: u32, row: Option<u64>) -> DataTableView {
 
 #[test]
 fn a_desktop_keeps_every_column_and_a_phone_the_first_two_and_the_last() {
+    let _words = crate::l10n::in_english();
     let s = erp();
     let view = s.state.views.view("assets_fixed_asset_list").unwrap();
     let desktop = columns_for(view, &s.state.labels, false, 1000.0, 1.0);
@@ -54,6 +55,7 @@ fn a_desktop_keeps_every_column_and_a_phone_the_first_two_and_the_last() {
 
 #[test]
 fn a_phone_sets_its_columns_narrower_by_the_factor_the_table_widens_them_by() {
+    let _words = crate::l10n::in_english();
     let s = erp();
     let view = s.state.views.view("assets_fixed_asset_list").unwrap();
     for scale in [1.3_f32, 2.0] {
@@ -74,6 +76,7 @@ fn a_phone_sets_its_columns_narrower_by_the_factor_the_table_widens_them_by() {
 
 #[test]
 fn the_first_build_selects_the_row_at_the_top_edge() {
+    let _words = crate::l10n::in_english();
     let mut s = on_register();
     assert_eq!(s.state.selected, None);
     sync_selection(&mut s, Kind::Asset);
@@ -88,6 +91,7 @@ fn the_first_build_selects_the_row_at_the_top_edge() {
 
 #[test]
 fn a_record_that_left_the_rows_lets_the_top_row_take_over() {
+    let _words = crate::l10n::in_english();
     let mut s = on_register();
     s.state.select(Kind::Asset, "gone");
     sync_selection(&mut s, Kind::Asset);
@@ -99,6 +103,7 @@ fn a_record_that_left_the_rows_lets_the_top_row_take_over() {
 
 #[test]
 fn a_selection_that_is_on_a_row_stays_where_it_is() {
+    let _words = crate::l10n::in_english();
     let mut s = on_register();
     let third = s.row_ids[2].clone();
     s.state.select(Kind::Asset, &third);
@@ -109,6 +114,7 @@ fn a_selection_that_is_on_a_row_stays_where_it_is() {
 
 #[test]
 fn scrolling_moves_the_selection_to_the_top_row_and_a_click_holds_it() {
+    let _words = crate::l10n::in_english();
     let mut s = on_register();
     sync_selection(&mut s, Kind::Asset);
     // the reader scrolls five rows
@@ -160,6 +166,7 @@ fn scrolling_moves_the_selection_to_the_top_row_and_a_click_holds_it() {
 
 #[test]
 fn sorting_or_filtering_drops_the_selection_so_the_top_row_takes_the_preview() {
+    let _words = crate::l10n::in_english();
     let mut s = on_register();
     sync_selection(&mut s, Kind::Asset);
     s.state.select(Kind::Asset, &s.row_ids[4].clone());
@@ -174,6 +181,7 @@ fn sorting_or_filtering_drops_the_selection_so_the_top_row_takes_the_preview() {
 
 #[test]
 fn an_activated_row_opens_its_record_page() {
+    let _words = crate::l10n::in_english();
     let mut s = on_register();
     let mut e = event(DataTableEventKind::Activate, view_at(0, Some(3)));
     e.cell = DataTableCellRef::create(3, 0);
@@ -183,6 +191,7 @@ fn an_activated_row_opens_its_record_page() {
 
 #[test]
 fn a_long_press_on_a_phone_selects_the_row_and_asks_for_the_sheet() {
+    let _words = crate::l10n::in_english();
     let mut s = on_register();
     let mut e = event(DataTableEventKind::ContextMenu, view_at(0, None));
     e.cell = DataTableCellRef::create(2, 0);
@@ -204,6 +213,7 @@ fn a_long_press_on_a_phone_selects_the_row_and_asks_for_the_sheet() {
 
 #[test]
 fn a_table_that_lists_nothing_has_no_events_to_hear() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.table_kind = None;
     apply_event(

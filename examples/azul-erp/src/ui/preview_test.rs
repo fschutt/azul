@@ -13,6 +13,7 @@ fn selected(s: &mut Erp, id: &str) {
 
 #[test]
 fn a_dragged_size_is_kept_only_where_it_is_a_size() {
+    let _words = crate::l10n::in_english();
     assert_eq!(clamped_size(320.0), 320.0);
     assert_eq!(clamped_size(0.0), 0.0);
     assert_eq!(clamped_size(-5.0), 0.0);
@@ -23,6 +24,7 @@ fn a_dragged_size_is_kept_only_where_it_is_a_size() {
 
 #[test]
 fn the_preview_shows_on_a_table_page_with_the_records_in_and_no_form_open() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets");
     assert!(shown(&s));
@@ -47,6 +49,7 @@ fn the_preview_shows_on_a_table_page_with_the_records_in_and_no_form_open() {
 
 #[test]
 fn an_empty_list_has_no_preview_to_show() {
+    let _words = crate::l10n::in_english();
     let mut s = empty_erp();
     s.state.open("/accounting/assets");
     assert!(!shown(&s), "no assets: the empty state has the room");
@@ -61,6 +64,7 @@ fn an_empty_list_has_no_preview_to_show() {
 
 #[test]
 fn an_assets_card_is_its_name_its_number_its_status_and_the_columns_facts() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let asset = s
         .state
@@ -92,6 +96,7 @@ fn an_assets_card_is_its_name_its_number_its_status_and_the_columns_facts() {
 
 #[test]
 fn what_the_table_has_no_column_for_is_behind_the_first_button() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let id = s.state.book.assets[0].id.clone();
     selected(&mut s, &id);
@@ -110,6 +115,7 @@ fn what_the_table_has_no_column_for_is_behind_the_first_button() {
 
 #[test]
 fn the_record_pages_tabs_are_buttons_of_their_own() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let id = s.state.book.assets[0].id.clone();
     selected(&mut s, &id);
@@ -128,6 +134,7 @@ fn the_record_pages_tabs_are_buttons_of_their_own() {
 
 #[test]
 fn an_overdue_checkout_is_the_banner_and_its_details_are_behind_it() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let late = reports::overdue_checkouts(&s.state.book, s.state.today)
         .into_iter()
@@ -144,6 +151,7 @@ fn an_overdue_checkout_is_the_banner_and_its_details_are_behind_it() {
 
 #[test]
 fn a_category_has_a_card_without_a_status_or_a_banner() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/assets/categories");
     let id = s.state.book.categories[0].id.clone();
@@ -157,6 +165,7 @@ fn a_category_has_a_card_without_a_status_or_a_banner() {
 
 #[test]
 fn with_no_selection_or_a_record_that_is_gone_there_is_no_card() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     s.state.open("/accounting/assets");
     assert_eq!(card(&s.state), None);
@@ -166,6 +175,7 @@ fn with_no_selection_or_a_record_that_is_gone_there_is_no_card() {
 
 #[test]
 fn a_long_list_behind_a_button_says_how_many_it_leaves_out() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let id = s.state.book.assets[0].id.clone();
     let before = s.state.book.maintenance.len();

@@ -23,15 +23,14 @@ pub(crate) fn sampled_state() -> State {
     state
 }
 
-/// The app on the sample register: English words, a desktop window, no kit behind it.
+/// The app on the sample register: a desktop window, no kit behind it. The test holds the words:
+/// `let _words = crate::l10n::in_english();` first (a guard bound in a helper drops when the helper returns).
 pub(crate) fn erp() -> Erp {
-    crate::l10n::in_english();
     Erp::new(RefAny::new(()), sampled_state(), false, (1280.0, 800.0))
 }
 
 /// The app with no record at all (a first launch).
 pub(crate) fn empty_erp() -> Erp {
-    crate::l10n::in_english();
     let mut state = State::new(today());
     state.load(&[]);
     Erp::new(RefAny::new(()), state, false, (1280.0, 800.0))

@@ -5,6 +5,7 @@ use crate::fixtures_test::erp;
 
 #[test]
 fn the_title_is_the_headers_title_field_of_the_record() {
+    let _words = crate::l10n::in_english();
     let s = erp();
     let asset = &s.state.book.assets[0];
     let route = s
@@ -17,6 +18,7 @@ fn the_title_is_the_headers_title_field_of_the_record() {
 
 #[test]
 fn a_record_that_is_gone_says_so() {
+    let _words = crate::l10n::in_english();
     let s = erp();
     let route = s
         .state

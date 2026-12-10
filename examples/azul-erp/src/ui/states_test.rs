@@ -5,6 +5,7 @@ use crate::fixtures_test::{empty_erp, erp};
 
 #[test]
 fn every_view_type_has_a_name_for_the_line_that_says_it_has_no_screen() {
+    let _words = crate::l10n::in_english();
     let kinds = [
         ViewKind::Table,
         ViewKind::TableEmbedded,
@@ -32,6 +33,7 @@ fn every_view_type_has_a_name_for_the_line_that_says_it_has_no_screen() {
 
 #[test]
 fn loading_the_sample_fills_an_empty_register_once() {
+    let _words = crate::l10n::in_english();
     let mut s = empty_erp();
     assert_eq!(s.state.book.assets.len(), 0);
     load_sample(&mut s);
@@ -47,6 +49,7 @@ fn loading_the_sample_fills_an_empty_register_once() {
 
 #[test]
 fn the_sample_never_overwrites_a_register_that_has_records() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let before = s.state.book.assets.len();
     let queued = s.state.queue.pending();

@@ -5,6 +5,7 @@ use crate::fixtures_test::erp;
 
 #[test]
 fn a_step_that_opens_a_page_names_the_path_and_may_name_an_asset_by_its_number() {
+    let _words = crate::l10n::in_english();
     let s = erp();
     let (path, params) =
         open_asked(r#"{"path":"/assets/categories"}"#, &s.state.book).expect("a path");
@@ -37,6 +38,7 @@ fn a_step_that_opens_a_page_names_the_path_and_may_name_an_asset_by_its_number()
 
 #[test]
 fn a_step_that_shows_a_tab_names_it_and_the_four_tabs_are_the_most() {
+    let _words = crate::l10n::in_english();
     assert_eq!(tab_asked(r#"{"index":0}"#), 0);
     assert_eq!(tab_asked(r#"{"index":2}"#), 2);
     assert_eq!(tab_asked(r#"{"index":3}"#), 3);
@@ -47,6 +49,7 @@ fn a_step_that_shows_a_tab_names_it_and_the_four_tabs_are_the_most() {
 
 #[test]
 fn the_ops_are_described_for_list_app_ops() {
+    let _words = crate::l10n::in_english();
     let def: serde_json::Value =
         serde_json::from_str(&op_def(OP_RESET, "x", &serde_json::json!([]))).unwrap();
     assert_eq!(def["name"], OP_RESET);
@@ -55,6 +58,7 @@ fn the_ops_are_described_for_list_app_ops() {
 
 #[test]
 fn a_reset_deletes_every_record_file_and_leaves_a_first_start() {
+    let _words = crate::l10n::in_english();
     let mut s = erp();
     let keys = s.state.book.keys();
     assert!(keys.len() > 20, "{} records", keys.len());
