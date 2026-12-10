@@ -175,7 +175,7 @@ def android_entry_missing(app):
     except OSError:
         return f"{app['dir']}/Cargo.toml is not readable"
     lacks = []
-    if not re.search(r"#\[ctor::ctor\]", lib):
+    if not re.search(r"#\[ctor::ctor(\(unsafe\))?\]", lib):
         lacks.append(f"no `#[ctor::ctor]` function in {app['dir']}/src/lib.rs")
     if not re.search(r"^ctor\s*=", manifest, re.M):
         lacks.append(f"no `ctor` dependency in {app['dir']}/Cargo.toml")
