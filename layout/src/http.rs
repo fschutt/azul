@@ -1396,6 +1396,11 @@ impl HttpReachableResult {
 
 /// Simple HTTP GET request
 ///
+/// This request has no [`HttpClient`], so it makes a new agent. The agent has no memory of the
+/// TLS key exchange group of a host: a host that does not know the first group of the provider
+/// costs one extra round trip every time. Make an [`HttpClient`] and pass it in an
+/// [`HttpRequestConfig`] for many requests to one host.
+///
 /// # Arguments
 /// * `url` - The URL to request
 ///
