@@ -568,3 +568,12 @@ azforge-compose-draft-off = As draft: no
 azforge-compose-draft-on = As draft: yes
 azforge-compose-cancel = Cancel
 azforge-compose-busy = Creating ...
+
+## The box under the fields of an item (labels, assignees, reviewers)
+azforge-edit-heading = Change the fields
+azforge-edit-hint = Label name or login
+azforge-edit-add-label = Add label
+azforge-edit-remove-label = Remove label
+azforge-edit-assign = Assign
+azforge-edit-unassign = Unassign
+azforge-edit-review = Ask for review
