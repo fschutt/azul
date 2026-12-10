@@ -604,6 +604,20 @@ azmail-sync-storage = could not write the mail folder: { $detail }
 azmail-sync-stopped = stopped
 azmail-sent-notice = Sent: { $subject }
 
+## AzMail's own refusals: a folder command it will not run, and a command that stopped (SyncError::Refused)
+
+azmail-refuse-rename-built-in = built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed
+azmail-refuse-delete-built-in = built-in folders (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be deleted
+azmail-refuse-no-trash = the server has no Trash folder; delete messages from Trash on the server permanently
+azmail-command-canceled = AzMail canceled this command unexpectedly. Run Send/Receive to refresh folder status.
+azmail-refuse-name-empty = the folder needs a name: { $name }
+azmail-refuse-name-chars = folder names cannot contain control characters, `*`, or `%`: { $name }
+azmail-refuse-name-delimiter = folder names cannot contain `{ $delimiter }` (use `{ $delimiter }` only between subfolders): { $name }
+azmail-refuse-name-long = the folder name is longer than 200 characters: { $name }
+azmail-refuse-folder-needs-name = a folder needs a name
+azmail-refuse-folder-taken = a folder of this name is there already
+azmail-refuse-name-reserved = this name is reserved for a built-in mail folder
+
 # The sidebar family's own words (the sidebar's status slot, the Preview)
 azmail-sidebar-unread = Unread
 azmail-preview-title = Message

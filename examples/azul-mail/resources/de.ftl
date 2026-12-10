@@ -604,6 +604,20 @@ azmail-sync-storage = der E-Mail-Ordner konnte nicht geschrieben werden: { $deta
 azmail-sync-stopped = angehalten
 azmail-sent-notice = Gesendet: { $subject }
 
+## Eigene Ablehnungen von AzMail: ein Ordnerbefehl, den es nicht ausführt, und ein Befehl, der abgebrochen wurde (SyncError::Refused)
+
+azmail-refuse-rename-built-in = integrierte Ordner (Posteingang, Gesendete Elemente, Entwürfe, Gelöschte Elemente, Junk-E-Mail, Archiv) können nicht umbenannt werden
+azmail-refuse-delete-built-in = integrierte Ordner (Posteingang, Gesendete Elemente, Entwürfe, Gelöschte Elemente, Junk-E-Mail, Archiv) können nicht gelöscht werden
+azmail-refuse-no-trash = der Server hat keinen Ordner „Gelöschte Elemente“; löschen Sie Nachrichten aus „Gelöschte Elemente“ auf dem Server endgültig
+azmail-command-canceled = AzMail hat diesen Befehl unerwartet abgebrochen. Führen Sie Senden/Empfangen aus, um den Ordnerstatus zu aktualisieren.
+azmail-refuse-name-empty = der Ordner braucht einen Namen: { $name }
+azmail-refuse-name-chars = Ordnernamen dürfen keine Steuerzeichen, `*` oder `%` enthalten: { $name }
+azmail-refuse-name-delimiter = Ordnernamen dürfen `{ $delimiter }` nicht enthalten (verwenden Sie `{ $delimiter }` nur zwischen Unterordnern): { $name }
+azmail-refuse-name-long = der Ordnername ist länger als 200 Zeichen: { $name }
+azmail-refuse-folder-needs-name = ein Ordner braucht einen Namen
+azmail-refuse-folder-taken = ein Ordner mit diesem Namen ist schon vorhanden
+azmail-refuse-name-reserved = dieser Name ist für einen integrierten E-Mail-Ordner reserviert
+
 # Die eigenen Wörter der Seitenleiste (der Statusplatz) und der Vorschau
 azmail-sidebar-unread = Ungelesen
 azmail-preview-title = Nachricht

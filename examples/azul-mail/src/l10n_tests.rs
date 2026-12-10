@@ -71,3 +71,29 @@ fn the_place_of_the_open_message_is_named_in_the_windows_language() {
     assert_eq!(crate::ui_home::where_text(None, "Posteingang", Some((3, 16))), "Posteingang - 3 von 16");
     let _language = set_locale("en-US");
 }
+
+/// What AzMail refuses itself (a folder command, a command that panicked) is said in the window's language, with the
+/// name the person typed.
+#[test]
+fn the_refusals_of_azmail_are_said_in_the_windows_language() {
+    use crate::sync::SyncError;
+    let _words = crate::l10n::in_english();
+    let refused = crate::imap_actions::server_folder_name("a.b", ".").unwrap_err();
+    assert_eq!(
+        crate::sync_error_text(&refused),
+        "folder names cannot contain `.` (use `.` only between subfolders): \"a.b\""
+    );
+    let empty = crate::imap_actions::server_folder_name(" / ", "/").unwrap_err();
+    assert_eq!(crate::sync_error_text(&empty), "the folder needs a name: \" / \"");
+    let canceled = crate::imap_actions::guarded_action(|| -> Result<u64, SyncError> { panic!("a bug in a test") }).unwrap_err();
+    assert_eq!(
+        crate::sync_error_text(&canceled),
+        "AzMail canceled this command unexpectedly. Run Send/Receive to refresh folder status."
+    );
+    let _language = set_locale("de-DE");
+    assert_eq!(
+        crate::sync_error_text(&refused),
+        "Ordnernamen dürfen `.` nicht enthalten (verwenden Sie `.` nur zwischen Unterordnern): \"a.b\""
+    );
+    let _language = set_locale("en-US");
+}
