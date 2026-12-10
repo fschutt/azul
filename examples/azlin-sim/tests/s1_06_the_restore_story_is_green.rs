@@ -53,6 +53,11 @@ fn s1_06_a_late_record_keeps_progress() {
 }
 
 #[test]
+fn s1_06_a_late_record_leaves_a_copy_that_has_grown_as_it_is() {
+    green("restore_late_record_after_progress");
+}
+
+#[test]
 fn s1_06_the_restore_epoch_counter_refuses_the_restore_it_cannot_count() {
     green("restore_epoch_exhaustion");
 }
