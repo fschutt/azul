@@ -369,3 +369,90 @@ fn a_span_has_a_ring_around_its_text() {
     // Wider and taller than the 4px the ring itself adds to nothing.
     assert!(ring.width > 4.0 && ring.height > 4.0, "{ring:?}");
 }
+
+fn is_red_ring(item: &DisplayListItem) -> bool {
+    matches!(item, DisplayListItem::Border { colors, .. }
+        if colors.top.and_then(|c| c.get_property().copied()).is_some_and(|c| c.inner == RED))
+}
+
+/// How many clips are open at each item of the list.
+fn clip_depths(items: &[DisplayListItem]) -> Vec<usize> {
+    let mut depth = 0_usize;
+    items
+        .iter()
+        .map(|item| {
+            match item {
+                DisplayListItem::PushClip { .. } => depth += 1,
+                DisplayListItem::PopClip => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth
+        })
+        .collect()
+}
+
+/// An outline is painted over everything of its stacking context (CSS 2.2 Appendix E, step 10):
+/// over the background of the box that follows, which a ring of the box before it reaches. In the
+/// list the ring is after that box's fill.
+#[test]
+fn a_ring_is_painted_over_the_boxes_that_follow_its_box() {
+    let html = page(
+        ".a { width: 60px; height: 30px; outline: 6px solid red; } \
+         .b { width: 60px; height: 30px; background: blue; }",
+        "<div class=\"a\"></div><div class=\"b\"></div>",
+    );
+    let items = run_layout(&html);
+    let ring = items.iter().position(is_red_ring).expect("the ring");
+    let fill = items
+        .iter()
+        .position(|item| matches!(item, DisplayListItem::Rect { color, .. } if *color == BLUE))
+        .expect("the fill of the box after");
+    assert!(ring > fill, "ring at {ring}, the fill of the next box at {fill}");
+}
+
+/// The ring of a box inside a clipping box is clipped with the rest of what it holds.
+#[test]
+fn the_ring_of_a_box_inside_a_clip_is_inside_the_clip() {
+    let html = page(
+        ".p { overflow: hidden; width: 200px; height: 100px; } \
+         .a { width: 40px; height: 40px; outline: 2px solid red; }",
+        "<div class=\"p\"><div class=\"a\"></div></div>",
+    );
+    let items = run_layout(&html);
+    let ring = items.iter().position(is_red_ring).expect("the ring");
+    assert!(clip_depths(&items)[ring] >= 1, "the ring is outside the clip of its parent");
+}
+
+/// The ring of a box that clips its own overflow is outside that clip: it is not part of what the
+/// box holds.
+#[test]
+fn the_ring_of_a_clipping_box_is_outside_its_own_clip() {
+    let boxed = |overflow: &str| {
+        page(
+            &format!(".a {{ {overflow} width: 40px; height: 40px; outline: 2px solid red; }}"),
+            "<div class=\"a\"></div>",
+        )
+    };
+    let depth_of_the_ring = |html: &str| {
+        let items = run_layout(html);
+        let ring = items.iter().position(is_red_ring).expect("the ring");
+        clip_depths(&items)[ring]
+    };
+    assert_eq!(depth_of_the_ring(&boxed("overflow: hidden;")), depth_of_the_ring(&boxed("")));
+}
+
+/// A ring painted after its box's content: the text of a box that follows is under it too.
+#[test]
+fn a_ring_is_painted_over_the_content_of_the_next_box() {
+    let html = page(
+        ".a { width: 60px; height: 30px; outline: 6px solid red; }",
+        "<div class=\"a\"></div><p>after</p>",
+    );
+    let items = run_layout(&html);
+    let ring = items.iter().position(is_red_ring).expect("the ring");
+    let text = items
+        .iter()
+        .position(|item| matches!(item, DisplayListItem::Text { .. }))
+        .expect("the text");
+    assert!(ring > text, "ring at {ring}, text at {text}");
+}

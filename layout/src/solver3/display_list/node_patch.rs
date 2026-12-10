@@ -243,6 +243,10 @@ pub(crate) fn plan<T: ParsedFontTrait + Sync + 'static>(
         id_namespace,
         dom_id,
     );
+    // A run alone holds no outline: a build of the list puts it at the end of its stacking context.
+    if generator.document_has_outline {
+        return None;
+    }
     // The nodes whose background the canvas painted, as step 0 of the build finds them.
     let root_dom_id = tree
         .get(LayoutNodeId::new(tree.root))
