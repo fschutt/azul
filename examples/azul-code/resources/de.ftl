@@ -69,7 +69,7 @@ azcode-menu-help = Hilfe
 azcode-no-recent = Keine zuletzt geöffneten Ordner
 azcode-open-recent = Zuletzt geöffnet
 azcode-quick-open-placeholder = Dateien nach Namen suchen (> für die Befehle)
-azcode-quick-open-listing = Die Dateien des Ordners werden aufgelistet...
+azcode-quick-open-listing = Liste die Dateien des Ordners auf...
 azcode-palette-placeholder = Den Namen eines Befehls eingeben, um ihn auszuführen
 azcode-activity-bar = Aktivitätsleiste
 azcode-editor = Editor
@@ -108,7 +108,7 @@ azcode-replace-all = Alle ersetzen
 azcode-go-to-placeholder = Zeile oder Zeile:Spalte
 azcode-status-terminals = Terminal ({ $count })
 azcode-status-spaces = Leerzeichen: { $count }
-azcode-status-saving = Wird gespeichert
+azcode-status-saving = Speichere
 azcode-replaced = { $count } ersetzt
 azcode-not-a-line = „{ $typed }“ ist keine gültige Zeilennummer.
 azcode-files-of = Dateien von { $folder }
@@ -123,7 +123,7 @@ azcode-terminal-failed = Das Terminal konnte nicht gestartet werden: { $why }
 azcode-close-panel = Bereich schließen
 azcode-shell-ended = Die Shell wurde beendet. „Neues Terminal“ startet eine weitere.
 azcode-status-caret = Zeile { $line }, Spalte { $column }
-azcode-searching = Wird gesucht...
+azcode-searching = Suche...
 azcode-no-results-found = Keine Ergebnisse gefunden.
 azcode-search-summary = { $hits ->
     [one] 1 Ergebnis
@@ -178,7 +178,7 @@ azcode-git-changes = { $count ->
    *[other] { $count } Änderungen
  }
 azcode-git-clean = Keine Änderungen.
-azcode-git-loading = Die Änderungen werden gelesen ...
+azcode-git-loading = Lese die Änderungen ...
 azcode-git-more = ... und { $count } weitere
 azcode-git-no-folder = Einen Ordner öffnen, um seine Änderungen zu sehen.
 azcode-git-no-repository = Dieser Ordner ist kein Git-Repository.
@@ -212,7 +212,7 @@ azcode-result-file = { $file }, { $count ->
    *[other] { $count } Treffer
  }
 azcode-result-hit = Zeile { $line }: { $preview }
-azcode-run-loading = Es wird gesucht, was ausgeführt werden kann ...
+azcode-run-loading = Suche, was sich ausführen lässt ...
 azcode-run-no-folder = Einen Ordner öffnen, um zu sehen, was darin ausgeführt werden kann.
 azcode-run-no-terminal = Aufgaben laufen im Terminal, das dieses Gerät nicht hat.
 azcode-run-none = Keine ausführbaren Aufgaben gefunden (Cargo.toml, package.json oder Makefile fehlt).

@@ -1607,14 +1607,14 @@ azdrive-usage-nearly-full = "{ $name }": The drive is nearly full ({ $about ->
        *[no] { $used } of { $quota } used, counted after compression
     }): free up space{ $bigger ->
         [none] .
-       *[other] or move it to { $bigger } (Renew, then choose it).
+       *[other] { " " }or move it to { $bigger } (Renew, then choose it).
     }
 azdrive-usage-full = "{ $name }": The drive is full ({ $about ->
         [yes] about { $used } of { $quota } used, counted after compression, estimated on this computer
        *[no] { $used } of { $quota } used, counted after compression
     }): new files are refused until space is freed{ $bigger ->
         [none] .
-       *[other] or the drive moves to { $bigger } (Renew, then choose it).
+       *[other] { " " }or the drive moves to { $bigger } (Renew, then choose it).
     }
 
 ## Cash by post

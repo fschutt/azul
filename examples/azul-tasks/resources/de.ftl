@@ -60,8 +60,8 @@ aztasks-tab-file = Datei
 aztasks-status-due-today = { $count } heute fällig
 aztasks-status-overdue = { $count } überfällig
 aztasks-status-not-saved = { $count } nicht gespeichert - erneut versuchen
-aztasks-status-saving = { $count } werden gespeichert...
-aztasks-status-reading = Wird gelesen...
+aztasks-status-saving = Speichere { $count }...
+aztasks-status-reading = Lese...
 aztasks-status-saved = Gespeichert
 aztasks-status-open = { $count } offen
 aztasks-todo-new-today = Neue Aufgabe für heute
@@ -144,7 +144,7 @@ aztasks-about-no-notifications = Benachrichtigungen: nicht auf diesem System ({ 
 aztasks-about-built = Gebaut mit azul. MIT-Lizenz.
 aztasks-import-dialog = Aufgaben aus einer iCalendar-Datei importieren
 aztasks-import-give-file = Die zu importierende iCalendar-Datei angeben oder über „Durchsuchen“ wählen.
-aztasks-import-reading = { $path } wird gelesen...
+aztasks-import-reading = Lese { $path }...
 aztasks-exported = { $count ->
     [one] 1 Aufgabe nach { $path } exportiert.
    *[other] { $count } Aufgaben nach { $path } exportiert.

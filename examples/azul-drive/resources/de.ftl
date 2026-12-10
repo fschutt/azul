@@ -226,8 +226,8 @@ azdrive-hid-items = { $count ->
         [one] Ein Element ist
        *[other] { $count } Elemente sind
     } ausgeblendet (Ansicht > Ausgeblendete Elemente zeigt sie).
-azdrive-opening = „{ $name }“ wird geöffnet…
-azdrive-opening-copy = Eine schreibgeschützte Kopie von „{ $name }“ wird geöffnet…
+azdrive-opening = Öffne „{ $name }“…
+azdrive-opening-copy = Öffne eine schreibgeschützte Kopie von „{ $name }“…
 azdrive-open-edit-kept = Die Änderungen an der geöffneten Kopie von „{ $name }“ wurden lokal unter { $path } gespeichert.
 azdrive-clipboard-cut = { $count ->
         [one] Ein Element ausgeschnitten
@@ -285,12 +285,12 @@ azdrive-drop-on-folder = Die Elemente auf einem Ordner eines Laufwerks ablegen.
 azdrive-upload-open-folder = Einen Ordner eines Laufwerks zum Hochladen öffnen.
 azdrive-cannot-upload = „{ $name }“ kann nicht hochgeladen werden:
 azdrive-moving-to-trash = { $count ->
-        [one] Ein Element wird
-       *[other] { $count } Elemente werden
-    } in den Papierkorbordner verschoben…
+        [one] Verschiebe ein Element
+       *[other] Verschiebe { $count } Elemente
+    } in den Papierkorbordner…
 azdrive-deleting = { $count ->
-        [one] Ein Element wird gelöscht…
-       *[other] { $count } Elemente werden gelöscht…
+        [one] Lösche ein Element…
+       *[other] Lösche { $count } Elemente…
     }
 azdrive-name-taken = In diesem Ordner gibt es schon ein Element namens „{ $name }“.
 azdrive-properties-select-drive = Ein Laufwerk wählen, um seine Eigenschaften zu sehen.
@@ -308,8 +308,8 @@ azdrive-email-opened = Eine neue Nachricht mit den Adressen der Elemente ist ge�
 azdrive-email-no-app = Das System hat keine E-Mail-App, die sich öffnen ließe.
 azdrive-zip-too-big = Die Auswahl ist zu groß, um im Speicher komprimiert zu werden (mehr als 256 MB).
 azdrive-compressing = { $count ->
-        [one] Ein Element wird komprimiert…
-       *[other] { $count } Elemente werden komprimiert…
+        [one] Komprimiere ein Element…
+       *[other] Komprimiere { $count } Elemente…
     }
 azdrive-unpinned = „{ $name }“ wurde vom Schnellzugriff gelöst.
 azdrive-pinned = „{ $name }“ ist an den Schnellzugriff angeheftet.
@@ -401,13 +401,13 @@ azdrive-location-move-title = Ausgewählte Elemente verschieben nach
 azdrive-location-copy-title = Ausgewählte Elemente kopieren nach
 azdrive-voucher-what = Ein Gutschein verlängert den bezahlten Zeitraum von „{ $name }“ um seine Monate (oder seinen Wert).
 azdrive-voucher-code = Der Code des Gutscheins
-azdrive-voucher-redeeming = Der Gutschein wird eingelöst…
+azdrive-voucher-redeeming = Löse den Gutschein ein…
 azdrive-voucher-redeem = Einlösen
 azdrive-voucher-title = Gutschein für „{ $name }“ einlösen
 azdrive-restore-what = Setzt „{ $name }“ auf diesen Zeitpunkt zurück: Seither geänderte oder gelöschte Dateien kommen zurück, neuere verschwinden. AzDrive bewahrt die letzten { $days } Tage auf.
 azdrive-restore-when = Wann („vor 2 Stunden“ oder eine UTC-Zeit: 2026-10-10 08:00)
 azdrive-restore-default-as-of = vor 1 Stunde
-azdrive-restore-restoring = Das Laufwerk wird wiederhergestellt…
+azdrive-restore-restoring = Stelle das Laufwerk wieder her…
 azdrive-restore-button = Wiederherstellen
 azdrive-restore-title = „{ $name }“ wiederherstellen auf den Stand von…
 azdrive-conflict-title = Dateien ersetzen oder überspringen
@@ -455,7 +455,7 @@ azdrive-props-key = Schlüssel (Key)
 azdrive-props-path-style = Pfad
 azdrive-props-virtual-host = virtueller Host
 azdrive-props-in-keyring = im Schlüsselbund des Systems (nie auf der Festplatte)
-azdrive-props-counting = Wird gezählt…
+azdrive-props-counting = Zähle…
 azdrive-props-size-bytes = { $size } ({ $bytes } Bytes)
 azdrive-props-files-folders = { $files ->
         [one] eine Datei
@@ -465,7 +465,7 @@ azdrive-props-files-folders = { $files ->
        *[other] { $folders } Ordner
     }
 azdrive-props-hidden = Versteckt
-azdrive-props-reading = Wird gelesen…
+azdrive-props-reading = Lese…
 azdrive-props-items = { $count ->
         [one] ein Element
        *[other] { $count } Elemente
@@ -575,11 +575,11 @@ azdrive-sync-status-mass-delete = Wartet auf Bestätigung: { $count ->
 azdrive-sync-status-read-only = Schreibgeschützt
 azdrive-sync-status-lockdown = Pausiert: Die Sperrung mit dem Wiederherstellungscode steht aus
 azdrive-sync-status-moving = Pausiert: Das Laufwerk zieht um; die Synchronisierung geht nach dem Umzug weiter
-azdrive-sync-status-syncing = Wird synchronisiert…
+azdrive-sync-status-syncing = Synchronisiere…
 azdrive-sync-status-syncing-files = { $count ->
-        [one] Eine Datei wird
-       *[other] { $count } Dateien werden
-    } synchronisiert ({ $size })
+        [one] Synchronisiere eine Datei
+       *[other] Synchronisiere { $count } Dateien
+    } ({ $size })
 azdrive-sync-status-conflicts = Wartet auf Entscheidung: { $count ->
         [one] ein Konflikt
        *[other] { $count } Konflikte
@@ -596,8 +596,8 @@ azdrive-sync-status-disk-full = Der Datenträger dieses Computers ist voll: { $c
        *[other] { $count } Dateien warten
     }
 azdrive-sync-state-cloud-only = Nur in der Cloud: wird beim Öffnen heruntergeladen
-azdrive-sync-state-downloading = Wird heruntergeladen
-azdrive-sync-state-uploading = Wird hochgeladen
+azdrive-sync-state-downloading = Herunterladen läuft
+azdrive-sync-state-uploading = Hochladen läuft
 azdrive-sync-state-on-device = Auf diesem Gerät
 azdrive-sync-state-on-device-encrypted = Auf diesem Gerät (verschlüsselt): wird beim Öffnen entschlüsselt
 azdrive-sync-state-pinned = Immer auf diesem Gerät behalten
@@ -777,8 +777,8 @@ azdrive-sync-pair-taken = { $folder } wird schon mit einem anderen Laufwerk sync
 azdrive-sync-pair-not-shown = Der Ordner muss im Startordner oder in einem als Laufwerk hinzugefügten Ordner liegen, damit AzDrive ihn anzeigen kann.
 azdrive-sync-stopped = Das Laufwerk wird nicht mehr synchronisiert; seine Dateien bleiben, wo sie sind.
 azdrive-sync-downloading-first = { $count ->
-        [one] Zuerst wird eine Datei vom Laufwerk heruntergeladen…
-       *[other] Zuerst werden { $count } Dateien vom Laufwerk heruntergeladen…
+        [one] Lade zuerst eine Datei vom Laufwerk herunter…
+       *[other] Lade zuerst { $count } Dateien vom Laufwerk herunter…
     }
 azdrive-sync-folder-not-shown = Der synchronisierte Ordner liegt in keinem Laufwerk, das dieses Fenster zeigt.
 azdrive-sync-open-failed = „{ $name }“ konnte nicht geöffnet werden:
@@ -854,11 +854,11 @@ azdrive-refine-size-gigantic = Riesig (> 4 GB)
 azdrive-refine-part-date = Änderungsdatum:
 azdrive-refine-part-kind = Art:
 azdrive-refine-part-size = Größe:
-azdrive-find-status-contents = Dateiinhalte werden durchsucht… { $n } gefunden
-azdrive-find-status-drive-names = Die Namen des Laufwerks werden durchsucht… { $n } gefunden
-azdrive-find-status-cached = Die letzte Auflistung wird durchsucht, dann die Cloud… { $n } gefunden
-azdrive-find-status-cloud = Namen in der Cloud werden durchsucht (langsamer)… { $n } gefunden
-azdrive-find-status-searching = Wird gesucht… { $n } gefunden
+azdrive-find-status-contents = Durchsuche Dateiinhalte… { $n } gefunden
+azdrive-find-status-drive-names = Durchsuche die Namen des Laufwerks… { $n } gefunden
+azdrive-find-status-cached = Durchsuche die letzte Auflistung, dann die Cloud… { $n } gefunden
+azdrive-find-status-cloud = Durchsuche Namen in der Cloud (langsamer)… { $n } gefunden
+azdrive-find-status-searching = Suche… { $n } gefunden
 azdrive-find-status-stopped = Die Suche wurde beendet: { $error }
 azdrive-find-none = Keine Elemente entsprechen der Suche.
 azdrive-find-status-found = { $count ->
@@ -873,11 +873,11 @@ azdrive-find-note-index-contents = Die Namen des Laufwerks kommen aus seinem Ind
 azdrive-find-note-index = Die Namen des Laufwerks kommen aus seinem Index auf diesem Computer; „Dieses Laufwerk indizieren“ (Registerkarte „Suche“) durchsucht auch die Inhalte seiner Dateien.
 azdrive-find-note-cloud-contents = Ein Cloud-Laufwerk wird über eine Auflistung aller Dateien unter diesem Ordner nach Namen durchsucht (langsamer als ein Ordner auf diesem Computer), die Dateiinhalte über seinen Suchindex.
 azdrive-find-note-cloud = Ein Cloud-Laufwerk wird über eine Auflistung aller Dateien unter diesem Ordner nach Namen durchsucht: langsamer als ein Ordner auf diesem Computer, und Dateiinhalte werden nicht durchsucht.
-azdrive-find-empty-searching = Wird gesucht…
+azdrive-find-empty-searching = Suche…
 azdrive-find-empty-cloud = Die Suche hat die Namen in diesem Ordner und allen Ordnern darunter angesehen; die Dateien eines Cloud-Laufwerks werden nicht gelesen.
 azdrive-find-empty-contents = Die Suche hat die Namen und die Inhalte der Dateien in diesem Ordner und allen Ordnern darunter angesehen.
 azdrive-find-empty-names = Die Suche hat die Namen in diesem Ordner und allen Ordnern darunter angesehen; „Dateiinhalte“ (Registerkarte „Suche“) liest auch die Dateien.
-azdrive-index-status-looking = Indizierung: Die Dateien werden angesehen…
+azdrive-index-status-looking = Indizierung: Sichte die Dateien…
 azdrive-index-status-reading = Indizierung: { $read } von { $total } { $count ->
         [one] Datei
        *[other] Dateien
@@ -890,7 +890,7 @@ azdrive-index-status-indexed = Indiziert: { $n } { $count ->
 azdrive-index-status-never = Noch nicht indiziert
 azdrive-sync-lookup-online-only = Verfügbar, wenn online
 azdrive-sync-lookup-on-device = Auf diesem Gerät verfügbar
-azdrive-sync-lookup-syncing = Wird synchronisiert
+azdrive-sync-lookup-syncing = Synchronisierung läuft
 azdrive-sync-lookup-problem = Synchronisierungsproblem
 azdrive-find-column-name = Name
 azdrive-find-column-folder = Ordner
@@ -917,7 +917,7 @@ azdrive-status-pins = { $count ->
         [one] ein angehefteter Ordner
        *[other] { $count } angeheftete Ordner
     }
-azdrive-status-loading = Wird geladen…
+azdrive-status-loading = Lade…
 azdrive-status-selected-of = { $n } von { $shown } ausgewählt
 azdrive-status-available = { $size } verfügbar
 azdrive-status-clipboard = { $count } in der Zwischenablage
@@ -928,7 +928,7 @@ azdrive-status-transfers-failed = { $count ->
 azdrive-audio-no-output = keine Audioausgabe
 azdrive-audio-cannot-play = Der Ton kann nicht abgespielt werden: { $why }
 azdrive-preview-select = Eine Datei für die Vorschau auswählen.
-azdrive-preview-loading = Die Vorschau von „{ $name }“ wird geladen…
+azdrive-preview-loading = Lade die Vorschau von „{ $name }“…
 azdrive-preview-mono = mono
 azdrive-preview-stereo = stereo
 azdrive-preview-channels = { $count } Kanäle
@@ -1059,7 +1059,7 @@ azdrive-side-pinned = { $count ->
         [one] Ein Ordner wurde
        *[other] { $count } Ordner wurden
     } an die Favoriten angeheftet.
-azdrive-side-state-busy = Wird synchronisiert
+azdrive-side-state-busy = Synchronisierung läuft
 azdrive-side-state-locked = Seine Schlüssel liegen im Schlüsselbund
 azdrive-side-state-connected = Verbunden
 azdrive-side-state-not-opened = Noch nicht geöffnet
@@ -1071,7 +1071,7 @@ azdrive-side-sources = Quellen
 
 ## Keyring, results of the file operations
 
-azdrive-keyring-reading = Die Schlüssel von „{ $name }“ werden aus dem Schlüsselbund gelesen…
+azdrive-keyring-reading = Lese die Schlüssel von „{ $name }“ aus dem Schlüsselbund…
 azdrive-keyring-not-found = Der Schlüsselbund hat keinen Eintrag dafür.
 azdrive-keyring-denied = Der Schlüsselbund hat abgelehnt.
 azdrive-keyring-unavailable = Auf diesem System ist kein Schlüsselbund verfügbar.
@@ -1084,7 +1084,7 @@ azdrive-keyring-not-forgotten = Ein Schlüssel des entfernten Laufwerks konnte n
 azdrive-keyring-forget-by-hand = Er bleibt dort, bis er in der Schlüsselbund-App des Systems entfernt wird.
 azdrive-forget-keys-kept = Die Schlüssel von „{ $name }“ und die dafür bezahlten Monate bleiben auf diesem Computer: Diese könnten der einzige Weg ins Laufwerk sein. Diese gehen erst, wenn sein Wiederherstellungscode geprüft und dem Token-Server bekannt ist, keine Schlüsseländerung offen ist und die bezahlten Monate auch im Laufwerk liegen. Das Laufwerk erneut hinzufügen, abschließen, was offen ist, den Code prüfen und das Laufwerk dann noch einmal entfernen. Wenn eine nie abgeschlossene Schlüsseländerung sie festhält, beendet nur eine neue Schlüsseländerung das: im Menü des Laufwerks „Ich wurde gehackt: neue Schlüssel“.
 azdrive-forget-busy-title = Laufwerk wird entfernt
-azdrive-forget-busy = „{ $name }“ wird von diesem Computer genommen: Schlüssel, Kopien, Indizes und Einstellungen.
+azdrive-forget-busy = Entferne „{ $name }“ von diesem Computer: Schlüssel, Kopien, Indizes und Einstellungen.
 azdrive-forget-failed = „{ $name }“ steht noch in der Liste: { $why }. Noch einmal entfernen, um den Rest zu versuchen.
 azdrive-forget-grant-kept = Ein anderes Laufwerk ist bei { $provider } angemeldet, deshalb blieb die Anmeldung dieses Laufwerks bestehen: Es kann dieselbe sein. Um sie zu beenden, die App unter den Apps mit Zugriff im eigenen { $provider }-Konto entfernen.
 azdrive-forget-grant-in-account = { $provider } kann eine Anmeldung nicht von hier aus beenden. Um die dieses Laufwerks zu beenden, die App unter den Apps mit Zugriff im eigenen Konto entfernen: { $page }
@@ -1140,8 +1140,8 @@ azdrive-rename-failed = „{ $name }“ konnte nicht umbenannt werden:
 azdrive-create-failed = „{ $name }“ konnte nicht erstellt werden:
 azdrive-undone = Rückgängig gemacht.
 azdrive-restoring-from-trash = { $count ->
-        [one] Ein Element wird zurückgelegt
-       *[other] { $count } Elemente werden zurückgelegt
+        [one] Lege ein Element zurück
+       *[other] Lege { $count } Elemente zurück
     }…
 azdrive-restored-from-trash = { $count ->
         [one] Ein Element wurde dorthin zurückgelegt, wo es war.
@@ -1218,7 +1218,7 @@ azdrive-health-not-registered = der Tokenserver hat den Wiederherstellungscode n
 azdrive-kit-not-active-yet = Das Notfall-Kit kommt, sobald der Tokenserver diesen Code hat (AzDrive registriert ihn und versucht es bei jedem Start erneut): Bis dahin kann der Code das Laufwerk weder sperren noch finden.
 azdrive-enc-key-refused = Der Tokenserver hat den Wiederherstellungscode von „{ $name }“ abgelehnt ({ $why }): Einen neuen Code erstellen (das Menü des Laufwerks: Ich wurde gehackt: neue Schlüssel) und sein Kit drucken.
 azdrive-invite-title = Ein Gerät hinzufügen
-azdrive-invite-making = Ein Beitrittscode wird erstellt…
+azdrive-invite-making = Erstelle einen Beitrittscode…
 azdrive-invite-what = Auf dem anderen Gerät: AzDrive > Laufwerk hinzufügen > Bezahltes Laufwerk abholen, dann diesen Beitrittscode für „{ $name }“ einfügen (oder QR-Code scannen bzw. Datei öffnen). Er enthält den Laufwerksschlüssel und funktioniert nur einmal: Nur an das eigene Gerät weitergeben, nie per E-Mail.
 azdrive-invite-save = In eine Datei speichern…
 azdrive-invite-file-name = AzDrive Beitrittscode.txt
@@ -1226,7 +1226,7 @@ azdrive-invite-not-made = Es wurde kein Beitrittscode erstellt: { $why }
 azdrive-invite-seal-damaged = Der Beitrittscode ist beschädigt: Einen neuen Code erstellen.
 azdrive-join-invite-left-title = Der Beitrittscode funktioniert noch
 azdrive-join-invite-left = „{ $name }“ wurde verbunden und der Schlüssel lokal gespeichert. Die Einladungsdatei ließ sich jedoch nicht vom Laufwerk löschen ({ $why }), sodass der Code weiterhin funktioniert. Wenn ihn jemand gesehen haben könnte, neue Schlüssel erstellen (Laufwerksmenü > Ich wurde gehackt: neue Schlüssel).
-azdrive-add-joining = Dem Laufwerk wird beigetreten…
+azdrive-add-joining = Trete dem Laufwerk bei…
 azdrive-add-not-joined = Dem Laufwerk wurde nicht beigetreten: { $why }
 azdrive-method-code-checked = Geprüft am { $on }
 azdrive-method-code-no-checks = keine weiteren Prüfungen
@@ -1246,7 +1246,7 @@ azdrive-methods-warning = Weniger als zwei Wege zurück: Mit nur einem führt se
 ## The emergency kit and the drills
 
 azdrive-kit-title = Azlin-Notfallkit
-azdrive-kit-generic-name = Ihr Azlin-Laufwerk
+azdrive-kit-generic-name = das Azlin-Laufwerk
 azdrive-kit-only-key = Dies ist der einzige Schlüssel zu Ihren Dateien. Azlin kann ihn nicht zurücksetzen: Ohne diesen Code und ohne Ihre Geräte kann niemand sie öffnen, auch Azlin nicht.
 azdrive-kit-keep-apart = Bewahren Sie ihn getrennt von Ihren Computern und Telefonen auf: in einer Schublade zu Hause, in einem Tresor oder auf einem USB-Stick an einem sicheren Ort. Geben Sie ihn nie auf einer Website ein und schicken Sie ihn nie jemandem.
 azdrive-kit-how-to-use = So verwenden Sie ihn in AzDrive: im Menü des Laufwerks „Mit dem Wiederherstellungscode entsperren“ auf einem Computer, auf dem das Laufwerk ist, oder „Mit dem Wiederherstellungscode sperren“, wenn Ihre Geräte verloren oder in fremden Händen sind.
@@ -1265,7 +1265,7 @@ azdrive-kit-print-failed = Es konnte nicht zum Drucken geöffnet werden: { $why 
 azdrive-kit-saved = { $name } gespeichert.
 azdrive-kit-not-saved = Es wurde nicht gespeichert.
 azdrive-kit-usb-title = Auf einem USB-Stick speichern
-azdrive-kit-writing = Wird nach { $folder } geschrieben…
+azdrive-kit-writing = Schreibe nach { $folder }…
 azdrive-kit-written = Es ist auf dem Stick: { $path }
 azdrive-kit-not-written = Es wurde nicht geschrieben: { $why }
 azdrive-drill-what = Eine kurze Prüfung, ob der Wiederherstellungscode von „{ $name }“ noch funktioniert: Tippen Sie ihn aus Ihrem Notfallkit ab (Groß- oder Kleinschreibung, mit oder ohne Bindestriche). Er wird auf diesem Computer geprüft und nirgends gespeichert.
@@ -1420,16 +1420,16 @@ azdrive-enc-reencrypt-how = Das Neuverschlüsseln schreibt jede Datei mit neuen 
 azdrive-enc-reencrypt-button = Alles neu verschlüsseln
 azdrive-enc-only-azlin = Nur ein Azlin-Laufwerk kann verschlüsselt werden.
 azdrive-enc-only-azlin-lockdown = Nur ein Azlin-Laufwerk kann gesperrt werden.
-azdrive-enc-rotating-title = Die Schlüssel des Laufwerks werden geändert
-azdrive-enc-rotating = Das Laufwerk wird gesperrt, dann werden sein neuer Schlüssel und sein Wiederherstellungscode erstellt…
-azdrive-enc-reencrypting = Die Dateien von „{ $name }“ werden im Hintergrund neu verschlüsselt.
-azdrive-enc-encrypting-title = Das Laufwerk wird verschlüsselt
-azdrive-enc-encrypting = Die Schlüssel des Laufwerks werden erstellt (der Schutz des Wiederherstellungscodes dauert ein paar Sekunden)…
+azdrive-enc-rotating-title = Ändere die Schlüssel des Laufwerks
+azdrive-enc-rotating = Sperre das Laufwerk, erstelle dann seinen neuen Schlüssel und seinen Wiederherstellungscode…
+azdrive-enc-reencrypting = Verschlüssele die Dateien von „{ $name }“ im Hintergrund neu.
+azdrive-enc-encrypting-title = Verschlüssele das Laufwerk
+azdrive-enc-encrypting = Erstelle die Schlüssel des Laufwerks (der Schutz des Wiederherstellungscodes dauert ein paar Sekunden)…
 azdrive-enc-groups-wrong = Die Gruppen { $groups } stimmen nicht alle mit dem Code überein. Nachsehen, was aufgeschrieben wurde: Die Einrichtung ist fertig, wenn sie stimmen.
-azdrive-enc-migrating-title = Die Dateien werden in die Verschlüsselung verschoben
-azdrive-enc-migrating = Die Dateien von „{ $name }“ werden verschlüsselt. Das lässt sich ausblenden: Es läuft im Hintergrund weiter und macht dort weiter, wo es aufgehört hat, falls AzDrive geschlossen wird.
-azdrive-enc-unlocking-title = Das Laufwerk wird entsperrt
-azdrive-enc-unlocking = Der Schlüssel des Laufwerks wird mit dem Wiederherstellungscode geöffnet…
+azdrive-enc-migrating-title = Verschiebe die Dateien in die Verschlüsselung
+azdrive-enc-migrating = Verschlüssele die Dateien von „{ $name }“. Das lässt sich ausblenden: Es läuft im Hintergrund weiter und macht dort weiter, wo es aufgehört hat, falls AzDrive geschlossen wird.
+azdrive-enc-unlocking-title = Entsperre das Laufwerk
+azdrive-enc-unlocking = Öffne den Schlüssel des Laufwerks mit dem Wiederherstellungscode…
 azdrive-enc-not-encrypted = Das Laufwerk wurde nicht verschlüsselt
 azdrive-enc-unlocked = „{ $name }“ ist auf diesem Computer entsperrt.
 azdrive-enc-not-unlocked = Das Laufwerk wurde nicht entsperrt
@@ -1470,11 +1470,11 @@ azdrive-enc-locked = Die Sperrung mit dem Wiederherstellungscode ist{ $until ->
        *[other] { " " }bis { $until }
     } ausstehend: Das Laufwerk nimmt keine Schreibvorgänge an, und ein Gerät des Besitzers kann sie noch abbrechen. Dann verliert jedes andere Gerät und jeder Schlüssel das Laufwerk, und dieser Computer behält es.
 azdrive-enc-not-locked = Das Laufwerk wurde nicht gesperrt
-azdrive-enc-checking-title = Der Wiederherstellungscode wird geprüft
-azdrive-enc-checking = Der Wiederherstellungsschlüssel des Laufwerks wird mit dem Code abgeglichen (ein paar Sekunden)…
+azdrive-enc-checking-title = Prüfe den Wiederherstellungscode
+azdrive-enc-checking = Gleiche den Wiederherstellungsschlüssel des Laufwerks mit dem Code ab (ein paar Sekunden)…
 azdrive-enc-lockdown-bad-code = Ungültiger Wiederherstellungscode (26 Zeichen in fünf Gruppen) oder der Tokenserver des Laufwerks fehlt.
-azdrive-enc-locking-title = Das Laufwerk wird gesperrt
-azdrive-enc-locking = Die Sperrung wird mit dem Wiederherstellungscode signiert…
+azdrive-enc-locking-title = Sperre das Laufwerk
+azdrive-enc-locking = Signiere die Sperrung mit dem Wiederherstellungscode…
 
 ## A user's own errors
 
@@ -1501,10 +1501,10 @@ azdrive-enc-token-server-takes-new = Der Tokenserver nimmt den neuen Code nur mi
 azdrive-enc-sheet-title-new = Der Wiederherstellungscode des neuen Laufwerks
 azdrive-enc-code-copied = Kopiert: Jetzt in den Passwort-Manager einfügen – die Zwischenablage wird in einer Minute geleert.
 azdrive-enc-cancel-title = Sperrung von „{ $name }“ abbrechen
-azdrive-enc-finishing-title = Die Verschlüsselung des Laufwerks wird abgeschlossen
-azdrive-enc-finishing = Neuer bestätigter Wiederherstellungscode wird erstellt (der frühere unbestätigte Code wird ungültig)…
-azdrive-enc-setting-up-title = Die Verschlüsselung des Laufwerks wird eingerichtet
-azdrive-enc-setting-up = Jede Datei des Laufwerks wird auf diesem Computer verschlüsselt, bevor sie ihn verlässt. Die Schlüssel des Laufwerks und sein Wiederherstellungscode werden erstellt (ein paar Sekunden)…
+azdrive-enc-finishing-title = Schließe die Verschlüsselung des Laufwerks ab
+azdrive-enc-finishing = Erstelle einen neuen bestätigten Wiederherstellungscode (der frühere unbestätigte Code wird ungültig)…
+azdrive-enc-setting-up-title = Richte die Verschlüsselung des Laufwerks ein
+azdrive-enc-setting-up = Jede Datei des Laufwerks wird auf diesem Computer verschlüsselt, bevor sie ihn verlässt. Erstelle die Schlüssel des Laufwerks und seinen Wiederherstellungscode (ein paar Sekunden)…
 azdrive-enc-new-drive-ready = „{ $name }“ ist bereit: auf diesem Computer verschlüsselt, sein Notfallkit eingerichtet.
 azdrive-enc-err-keeps-previous-code = der Tokenserver behält den bisherigen Wiederherstellungscode des Laufwerks: Er nimmt einen neuen nur mit der Signatur des aktuellen an (ihn unter „Ich wurde gehackt: neue Schlüssel“ eintippen)
 azdrive-enc-not-current-code = Das ist nicht der aktuelle Wiederherstellungscode; ältere rotierte Codes sind ungültig.
@@ -1514,8 +1514,8 @@ azdrive-enc-new-code-old-key = Der Wiederherstellungsschlüssel von „{ $name }
 azdrive-enc-new-code-wrap-moved = Der Wiederherstellungsschlüssel von „{ $name }“ wurde gleichzeitig geändert, daher wurde nichts überschrieben. Das Laufwerk erneut öffnen und noch einmal versuchen.
 azdrive-enc-new-code-failed = Ein neuer Wiederherstellungscode für „{ $name }“ wurde nicht erstellt: { $why }. Das Laufwerk ist verschlüsselt und die Dateien sind nicht betroffen; AzDrive erstellt den Code beim nächsten Öffnen des Laufwerks erneut.
 azdrive-enc-no-token-server-here = Der Tokenserver des Laufwerks ist hier nicht bekannt.
-azdrive-enc-cancelling-title = Die Sperrung wird abgebrochen
-azdrive-enc-cancelling = Der Abbruch wird mit dem Wiederherstellungscode signiert…
+azdrive-enc-cancelling-title = Breche die Sperrung ab
+azdrive-enc-cancelling = Signiere den Abbruch mit dem Wiederherstellungscode…
 
 ## Lockdowns, the metered network, paper
 
@@ -1605,14 +1605,14 @@ azdrive-usage-nearly-full = „{ $name }“: Das Laufwerk ist fast voll ({ $abou
        *[no] { $used } von { $quota } belegt, nach der Komprimierung gezählt
     }): Speicherplatz freigeben{ $bigger ->
         [none] .
-       *[other] oder auf { $bigger } umstellen (Verlängern, dann die Stufe wählen).
+       *[other] { " " }oder auf { $bigger } umstellen (Verlängern, dann die Stufe wählen).
     }
 azdrive-usage-full = „{ $name }“: Das Laufwerk ist voll ({ $about ->
         [yes] etwa { $used } von { $quota } belegt, nach der Komprimierung gezählt, auf diesem Computer geschätzt
        *[no] { $used } von { $quota } belegt, nach der Komprimierung gezählt
     }): Neue Dateien werden abgelehnt, bis Speicherplatz frei wird{ $bigger ->
         [none] .
-       *[other] oder das Laufwerk auf { $bigger } umgestellt ist (Verlängern, dann die Stufe wählen).
+       *[other] { " " }oder das Laufwerk auf { $bigger } umgestellt ist (Verlängern, dann die Stufe wählen).
     }
 
 ## Cash by post
@@ -1666,8 +1666,8 @@ azdrive-add-claim-code = Der Abholcode oder ein Beitrittscode von einem anderen 
 azdrive-add-claim-own-key = Jeder Computer, der das Laufwerk mit dem Code abholt, bekommt einen eigenen Schlüssel (höchstens drei, innerhalb von 30 Tagen nach der ersten Abholung); der Computer, der es gekauft hat, behält seinen.
 azdrive-add-storage-azdrive-azmail-every = Speicher für AzDrive, AzMail und jede Azlin-App, monatlich oder jährlich bezahlt. Der erste Monat ist kostenlos.
 azdrive-add-every-file-compressed-encrypted = Jede Datei wird auf diesem Computer komprimiert und verschlüsselt, bevor sie ihn verlässt, und eine Stufe zählt die gespeicherten Bytes: JPEG-Fotos brauchen etwa ein Fünftel weniger, PDF- und Office-Dokumente ein Fünftel bis zwei Fünftel weniger, Text oft viel weniger. AzDrive zeigt die eigene Ersparnis.
-azdrive-add-loading-storage-tiers = Die Speicherstufen werden geladen …
-azdrive-add-loading-payment-options = Die Zahlungsoptionen werden geladen …
+azdrive-add-loading-storage-tiers = Lade die Speicherstufen …
+azdrive-add-loading-payment-options = Lade die Zahlungsoptionen …
 azdrive-add-paying-happens-payment-page = Bezahlt wird auf der Zahlungsseite im Browser; dieses Fenster wartet nur auf das Laufwerk.
 azdrive-add-voucher-buys-new-drive = Ein Gutschein kauft ein neues Laufwerk: seine Monate oder seinen Wert der Stufe, die er nennt (sonst der hier gewählten).
 azdrive-add-no-payment-method-app = Für dieses Land wird keine Zahlungsart dieser App angeboten: Die Zahlungsseite öffnet sich im Browser.
@@ -1708,7 +1708,7 @@ azdrive-add-tiers-not-loaded = Die Speicherstufen sind noch nicht geladen.
 azdrive-add-payment-provider = Zahlungsanbieter
 azdrive-add-consent = Ich bitte Azlin, die Leistung jetzt zu beginnen. Wenn ich widerrufe, zahle ich für die bis dahin erbrachte Leistung.
 azdrive-add-consent-name = Zustimmung zur Bestellung
-azdrive-add-pay-confirming = Die Zahlung wird bestätigt.
+azdrive-add-pay-confirming = Bestätige die Zahlung.
 azdrive-add-pay-details-first = Zuerst die Zahlungsdaten eingeben.
 azdrive-add-sold-by = { $name } – verkauft von { $seller }
 azdrive-add-more-sources = { $count } weitere Quellen brauchen einen Build von AzDrive mit OpenDAL oder den Datenbanktreibern.
@@ -1719,7 +1719,7 @@ azdrive-add-signed-in = Bei { $provider } angemeldet. „Laufwerk hinzufügen“
 azdrive-add-sign-in-runs = Die Anmeldung läuft.
 azdrive-add-sign-in-again = Erneut bei { $provider } anmelden
 azdrive-add-sign-in-to = Bei { $provider } anmelden
-azdrive-add-testing = Die Verbindung wird getestet …
+azdrive-add-testing = Teste die Verbindung …
 azdrive-add-test-failed = Die Verbindung ist fehlgeschlagen: { $why }
 azdrive-add-test-runs = Der Verbindungstest läuft.
 azdrive-add-save-keys = Schlüssel speichern
@@ -1741,10 +1741,10 @@ azdrive-add-drive-ready = „{ $name }“ ist bereit: Es steht in der Navigation
 azdrive-add-no-token-server = Es ist kein Azlin-Tokenserver eingestellt: AzDrive mit --token-url starten, AZLIN_TOKEN_URL setzen oder einen in den Endpunkten der gemeinsamen Azlin-Konfiguration nennen.
 azdrive-add-choose-tier = Zuerst eine Stufe wählen.
 azdrive-add-give-name = Dem Laufwerk einen Namen geben.
-azdrive-add-creating-test-drive = Das Testlaufwerk wird erstellt…
+azdrive-add-creating-test-drive = Erstelle das Testlaufwerk…
 azdrive-add-choose-payment = Zuerst wählen, wie bezahlt wird.
-azdrive-add-picking-up = Das Laufwerk wird abgeholt…
-azdrive-add-preparing-payment = Die Zahlung wird vorbereitet…
+azdrive-add-picking-up = Hole das Laufwerk ab…
+azdrive-add-preparing-payment = Bereite die Zahlung vor…
 azdrive-add-pay-page-not-shown = Die Zahlungsseite ist hier noch nicht geladen.
 azdrive-add-no-server-or-tier = Tokenserver oder Tarifstufe fehlt
 azdrive-add-open-pay-page = Diese Zahlungsseite im Browser öffnen: { $page }
@@ -2538,7 +2538,7 @@ azdrive-pie-space-nearly-full = Das Laufwerk ist fast voll.
 azdrive-pie-space-full = Das Laufwerk ist voll.
 azdrive-pie-show-transfers = Übertragungen
 azdrive-sync-detail-up-to-date = Jede Datei des Laufwerks ist hier und in der Cloud gleich.
-azdrive-sync-detail-syncing = Die Änderungen dieses Computers werden hochgeladen.
+azdrive-sync-detail-syncing = Lade die Änderungen dieses Computers hoch.
 
 ## Location tabs (Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+1 to Ctrl+9, the tab overview)
 
@@ -2589,7 +2589,7 @@ azdrive-pick-cancel = Abbrechen
 azdrive-pick-name-needed = Einen Namen für die Datei eingeben.
 azdrive-pick-local-only = Eine Datei auf diesem Computer wählen.
 azdrive-pick-cloud-only = Eine Datei aus einem Cloud-Laufwerk wählen.
-azdrive-pick-fetching = Die Datei wird geholt...
+azdrive-pick-fetching = Hole die Datei...
 azdrive-pick-fetch-failed = Die Datei konnte nicht geholt werden.
 azdrive-pick-drive-closed = Das Laufwerk konnte nicht geöffnet werden.
 
@@ -2622,7 +2622,7 @@ azdrive-git-no-repository = Dieser Ordner liegt in keinem git-Repository, es gib
 azdrive-git-switcher-title = Branch wechseln
 azdrive-git-switcher-filter = Branches filtern
 azdrive-git-switcher-info = Das sind die Branches dieses Repositorys: zuerst der aktuelle, dann die mit den neuesten Commits. Zum Filtern tippen, mit den Pfeiltasten einen wählen und zum Wechseln die Eingabetaste drücken. AzDrive prüft vorher die nicht committeten Änderungen und wechselt nie über sie hinweg.
-azdrive-git-switcher-loading = Die Branches werden gelesen…
+azdrive-git-switcher-loading = Lese die Branches…
 azdrive-git-switcher-failed = Die Branches konnten nicht gelesen werden: { $detail }
 azdrive-git-switcher-none = Kein Branch passt zur Eingabe.
 azdrive-git-switcher-current = aktuell
