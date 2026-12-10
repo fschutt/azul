@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use azlin_merkle::{
-    leaf_hash, verify_consistency, ConsistencyProof, LeafIndex, MemStore, Tree, TreeError, TreeSize,
+    verify_consistency, ConsistencyProof, LeafIndex, MemStore, Tree, TreeError, TreeSize,
 };
 
 use crate::checkpoint::Checkpoint;
@@ -86,6 +86,9 @@ pub enum Alarm {
     },
     /// The consistency proof does not prove that the held checkpoint is a prefix of the new one.
     BadConsistency,
+    /// The checkpoint has another tree algorithm than the one held: the hash of a log is fixed for the life
+    /// of the log, so a log that changes it is split or replaced.
+    TreeAlgorithmChanged,
     /// `ingest` before any checkpoint was observed.
     NoCheckpoint,
     /// The log has more records than the monitor's index limit.
@@ -128,6 +131,9 @@ impl fmt::Display for Alarm {
                 write!(f, "the log shrank from {} to {} leaves", have.0, seen.0)
             }
             Alarm::BadConsistency => f.write_str("the consistency proof does not verify"),
+            Alarm::TreeAlgorithmChanged => {
+                f.write_str("the checkpoint has another tree algorithm than the log had")
+            }
             Alarm::NoCheckpoint => f.write_str("no checkpoint was observed yet"),
             Alarm::TooMany => f.write_str("the log has more records than the monitor's limit"),
             Alarm::RecordCount { want, have } => {
@@ -243,6 +249,9 @@ impl Monitor {
             });
             return Ok(Observed::First { size });
         };
+        if checkpoint.alg() != root.alg() {
+            return Err(Alarm::TreeAlgorithmChanged);
+        }
         if checkpoint.size() < have {
             return Err(Alarm::Shrunk {
                 have,
@@ -289,8 +298,9 @@ impl Monitor {
             });
         }
         // Authenticate the list first: only a list that hashes to the checkpoint's root can accuse the log.
-        let leaves = records.iter().map(|bytes| leaf_hash(bytes)).collect();
-        let root = Tree::new(MemStore::from_leaves(leaves))
+        let alg = seen.checkpoint.alg();
+        let leaves = records.iter().map(|bytes| alg.leaf_hash(bytes)).collect();
+        let root = Tree::with_alg(alg, MemStore::from_leaves(leaves))
             .and_then(|tree| tree.root())
             .map_err(Alarm::Tree)?;
         if root != seen.checkpoint.root() {

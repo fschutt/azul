@@ -1,8 +1,8 @@
 //! Where the leaf hashes live (planning/architecture.md 2.20; 1.4 rule 1: I/O is a parameter).
 //!
-//! The tree never touches a disk: it asks a [`LeafStore`]. Production passes a file of 32-byte hashes or a
-//! set of database rows (a later unit); tests pass [`MemStore`]. The trait has no `set` and no `truncate`:
-//! a log only grows, and the one way to change an old leaf is to hand the tree another store, which then
+//! The tree never touches a disk: it asks a [`LeafStore`]. Production passes a file of hashes (32 or 48
+//! bytes each, as the tree algorithm gives) or a set of database rows (a later unit); tests pass
+//! [`MemStore`]. The trait has no `set` and no `truncate`: a log only grows, and the one way to change an old leaf is to hand the tree another store, which then
 //! has another root (so a monitor that keeps the roots it has seen notices).
 
 use alloc::vec::Vec;

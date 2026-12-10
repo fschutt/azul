@@ -19,9 +19,15 @@
 //! the 64-byte signature (4,765 bytes for suite 3). The set signs under its own domain, so a cosignature
 //! is never a log signature.
 //!
+//! The type `0x04` is C2SP's, and C2SP witnesses cosign trees of algorithm 1 (SHA-256) only. A key of type
+//! `0x04` refuses the text of a checkpoint of another tree algorithm ([`SignError::NeedsStrongKey`]). The
+//! witnesses of a new log hold a strong key.
+//!
 //! Seam: the first callers are `witness::Witness::add_checkpoint` (every cosignature a witness makes) and
 //! `policy::Policy::check` (every cosignature a verifier reads); the Keychain- or HSM-backed cosigner of a
 //! production witness is a later unit.
+
+use azlin_merkle::TreeAlg;
 
 use crate::checkpoint::Checkpoint;
 use crate::names::{KeyHash, KeyName, SigKind};
@@ -50,6 +56,12 @@ pub trait Cosigner {
     /// The cosignature line for the checkpoint text `checkpoint_text` at `time` (the text of a checkpoint,
     /// with its final newline).
     fn cosign(&self, checkpoint_text: &str, time: UnixTime) -> Result<NoteSig, SignError>;
+    /// Whether the key cosigns with a signature set of a strong suite, both halves together. The witness of
+    /// a log of a tree algorithm other than 1 is such a key, because C2SP witnesses cosign SHA-256 trees
+    /// only. The default is `false`: an implementation that does not say it is refused for such a log.
+    fn is_strong(&self) -> bool {
+        false
+    }
 }
 
 impl Cosigner for MemoryKey {
@@ -63,8 +75,11 @@ impl Cosigner for MemoryKey {
 
     fn cosign(&self, checkpoint_text: &str, time: UnixTime) -> Result<NoteSig, SignError> {
         // Only a checkpoint text is signed under the cosignature domain.
-        if Checkpoint::parse_text(checkpoint_text).is_err() {
-            return Err(SignError::NotACheckpoint);
+        let checkpoint =
+            Checkpoint::parse_text(checkpoint_text).map_err(|_| SignError::NotACheckpoint)?;
+        // The type `0x04` is C2SP's, and C2SP witnesses cosign trees of algorithm 1 only.
+        if checkpoint.alg() != TreeAlg::Sha256 {
+            return Err(SignError::NeedsStrongKey);
         }
         let signature = self.sign_bytes(&cosignature_message(checkpoint_text, time));
         let mut payload = Vec::with_capacity(8 + signature.len());
@@ -104,5 +119,9 @@ impl Cosigner for StrongKey {
             payload,
         )
         .map_err(|_| SignError::Refused)
+    }
+
+    fn is_strong(&self) -> bool {
+        true
     }
 }

@@ -25,6 +25,13 @@
 //!    evidence of a split log, T17), and otherwise the consistency proof from the stored root to the new root
 //!    verifies; for `old = 0` it is empty (`BadProof`, 422, T18, T19).
 //!
+//! The tree algorithm of a log is fixed for its life. The first checkpoint a witness cosigns for a log fixes
+//! it, and a later checkpoint of another algorithm is refused (`TreeAlgorithmChanged`, 422). A checkpoint of
+//! a tree algorithm other than 1 is cosigned only when the log key and the witness's own key are both
+//! strong keys (`NeedsStrongKey`, 403): a C2SP witness cosigns SHA-256 trees only, and our witnesses of
+//! the SHA-384 trees sign with both halves of a strong suite. A hash of a proof line has the width of the
+//! algorithm (32 or 48 bytes), and the proof is checked against the roots, which name the algorithm.
+//!
 //! The witness refuses whatever is not provably an extension of what it holds, so it never cosigns two
 //! checkpoints that are inconsistent with each other (`tlog-checkpoint`: "A log or cosigner MUST NOT sign any
 //! checkpoint which is inconsistent with any checkpoint it previously signed"). Only then does it update its
@@ -40,10 +47,10 @@
 
 use std::fmt;
 
-use azlin_merkle::{empty_root, verify_consistency, ConsistencyProof, Hash, TreeSize};
+use azlin_merkle::{empty_root, verify_consistency, ConsistencyProof, Hash, TreeAlg, TreeSize};
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
-use crate::codec::{b64_encode, b64_hash, parse_decimal, NumberError};
+use crate::codec::{b64_encode, b64_hash, parse_decimal, NumberError, MAX_HASH_B64};
 use crate::cosign::Cosigner;
 use crate::names::{KeyName, Origin};
 use crate::note::{max_note_bytes, Known, Note, NoteError, NoteSig, SignError};
@@ -57,10 +64,10 @@ pub const MAX_PROOF_LINES: usize = 63;
 /// The most logs a witness is configured with (architecture 1.4 rule 4).
 pub const MAX_ORIGINS: usize = 64;
 
-/// The longest request in bytes: `old ` and 20 digits, 63 proof lines of 44 characters, the blank line, a
-/// note.
+/// The longest request in bytes: `old ` and 20 digits, 63 proof lines of the longest hash in base64 (64
+/// characters for the 48 bytes of SHA-384) and the newline, the blank line, a note.
 pub fn max_request_bytes() -> usize {
-    4 + 20 + 1 + MAX_PROOF_LINES * 45 + 1 + max_note_bytes()
+    4 + 20 + 1 + MAX_PROOF_LINES * (MAX_HASH_B64 + 1) + 1 + max_note_bytes()
 }
 
 /// Why a request is malformed. Never a string.
@@ -76,7 +83,7 @@ pub enum RequestError {
     NoOldLine,
     /// The old size is no valid decimal.
     Old(NumberError),
-    /// A proof line is not the canonical base64 of 32 bytes.
+    /// A proof line is not the canonical base64 of a tree hash (32 bytes for SHA-256, 48 for SHA-384).
     ProofLine,
     /// The request ends before the empty line that follows the proof.
     NoBlankLine,
@@ -94,7 +101,7 @@ impl fmt::Display for RequestError {
                 f.write_str("the request does not start with an old size line")
             }
             RequestError::Old(error) => write!(f, "the old size is refused: {error}"),
-            RequestError::ProofLine => f.write_str("a proof line is not the base64 of 32 bytes"),
+            RequestError::ProofLine => f.write_str("a proof line is not the base64 of a tree hash"),
             RequestError::NoBlankLine => f.write_str("no empty line after the proof"),
             RequestError::Note(error) => write!(f, "the checkpoint is no signed note: {error}"),
         }
@@ -215,6 +222,12 @@ pub enum WitnessRefusal {
     /// The checkpoint has the size the witness holds and another root: the log signed two checkpoints of one
     /// size (422). Evidence of misbehaviour: the witness cosigns nothing.
     Fork,
+    /// The checkpoint is of a tree algorithm other than 1, and the log key or the witness's own key is not a
+    /// strong key with both signature halves (403).
+    NeedsStrongKey,
+    /// The checkpoint has another tree algorithm than the one this witness cosigned for the log before (422).
+    /// The hash of a log is fixed for its life.
+    TreeAlgorithmChanged,
     /// The witness's own key failed to sign.
     Sign(SignError),
 }
@@ -231,6 +244,12 @@ impl fmt::Display for WitnessRefusal {
             WitnessRefusal::Conflict { have } => write!(f, "the witness holds size {}", have.0),
             WitnessRefusal::BadProof => f.write_str("the consistency proof does not verify"),
             WitnessRefusal::Fork => f.write_str("two checkpoints of one size with two roots"),
+            WitnessRefusal::NeedsStrongKey => f.write_str(
+                "a checkpoint of this tree algorithm needs a strong log key and a strong witness key",
+            ),
+            WitnessRefusal::TreeAlgorithmChanged => {
+                f.write_str("the checkpoint has another tree algorithm than the log had")
+            }
             WitnessRefusal::Sign(error) => write!(f, "the witness could not sign: {error}"),
         }
     }
@@ -276,6 +295,8 @@ impl std::error::Error for WitnessError {}
 struct Held {
     origin: Origin,
     key: Known,
+    /// The tree algorithm of the log, fixed by the first checkpoint this witness cosigned; `None` before.
+    alg: Option<TreeAlg>,
     size: TreeSize,
     root: Hash,
 }
@@ -320,6 +341,7 @@ impl Witness {
             held.push(Held {
                 origin: log.origin,
                 key,
+                alg: None,
                 size: TreeSize(0),
                 root: empty_root(),
             });
@@ -364,13 +386,26 @@ impl Witness {
         if held.key.check(note.text(), line).is_none() {
             return Err(WitnessRefusal::BadLogSignature);
         }
+        let alg = checkpoint.alg();
+        if held.alg.is_some_and(|fixed| fixed != alg) {
+            return Err(WitnessRefusal::TreeAlgorithmChanged);
+        }
+        if alg != TreeAlg::Sha256 && !(held.key.is_strong() && self.cosigner.is_strong()) {
+            return Err(WitnessRefusal::NeedsStrongKey);
+        }
+        // Until the first cosignature the witness holds the empty tree of the algorithm of the log.
+        let held_root = if held.alg.is_some() {
+            held.root
+        } else {
+            alg.empty_root()
+        };
         if req.old() > checkpoint.size() {
             return Err(WitnessRefusal::Shrunk);
         }
         if req.old() != held.size {
             return Err(WitnessRefusal::Conflict { have: held.size });
         }
-        if checkpoint.size() == held.size && checkpoint.root() != held.root {
+        if checkpoint.size() == held.size && checkpoint.root() != held_root {
             return Err(WitnessRefusal::Fork);
         }
         let proof = ConsistencyProof {
@@ -378,12 +413,13 @@ impl Witness {
             new: checkpoint.size(),
             path: req.proof().to_vec(),
         };
-        verify_consistency(&proof, &held.root, &checkpoint.root())
+        verify_consistency(&proof, &held_root, &checkpoint.root())
             .map_err(|_| WitnessRefusal::BadProof)?;
         let cosignature = self
             .cosigner
             .cosign(note.text(), now)
             .map_err(WitnessRefusal::Sign)?;
+        held.alg = Some(alg);
         held.size = checkpoint.size();
         held.root = checkpoint.root();
         Ok(cosignature)

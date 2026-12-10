@@ -7,6 +7,8 @@
 //! - `notes`: T1-T7. `cosign`: T8-T10. `policy`: T11-T15. `witness`: T16-T20. `records`: T21-T25.
 //! - `bundles`: T26-T29. `monitor`: T30-T32. `props`: T33. `limits`: T34, T35. `hygiene`: the crate's rules.
 //! - `strong`: S1-S12, the strong note types of CRYPTO-38 (signature sets of `azul-crypto`).
+//! - `trees`: N1-N9, the tree algorithms of a log: the SHA-384 tree of a new log, its checkpoint line, the two
+//!   signature halves, our own witnesses, the widths of the hashes and the digests of the records.
 
 #![allow(
     clippy::needless_range_loop,
@@ -26,4 +28,5 @@ mod policy;
 mod props;
 mod records;
 mod strong;
+mod trees;
 mod witness;

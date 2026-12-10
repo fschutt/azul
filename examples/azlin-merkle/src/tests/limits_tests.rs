@@ -112,7 +112,7 @@ fn m8_limits_before_work() {
     let mut full = Tree::claiming(store, MAX_LEAVES.0);
     assert_eq!(full.append(b"one more"), Err(TreeError::TooManyLeaves));
     assert_eq!(
-        full.append_hash(Hash([0; 32])),
+        full.append_hash(Hash::from([0; 32])),
         Err(TreeError::TooManyLeaves)
     );
     assert_eq!(full.size(), MAX_LEAVES);
@@ -120,7 +120,7 @@ fn m8_limits_before_work() {
 
 #[test]
 fn m8_a_proof_longer_than_any_tree_needs_is_refused_before_the_first_hash() {
-    let h = Hash([7; 32]);
+    let h = Hash::from([7; 32]);
     // Too long is checked first: even a size or an index that is nonsense on its own gets TooLong, and the
     // refusal does not depend on the length (it is the length that is refused, not a walk over it).
     for len in [MAX_PROOF_HASHES + 1, MAX_PROOF_HASHES + 2, 1_000, 10_000] {

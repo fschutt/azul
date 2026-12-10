@@ -10,7 +10,7 @@ use crate::{
 };
 
 fn sha256(parts: &[&[u8]]) -> Hash {
-    Hash(sha256_parts(parts))
+    Hash::from(sha256_parts(parts))
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn m2_a_leaf_is_not_a_node() {
     samples.push(vec![0u8; 64]);
     samples.push(vec![0xff; 100]);
     for _ in 0..50 {
-        samples.push(rng.hash().0.to_vec());
+        samples.push(rng.hash().as_bytes().to_vec());
     }
     for sample in &samples {
         // The 0x00 prefix is there, and plain SHA-256 of the data is not the leaf hash.
@@ -48,8 +48,8 @@ fn m2_a_leaf_is_not_a_node() {
     }
     for _ in 0..100 {
         let (left, right) = (rng.hash(), rng.hash());
-        let mut joined = left.0.to_vec();
-        joined.extend_from_slice(&right.0);
+        let mut joined = left.as_bytes().to_vec();
+        joined.extend_from_slice(right.as_bytes());
         // A leaf over the 64 bytes of a node's two children is not that node.
         assert_ne!(leaf_hash(&joined), node_hash(&left, &right));
         // The second-preimage attempt: the node's whole 65-byte input, offered as a leaf.
@@ -59,7 +59,7 @@ fn m2_a_leaf_is_not_a_node() {
         // And the node is what the RFC says, in the order given.
         assert_eq!(
             node_hash(&left, &right),
-            sha256(&[&[0x01], &left.0, &right.0])
+            sha256(&[&[0x01], left.as_bytes(), right.as_bytes()])
         );
         assert_eq!(node_hash(&left, &right), reference::node(&left, &right));
         assert_ne!(node_hash(&left, &right), node_hash(&right, &left));
@@ -192,12 +192,12 @@ fn m14_hash_debug_and_display_are_hex_and_no_secret_exists() {
     for (i, byte) in bytes.iter_mut().enumerate() {
         *byte = i as u8;
     }
-    let hash = Hash(bytes);
+    let hash = Hash::from(bytes);
     let expected = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
     assert_eq!(format!("{hash:?}"), expected);
     assert_eq!(format!("{hash}"), expected);
-    assert_eq!(format!("{:?}", Hash([0xab; 32])), "ab".repeat(32));
-    assert_eq!(format!("{}", Hash([0; 32])), "0".repeat(64));
+    assert_eq!(format!("{:?}", Hash::from([0xab; 32])), "ab".repeat(32));
+    assert_eq!(format!("{}", Hash::from([0; 32])), "0".repeat(64));
     let mut rng = Rng::new(14);
     for _ in 0..100 {
         let shown = format!("{:?}", rng.hash());

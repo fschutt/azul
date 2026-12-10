@@ -9,7 +9,7 @@ use azlin_tlog::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-use crate::common::{key, log_key, t, witness_key};
+use crate::common::{flip_hash, key, log_key, t, witness_key};
 
 fn log_vkey() -> LogKey {
     LogKey {
@@ -236,7 +236,7 @@ fn t17_a_witness_refuses_a_fork() {
     // the same log key signed a second checkpoint of size 9 with another root: asked with old = 9, it is a
     // fork (an empty proof, a made-up proof: the fork is seen before the proof)
     let fork_note = cp_note(&b, 9);
-    for proof in [vec![], vec![Hash([1; 32])]] {
+    for proof in [vec![], vec![Hash::from([1; 32])]] {
         let req = AddRequest::new(TreeSize(9), proof, fork_note.clone()).unwrap();
         assert_eq!(w.add_checkpoint(&req, t(3)), Err(WitnessRefusal::Fork));
     }
@@ -308,7 +308,7 @@ fn t18_a_witness_refuses_a_bad_proof() {
     for i in 0..good.len() {
         for (byte, bit) in [(0usize, 0u8), (13, 5), (31, 7)] {
             let mut path = good.clone();
-            path[i].0[byte] ^= 1 << bit;
+            path[i] = flip_hash(&path[i], byte, 1 << bit);
             assert_eq!(
                 ask(&mut w, path),
                 Err(WitnessRefusal::BadProof),
@@ -349,7 +349,7 @@ fn t18_a_witness_refuses_a_bad_proof() {
     }
     assert_eq!(ask(&mut w, vec![]), Err(WitnessRefusal::BadProof));
     let mut longer = good.clone();
-    longer.push(Hash([7; 32]));
+    longer.push(Hash::from([7; 32]));
     assert_eq!(ask(&mut w, longer), Err(WitnessRefusal::BadProof));
     let mut longer = good.clone();
     longer.insert(0, good[0]);
@@ -384,7 +384,7 @@ fn t19_the_first_checkpoint_needs_no_proof() {
     // old = 0 with a proof, however plausible, is refused
     let mut fresh = new_witness();
     for path in [
-        vec![Hash([1; 32])],
+        vec![Hash::from([1; 32])],
         proof(&tree, 5, 9),
         proof(&tree, 1, 9),
         vec![tree.root_at(TreeSize(9)).unwrap()],
@@ -409,7 +409,7 @@ fn t19_the_first_checkpoint_needs_no_proof() {
     assert_eq!(head(&fresh), (TreeSize(0), empty_root()));
     assert_eq!(
         fresh.add_checkpoint(
-            &AddRequest::new(TreeSize(0), vec![Hash([2; 32])], cp_note(&empty, 0)).unwrap(),
+            &AddRequest::new(TreeSize(0), vec![Hash::from([2; 32])], cp_note(&empty, 0)).unwrap(),
             t(2)
         ),
         Err(WitnessRefusal::BadProof),
@@ -432,7 +432,7 @@ fn t20_the_add_request_wire_form_is_strict() {
     // the wire form of c2sp.org/tlog-witness, built here
     let mut want = String::from("old 5\n");
     for hash in proof(&tree, 5, 9) {
-        want.push_str(&STANDARD.encode(hash.0));
+        want.push_str(&STANDARD.encode(hash.as_bytes()));
         want.push('\n');
     }
     want.push('\n');
@@ -596,12 +596,17 @@ fn t20_the_add_request_wire_form_is_strict() {
     let note = cp_note(&tree, 9);
     assert!(AddRequest::new(
         TreeSize(5),
-        vec![Hash([1; 32]); MAX_PROOF_LINES],
+        vec![Hash::from([1; 32]); MAX_PROOF_LINES],
         note.clone()
     )
     .is_ok());
     assert_eq!(
-        AddRequest::new(TreeSize(5), vec![Hash([1; 32]); MAX_PROOF_LINES + 1], note).err(),
+        AddRequest::new(
+            TreeSize(5),
+            vec![Hash::from([1; 32]); MAX_PROOF_LINES + 1],
+            note
+        )
+        .err(),
         Some(RequestError::TooMany)
     );
 }

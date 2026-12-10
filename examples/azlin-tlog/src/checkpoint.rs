@@ -4,7 +4,7 @@
 //! The note text of a checkpoint is `<origin>\n<tree size>\n<base64 root>\n` and then zero or more extension
 //! lines, each non-empty (C2SP: "at least three non-empty lines"; "extension lines, if any, MUST be
 //! non-empty"). The tree size is an ASCII decimal without leading zeros; the root is the canonical base64
-//! of the 32-byte RFC 9162 root; a tree of size zero has the root of the empty tree (C2SP `tlog-witness`).
+//! of the root of the tree; a tree of size zero has the root of the empty tree (C2SP `tlog-witness`).
 //! This crate limits the extensions (the spec does not): at most [`MAX_EXTENSIONS`] lines of at most
 //! [`MAX_EXTENSION_BYTES`] bytes and without a control character (T7), and the tree size: a checkpoint never
 //! names more than [`MAX_LEAVES`] leaves (2^32, the limit of `azlin-merkle`'s tree, where the proofs have at
@@ -12,16 +12,39 @@
 //! the text with an Ed25519 signature of type `0x01` or a signature set of a strong type
 //! ([`sign_checkpoint`]); a witness cosigns the same text.
 //!
+//! # The tree algorithm
+//!
+//! The root has the width of the tree algorithm of the log (`azlin_merkle::TreeAlg`): 32 bytes for algorithm 1
+//! (SHA-256, RFC 9162) and 48 bytes for algorithm 2 (SHA-384). The text of a log of algorithm 1 is the text
+//! of C2SP, byte for byte, and carries no mark. The text of every other log starts its extension lines
+//! with the reserved line `azlin-tree-alg <id>` (the id in ASCII decimal, for example `azlin-tree-alg 2`).
+//! The line is inside the signed text, so a relay cannot add it, strip it or change it. The rules:
+//!
+//! - algorithm 1 has no line. A line that names algorithm 1 is refused ([`CheckpointError::TreeAlgorithmNotCanonical`]),
+//!   so a text has one reading;
+//! - an id that this build does not know is refused ([`CheckpointError::UnknownTreeAlgorithm`]). Nothing
+//!   guesses the algorithm from the width of the root;
+//! - the root must have the width of the algorithm ([`CheckpointError::RootLength`]);
+//! - the reserved line is never one of the extension lines of the log ([`Checkpoint::extensions`] does not
+//!   list it, and [`Checkpoint::new`] refuses an extension that starts like it).
+//!
+//! The hash of a log is fixed for the life of the log. A witness and a monitor refuse a checkpoint whose
+//! algorithm differs from the one they hold for the log.
+//!
 //! Seam: first callers are `log::Log::checkpoint` (S45-INT-1: AzCtl signs after each release),
 //! `policy::Policy::check` and `bundle::verify_bundle` (S45-INT-2, S45-INT-3).
 
 use std::fmt;
 
-use azlin_merkle::{empty_root, Hash, TreeSize, MAX_LEAVES};
+use azlin_merkle::{Hash, TreeAlg, TreeSize, UnknownTreeAlg, MAX_LEAVES};
 
 use crate::codec::{b64_decode, b64_encode, parse_decimal, NumberError};
 use crate::names::{NameError, Origin};
-use crate::note::{Note, NoteError, NoteSig, NoteSigner, MAX_TEXT_BYTES};
+use crate::note::{Note, NoteError, NoteSig, NoteSigner, SignError, MAX_TEXT_BYTES};
+
+/// The reserved start of the line that names the tree algorithm of a log whose algorithm is not 1. The id
+/// follows in ASCII decimal.
+const TREE_ALG_PREFIX: &str = "azlin-tree-alg ";
 
 /// The most extension lines of a checkpoint.
 pub const MAX_EXTENSIONS: usize = 8;
@@ -46,8 +69,20 @@ pub enum CheckpointError {
     TooManyLeaves,
     /// The root line is not canonical base64.
     RootNotBase64,
-    /// The root decodes to a length other than 32 bytes.
+    /// The root decodes to a length other than the width of the tree algorithm (32 bytes for algorithm 1, 48
+    /// for algorithm 2).
     RootLength,
+    /// The number of the `azlin-tree-alg` line is no valid decimal.
+    TreeAlgorithm(NumberError),
+    /// The `azlin-tree-alg` line names a tree algorithm that this build does not know. The id is given as
+    /// the text had it.
+    UnknownTreeAlgorithm(u64),
+    /// The `azlin-tree-alg` line names algorithm 1, which has no line (the text of algorithm 1 is the C2SP
+    /// text).
+    TreeAlgorithmNotCanonical,
+    /// An extension line starts with the reserved `azlin-tree-alg ` (the line is allowed once, first, for an
+    /// algorithm other than 1, and it is no extension of the log).
+    ReservedExtension,
     /// A tree of size zero must carry the root of the empty tree.
     EmptyTreeRoot,
     /// An extension line is empty.
@@ -74,7 +109,21 @@ impl fmt::Display for CheckpointError {
             CheckpointError::Size(error) => write!(f, "the tree size is refused: {error}"),
             CheckpointError::TooManyLeaves => f.write_str("the tree size is above 2^32 leaves"),
             CheckpointError::RootNotBase64 => f.write_str("the root is not canonical base64"),
-            CheckpointError::RootLength => f.write_str("the root is not 32 bytes"),
+            CheckpointError::RootLength => {
+                f.write_str("the root does not have the width of the tree algorithm")
+            }
+            CheckpointError::TreeAlgorithm(error) => {
+                write!(f, "the tree algorithm line is refused: {error}")
+            }
+            CheckpointError::UnknownTreeAlgorithm(id) => {
+                write!(f, "the tree algorithm {id} is not known to this build")
+            }
+            CheckpointError::TreeAlgorithmNotCanonical => {
+                f.write_str("the tree algorithm line names algorithm 1, which has no line")
+            }
+            CheckpointError::ReservedExtension => {
+                f.write_str("an extension line starts with the reserved tree algorithm text")
+            }
             CheckpointError::EmptyTreeRoot => {
                 f.write_str("a tree of size zero has the root of the empty tree")
             }
@@ -97,6 +146,7 @@ impl std::error::Error for CheckpointError {
         match self {
             CheckpointError::BadOrigin(error) => Some(error),
             CheckpointError::Size(error) => Some(error),
+            CheckpointError::TreeAlgorithm(error) => Some(error),
             _ => None,
         }
     }
@@ -116,7 +166,8 @@ pub struct Checkpoint {
 
 impl Checkpoint {
     /// A checkpoint; the extension lines are checked as the module documentation says, the size is at most
-    /// [`MAX_LEAVES`], and a tree of size zero must have the root of the empty tree.
+    /// [`MAX_LEAVES`], and a tree of size zero must have the root of the empty tree of the root's algorithm.
+    /// The tree algorithm is the algorithm of `root`.
     pub fn new(
         origin: Origin,
         size: TreeSize,
@@ -136,11 +187,14 @@ impl Checkpoint {
             if line.bytes().any(|b| b < 0x20) {
                 return Err(CheckpointError::ExtensionControl);
             }
+            if line.starts_with(TREE_ALG_PREFIX) {
+                return Err(CheckpointError::ReservedExtension);
+            }
         }
         if size.0 > MAX_LEAVES.0 {
             return Err(CheckpointError::TooManyLeaves);
         }
-        if size.0 == 0 && root != empty_root() {
+        if size.0 == 0 && root != root.alg().empty_root() {
             return Err(CheckpointError::EmptyTreeRoot);
         }
         Ok(Checkpoint {
@@ -166,12 +220,18 @@ impl Checkpoint {
         self.root
     }
 
+    /// The tree algorithm of the log: the algorithm of the root.
+    pub fn alg(&self) -> TreeAlg {
+        self.root.alg()
+    }
+
     /// The extension lines, in order.
     pub fn extensions(&self) -> &[String] {
         &self.extensions
     }
 
-    /// The note text: `<origin>\n<size>\n<base64 root>\n` and one line per extension, each with its newline.
+    /// The note text: `<origin>\n<size>\n<base64 root>\n`, the line `azlin-tree-alg <id>` when the algorithm is
+    /// not 1, and one line per extension, each with its newline.
     pub fn text(&self) -> String {
         let mut text = format!(
             "{}\n{}\n{}\n",
@@ -179,6 +239,11 @@ impl Checkpoint {
             self.size.0,
             b64_encode(self.root.as_bytes())
         );
+        if self.alg() != TreeAlg::Sha256 {
+            text.push_str(TREE_ALG_PREFIX);
+            text.push_str(&self.alg().id().to_string());
+            text.push('\n');
+        }
         for line in &self.extensions {
             text.push_str(line);
             text.push('\n');
@@ -194,7 +259,7 @@ impl Checkpoint {
         let body = text
             .strip_suffix('\n')
             .ok_or(CheckpointError::NoFinalNewline)?;
-        let mut lines = body.split('\n');
+        let mut lines = body.split('\n').peekable();
         let (Some(origin), Some(size), Some(root)) = (lines.next(), lines.next(), lines.next())
         else {
             return Err(CheckpointError::TooFewLines);
@@ -202,7 +267,24 @@ impl Checkpoint {
         let origin = Origin::new(origin).map_err(CheckpointError::BadOrigin)?;
         let size = parse_decimal(size).map_err(CheckpointError::Size)?;
         let root = b64_decode(root).ok_or(CheckpointError::RootNotBase64)?;
-        let root: [u8; 32] = root.try_into().map_err(|_| CheckpointError::RootLength)?;
+        // The algorithm is named before the root is read: the width of the root never decides it.
+        let alg = match lines.next_if(|line| line.starts_with(TREE_ALG_PREFIX)) {
+            Some(line) => {
+                let number = line
+                    .strip_prefix(TREE_ALG_PREFIX)
+                    .ok_or(CheckpointError::TreeAlgorithm(NumberError::NotDecimal))?;
+                let id = parse_decimal(number).map_err(CheckpointError::TreeAlgorithm)?;
+                match TreeAlg::from_id(id) {
+                    Ok(TreeAlg::Sha256) => return Err(CheckpointError::TreeAlgorithmNotCanonical),
+                    Ok(alg) => alg,
+                    Err(UnknownTreeAlg(id)) => {
+                        return Err(CheckpointError::UnknownTreeAlgorithm(id))
+                    }
+                }
+            }
+            None => TreeAlg::Sha256,
+        };
+        let root = Hash::new(alg, &root).map_err(|_| CheckpointError::RootLength)?;
         let mut extensions = Vec::new();
         for line in lines {
             if extensions.len() == MAX_EXTENSIONS {
@@ -210,7 +292,7 @@ impl Checkpoint {
             }
             extensions.push(line.to_string());
         }
-        Checkpoint::new(origin, TreeSize(size), Hash(root), extensions)
+        Checkpoint::new(origin, TreeSize(size), root, extensions)
     }
 }
 
@@ -218,9 +300,16 @@ impl Checkpoint {
 /// the checkpoint text (T1, T4). The
 /// result is a note with the log's signature only; witnesses add theirs ([`Note::with_sig`]).
 ///
+/// A checkpoint of a tree algorithm other than 1 is signed by a strong key only, which signs with both
+/// halves of its suite. A signer that is not strong is refused with [`SignError::NeedsStrongKey`], so a
+/// log of algorithm 2 never has a signature that one half could carry.
+///
 /// Seam: first caller is `log::Log::checkpoint` for AzCtl's release flow (S45-INT-1), which holds the log
 /// key in the Keychain behind Touch ID.
 pub fn sign_checkpoint(cp: &Checkpoint, signer: &dyn NoteSigner) -> Result<Note, NoteError> {
+    if cp.alg() != TreeAlg::Sha256 && !signer.is_strong() {
+        return Err(NoteError::Sign(SignError::NeedsStrongKey));
+    }
     let text = cp.text();
     let signature = signer.sign_text(text.as_bytes()).map_err(NoteError::Sign)?;
     let sig = NoteSig::new(signer.name().clone(), signer.key_hash(), signature)?;

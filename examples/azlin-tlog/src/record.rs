@@ -14,25 +14,31 @@
 //! version=<[0-9A-Za-z.+_-]{1,64}>
 //! channel=release
 //! arch=<x86_64|arm64|any>
-//! digest=sha256:<64 lower-case hex digits>
+//! digest=<sha256:<64 lower-case hex digits>|sha384:<96 lower-case hex digits>>
 //! signer=<16 lower-case hex digits>
 //! security_fix=<0|1>
 //! ```
 //!
 //! `channel=release` is the only channel: the public log holds release builds only, so a record of a `dev`
-//! build is refused ([`RecordError::NotRelease`]). `digest` is the SHA-256 of the signed manifest or release
+//! build is refused ([`RecordError::NotRelease`]). `digest` is the hash of the signed manifest or release
 //! statement (for a node image `azlin_proto::image::ImageManifest::sha256_of(manifest_bytes)`); `signer` is
-//! the first 8 bytes of the SHA-256 of the signing key. The leaf data is exactly these bytes; the leaf hash is
-//! `azlin_merkle::leaf_hash` of them ([`ReleaseRecord::leaf_hash`]), so every field is bound by the tree
-//! (T23).
+//! the first 8 bytes of the hash of the signing key. The leaf data is exactly these bytes; the leaf hash is
+//! the tree's leaf hash of them ([`ReleaseRecord::leaf_hash`]), so every field is bound by the tree (T23).
+//!
+//! The digest names its algorithm, and the algorithm is the tree algorithm of the log the record is in. A
+//! record of a log of algorithm 1 has a `sha256:` digest, the form of before, and it still verifies. A
+//! record of a log of algorithm 2 has a `sha384:` digest ([`Digest::of_alg`]). The log refuses a record whose
+//! digest is of another algorithm ([`LogError::DigestAlgorithm`](crate::LogError)). The line is the only
+//! difference in the format, and the first line stays `azlin-release-v1`: a reader that knows only `sha256:`
+//! refuses the record at the digest line ([`RecordError::Value`] of [`Field::Digest`]). The signer id of a
+//! record of a log of algorithm 2 is made with [`SignerId::of_public_key_with`].
 //!
 //! Seam: first callers are `log::Log::append` (S45-INT-1: AzCtl's `release sign|publish`), the node's check
 //! 8 (S45-INT-2) and the waiting period of S48, which reads `security_fix`.
 
 use std::fmt;
 
-use azlin_merkle::Hash;
-use azul_crypto::hash::sha256_parts;
+use azlin_merkle::{Hash, TreeAlg};
 
 use crate::codec::{hex_decode, hex_encode};
 
@@ -255,40 +261,82 @@ impl fmt::Display for Version {
     }
 }
 
-/// The SHA-256 of the signed manifest or release statement of a release; in the record as
-/// `sha256:<64 lower-case hex digits>`.
+/// The hash of the signed manifest or release statement of a release; in the record as
+/// `sha256:<64 lower-case hex digits>` or `sha384:<96 lower-case hex digits>`. The algorithm is the tree
+/// algorithm of the log the record is in, and the digest knows it: two digests of two algorithms are never
+/// equal.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Digest([u8; 32]);
+pub struct Digest(Hash);
 
 impl Digest {
-    /// The SHA-256 of `bytes`. Seam: first callers are S45-INT-1 (AzCtl digests the signed manifest or release
-    /// statement it logs) and the apps' start check of their own build (architecture 2.20 point 6).
+    /// The SHA-256 of `bytes`: the digest of a record in a log of algorithm 1. Seam: first callers are
+    /// S45-INT-1 (AzCtl digests the signed manifest or release statement it logs) and the apps' start check
+    /// of their own build (architecture 2.20 point 6). A record of a new log uses [`Digest::of_alg`].
     pub fn of(bytes: &[u8]) -> Digest {
-        Digest(sha256_parts(&[bytes]))
+        Digest::of_alg(TreeAlg::Sha256, bytes)
     }
 
-    /// A digest from its 32 bytes.
-    pub const fn from_bytes(bytes: [u8; 32]) -> Digest {
-        Digest(bytes)
+    /// The digest of `bytes` under the tree algorithm `alg`: SHA-256 for algorithm 1 and SHA-384 for
+    /// algorithm 2, the digest of a record in a new log.
+    pub fn of_alg(alg: TreeAlg, bytes: &[u8]) -> Digest {
+        Digest(alg.digest(bytes))
     }
 
-    /// The 32 bytes.
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
+    /// A SHA-256 digest from its 32 bytes.
+    pub fn from_bytes(bytes: [u8; 32]) -> Digest {
+        Digest(Hash::from(bytes))
     }
 
-    /// Reads the `sha256:<hex>` form: 64 lower-case hex digits.
+    /// A digest of the algorithm `alg` from exactly the bytes the algorithm gives; `None` for another
+    /// length.
+    pub fn from_slice(alg: TreeAlg, bytes: &[u8]) -> Option<Digest> {
+        Hash::new(alg, bytes).ok().map(Digest)
+    }
+
+    /// The algorithm of the digest.
+    pub fn alg(&self) -> TreeAlg {
+        self.0.alg()
+    }
+
+    /// The bytes: 32 for SHA-256, 48 for SHA-384.
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+
+    /// Reads the `sha256:<hex>` form (64 lower-case hex digits) or the `sha384:<hex>` form (96 digits).
     pub fn from_text(text: &str) -> Result<Digest, RecordError> {
-        text.strip_prefix("sha256:")
-            .and_then(hex_decode::<32>)
-            .map(Digest)
-            .ok_or(RecordError::Value(Field::Digest))
+        let bad = RecordError::Value(Field::Digest);
+        let (alg, hex) = if let Some(hex) = text.strip_prefix("sha256:") {
+            (TreeAlg::Sha256, hex)
+        } else if let Some(hex) = text.strip_prefix("sha384:") {
+            (TreeAlg::Sha384, hex)
+        } else {
+            return Err(bad);
+        };
+        let hash = match alg {
+            TreeAlg::Sha256 => hex_decode::<32>(hex).map(Hash::from),
+            TreeAlg::Sha384 => hex_decode::<48>(hex).map(Hash::from),
+        };
+        hash.map(Digest).ok_or(bad)
+    }
+}
+
+/// The word before the colon of a digest in a record.
+const fn digest_label(alg: TreeAlg) -> &'static str {
+    match alg {
+        TreeAlg::Sha256 => "sha256",
+        TreeAlg::Sha384 => "sha384",
     }
 }
 
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "sha256:{}", hex_encode(&self.0))
+        write!(
+            f,
+            "{}:{}",
+            digest_label(self.alg()),
+            hex_encode(self.as_bytes())
+        )
     }
 }
 
@@ -298,18 +346,28 @@ impl fmt::Debug for Digest {
     }
 }
 
-/// Which key signed the release: the first 8 bytes of the SHA-256 of the signing key; in the record as 16
+/// Which key signed the release: the first 8 bytes of the hash of the signing key; in the record as 16
 /// lower-case hex digits.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SignerId([u8; 8]);
 
 impl SignerId {
-    /// The id of the signing key `public` (its bytes as the key's own encoding gives them). Seam: first caller
-    /// is S45-INT-1 (AzCtl names the release key that signed the release it logs).
+    /// The id of the signing key `public` (its bytes as the key's own encoding gives them): the first 8
+    /// bytes of its SHA-256. The id of a record in a log of algorithm 1. Seam: first caller is S45-INT-1
+    /// (AzCtl names the release key that signed the release it logs).
     pub fn of_public_key(public: &[u8]) -> SignerId {
-        let digest = sha256_parts(&[public]);
-        let [a, b, c, d, e, f, g, h, ..] = digest;
-        SignerId([a, b, c, d, e, f, g, h])
+        SignerId::of_public_key_with(TreeAlg::Sha256, public)
+    }
+
+    /// The id of the signing key `public` under the tree algorithm `alg`: the first 8 bytes of its SHA-256
+    /// or of its SHA-384. A record in a log of algorithm 2 names its signer with SHA-384.
+    pub fn of_public_key_with(alg: TreeAlg, public: &[u8]) -> SignerId {
+        let digest = alg.digest(public);
+        let mut id = [0u8; 8];
+        for (slot, byte) in id.iter_mut().zip(digest.as_bytes()) {
+            *slot = *byte;
+        }
+        SignerId(id)
     }
 
     /// An id from its 8 bytes.
@@ -435,10 +493,11 @@ impl ReleaseRecord {
         })
     }
 
-    /// The leaf hash of the record: `azlin_merkle::leaf_hash` of [`ReleaseRecord::to_bytes`], so the tree
-    /// binds every field (T23).
+    /// The leaf hash of the record: the leaf hash of [`ReleaseRecord::to_bytes`] under the tree algorithm
+    /// of the digest, so the tree binds every field (T23). The log refuses a record whose digest is of
+    /// another algorithm than its tree, so this is the leaf the record has in the log it is in.
     pub fn leaf_hash(&self) -> Hash {
-        azlin_merkle::leaf_hash(&self.to_bytes())
+        self.digest.alg().leaf_hash(&self.to_bytes())
     }
 
     /// What makes this release one release.

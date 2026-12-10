@@ -25,6 +25,30 @@
 //! Every size limit of a note follows the largest signature set of the registry ([`max_sig_payload`]). A
 //! new suite changes the limits. No constant has to change.
 //!
+//! # Two halves in one line
+//!
+//! The checkpoint of a new log is signed with two signatures, Ed25519 and ML-DSA-87, and a verifier needs
+//! both. They are written as ONE signature line of a strong type. The payload of the line is the signature
+//! set of the suite: a header, and one record for each half in the order of the suite.
+//!
+//! Two lines were the other form. In a note every line is a signature on its own. A line with the Ed25519
+//! half alone is a valid line, so a relay could strip the ML-DSA line and leave a note that a verifier with
+//! only the Ed25519 key accepts. Nothing in the note format ties two lines together. In one line the halves
+//! cannot be taken apart:
+//!
+//! - the key hash and the verifier key name the bundle of both public keys, so one line has one key;
+//! - the set has the exact length of its suite and the suite of its key, so a half cannot be cut off or
+//!   added, and a set of another suite is refused;
+//! - the records are the components of the suite in the order of the suite, so a swap of the halves is
+//!   refused and one signature has one byte form;
+//! - each half signs a text that names the suite, the domain and the algorithm, version and key id of both
+//!   halves, so a half cannot be moved to a weaker suite or to another place;
+//! - the verifier checks every half, and one bad half is a bad signature of the whole note.
+//!
+//! A log of a tree algorithm other than 1 is signed and cosigned with these types only
+//! ([`sign_checkpoint`](crate::sign_checkpoint), [`Policy`](crate::Policy)). The consequences for the
+//! witnesses are in the crate documentation.
+//!
 //! Seam: the first callers are `policy::Policy::check` (nodes' check 8, S45-INT-2) and
 //! `witness::Witness::add_checkpoint` (the operator's cosignature round, S45-INT-1). A key that holds a
 //! secret is a [`NoteSigner`]: [`MemoryKey`] here, the Keychain-backed signer of AzCtl (Touch ID) in
@@ -111,6 +135,9 @@ pub enum SignError {
     Unavailable,
     /// The text handed to a cosigner is not a checkpoint text.
     NotACheckpoint,
+    /// The checkpoint is of a tree algorithm other than 1 and the key is not a strong key. A log of such a
+    /// tree is signed and cosigned with both halves of a strong suite, never with one.
+    NeedsStrongKey,
 }
 
 impl fmt::Display for SignError {
@@ -119,6 +146,9 @@ impl fmt::Display for SignError {
             SignError::Refused => "the signer refused to sign",
             SignError::Unavailable => "the signer cannot be reached",
             SignError::NotACheckpoint => "the text to cosign is not a checkpoint text",
+            SignError::NeedsStrongKey => {
+                "a checkpoint of this tree algorithm needs a strong key with both signature halves"
+            }
         })
     }
 }
@@ -465,7 +495,8 @@ pub struct Verifier {
 }
 
 impl Verifier {
-    /// The key hash of this key: `SHA-256(name || 0x0A || type || public key)[..4]`.
+    /// The key hash of this key: the first 4 bytes of the hash of `name || 0x0A || type || public key`
+    /// (SHA-256 for the types `0x01` and `0x04`, SHA-384 for the strong types; see [`KeyHash`]).
     pub fn key_hash(&self) -> KeyHash {
         KeyHash::of(&self.name, self.kind, &self.public)
     }
@@ -539,6 +570,12 @@ pub trait NoteSigner {
     /// The signature payload over `text`: the 64 bytes of an Ed25519 signature (RFC 8032: deterministic, no
     /// randomness), or the binary signature set of a strong type.
     fn sign_text(&self, text: &[u8]) -> Result<Vec<u8>, SignError>;
+    /// Whether the key signs with a signature set of a strong suite, both halves together. A checkpoint of a
+    /// tree algorithm other than 1 is signed by such a key only ([`sign_checkpoint`](crate::sign_checkpoint)).
+    /// The default is `false`, so an implementation that does not say it is refused for such a log.
+    fn is_strong(&self) -> bool {
+        false
+    }
 }
 
 /// A signing key held in memory, made from a 32-byte seed: for tests and for tools that hold a key of their
@@ -758,6 +795,10 @@ impl NoteSigner for StrongKey {
     fn sign_text(&self, text: &[u8]) -> Result<Vec<u8>, SignError> {
         self.sign_set(LOG_DOMAIN, text)
     }
+
+    fn is_strong(&self) -> bool {
+        true
+    }
 }
 
 /// What a successful signature check found.
@@ -816,6 +857,11 @@ impl Known {
 
     pub(crate) fn name(&self) -> &KeyName {
         &self.verifier.name
+    }
+
+    /// Whether the key is a strong key: its signatures are signature sets of a suite, both halves together.
+    pub(crate) fn is_strong(&self) -> bool {
+        self.verifier.kind.suite().is_some()
     }
 
     /// Whether the two keys have a public key in common: the whole key of a classic type, any component of
@@ -906,5 +952,23 @@ fn verify_set(keys: &VerifyKeys, domain: &str, message: &[u8], bytes: &[u8]) -> 
     let Ok(set) = SigSet::from_bytes(bytes, &policy.limits) else {
         return false;
     };
-    set.suite == keys.suite && sig::verify(&policy, keys, domain, message, &set).is_verified()
+    set.suite == keys.suite
+        && records_in_suite_order(&set)
+        && sig::verify(&policy, keys, domain, message, &set).is_verified()
+}
+
+/// Whether the records of the set are the components of its suite, one each, in the order of the suite. The
+/// check of `azul-crypto` finds a record by its algorithm, so it does not see the order. A relay that swaps
+/// the halves would make a second byte string for one signature. Here the swap is refused, so one signature
+/// has one form.
+fn records_in_suite_order(set: &SigSet) -> bool {
+    let Ok(suite) = registry::suite(set.suite) else {
+        return false;
+    };
+    suite.sig.len() == set.records.len()
+        && suite
+            .sig
+            .iter()
+            .zip(&set.records)
+            .all(|(component, record)| record.alg == component.alg && record.ver == component.ver)
 }

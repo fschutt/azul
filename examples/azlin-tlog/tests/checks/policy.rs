@@ -9,7 +9,7 @@ use azlin_tlog::{
 use crate::common::{key, kname, log_key, sha, t, witness_key, LOG_KEY_NAME};
 
 fn root() -> Hash {
-    Hash(sha(b"policy test root"))
+    Hash::from(sha(b"policy test root"))
 }
 
 fn checkpoint_of(origin: &Origin, size: u64) -> Checkpoint {

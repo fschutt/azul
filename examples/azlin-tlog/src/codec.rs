@@ -1,13 +1,17 @@
 //! The small text codecs every module shares: canonical standard base64, strict decimal numbers, lower-case
-//! hex and the 32-byte hash in base64 (C2SP `signed-note` "Conventions": "Encoders MUST generate canonical
+//! hex and the hash of a tree in base64 (C2SP `signed-note` "Conventions": "Encoders MUST generate canonical
 //! base64 according to RFC 4648, Section 3.5, and decoders MUST reject non-canonical encodings"; the
 //! decimal rule of `tlog-checkpoint`: "no extra leading zeros. Zero is encoded as `0`").
 //!
 //! Crate-private: nothing here is part of the API, and every function is a pure parse that returns a
 //! value or `None`/an error, never a default.
 
-use azlin_merkle::Hash;
+use azlin_merkle::{Hash, MAX_HASH_LEN};
 use base64::{engine::general_purpose::STANDARD, Engine};
+
+/// The longest base64 text of a tree hash: 64 characters for the 48 bytes of a SHA-384 hash. A longer text
+/// is refused before it is decoded.
+pub(crate) const MAX_HASH_B64: usize = MAX_HASH_LEN.div_ceil(3) * 4;
 
 /// Standard base64 with `=` padding.
 pub(crate) fn b64_encode(bytes: &[u8]) -> String {
@@ -21,11 +25,14 @@ pub(crate) fn b64_decode(text: &str) -> Option<Vec<u8>> {
     STANDARD.decode(text).ok()
 }
 
-/// A 32-byte hash in canonical base64 (44 characters).
+/// A tree hash in canonical base64, its width naming its algorithm: 44 characters for the 32 bytes of
+/// SHA-256 and 64 characters for the 48 bytes of SHA-384. The proof lines of a request and the path lines of
+/// a bundle are read with it. The verifiers compare the algorithm with the checkpoint's afterwards.
 pub(crate) fn b64_hash(text: &str) -> Option<Hash> {
-    let bytes = b64_decode(text)?;
-    let array: [u8; 32] = bytes.try_into().ok()?;
-    Some(Hash(array))
+    if text.len() > MAX_HASH_B64 {
+        return None;
+    }
+    Hash::from_slice(&b64_decode(text)?).ok()
 }
 
 /// Why a decimal number (a tree size, a leaf index, an `old` size) is refused. Never a string.

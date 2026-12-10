@@ -14,7 +14,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::hash::{empty_root, leaf_hash, node_hash, Hash, LeafIndex, TreeSize};
+use crate::hash::{Hash, LeafIndex, TreeAlg, TreeSize};
 use crate::proof::{ConsistencyProof, InclusionProof, MAX_PROOF_HASHES};
 use crate::store::{LeafStore, StoreError};
 
@@ -43,6 +43,10 @@ pub enum TreeError {
     StoreSizeChanged,
     /// The tree's cache does not fit its size: a bug of this crate, never a normal event.
     Inconsistent,
+    /// A hash is of another tree algorithm than the tree's: a leaf hash handed to `append_hash`, or a leaf
+    /// the store holds. The hash of a log is fixed for the life of the log, so the hash is refused and
+    /// nothing is changed.
+    HashAlgorithm,
 }
 
 impl From<StoreError> for TreeError {
@@ -63,6 +67,9 @@ impl fmt::Display for TreeError {
                 f.write_str("the store's size is not the size of the tree")
             }
             TreeError::Inconsistent => f.write_str("the tree's cache does not fit its size"),
+            TreeError::HashAlgorithm => {
+                f.write_str("a hash is of another tree algorithm than the tree's")
+            }
         }
     }
 }
@@ -79,17 +86,26 @@ impl core::error::Error for TreeError {
 /// The tree over a store. `levels[j - 1][i]` is the hash of the complete subtree of leaves
 /// `i * 2^j .. (i + 1) * 2^j` (level 0, the leaves, stays in the store).
 pub struct Tree<S: LeafStore> {
+    alg: TreeAlg,
     store: S,
     size: u64,
     levels: Vec<Vec<Hash>>,
 }
 
 impl<S: LeafStore> Tree<S> {
-    /// The tree over the leaves already in `store`: one pass over them (O(n) reads, n - 1 node hashes).
-    /// A store claiming more than [`MAX_LEAVES`] is refused before a leaf is read.
+    /// The tree of algorithm 1 (SHA-256, RFC 9162) over the leaves already in `store`. For a tree of a new
+    /// log use [`Tree::with_alg`].
+    pub fn new(store: S) -> Result<Tree<S>, TreeError> {
+        Tree::with_alg(TreeAlg::Sha256, store)
+    }
+
+    /// The tree of the algorithm `alg` over the leaves already in `store`: one pass over them (O(n) reads,
+    /// n - 1 node hashes). A store claiming more than [`MAX_LEAVES`] is refused before a leaf is read. A
+    /// leaf hash of another algorithm is refused with [`TreeError::HashAlgorithm`]: the algorithm is never
+    /// guessed from the store.
     ///
     /// Seam: first non-test callers are S45c (`azlin-tlog`) and AzCtl's release flow (S45-INT).
-    pub fn new(store: S) -> Result<Tree<S>, TreeError> {
+    pub fn with_alg(alg: TreeAlg, store: S) -> Result<Tree<S>, TreeError> {
         let size = store.size()?.0;
         if size > MAX_LEAVES.0 {
             return Err(TreeError::TooManyLeaves);
@@ -98,15 +114,24 @@ impl<S: LeafStore> Tree<S> {
         let mut previous = None;
         for index in 0..size {
             let hash = store.leaf(LeafIndex(index))?;
-            let finished = finished_nodes(&levels, index, hash, previous)?;
+            if hash.alg() != alg {
+                return Err(TreeError::HashAlgorithm);
+            }
+            let finished = finished_nodes(alg, &levels, index, hash, previous)?;
             commit_nodes(&mut levels, finished);
             previous = Some(hash);
         }
         Ok(Tree {
+            alg,
             store,
             size,
             levels,
         })
+    }
+
+    /// The algorithm of the tree.
+    pub fn alg(&self) -> TreeAlg {
+        self.alg
     }
 
     /// The number of leaves.
@@ -121,14 +146,18 @@ impl<S: LeafStore> Tree<S> {
         self.store
     }
 
-    /// Appends the leaf for `data` (its hash is `leaf_hash(data)`) and returns its index.
+    /// Appends the leaf for `data` (its hash is `self.alg().leaf_hash(data)`) and returns its index.
     pub fn append(&mut self, data: &[u8]) -> Result<LeafIndex, TreeError> {
-        self.append_hash(leaf_hash(data))
+        self.append_hash(self.alg.leaf_hash(data))
     }
 
-    /// Appends a leaf whose hash is `hash` (the caller computed `leaf_hash` of the entry) and returns its
-    /// index. All reads happen before the store is written, so a failure leaves the tree as it was.
+    /// Appends a leaf whose hash is `hash` (the caller computed the leaf hash of the entry under the tree's
+    /// algorithm) and returns its index. A hash of another algorithm is refused. All reads happen before
+    /// the store is written, so a failure leaves the tree as it was.
     pub fn append_hash(&mut self, hash: Hash) -> Result<LeafIndex, TreeError> {
+        if hash.alg() != self.alg {
+            return Err(TreeError::HashAlgorithm);
+        }
         if self.store.size()?.0 != self.size {
             return Err(TreeError::StoreSizeChanged);
         }
@@ -140,7 +169,7 @@ impl<S: LeafStore> Tree<S> {
         } else {
             None
         };
-        let finished = finished_nodes(&self.levels, self.size, hash, previous)?;
+        let finished = finished_nodes(self.alg, &self.levels, self.size, hash, previous)?;
         self.store.append(hash)?;
         let index = LeafIndex(self.size);
         self.size += 1;
@@ -148,7 +177,7 @@ impl<S: LeafStore> Tree<S> {
         Ok(index)
     }
 
-    /// The root of the whole tree (`MTH(D[n])`; [`empty_root`] for no leaf).
+    /// The root of the whole tree (`MTH(D[n])`; the empty root of the algorithm for no leaf).
     pub fn root(&self) -> Result<Hash, TreeError> {
         self.range_hash(0, self.size)
     }
@@ -266,7 +295,7 @@ impl<S: LeafStore> Tree<S> {
             }
             let hash = self.node(level, start >> level)?;
             folded = Some(match folded {
-                Some(right) => node_hash(&hash, &right),
+                Some(right) => self.alg.node_hash(&hash, &right),
                 None => hash,
             });
             end = start;
@@ -274,7 +303,7 @@ impl<S: LeafStore> Tree<S> {
         }
         Ok(match folded {
             Some(hash) => hash,
-            None => empty_root(),
+            None => self.alg.empty_root(),
         })
     }
 
@@ -297,7 +326,13 @@ impl<S: LeafStore> Tree<S> {
     /// A tree that claims `size` leaves and has no cache, to reach the checks at the limit without 2^32
     /// appends (M8). Test-only: it answers nothing but the refusals.
     pub(crate) fn claiming(store: S, size: u64) -> Tree<S> {
+        Tree::claiming_alg(TreeAlg::Sha256, store, size)
+    }
+
+    /// [`Tree::claiming`] under another tree algorithm.
+    pub(crate) fn claiming_alg(alg: TreeAlg, store: S, size: u64) -> Tree<S> {
         Tree {
+            alg,
             store,
             size,
             levels: Vec::new(),
@@ -316,6 +351,7 @@ fn largest_power_of_two_below(n: u64) -> u64 {
 /// of a node above level 1 is read from `levels`. Nothing is changed: the caller commits the result after
 /// the store accepted the leaf.
 fn finished_nodes(
+    alg: TreeAlg,
     levels: &[Vec<Hash>],
     before: u64,
     leaf: Hash,
@@ -338,7 +374,7 @@ fn finished_nodes(
                 usize::try_from((count >> (level - 1)) - 2).map_err(|_| TreeError::Inconsistent)?;
             nodes.get(at).copied().ok_or(TreeError::Inconsistent)?
         };
-        right = node_hash(&left, &right);
+        right = alg.node_hash(&left, &right);
         finished.push(right);
         level += 1;
     }

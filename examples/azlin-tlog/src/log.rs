@@ -15,6 +15,12 @@
 //! - [`Log::open`] checks every stored record against its stored leaf hash and rebuilds the book of
 //!   releases from the records (T24: the same stores give the same root).
 //!
+//! The tree algorithm of a log is fixed when the log is opened and for its whole life ([`Log::open`] is
+//! algorithm 1 for the old logs, [`Log::open_with`] names the algorithm and [`TreeAlg::NEW_LOGS`] is the
+//! algorithm of a new log). The digest of every record has the algorithm of the tree, so a log of
+//! algorithm 2 holds `sha384:` digests only. A checkpoint of a log of another algorithm than 1 is signed by
+//! a strong key only. The consequences for the witnesses are in the crate documentation.
+//!
 //! The operator's round after `append`: [`Log::checkpoint`] (the log's signature, Touch ID in AzCtl), one
 //! [`Log::add_request`] per witness, the cosignatures added with [`Note::with_sig`], then [`Log::bundle`] for
 //! the release. The memory of a log is the tree's: one hash per leaf and one per complete subtree, plus the
@@ -26,7 +32,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use azlin_merkle::{
-    leaf_hash, Hash, LeafIndex, LeafStore, StoreError, Tree, TreeError, TreeSize, MAX_LEAVES,
+    Hash, LeafIndex, LeafStore, StoreError, Tree, TreeAlg, TreeError, TreeSize, MAX_LEAVES,
 };
 
 use crate::bundle::ProofBundle;
@@ -112,6 +118,12 @@ pub enum LogError {
         /// The leaf whose record differs.
         index: LeafIndex,
     },
+    /// The digest of the record is not of the tree algorithm of the log. A log of algorithm 2 holds `sha384:`
+    /// digests only. Nothing was appended.
+    DigestAlgorithm {
+        /// The leaf of the record, or the leaf it would get.
+        index: LeafIndex,
+    },
     /// The same release (kind, name, version, arch) with other bytes is already logged at `first`: nothing was
     /// appended (T25).
     Equivocation {
@@ -169,6 +181,13 @@ impl fmt::Display for LogError {
                     index.0
                 )
             }
+            LogError::DigestAlgorithm { index } => {
+                write!(
+                    f,
+                    "the digest of the record of leaf {} is not of the tree algorithm of the log",
+                    index.0
+                )
+            }
             LogError::Equivocation { first } => {
                 write!(
                     f,
@@ -212,6 +231,7 @@ impl std::error::Error for LogError {
 ///
 /// Seam: first caller is AzCtl's release flow (S45-INT-1).
 pub struct Log<S: LeafStore, R: RecordStore> {
+    alg: TreeAlg,
     origin: Origin,
     tree: Tree<S>,
     records: R,
@@ -219,10 +239,23 @@ pub struct Log<S: LeafStore, R: RecordStore> {
 }
 
 impl<S: LeafStore, R: RecordStore> Log<S, R> {
-    /// Opens the log over its stores: every record is checked against its leaf hash and the book of releases
-    /// is rebuilt from them. A record store that is exactly one record ahead of the leaf store (a crash
-    /// between the two writes of an `append`) is completed; every other disagreement is refused.
+    /// Opens a log of tree algorithm 1 (SHA-256, RFC 9162): the form of the old logs and of a log that C2SP
+    /// witnesses follow. A new log is opened with [`Log::open_with`] and [`TreeAlg::NEW_LOGS`].
     pub fn open(origin: Origin, store: S, records: R) -> Result<Log<S, R>, LogError> {
+        Log::open_with(TreeAlg::Sha256, origin, store, records)
+    }
+
+    /// Opens the log over its stores with the tree algorithm `alg`: every record is checked against its leaf
+    /// hash and the book of releases is rebuilt from them. A record store that is exactly one record ahead of
+    /// the leaf store (a crash between the two writes of an `append`) is completed; every other disagreement
+    /// is refused. A stored leaf hash or record digest of another algorithm is refused: the hash of a log is
+    /// fixed for the life of the log, and nothing is guessed from the stores.
+    pub fn open_with(
+        alg: TreeAlg,
+        origin: Origin,
+        store: S,
+        records: R,
+    ) -> Result<Log<S, R>, LogError> {
         let leaves = store.size()?;
         if leaves.0 > MAX_LEAVES.0 {
             return Err(LogError::Tree(TreeError::TooManyLeaves));
@@ -240,7 +273,10 @@ impl<S: LeafStore, R: RecordStore> Log<S, R> {
             let bytes = records.get(index)?;
             let record = ReleaseRecord::parse(&bytes)
                 .map_err(|error| LogError::BadRecord { index, error })?;
-            let leaf = leaf_hash(&bytes);
+            if record.digest.alg() != alg {
+                return Err(LogError::DigestAlgorithm { index });
+            }
+            let leaf = alg.leaf_hash(&bytes);
             if store.leaf(index)? != leaf {
                 return Err(LogError::RecordMismatch { index });
             }
@@ -251,25 +287,29 @@ impl<S: LeafStore, R: RecordStore> Log<S, R> {
                 });
             }
         }
-        let mut tree = Tree::new(store)?;
+        let mut tree = Tree::with_alg(alg, store)?;
         if held.0 == leaves.0 + 1 {
             let index = LeafIndex(leaves.0);
             let bytes = records.get(index)?;
             let record = ReleaseRecord::parse(&bytes)
                 .map_err(|error| LogError::BadRecord { index, error })?;
+            if record.digest.alg() != alg {
+                return Err(LogError::DigestAlgorithm { index });
+            }
             if let Some((first, _)) = book.get(&record.key()) {
                 return Err(LogError::DuplicateRelease {
                     first: *first,
                     second: index,
                 });
             }
-            let leaf = leaf_hash(&bytes);
+            let leaf = alg.leaf_hash(&bytes);
             if tree.append_hash(leaf)? != index {
                 return Err(LogError::Tree(TreeError::Inconsistent));
             }
             book.insert(record.key(), (index, leaf));
         }
         Ok(Log {
+            alg,
             origin,
             tree,
             records,
@@ -280,6 +320,11 @@ impl<S: LeafStore, R: RecordStore> Log<S, R> {
     /// The origin of this log.
     pub fn origin(&self) -> &Origin {
         &self.origin
+    }
+
+    /// The tree algorithm of this log, fixed for its life.
+    pub fn alg(&self) -> TreeAlg {
+        self.alg
     }
 
     /// The number of leaves.
@@ -308,7 +353,12 @@ impl<S: LeafStore, R: RecordStore> Log<S, R> {
     /// is an [`LogError::Equivocation`] and nothing is appended (T24, T25).
     pub fn append(&mut self, record: &ReleaseRecord) -> Result<LeafIndex, LogError> {
         let bytes = record.to_bytes();
-        let leaf = leaf_hash(&bytes);
+        if record.digest.alg() != self.alg {
+            return Err(LogError::DigestAlgorithm {
+                index: LeafIndex(self.tree.size().0),
+            });
+        }
+        let leaf = self.alg.leaf_hash(&bytes);
         let key = record.key();
         if let Some((index, held)) = self.book.get(&key) {
             return if *held == leaf {
@@ -335,8 +385,8 @@ impl<S: LeafStore, R: RecordStore> Log<S, R> {
         Ok(index)
     }
 
-    /// The signed checkpoint of the log as it is now: the log's signature (type `0x01`) over its origin, size
-    /// and root, with the extension lines `extensions`.
+    /// The signed checkpoint of the log as it is now: the log's signature over its origin, size and root,
+    /// with the extension lines `extensions`. A log of a tree algorithm other than 1 needs a strong signer.
     pub fn checkpoint(
         &self,
         signer: &dyn NoteSigner,

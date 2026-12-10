@@ -4,6 +4,7 @@
 //!
 //! - `hash_tests`: M1, M2, M12, M14. `root_tests`: M3, M9, M13. `proof_tests`: M4-M7 and the differential
 //!   checks of the two verifiers against the model. `limits_tests`: M8. `store_tests`: M10, M11.
+//!   `sha384_tests`: A1-A8, the tree algorithms (the vectors of algorithm 2 are in `sha384_vectors`).
 
 // The loops walk an index and a size in lock step with the model's slices on purpose.
 #![allow(clippy::needless_range_loop)]
@@ -12,9 +13,11 @@ mod hash_tests;
 mod limits_tests;
 mod proof_tests;
 mod root_tests;
+mod sha384_tests;
+mod sha384_vectors;
 mod store_tests;
 
-use crate::{leaf_hash, Hash, LeafIndex, MemStore, Tree, TreeSize};
+use crate::{leaf_hash, Hash, LeafIndex, MemStore, Tree, TreeAlg, TreeSize};
 
 /// SplitMix64: a seeded generator for the property tests (the seed is in every failure message).
 pub(crate) struct Rng {
@@ -49,7 +52,7 @@ impl Rng {
         for chunk in bytes.chunks_mut(8) {
             chunk.copy_from_slice(&self.next_u64().to_be_bytes());
         }
-        Hash(bytes)
+        Hash::from(bytes)
     }
 }
 
@@ -75,11 +78,11 @@ pub(crate) fn tree_of(d: &[Vec<u8>]) -> Tree<MemStore> {
     tree
 }
 
-/// The hash with bit `bit` (0..256) flipped.
+/// The hash with bit `bit` (0 up to the width of the hash in bits) flipped.
 pub(crate) fn flip(hash: &Hash, bit: usize) -> Hash {
-    let mut out = *hash;
-    out.0[bit / 8] ^= 1 << (bit % 8);
-    out
+    let mut bytes = hash.as_bytes().to_vec();
+    bytes[bit / 8] ^= 1 << (bit % 8);
+    Hash::new(hash.alg(), &bytes).expect("the width does not change")
 }
 
 pub(crate) fn hex_bytes(s: &str) -> Vec<u8> {
@@ -91,7 +94,13 @@ pub(crate) fn hex_bytes(s: &str) -> Vec<u8> {
 
 pub(crate) fn hex(s: &str) -> Hash {
     let bytes = hex_bytes(s);
-    Hash(bytes.try_into().expect("64 hex digits"))
+    Hash::new(TreeAlg::Sha256, &bytes).expect("64 hex digits")
+}
+
+/// A SHA-384 hash from its 96 hex digits.
+pub(crate) fn hex384(s: &str) -> Hash {
+    let bytes = hex_bytes(s);
+    Hash::new(TreeAlg::Sha384, &bytes).expect("96 hex digits")
 }
 
 pub(crate) fn ts(n: usize) -> TreeSize {

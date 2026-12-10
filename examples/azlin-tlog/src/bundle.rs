@@ -10,7 +10,7 @@
 //! azlin-proof-v1\n
 //! leaf=<index>\n
 //! size=<tree size>\n
-//! path=<base64 hash>\n         zero to 64 lines, leaf side first
+//! path=<base64 hash>\n         zero to 64 lines, leaf side first; 32 bytes (algorithm 1) or 48 bytes (algorithm 2) each
 //! record=<base64 of the record bytes>\n
 //! checkpoint=<base64 of the whole cosigned note>\n
 //! ```
@@ -30,11 +30,11 @@
 use std::fmt;
 
 use azlin_merkle::{
-    leaf_hash, verify_inclusion, InclusionProof, LeafIndex, ProofError, TreeSize, MAX_PROOF_HASHES,
+    verify_inclusion, InclusionProof, LeafIndex, ProofError, TreeSize, MAX_PROOF_HASHES,
 };
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
-use crate::codec::{b64_decode, b64_encode, b64_hash, parse_decimal, NumberError};
+use crate::codec::{b64_decode, b64_encode, b64_hash, parse_decimal, NumberError, MAX_HASH_B64};
 use crate::names::KeyName;
 use crate::note::{max_note_bytes, Note, NoteError};
 use crate::policy::{Policy, PolicyError};
@@ -44,11 +44,12 @@ use crate::record::{
 use crate::time::UnixTime;
 
 /// The bytes of a bundle besides its checkpoint: the header, the `leaf=` and `size=` lines with 20 digits, 64
-/// path lines of 44 characters, and the record at its longest in base64.
+/// path lines with the longest hash in base64 (64 characters for the 48 bytes of SHA-384), and the record at
+/// its longest in base64.
 const BUNDLE_FIXED_BYTES: usize = BUNDLE_HEADER.len()
     + 1
     + 2 * (5 + 20 + 1)
-    + MAX_PROOF_HASHES * (5 + 44 + 1)
+    + MAX_PROOF_HASHES * (5 + MAX_HASH_B64 + 1)
     + 7
     + MAX_RECORD_BYTES.div_ceil(3) * 4
     + 1
@@ -117,7 +118,7 @@ pub enum BundleError {
     },
     /// `record=` or `checkpoint=` is not canonical base64.
     Base64(BundleLine),
-    /// A `path=` line is not the canonical base64 of 32 bytes.
+    /// A `path=` line is not the canonical base64 of a tree hash (32 bytes for SHA-256, 48 for SHA-384).
     BadHash,
     /// More than [`MAX_PROOF_HASHES`] `path=` lines.
     TooManyPath,
@@ -156,7 +157,7 @@ impl fmt::Display for BundleError {
                 write!(f, "the {line:?} number is refused: {error}")
             }
             BundleError::Base64(line) => write!(f, "the {line:?} line is not canonical base64"),
-            BundleError::BadHash => f.write_str("a path line is not the base64 of 32 bytes"),
+            BundleError::BadHash => f.write_str("a path line is not the base64 of a tree hash"),
             BundleError::TooManyPath => f.write_str("more than 64 path lines"),
             BundleError::Trailing => f.write_str("a line after the checkpoint"),
             BundleError::Record(error) => write!(f, "the record is refused: {error}"),
@@ -384,8 +385,10 @@ pub fn verify_bundle(
     }
     // The leaf hash is of the bytes the bundle carries, the bytes the log committed to; `ReleaseRecord::parse`
     // accepts one canonical form only, so they are the record's own bytes.
+    // The leaf hash is made under the tree algorithm of the checkpoint. A path hash of another algorithm is
+    // refused by the verifier (`ProofError::HashAlgorithm`).
     verify_inclusion(
-        &leaf_hash(&bundle.record),
+        &checkpoint.alg().leaf_hash(&bundle.record),
         &bundle.proof,
         &checkpoint.root(),
     )

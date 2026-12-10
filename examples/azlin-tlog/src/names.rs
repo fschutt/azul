@@ -10,7 +10,7 @@
 
 use std::fmt;
 
-use azul_crypto::hash::sha256_parts;
+use azul_crypto::hash::{sha256_parts, sha384_parts};
 use azul_crypto::policy::Policy;
 use azul_crypto::{registry, SuiteId};
 
@@ -283,10 +283,14 @@ impl SigKind {
     }
 }
 
-/// The 4-byte key identifier of a signature line: `SHA-256(name || 0x0A || type || public key)[..4]`
-/// (C2SP `signed-note`; for a strong type the identifier of the type stands between the type byte and the
-/// key). The hash is fixed by the specification, so it stays SHA-256: it is an identifier, not a strong hash.
-/// A verifier is configured with the key and checks the signature (T3).
+/// The 4-byte key identifier of a signature line: the first 4 bytes of a hash of `name || 0x0A || type ||
+/// public key` (C2SP `signed-note`; for a strong type the identifier of the type stands between the type
+/// byte and the key).
+///
+/// The hash depends on the type. The types `0x01` and `0x04` are C2SP's, and C2SP fixes SHA-256 for them.
+/// The strong types are ours, the byte `0xFF` and a name that C2SP does not define, so they use SHA-384, the
+/// hash of the public ids of suite 3. A verifier is configured with the key and checks the signature (T3),
+/// so the identifier only finds the key of a line.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyHash([u8; 4]);
 
@@ -294,9 +298,18 @@ impl KeyHash {
     /// The key hash of a key `public` with the name `name` under the signature type `kind`.
     pub fn of(name: &KeyName, kind: SigKind, public: &[u8]) -> KeyHash {
         let prefix = kind.prefix();
-        let digest = sha256_parts(&[name.as_str().as_bytes(), &[0x0A], &prefix, public]);
-        let [a, b, c, d, ..] = digest;
-        KeyHash([a, b, c, d])
+        let parts: [&[u8]; 4] = [name.as_str().as_bytes(), &[0x0A], &prefix, public];
+        let head = match kind.suite() {
+            Some(_) => {
+                let [a, b, c, d, ..] = sha384_parts(&parts);
+                [a, b, c, d]
+            }
+            None => {
+                let [a, b, c, d, ..] = sha256_parts(&parts);
+                [a, b, c, d]
+            }
+        };
+        KeyHash(head)
     }
 
     /// A key hash from its 4 bytes (as a signature line carries them).

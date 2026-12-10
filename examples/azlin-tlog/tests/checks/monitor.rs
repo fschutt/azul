@@ -6,7 +6,7 @@ use azlin_tlog::{
     Monitor, Note, Observed, Origin, PolicyError, RecordError, TreeSize, MAX_INDEX_RECORDS,
 };
 
-use crate::common::{consistency, log_key, record, size_of, t, witness_key, World};
+use crate::common::{consistency, flip_hash, log_key, record, size_of, t, witness_key, World};
 
 /// A world of three witnesses grown to `size` releases, its note cosigned by witnesses `by` at `time`.
 fn noted(world: &mut World, size: usize, by: &[usize], time: u64) -> Note {
@@ -160,11 +160,11 @@ fn t31_the_monitor_alarms_on_shrinking_and_a_bad_consistency_proof() {
     let fork_note = fork_world.note();
     let fork_proof = consistency(&fork_world, 5, &fork_note);
     let mut flipped = good.clone();
-    flipped.path[0].0[7] ^= 1;
+    flipped.path[0] = flip_hash(&flipped.path[0], 7, 1);
     let mut dropped = good.clone();
     dropped.path.pop();
     let mut extra = good.clone();
-    extra.path.push(Hash([1; 32]));
+    extra.path.push(Hash::from([1; 32]));
     let wrong_old = ConsistencyProof {
         old: TreeSize(4),
         ..good.clone()

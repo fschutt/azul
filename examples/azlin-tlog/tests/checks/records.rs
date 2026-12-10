@@ -36,7 +36,7 @@ fn t21_the_record_text_is_golden_and_canonical() {
     assert_eq!(ReleaseRecord::parse(GOLDEN_RECORD.as_bytes()).unwrap(), r);
     assert_eq!(
         r.leaf_hash(),
-        Hash(hex32(GOLDEN_LEAF)),
+        Hash::from(hex32(GOLDEN_LEAF)),
         "the leaf hash hashlib gave"
     );
     assert_eq!(r.leaf_hash(), leaf_hash(GOLDEN_RECORD.as_bytes()));

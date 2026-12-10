@@ -6,11 +6,13 @@
 //! follow the RFC's iterative text (`fn` and `sn` shifted level by level). A proof longer than
 //! [`MAX_PROOF_HASHES`] is refused before any hashing, a wrong length for the claimed sizes is refused
 //! with its own error, and a proof is accepted only when every hash it implies equals the roots given.
+//! The algorithm of a proof is the algorithm of the root it is checked against. A hash of the proof
+//! that has another algorithm is refused with [`ProofError::HashAlgorithm`] before any hashing.
 
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::hash::{empty_root, node_hash, Hash, LeafIndex, TreeSize};
+use crate::hash::{Hash, LeafIndex, TreeSize};
 
 /// The most hashes a proof may carry (architecture 1.4 rule 4): 64, the length of the longest inclusion
 /// proof of any tree below 2^64 leaves (and of any consistency proof of a tree up to 2^63 leaves; the
@@ -55,6 +57,9 @@ pub enum ProofError {
     PathLength,
     /// The hashes were combined and the result is not the root (or roots) given.
     RootMismatch,
+    /// A hash of the proof, or the leaf, is of another tree algorithm than the root (refused before any
+    /// hashing).
+    HashAlgorithm,
 }
 
 impl fmt::Display for ProofError {
@@ -65,6 +70,7 @@ impl fmt::Display for ProofError {
             ProofError::OldAfterNew => "the older tree is larger than the newer tree",
             ProofError::PathLength => "the proof has the wrong number of hashes for the sizes",
             ProofError::RootMismatch => "the proof does not lead to the root",
+            ProofError::HashAlgorithm => "a hash of the proof is of another tree algorithm",
         })
     }
 }
@@ -90,6 +96,10 @@ pub fn verify_inclusion(
     if proof.path.len() > MAX_PROOF_HASHES {
         return Err(ProofError::TooLong);
     }
+    let alg = root.alg();
+    if leaf.alg() != alg || proof.path.iter().any(|hash| hash.alg() != alg) {
+        return Err(ProofError::HashAlgorithm);
+    }
     let (index, size) = (proof.index.0, proof.size.0);
     if index >= size {
         return Err(ProofError::IndexOutOfRange);
@@ -103,7 +113,7 @@ pub fn verify_inclusion(
             return Err(ProofError::PathLength);
         }
         if f & 1 == 1 || f == s {
-            r = node_hash(p, &r);
+            r = alg.node_hash(p, &r);
             if f & 1 == 0 {
                 while f & 1 == 0 && f != 0 {
                     f >>= 1;
@@ -111,7 +121,7 @@ pub fn verify_inclusion(
                 }
             }
         } else {
-            r = node_hash(&r, p);
+            r = alg.node_hash(&r, p);
         }
         f >>= 1;
         s >>= 1;
@@ -129,10 +139,12 @@ pub fn verify_inclusion(
 /// `proof.new` leaves with root `new_root`.
 ///
 /// The two edges the RFC leaves open are defined here: for `old = 0` the empty tree is a prefix of every
-/// tree, so the proof must be empty and `old_root` must be [`empty_root`] (`new_root` is then any root;
+/// tree, so the proof must be empty and `old_root` must be the empty root of its algorithm
+/// ([`TreeAlg::empty_root`](crate::TreeAlg::empty_root); `new_root` is then any root of that algorithm;
 /// for `new = 0` as well it must be `old_root`); for `old = new` the proof must be empty and the two roots
 /// equal. Like [`verify_inclusion`] the proof binds the roots only through its shape: the sizes in the
-/// proof are the caller's to compare with the checkpoints the roots came from.
+/// proof are the caller's to compare with the checkpoints the roots came from. The two roots and every
+/// hash of the proof must have one tree algorithm ([`ProofError::HashAlgorithm`]).
 ///
 /// Seam: first non-test callers are S45c (`azlin-tlog`, the monitor) and AzCtl's release flow (S45-INT).
 pub fn verify_consistency(
@@ -143,6 +155,10 @@ pub fn verify_consistency(
     if proof.path.len() > MAX_PROOF_HASHES {
         return Err(ProofError::TooLong);
     }
+    let alg = old_root.alg();
+    if new_root.alg() != alg || proof.path.iter().any(|hash| hash.alg() != alg) {
+        return Err(ProofError::HashAlgorithm);
+    }
     let (old, new) = (proof.old.0, proof.new.0);
     if old > new {
         return Err(ProofError::OldAfterNew);
@@ -151,7 +167,7 @@ pub fn verify_consistency(
         if !proof.path.is_empty() {
             return Err(ProofError::PathLength);
         }
-        if *old_root != empty_root() || (new == 0 && *new_root != *old_root) {
+        if *old_root != alg.empty_root() || (new == 0 && *new_root != *old_root) {
             return Err(ProofError::RootMismatch);
         }
         return Ok(());
@@ -191,8 +207,8 @@ pub fn verify_consistency(
             return Err(ProofError::PathLength);
         }
         if f & 1 == 1 || f == s {
-            fr = node_hash(c, &fr);
-            sr = node_hash(c, &sr);
+            fr = alg.node_hash(c, &fr);
+            sr = alg.node_hash(c, &sr);
             if f & 1 == 0 {
                 while f & 1 == 0 && f != 0 {
                     f >>= 1;
@@ -200,7 +216,7 @@ pub fn verify_consistency(
                 }
             }
         } else {
-            sr = node_hash(&sr, c);
+            sr = alg.node_hash(&sr, c);
         }
         f >>= 1;
         s >>= 1;

@@ -52,7 +52,7 @@ fn t34_no_secret_in_debug() {
     let mut shown: Vec<(String, String)> = Vec::new();
     let mut push = |what: &str, text: String| shown.push((what.to_string(), text));
     let origin = Origin::azlin();
-    let cp = Checkpoint::new(origin.clone(), TreeSize(3), Hash([7; 32]), vec![]).unwrap();
+    let cp = Checkpoint::new(origin.clone(), TreeSize(3), Hash::from([7; 32]), vec![]).unwrap();
     let note = sign_checkpoint(&cp, &k).unwrap();
     let verifier = k.verifier(SigKind::Ed25519);
     let mut payload = note.sigs()[0].payload().to_vec();
@@ -105,7 +105,7 @@ fn t34_no_secret_in_debug() {
     let e = policy.check(&note, t(10)).unwrap_err();
     push("PolicyError::QuorumNotMet", format!("{e} | {e:?}"));
     let mut w = Witness::new(Box::new(witness_key(0)), vec![log]).unwrap();
-    let request = AddRequest::new(TreeSize(0), vec![Hash([1; 32])], note.clone()).unwrap();
+    let request = AddRequest::new(TreeSize(0), vec![Hash::from([1; 32])], note.clone()).unwrap();
     let e = w.add_checkpoint(&request, t(1)).unwrap_err();
     push("WitnessRefusal", format!("{e} | {e:?}"));
     push("Witness Debug", format!("{w:?}"));
@@ -148,7 +148,7 @@ fn text_of(n: usize) -> String {
 
 fn one_sig() -> NoteSig {
     sign_checkpoint(
-        &Checkpoint::new(Origin::azlin(), TreeSize(1), Hash([3; 32]), vec![]).unwrap(),
+        &Checkpoint::new(Origin::azlin(), TreeSize(1), Hash::from([3; 32]), vec![]).unwrap(),
         &log_key(),
     )
     .unwrap()
@@ -241,7 +241,12 @@ fn t35_limits() {
     // a checkpoint: 8 extension lines of 256 bytes, no more; the tree at most 2^32 leaves
     let line = "e".repeat(MAX_EXTENSION_BYTES);
     let ok = |extensions: Vec<String>| {
-        Checkpoint::new(Origin::azlin(), TreeSize(5), Hash([1; 32]), extensions)
+        Checkpoint::new(
+            Origin::azlin(),
+            TreeSize(5),
+            Hash::from([1; 32]),
+            extensions,
+        )
     };
     assert!(ok(vec![line.clone(); MAX_EXTENSIONS]).is_ok());
     assert_eq!(
@@ -253,12 +258,12 @@ fn t35_limits() {
         ok(vec![format!("{line}e")]).err(),
         Some(CheckpointError::ExtensionTooLong)
     );
-    assert!(Checkpoint::new(Origin::azlin(), MAX_LEAVES, Hash([1; 32]), vec![]).is_ok());
+    assert!(Checkpoint::new(Origin::azlin(), MAX_LEAVES, Hash::from([1; 32]), vec![]).is_ok());
     assert_eq!(
         Checkpoint::new(
             Origin::azlin(),
             TreeSize(MAX_LEAVES.0 + 1),
-            Hash([1; 32]),
+            Hash::from([1; 32]),
             vec![]
         )
         .err(),
@@ -288,9 +293,9 @@ fn t35_limits() {
         let note = world.note();
         world.log.bundle(LeafIndex(1), &note).unwrap()
     };
-    bundle.proof.path = vec![Hash([1; 32]); 64];
+    bundle.proof.path = vec![Hash::from([1; 32]); 64];
     assert!(bundle.to_text().is_ok());
-    bundle.proof.path = vec![Hash([1; 32]); 65];
+    bundle.proof.path = vec![Hash::from([1; 32]); 65];
     assert_eq!(bundle.to_text(), Err(BundleError::TooManyPath));
 
     // a policy: 16 witnesses
@@ -326,12 +331,17 @@ fn t35_limits() {
     let note = Note::new(text_of(10), vec![one_sig()]).unwrap();
     assert!(AddRequest::new(
         TreeSize(0),
-        vec![Hash([1; 32]); MAX_PROOF_LINES],
+        vec![Hash::from([1; 32]); MAX_PROOF_LINES],
         note.clone()
     )
     .is_ok());
     assert_eq!(
-        AddRequest::new(TreeSize(0), vec![Hash([1; 32]); MAX_PROOF_LINES + 1], note).err(),
+        AddRequest::new(
+            TreeSize(0),
+            vec![Hash::from([1; 32]); MAX_PROOF_LINES + 1],
+            note
+        )
+        .err(),
         Some(RequestError::TooMany)
     );
     assert_eq!(

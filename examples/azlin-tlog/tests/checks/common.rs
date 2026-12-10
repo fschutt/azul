@@ -4,9 +4,9 @@
 #![allow(dead_code)]
 
 use azlin_tlog::{
-    Arch, Checkpoint, ConsistencyProof, Digest, Expect, KeyName, Log, LogKey, MemRecords, MemStore,
-    MemoryKey, Name, Note, NoteSig, Origin, Policy, ReleaseRecord, SigKind, SignerId, Span,
-    SubjectKind, TreeSize, UnixTime, Verifier, Version, Witness,
+    Arch, Checkpoint, ConsistencyProof, Digest, Expect, Hash, KeyName, Log, LogKey, MemRecords,
+    MemStore, MemoryKey, Name, Note, NoteSig, Origin, Policy, ReleaseRecord, SigKind, SignerId,
+    Span, SubjectKind, TreeSize, UnixTime, Verifier, Version, Witness,
 };
 use azul_crypto::compat::sha256;
 
@@ -27,6 +27,13 @@ pub fn hex_decode(s: &str) -> Vec<u8> {
 
 pub fn hex32(s: &str) -> [u8; 32] {
     hex_decode(s).try_into().expect("64 hex digits")
+}
+
+/// The hash with the bits of `mask` flipped in byte `byte`.
+pub fn flip_hash(hash: &Hash, byte: usize, mask: u8) -> Hash {
+    let mut bytes = hash.as_bytes().to_vec();
+    bytes[byte] ^= mask;
+    Hash::new(hash.alg(), &bytes).unwrap()
 }
 
 pub fn kname(s: &str) -> KeyName {

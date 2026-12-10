@@ -9,7 +9,9 @@ use azlin_tlog::{
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-use crate::common::{hex32, hex_string, key, kname, log_key, record, t, World, LOG_KEY_NAME};
+use crate::common::{
+    flip_hash, hex32, hex_string, key, kname, log_key, record, t, World, LOG_KEY_NAME,
+};
 use crate::gold;
 
 fn expect_of(i: usize) -> Expect {
@@ -192,10 +194,17 @@ fn t27_the_bundle_text_is_strict_and_round_trips() {
             .append(&ReleaseRecord::parse(text.as_bytes()).unwrap())
             .unwrap();
     }
-    assert_eq!(hex_string(&world.log.root().unwrap().0), gold::ROOT_HEX);
+    assert_eq!(
+        hex_string(world.log.root().unwrap().as_bytes()),
+        gold::ROOT_HEX
+    );
     for (text, want) in gold::RECORDS.iter().zip(gold::LEAVES_HEX) {
         let leaf = ReleaseRecord::parse(text.as_bytes()).unwrap().leaf_hash();
-        assert_eq!(hex_string(&leaf.0), want, "the leaf hashes hashlib gave");
+        assert_eq!(
+            hex_string(leaf.as_bytes()),
+            want,
+            "the leaf hashes hashlib gave"
+        );
     }
     let note = world.note();
     let cosigned = world.cosigned(&note, &[(0, gold::TIME_W1), (1, gold::TIME_W2)]);
@@ -210,7 +219,7 @@ fn t27_the_bundle_text_is_strict_and_round_trips() {
             .proof
             .path
             .iter()
-            .map(|h| hex_string(&h.0))
+            .map(|h| hex_string(h.as_bytes()))
             .collect::<Vec<_>>(),
         gold::PATH_HEX
     );
@@ -493,10 +502,10 @@ fn t27_the_bundle_text_is_strict_and_round_trips() {
     over.checkpoint = vec![b'c'; max_note_bytes() + 1];
     assert_eq!(over.to_text(), Err(BundleError::TooLarge));
     let mut over = bundle.clone();
-    over.proof.path = vec![Hash([1; 32]); 65];
+    over.proof.path = vec![Hash::from([1; 32]); 65];
     assert_eq!(over.to_text(), Err(BundleError::TooManyPath));
     let mut sixty_four = bundle;
-    sixty_four.proof.path = vec![Hash([1; 32]); 64];
+    sixty_four.proof.path = vec![Hash::from([1; 32]); 64];
     assert_eq!(
         ProofBundle::parse(sixty_four.to_text().unwrap().as_bytes()).unwrap(),
         sixty_four
@@ -563,7 +572,7 @@ fn t28_verify_bundle_checks_every_link() {
     for i in 0..path.len() {
         for byte in [0usize, 17, 31] {
             let mut bundle = f.bundle.clone();
-            bundle.proof.path[i].0[byte] ^= 0x04;
+            bundle.proof.path[i] = flip_hash(&bundle.proof.path[i], byte, 0x04);
             proof_failed(
                 check(&f, &bundle),
                 ProofError::RootMismatch,
@@ -579,7 +588,7 @@ fn t28_verify_bundle_checks_every_link() {
         );
     }
     let mut bundle = f.bundle.clone();
-    bundle.proof.path.push(Hash([9; 32]));
+    bundle.proof.path.push(Hash::from([9; 32]));
     proof_failed(check(&f, &bundle), ProofError::PathLength, "a hash added");
     let mut bundle = f.bundle.clone();
     bundle.proof.path.clear();

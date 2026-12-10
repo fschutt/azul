@@ -17,6 +17,12 @@
 //! verifies (a bad one is an error, not a missing vote: T11) and is not later than `now + max_future`
 //! (T13); at least `quorum` different witnesses cosigned (T11); signatures of unknown keys are ignored (T5).
 //!
+//! The tree algorithm of the checkpoint decides what the policy accepts. A checkpoint of algorithm 1 is checked
+//! as before: a log key of type `0x01` or a strong log type, and witnesses of either kind. A checkpoint of
+//! another algorithm (SHA-384, algorithm 2) needs a strong log key, with both signature halves, and only a
+//! strong witness counts for it: a cosignature of type `0x04` is not looked at, so it cannot be one vote.
+//! C2SP witnesses cosign SHA-256 trees only, so no C2SP witness can be a witness of such a log.
+//!
 //! `logged_since` is the `quorum`-th SMALLEST cosignature time (T12): fewer than `quorum` malicious witnesses
 //! cannot move it earlier than the time an honest member of the first `quorum` cosigned, because at least one
 //! of the `quorum` smallest times is an honest one, and an honest time is when a witness really saw the
@@ -26,6 +32,8 @@
 //! (AzWorkspace and the apps' updater) and S48 (the waiting period).
 
 use std::fmt;
+
+use azlin_merkle::TreeAlg;
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::names::{KeyName, Origin};
@@ -58,6 +66,9 @@ pub enum PolicyError {
     Checkpoint(CheckpointError),
     /// The checkpoint is of another log.
     OriginMismatch,
+    /// The checkpoint is of a tree algorithm other than 1, and the log key of the policy is not a strong
+    /// key. Such a log is checked under both halves of a strong suite, never under one.
+    LogKeyNotStrong,
     /// The log's own signature is missing.
     LogNotSigned,
     /// A signature of a configured key does not verify; the whole note is refused.
@@ -93,6 +104,9 @@ impl fmt::Display for PolicyError {
             PolicyError::WrongKind => f.write_str("a verifier has the wrong signature type"),
             PolicyError::Checkpoint(error) => write!(f, "the note is no checkpoint: {error}"),
             PolicyError::OriginMismatch => f.write_str("the checkpoint is of another log"),
+            PolicyError::LogKeyNotStrong => f.write_str(
+                "a checkpoint of this tree algorithm needs a strong log key with both signature halves",
+            ),
             PolicyError::LogNotSigned => f.write_str("the log's signature is missing"),
             PolicyError::BadSignature { name } => {
                 write!(f, "the signature of {name} does not verify")
@@ -247,6 +261,12 @@ impl Policy {
         if checkpoint.origin() != &self.log.origin {
             return Err(PolicyError::OriginMismatch);
         }
+        // A log of a tree algorithm other than 1 is checked under a strong key, both halves, and only a
+        // strong witness counts for it: C2SP witnesses cosign trees of algorithm 1 only.
+        let strong_only = checkpoint.alg() != TreeAlg::Sha256;
+        if strong_only && !self.log_key.is_strong() {
+            return Err(PolicyError::LogKeyNotStrong);
+        }
         let line = self.log_key.find(note).ok_or(PolicyError::LogNotSigned)?;
         if self.log_key.check(note.text(), line).is_none() {
             return Err(PolicyError::BadSignature {
@@ -256,6 +276,9 @@ impl Policy {
         let mut cosigners: Vec<KeyName> = Vec::new();
         let mut times: Vec<UnixTime> = Vec::new();
         for witness in &self.known {
+            if strong_only && !witness.is_strong() {
+                continue;
+            }
             let Some(line) = witness.find(note) else {
                 continue;
             };

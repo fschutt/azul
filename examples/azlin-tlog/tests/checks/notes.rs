@@ -34,7 +34,7 @@ pub fn log_verifier() -> Verifier {
 }
 
 fn golden_root() -> Hash {
-    Hash(sha(b"azlin tlog golden root"))
+    Hash::from(sha(b"azlin tlog golden root"))
 }
 
 fn sig_line(name: &str, b64: &str) -> String {
@@ -545,10 +545,10 @@ fn t5_unknown_signers_are_ignored_known_keys_must_verify() {
 #[test]
 fn t6_checkpoint_text_round_trip() {
     let roots = [
-        Hash([0; 32]),
-        Hash([0xFF; 32]),
+        Hash::from([0; 32]),
+        Hash::from([0xFF; 32]),
         golden_root(),
-        Hash(sha(b"other")),
+        Hash::from(sha(b"other")),
     ];
     let exts: [Vec<String>; 4] = [
         vec![],
@@ -574,7 +574,7 @@ fn t6_checkpoint_text_round_trip() {
         assert_eq!(parsed.origin(), &Origin::azlin());
         let mut want = format!(
             "azlin.io/release-log/v1\n{size}\n{}\n",
-            STANDARD.encode(root.0)
+            STANDARD.encode(root.as_bytes())
         );
         for line in &extensions {
             want.push_str(line);
@@ -598,7 +598,7 @@ fn t6_checkpoint_text_round_trip() {
 
 #[test]
 fn t7_checkpoint_is_strict() {
-    let root_b64 = STANDARD.encode(golden_root().0);
+    let root_b64 = STANDARD.encode(golden_root().as_bytes());
     let cp = |origin: &str, size: &str, root: &str, exts: &[&str]| -> String {
         let mut text = format!("{origin}\n{size}\n{root}\n");
         for line in exts {
@@ -611,7 +611,7 @@ fn t7_checkpoint_is_strict() {
     let long_ext = "e".repeat(MAX_EXTENSION_BYTES + 1);
     let nine: Vec<String> = (0..MAX_EXTENSIONS + 1).map(|i| format!("x{i}")).collect();
     let nine_refs: Vec<&str> = nine.iter().map(String::as_str).collect();
-    let empty_root = STANDARD.encode(azlin_merkle::empty_root().0);
+    let empty_root = STANDARD.encode(azlin_merkle::empty_root().as_bytes());
     let cases: Vec<(&str, String, CheckpointError)> = vec![
         (
             "leading zeros in the size",

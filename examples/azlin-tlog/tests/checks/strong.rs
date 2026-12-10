@@ -9,7 +9,7 @@ use azlin_tlog::{
     Origin, Policy, PolicyError, ProofBundle, ReleaseRecord, SigKind, SignError, Span, StrongKey,
     TreeSize, Verified, Verifier, Witness, MAX_RECORD_BYTES, MAX_SIGNATURES, MAX_TEXT_BYTES,
 };
-use azul_crypto::compat::sha256;
+use azul_crypto::hash::sha384;
 use azul_crypto::limits::Limits;
 use azul_crypto::registry::{SUITE_CLASSIC, SUITE_ROOT_1024, SUITE_STRONG_1024};
 use azul_crypto::sig::{sig_keygen, sig_public_len, sigset_len, sigset_len_max, SigSet};
@@ -169,7 +169,7 @@ fn s2_every_limit_follows_the_largest_signature_set() {
         proof: InclusionProof {
             index: LeafIndex(0),
             size: TreeSize(1),
-            path: vec![Hash([3; 32]); 64],
+            path: vec![Hash::from([3; 32]); 64],
         },
         checkpoint: bytes,
     };
@@ -266,14 +266,15 @@ fn s5_the_key_hash_and_the_verifier_key_carry_the_identifier_of_the_type() {
     let key = strong_log();
     let public = key.public();
     for (kind, tail) in [(LOG, "log"), (COSIGNATURE, "cosignature")] {
-        // C2SP signed-note: SHA-256(name || 0x0A || 0xFF || identifier || 0x00 || public key)[..4]
+        // The key hash of a type of ours: SHA-384(name || 0x0A || 0xFF || identifier || 0x00 || public key)[..4]
+        // (before, it was SHA-256; C2SP fixes SHA-256 only for the types 0x01 and 0x04)
         let mut message = LOG_KEY_NAME.as_bytes().to_vec();
         message.push(0x0A);
         message.push(0xFF);
         message.extend_from_slice(format!("azlin.io/signed-note/suite-3/{tail}").as_bytes());
         message.push(0x00);
         message.extend_from_slice(public);
-        let digest = sha256(&message);
+        let digest = sha384(&message);
         let hash = KeyHash::of(&kname(LOG_KEY_NAME), kind, public);
         assert_eq!(hash.as_bytes(), &digest[..4], "{tail}");
         assert_eq!(kind.type_byte(), 0xFF);
@@ -319,7 +320,7 @@ fn s6_a_verifier_key_that_is_not_the_canonical_text_of_a_strong_type_is_refused(
         let mut hasher_input = name.as_bytes().to_vec();
         hasher_input.push(0x0A);
         hasher_input.extend_from_slice(&material);
-        let digest = sha256(&hasher_input);
+        let digest = sha384(&hasher_input);
         format!(
             "{name}+{}+{}",
             hex_string(&digest[..4]),

@@ -75,7 +75,71 @@
 //! # Ok(())
 //! # }
 //! ```
-
+//!
+//! A new log has the tree algorithm 2 (SHA-384), a strong log key and strong witnesses. Both signature halves
+//! (Ed25519 and ML-DSA-87) are in every signature, and the records have `sha384:` digests:
+//!
+//! ```
+//! use azlin_tlog::*;
+//! use azul_crypto::registry::SUITE_STRONG_1024;
+//!
+//! # struct TestRandom(u64);
+//! # impl azul_crypto::Rng for TestRandom {
+//! #     fn fill(&mut self, out: &mut [u8]) -> Result<(), azul_crypto::RngError> {
+//! #         for byte in out {
+//! #             self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+//! #             *byte = (self.0 >> 56) as u8;
+//! #         }
+//! #         Ok(())
+//! #     }
+//! # }
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! // Throw-away test keys; a real key takes the random source of the platform.
+//! let strong = |name: &str, seed: u64| -> Result<StrongKey, Box<dyn std::error::Error>> {
+//!     Ok(StrongKey::generate(KeyName::new(name)?, SUITE_STRONG_1024, Box::new(TestRandom(seed)))?)
+//! };
+//! let alg = TreeAlg::NEW_LOGS;
+//! let origin = Origin::new("example.org/release-log/v1")?;
+//! let log_key = strong("example.org/release-log/v1", 1)?;
+//! let (w1, w2) = (strong("witness.example/w1", 2)?, strong("witness.example/w2", 3)?);
+//! let mut log = Log::open_with(alg, origin.clone(), MemStore::new(), MemRecords::new())?;
+//! let record = ReleaseRecord {
+//!     kind: SubjectKind::DesktopApp,
+//!     name: Name::new("azdrive")?,
+//!     version: Version::new("0.3.0")?,
+//!     arch: Arch::Any,
+//!     digest: Digest::of_alg(alg, b"the signed release statement"),
+//!     signer: SignerId::of_public_key_with(alg, &[7; 32]),
+//!     security_fix: false,
+//! };
+//! let index = log.append(&record)?;
+//! let note = log.checkpoint(&log_key, vec![])?;
+//! assert!(note.text().contains("azlin-tree-alg 2\n"));
+//!
+//! let log_vkey = LogKey { origin, verifier: log_key.log_verifier() };
+//! let witnesses = vec![w1.cosignature_verifier(), w2.cosignature_verifier()];
+//! let mut first = Witness::new(Box::new(w1), vec![log_vkey.clone()])?;
+//! let mut second = Witness::new(Box::new(w2), vec![log_vkey.clone()])?;
+//! let request = log.add_request(TreeSize(0), &note)?;
+//! let cosigned = note
+//!     .with_sig(first.add_checkpoint(&request, UnixTime::from_secs(1_000))?)?
+//!     .with_sig(second.add_checkpoint(&request, UnixTime::from_secs(1_010))?)?;
+//! let bundle = log.bundle(index, &cosigned)?;
+//!
+//! let policy = Policy::new(log_vkey, witnesses, 2, Span::from_secs(300))?;
+//! let expect = Expect {
+//!     kind: SubjectKind::DesktopApp,
+//!     name: Name::new("azdrive")?,
+//!     version: Version::new("0.3.0")?,
+//!     arch: Arch::Any,
+//!     digest: Some(record.digest),
+//! };
+//! let logged = verify_bundle(&bundle, &policy, UnixTime::from_secs(2_000), &expect)?;
+//! assert_eq!(logged.logged_since(), UnixTime::from_secs(1_010));
+//! assert_eq!(logged.checkpoint().alg(), TreeAlg::Sha384);
+//! # Ok(())
+//! # }
+//! ```
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -105,8 +169,8 @@ mod time;
 mod witness;
 
 pub use azlin_merkle::{
-    ConsistencyProof, Hash, InclusionProof, LeafIndex, LeafStore, MemStore, ProofError, StoreError,
-    TreeError, TreeSize,
+    ConsistencyProof, Hash, HashLengthError, InclusionProof, LeafIndex, LeafStore, MemStore,
+    ProofError, StoreError, TreeAlg, TreeError, TreeSize, UnknownTreeAlg,
 };
 
 pub use bundle::{
