@@ -181,6 +181,12 @@ pub struct SendSettings {
     /// (`crate::tls::TrustedRoots`; `None`: the Mozilla roots). Never saved.
     #[serde(skip)]
     pub trusted_roots: crate::tls::TrustedRoots,
+    /// The key exchange group each mail host took in the last connection
+    /// ([`crate::tls::TlsMemory`]): handed in by the caller, who keeps one for the life of the
+    /// account object, so a second send to a host does not pay the retry of a host without the
+    /// first hybrid group again. A copy of the settings shares it. Never saved.
+    #[serde(skip)]
+    pub tls_memory: crate::tls::TlsMemory,
     /// The port direct delivery connects to; 0 is 25. Only a test MX on this computer needs
     /// another one.
     pub direct_port: u16,
@@ -1276,9 +1282,10 @@ fn micromail_config(
         Some((host, port)) => config.relay(host, port),
         None => config.ports(vec![settings.direct_port()]),
     };
-    let tls = crate::tls::client_config(
+    let tls = crate::tls::client_config_remembering(
         settings.trusted_roots.as_deref(),
         settings.extra_ca_file.as_deref(),
+        &settings.tls_memory,
     )?;
     Ok(config.tls_config(tls))
 }
@@ -5307,3 +5314,7 @@ mod trust_roots_tests {
 #[cfg(test)]
 #[path = "send_relay_test.rs"]
 mod send_relay_test;
+
+#[cfg(test)]
+#[path = "send_tls_memory_test.rs"]
+mod send_tls_memory_test;

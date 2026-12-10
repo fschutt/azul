@@ -13,6 +13,8 @@ use std::{
     time::Duration,
 };
 
+use azmail_core::tls::TlsMemory;
+
 use crate::{
     account::{Account, Secret, Security},
     auth::{self, AuthMethod, ServerCaps},
@@ -113,6 +115,23 @@ impl ImapSource {
         roots: Option<&[String]>,
         extra_ca: Option<&Path>,
     ) -> Result<ImapSource, SyncError> {
+        ImapSource::connect_remembering(account, secret, roots, extra_ca, &TlsMemory::new())
+    }
+
+    /// [`ImapSource::connect`] whose TLS starts with the key exchange group `memory` holds for the
+    /// server: the program keeps one [`TlsMemory`] for the life of the app, so the second
+    /// connection to a server without the first hybrid group does not pay the retry again.
+    ///
+    /// # Errors
+    ///
+    /// As [`ImapSource::connect`].
+    pub fn connect_remembering(
+        account: &Account,
+        secret: &Secret,
+        roots: Option<&[String]>,
+        extra_ca: Option<&Path>,
+        memory: &TlsMemory,
+    ) -> Result<ImapSource, SyncError> {
         let host = account
             .imap
             .host
@@ -121,11 +140,13 @@ impl ImapSource {
             .trim_end_matches(']');
         let tcp = connect_tcp(host, account.imap.port)?;
         let transport = match account.security {
-            Security::Tls => Transport::Tls(Box::new(tls_stream(host, tcp, roots, extra_ca)?)),
+            Security::Tls => Transport::Tls(Box::new(tls_stream_remembering(
+                host, tcp, roots, extra_ca, memory,
+            )?)),
             Security::Plain => Transport::Plain(tcp),
-            Security::StartTls => {
-                Transport::Tls(Box::new(starttls_stream(tcp, host, roots, extra_ca)?))
-            }
+            Security::StartTls => Transport::Tls(Box::new(starttls_stream(
+                tcp, host, roots, extra_ca, memory,
+            )?)),
         };
         let mut client = imap::Client::new(transport);
         // With TLS, the handshake happens here, on the first read. STARTTLS has read the greeting.
@@ -237,6 +258,7 @@ fn starttls_stream(
     host: &str,
     roots: Option<&[String]>,
     extra_ca: Option<&Path>,
+    memory: &TlsMemory,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, SyncError> {
     let connect = |e: std::io::Error| SyncError::Connect(format!("{host}: {e}"));
     let greeting = plain_line(&mut tcp).map_err(connect)?;
@@ -261,7 +283,7 @@ fn starttls_stream(
     if !answer.starts_with("OK") {
         return Err(SyncError::Connect(format!("{host}: STARTTLS refused: {answer}")));
     }
-    tls_stream(host, tcp, roots, extra_ca)
+    tls_stream_remembering(host, tcp, roots, extra_ca, memory)
 }
 
 /// A TCP connection to `host:port`, trying each address in turn.
@@ -294,8 +316,20 @@ pub(crate) fn tls_stream(
     roots: Option<&[String]>,
     extra_ca: Option<&Path>,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, SyncError> {
+    tls_stream_remembering(host, tcp, roots, extra_ca, &TlsMemory::new())
+}
+
+/// [`tls_stream`] whose handshake starts with the group `memory` holds for `host`.
+pub(crate) fn tls_stream_remembering(
+    host: &str,
+    tcp: TcpStream,
+    roots: Option<&[String]>,
+    extra_ca: Option<&Path>,
+    memory: &TlsMemory,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, SyncError> {
     let tls_error = |e: String| SyncError::Connect(format!("TLS to {host}: {e}"));
-    let config = azmail_core::tls::client_config(roots, extra_ca).map_err(tls_error)?;
+    let config = azmail_core::tls::client_config_remembering(roots, extra_ca, memory)
+        .map_err(tls_error)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| tls_error(e.to_string()))?;
     let connection = rustls::ClientConnection::new(config, name)

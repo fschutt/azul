@@ -3,6 +3,7 @@
 
 use std::{path::Path, sync::Arc};
 
+use azmail_core::tls::TlsMemory;
 use azul_storage::{Transport};
 use azul_storage_azul::{azul_transport::AzulTransport};
 
@@ -33,11 +34,14 @@ pub(crate) fn open(
     extra_ca: Option<&Path>,
     store: MailStore,
     now: i64,
+    memory: &TlsMemory,
 ) -> Result<Box<dyn MailSource>, SyncError> {
     match &account.protocol {
-        Protocol::Imap => Ok(Box::new(ImapSource::connect(account, secret, roots, extra_ca)?)),
-        Protocol::Pop3 { .. } => Ok(Box::new(Pop3Source::connect(
-            account, secret, roots, extra_ca, store, now,
+        Protocol::Imap => Ok(Box::new(ImapSource::connect_remembering(
+            account, secret, roots, extra_ca, memory,
+        )?)),
+        Protocol::Pop3 { .. } => Ok(Box::new(Pop3Source::connect_remembering(
+            account, secret, roots, extra_ca, store, now, memory,
         )?)),
         Protocol::Jmap { .. } => {
             Ok(Box::new(JmapSource::connect(account, secret, jmap_transport(), store, now)?))

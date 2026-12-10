@@ -6,9 +6,70 @@
 //! distrusted some), the Azlin Bridge the set of its config. Without them the Mozilla roots
 //! apply. An account's extra certificate (a test server's) is trusted on top of either.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, sync::Arc, time::Duration};
 
+use rustls::client::Resumption;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
+use rustls_rustcrypto::kx_memory::{RememberingSessions, KX_HINT_LIFETIME};
+
+/// How many hosts a [`TlsMemory`] remembers the key exchange group of: the IMAP, SMTP and
+/// submission servers of one account.
+pub const TLS_MEMORY_HOSTS: usize = 64;
+
+/// The key exchange group each mail host took in its last handshake, kept for the life of the
+/// program's account object and not for one connection.
+///
+/// The configurations of the mail connections are built anew for each sync and each send (the
+/// roots can change in between), and rustls keeps its memory of a host's group per configuration.
+/// A host that does not know the first hybrid group (most do not) then costs a
+/// `HelloRetryRequest`, one round trip, on every connection. A [`TlsMemory`] is handed to each
+/// configuration instead ([`client_config_remembering`]) and survives them.
+///
+/// It keeps the groups and no session ticket: every connection is verified in full against the
+/// roots it is given, also after the user distrusted a root. It is bounded
+/// ([`TLS_MEMORY_HOSTS`]) and forgets a host after 24 hours. A copy shares the memory. There is no
+/// global memory: the account object that makes connections owns one.
+#[derive(Debug, Clone)]
+pub struct TlsMemory {
+    sessions: Arc<RememberingSessions>,
+}
+
+impl TlsMemory {
+    /// An empty memory.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_lifetime(KX_HINT_LIFETIME)
+    }
+
+    /// An empty memory that forgets a host after `lifetime` (tests pass a short one).
+    #[must_use]
+    pub fn with_lifetime(lifetime: Duration) -> Self {
+        Self {
+            sessions: Arc::new(RememberingSessions::kx_only(TLS_MEMORY_HOSTS, lifetime)),
+        }
+    }
+
+    /// How many hosts it remembers now.
+    #[must_use]
+    pub fn hosts(&self) -> usize {
+        self.sessions.memory().hosts()
+    }
+}
+
+impl Default for TlsMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A memory is a cache: it never makes two settings that hold one differ.
+impl PartialEq for TlsMemory {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for TlsMemory {}
 
 /// The roots the mail connections trust, PEM text (each entry one or more certificates):
 /// exactly these, nothing of the Mozilla set. `None`: the Mozilla roots.
@@ -63,7 +124,9 @@ pub fn root_store(
 }
 
 /// A rustls client configuration trusting [`root_store`], with the pure-Rust crypto provider
-/// (the one azul's HTTP client uses): what the IMAP sync and micromail's STARTTLS take.
+/// (the one azul's HTTP client uses): what the IMAP sync and micromail's STARTTLS take. It has
+/// the memory rustls gives every configuration, which ends with the configuration: use
+/// [`client_config_remembering`] where a [`TlsMemory`] is at hand.
 ///
 /// # Errors
 ///
@@ -72,6 +135,30 @@ pub fn client_config(
     roots: Option<&[String]>,
     extra_ca: Option<&Path>,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
+    Ok(Arc::new(configuration(roots, extra_ca)?))
+}
+
+/// [`client_config`] whose key exchange memory is `memory`: the next configuration made with it
+/// starts the handshake with the group each host took in the last connection, whichever
+/// configuration that connection used.
+///
+/// # Errors
+///
+/// As [`root_store`].
+pub fn client_config_remembering(
+    roots: Option<&[String]>,
+    extra_ca: Option<&Path>,
+    memory: &TlsMemory,
+) -> Result<Arc<rustls::ClientConfig>, String> {
+    let mut config = configuration(roots, extra_ca)?;
+    config.resumption = Resumption::store(memory.sessions.clone());
+    Ok(Arc::new(config))
+}
+
+fn configuration(
+    roots: Option<&[String]>,
+    extra_ca: Option<&Path>,
+) -> Result<rustls::ClientConfig, String> {
     let store = root_store(roots, extra_ca)?;
     let config =
         rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider_hybrid()))
@@ -79,5 +166,9 @@ pub fn client_config(
             .map_err(|e| e.to_string())?
             .with_root_certificates(store)
             .with_no_client_auth();
-    Ok(Arc::new(config))
+    Ok(config)
 }
+
+#[cfg(test)]
+#[path = "tls_test.rs"]
+mod tls_test;
