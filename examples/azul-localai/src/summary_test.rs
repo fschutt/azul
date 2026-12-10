@@ -132,6 +132,17 @@ fn names_and_numbers_the_transcript_never_says_are_found() {
 }
 
 #[test]
+fn a_word_after_the_label_of_a_speaker_the_transcript_has_is_a_sentence_start_not_a_name() {
+    let transcript = "[0:01] Dana: Nobody knows yet who tells the customers.\n[0:09] Ravi: I will update the price list on Thursday.\n";
+    let summary = "- Dana: No one knows who tells customers.\n- Ravi: Prepare the price list.";
+    assert!(unverified_terms(summary, transcript).is_empty(), "{:?}", unverified_terms(summary, transcript));
+    // A name that is made up is still found after a colon of a label the transcript does not have, and after a full stop.
+    let made_up = "- Marco: Marco will call Dana. Then Priya sends it.";
+    let found = unverified_terms(made_up, transcript);
+    assert!(found.iter().any(|f| f == "Priya"), "{found:?}");
+}
+
+#[test]
 fn a_transcript_is_summarised_in_chunks_and_one_merge_and_the_made_up_name_is_flagged() {
     let mut limits = Limits::DEFAULT;
     limits.chunk_words = 50;

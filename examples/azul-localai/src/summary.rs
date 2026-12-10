@@ -256,10 +256,28 @@ pub fn unverified_terms(summary: &str, transcript: &str) -> Vec<String> {
         }
     }
     let headings = ["summary", "decisions", "action", "items", "open", "questions", "none"];
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '\'' || c == '-';
     for line in summary.lines() {
-        for (i, w) in line.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '-').filter(|w| !w.is_empty()).enumerate() {
+        let mut words: Vec<(usize, &str)> = Vec::new();
+        let mut start = None;
+        for (at, c) in line.char_indices().chain(std::iter::once((line.len(), ' '))) {
+            match (start, is_word_char(c)) {
+                (None, true) => start = Some(at),
+                (Some(s), false) => {
+                    words.push((s, &line[s..at]));
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        for (i, (at, w)) in words.iter().copied().enumerate() {
             let first = w.chars().next().unwrap_or(' ');
             if i == 0 || !first.is_uppercase() || w.chars().count() < 2 || headings.contains(&w.to_lowercase().as_str()) {
+                continue;
+            }
+            // "Dana: No one knows": the word after the colon of a speaker the transcript has is the start of a sentence, not a name.
+            let after_label = line[..at].trim_end().ends_with(':') && words[i - 1].1.chars().next().is_some_and(char::is_uppercase) && heard.contains(&words[i - 1].1.to_lowercase());
+            if after_label {
                 continue;
             }
             if !heard.contains(&w.to_lowercase()) && !out.iter().any(|o| o == w) {
