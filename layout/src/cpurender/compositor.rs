@@ -6009,7 +6009,7 @@ const PIXEL_MODEL_MAX_CELLS: usize = 20_000;
 /// The most rects of candidate damage the model is asked about.
 const PIXEL_MODEL_MAX_CANDIDATES: usize = 1024;
 
-/// What the items of `list` up to the end of its changed window `window` paint inside `focus`,
+/// What the items of `list` up to the end of its changed window `window` paint near the `candidates`,
 /// in the order they are painted, where they show in the frame: cut to the clips and the scroll
 /// frames around them, moved by the scroll frames and the reference frames that only translate.
 /// `None` when something the model does not read is open or in the list: a rounded clip, a mask,
@@ -6027,7 +6027,7 @@ fn pixel_ops(
     pair_of: &[Option<u64>],
     own_tag: u64,
     frame: Option<LogicalRect>,
-    focus: LogicalRect,
+    candidates: &[LogicalRect],
 ) -> Option<Vec<PixelOp>> {
     #[derive(Clone, Copy)]
     struct Scope {
@@ -6107,15 +6107,20 @@ fn pixel_ops(
         if !(shown.size.width > 0.0 && shown.size.height > 0.0) {
             continue;
         }
-        // What lies beside the place that is asked about does not paint in it.
-        let near = intersect_logical_rects(
-            shown,
-            LogicalRect {
-                origin: LogicalPosition { x: focus.origin.x - 2.0, y: focus.origin.y - 2.0 },
-                size: LogicalSize { width: focus.size.width + 4.0, height: focus.size.height + 4.0 },
-            },
-        );
-        if !(near.size.width > 0.0 && near.size.height > 0.0) {
+        // What lies beside the places that are asked about does not paint in them. Each place is
+        // taken for itself: the box around two of them, one of which lies far away (a run pushed
+        // out of the window), has edges that a single-precision sum cannot tell apart.
+        let near = candidates.iter().any(|candidate| {
+            let reach = intersect_logical_rects(
+                shown,
+                LogicalRect {
+                    origin: LogicalPosition { x: candidate.origin.x - 2.0, y: candidate.origin.y - 2.0 },
+                    size: LogicalSize { width: candidate.size.width + 4.0, height: candidate.size.height + 4.0 },
+                },
+            );
+            reach.size.width > 0.0 && reach.size.height > 0.0
+        });
+        if !near {
             continue;
         }
         let paint = match item {
@@ -6815,7 +6820,10 @@ fn windowed_structural_damage(
         return diff_bailed(values, "the changed window holds only pushes and pops");
     }
     // What the items of the windows damage by their bounds, told apart by what is painted there.
-    if let (true, Some((_, _, partner))) = (refine && !bisect_off("cells"), &matched) {
+    if let (true, Some((_, _, partner))) = (
+        refine && !bisect_off("cells") && damage.len() <= PIXEL_MODEL_MAX_CANDIDATES,
+        &matched,
+    ) {
         let (wo, wn) = (o.len() - suffix - prefix, n.len() - suffix - prefix);
         let mut old_pair: Vec<Option<u64>> = vec![None; wo];
         let mut new_pair: Vec<Option<u64>> = vec![None; wn];
@@ -6826,18 +6834,19 @@ fn windowed_structural_damage(
             }
         }
         let frame = values.frame.map(|size| LogicalRect { origin: LogicalPosition { x: 0.0, y: 0.0 }, size });
-        let focus = damage.iter().copied().reduce(union_rects).unwrap_or(LogicalRect {
-            origin: LogicalPosition { x: 0.0, y: 0.0 },
-            size: LogicalSize { width: 0.0, height: 0.0 },
-        });
         let ops = (
-            pixel_ops(old, prefix..o.len() - suffix, old_offsets, &|key, built| values.old_matrix(key, built), &old_pair, 1, frame, focus),
-            pixel_ops(new, prefix..n.len() - suffix, new_offsets, &|key, built| values.new_matrix(key, built), &new_pair, 3, frame, focus),
+            pixel_ops(old, prefix..o.len() - suffix, old_offsets, &|key, built| values.old_matrix(key, built), &old_pair, 1, frame, &damage),
+            pixel_ops(new, prefix..n.len() - suffix, new_offsets, &|key, built| values.new_matrix(key, built), &new_pair, 3, frame, &damage),
         );
         if let (Some(old_ops), Some(new_ops)) = ops {
             if let Some(tight) = pixel_model_damage(&damage, &old_ops, &new_ops) {
                 if values.switches.blit_debug {
                     eprintln!("[dldiff] pixel model: {} candidate rect(s) -> {} rect(s)", damage.len(), tight.len());
+                    if old_ops.len().max(new_ops.len()) <= 40 {
+                        eprintln!("[dldiff]   candidates {damage:?}");
+                        eprintln!("[dldiff]   old ops {old_ops:?}");
+                        eprintln!("[dldiff]   new ops {new_ops:?}");
+                    }
                 }
                 damage = tight;
                 if damage.is_empty() {

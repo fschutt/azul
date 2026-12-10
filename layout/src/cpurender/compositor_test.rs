@@ -1550,6 +1550,47 @@ mod a_changed_window_told_apart_by_what_is_painted {
         assert!(damage_of(&old, &new, None).is_empty());
     }
 
+    /// A run of five glyphs 16 px apart from `x`, on a line 100 px high.
+    fn run(x: f32) -> DisplayListItem {
+        use azul_core::ui_solver::GlyphInstance;
+        let line = rect(0.0, 0.0, 400.0, 100.0);
+        DisplayListItem::Text {
+            glyphs: (0..5)
+                .map(|i| GlyphInstance {
+                    index: 1 + i,
+                    point: LogicalPosition { x: x + 16.0 * i as f32, y: 40.0 },
+                    size: LogicalSize::zero(),
+                })
+                .collect(),
+            font_hash: crate::text3::cache::FontHash::from_hash(1),
+            font_size_px: 16.0,
+            color: ColorU { r: 0, g: 0, b: 0, a: 255 },
+            clip_rect: line.into(),
+            line_box: line.into(),
+            source_node_index: None,
+        }
+    }
+
+    /// A run that a hostile value pushed 1e10 px to the left leaves the place it was at, and a
+    /// window that changed with it (its hit area is gone) must damage that place. The box around
+    /// the two places is as wide as the push, and the edges of it that are told apart by a sum of
+    /// single-precision numbers are not edges any more.
+    #[test]
+    fn a_run_pushed_out_of_the_window_with_the_item_beside_it_damages_the_place_it_left() {
+        let page = fill(rect(0.0, 0.0, 400.0, 300.0), WHITE);
+        let hit_area = DisplayListItem::HitTestArea {
+            bounds: WindowLogicalRect(rect(20.0, 28.0, 80.0, 16.0)),
+            tag: (4, 1026),
+        };
+        let old = list(vec![page.clone(), run(20.0), hit_area]);
+        let new = list(vec![page.clone(), run(-1.0e10)]);
+        let damage = damage_of(&old, &new, Some(LogicalSize { width: 400.0, height: 300.0 }));
+        assert!(touches(&damage, rect(20.0, 28.0, 80.0, 12.0)), "{damage:?}");
+        // And the other way round: the run comes back.
+        let damage = damage_of(&new, &old, Some(LogicalSize { width: 400.0, height: 300.0 }));
+        assert!(touches(&damage, rect(20.0, 28.0, 80.0, 12.0)), "{damage:?}");
+    }
+
     /// A fill that lets what is under it show does: the page is another colour there.
     #[test]
     fn a_translucent_fill_put_under_an_item_is_damaged_where_it_lies() {
