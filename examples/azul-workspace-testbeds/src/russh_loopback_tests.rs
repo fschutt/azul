@@ -297,7 +297,7 @@ fn a_script_goes_to_the_standard_input_the_exit_code_and_both_texts_come_back_an
     assert_eq!(output.stdout, format!("script of {} bytes\n", SCRIPT.len()));
     assert_eq!(output.stderr, "a warning\n");
     assert!(!output.truncated);
-    assert_eq!(output.kex.as_deref(), Some("sntrup761x25519-sha512"), "the first exchange of the policy was used");
+    assert_eq!(output.kex.as_deref(), Some("mlkem768x25519-sha256"), "the first exchange of the policy was used");
     assert_eq!(f.server.scripts(), vec![SCRIPT.to_string()], "the server read the whole script on its standard input");
     assert_eq!(f.server.sign_ins(), 1);
 }
