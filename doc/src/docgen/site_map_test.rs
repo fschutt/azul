@@ -193,7 +193,7 @@ fn the_five_groups_of_apps_of_the_owner_are_in_the_real_map_in_his_order() {
     assert_eq!(
         groups,
         vec![
-            ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show", "ERP"]),
+            ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
             ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
             ("Personal", vec!["Maps", "News", "Player", "Reader"]),

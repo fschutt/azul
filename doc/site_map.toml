@@ -256,9 +256,7 @@ name = "Sheets"
 package = "AzShow"
 name = "Show"
 
-[[app_group.app]]
-package = "AzERP"
-name = "ERP"
+# AzERP (/apps/erp) is not listed on purpose: it is a hidden demo, built and reachable by its address, named in no menu.
 
 [[app_group]]
 title = "Collaboration"

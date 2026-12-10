@@ -11,13 +11,14 @@ fn app<'a>(m: &'a Manifest, package: &str) -> &'a App {
 }
 
 /// The apps of the demo list that are in no group of the site map: the hidden demos.
-const HIDDEN: [&str; 13] = [
+const HIDDEN: [&str; 14] = [
     "AzWidgets",
     "AzPaint",
     "AzChat",
     "AzCalculator",
     "AzClock",
     "AzDashboard",
+    "AzERP",
     "AzWorkspace",
     "AzMonitor",
     "AzMusic",
@@ -55,7 +56,7 @@ fn the_menu_has_the_groups_and_the_apps_of_the_owner_in_his_order() {
         menu,
         vec![
             ("Suite", vec!["Overview", "Workspace", "Apps", "FAQ"]),
-            ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show", "ERP"]),
+            ("Workspace", vec!["Drive", "Mail", "Meet", "Writer", "Sheets", "Show"]),
             ("Collaboration", vec!["Calendar", "Notes", "Tasks", "Contacts", "PasswordManager"]),
             ("Development", vec!["Code", "Review", "ReviewCompanion", "Builder", "Terminal"]),
             ("Personal", vec!["Maps", "News", "Player", "Reader"]),
@@ -96,7 +97,7 @@ fn the_names_of_the_menu_map_to_these_apps() {
     want("ReviewCompanion", "companion");
     want("PasswordManager", "passwordmanager");
     want("Drive", "drive");
-    want("ERP", "erp");
+    assert!(!pages.iter().any(|(name, _)| name == "ERP"), "ERP is a hidden demo and has no entry in the menu: {pages:?}");
 }
 
 #[test]
@@ -146,7 +147,7 @@ fn every_listed_app_is_in_the_menu_the_drawer_and_the_list() {
 fn the_pages_of_a_hidden_demo_are_written_with_noindex_and_the_others_are_not() {
     let all = pages("0.2.0", "", Path::new("."), Path::new("/nonexistent"), &IndexMap::new());
     let get = |name: &str| all.iter().find(|(p, _)| p == name).map(|(_, h)| h.as_str()).unwrap_or_else(|| panic!("{name} is not written"));
-    for name in ["apps/paint", "apps/paint/releases", "apps/paint/docs", "apps/widgets"] {
+    for name in ["apps/paint", "apps/paint/releases", "apps/paint/docs", "apps/widgets", "apps/erp", "apps/erp/releases", "apps/erp/docs"] {
         let html = get(name);
         assert!(html.contains(NOINDEX), "{name} has no noindex");
         assert!(html.contains("<h1"), "{name} is a real page");
