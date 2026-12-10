@@ -506,7 +506,7 @@ impl Builder {
 
 /// A start tag's name and attributes (`None`: no name - `a < b` read as a tag).
 fn start_tag(e: &quick_xml::events::BytesStart<'_>) -> Option<(String, Vec<(String, String)>)> {
-    let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+    let name = e.name().into_inner().to_string();
     if !name
         .chars()
         .next()
@@ -521,8 +521,8 @@ fn start_tag(e: &quick_xml::events::BytesStart<'_>) -> Option<(String, Vec<(Stri
         .flatten()
         .map(|a| {
             (
-                String::from_utf8_lossy(a.key.as_ref()).into_owned(),
-                unescape(&String::from_utf8_lossy(&a.value)),
+                a.key.into_inner().to_string(),
+                unescape(&a.value),
             )
         })
         .collect();
@@ -544,16 +544,16 @@ pub fn parse(text: &str) -> Document {
         match reader.read_event() {
             Ok(Event::Start(e)) => match start_tag(&e) {
                 Some((name, attributes)) => b.start(name, attributes, false),
-                None => b.bogus_tag(&String::from_utf8_lossy(&e)),
+                None => b.bogus_tag(&e),
             },
             Ok(Event::Empty(e)) => match start_tag(&e) {
                 Some((name, attributes)) => b.start(name, attributes, true),
-                None => b.bogus_tag(&format!("{}/", String::from_utf8_lossy(&e))),
+                None => b.bogus_tag(&format!("{}/", &*e)),
             },
-            Ok(Event::End(e)) => b.end(&String::from_utf8_lossy(e.name().as_ref())),
-            Ok(Event::Text(e)) => b.text(&newlines(&String::from_utf8_lossy(&e))),
-            Ok(Event::CData(e)) => b.text(&newlines(&String::from_utf8_lossy(&e))),
-            Ok(Event::GeneralRef(e)) => b.text(&reference(&String::from_utf8_lossy(&e))),
+            Ok(Event::End(e)) => b.end(e.name().into_inner()),
+            Ok(Event::Text(e)) => b.text(&newlines(&e)),
+            Ok(Event::CData(e)) => b.text(&newlines(&e)),
+            Ok(Event::GeneralRef(e)) => b.text(&reference(&e)),
             Ok(Event::Eof) => break,
             // Declarations, processing instructions, comments, doctypes.
             Ok(_) => {}

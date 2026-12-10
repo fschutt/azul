@@ -95,20 +95,23 @@ pub struct LiveMachine {
 
 impl LiveMachine {
     /// This computer, before its first reading.
-    #[must_use]
-    pub fn new() -> Self {
-        let mut system = System::new();
+    ///
+    /// # Errors
+    ///
+    /// sysinfo cannot read this computer (an operating system it does not support, or a failed read of the system's tables).
+    pub fn new() -> Result<Self, sysinfo::Error> {
+        let mut system = System::new()?;
         // `new` loads nothing: the CPU list first (the refreshes keep it).
         system.refresh_cpu_list(CpuRefreshKind::everything());
-        Self {
+        Ok(Self {
             system,
             disks: Disks::new_with_refreshed_list_specifics(
                 DiskRefreshKind::nothing().with_io_usage(),
-            ),
-            networks: Networks::new_with_refreshed_list(),
-            users: Users::new_with_refreshed_list(),
+            )?,
+            networks: Networks::new_with_refreshed_list()?,
+            users: Users::new_with_refreshed_list()?,
             readings: 0,
-        }
+        })
     }
 
     /// The name of the user `uid` stands for ("" = unknown).
@@ -121,18 +124,12 @@ impl LiveMachine {
     }
 }
 
-impl Default for LiveMachine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Source for LiveMachine {
     fn read(&mut self, elapsed_ms: u64) -> Snapshot {
         // One refresh of each per reading: every "since the previous
         // refresh" count is then "since the previous reading".
         self.system
-            .refresh_cpu_specifics(CpuRefreshKind::nothing().with_cpu_usage());
+            .refresh_cpu_specifics(CpuRefreshKind::nothing().with_usage());
         if self.readings % 30 == 0 {
             // The clock and the user list change rarely.
             self.system.refresh_cpu_frequency();
@@ -183,7 +180,7 @@ impl Source for LiveMachine {
                 }
             })
             .collect();
-        let by_disks = self.disks.list().iter().fold((0_u64, 0_u64), |acc, d| {
+        let by_disks = self.disks.iter().fold((0_u64, 0_u64), |acc, d| {
             let io = d.usage();
             (
                 acc.0.saturating_add(io.read_bytes),
@@ -194,7 +191,7 @@ impl Source for LiveMachine {
         let (net_received, net_sent) = self
             .networks
             .iter()
-            .filter(|(name, _)| !is_loopback(name))
+            .filter(|(name, _)| !is_loopback(&name.to_string_lossy()))
             .fold((0_u64, 0_u64), |acc, (_, data)| {
                 (
                     acc.0.saturating_add(data.received()),
@@ -219,7 +216,7 @@ impl Source for LiveMachine {
             cpu: percent(self.system.global_cpu_usage()).min(100.0),
             cores: cpus
                 .iter()
-                .map(|c| percent(c.cpu_usage()).min(100.0))
+                .map(|c| percent(c.usage()).min(100.0))
                 .collect(),
             memory_used: self.system.used_memory(),
             memory_total: self.system.total_memory(),
@@ -229,7 +226,7 @@ impl Source for LiveMachine {
             disk_written,
             net_received,
             net_sent,
-            uptime: System::uptime(),
+            uptime: System::uptime().unwrap_or_default(),
             user,
             processes,
             notices: Vec::new(),
@@ -308,7 +305,7 @@ mod tests {
 
     #[test]
     fn the_live_machine_sees_this_process_its_cores_and_its_memory() {
-        let mut m = LiveMachine::new();
+        let mut m = LiveMachine::new().expect("this computer can be read");
         let s = m.read(0);
         assert!(!s.cores.is_empty());
         assert!(s.memory_total > 0);
@@ -325,7 +322,7 @@ mod tests {
 
     #[test]
     fn ending_a_process_that_is_gone_says_so() {
-        let mut m = LiveMachine::new();
+        let mut m = LiveMachine::new().expect("this computer can be read");
         m.read(0);
         // PIDs are far below this on every OS.
         let gone = m.end(u32::MAX - 7, false);
