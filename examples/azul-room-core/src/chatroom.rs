@@ -2420,6 +2420,10 @@ mod chatroom_key_job_test;
 mod chatroom_message_v3_test;
 
 #[cfg(test)]
+#[path = "chatroom_secret_copy_test.rs"]
+mod chatroom_secret_copy_test;
+
+#[cfg(test)]
 #[path = "chatroom_v2_test.rs"]
 mod chatroom_v2_test;
 
