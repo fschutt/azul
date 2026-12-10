@@ -86,12 +86,11 @@ fn a_person_may_type_it_in_any_way() {
     one[CODE_BYTES - 1] = 1;
     let ones = format!("{}{}", "0".repeat(CODE_SYMBOLS - 1), "G");
     assert_eq!(code_from_text(&ones).expect("a one bit").expose(), &one);
-    let digit_one = "1".repeat(CODE_SYMBOLS);
+    // The last symbol stays 0 here: it may only be 0 or G, the rest of its bits are padding.
+    let with_one = |symbol: &str| format!("{}0", symbol.repeat(CODE_SYMBOLS - 1));
+    let digit_one = code_from_text(&with_one("1")).expect("reads");
     for variant in ["i", "l", "I", "L"] {
-        assert_eq!(
-            code_from_text(&variant.repeat(CODE_SYMBOLS)).expect("reads").expose(),
-            code_from_text(&digit_one).expect("reads").expose()
-        );
+        assert_eq!(code_from_text(&with_one(variant)).expect("reads").expose(), digit_one.expose());
     }
 }
 
