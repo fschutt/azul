@@ -4458,6 +4458,9 @@ jobs:
         uses: Bogdanp/setup-racket@2466913449df77df2bad149d1f2fc4e1ea4795dd # v1.15
         with:
           version: '9.3'
+          # The action defaults to x64. On the Apple Silicon runner that is an x86_64 Racket under Rosetta: it compiled azul.rkt for
+          # 24 minutes (18 on Linux) and then could not load the arm64 libazul.dylib (run 47345165272).
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
 
       - name: Set up Swift (Linux)
         if: env.SCRIPTING == 'true' && matrix.family.key == 'scripting-c' && matrix.os == 'ubuntu-22.04'
@@ -4867,6 +4870,9 @@ jobs:
         uses: Bogdanp/setup-racket@2466913449df77df2bad149d1f2fc4e1ea4795dd # v1.15
         with:
           version: '9.3'
+          # The action defaults to x64. On the Apple Silicon runner that is an x86_64 Racket under Rosetta: it compiled azul.rkt for
+          # 24 minutes (18 on Linux) and then could not load the arm64 libazul.dylib (run 47345165272).
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}
 
       - name: Set up Swift (Linux)
         if: env.SCRIPTING == 'true' && matrix.family.key == 'scripting-c' && matrix.os == 'ubuntu-22.04'
