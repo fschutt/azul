@@ -114,6 +114,10 @@ jobs:
           { echo '## cargo-vet'; echo ''; echo '```'; tail -20 vet.txt; echo '```'; } \
             >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Tests of the cooldown approvals
+        shell: bash
+        run: python3 -m unittest scripts/supply-chain/lockfile_guard_test.py
+
       # Only changed versions are age-checked to avoid rate limiting crates.io's API.
       - name: Publish-age cooldown (changed dependencies only)
         shell: bash
@@ -211,8 +215,11 @@ jobs:
             EXEMPT+=(--exempt serde_json)
             echo "cooldown: serde_json exempt until 2026-12-22 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650 fix)"
           fi
+          # Versions the owner approved for the lock (scripts/supply-chain/cooldown-approved.toml) skip the floor
+          # only when name, version and checksum equal the line of Cargo.lock; every other check still applies.
           python3 scripts/supply-chain/lockfile_guard.py \
             --check cooldown --min-age-days 14 \
+            --approved-file scripts/supply-chain/cooldown-approved.toml \
             --changed-only --base-ref "$BASE" --no-cache "${EXEMPT[@]}"
 
   # cargo-audit reads the same RustSec database as cargo-deny, fetching a fresh advisory-db on every run.
