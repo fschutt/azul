@@ -100,9 +100,12 @@ pub fn ed25519_public_check(public: &[u8; 32]) -> Ed25519Public {
     }
 }
 
-/// SHA-256 of `data`, for the protocols that mandate it: a body hash the meeting service
-/// recomputes in JavaScript, the AzMeet key ids of version 1. A hash of our own ends takes a
-/// role of [`crate::hash`].
+/// SHA-256 of `data`, for the formats that fix it today: a body hash the meeting service
+/// recomputes in JavaScript, the AzMeet key ids of version 1, the typo check of a claim code and
+/// the entry names of the claim keys of before. A hash of a new format takes a role of
+/// [`crate::hash`]. The one new
+/// format that still calls this is the AzMeet message text of version 2, until the room Worker
+/// recomputes SHA-384 (crypto audit, section 9, row CRYPTO-D1-7).
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
