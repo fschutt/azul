@@ -9,10 +9,8 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 41] = [
+pub static ALLOWED: [Allow; 39] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
-    Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-27: a dev-dependency, final. The tests check the signatures of the device and recovery keys with the crate itself, as an oracle. No shipped code names it."),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:rsa", 1, "CRYPTO-62: class D, final. RFC 9474 fixes blind RSA for the period tokens, and no post-quantum blind signature is standardised."),
     Allow::exactly("examples/azcloud-kit/Cargo.toml", "dep:sha2", 1, "CRYPTO-62: a dev-dependency, final. The tests check the SHA-256 and SHA-384 of the cash codes, the folder blobs and the period token with the crate itself, as an oracle. No shipped code names it."),

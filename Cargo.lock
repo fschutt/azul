@@ -1971,6 +1971,7 @@ version = "0.0.8"
 dependencies = [
  "anyhow",
  "azul-core",
+ "azul-crypto",
  "azul-css",
  "azul-layout",
  "base64 0.22.1",
@@ -2002,7 +2003,6 @@ dependencies = [
  "serde_derive",
  "serde_json",
  "serde_yaml",
- "sha2 0.10.9",
  "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.20",
