@@ -546,3 +546,6 @@ azforge-write-ready = Bereit zum Review
 azforge-write-approve = Freigeben
 azforge-write-merge = Zusammenführen
 azforge-write-squash = Squash und zusammenführen
+azforge-run-rerun = Alle Jobs erneut ausführen
+azforge-run-rerun-failed = Fehlgeschlagene Jobs erneut ausführen
+azforge-run-cancel = Lauf abbrechen

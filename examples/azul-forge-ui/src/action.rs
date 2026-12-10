@@ -14,7 +14,7 @@ use azul_appkit::pieces::clickable_as;
 
 use azul_forge::{accounts::AccountId, provider::StateFilter, secret::Secret};
 
-use crate::{add::Choice, change::PrTab, commits::Since, migrate::MigrateStep, tabs::RepoTab, write_ui::WriteOp};
+use crate::{add::Choice, change::PrTab, commits::Since, migrate::MigrateStep, tabs::RepoTab, write_ui::{RunOp, WriteOp}};
 
 /// A text field of the forge views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +129,8 @@ pub enum Action {
     PickAccount(AccountId),
     /// Change the item on the page: comment, close, reopen, ready, approve, merge.
     Write(WriteOp),
+    /// Change the selected run of the Actions tab: run it again, run the failed jobs again, stop it.
+    RunOp(RunOp),
     /// Look again at what failed.
     Retry,
     /// Open the sign-in of the account the source strip names.

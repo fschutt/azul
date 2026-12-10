@@ -329,6 +329,7 @@ impl Preview {
                 toggled: Vec::new(),
                 loading: true,
                 error: None,
+                offers: Offers::default(),
             },
             pr_tab: PrTab::Conversation,
             file: None,
