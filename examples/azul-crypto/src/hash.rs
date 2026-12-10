@@ -288,6 +288,17 @@ pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     out
 }
 
+/// SHA-384 of the concatenation of `parts`, without a copy and without an allocation. For the
+/// Merkle tree of algorithm 2 of `azlin-merkle`, which hashes many small pieces.
+#[must_use]
+pub fn sha384_parts(parts: &[&[u8]]) -> [u8; 48] {
+    let mut h = sha2::Sha384::new();
+    parts.iter().for_each(|p| h.update(p));
+    let mut out = [0u8; 48];
+    out.copy_from_slice(&h.finalize());
+    out
+}
+
 /// SHA-384 of `data`: the default hash of public ids.
 #[must_use]
 pub fn sha384(data: &[u8]) -> [u8; 48] {
@@ -315,3 +326,7 @@ mod hash_blake3_test;
 #[cfg(test)]
 #[path = "hash_sha256_parts_test.rs"]
 mod hash_sha256_parts_test;
+
+#[cfg(test)]
+#[path = "hash_sha384_parts_test.rs"]
+mod hash_sha384_parts_test;
