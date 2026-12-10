@@ -9,9 +9,10 @@
 //! (suite 3 or stronger). That envelope has its own context, [`RECOVERED_CONTEXT`].
 
 use azul_crypto::kem::{KemPublic, KemSecret};
+use azul_crypto::limits::cap;
 use azul_crypto::registry::{self, SUITE_STRONG_1024};
 use azul_crypto::seal::{self, open, seal_to};
-use azul_crypto::{KeyId, Policy, Rng};
+use azul_crypto::{CryptoError, KeyId, Policy, Rng};
 use zeroize::Zeroizing;
 
 use crate::error::EscrowError;
@@ -29,7 +30,11 @@ pub const MAX_MEMBER_ID: usize = 128;
 /// The longest member key a wrap takes, in bytes.
 pub const MAX_MEMBER_KEY: usize = 16 * 1024;
 
-fn check_member(member_id: &[u8]) -> Result<(), EscrowError> {
+/// The longest wrap, in bytes: a member key of the longest size plus the envelope of suite 4 (about
+/// 23 KB) with room to spare.
+pub const MAX_WRAP: usize = MAX_MEMBER_KEY + 24 * 1024;
+
+pub(crate) fn check_member(member_id: &[u8]) -> Result<(), EscrowError> {
     if member_id.is_empty() {
         return Err(EscrowError::Malformed("escrow-member-id"));
     }
@@ -93,12 +98,22 @@ pub fn wrap_member_key(policy: &Policy, member_id: &[u8], member_key: &[u8], esc
 /// (`AuthFailed` for a damaged wrap or another member).
 pub fn open_wrap(policy: &Policy, secret: &KemSecret, escrow: &KeyId, member_id: &[u8], wrap: &[u8]) -> Result<Zeroizing<Vec<u8>>, EscrowError> {
     check_member(member_id)?;
+    cap("escrow-wrap", wrap.len(), MAX_WRAP)?;
     let header = seal::peek(wrap)?;
     check_escrow_suite(header.suite)?;
     if header.key_id != *escrow {
         return Err(EscrowError::WrongEscrowKey);
     }
     Ok(open(policy, secret, &wrap_context(member_id, escrow), wrap)?)
+}
+
+/// A wrap whose tag fails is a wrap the key does not open. Any other error stays as it is.
+pub(crate) fn wrap_open_error(error: EscrowError) -> EscrowError {
+    if matches!(error.crypto(), Some(CryptoError::AuthFailed)) {
+        EscrowError::WrapDoesNotOpen
+    } else {
+        error
+    }
 }
 
 /// The escrow key a wrap was made for, from its header.
@@ -110,6 +125,22 @@ pub fn wrap_key_id(wrap: &[u8]) -> Result<KeyId, EscrowError> {
     Ok(seal::peek(wrap)?.key_id)
 }
 
+/// Checks the new key of a member: it must be a valid key of suite 3 or stronger. A weaker suite is
+/// refused for a new write.
+///
+/// # Errors
+///
+/// `SuiteTooWeak` for a key below suite 3, `Crypto(UnknownSuite)`, `Crypto(BadKey)`.
+pub(crate) fn check_new_key(new_key: &KemPublic) -> Result<(), EscrowError> {
+    let suite = registry::suite(new_key.suite)?;
+    let floor = registry::suite(SUITE_STRONG_1024)?.strength;
+    if suite.strength < floor {
+        return Err(EscrowError::SuiteTooWeak { suite: new_key.suite.0, needed: SUITE_STRONG_1024.0 });
+    }
+    new_key.validate()?;
+    Ok(())
+}
+
 /// Seals a recovered member key to the member's new key. The new key must be suite 3 or stronger.
 ///
 /// # Errors
@@ -117,11 +148,7 @@ pub fn wrap_key_id(wrap: &[u8]) -> Result<KeyId, EscrowError> {
 /// `SuiteTooWeak` for a key below suite 3, `Crypto(UnknownSuite)`, and the errors of `seal_to`.
 pub fn seal_recovered(policy: &Policy, member_id: &[u8], escrow: &KeyId, member_key: &[u8], new_key: &KemPublic, rng: &mut dyn Rng) -> Result<Vec<u8>, EscrowError> {
     check_member(member_id)?;
-    let suite = registry::suite(new_key.suite)?;
-    let floor = registry::suite(SUITE_STRONG_1024)?.strength;
-    if suite.strength < floor {
-        return Err(EscrowError::SuiteTooWeak { suite: new_key.suite.0, needed: SUITE_STRONG_1024.0 });
-    }
+    check_new_key(new_key)?;
     Ok(seal_to(policy, new_key, &recovered_context(member_id, escrow), member_key, rng)?)
 }
 
