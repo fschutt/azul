@@ -4337,6 +4337,12 @@ html[data-tile] .hero::before {
     background-repeat: repeat, repeat;
     opacity: 0.7;
 }
+/* The band of Pages is black and stays black. Its Rauten are the same black, a very little lighter: grey, not gold, and so
+   faint that the eye finds them at the second look (owner, 2026-12-10). */
+html[data-tile="rauten"] .hero::before {
+    filter: grayscale(1);
+    opacity: 0.22;
+}
 .ui-hero::before {
     background-color: transparent;
     -webkit-mask-image: none;
