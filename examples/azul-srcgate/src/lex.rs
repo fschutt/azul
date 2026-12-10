@@ -243,8 +243,9 @@ pub(crate) fn attribute_end(t: &[Tok], i: usize) -> Option<usize> {
 }
 
 /// Whether the attribute tokens `attr` (`#`, `[`, …, `]`) compile their item into tests only:
-/// `cfg(test)`, or `cfg(all(…))` naming `test` without `not`; and a `#[test]` or `#[bench]`
-/// function. `cfg(any(test, …))` does not.
+/// `cfg(test)`, or a `cfg(all(…))` with `test` among its arguments, whatever else it says
+/// (`all(test, not(target_os = "ios"))` too); and a `#[test]` or `#[bench]` function.
+/// `cfg(any(test, …))` does not, and `cfg(not(test))` does not.
 fn tests_only(attr: &[Tok]) -> bool {
     let body: Vec<&Tok> = attr
         .iter()
@@ -257,13 +258,45 @@ fn tests_only(attr: &[Tok]) -> bool {
     if !body.first().is_some_and(|t| t.is_ident("cfg")) {
         return false;
     }
-    let names = |s: &str| body.iter().any(|t| t.is_ident(s));
-    let second = body.get(2).and_then(|t| t.ident());
-    match second {
-        Some("test") => body.get(3).is_some_and(|t| t.is_punct(')')),
-        Some("all") => names("test") && !names("not"),
-        _ => false,
+    // `cfg` `(` predicate `)`
+    body.get(1).is_some_and(|t| t.is_punct('(')) && predicate_needs_test(&body, 2).0
+}
+
+/// Whether the cfg predicate that starts at `body[i]` is true only in a test build, and the
+/// index after it. `test` is; `all(..)` is when one argument is; `any(..)` when every argument
+/// is; `not(..)` and anything else (`unix`, `feature = "x"`) is not.
+fn predicate_needs_test(body: &[&Tok], i: usize) -> (bool, usize) {
+    let name = body.get(i).and_then(|t| t.ident());
+    let opens = body.get(i + 1).is_some_and(|t| t.is_punct('('));
+    if let (Some(name @ ("all" | "any" | "not")), true) = (name, opens) {
+        let mut flags = Vec::new();
+        let mut j = i + 2;
+        while j < body.len() && !body[j].is_punct(')') {
+            let (flag, next) = predicate_needs_test(body, j);
+            flags.push(flag);
+            // a `,` between arguments
+            j = if body.get(next).is_some_and(|t| t.is_punct(',')) {
+                next + 1
+            } else {
+                next
+            };
+        }
+        let needs = match name {
+            "all" => flags.iter().any(|f| *f),
+            "any" => !flags.is_empty() && flags.iter().all(|f| *f),
+            _ => false,
+        };
+        return (needs, j + 1);
     }
+    if name == Some("test") && !body.get(i + 1).is_some_and(|t| t.is_punct('=')) {
+        return (true, i + 1);
+    }
+    // a name, `name = "value"`: up to the next `,` or the `)` that closes the list
+    let mut j = i + 1;
+    while j < body.len() && !body[j].is_punct(',') && !body[j].is_punct(')') {
+        j += 1;
+    }
+    (false, j)
 }
 
 /// The index after the item that starts at `i`: its `;` or the `}` that closes its body, outside
@@ -447,6 +480,23 @@ mod tests {
         );
         assert!(!t.iter().any(|x| x.is_ident("t")), "a #[test] function");
         assert!(without_tests(&lex("#![cfg(test)]\nconst X: u8 = 1;")).is_empty());
+    }
+
+    /// `all(test, not(..))` is a test item, `all(not(test), ..)` and `any(..)` with a plain
+    /// argument are not, and `any(test, all(test, ..))` is.
+    #[test]
+    fn a_cfg_is_a_test_item_when_it_holds_only_in_a_test_build() {
+        let kept = |attr: &str| {
+            let src = format!("{attr}\nconst K: u8 = 1;");
+            without_tests(&lex(&src)).iter().any(|x| x.is_ident("K"))
+        };
+        assert!(!kept("#[cfg(all(test, not(target_os = \"ios\")))]"));
+        assert!(!kept("#[cfg(all(not(target_os = \"ios\"), test))]"));
+        assert!(!kept("#[cfg(any(test, all(test, unix)))]"));
+        assert!(kept("#[cfg(all(not(test), unix))]"));
+        assert!(kept("#[cfg(any(test, unix))]"));
+        assert!(kept("#[cfg(not(test))]"));
+        assert!(kept("#[cfg(all(unix, feature = \"test\"))]"));
     }
 
     /// The gates' reading: test items and comments are blanked by the lexer, wherever they are,
