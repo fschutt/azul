@@ -1142,13 +1142,14 @@ fn the_chain_recipient_is_the_derive_key_stream_of_the_seal_seed() {
     let seal = Secret::<32>::from_slice(&seal_seed_of(&key)).expect("32 bytes");
 
     // The stream, read by hand: 32 bytes of X25519 secret, then 64 of ML-KEM seed.
-    let mut hasher = blake3::Hasher::new_derive_key(CHAIN_WRAP.as_str());
+    let mut hasher = azul_crypto::kdf::Blake3Derive::new(CHAIN_WRAP.as_str());
     hasher.update(seal.expose());
-    let mut stream = hasher.finalize_xof();
+    let mut stream = [0u8; 96];
+    hasher.finish_into(&mut stream);
     let mut kx = [0u8; 32];
     let mut pq = [0u8; 64];
-    stream.fill(&mut kx);
-    stream.fill(&mut pq);
+    kx.copy_from_slice(&stream[..32]);
+    pq.copy_from_slice(&stream[32..]);
     assert_eq!(derive(&CHAIN_WRAP, &seal).expose(), &kx);
     let by_hand = RecipientSecret::new(&Secret::from_bytes(kx), Some(&Secret::from_bytes(pq)));
     assert_eq!(key.chain_recipient(), by_hand.recipient());

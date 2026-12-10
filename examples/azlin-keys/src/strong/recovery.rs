@@ -23,32 +23,23 @@ use azul_crypto::kem::{kem_keygen_from_seed, KemPublic, KemSecret};
 use azul_crypto::limits::cap;
 use azul_crypto::policy::Policy;
 use azul_crypto::pwhash::{check_cost, password_hash_in, KdfCost, KdfMemory};
+use azul_crypto::recovery_code::{code_from_text, code_to_text};
 use azul_crypto::seal;
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{open, verify_envelope, wrap, Reader, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, Target, STRONG_SUITE};
 use crate::envelope::{Ctx, CtxKind, RecoveryMethod};
-use crate::recovery::code::{decode_symbol, symbol};
 use crate::recovery::shamir::{gf_inv, gf_mul};
 use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
 use crate::sign::VerifyAt;
 
-/// The bytes of a strong recovery code: 256 bits.
+/// The size of a code, the symbols and the groups of its text: the constants of the codec in
+/// `azul_crypto::recovery_code`, which the drive key of azul-storage reads too.
 ///
 /// Caller: `StrongCode`, `split`, the tests.
-pub const CODE_BYTES: usize = 32;
-
-/// The symbols of the text of a code: 52 (260 bits, the code's 256 and four zero padding bits).
-///
-/// Caller: `StrongCode::parse`, `StrongCode::to_text`.
-pub const CODE_SYMBOLS: usize = 52;
-
-/// The symbols of one group of the text.
-///
-/// Caller: `StrongCode::to_text`.
-pub const GROUP_SYMBOLS: usize = 4;
+pub use azul_crypto::recovery_code::{CODE_BYTES, CODE_SYMBOLS, GROUP_SYMBOLS};
 
 /// The bytes of a check value, which every share of a split carries as its split id.
 ///
@@ -60,9 +51,6 @@ pub const CHECK_BYTES: usize = 4;
 /// Caller: `wrap_with_code`, `CodeWrap`.
 pub const SALT_BYTES: usize = 16;
 
-/// The most bytes of a code's text that are read: the symbols, the hyphens and some spaces.
-const TEXT_MAX: usize = 256;
-
 /// The bytes of a share: index, threshold, count, split id and the 32 bytes of the value.
 const SHARE_BYTES: usize = 3 + CHECK_BYTES + CODE_BYTES;
 
@@ -70,27 +58,6 @@ const CHECK_CONTEXT: &str = "azlin 2026-12 strong recovery code check v1";
 const KEM_CONTEXT: &str = "azlin 2026-12 strong recovery code kem seed v1";
 const WRAP_MAGIC: [u8; 4] = *b"AZLC";
 const WRAP_VERSION: u8 = 1;
-
-/// The bit `index` of the code followed by its padding: zero beyond the last byte.
-fn bit_of(bytes: &[u8; CODE_BYTES], index: usize) -> u8 {
-    match bytes.get(index / 8) {
-        Some(byte) => (*byte >> (7 - index % 8)) & 1,
-        None => 0,
-    }
-}
-
-/// The 52 canonical symbols of the code as ASCII bytes, wiped when dropped.
-fn symbols_of(secret: &Secret<CODE_BYTES>) -> Zeroizing<[u8; CODE_SYMBOLS]> {
-    let mut out = Zeroizing::new([0u8; CODE_SYMBOLS]);
-    for (index, slot) in out.iter_mut().enumerate() {
-        let mut value = 0u8;
-        for bit in 0..5 {
-            value = (value << 1) | bit_of(secret.expose(), index * 5 + bit);
-        }
-        *slot = symbol(value);
-    }
-    out
-}
 
 /// A recovery code of 256 bits: wiped when dropped, never printed, never copied by accident (no
 /// `Clone`, no `Copy`, no `PartialEq`: compare with [`StrongCode::ct_eq`]).
@@ -136,56 +103,22 @@ impl StrongCode {
     }
 
     /// The text: 52 Crockford base32 symbols in 13 groups of four, joined by hyphens, in a buffer
-    /// that is wiped when dropped.
+    /// that is wiped when dropped. The codec is `azul_crypto::recovery_code`.
     ///
     /// Caller: INT-S15-1 (the paper key, the setup screen).
     pub fn to_text(&self) -> Zeroizing<String> {
-        let symbols = symbols_of(&self.0);
-        let mut text = Zeroizing::new(String::with_capacity(CODE_SYMBOLS + CODE_SYMBOLS / GROUP_SYMBOLS));
-        for (index, byte) in symbols.iter().enumerate() {
-            if index > 0 && index % GROUP_SYMBOLS == 0 {
-                text.push('-');
-            }
-            text.push(char::from(*byte));
-        }
-        text
+        code_to_text(self.0.expose())
     }
 
     /// The code of a text as a person types it back: any case, spaces and hyphens anywhere between
     /// the symbols, `O` for `0`, `I` and `L` for `1`. Exactly 52 symbols whose last four bits are
-    /// zero. Anything else is an error, and so is a text of more than 256 bytes.
+    /// zero. Anything else is a `Crypto` error with the word of the codec (`code-length`,
+    /// `code-character`, `code-padding`), and so is a text of more than 256 bytes.
     ///
     /// Caller: INT-S15-1 (the recovery screen).
     pub fn parse(text: &str) -> Result<StrongCode, StrongError> {
-        cap("code-text", text.len(), TEXT_MAX)?;
-        let mut code = Secret::<CODE_BYTES>::from_bytes([0u8; CODE_BYTES]);
-        let mut padding = 0u8;
-        let mut symbols = 0usize;
-        for c in text.chars() {
-            if c == '-' || c.is_whitespace() {
-                continue;
-            }
-            if symbols == CODE_SYMBOLS {
-                return Err(StrongError::Malformed("code-length"));
-            }
-            let value = decode_symbol(c).ok_or(StrongError::Malformed("code-character"))?;
-            for bit in 0..5usize {
-                let index = symbols * 5 + bit;
-                let set = (value >> (4 - bit)) & 1;
-                match code.expose_mut().get_mut(index / 8) {
-                    Some(byte) => *byte |= set << (7 - index % 8),
-                    None => padding |= set,
-                }
-            }
-            symbols += 1;
-        }
-        if symbols != CODE_SYMBOLS {
-            return Err(StrongError::Malformed("code-length"));
-        }
-        if padding != 0 {
-            return Err(StrongError::Malformed("code-padding"));
-        }
-        Ok(StrongCode(code))
+        let code = code_from_text(text)?;
+        Ok(StrongCode(Secret::from_bytes(*code.expose())))
     }
 }
 

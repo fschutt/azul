@@ -38,10 +38,10 @@ fn capability_is_stored_only_as_a_hash() {
     // independently, and it is neither the secret nor the plain BLAKE3 of it.
     assert_eq!(
         *hash.as_bytes(),
-        blake3::derive_key(CAPABILITY_HASH_DOMAIN, s.expose())
+        *azul_crypto::kdf::blake3_derive_key(CAPABILITY_HASH_DOMAIN, s.expose())
     );
     assert_ne!(hash.as_bytes(), s.expose());
-    assert_ne!(hash.as_bytes(), blake3::hash(s.expose()).as_bytes());
+    assert_ne!(hash.as_bytes(), &azul_crypto::hash::blake3_256(s.expose()));
     assert_ne!(capability_hash(&secret(2)), hash);
 
     // The chain and the state hold the hash and nothing else: the only grantee that is a capability is

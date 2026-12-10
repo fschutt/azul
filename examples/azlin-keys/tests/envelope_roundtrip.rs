@@ -23,7 +23,6 @@ use azlin_keys::{
     Entropy, EntropyError, FailingEntropy, MemberId, Secret, SeededEntropy, VerifyAt,
 };
 use envelope_common::{pat, pat16, pat32, Fixture, ScriptedEntropy};
-use x25519_dalek::{PublicKey, StaticSecret};
 use zeroize::Zeroizing;
 
 const SIZES: [usize; 7] = [0, 1, 31, 32, 64, 1000, 65536];
@@ -305,15 +304,12 @@ fn c9_the_draws_are_the_ephemeral_secret_then_the_nonce_and_nothing_else() {
     assert_eq!(ent.draws, vec![32, 24]);
     assert_eq!(ent.left(), 0);
     assert_eq!(env.nonce.to_vec(), pat(0x40, 24));
-    let ephemeral = StaticSecret::from(pat32(0x10));
-    assert_eq!(env.epk, Some(PublicKey::from(&ephemeral).to_bytes()));
+    assert_eq!(env.epk, Some(azul_crypto::compat::x25519_public_of(&pat32(0x10))));
 }
 
 #[cfg(feature = "pq")]
 #[test]
 fn c9_the_hybrid_draws_are_the_ephemeral_secret_the_ml_kem_message_then_the_nonce() {
-    use ml_kem::{EncapsulateDeterministic, EncodedSizeUser, KemCore, MlKem768, B32};
-
     let f = Fixture::new(11);
     let mut ent = ScriptedEntropy::new([pat(0x10, 32), pat(0x30, 32), pat(0x40, 24)].concat());
     let recipient = f.me.recipient_hybrid().expect("an ML-KEM key");
@@ -322,16 +318,12 @@ fn c9_the_hybrid_draws_are_the_ephemeral_secret_the_ml_kem_message_then_the_nonc
     assert_eq!(ent.draws, vec![32, 32, 24]);
     assert_eq!(ent.left(), 0);
     assert_eq!(env.nonce.to_vec(), pat(0x40, 24));
-    let ephemeral = StaticSecret::from(pat32(0x10));
-    assert_eq!(env.epk, Some(PublicKey::from(&ephemeral).to_bytes()));
+    assert_eq!(env.epk, Some(azul_crypto::compat::x25519_public_of(&pat32(0x10))));
     // The KEM ciphertext is the encapsulation of exactly the second draw to the recipient's key
-    // (computed here with the ML-KEM crate directly, not through the envelope code).
-    type Ek = <MlKem768 as KemCore>::EncapsulationKey;
-    let encoded = <&ml_kem::Encoded<Ek>>::try_from(recipient.pq.as_slice()).expect("1184 bytes");
-    let ek = Ek::from_bytes(encoded);
-    let m = B32::from(pat32(0x30));
-    let (ct, _shared) = ek.encapsulate_deterministic(&m).expect("encapsulates");
-    assert_eq!(env.kem_ct.expect("a kem_ct"), ct.as_slice().to_vec());
+    // (computed here with the ML-KEM-768 helper of azul-crypto, not through the envelope code).
+    let (ct, _shared) =
+        azul_crypto::compat::mlkem768_encapsulate(&recipient.pq, &pat32(0x30)).expect("encapsulates");
+    assert_eq!(env.kem_ct.expect("a kem_ct"), ct);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -366,8 +358,8 @@ fn c10_the_combiner_binds_both_halves_and_every_public_value() {
     material.extend(&kem_ct);
     material.extend(epk);
     material.extend(rcpt_kx);
-    material.extend(blake3::hash(&pq).as_bytes());
-    let want = blake3::derive_key(ENVELOPE_ALG2_KEY.as_str(), &material);
+    material.extend(azul_crypto::hash::blake3_256(&pq));
+    let want = *azul_crypto::kdf::blake3_derive_key(ENVELOPE_ALG2_KEY.as_str(), &material);
     assert_eq!(
         base.expose(),
         &want,

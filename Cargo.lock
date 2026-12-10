@@ -1529,12 +1529,9 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azul-crypto",
- "blake3",
  "ed25519-dalek 2.2.0",
  "getrandom 0.2.17",
- "ml-kem",
  "subtle",
- "x25519-dalek 2.0.1",
  "zeroize",
 ]
 
@@ -1678,7 +1675,6 @@ dependencies = [
  "azlin-policy",
  "azlin-seams",
  "azul-crypto",
- "blake3",
  "subtle",
  "thiserror 2.0.20",
 ]

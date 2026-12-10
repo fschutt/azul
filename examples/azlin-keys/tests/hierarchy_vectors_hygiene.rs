@@ -162,7 +162,7 @@ fn member_pq_rows(public: &PublicBundle) -> Vec<(String, Option<Row>)> {
         row(
             "pq_member_bundle_pq_pub_blake3",
             true,
-            &to_hex(blake3::hash(pq).as_bytes()),
+            &to_hex(&azul_crypto::hash::blake3_256(pq)),
             "",
             "pq_pub = ML-KEM-768 encapsulation key of the seed pat(0x41,64) (d || z); hex = BLAKE3 of the 1184 bytes",
         ),
@@ -420,7 +420,7 @@ fn chain_pq_rows(keys: &[SpaceKey], space: &SpaceId) -> Vec<(String, Option<Row>
         row(
             "pq_chain_recipient_pq_blake3_epoch_3",
             true,
-            &to_hex(blake3::hash(&h.pq).as_bytes()),
+            &to_hex(&azul_crypto::hash::blake3_256(&h.pq)),
             "",
             "the ML-KEM-768 seed is bytes 32..96 of the derive_key stream of the seal seed of epoch 3; hex = BLAKE3 of its 1184-byte encapsulation key",
         ),

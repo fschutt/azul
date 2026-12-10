@@ -40,6 +40,7 @@ pub mod kem;
 pub mod limits;
 pub mod policy;
 pub mod pwhash;
+pub mod recovery_code;
 pub mod registry;
 pub mod rng;
 mod rs256;

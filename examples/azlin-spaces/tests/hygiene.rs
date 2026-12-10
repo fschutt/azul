@@ -118,13 +118,7 @@ fn crate_hygiene() {
             "{forbidden} is not a dependency of this crate"
         );
     }
-    // The one dev-dependency is the BLAKE3 crate: the independent check of the capability hash.
-    assert_eq!(
-        section_keys(&manifest, "[dev-dependencies]"),
-        vec!["blake3".to_string()],
-        "the one dev-dependency is the test oracle"
-    );
-    for section in ["[build-dependencies]", "[features]"] {
+    for section in ["[dev-dependencies]", "[build-dependencies]", "[features]"] {
         assert!(
             section_keys(&manifest, section).is_empty(),
             "{section} is empty (the feature `mutants` is azlin-seams's alone, R19)"
