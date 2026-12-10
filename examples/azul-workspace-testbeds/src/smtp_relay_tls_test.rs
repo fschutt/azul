@@ -297,3 +297,26 @@ fn the_look_over_starttls_says_so_when_the_relay_offers_no_protection_or_nothing
     let closed = SmtpRelaySim::closed_port().port();
     assert_eq!(look(closed, ProbeMode::Starttls, PASS, &trusted), RelayVerdict::PortBlocked);
 }
+
+#[test]
+fn diag_raw_openssl_output() {
+    if !tools() {
+        return;
+    }
+    let pki = TestPki::new(&["127.0.0.1"]).expect("certificates");
+    let dir = TempDir::new("relay-tls-diag");
+    let trusted = dir.path().join("trusted.pem");
+    std::fs::write(&trusted, &pki.ca_pem).unwrap();
+    for offered in [true, false] {
+        let sim = SmtpRelaySim::start(USER, PASS);
+        sim.enable_tls(pki.server_config().expect("the server config"));
+        sim.offer_starttls(offered);
+        let cmd = format!(
+            "openssl version; {{ printf 'EHLO azlin-probe\\r\\n'; sleep 1; printf 'QUIT\\r\\n'; sleep 1; }} | openssl s_client -connect 127.0.0.1:{} -crlf -verify_return_error -starttls smtp 2>&1 | cut -c1-110 | grep -v '^[0-9A-Za-z+/=]\\{{60,\\}}$'",
+            sim.port()
+        );
+        let out = Command::new("sh").arg("-c").arg(cmd).env("SSL_CERT_FILE", &trusted).output().unwrap();
+        eprintln!("=== offered={offered}\n{}", String::from_utf8_lossy(&out.stdout));
+        eprintln!("=== events {:?}", settled(&sim));
+    }
+}

@@ -1,0 +1,575 @@
+//! `azworkspace-vmrelay`: the outgoing-mail relay of Azlin Workspace against a REAL Stalwart on a
+//! computer you own, and the log patterns of the reputation panel against its real log.
+//!
+//! ```text
+//! azworkspace-vmrelay USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
+//!                               [--mailbox test] [--accept-host-key]
+//! ```
+//!
+//! It signs in with the app's own SSH code, installs the mail server (the install is a no-op on a
+//! computer that has it), makes a mailbox, and then asks the real server these things, one after
+//! the other. Every line starts with `PASS` or `FAIL`, the raw answers of the server follow as
+//! `  | text`, and the last line is `VMRELAY-RESULT PASS`, `FAIL` or `ERROR`.
+//!
+//! 1. The plan of `mail_relay::relay_plan` is taken by the tool of the server (`cli apply`), the
+//!    route and the strategy can be read back with the host, the port and the expression of the
+//!    plan, and a second apply changes nothing.
+//! 2. The mail goes through the relay and not past it: the relay of the testbeds (a real SMTP
+//!    dialogue on the loopback) is asked for STARTTLS and offers none (then it offers it and refuses
+//!    it, then it shows a certificate nobody trusts): it must see the greeting and the list, and
+//!    never a MAIL FROM or a DATA; the message stays in the queue and the queue says why. With the
+//!    authority of the relay trusted, a wrong login, a 4xx and a 5xx at the recipient show what the
+//!    server writes in the queue, and a good relay takes the message.
+//! 3. A relay that is switched off sends nothing: the strategy has no rule for the domain left and
+//!    the relay sees no connection.
+//! 4. The log patterns of `reputation::delivery_script` are counted against the real log of the
+//!    service, which has all of the above in it, and a few real lines are printed.
+//! 5. The look at a relay (`mail_relay_probe`, the script with `openssl s_client`) is run through
+//!    the same SSH against the TLS relay of the testbeds: a trusted certificate and a right login
+//!    say Ready, a wrong login WrongPassword, a certificate nobody trusts TlsFailed, a relay that
+//!    offers no STARTTLS NoTls, a port where nothing listens PortBlocked.
+//!
+//! What this program does on purpose that the app does not: the entry of the relay is made by hand,
+//! because `RelayEntry::new` refuses a loopback host and a port that is not 587, 465 or 2525, and
+//! the relays of the testbeds are on the loopback at a port of the system's choosing. The plan is
+//! applied without the look first for the cases that must not be sent through the app's own check,
+//! so that the SERVER's behaviour is what is seen; the app's own `switch_on` (the look first) is run
+//! for the case where the look says Ready.
+//!
+//! The computer is changed for real: Stalwart is installed on it, a queue is filled and emptied, and
+//! the authority of the test relay is added to the system's store of trusted authorities. Use a
+//! computer that is meant for it (a new virtual machine, a CI runner).
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use azworkspace_core::{
+    admin_model::Install,
+    limits::Limits,
+    mail_relay::{relay_plan, RelayEntry, RelayPair},
+    mail_relay_apply::{look_at_relay, switch_off, switch_on, Active, Switch},
+    mail_relay_probe::RelayVerdict,
+    mail_settings::Security,
+    reputation::{delivery_script, parse_delivery},
+    ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
+    ssh_keys::generate_and_store,
+    stalwart_plan::{apply_script, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
+    stalwart_ssh::{check_host, create_mailbox, install, Event},
+};
+use azworkspace_testbeds::{
+    smtp_relay_sim::{Event as Seen, Rcpt, SmtpRelaySim},
+    test_cert::TestPki,
+};
+
+const HELP: &str = "usage:
+  azworkspace-vmrelay USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
+                                [--mailbox test] [--accept-host-key]";
+
+/// The login of every relay of the test, and the password the relay wants.
+const RELAY_USER: &str = "relay-user";
+const RELAY_PASSWORD: &str = "relay-password-of-the-test";
+
+/// Where the mail of the test goes: nothing answers for this domain, so a mail that leaves the
+/// relay has nowhere to go.
+const OUTSIDE: &str = "friend@outside.invalid";
+
+struct Options {
+    user: String,
+    host: String,
+    port: u16,
+    work: PathBuf,
+    key: Option<PathBuf>,
+    domain: String,
+    mailbox: String,
+    accept_host_key: bool,
+}
+
+fn parse(args: &[String]) -> Result<Options, String> {
+    let mut iter = args.iter();
+    let target = iter.next().ok_or_else(|| HELP.to_string())?;
+    let (user, host) = target.split_once('@').filter(|(u, h)| !u.is_empty() && !h.is_empty()).ok_or_else(|| format!("{target:?} is not USER@HOST\n{HELP}"))?;
+    let mut options = Options {
+        user: user.to_string(),
+        host: host.to_string(),
+        port: 22,
+        work: PathBuf::from("azworkspace-vmrelay-work"),
+        key: None,
+        domain: "example.test".to_string(),
+        mailbox: "test".to_string(),
+        accept_host_key: false,
+    };
+    while let Some(flag) = iter.next() {
+        let mut value = |name: &str| iter.next().cloned().ok_or_else(|| format!("{name} needs a value"));
+        match flag.as_str() {
+            "--port" => options.port = value("--port")?.parse().map_err(|_| "--port needs a number".to_string())?,
+            "--work" => options.work = PathBuf::from(value("--work")?),
+            "--key" => options.key = Some(PathBuf::from(value("--key")?)),
+            "--domain" => options.domain = value("--domain")?,
+            "--mailbox" => options.mailbox = value("--mailbox")?,
+            "--accept-host-key" => options.accept_host_key = true,
+            other => return Err(format!("unknown option {other}\n{HELP}")),
+        }
+    }
+    Ok(options)
+}
+
+/// A password of 32 hexadecimal digits from the system's random numbers.
+fn random_password() -> Result<String, String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| format!("no random numbers: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What a script printed between two marker lines.
+fn between<'a>(text: &'a str, begin: &str, end: &str) -> &'a str {
+    let after = text.split_once(begin).map_or("", |(_, rest)| rest);
+    after.split_once(end).map_or(after, |(inside, _)| inside).trim()
+}
+
+/// The verdict of the program: every check is a line, and one that fails fails the program.
+struct Verdict {
+    ok: bool,
+}
+
+impl Verdict {
+    fn say(&mut self, good: bool, text: impl AsRef<str>) {
+        println!("{} {}", if good { "PASS" } else { "FAIL" }, text.as_ref());
+        self.ok &= good;
+    }
+
+    /// What the server said, as lines under the last check.
+    fn show(&self, what: &str, text: &str) {
+        let text = text.trim();
+        let cut: String = text.chars().take(3000).collect();
+        println!("  | {what}:");
+        for line in cut.lines() {
+            println!("  |   {line}");
+        }
+        if text.chars().count() > 3000 {
+            println!("  |   ... (cut)");
+        }
+    }
+}
+
+/// What the server was asked and what it answered, for a script that is run as the user of the SSH
+/// session (with `sudo -n` when it is not root).
+struct Server<'a> {
+    ssh: &'a dyn SshTransport,
+    target: &'a Target,
+}
+
+const PRELUDE: &str = "SUDO=''; [ \"$(id -u)\" -ne 0 ] && SUDO='sudo -n'\n";
+
+impl Server<'_> {
+    /// The exit code and both texts of a script.
+    fn run(&self, script: &str, seconds: u64) -> (i32, String) {
+        match self.ssh.run(self.target, script, Duration::from_secs(seconds)) {
+            Ok(output) => (output.code, format!("{}{}", output.stdout, output.stderr)),
+            Err(words) => (-1, format!("the call failed: {words}")),
+        }
+    }
+
+    /// A script with the tool of the server (`cli`) at hand.
+    fn cli(&self, body: &str, seconds: u64) -> (i32, String) {
+        self.run(&format!("{PRELUDE}{CLI_FUNCTION}{body}"), seconds)
+    }
+
+    /// The routes, the strategy and the TLS strategies as the server prints them.
+    fn plan_back(&self) -> String {
+        let body = "echo ROUTES-BEGIN; cli query MtaRoute --json 2>&1; echo ROUTES-END\n\
+                    echo STRATEGY-BEGIN; (cli get MtaOutboundStrategy --json 2>&1 || cli get MtaOutboundStrategy singleton --json 2>&1); echo STRATEGY-END\n\
+                    echo TLS-BEGIN; cli query MtaTlsStrategy --json 2>&1; echo TLS-END\n";
+        self.cli(body, 60).1
+    }
+
+    /// Every message in the queue with what the server keeps of it.
+    fn queue(&self) -> String {
+        let body = "echo QUEUE-BEGIN\n\
+                    IDS=$(cli query QueuedMessage --json --fields id 2>&1 | grep -o '\"id\" *: *\"[A-Za-z0-9]*\"' | sed 's/^.*: *\"//; s/\"$//')\n\
+                    echo \"QUEUED-IDS=$(echo $IDS | wc -w)\"\n\
+                    for ID in $IDS; do echo \"MESSAGE $ID\"; cli get QueuedMessage \"$ID\" --json 2>&1 | head -c 6000; echo; done\n\
+                    echo QUEUE-END\n";
+        self.cli(body, 90).1
+    }
+
+    /// Takes every message out of the queue.
+    fn clear_queue(&self) {
+        let body = "IDS=$(cli query QueuedMessage --json --fields id 2>&1 | grep -o '\"id\" *: *\"[A-Za-z0-9]*\"' | sed 's/^.*: *\"//; s/\"$//' | tr '\\n' ' ')\n\
+                    if [ -n \"$IDS\" ]; then cli delete QueuedMessage --ids $(echo $IDS | tr ' ' ',') 2>&1 | head -c 400; fi\n";
+        let _ = self.cli(body, 60);
+    }
+
+    /// The mailbox sends one mail to an outside address through the submission port.
+    fn send_outside(&self, address: &str, password: &str) -> String {
+        let script = format!(
+            "F=$(mktemp); C=$(mktemp); chmod 600 \"$C\"\n\
+             printf 'user = \"%s\"\\n' '{address}:{password}' > \"$C\"\n\
+             printf 'From: {address}\\r\\nTo: {OUTSIDE}\\r\\nSubject: azworkspace vmrelay\\r\\n\\r\\nthe mail of the relay test\\r\\n' > \"$F\"\n\
+             curl -sS --ssl-reqd -k --url smtp://127.0.0.1:587 -K \"$C\" --mail-from '{address}' --mail-rcpt '{OUTSIDE}' -T \"$F\" 2>&1 && echo SENT=yes || echo SENT=no\n\
+             rm -f \"$F\" \"$C\"\n"
+        );
+        self.run(&script, 90).1
+    }
+
+    /// A mail to the mailbox itself through the port of the other servers (delivered locally).
+    fn send_local(&self, address: &str) -> String {
+        let script = format!(
+            "F=$(mktemp)\n\
+             printf 'From: probe@example.net\\r\\nTo: {address}\\r\\nSubject: azworkspace vmrelay local\\r\\n\\r\\nthe local mail of the test\\r\\n' > \"$F\"\n\
+             curl -sS --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt '{address}' -T \"$F\" 2>&1 && echo SENT=yes || echo SENT=no\n\
+             rm -f \"$F\"\n"
+        );
+        self.run(&script, 60).1
+    }
+}
+
+/// Waits until `done` is true or the seconds are over.
+fn wait_until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < end {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    done()
+}
+
+/// The events of `sim` after the first `mark`.
+fn after(sim: &SmtpRelaySim, mark: usize) -> Vec<Seen> {
+    sim.events().into_iter().skip(mark).collect()
+}
+
+fn has_mail(events: &[Seen]) -> bool {
+    events.iter().any(|e| matches!(e, Seen::MailFrom(_) | Seen::RcptTo(..) | Seen::Data(_)))
+}
+
+fn has_login(events: &[Seen]) -> bool {
+    events.iter().any(|e| matches!(e, Seen::Auth { .. }))
+}
+
+/// A relay entry made by hand for the relay of the testbeds on the loopback.
+fn entry_for(domain: &str, port: u16, security: Security) -> RelayEntry {
+    RelayEntry { domain: domain.to_string(), preset: None, host: "127.0.0.1".to_string(), port, security, username: RELAY_USER.to_string() }
+}
+
+/// Puts the plan of `entry` on the server (no look first). `any_certificate` turns the check of the
+/// certificate off in the plan, for the cases where the dialogue after the handshake is the point.
+fn apply_plan(server: &Server<'_>, entry: &RelayEntry, password: &str, any_certificate: bool) -> (bool, String) {
+    let secret = Secret::new(password);
+    let plan = relay_plan(&[RelayPair { entry, secret: &secret }]);
+    let mut text = plan.text;
+    if any_certificate {
+        text = text.replace("\"allowInvalidCerts\":false", "\"allowInvalidCerts\":true");
+    }
+    let Some(script) = apply_script(&text) else { return (false, "the plan cannot go into a script".to_string()) };
+    let (code, output) = server.run(&script, 120);
+    (code == 0, output)
+}
+
+struct Run {
+    domain_id: String,
+}
+
+fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits) -> Result<Run, String> {
+    let host = check_host(ssh, target, limits).map_err(|w| format!("host check: {w}"))?;
+    let mut model = Install::default();
+    let mut on_event = |step: StepId, event: &Event| match event {
+        Event::Started => println!("step {} ...", step.name()),
+        Event::Done(state) => println!("step {} {}", step.name(), if *state == StepState::Changed { "changed" } else { "unchanged" }),
+        Event::Failed(words) => println!("step {} FAILED {words}", step.name()),
+    };
+    let installed = install(ssh, target, spec, &host, &mut model, limits, &mut on_event).map_err(|w| format!("install: {w}"))?;
+    println!("version {}, domain id {}", installed.version, installed.domain_id);
+    Ok(Run { domain_id: installed.domain_id.clone() })
+}
+
+/// The text of a verdict, for the lines.
+fn verdict_name(verdict: &RelayVerdict) -> String {
+    format!("{verdict:?}")
+}
+
+fn run(options: &Options) -> Result<bool, String> {
+    let limits = Limits::default();
+    fs::create_dir_all(&options.work).map_err(|e| format!("cannot make {}: {e}", options.work.display()))?;
+    let known_hosts = options.work.join("known_hosts");
+    let key_path: PathBuf = match &options.key {
+        Some(path) => path.clone(),
+        None => {
+            let key = generate_and_store(&options.work, "vmrelay").map_err(|w| format!("key: {w}"))?;
+            println!("made a key: {}", key.path);
+            PathBuf::from(key.path)
+        }
+    };
+    let target = Target { host: options.host.clone(), port: options.port, user: options.user.clone(), key_path, known_hosts: known_hosts.clone() };
+    let ssh = OpenSsh::default();
+    match check_host_key(&ssh, &known_hosts, &options.host, options.port).map_err(|w| format!("host key: {w}"))? {
+        HostTrust::Pinned { fingerprint } => println!("host key {fingerprint} is the pinned one"),
+        HostTrust::New(key) => {
+            println!("the host shows the key {} ({})", key.fingerprint, key.algorithm);
+            if !options.accept_host_key {
+                return Err("compare this fingerprint with the one the host shows, then run again with --accept-host-key".to_string());
+            }
+            pin(&known_hosts, &key).map_err(|w| format!("pin: {w}"))?;
+        }
+        HostTrust::Changed { pinned, seen } => return Err(format!("the host key changed: pinned {pinned:?}, now {}", seen.fingerprint)),
+    }
+    let signed = ssh.run(&target, "echo ok", Duration::from_secs(30));
+    if signed.as_ref().map_or(true, |o| o.code != 0 || !o.stdout.contains("ok")) {
+        return Err(format!("cannot sign in as {}@{}", options.user, options.host));
+    }
+
+    let spec = Spec::new(&options.domain, Release::default(), &limits).map_err(|w| format!("spec: {w}"))?;
+    let address = format!("{}@{}", options.mailbox, options.domain);
+    let password = random_password()?;
+    let installed = pass(&ssh, &target, &spec, &limits)?;
+    create_mailbox(&ssh, &target, &options.domain, &options.mailbox, Some(&Secret::new(&password)), &limits).map_err(|w| format!("mailbox: {w}"))?;
+    println!("domain id {}", installed.domain_id);
+    let server = Server { ssh: &ssh, target: &target };
+    let mut v = Verdict { ok: true };
+
+    // the mail of a local delivery, for the log
+    let sent = server.send_local(&address);
+    v.say(sent.contains("SENT=yes"), "a mail to the mailbox itself is accepted by the real server");
+    std::thread::sleep(Duration::from_secs(5));
+
+    // ---- 1. the plan is taken by the real tool ----
+    println!("--- 1. the plan on the real server");
+    let sim_plain = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
+    sim_plain.offer_starttls(false);
+    let entry_plain = entry_for(&options.domain, sim_plain.port(), Security::Starttls);
+    let (taken, said) = apply_plan(&server, &entry_plain, RELAY_PASSWORD, false);
+    v.say(taken, "the tool of the server takes the plan (exit 0)");
+    v.show("what the tool said", &said);
+    let back = server.plan_back();
+    v.show("the plan read back", &back);
+    let routes = between(&back, "ROUTES-BEGIN", "ROUTES-END");
+    let strategy = between(&back, "STRATEGY-BEGIN", "STRATEGY-END");
+    let tls = between(&back, "TLS-BEGIN", "TLS-END");
+    let route_name = entry_plain.route_name();
+    v.say(routes.contains(&route_name) || strategy.contains(&route_name), format!("the route {route_name} can be read back"));
+    v.say(strategy.contains(&format!("sender_domain == '{}'", options.domain)) || strategy.contains(&format!("sender_domain == \\u0027{}\\u0027", options.domain)), "the strategy holds the rule for the sender domain");
+    v.say(tls.contains("relay-tls") && tls.to_lowercase().contains("require"), "the TLS strategy of the relay requires STARTTLS");
+    let (taken_again, _) = apply_plan(&server, &entry_plain, RELAY_PASSWORD, false);
+    let back_again = server.plan_back();
+    v.say(taken_again && back_again == back, "a second apply of the same plan is taken and changes nothing that can be read back");
+
+    // ---- 2. the mail goes through the relay and not past it ----
+    println!("--- 2a. a relay that offers no STARTTLS");
+    server.clear_queue();
+    let mark = sim_plain.events().len();
+    let sent = server.send_outside(&address, &password);
+    v.say(sent.contains("SENT=yes"), "the mailbox hands the mail to the real server");
+    wait_until(45, || after(&sim_plain, mark).iter().any(|e| matches!(e, Seen::Ehlo(_))));
+    std::thread::sleep(Duration::from_secs(6));
+    let events = after(&sim_plain, mark);
+    v.show("what the relay saw", &format!("{events:?}"));
+    v.say(events.iter().any(|e| matches!(e, Seen::Connected)), "the real server connected to the relay (the route is used)");
+    v.say(!has_mail(&events) && !has_login(&events), "the relay saw no MAIL FROM, no DATA and no login: nothing was sent unprotected");
+    let queue = server.queue();
+    v.show("the queue", &queue);
+    let lower = queue.to_lowercase();
+    v.say(lower.contains("message ") && (lower.contains("tls") || lower.contains("starttls") || lower.contains("encrypt")), "the message waits in the queue, and the queue names the protection as the reason");
+
+    println!("--- 2b. a relay that offers STARTTLS and then refuses it");
+    server.clear_queue();
+    sim_plain.offer_starttls(true);
+    let mark = sim_plain.events().len();
+    server.send_outside(&address, &password);
+    wait_until(45, || after(&sim_plain, mark).iter().any(|e| matches!(e, Seen::Ehlo(_))));
+    std::thread::sleep(Duration::from_secs(6));
+    let events = after(&sim_plain, mark);
+    v.show("what the relay saw", &format!("{events:?}"));
+    v.say(!has_mail(&events) && !has_login(&events), "a relay that refuses STARTTLS sees no MAIL FROM, no DATA and no login");
+    let queue = server.queue();
+    v.show("the queue", &queue);
+
+    println!("--- 2c. a relay with a certificate nobody trusts");
+    let pki = TestPki::new(&["127.0.0.1", "localhost"])?;
+    let sim_tls = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
+    sim_tls.enable_tls(pki.server_config()?);
+    let entry_tls = entry_for(&options.domain, sim_tls.port(), Security::Starttls);
+    let (taken, said) = apply_plan(&server, &entry_tls, RELAY_PASSWORD, false);
+    v.say(taken, "the plan for the TLS relay is taken");
+    v.show("what the tool said", &said);
+    server.clear_queue();
+    let mark = sim_tls.events().len();
+    server.send_outside(&address, &password);
+    wait_until(45, || after(&sim_tls, mark).iter().any(|e| matches!(e, Seen::StartTls)));
+    std::thread::sleep(Duration::from_secs(6));
+    let events = after(&sim_tls, mark);
+    v.show("what the relay saw", &format!("{events:?}"));
+    v.say(events.iter().any(|e| matches!(e, Seen::StartTls)), "the real server asks for STARTTLS");
+    v.say(!events.iter().any(|e| matches!(e, Seen::TlsEstablished)) && !has_login(&events) && !has_mail(&events), "the real server refuses the certificate: no handshake, no login, no mail");
+    let queue = server.queue();
+    v.show("the queue", &queue);
+
+    // ---- 5. the look at the relay, from the server, over TLS ----
+    println!("--- 5. the look at the relay (openssl s_client on the server)");
+    let secret = Secret::new(RELAY_PASSWORD);
+    let wrong = Secret::new("not-the-password");
+    let look = |entry: &RelayEntry, secret: &Secret| look_at_relay(&ssh, &target, entry, secret, &limits).map_err(|w| w.to_string());
+    let untrusted = look(&entry_tls, &secret);
+    v.say(matches!(untrusted, Ok(RelayVerdict::TlsFailed)), format!("a certificate nobody trusts says TlsFailed ({untrusted:?})"));
+    v.say(sim_tls.logins().is_empty(), "the login was not tried over a connection with a certificate nobody trusts");
+    let no_starttls = look(&entry_plain, &secret);
+    v.say(matches!(no_starttls, Ok(RelayVerdict::NoTls)), format!("a relay that offers no STARTTLS says NoTls ({no_starttls:?})"));
+    let closed = entry_for(&options.domain, SmtpRelaySim::closed_port().port(), Security::Starttls);
+    let blocked = look(&closed, &secret);
+    v.say(matches!(blocked, Ok(RelayVerdict::PortBlocked)), format!("a port where nothing listens says PortBlocked ({blocked:?})"));
+    let applied = switch_on(&ssh, &target, Active { entry: &entry_plain, secret: &secret }, &[], &limits).map_err(|w| w.to_string());
+    v.say(matches!(applied, Ok(Switch::NotReady(RelayVerdict::NoTls))), format!("the app's own switch-on refuses a relay without STARTTLS and changes nothing ({applied:?})"));
+
+    // the authority of the relay goes into the store of the system, as the owner of a private relay would do it
+    println!("--- the authority of the test relay is trusted by the system");
+    let install_ca = format!(
+        "{PRELUDE}$SUDO mkdir -p /usr/local/share/ca-certificates\n$SUDO tee /usr/local/share/ca-certificates/azlin-relay-test.crt >/dev/null <<'CA_PEM'\n{}CA_PEM\n$SUDO update-ca-certificates 2>&1 | tail -n 3\n",
+        pki.ca_pem
+    );
+    let (code, said) = server.run(&install_ca, 120);
+    v.say(code == 0, "the authority is in the store of the system");
+    v.show("update-ca-certificates", &said);
+    let ready = look(&entry_tls, &secret);
+    v.say(matches!(ready, Ok(RelayVerdict::Ready)), format!("a trusted certificate and a right login say Ready ({ready:?})"));
+    let bad_login = look(&entry_tls, &wrong);
+    v.say(matches!(bad_login, Ok(RelayVerdict::WrongPassword)), format!("a wrong login says WrongPassword ({bad_login:?})"));
+    let sim_implicit = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
+    sim_implicit.enable_tls(pki.server_config()?);
+    sim_implicit.implicit_tls(true);
+    let entry_implicit = entry_for(&options.domain, sim_implicit.port(), Security::Tls);
+    let implicit = look(&entry_implicit, &secret);
+    v.say(matches!(implicit, Ok(RelayVerdict::Ready)), format!("TLS from the first byte says Ready ({implicit:?})"));
+    v.say(!sim_tls.saw_mail() && !sim_implicit.saw_mail(), "no look sent a mail");
+
+    // ---- 2d. the app's own switch-on, with the look first, and the real server's trust ----
+    println!("--- 2d. the app switches the relay on (look first) and the real server decides about the certificate");
+    server.clear_queue();
+    let mark = sim_tls.events().len();
+    let on = switch_on(&ssh, &target, Active { entry: &entry_tls, secret: &secret }, &[], &limits).map_err(|w| w.to_string());
+    v.say(matches!(on, Ok(Switch::On)), format!("the look says Ready and the plan is put on the server ({on:?})"));
+    // the look made one connection of its own: only what comes after it is the server's
+    let mark = mark.max(sim_tls.events().len());
+    server.send_outside(&address, &password);
+    wait_until(45, || after(&sim_tls, mark).iter().any(|e| matches!(e, Seen::StartTls)));
+    std::thread::sleep(Duration::from_secs(8));
+    let mut events = after(&sim_tls, mark);
+    let mut trusted = events.iter().any(|e| matches!(e, Seen::TlsEstablished));
+    v.show("what the relay saw", &format!("{events:?}"));
+    if !trusted {
+        println!("NOTE the real server did not take the authority from the store of the system; it is started again once to read the store");
+        let _ = server.run(&format!("{PRELUDE}$SUDO systemctl restart stalwart.service; sleep 5\n"), 90);
+        server.clear_queue();
+        let mark = sim_tls.events().len();
+        server.send_outside(&address, &password);
+        wait_until(45, || after(&sim_tls, mark).iter().any(|e| matches!(e, Seen::StartTls)));
+        std::thread::sleep(Duration::from_secs(8));
+        events = after(&sim_tls, mark);
+        trusted = events.iter().any(|e| matches!(e, Seen::TlsEstablished));
+        v.show("what the relay saw after the restart", &format!("{events:?}"));
+    }
+    println!("NOTE the real server {} the authority of the system's store for the relay", if trusted { "uses" } else { "does not use" });
+    if trusted {
+        v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "the message went through the relay: the relay saw the data");
+        v.say(events.iter().any(|e| matches!(e, Seen::Auth { ok: true, .. })), "the real server logged in with the secret of the plan");
+    } else {
+        v.say(!has_login(&events) && !has_mail(&events), "the real server keeps checking the certificate against its own list of authorities: nothing was sent");
+    }
+    v.show("the queue", &server.queue());
+
+    // ---- 2e. what the queue says after a wrong login, a 4xx and a 5xx (the certificate is not checked) ----
+    println!("--- 2e. the answers of a relay, read in the queue (the plan does not check the certificate here)");
+    let cases: [(&str, &str, Option<Rcpt>); 4] = [
+        ("a wrong login", "a-wrong-password", None),
+        ("a 4xx at the recipient", RELAY_PASSWORD, Some(Rcpt::Defer(451, "4.7.1 greylisted, try again later".to_string()))),
+        ("a 5xx at the recipient", RELAY_PASSWORD, Some(Rcpt::Refuse(554, "5.7.1 sender address not verified".to_string()))),
+        ("a relay that takes the mail", RELAY_PASSWORD, Some(Rcpt::Accept)),
+    ];
+    for (what, password_in_plan, rcpt) in cases {
+        let sim = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
+        sim.enable_tls(pki.server_config()?);
+        if let Some(rcpt) = rcpt.clone() {
+            sim.recipients(rcpt);
+        }
+        let entry = entry_for(&options.domain, sim.port(), Security::Starttls);
+        let (taken, said) = apply_plan(&server, &entry, password_in_plan, true);
+        v.say(taken, format!("{what}: the plan is taken"));
+        if !taken {
+            v.show("what the tool said", &said);
+            continue;
+        }
+        server.clear_queue();
+        server.send_outside(&address, &password);
+        wait_until(45, || sim.events().iter().any(|e| matches!(e, Seen::Auth { .. } | Seen::TlsEstablished | Seen::StartTls)));
+        std::thread::sleep(Duration::from_secs(8));
+        let events = sim.events();
+        v.show(&format!("{what}: what the relay saw"), &format!("{events:?}"));
+        match &rcpt {
+            None => v.say(events.iter().any(|e| matches!(e, Seen::Auth { ok: false, .. })) && !has_mail(&events), "the real server logged in with a wrong secret and sent no mail"),
+            Some(Rcpt::Defer(code, _)) => v.say(events.iter().any(|e| matches!(e, Seen::RcptTo(_, c) if c == code)) && !events.iter().any(|e| matches!(e, Seen::Data(_))), "the real server tried the recipient and the relay deferred it"),
+            Some(Rcpt::Refuse(code, _)) => v.say(events.iter().any(|e| matches!(e, Seen::RcptTo(_, c) if c == code)) && !events.iter().any(|e| matches!(e, Seen::Data(_))), "the real server tried the recipient and the relay refused it"),
+            Some(Rcpt::Accept) => v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "the relay took the message"),
+        }
+        v.show(&format!("{what}: the queue"), &server.queue());
+    }
+
+    // ---- 3. switched off ----
+    println!("--- 3. the relay is switched off");
+    let off = switch_off(&ssh, &target, &[], &limits).map_err(|w| w.to_string());
+    v.say(off.is_ok(), format!("the app puts the plan without a relay on the server ({off:?})"));
+    let back = server.plan_back();
+    let strategy = between(&back, "STRATEGY-BEGIN", "STRATEGY-END");
+    v.show("the strategy read back", strategy);
+    v.say(!strategy.contains(&format!("sender_domain == '{}'", options.domain)) && !strategy.contains(&route_name), "the strategy holds no rule for the domain any more");
+    let sim_off = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
+    let before = sim_tls.events().len();
+    server.clear_queue();
+    server.send_outside(&address, &password);
+    std::thread::sleep(Duration::from_secs(12));
+    v.say(after(&sim_tls, before).is_empty() && sim_off.events().is_empty(), "the mail did not go to the relay");
+    v.show("the queue (the mail goes out directly, to a domain that does not exist)", &server.queue());
+
+    // ---- 4. the log patterns against the real log ----
+    println!("--- 4. the counts of the reputation panel against the real log");
+    let (code, counted) = server.run(&delivery_script(24), 90);
+    let found = parse_delivery(&counted, &limits);
+    v.show("the answer of delivery_script(24)", &counted);
+    v.say(code == 0 && found.is_some(), format!("the script runs and its answer is read ({found:?})"));
+    let (_, lines) = server.run(&format!("{PRELUDE}$SUDO journalctl -u stalwart.service --since '24 hours ago' --no-pager -o cat 2>&1 | grep -i -E 'delivery|queue|smtp.*(tls|connect)' | cut -c1-260 | tail -n 60\n"), 90);
+    v.show("lines of the real log about delivery", &lines);
+    if let Some(found) = found {
+        v.say(found.delivered >= 1, format!("the real log counts the delivered mail ({} delivered)", found.delivered));
+        v.say(found.deferred >= 1, format!("the real log counts the delayed attempts ({} deferred)", found.deferred));
+        v.say(found.bounced >= 1, format!("the real log counts the refused mail ({} bounced)", found.bounced));
+    }
+    let _ = server.clear_queue();
+    Ok(v.ok)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| matches!(a.as_str(), "--help" | "-h" | "help")) {
+        println!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+    let result = parse(&args).and_then(|options| run(&options));
+    match result {
+        Ok(true) => {
+            println!("VMRELAY-RESULT PASS");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            println!("VMRELAY-RESULT FAIL");
+            ExitCode::from(1)
+        }
+        Err(message) => {
+            eprintln!("azworkspace-vmrelay: {message}");
+            println!("VMRELAY-RESULT ERROR");
+            ExitCode::from(2)
+        }
+    }
+}
