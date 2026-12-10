@@ -1234,19 +1234,24 @@ fn the_tiles_of_every_page_and_the_release_page_list_the_same_files_for_every_ap
 }
 
 #[test]
-fn the_script_moves_the_tiles_and_names_the_main_button_and_never_hides_a_platform() {
+fn the_script_moves_the_tiles_and_points_the_main_button_and_never_hides_a_platform() {
     for hide in ["display", "hidden", "remove", ".style", "innerHTML", "visibility", "classList", "setAttribute", "createElement", "cloneNode"] {
         assert!(!OS_FIRST.contains(hide), "the script must not touch what shows: {hide}");
     }
     assert!(OS_FIRST.contains("insertBefore") && OS_FIRST.contains("'.app-main'"), "it moves tiles and finds the main button");
-    assert!(OS_FIRST.contains("'Download for '+"), "the button names the system of the visitor");
+    assert!(OS_FIRST.contains("m.href=f.href;"), "the button goes to the file of the visitor's system");
+    assert!(
+        !OS_FIRST.contains("textContent") && !OS_FIRST.contains("Download for"),
+        "the label of the button never names a system"
+    );
     // an unknown system leaves the list and the button as they are
     assert!(OS_FIRST.contains("if(!g||!os)return;"));
     // the list keeps its tiles: the same count of tiles with and without the script
     let m = manifest();
     let html = downloads_html("0.2.0", app(&m, "AzCalendar"));
     assert_eq!(html.matches("<a class=\"docs-card\" data-os=\"").count(), 8);
-    assert_eq!(html.matches("data-label=\"").count(), 8, "every tile has the short name of its system");
+    assert_eq!(html.matches("data-os=\"").count(), 8, "every tile names its system family for the script");
+    assert!(!html.contains("data-label="), "no tile carries a label for the button");
 }
 
 // ---- the app of the suite ---------------------------------------------------------------------
