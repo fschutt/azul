@@ -447,19 +447,37 @@ fn restore_late_record_keeps_progress() -> Vec<Step> {
     )
 }
 
-/// The same story with a device that never held the entry the restore loses: it went down before that
-/// entry. When it is back it takes entries of the restored timeline onto its copy before the record
-/// reaches it, so the copy has grown beyond the survivor and the record must leave it so.
+/// The same story with a device that never held the entry the restore loses and that misses the
+/// record: it is down while the record goes out. When it is back it takes the entries of the
+/// restored timeline onto its copy before the record reaches it again, so its copy has grown beyond
+/// the survivor and the record must leave it so.
 fn restore_late_record_after_progress() -> Vec<Step> {
-    late_record_tail(
-        Steps::new()
-            .append(0, 0, 1)
-            .quiesce()
-            .offsite()
-            .crash(2)
-            .append(0, 0, 2)
-            .pump(8),
-    )
+    Steps::new()
+        .append(0, 0, 1)
+        .quiesce()
+        .offsite()
+        // Device 1 (node 2) goes down before the entry that the restore loses.
+        .crash(2)
+        .append(0, 0, 2)
+        .pump(8)
+        .disaster(0, SigChoice::Map, true)
+        .poll(0, 4)
+        .tick(60)
+        // The record reaches device 0 (node 1) and is lost on the way to the dead node 2.
+        .deliver(12)
+        .restart(2, false)
+        // Device 0 sends its entry again, and the new timeline grows. Device 1 gets the entries
+        // that the leader pushes, one after the other, on top of the survivor it holds.
+        .pump(8)
+        .append(0, 0, 3)
+        .pump(8)
+        .append(0, 0, 4)
+        .pump(8)
+        .tick(60)
+        .head_tick()
+        .pump(4)
+        .quiesce()
+        .build()
 }
 
 fn late_record_tail(steps: Steps) -> Vec<Step> {

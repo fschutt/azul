@@ -770,9 +770,12 @@ impl World {
         }
     }
 
-    /// The clock reading of a node in seconds (the node's own clock), `0` when it cannot be read.
-    pub(crate) fn node_secs(&self, node: usize) -> u64 {
-        self.clocks.read(node).map_or(0, |t| t.as_secs())
+    /// The monotonic clock of a node in seconds. The timers of a node (the wait before a retry, the
+    /// pause between two fetches) run on it. They never run on the wall clock: a skew or a jump
+    /// moves that one, and it can be unreadable. The simulated global time is the monotonic clock
+    /// of every node.
+    pub(crate) fn node_secs(&self, _node: usize) -> u64 {
+        self.clocks.global()
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1666,7 +1669,7 @@ pub const GLUE_RULES: &[GlueRule] = &[
     },
     GlueRule {
         id: "G4",
-        rule: "a proposal refused as stale: the device fetches, rebuilds on the new tip, re-signs and retries at most five times, with a jittered backoff on its own clock",
+        rule: "a proposal refused as stale: the device fetches, rebuilds on the new tip, re-signs and retries at most five times, with a jittered backoff on its own monotonic clock",
         backing: "1.4 rule 10; drift row X-DELTA-W1SIM-13",
     },
     GlueRule {

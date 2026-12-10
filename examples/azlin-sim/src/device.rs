@@ -833,7 +833,7 @@ impl World {
     // ---------------------------------------------------------------------------------------
 
     /// Asks the leader for what the device lacks of a chain (at most once in twenty seconds of the
-    /// device's own clock).
+    /// device's own monotonic clock).
     pub(crate) fn dev_send_fetch(&mut self, di: usize, chain: ChainId) {
         self.dev_send_fetch_inner(di, chain, false);
     }

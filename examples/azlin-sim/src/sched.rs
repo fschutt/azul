@@ -277,7 +277,7 @@ pub(crate) struct Job {
     pub from: usize,
     /// Tries of a proposal.
     pub attempts: u8,
-    /// The time (the node's own clock, seconds) at which a waiting job may run again.
+    /// The time (the node's monotonic clock, seconds) at which a waiting job may run again.
     pub wake_at: u64,
     /// The chain the job is about.
     pub chain: Option<ChainId>,
@@ -483,7 +483,7 @@ impl Sched {
     }
 
     /// Takes the first job of `node` that may run now: not waiting, or waiting with its wake time
-    /// reached on the node's own clock `now`. A finished job is retired on the way (it ran all its
+    /// reached on the node's monotonic clock `now`. A finished job is retired on the way (it ran all its
     /// phases; it only waited to be a crash point).
     pub fn take_runnable(&mut self, node: usize, now: u64) -> Option<Job> {
         let queue = self.queues.get_mut(&node)?;

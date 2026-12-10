@@ -211,6 +211,20 @@ fn zz_survey_fast() {
                 for step in &f.steps {
                     println!("SURVEY   step {}", step.to_line());
                 }
+                let text = azlin_sim::SeedFile {
+                    name: format!("zz-{}", f.seed),
+                    stage: opts.stage,
+                    seed: f.seed,
+                    config: f.config.clone(),
+                    invariant: f.failure.invariant,
+                    expect: azlin_sim::Expect::Fails,
+                    note: String::from("survey"),
+                    steps: f.steps.clone(),
+                }
+                .to_text();
+                for line in text.lines() {
+                    println!("SEEDFILE seed={} {}", f.seed, line);
+                }
             } else {
                 println!("SURVEY   {} steps", f.steps.len());
             }
@@ -233,5 +247,27 @@ fn zz_late_after() {
     match &out.verdict {
         Verdict::Green => eprintln!("DBG late-after plant GREEN\n{}\n{}", out.trace_tail.join("\n"), out.state.join("\n")),
         Verdict::Red(f) => eprintln!("DBG late-after plant red {} at {}: {}", f.invariant.name(), f.at_step, f.message),
+    }
+}
+
+#[test]
+fn zz_replay_file() {
+    let Ok(path) = std::env::var("ZZ_SEED_FILE") else {
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("readable");
+    let file = azlin_sim::SeedFile::parse(&text).expect("parses");
+    let scenario = Scenario::new(file.seed, file.config.clone()).expect("valid");
+    let outcome = scenario.replay(&file.steps);
+    match &outcome.verdict {
+        Verdict::Red(f) => eprintln!(
+            "DBG file {path} red {} at {}: {}\n{}\n{}",
+            f.invariant.name(),
+            f.at_step,
+            f.message,
+            f.trace_tail.join("\n"),
+            f.state.join("\n")
+        ),
+        Verdict::Green => eprintln!("DBG file {path} green"),
     }
 }

@@ -533,7 +533,15 @@ impl World {
             Err(_) => return,
         };
         let epoch = self.leader.epoch;
-        let head = self.sign_tip(sealed.head(), epoch, stamp);
+        // The head is signed over the tip of the chain as it stands: another append may have moved
+        // the tip past this entry, and a head behind one already served would be a rollback.
+        let tip = self
+            .leader
+            .chains
+            .get(&sealed.chain)
+            .and_then(|lc| lc.chain.head())
+            .unwrap_or_else(|| sealed.head());
+        let head = self.sign_tip(tip, epoch, stamp);
         let nodes = match self.account_of(&sealed.chain) {
             Some(account) => self.account_nodes(account),
             None => Vec::new(),
