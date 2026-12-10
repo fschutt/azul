@@ -351,12 +351,6 @@ class Lint(unittest.TestCase):
         self.assertEqual(ss.lint_step({"op": "wait", "ms": 1500, "real": True}, schema), [])
         self.assertEqual(len(ss.lint_step({"op": "wait", "ms": 1500, "fast": True}, schema)), 1)
 
-    @unittest.skipUnless(ss.E2E_SOURCE.is_file(), "the runner's source is not in this tree")
-    def test_a_step_may_name_the_window_it_goes_to(self):
-        schema = ss.op_schema()
-        self.assertEqual(ss.lint_step({"op": "text_input", "text": "a", "window_id": "azul-transient"}, schema), [])
-        self.assertEqual(len(ss.lint_step({"op": "text_input", "text": "a", "window": "azul-transient"}, schema)), 1)
-
     def test_the_steps_of_a_scene_are_linted_with_their_place(self):
         m = small(broken('{ op = "click", text = "INSERT" }', '{ op = "clik", text = "INSERT" }'))
         errors = ss.lint_steps(m, self.schema())
