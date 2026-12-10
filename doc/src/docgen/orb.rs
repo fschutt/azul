@@ -153,12 +153,18 @@ pub fn inline_svg(svg: &str, prefix: &str) -> Result<String, String> {
     ))
 }
 
+/// The stops of the disc for an accent of `flora.css`. It is an error to ask for an accent that the
+/// stylesheet does not define.
+pub fn accent_tones(accent: &str) -> Tones {
+    tones(FLORA, accent)
+        .unwrap_or_else(|| panic!("flora.css has no color for the accent `{accent}`"))
+}
+
 /// The mark of an orb as an inline `<svg>`: the disc in the color of `accent`, or the logo as it
 /// is when `accent` is `None`. `prefix` makes its ids unique in the page.
 pub fn orb_mark(accent: Option<&str>, prefix: &str) -> String {
     let tones = match accent {
-        Some(accent) => tones(FLORA, accent)
-            .unwrap_or_else(|| panic!("flora.css has no color for the accent `{accent}`")),
+        Some(accent) => accent_tones(accent),
         None => Tones {
             hi: DISC_HI.to_string(),
             lo: DISC_LO.to_string(),

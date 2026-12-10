@@ -55,12 +55,43 @@ fn the_home_page_and_the_pages_of_the_products_are_written() {
 }
 
 #[test]
+fn the_icons_of_the_products_are_written_and_the_pages_link_them() {
+    let (dir, _) = written_site();
+    for product in docgen::apps::site_map().products.iter().map(|p| p.id.clone()) {
+        assert!(dir.path().join(format!("favicons/{product}.svg")).is_file(), "{product}.svg");
+        for size in docgen::favicon::SIZES {
+            let file = dir.path().join(format!("favicons/{product}-{size}.png"));
+            assert!(fs::read(&file).unwrap().starts_with(b"\x89PNG"), "{}", file.display());
+        }
+    }
+    assert!(dir.path().join("favicon.ico").is_file(), "the default icon stays for a page of no product");
+    for (name, product) in [("index.html", "workspace"), ("ci/index.html", "ci"), ("pages/index.html", "pages"), ("storage/index.html", "storage")] {
+        let html = fs::read_to_string(dir.path().join(name)).unwrap();
+        assert!(html.contains(&format!("href=\"/favicons/{product}.svg\"")), "{name}");
+        assert!(!html.contains("favicon.ico"), "{name}");
+    }
+}
+
+#[test]
+fn the_pages_of_the_tools_are_written_at_both_addresses_with_noindex() {
+    let (dir, pages) = written_site();
+    for path in ["ci/ctl", "pages/proxy", "storage/ctl", "apps/drive/server"] {
+        for name in [format!("{path}.html"), format!("{path}/index.html")] {
+            let file = dir.path().join(&name);
+            assert!(pages.contains(&file), "{name} is not in the list of the pages written");
+            let html = fs::read_to_string(&file).unwrap();
+            assert!(html.contains("<meta name=\"robots\" content=\"noindex\">"), "{name}");
+        }
+    }
+}
+
+#[test]
 fn no_page_keeps_a_marker_of_its_template() {
     let (_dir, pages) = written_site();
     assert!(!pages.is_empty());
     for page in pages {
         let html = fs::read_to_string(&page).unwrap();
-        for marker in ["<!-- NAV -->", "<!-- FOOTER -->", "<!-- APP_CARDS -->", "<!-- HEAD -->"] {
+        for marker in ["<!-- NAV -->", "<!-- FOOTER -->", "<!-- APP_CARDS -->", "<!-- HEAD -->", "<!-- FAVICON -->", "@FAVICON@"] {
             assert!(!html.contains(marker), "{} keeps {marker}", page.display());
         }
     }

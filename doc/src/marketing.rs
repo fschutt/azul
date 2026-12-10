@@ -61,6 +61,10 @@ pub fn parse_args(args: &[&str]) -> Result<Options, String> {
     Ok(options)
 }
 
+/// The icon of the front page when it belongs to no product: the one `favicon.ico` of the site.
+static FRONT_FAVICON: &str = "<link rel=\"icon\" type=\"image/x-icon\" href=\"/favicon.ico\">\n    \
+     <link rel=\"shortcut icon\" type=\"image/x-icon\" href=\"/favicon.ico\">";
+
 /// Writes the page `name` under `dir` (both addresses, see `docgen::write_page_clean_url`) and
 /// adds the two files to `written`.
 fn write_page(dir: &Path, name: &str, html: &str, written: &mut Vec<PathBuf>) -> anyhow::Result<()> {
@@ -166,6 +170,14 @@ pub fn write_site(
     }
     // Brand logo for the marketing nav (same asset the /ui docs use).
     fs::copy(templates_dir.join("logo.svg"), root_dir.join("logo.svg"))?;
+    // The icon of each product: the orb in its color, as an SVG and as two PNG files.
+    for (path, bytes) in docgen::favicon::files(&docgen::apps::site_map()).map_err(anyhow::Error::msg)? {
+        let dest = root_dir.join(path.trim_start_matches('/'));
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(dest, bytes)?;
+    }
     // Browsers ask for /favicon.ico whenever a page carries no icon
     // link (the marketing landing, /os, /ws, every 404 page); the
     // docs under /ui link their own copy.
@@ -254,6 +266,7 @@ pub fn write_site(
             ),
         )
         .replace("    <!-- HEAD -->\n", "")
+        .replace("<!-- FAVICON -->", &docgen::favicon::links_or("workspace", FRONT_FAVICON))
         .replace("<!-- NAV -->", &docgen::azlin_nav("workspace"))
         .replace("<!-- FOOTER -->", &docgen::azlin_footer());
     fs::write(root_dir.join("index.html"), page)?;

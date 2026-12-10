@@ -7,6 +7,7 @@ pub mod blog_header;
 pub mod display_p3;
 pub mod embed;
 pub mod example_block;
+pub mod favicon;
 pub mod notify;
 pub mod orb;
 pub mod donate;
@@ -1008,8 +1009,7 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
       {theme_boot}
       <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
          type='font/ttf' crossorigin='anonymous'>
-      <link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>
-      <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>
+      {favicon}
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
       <link rel='stylesheet' href='{base_url}/azul-search.css'>
       {css_tag}
@@ -1018,7 +1018,16 @@ pub fn get_landing_head_tags(inline_css: bool) -> String {
     ",
         base_url = base_url,
         css_tag = css_tag,
+        favicon = favicon::links_or("overview", &default_favicon(base_url)),
         theme_boot = get_theme_boot_script()
+    )
+}
+
+/// The icon of a page that belongs to no product: the one `favicon.ico` of the site.
+fn default_favicon(base_url: &str) -> String {
+    format!(
+        "<link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>\n      \
+         <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>"
     )
 }
 
@@ -1186,8 +1195,9 @@ pub fn azlin_theme_toggle() -> &'static str {
 
 /// Head tags for docs pages: fonts (Calmet, Red Hat Mono), favicon, prism theme, search css, flora.css +
 ///   azul-docs.css (linked in debug, inlined in prod - same rule as the /ui
-///   landing).
-pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
+///   landing). `page_id` is the id of the page that lights the navigation: the favicon is the one of
+///   its product.
+pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>, page_id: &str) -> String {
     let base_url: &str = UI_PATH;
 
     let mut css_tag = if inline_css {
@@ -1220,8 +1230,7 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
       {theme_boot}
       <link rel='preload' as='font' href='{base_url}/fonts/CalmetUI-Regular.ttf' \
          type='font/ttf' crossorigin='anonymous'>
-      <link rel='icon' type='image/x-icon' href='{base_url}/favicon.ico'>
-      <link rel='shortcut icon' type='image/x-icon' href='{base_url}/favicon.ico'>
+      {favicon}
       <link rel='stylesheet' href='{base_url}/prism/prism.min.css'>
       <link rel='stylesheet' href='{base_url}/azul-search.css'>
       {css_tag}
@@ -1232,6 +1241,7 @@ pub fn get_docs_head_tags(inline_css: bool, page_css: Option<&str>) -> String {
     ",
         base_url = base_url,
         css_tag = css_tag,
+        favicon = favicon::links_or(page_id, &default_favicon(base_url)),
         anchor_link = get_anchor_link_script(),
         theme_boot = get_theme_boot_script()
     )
@@ -1383,7 +1393,7 @@ pub fn azlin_page(page: &AzlinPage, inline_css: bool) -> String {
 </body>
 </html>"#,
         title = page.title,
-        head = get_docs_head_tags(inline_css, page.page_css.as_deref()),
+        head = get_docs_head_tags(inline_css, page.page_css.as_deref(), page.active_nav),
         head_extra = page.head_extra,
         nav = azlin_nav(page.active_nav),
         main = page.main_html,
