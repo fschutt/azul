@@ -137,9 +137,68 @@ jobs:
           find . \( -path ./target -o -path ./.git \) -prune -o -type f -exec touch {} +
           echo "touched the checkout (the repository has $(git ls-files | wc -l | tr -d ' ') tracked files) in $(( $(date +%s) - start )) s"
 
-      - name: Generate the bindings
+      # `codegen all` is 532 s of the median run that asks for it (358 s to build azul-doc in release, 172 s to run it),
+      # and a third of all runs ask. The output is a function of these files: api.json, the generator's own sources, the
+      # two example files it includes, and the versions of the registry crates it is built from (the font, brotli).
+      # These are the inputs of the codegen cache of rust.yml, with one difference: the key takes the registry entries of
+      # Cargo.lock that azul-doc needs, not the whole lock file. The lock file changes several times an hour when a crate
+      # of any lane adds a dependency, and the first test of this cache missed for that reason alone. rust.yml's gate
+      # "Codegen must be deterministic" holds the same inputs to the same bytes. A hit restores the tree and skips the
+      # build of azul-doc and the run. The tree is saved right after it is made, not at the end of the job: a command that
+      # fails (a red test is most of what is run here) saves nothing.
+      - name: Key of the generated bindings
+        id: codegen-key
         if: inputs.codegen
+        shell: bash
+        run: |
+          lock="$(python3 - <<'PY'
+          import re, hashlib
+          text = open('Cargo.lock').read()
+          packages = {}
+          for block in text.split('[[package]]')[1:]:
+              name = re.search(r'^name = "([^"]+)"', block, re.M).group(1)
+              version = re.search(r'^version = "([^"]+)"', block, re.M).group(1)
+              deps = re.search(r'^dependencies = \[(.*?)^\]', block, re.M | re.S)
+              deps = re.findall(r'"([^"]+)"', deps.group(1)) if deps else []
+              packages.setdefault(name, []).append((version, block.strip(), deps))
+          seen, todo, registry = set(), ['azul-doc'], []
+          while todo:
+              parts = todo.pop().split(' ')
+              for version, block, deps in packages.get(parts[0], []):
+                  if (len(parts) > 1 and version != parts[1]) or (parts[0], version) in seen:
+                      continue
+                  seen.add((parts[0], version))
+                  if 'source = ' in block:
+                      registry.append(block)
+                  todo.extend(deps)
+          print(hashlib.sha256('\n'.join(sorted(registry)).encode()).hexdigest()[:32])
+          PY
+          )" || lock="nocache-$GITHUB_RUN_ID"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+
+      # The build cache above can hold the tree of another run's api.json: the tree starts empty, hit or miss.
+      - name: Clear the bindings of the build cache
+        if: inputs.codegen
+        run: rm -rf target/codegen
+
+      - name: Restore the generated bindings
+        id: codegen-cache
+        if: inputs.codegen
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/codegen
+          key: remote-codegen-${{ runner.os }}-${{ steps.codegen-key.outputs.lock }}-${{ hashFiles('api.json', 'doc/Cargo.toml', 'doc/build.rs', 'doc/src/**/*.rs', 'examples/kotlin/*.kts', 'examples/ocaml/hello_world.ml') }}
+
+      - name: Generate the bindings
+        if: inputs.codegen && steps.codegen-cache.outputs.cache-hit != 'true'
         run: cargo run -r -p azul-doc codegen all
+
+      - name: Save the generated bindings
+        if: inputs.codegen && steps.codegen-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/codegen
+          key: ${{ steps.codegen-cache.outputs.cache-primary-key }}
 
       - name: Run the command
         shell: bash
