@@ -21,8 +21,9 @@ use azworkspace_core::{
     advanced::{self, AdvancedRequest, AdvancedView, PtrSpec, RowKind},
     checks::{Check, Fix, Level},
     cloudflare::{Cloudflare, Endpoints, Written, Zone},
+    dns_path::{self, Applied, PathInput},
+    dns_records::{self, Expected, MailSpec, State},
     dns_writer::{CloudflareWriter, DnsWriter, Wanted},
-    dns_records::{Expected, MailSpec, State},
     domain_connect::{self, ApplyRequest, Discovery, Route, Service, SignatureOrder},
     domain_facts::{self, Availability, DomainFacts, WaitStep},
     drift,
@@ -290,7 +291,9 @@ fn states_from(records: &[Expected], view: &AdvancedView) -> Vec<Expected> {
     out
 }
 
-/// The link that has the provider add the lines, signed.
+/// The link that has the provider add the lines, signed. When that way is not there (no signing
+/// service, one that does not answer or refuses, a provider without our template, name servers of
+/// the user's own) the answer is the calm sentence of the lines to copy, never a failure.
 fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result<String, Words> {
     let variables = domain_connect::mail_variables(spec)?;
     let settings = found.settings.as_ref().ok_or_else(|| Words::new("azworkspace-dc-no-sync"))?;
@@ -304,7 +307,20 @@ fn apply_link(found: &Discovery, spec: &MailSpec, services: &Services) -> Result
         state: None,
         order: SignatureOrder::default(),
     };
-    domain_connect::apply_url(&request, services.signer.as_deref())
+    let server_ips: Vec<String> = spec.server_ip.iter().cloned().collect();
+    let dns = services.discovery_dns();
+    let input = PathInput {
+        discovery: found,
+        can_sign: false,
+        // the page offers the link only where the app cannot write the lines itself
+        cloudflare_token: false,
+        own_servers: dns_path::own_servers(dns.as_ref(), &found.zone, &found.name_servers, &server_ips),
+        lines: dns_records::mail_records(spec).len(),
+    };
+    match dns_path::apply_or_rows(&input, &request, services.signer.as_deref()) {
+        Applied::Link { url, .. } => Ok(url),
+        Applied::Rows(choice) => Err(choice.sentence),
+    }
 }
 
 /// Runs `job`. Blocking.
@@ -1090,3 +1106,7 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
 #[cfg(test)]
 #[path = "ws_jobs_test.rs"]
 mod ws_jobs_test;
+
+#[cfg(test)]
+#[path = "ws_jobs_signer_test.rs"]
+mod ws_jobs_signer_test;

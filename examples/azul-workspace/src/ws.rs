@@ -57,16 +57,24 @@ pub(crate) struct Services {
     pub(crate) keyring: Arc<dyn KeyringStore>,
 }
 
+/// The client of the signing service of the Domain Connect links, at its own address. The private key is
+/// in the service, never in this app. Where the service does not answer, the page offers the lines
+/// to copy, as it does for a provider that has not switched our template on.
+pub(crate) fn production_signer(http: Arc<dyn Transport>) -> Arc<dyn UrlSigner> {
+    Arc::new(azworkspace_core::signer_client::HttpSigner::production(http))
+}
+
 impl Services {
     /// The real world.
     pub(crate) fn real() -> Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(OpenSsh::default()) };
+        let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
         Services {
             ssh,
             reach: Arc::new(TcpReach::default()),
-            http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace")),
-            signer: None,
+            signer: Some(production_signer(http.clone())),
+            http,
             sample_dns: None,
             vm: crate::ws_vm_fakes::VmServices::real(),
             keyring: Arc::new(azlin_keyring(Asking::User)),
