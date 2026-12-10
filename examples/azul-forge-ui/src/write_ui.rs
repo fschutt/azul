@@ -58,6 +58,10 @@ pub struct Offers {
     pub squash: bool,
     /// Every job of a finished run again (GitHub).
     pub rerun_all: bool,
+    /// A new issue can be written from the list.
+    pub create_issue: bool,
+    /// A new pull request can be written from the list.
+    pub create_change: bool,
     /// The failed jobs of a finished run again (GitHub and GitLab).
     pub rerun_failed: bool,
     /// Stop a run that has not ended.
@@ -83,6 +87,8 @@ impl Offers {
             squash: caps.offers(Capability::MergeMethods),
             // GitLab can only retry what failed; it has no "all jobs again".
             rerun_all: caps.offers(Capability::RunsRerun) && forge == ForgeKind::Github,
+            create_issue: caps.offers(Capability::IssuesWrite),
+            create_change: caps.offers(Capability::ChangesCreate),
             rerun_failed: caps.offers(Capability::RunsRerun),
             cancel: caps.offers(Capability::RunsCancel),
         }
@@ -267,7 +273,7 @@ pub fn write_then_load(provider: &mut dyn Provider, request: &WriteRequest) -> P
 
 /// What the typed text of the comment field does: it goes to the app's handler as a typed secret,
 /// like every other field.
-extern "C" fn on_comment(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
+pub(crate) extern "C" fn on_comment(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     let keep = OnTextInputReturn { update: Update::DoNothing, valid: azul::widgets::TextInputValid::Yes };
     // The handler keeps the text and builds nothing: a new window would empty the field.
     let text = azul_forge::secret::Secret::new(state.get_text().as_str().to_string());

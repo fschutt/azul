@@ -550,3 +550,21 @@ azforge-write-squash = Squash and merge
 azforge-run-rerun = Re-run all jobs
 azforge-run-rerun-failed = Re-run failed jobs
 azforge-run-cancel = Cancel run
+
+## The form for a new issue or pull request
+azforge-compose-heading-issue = New issue
+azforge-compose-heading-change = New pull request
+azforge-compose-title = Title
+azforge-compose-title-hint = A short summary
+azforge-compose-head = Branch with the work
+azforge-compose-head-hint = For example my-feature
+azforge-compose-base = Branch it goes into
+azforge-compose-base-hint = For example main
+azforge-compose-body = Description
+azforge-compose-body-hint = What and why (Markdown)
+azforge-compose-create-issue = Create issue
+azforge-compose-create-change = Create pull request
+azforge-compose-draft-off = As draft: no
+azforge-compose-draft-on = As draft: yes
+azforge-compose-cancel = Cancel
+azforge-compose-busy = Creating ...
