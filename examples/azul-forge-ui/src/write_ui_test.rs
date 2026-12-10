@@ -269,3 +269,24 @@ fn the_buttons_of_a_run_depend_on_its_state() {
     cannot_cancel.offers.cancel = false;
     assert!(run_dom(&cannot_cancel, &bound).is_none());
 }
+
+#[test]
+fn a_review_that_asks_for_changes_is_sent_with_the_typed_reason_and_kept_when_refused() {
+    let github = Offers::of(ForgeKind::Github, &live(), true);
+    assert!(github.request_changes);
+    let gitlab = Offers::of(ForgeKind::Gitlab, &live(), true);
+    assert!(!gitlab.request_changes, "GitLab has no such verdict");
+    let (mut p, api) = provider();
+    push(&api, 200, r#"{"id": 1}"#);
+    let _ = write_then_load(&mut p, &request(ItemKind::Change, 7, WriteOp::RequestChanges, "Please split this"));
+    let first = &api.requests()[0];
+    assert_eq!(first.path, "repos/acme/payments-api/pulls/7/reviews");
+    let body = body_text(first);
+    assert!(body.contains(r#""event":"REQUEST_CHANGES""#) && body.contains("Please split this"), "{body}");
+    let (mut p, api) = provider();
+    push(&api, 422, r#"{"message":"Unprocessable"}"#);
+    push(&api, 200, &item(7));
+    let view = write_then_load(&mut p, &request(ItemKind::Change, 7, WriteOp::RequestChanges, "Please split this"));
+    assert!(view.error.is_some());
+    assert_eq!(view.draft, "Please split this", "the reason stays in the field");
+}
