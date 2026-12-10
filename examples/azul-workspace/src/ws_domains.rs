@@ -111,6 +111,7 @@ fn names(m: &Manager, app: &RefAny) -> Dom {
         Some(domain) => {
             let mut parts = names_of(m, app, &domain);
             parts.extend(crate::ws_certificate::card_of(&m.ws, app, &domain));
+            parts.extend(crate::ws_move_dns_sheets::card_of(&m.ws, app, &domain));
             frame_page("workspace-page-names", parts)
         }
         None => frame_page(

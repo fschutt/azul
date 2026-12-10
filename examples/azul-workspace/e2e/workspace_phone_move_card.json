@@ -1,0 +1,477 @@
+[
+  {
+    "name": "azworkspace_phone_move_card",
+    "description": "The card of the move of the DNS to Cloudflare on the names page of a shop domain on the phone's layout (Pixel 8, 412 x 915, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and never does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "names-move"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-names"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-card-start"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-card-open"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-card-state"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-sheet"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Let Cloudflare look after the DNS"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Cloudflare answers DNS questions for free."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Move the DNS"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "names"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "idle"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The names page of the shop: under the lines of the domain a card offers to let Cloudflare look after the DNS, says that the domain stays where it was bought and that the old lines are copied first, and has one button, Move the DNS"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "names-move-waiting"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-card-open"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-card-state"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-card-start"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-sheet"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A move waits for the name servers."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Open the move"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "waiting"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_step",
+        "equals": "wait"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The same card of a move that waits for the name servers: one line says where the move is, and the button opens the move again where it was left"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-move-intro"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-sheet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-domain"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-lead"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-does-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-does-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-does-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-never-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-never-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-never-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-key"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-start"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-close"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-key-kept"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-problem"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-table"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-accounts"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "It never changes the name servers at your seller. You do that yourself."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "It never deletes the zone at Cloudflare."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "You need a key from Cloudflare."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Make the zone and read the lines"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "move"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "intro"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_key_kept",
+        "equals": false
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_draft_key",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first page of the move: what the app does, what it never does (it never changes the name servers at the seller, never deletes the zone, never writes the key into a file), the field for the key from Cloudflare and one button to make the zone"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-move-failed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-sheet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-problem"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-key"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-start"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-close"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-key-kept"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-table"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Make the zone and read the lines"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "move"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "intro"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_step",
+        "equals": "none"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_key_kept",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT A key that Cloudflare does not accept: a yellow line says so, nothing was made at Cloudflare, no key was kept, and the page stays where it was"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

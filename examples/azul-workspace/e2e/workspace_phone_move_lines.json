@@ -1,0 +1,673 @@
+[
+  {
+    "name": "azworkspace_phone_move_lines",
+    "description": "The first step of the move of the DNS on the phone's layout (Pixel 8, 412 x 915, flora): the table of the old lines against what Cloudflare holds, a pasted zone file, the page that says what is added, the lines after they were added, and DNSSEC that is still on at the registry.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-move-review"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-stepline"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-scan"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-counts"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-table"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-row-9"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-dnssec"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-paste"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-paste-read"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-check"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-copy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-next"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-not-ready"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-close"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-copied"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-key"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-copy-go"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-servers-lead"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Step 1 of 4: Copy the lines"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "6 to copy."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Add 6 lines"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your old provider can show its zone file."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "DNSSEC is off. You can go on."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "move"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "review"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_step",
+        "equals": "copy"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_rows",
+        "equals": 10
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_rows_to_copy",
+        "equals": 6
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_rows_copied",
+        "equals": 1
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_rows_different",
+        "equals": 1
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_rows_cannot",
+        "equals": 1
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_dnssec",
+        "equals": "off"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_key_kept",
+        "equals": true
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_draft_key",
+        "equals": false
+      },
+      {
+        "op": "print",
+        "text": "SHOT The table of the lines: what the old name servers hold next to what Cloudflare holds, one state for each line (copied, to copy, another value at Cloudflare, cannot be copied), the counts, DNSSEC, the box for a pasted zone file, and Next that waits until every line is copied"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-move-paste"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-file"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-table"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-paste"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-paste-read"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-copy"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-copy-go"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-servers-lead"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The file holds"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "of them cannot be copied."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "move"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "review"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_step",
+        "equals": "copy"
+      },
+      {
+        "op": "print",
+        "text": "SHOT After a pasted zone file: the line that the questions could not read is in the table, the lines the app does not copy are marked, and the count of the file stands under the box"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-move-confirm-copy"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-confirm-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-confirm-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-confirm-2"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-confirm-3"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-copy-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-cancel"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-table"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-next"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-servers-lead"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Add 6 lines at Cloudflare"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Each line goes in as \"DNS only\"."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A line with another value is not changed."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Your visitors see no change."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "move"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "confirm-copy"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_rows_to_copy",
+        "equals": 6
+      },
+      {
+        "op": "print",
+        "text": "SHOT What is added: the number of lines, that each goes in as DNS only, that a line Cloudflare holds already is left alone, that the visitors see no change, and one button that adds the lines"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-move-copied"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-copied"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-table"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-next"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-check"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-close"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-copy"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-copy-go"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Cloudflare did not take"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Go on to the name servers"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "move"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "review"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_rows_to_copy",
+        "equals": 0
+      },
+      {
+        "op": "print",
+        "text": "SHOT After the lines were added: the answer of Cloudflare in one line, no line left to copy, and Go on to the name servers is the main button now"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-move-dnssec"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-dnssec"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-not-ready"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-next"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-move-table"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-servers-lead"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-move-copy"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Turn it off at your registrar first."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "DNSSEC is on"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "move"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_phase",
+        "equals": "review"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_dnssec",
+        "equals": "on"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.move_step",
+        "equals": "review"
+      },
+      {
+        "op": "print",
+        "text": "SHOT DNSSEC is on at the registry: the line is red and says to turn it off at the registrar first, and the way on to the name servers is off with the reason beside it"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

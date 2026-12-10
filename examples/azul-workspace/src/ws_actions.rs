@@ -113,6 +113,8 @@ pub(crate) enum Act {
     Vm(crate::ws_vm_picker::VmAct),
     /// A button of the upgrade of the mail server.
     Upgrade(crate::ws_upgrade::UpAct),
+    /// A button of the move of a domain's DNS to Cloudflare.
+    Move(crate::ws_move_dns::MoveAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
     /// A button of the Runners section.
@@ -559,6 +561,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
         Act::Vm(act) => crate::ws_vm_picker::reduce(ws, act, &mut out),
         Act::Upgrade(act) => crate::ws_upgrade::reduce(ws, act, &mut out),
+        Act::Move(act) => crate::ws_move_dns::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::AddDomain => {
@@ -884,7 +887,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
 /// Keeps what a field holds.
 pub(crate) fn keep_draft(app: &mut RefAny, field: &Field, text: &str) {
     if let Some(mut m) = app.downcast_mut::<Manager>() {
-        let max = if *field == Field::KeyText { m.ws.limits.key_bytes } else { 2048 };
+        let max = match field {
+            Field::KeyText => m.ws.limits.key_bytes,
+            // one byte more than the reader takes, so that it says that the file was cut
+            Field::MoveFile => azworkspace_core::zone_file::MAX_ZONE_FILE_BYTES + 1,
+            _ => 2048,
+        };
         let capped = azworkspace_core::limits::cap_text(text, max, "azworkspace-limit-name").0;
         m.ws.drafts.set(field, &capped);
         m.ws.field = field.clone();
@@ -1009,7 +1017,7 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, sync, mail, vm) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, sync, mail, vm, mover) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
@@ -1018,6 +1026,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_sync::due(&m.ws, now()),
             crate::ws_mail_work::due(&m.ws, now()),
             crate::ws_vm_picker::due(&m.ws, now()),
+            crate::ws_move_dns::due(&m.ws, now()),
         ),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
@@ -1047,6 +1056,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = vm {
         let _updated = run(app, &mut info.callback_info, Act::Vm(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = mover {
+        let _updated = run(app, &mut info.callback_info, Act::Move(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {

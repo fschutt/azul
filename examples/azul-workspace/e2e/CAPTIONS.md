@@ -647,6 +647,38 @@ The sheet of the upgrade of the mail server on a desktop window (1280 x 800, flo
 8. What Go back does: the old version again, the copy put back when the new one had started, the data of the failed try moved aside and not deleted, port 25 opened
 9. After Go back: the old version runs again with the mail as it was, and nothing says that something failed
 
+## workspace_desktop_move_card
+
+The card of the move of the DNS to Cloudflare on the names page of a shop domain on a desktop window (1280 x 800, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and never does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.
+
+1. The names page of the shop: under the lines of the domain a card offers to let Cloudflare look after the DNS, says that the domain stays where it was bought and that the old lines are copied first, and has one button, Move the DNS
+2. The same card of a move that waits for the name servers: one line says where the move is, and the button opens the move again where it was left
+3. The first page of the move: what the app does, what it never does (it never changes the name servers at the seller, never deletes the zone, never writes the key into a file), the field for the key from Cloudflare and one button to make the zone
+4. A key that Cloudflare does not accept: a yellow line says so, nothing was made at Cloudflare, no key was kept, and the page stays where it was
+
+## workspace_desktop_move_lines
+
+The first step of the move of the DNS on a desktop window (1280 x 800, flora): the table of the old lines against what Cloudflare holds, a pasted zone file, the page that says what is added, the lines after they were added, and DNSSEC that is still on at the registry.
+
+1. The table of the lines: what the old name servers hold next to what Cloudflare holds, one state for each line (copied, to copy, another value at Cloudflare, cannot be copied), the counts, DNSSEC, the box for a pasted zone file, and Next that waits until every line is copied
+2. After a pasted zone file: the line that the questions could not read is in the table, the lines the app does not copy are marked, and the count of the file stands under the box
+3. What is added: the number of lines, that each goes in as DNS only, that a line Cloudflare holds already is left alone, that the visitors see no change, and one button that adds the lines
+4. After the lines were added: the answer of Cloudflare in one line, no line left to copy, and Go on to the name servers is the main button now
+5. DNSSEC is on at the registry: the line is red and says to turn it off at the registrar first, and the way on to the name servers is off with the reason beside it
+
+## workspace_desktop_move_wait
+
+The rest of the move of the DNS on a desktop window (1280 x 800, flora): the two new name servers and the old ones, the wait for the registry, the check of every line, the end, and what Go back does and shows, and the sheet opened again after a restart.
+
+1. The two new name servers with a button to copy each, the old ones to keep, that the app never changes anything at the seller, and I changed the name servers for the moment the user did it
+2. The wait: the registry still shows the old name servers, the note says that it takes minutes or a day or two and that the window can be closed, the two names to enter stay on the page, and Look now and Go back are the buttons
+3. The registry shows the Cloudflare name servers: the line says that Cloudflare was asked to check and that the app waits for it to say active
+4. The zone is active and every line is asked at the new name servers: seven are found, one answers with another value, and Check again and Go back stay at hand
+5. Every line is found at the new name servers: Cloudflare looks after the DNS, the old zone at the seller is not touched, the zone at Cloudflare stays, and from now on the lines are changed at Cloudflare
+6. What Go back does: the app shows the old name servers and the user enters them at the seller, the app cannot do that, the zone at Cloudflare stays, and the visitors may see the new ones for a while
+7. After Go back: the old name servers to put back at the seller, with a button to copy each, that the zone at Cloudflare stays until the user deletes it there, and Start again
+8. The sheet opened again after a restart: only the saved state is left, so the wait comes back at the step where it was, the key is in the key store and not on the page
+
 ## workspace_desktop_vm_picker
 
 Get a server, the last tab of the Servers section, on a desktop window (1280 x 800, flora): the providers with their two lights, the offers of one provider, the token step, the guided path of BuyVM, an order that waits, an order whose answer was lost, a server that is ready, and the three sheets (a light, the confirmation, the confirmation after the price changed) as dialogs. Everything runs against the simulators of the testbeds: no real provider is asked and nothing is billed.
@@ -700,6 +732,38 @@ The sheet of the upgrade of the mail server on the phone's layout (Pixel 8, 412 
 7. What Continue does: the steps that are left, not the ones that are done, and that Azlin goes back by itself if one fails
 8. What Go back does: the old version again, the copy put back when the new one had started, the data of the failed try moved aside and not deleted, port 25 opened
 9. After Go back: the old version runs again with the mail as it was, and nothing says that something failed
+
+## workspace_phone_move_card
+
+The card of the move of the DNS to Cloudflare on the names page of a shop domain on the phone's layout (Pixel 8, 412 x 915, flora): the card that offers the move, the same card of a move that waits for the name servers, the first page of the sheet with what the app does and never does and the field for the key from Cloudflare, and a key that Cloudflare does not accept.
+
+1. The names page of the shop: under the lines of the domain a card offers to let Cloudflare look after the DNS, says that the domain stays where it was bought and that the old lines are copied first, and has one button, Move the DNS
+2. The same card of a move that waits for the name servers: one line says where the move is, and the button opens the move again where it was left
+3. The first page of the move: what the app does, what it never does (it never changes the name servers at the seller, never deletes the zone, never writes the key into a file), the field for the key from Cloudflare and one button to make the zone
+4. A key that Cloudflare does not accept: a yellow line says so, nothing was made at Cloudflare, no key was kept, and the page stays where it was
+
+## workspace_phone_move_lines
+
+The first step of the move of the DNS on the phone's layout (Pixel 8, 412 x 915, flora): the table of the old lines against what Cloudflare holds, a pasted zone file, the page that says what is added, the lines after they were added, and DNSSEC that is still on at the registry.
+
+1. The table of the lines: what the old name servers hold next to what Cloudflare holds, one state for each line (copied, to copy, another value at Cloudflare, cannot be copied), the counts, DNSSEC, the box for a pasted zone file, and Next that waits until every line is copied
+2. After a pasted zone file: the line that the questions could not read is in the table, the lines the app does not copy are marked, and the count of the file stands under the box
+3. What is added: the number of lines, that each goes in as DNS only, that a line Cloudflare holds already is left alone, that the visitors see no change, and one button that adds the lines
+4. After the lines were added: the answer of Cloudflare in one line, no line left to copy, and Go on to the name servers is the main button now
+5. DNSSEC is on at the registry: the line is red and says to turn it off at the registrar first, and the way on to the name servers is off with the reason beside it
+
+## workspace_phone_move_wait
+
+The rest of the move of the DNS on the phone's layout (Pixel 8, 412 x 915, flora): the two new name servers and the old ones, the wait for the registry, the check of every line, the end, and what Go back does and shows, and the sheet opened again after a restart.
+
+1. The two new name servers with a button to copy each, the old ones to keep, that the app never changes anything at the seller, and I changed the name servers for the moment the user did it
+2. The wait: the registry still shows the old name servers, the note says that it takes minutes or a day or two and that the window can be closed, the two names to enter stay on the page, and Look now and Go back are the buttons
+3. The registry shows the Cloudflare name servers: the line says that Cloudflare was asked to check and that the app waits for it to say active
+4. The zone is active and every line is asked at the new name servers: seven are found, one answers with another value, and Check again and Go back stay at hand
+5. Every line is found at the new name servers: Cloudflare looks after the DNS, the old zone at the seller is not touched, the zone at Cloudflare stays, and from now on the lines are changed at Cloudflare
+6. What Go back does: the app shows the old name servers and the user enters them at the seller, the app cannot do that, the zone at Cloudflare stays, and the visitors may see the new ones for a while
+7. After Go back: the old name servers to put back at the seller, with a button to copy each, that the zone at Cloudflare stays until the user deletes it there, and Start again
+8. The sheet opened again after a restart: only the saved state is left, so the wait comes back at the step where it was, the key is in the key store and not on the page
 
 ## workspace_phone_vm_picker
 

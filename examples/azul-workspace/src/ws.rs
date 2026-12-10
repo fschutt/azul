@@ -55,6 +55,8 @@ pub(crate) struct Services {
     /// The keyring of the system: the tokens and secrets of the user live here and nowhere else.
     /// Blocking: only a worker reads or writes it.
     pub(crate) keyring: Arc<dyn KeyringStore>,
+    /// What the move of a domain's DNS to Cloudflare touches besides the web: the name servers, the clock, the saved state.
+    pub(crate) mover: crate::ws_move_fakes::MoveServices,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -78,6 +80,7 @@ impl Services {
             sample_dns: None,
             vm: crate::ws_vm_fakes::VmServices::real(),
             keyring: Arc::new(azlin_keyring(Asking::User)),
+            mover: crate::ws_move_fakes::MoveServices::real(),
         }
     }
 
@@ -102,6 +105,7 @@ impl Services {
             sample_dns: Some(0),
             vm: crate::ws_vm_fakes::VmServices::sample(world),
             keyring: Arc::new(ws_fakes::SampleKeyring::default()),
+            mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
         }
     }
 
@@ -179,6 +183,10 @@ pub(crate) enum Field {
     VmAddress,
     /// A text of the form of the copy to the drive.
     Drive(crate::ws_drive::DriveField),
+    /// The key of the Cloudflare account for the move of a domain's DNS. In memory only.
+    MoveKey,
+    /// The zone file pasted for the move of a domain's DNS.
+    MoveFile,
 }
 
 /// The drafts, one per field.
@@ -216,6 +224,10 @@ pub(crate) struct Drafts {
     pub(crate) vm_token: String,
     /// The address pasted back from the order page of BuyVM.
     pub(crate) vm_address: String,
+    /// The key of the Cloudflare account for the move of a domain's DNS: in memory only, and it prints as `***`.
+    pub(crate) move_key: crate::ws_move_dns::KeyDraft,
+    /// The zone file pasted for the move of a domain's DNS.
+    pub(crate) move_file: String,
     /// What the server of the form is for (`None`: the mail server, as the first setup has it).
     pub(crate) server_role: Option<admin_model::ServerRole>,
     /// The texts of the form of the copy to the drive (the key is the public half).
@@ -252,6 +264,8 @@ impl Drafts {
             Field::VmToken => &self.vm_token,
             Field::VmAddress => &self.vm_address,
             Field::Drive(field) => self.drive.get(*field),
+            Field::MoveKey => &self.move_key.0,
+            Field::MoveFile => &self.move_file,
         }
     }
 
@@ -289,6 +303,8 @@ impl Drafts {
                 self.drive.set(*field, text);
                 return;
             }
+            Field::MoveKey => &mut self.move_key.0,
+            Field::MoveFile => &mut self.move_file,
         };
         *slot = text.to_string();
     }
@@ -399,6 +415,8 @@ pub(crate) enum Sheet {
     Drive(crate::ws_drive::DriveSheet),
     /// The upgrade of the mail server: the look, the list, what changes, the steps, the end.
     Upgrade(crate::ws_upgrade_sheets::UpSheet),
+    /// The move of the DNS of a domain to Cloudflare: every page of it.
+    Move(crate::ws_move_dns_sheets::MoveSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -543,6 +561,8 @@ pub(crate) struct Ws {
     pub(crate) drive_ui: crate::ws_drive::DriveUi,
     /// What the upgrade of the mail server holds: the look, the steps, the way it ended.
     pub(crate) upgrade: crate::ws_upgrade::UpUi,
+    /// The move of the DNS of one domain to Cloudflare.
+    pub(crate) mover: crate::ws_move_dns::MoveUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// The history of the numbers, the alerts, and the work that keeps them.
@@ -623,6 +643,7 @@ impl Ws {
             vm: crate::ws_vm_picker::VmUi::default(),
             drive_ui: crate::ws_drive::DriveUi::default(),
             upgrade: crate::ws_upgrade::UpUi::default(),
+            mover: crate::ws_move_dns::MoveUi::default(),
             unreadable,
             monitor,
         }

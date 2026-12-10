@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 193] = [
+pub(crate) static SCENES: [&str; 210] = [
     "overview",
     "servers",
     "server-detail",
@@ -236,6 +236,23 @@ pub(crate) static SCENES: [&str; 193] = [
     "sheet-upgrade-resume-confirm",
     "sheet-upgrade-back-confirm",
     "sheet-upgrade-back-done",
+    "names-move",
+    "names-move-waiting",
+    "sheet-move-intro",
+    "sheet-move-failed",
+    "sheet-move-review",
+    "sheet-move-paste",
+    "sheet-move-confirm-copy",
+    "sheet-move-copied",
+    "sheet-move-dnssec",
+    "sheet-move-servers",
+    "sheet-move-wait-old",
+    "sheet-move-wait-new",
+    "sheet-move-verify",
+    "sheet-move-done",
+    "sheet-move-back-confirm",
+    "sheet-move-back-done",
+    "sheet-move-reopened",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
@@ -257,6 +274,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Vm(sheet) => crate::ws_vm_sheets::name(sheet),
         Sheet::Drive(sheet) => crate::ws_drive::name(*sheet),
         Sheet::Upgrade(sheet) => crate::ws_upgrade_sheets::name(sheet),
+        Sheet::Move(sheet) => crate::ws_move_dns_sheets::name(sheet),
     }
 }
 
@@ -308,6 +326,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.vm = crate::ws_vm_picker::VmUi::default();
     ws.drive_ui = crate::ws_drive::DriveUi::default();
     ws.upgrade = crate::ws_upgrade::UpUi::default();
+    ws.mover = crate::ws_move_dns::MoveUi::default();
     ws.onboarding_open = false;
     ws.unreadable = None;
 }
@@ -866,6 +885,7 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         other if crate::ws_e2e_vm::is_scene(other) => crate::ws_e2e_vm::scene(ws, other)?,
         other if crate::ws_e2e_drive::is_scene(other) => crate::ws_e2e_drive::scene(ws, other)?,
         other if crate::ws_e2e_upgrade::is_scene(other) => crate::ws_e2e_upgrade::scene(ws, other)?,
+        other if crate::ws_e2e_move_dns::is_scene(other) => crate::ws_e2e_move_dns::scene(ws, other)?,
         other if crate::ws_monitor_scenes::NAMES.contains(&other) => crate::ws_monitor_scenes::apply(ws, other),
         other => match other.strip_prefix("onboarding-").and_then(|n| n.parse::<usize>().ok()) {
             Some(n) if (1..=Page::ALL.len()).contains(&n) => onboarding_at(ws, Page::from_number(n)),
@@ -949,6 +969,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_publish::add_state(&mut state, ws);
     state["guests_up"] = serde_json::json!(ws.workspace.groups.guest_membership_goes_up);
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
+    crate::ws_e2e_move_dns::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }
