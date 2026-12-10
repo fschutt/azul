@@ -3782,7 +3782,8 @@ jobs:
 
       - name: Test the native Python types
         # Option, Vec, slice and Result cross as plain Python values (docs/python_native_types.md).
-        if: runner.os != 'Windows'
+        # The macOS entry builds an arm64 module on the Intel runner, which cannot load it: a module built for another target is not run here.
+        if: runner.os != 'Windows' && matrix.target == ''
         shell: bash
         run: PYTHONPATH="$PWD/dist-pyext" AZ_BACKEND=headless python3 -m unittest discover -s tests/python -v
 
