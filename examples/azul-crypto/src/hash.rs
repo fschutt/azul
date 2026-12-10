@@ -276,6 +276,18 @@ pub fn hash_role(role: HashRole, data: &[u8]) -> Digest {
     hash(role.alg(), data)
 }
 
+/// SHA-256 of the concatenation of `parts`, without a copy and without an allocation. For the
+/// formats that a standard fixes to SHA-256 and that hash many small pieces (the Merkle tree of
+/// RFC 9162). A new public id takes a role of this module instead.
+#[must_use]
+pub fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
+    let mut h = sha2::Sha256::new();
+    parts.iter().for_each(|p| h.update(p));
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&h.finalize());
+    out
+}
+
 /// SHA-384 of `data`: the default hash of public ids.
 #[must_use]
 pub fn sha384(data: &[u8]) -> [u8; 48] {
@@ -299,3 +311,7 @@ mod hash_test;
 #[cfg(test)]
 #[path = "hash_blake3_test.rs"]
 mod hash_blake3_test;
+
+#[cfg(test)]
+#[path = "hash_sha256_parts_test.rs"]
+mod hash_sha256_parts_test;

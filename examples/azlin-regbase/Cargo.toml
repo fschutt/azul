@@ -13,8 +13,7 @@ publish = false
 [dependencies]
 azlin-keys = { path = "../azlin-keys", default-features = false }
 azlin-seams = { path = "../azlin-seams" }
-ed25519-dalek = "2.2.0"
-blake3 = "1.8"
+azul-crypto = { path = "../azul-crypto", default-features = false }
 subtle = "2"
 thiserror = "2"
 zeroize = "1.8"
