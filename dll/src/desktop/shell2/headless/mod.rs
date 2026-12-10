@@ -11589,8 +11589,11 @@ mod tests {
         Dom::create_body().with_child(container)
     }
 
-    /// Verifies that an incremental frame with zero net pixel shift writes zero pixels outside
-    /// empty damage instead of falling back to a full repaint.
+    /// Verifies that a scroll step with zero net pixel shift writes zero pixels instead of
+    /// falling back to a full repaint. Since 64d3dd0b04 the offsets of a scroll frame are whole
+    /// device pixels (`snap_scroll_offsets`), so 10.6 and 11.2 are the same offset, 11, and the
+    /// frame is idle: `FrameDamage::None`. An incremental frame with empty damage
+    /// (`Rects([])`) is the other answer that paints nothing.
     #[test]
     #[cfg(feature = "cpurender")]
     fn a_frame_with_nothing_to_repaint_writes_no_pixel_outside_its_damage() {
@@ -11614,9 +11617,9 @@ mod tests {
 
         let damage = window.cpu_backend.last_frame_damage.clone();
         assert!(
-            matches!(&damage, FrameDamage::Rects(rs) if rs.is_empty()),
-            "premise: the step must be an incremental frame with nothing to repaint, got \
-             {damage:?}"
+            matches!(&damage, FrameDamage::None) || matches!(&damage, FrameDamage::Rects(rs) if rs.is_empty()),
+            "premise: the step must be a frame with nothing to repaint (idle, or incremental with \
+             no damage), got {damage:?}"
         );
         let frame = window.cpu_backend.last_frame.as_ref().expect("retained frame");
         let written = frame.data().chunks_exact(4).filter(|px| *px != MARK).count();
