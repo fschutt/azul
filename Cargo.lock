@@ -128,6 +128,8 @@ dependencies = [
  "azul-appkit",
  "azul-dll",
  "azul-fonts-calmet",
+ "azul-forge",
+ "azul-forge-ui",
  "azul-pay",
  "azul-search",
  "azul-search-index",

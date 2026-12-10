@@ -755,13 +755,16 @@ pub(crate) fn footer(s: &DriveState, app: &RefAny) -> Dom {
         root.add_child(notice_row(app, notice));
     }
     let mut row = Dom::create_div().with_css(LINE_ROW);
-    // The git chip of the folder (its switcher opens above the line).
+    // The git chip of the folder (its switcher opens above the line), and the button of the repository's page.
     if let Some(chip) = ui_git::chip(s, app, TransientAnchor::Top) {
         row.add_child(
             Dom::create_div()
                 .with_css("display: flex; align-items: center; flex-shrink: 0; margin-right: 8px;")
                 .with_child(chip),
         );
+    }
+    if let Some(open) = crate::forge_place::open_button(s, app) {
+        row.add_child(open);
     }
     row.add_child(
         Dom::create_div()

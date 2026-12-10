@@ -55,6 +55,13 @@
 //!   through, so the Issues and Pull requests tabs work after the person left the forge.
 //! - [`gitrepo`]: that seam on a desktop: the user's own `git`, plumbing commands only, started
 //!   through the same spawner as `gh` (a compare-and-swap on every ref, no shell, no prompt).
+//! - [`write`], [`github_write`] and [`gitlab_write`]: what a signed-in person changes on a forge
+//!   (comment, close, merge, review, labels, re-run), checked before anything is sent and sent once.
+//! - [`extras`] and [`ssh_keys`]: the inbox, search, files a run left behind, branch protection,
+//!   releases, the GitHub App installations, and the SSH keys of the account.
+//! - [`remap`], [`local`], [`local_history`] and [`origin`]: where a review comment went after the
+//!   code moved, the check-out of a pull request and the history of a local clone through the user's
+//!   `git`, and the address of the remote a folder was cloned from.
 //!
 //! Secrets: a token is a [`secret::Secret`] (its `Debug` is `***`) and lives in the keyring the
 //! Azlin apps share; nothing in this crate puts one in a log, a panic, a URL or a file, and no
@@ -102,6 +109,7 @@ pub mod model;
 pub mod numbers;
 pub mod oauth;
 pub mod offline;
+pub mod origin;
 pub mod ops;
 pub mod provider;
 pub mod records;

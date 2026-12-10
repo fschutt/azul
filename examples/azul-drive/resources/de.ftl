@@ -2715,3 +2715,22 @@ azdrive-share-unavailable = Dieses Gerät hat keine Teilen-Ansicht, der die Date
 azdrive-share-not-shown = Die Datei konnte nicht geteilt werden: { $why }
 azdrive-preview-cut-banner = Nur der Anfang der Datei wird gezeigt
 azdrive-preview-cut-detail = Diese Datei ist { $size } groß: die Vorschau zeigt ihren Anfang. Öffne die Datei, um sie ganz zu lesen.
+
+## The repository's page (the forge's views of the open folder's remote)
+azdrive-forge-open = Repository
+azdrive-forge-open-tip = Zeigt Dateien, Commits, Issues, Pull Requests und Läufe dieses Repositorys, so wie die Website sie zeigt.
+azdrive-forge-tab = Repository
+azdrive-forge-title = { $repo } auf { $host }
+azdrive-forge-accounts = Konten
+azdrive-forge-back = Zurück
+azdrive-forge-reload = Neu laden
+azdrive-forge-close = Schließen
+azdrive-forge-why-no-folder = Die Repository-Seite braucht einen Ordner auf diesem Computer. Öffnen Sie einen, der von GitHub oder GitLab geklont wurde.
+azdrive-forge-why-no-repository = Dieser Ordner liegt in keinem Git-Repository.
+azdrive-forge-why-no-remote = Dieses Repository hat kein Remote. Fügen Sie eins mit "git remote add origin <Adresse>" hinzu, dann sehen Sie es hier.
+azdrive-forge-why-not-a-forge = Das Remote dieses Repositorys ist keine Adresse bei einem Git-Anbieter.
+azdrive-forge-copied = Kopiert.
+azdrive-forge-clone-copied = Die Clone-Adresse liegt in der Zwischenablage: { $address }
+azdrive-forge-opened = Geöffnet: { $address }
+azdrive-forge-open-failed = Konnte nicht geöffnet werden: { $why }
+azdrive-forge-no-local-file = In diesem Klon gibt es die Datei { $path } nicht.
