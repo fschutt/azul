@@ -69,16 +69,10 @@ fn c22_crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = [
-        "azlin-keys",
-        "azlin-cbor",
-        "blake3",
-        "chacha20poly1305",
-        "zeroize",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let expected: BTreeSet<String> = ["azlin-keys", "azlin-cbor", "azul-crypto", "zeroize"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(
         dependencies, expected,
         "the dependencies of the crate are the brief's section 3"
@@ -106,6 +100,10 @@ fn c22_crate_hygiene() {
     // azlin-keys without its default features (the OS entropy source stays out of the content crate).
     let keys = section_value(&manifest, "[dependencies]", "azlin-keys").expect("azlin-keys line");
     assert!(keys.contains("default-features = false"), "{keys}");
+    // azul-crypto too: the content crate takes no random source from it.
+    let crypto =
+        section_value(&manifest, "[dependencies]", "azul-crypto").expect("azul-crypto line");
+    assert!(crypto.contains("default-features = false"), "{crypto}");
     // The only dev-dependency is azlin-keys with its test doubles.
     let dev: Vec<String> = section_keys(&manifest, "[dev-dependencies]");
     assert_eq!(dev, vec!["azlin-keys".to_string()]);

@@ -45,6 +45,7 @@
 use std::collections::BTreeSet;
 
 use azlin_keys::{Entropy, SpaceId};
+use azul_crypto::hash::blake3_256;
 
 use super::header::PackHeader;
 use super::names::{pack_id, pack_name};
@@ -242,7 +243,7 @@ impl PackBuilder {
         let body = bytes
             .get(PackHeader::LEN..)
             .ok_or(PackError::SizesInconsistent)?;
-        let body_hash = *blake3::hash(body).as_bytes();
+        let body_hash = blake3_256(body);
 
         // The sizes: the trailer is as long as its plaintext, so the padding can be decided before
         // anything is sealed.

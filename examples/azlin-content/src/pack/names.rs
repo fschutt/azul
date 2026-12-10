@@ -11,16 +11,21 @@
 //! 32 hex digits of the storage key arise; whether a client may choose a random key instead is open.
 
 use azlin_keys::SpaceId;
+use azul_crypto::hash::blake3_256;
 
 use crate::ids::{PackId, PackName};
 
 /// The name of a pack: the BLAKE3 hash of its ciphertext, which is what the chunk index records and
 /// what iroh-blobs checks the bytes against while they stream (planning/architecture.md section 5.13).
 ///
+/// The name stays BLAKE3: iroh-blobs verifies a stream against a BLAKE3 hash, and the store keeps
+/// the same hash as the stripe's. Another hash would be a second name to keep for every pack. The
+/// bytes are those of every pack named so far.
+///
 /// Caller: `PackBuilder::finish` (INT-S14-1), S14e1 (`rebuild_from_trailers` recomputes the name of a
 /// pack it read), INT-S14-3 (a downloaded pack is checked against the name the index records).
 pub fn pack_name(bytes: &[u8]) -> PackName {
-    PackName::from_bytes(*blake3::hash(bytes).as_bytes())
+    PackName::from_bytes(blake3_256(bytes))
 }
 
 /// The id of a pack: the first 16 bytes of its name (DRIFT X-DELTA-W1S14C-5, brief P-3).

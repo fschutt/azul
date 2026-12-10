@@ -9,6 +9,7 @@ use azl2_common::{
     full_scale, public_reference_table, scaled, stream, SplitMix64, LOOSE, MAX, MIB, MIN,
 };
 use azlin_content::{Chunker, GearTable};
+use azul_crypto::hash::Blake3Hasher;
 use zeroize::Zeroizing;
 
 fn chunker() -> Chunker {
@@ -198,7 +199,7 @@ fn c6_stream_chunker_memory_is_bounded() {
     let mut rng = SplitMix64::new(6);
     let mut out: Vec<Zeroizing<Vec<u8>>> = Vec::new();
     let mut piece = vec![0u8; 3 * MIB];
-    let (mut hash_in, mut hash_out) = (blake3::Hasher::new(), blake3::Hasher::new());
+    let (mut hash_in, mut hash_out) = (Blake3Hasher::new(), Blake3Hasher::new());
     let (mut fed, mut chunks, mut chunk_bytes, mut largest_capacity) =
         (0usize, 0usize, 0usize, 0usize);
     while fed < total {
@@ -243,7 +244,7 @@ fn c6_stream_chunker_memory_is_bounded() {
     }
     assert_eq!(chunk_bytes, total, "every byte fed came out in a chunk");
     assert!(
-        hash_in.finalize() == hash_out.finalize(),
+        hash_in.snapshot() == hash_out.snapshot(),
         "the chunks, in order, are the input"
     );
     println!(

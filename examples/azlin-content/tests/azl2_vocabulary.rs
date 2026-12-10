@@ -12,6 +12,7 @@ use azlin_content::{
     PackLen, PackName, PackOffset, Percent, SealedChunk, StoredOnly,
 };
 use azlin_keys::{IdError, Secret};
+use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 
 fn k_chunk(byte: u8) -> KChunk {
     KChunk::from_secret(Secret::from_bytes([byte; 32]))
@@ -152,7 +153,7 @@ fn full_is_key_material_and_keeps_to_the_rules_of_a_secret() {
     assert!(from_slice == full);
     assert!(Full::from_secret(Secret::from_bytes([7; 32])) == full);
     // The id of a chunk is derive_key("azlin chunk id v1", full)[0..16].
-    let want = blake3::derive_key("azlin chunk id v1", &[7u8; 32]);
+    let want = blake3_derive_key("azlin chunk id v1", &[7u8; 32]);
     assert_eq!(full.chunk_id().as_bytes(), &want[..16]);
     // A structure that holds one does not print it either.
     let meta_text = format!(
@@ -172,13 +173,13 @@ fn full_is_key_material_and_keeps_to_the_rules_of_a_secret() {
 
 #[test]
 fn identity_is_keyed_blake3_and_the_id_of_that_hash() {
-    // Recomputed here with blake3 calls only, not with the lane's function.
+    // Recomputed here with the key-derivation role of azul-crypto only, not with the lane's function.
     let k = [9u8; 32];
     for plaintext in [&b""[..], b"x", b"hello chunk", &[0u8; 10_000][..]] {
         let (full, id) = identity(&k_chunk(9), plaintext);
-        let want_full = *blake3::keyed_hash(&k, plaintext).as_bytes();
+        let want_full = blake3_keyed(&k, plaintext);
         assert_eq!(full.expose(), &want_full);
-        let want_id = blake3::derive_key("azlin chunk id v1", &want_full);
+        let want_id = blake3_derive_key("azlin chunk id v1", &want_full);
         assert_eq!(id.as_bytes(), &want_id[..16]);
         assert_eq!(id, full.chunk_id());
     }

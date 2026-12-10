@@ -4,7 +4,7 @@
 //! C1: the known answers in `tests/vectors/azp2_pack.json`. Every positive vector is a pack of fixed
 //! chunks, a fixed `K_seal` and a fixed nonce, made for each of the three classes under each of the
 //! three paddings (and a few more). Its bytes come from the INDEPENDENT reference of `pack_common`
-//! (blake3, chacha20poly1305 and hand-written CBOR, not the crate's pack code), and the builder is held
+//! (the roles of azul-crypto and hand-written CBOR, not the crate's pack code), and the builder is held
 //! to them byte for byte; the file is written only under `UPDATE_VECTORS=1`, never when `CI` is set. The
 //! negative vectors give bytes and the typed refusal they get.
 //!
@@ -22,6 +22,7 @@ use azlin_content::pack::{
 };
 use azlin_content::{ChunkId, PackClass, PackId, PackLen, SealedChunk};
 use azlin_keys::{Epoch, Secret, SpaceId};
+use azul_crypto::hash::blake3_256;
 use pack_common::{
     build, build_with, check_vector_file, chunk, field, from_hex, k_chunk, number, read_rows,
     ref_pack, ref_padded_len, ref_seal, ref_unpadded_len, render_rows, seal_key, space, stream,
@@ -195,8 +196,8 @@ fn positive_row(c: &Case, m: &Made) -> String {
     let pack = &m.reference.bytes;
     let ids: Vec<String> = m.chunks.iter().map(|c| to_hex(&c.id)).collect();
     let blobs: Vec<String> = m.chunks.iter().map(|c| to_hex(&c.blob)).collect();
-    let name = blake3::hash(pack);
-    let id = &name.as_bytes()[..16];
+    let name = blake3_256(pack);
+    let id = &name[..16];
     let hex = if pack.len() <= 4096 {
         to_hex(pack)
     } else {
@@ -940,12 +941,12 @@ fn c8_name_id_and_storage_key() {
     );
 
     // The name is the BLAKE3 hash of the bytes, the id its first 16 bytes.
-    let hash = blake3::hash(pack.bytes());
-    assert_eq!(pack_name(pack.bytes()).as_bytes(), hash.as_bytes());
+    let hash = blake3_256(pack.bytes());
+    assert_eq!(pack_name(pack.bytes()).as_bytes(), &hash);
     assert_eq!(pack.name(), pack_name(pack.bytes()));
-    assert_eq!(pack_id(&pack.name()).as_bytes()[..], hash.as_bytes()[..16]);
+    assert_eq!(pack_id(&pack.name()).as_bytes()[..], hash[..16]);
     assert_eq!(pack.id(), pack_id(&pack.name()));
-    assert_eq!(pack_name(b"").as_bytes(), blake3::hash(b"").as_bytes());
+    assert_eq!(pack_name(b"").as_bytes(), &blake3_256(b""));
 
     // The storage key, strings pinned: the first byte of the id is the directory.
     let id = PackId::from_bytes([

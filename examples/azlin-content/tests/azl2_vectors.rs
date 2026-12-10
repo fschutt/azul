@@ -8,7 +8,7 @@
 //! chosen by the 5 % rule through a run-length double, and forced through `seal_stored`).
 //!
 //! The file is written only under `UPDATE_VECTORS=1`, never when `CI` is set. Its values are the ones of
-//! an INDEPENDENT recomputation in this test (`independent_seal`: blake3 and chacha20poly1305 calls
+//! an INDEPENDENT recomputation in this test (`independent_seal`: the key-derivation and AEAD roles of azul-crypto
 //! only), and the lane's own functions are held to them: `seal_chunk` and `seal_stored` make the same
 //! bytes, and `open_chunk` opens every blob back to its plaintext, as a member and as a share
 //! recipient. The negative vectors give a blob and the refusal it gets.
@@ -24,6 +24,7 @@ use azlin_content::{
     Compressor, OpenAs, StoredOnly,
 };
 use azlin_keys::SpaceId;
+use azul_crypto::hash::blake3_256;
 
 const K: u8 = 0x31;
 const SPACE: u8 = 0x52;
@@ -175,7 +176,7 @@ fn positive_row(
         to_hex(&sealed.key),
         to_hex(&sealed.nonce),
         sealed.blob.len(),
-        blake3::hash(&sealed.blob).to_hex(),
+        to_hex(&blake3_256(&sealed.blob)),
     )
 }
 
