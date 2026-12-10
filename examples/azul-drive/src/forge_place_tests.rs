@@ -81,3 +81,12 @@ fn the_account_index_is_the_shared_one_of_the_azlin_apps_or_the_data_folders_own
     );
     assert_eq!(index_location(None, None, data), Path::new("/data/azdrive/forge/accounts.json"));
 }
+
+#[test]
+fn a_check_out_in_a_folder_without_a_repository_is_refused_before_git_runs() {
+    let dir = std::env::temp_dir().join(format!("azdrive-checkout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a scratch folder");
+    let result = ui_git::checkout_pull(&dir, azul_forge::model::ForgeKind::Github, 7);
+    assert!(matches!(result, Err(ForgeError::Limit(_))), "{result:?}");
+}
+
