@@ -442,6 +442,18 @@ impl MemberKey {
         &self.id
     }
 
+    /// The suite 3 secret, when the key has one.
+    #[must_use]
+    pub(crate) fn strong_secret(&self) -> Option<&KemSecret> {
+        self.strong.as_ref().map(|(secret, _)| secret)
+    }
+
+    /// The X25519 key of before, when the key still has it.
+    #[must_use]
+    pub(crate) fn legacy_secret(&self) -> Option<&MemberSecret> {
+        self.legacy.as_ref()
+    }
+
     /// The public half, which the drive key is sealed to.
     #[must_use]
     pub fn public(&self) -> MemberKeyPublic {

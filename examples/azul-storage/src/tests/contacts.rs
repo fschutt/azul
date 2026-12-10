@@ -8,16 +8,23 @@ use super::{
 use crate::crypto::{
     contacts::{
         contact_from_text, contact_text, open_reply, open_share, read_share, request_from_text,
-        request_text, safety_number, seal_reply, seal_share, set_of, share_recipient, CodeShare,
-        REPLY_PREFIX, SHARES, SHARE_PREFIX,
+        request_text, safety_number, safety_number_of, seal_reply, seal_share, set_of,
+        share_recipient, CodeShare, ContactPublic, REPLY_PREFIX, SHARES, SHARE_PREFIX,
     },
     device::{
         contact_key_entry, forget_request_key, load_contact_key, new_contact_key, other_devices,
         request_key, request_key_entry, setup_new_drive,
     },
-    keys::{MemberSecret, RecoveryCode},
+    keys::{MemberKey, RecoveryCode},
     CryptoError,
 };
+
+/// A new suite 3 key and its public half, as a contact or a request makes one.
+fn new_key() -> (MemberKey, ContactPublic) {
+    let key = MemberKey::generate().unwrap();
+    let public = ContactPublic::of_key(&key).unwrap();
+    (key, public)
+}
 use crate::{
     crypto::keys::RecoveryKdf,
     keyring::{KeyringStore, MemoryKeyring},
@@ -116,15 +123,15 @@ fn a_printed_share_reads_back_as_people_type_it() {
 #[test]
 fn a_share_sealed_to_a_contact_opens_only_with_that_contacts_key() {
     let shares = CodeShare::split(&code()).unwrap();
-    let ada = MemberSecret::generate().unwrap();
-    let grace = MemberSecret::generate().unwrap();
-    let sealed = seal_share(&shares[0], "Felix, drive Photos", &ada.public()).unwrap();
+    let (ada, ada_public) = new_key();
+    let (grace, _) = new_key();
+    let sealed = seal_share(&shares[0], "Felix, drive Photos", &ada_public).unwrap();
     assert!(sealed.starts_with(SHARE_PREFIX));
     assert!(
         !sealed.contains(&shares[0].set_hex().to_lowercase()),
         "the split's id is inside"
     );
-    assert_eq!(share_recipient(&sealed), Some(ada.public()));
+    assert_eq!(share_recipient(&sealed), Some(ada_public.id()));
     let (opened, label) = open_share(&sealed, &ada).unwrap();
     assert_eq!(opened, shares[0]);
     assert_eq!(label, "Felix, drive Photos");
@@ -138,28 +145,29 @@ fn a_share_sealed_to_a_contact_opens_only_with_that_contacts_key() {
     changed[at] = if changed[at] == b'0' { b'1' } else { b'0' };
     let changed = String::from_utf8(changed).unwrap();
     assert!(open_share(&changed, &ada).is_err());
-    // Two seals of one share differ (a fresh ephemeral key and nonce).
-    assert_ne!(seal_share(&shares[0], "x", &ada.public()).unwrap(), sealed);
+    // Two seals of one share differ (a fresh encapsulation and nonce).
+    assert_ne!(seal_share(&shares[0], "x", &ada_public).unwrap(), sealed);
     // A reply is no share for a contact.
-    let reply = seal_reply(&shares[0], &ada.public()).unwrap();
+    let reply = seal_reply(&shares[0], &ada_public).unwrap();
     let as_share = format!("{SHARE_PREFIX}{}", &reply[REPLY_PREFIX.len()..]);
-    assert!(matches!(
-        open_share(&as_share, &ada),
-        Err(CryptoError::Damaged(_))
-    ));
+    assert_eq!(
+        open_share(&as_share, &ada).unwrap_err(),
+        CryptoError::WrongKey,
+        "the kind is part of what is authenticated"
+    );
 }
 
 #[test]
 fn a_contact_answers_a_recovery_request_that_only_the_request_opens() {
     let shares = CodeShare::split(&code()).unwrap();
-    let request = MemberSecret::generate().unwrap();
-    let text = request_text(&request.public());
+    let (request, request_public) = new_key();
+    let text = request_text(&request_public);
     let asked = request_from_text(&format!("  {text}\n")).unwrap();
-    assert_eq!(asked, request.public());
+    assert_eq!(asked, request_public);
     let reply = seal_reply(&shares[2], &asked).unwrap();
     assert!(reply.starts_with(REPLY_PREFIX));
     assert_eq!(open_reply(&reply, &request).unwrap(), shares[2]);
-    let stranger = MemberSecret::generate().unwrap();
+    let (stranger, stranger_public) = new_key();
     assert_eq!(
         open_reply(&reply, &stranger).unwrap_err(),
         CryptoError::WrongKey
@@ -178,26 +186,48 @@ fn a_contact_answers_a_recovery_request_that_only_the_request_opens() {
     assert!(number
         .split(' ')
         .all(|group| group.len() == 4 && group.chars().all(|c| c.is_ascii_digit())));
-    assert_eq!(number, safety_number(&request.public()));
-    assert_ne!(number, safety_number(&stranger.public()));
+    assert_eq!(number, safety_number(&request_public));
+    assert_ne!(number, safety_number(&stranger_public));
 }
 
 #[test]
 fn contact_keys_and_requests_travel_as_text_and_shares_never_print() {
-    let ada = MemberSecret::generate().unwrap();
-    let text = contact_text(&ada.public());
+    let (_, ada) = new_key();
+    let text = contact_text(&ada);
+    // The suite's number (2 bytes) and the key of suite 3 (1,665 bytes), as hex.
+    let key_len = azul_crypto::kem::kem_public_len(azul_crypto::registry::SUITE_STRONG_1024).unwrap();
+    assert_eq!(key_len, 1665);
     assert!(
-        text.starts_with("azlin-contact:") && text.len() == 14 + 64,
-        "{text}"
+        text.starts_with("azlin-contact:0003") && text.len() == 14 + 2 * (2 + key_len),
+        "{} bytes of text",
+        text.len()
     );
-    assert_eq!(contact_from_text(&text), Some(ada.public()));
+    assert_eq!(contact_from_text(&text), Some(ada.clone()));
     assert_eq!(
-        contact_from_text(&request_text(&ada.public())),
+        contact_from_text(&request_text(&ada)),
         None,
         "a request"
     );
     assert_eq!(request_from_text(&text), None, "a contact key");
     assert_eq!(contact_from_text("azlin-contact:00"), None);
+    // The text of the version before (an X25519 key, 64 hex digits) is no key of suite 3.
+    let old = format!("azlin-contact:{}", "ab".repeat(32));
+    assert_eq!(contact_from_text(&old), None);
+    assert!(crate::crypto::contacts::contact_is_of_before_suite_3(&old));
+    assert!(!crate::crypto::contacts::contact_is_of_before_suite_3(&text));
+    let old_request = format!("azlin-recover:{}", "ab".repeat(32));
+    assert_eq!(request_from_text(&old_request), None);
+    assert!(crate::crypto::contacts::request_is_of_before_suite_3(&old_request));
+    // Another suite's number, a cut key and a key that is no point are refused, not read.
+    let mut other_suite = text.clone();
+    other_suite.replace_range(14..18, "0001");
+    assert_eq!(contact_from_text(&other_suite), None);
+    assert_eq!(contact_from_text(&text[..text.len() - 2]), None, "cut short");
+    let no_point = format!("azlin-contact:0003{}", "00".repeat(key_len));
+    assert_eq!(contact_from_text(&no_point), None);
+    // A text of a size no key has is capped before anything reads it.
+    let huge = format!("azlin-contact:0003{}", "ab".repeat(1 << 20));
+    assert_eq!(contact_from_text(&huge), None);
     let shares = CodeShare::split(&code()).unwrap();
     let shown = format!("{:?}", shares[0]);
     assert!(shown.starts_with("CodeShare(1 of 3"), "{shown}");
@@ -212,10 +242,10 @@ fn contact_keys_and_a_drives_request_key_live_in_the_keyring() {
     assert_ne!(ada, grace, "a key for each owner");
     let entry = contact_key_entry(&ada.id());
     assert!(keyring.get(&entry).unwrap().is_some(), "{entry}");
-    let secret = load_contact_key(&keyring, &ada).unwrap().unwrap();
-    assert_eq!(secret.public(), ada);
-    let stranger = MemberSecret::generate().unwrap().public();
-    assert!(load_contact_key(&keyring, &stranger).unwrap().is_none());
+    let secret = load_contact_key(&keyring, &ada.id()).unwrap().unwrap();
+    assert_eq!(ContactPublic::of_key(&secret), Some(ada.clone()));
+    let (_, stranger) = new_key();
+    assert!(load_contact_key(&keyring, &stranger.id()).unwrap().is_none());
     // A share sealed to the key opens with what the keyring keeps.
     let shares = CodeShare::split(&code()).unwrap();
     let sealed = seal_share(&shares[0], "Felix", &ada).unwrap();
@@ -224,19 +254,20 @@ fn contact_keys_and_a_drives_request_key_live_in_the_keyring() {
     assert_eq!(open_share(&sealed, &key).unwrap().0, shares[0]);
 
     // The drive's request key is made once and kept until the recovery is done.
+    let public_of = |key: &MemberKey| ContactPublic::of_key(key).unwrap();
     let first = request_key(&keyring, "d_1").unwrap();
     let again = request_key(&keyring, "d_1").unwrap();
-    assert_eq!(first.public(), again.public());
+    assert_eq!(public_of(&first), public_of(&again));
     assert_ne!(
-        request_key(&keyring, "d_2").unwrap().public(),
-        first.public()
+        public_of(&request_key(&keyring, "d_2").unwrap()),
+        public_of(&first)
     );
     assert!(keyring.get(&request_key_entry("d_1")).unwrap().is_some());
     forget_request_key(&keyring, "d_1").unwrap();
     assert!(keyring.get(&request_key_entry("d_1")).unwrap().is_none());
     assert_ne!(
-        request_key(&keyring, "d_1").unwrap().public(),
-        first.public()
+        public_of(&request_key(&keyring, "d_1").unwrap()),
+        public_of(&first)
     );
 }
 
@@ -286,8 +317,9 @@ fn az_c14_the_safety_number_has_twenty_digits_that_are_all_in_use() {
     );
     let mut seen = std::collections::BTreeSet::new();
     let mut positions = vec![std::collections::BTreeSet::new(); 20];
-    for _ in 0..300 {
-        let number = safety_number(&MemberSecret::generate().unwrap().public());
+    for i in 0..300u32 {
+        // Any bytes will do: the number is a hash of the key's bytes.
+        let number = safety_number_of(&[&i.to_be_bytes()[..], &b"a request key"[..]].concat());
         let digits: Vec<char> = number.chars().filter(|c| c.is_ascii_digit()).collect();
         assert_eq!(digits.len(), 20, "{number}");
         for (position, digit) in digits.iter().enumerate() {

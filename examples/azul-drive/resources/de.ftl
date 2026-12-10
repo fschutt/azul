@@ -1297,6 +1297,7 @@ azdrive-devices-not-counted = Die anderen Geräte wurden nicht gezählt: { $why 
 
 azdrive-contacts-no-name = Person { $n } hat keinen Namen.
 azdrive-contacts-bad-key = Das ist kein Kontaktschlüssel für { $name }: Sein AzDrive zeigt einen, der mit azlin-contact: beginnt (Optionen > Laufwerke > Vertrauenswürdiger Kontakt von jemandem werden).
+azdrive-contacts-old-key = Dieser Kontaktschlüssel stammt aus einem älteren AzDrive und kann nicht mehr verwendet werden. Bitte { $name } darum, AzDrive zu aktualisieren und dir einen neuen Kontaktschlüssel zu schicken.
 azdrive-contacts-key-twice = { $name } hat den Kontaktschlüssel einer Person darüber.
 azdrive-contacts-two-shares = Zwei Anteile geben den Code zurück: Füge die Antworten von zwei Kontakten ein (oder tippe ihre gedruckten Anteile ab).
 azdrive-contacts-shares-no-code = Diese zwei Anteile geben keinen Code zurück: Einer ist vertippt oder gehört zu einem Code, der vor dem letzten erstellt wurde.
@@ -1351,6 +1352,7 @@ azdrive-contacts-rebuilt-title = Dein Wiederherstellungscode ist zurück
 azdrive-contacts-check-code-first = Dieser Computer kennt den Wiederherstellungsschlüssel des Laufwerks noch nicht: Prüfe den Code zuerst einmal (Optionen > Laufwerke > Testen).
 azdrive-contacts-no-share-held = Dieser Computer bewahrt für niemanden einen Anteil auf (nimm zuerst einen Anteil an).
 azdrive-contacts-not-a-request = Das ist keine Anfrage (azlin-recover:...).
+azdrive-contacts-old-request = Diese Anfrage stammt aus einem älteren AzDrive. Bitte die Person, die wiederherstellt, darum, AzDrive zu aktualisieren und dir eine neue Anfrage zu schicken.
 azdrive-contacts-not-a-share = Das ist kein versiegelter Anteil (azlin-share:...).
 azdrive-contacts-err-not-a-share = kein versiegelter Anteil
 azdrive-contacts-err-other-key = er ist mit einem Schlüssel versiegelt, den dieser Computer nicht hat

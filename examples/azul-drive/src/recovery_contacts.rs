@@ -33,12 +33,12 @@ use azul::{
 use azul_appkit::l10n::{t, t_args, t_label, Arg, Phrase, Text};
 use azul_storage::{keyring::Asking, crypto::{
         contacts::{
-            contact_from_text, contact_text, open_share, read_share, request_from_text,
-            request_text, safety_number, seal_reply, seal_share, share_recipient, CodeShare,
-            SHARES,
+            contact_from_text, contact_is_of_before_suite_3, contact_text, open_share, read_share,
+            request_from_text, request_is_of_before_suite_3, request_text, safety_number,
+            seal_reply, seal_share, share_recipient, CodeShare, ContactPublic, SHARES,
         },
         device::{forget_request_key, load_contact_key, new_contact_key, request_key},
-        keys::{MemberPublic, RecoveryCode},
+        keys::{MemberKey, RecoveryCode},
         Zeroizing,
     }, time::now_unix};
 use azul_storage_azul::{azul_keyring::azlin_keyring};
@@ -133,8 +133,8 @@ impl Page {
 }
 
 /// What the owner's three people are checked into: each one's contact key (`None`: printed).
-pub(crate) fn plan_shares(people: &[Person]) -> Result<Vec<Option<MemberPublic>>, String> {
-    let mut keys: Vec<Option<MemberPublic>> = Vec::new();
+pub(crate) fn plan_shares(people: &[Person]) -> Result<Vec<Option<ContactPublic>>, String> {
+    let mut keys: Vec<Option<ContactPublic>> = Vec::new();
     for (i, person) in people.iter().enumerate() {
         let name = person.name.trim();
         if name.is_empty() {
@@ -145,7 +145,12 @@ pub(crate) fn plan_shares(people: &[Person]) -> Result<Vec<Option<MemberPublic>>
             None
         } else {
             Some(contact_from_text(key).ok_or_else(|| {
-                t_args("azdrive-contacts-bad-key", &[("name", Arg::from(name))])
+                let words = if contact_is_of_before_suite_3(key) {
+                    "azdrive-contacts-old-key"
+                } else {
+                    "azdrive-contacts-bad-key"
+                };
+                t_args(words, &[("name", Arg::from(name))])
             })?)
         };
         if key.is_some() && keys.contains(&key) {
@@ -161,7 +166,7 @@ pub(crate) fn plan_shares(people: &[Person]) -> Result<Vec<Option<MemberPublic>>
 /// thread's: its own errors are keys of the resources.)
 pub(crate) fn recovered_code(
     texts: &[&str],
-    request: &azul_storage::crypto::keys::MemberSecret,
+    request: &MemberKey,
 ) -> Result<RecoveryCode, String> {
     let shares = texts
         .iter()
@@ -949,6 +954,7 @@ extern "C" fn on_paste(mut data: RefAny, mut info: CallbackInfo) -> Update {
                         None
                     }
                 }
+                None if request_is_of_before_suite_3(&text) => Some(t("azdrive-contacts-old-request")),
                 None => Some(t("azdrive-contacts-not-a-request")),
             }
         } else if share_recipient(&text).is_some() {
@@ -1132,7 +1138,7 @@ pub(crate) fn run(job: ContactsJob) -> ContactsDone {
                     .map_err(|e| e.to_string())?
                     .ok_or("azdrive-contacts-err-other-key")?;
                 let (share, label) = open_share(&text, &secret).map_err(|e| e.to_string())?;
-                Ok((key.id(), label, share.index()))
+                Ok((key, label, share.index()))
             })();
             ContactsDone::Taken { text, result }
         }
@@ -1150,11 +1156,12 @@ pub(crate) fn run(job: ContactsJob) -> ContactsDone {
         }
         ContactsJob::Request { drive_id, test } => {
             let result = request_key(&keyring, request_name(&drive_id))
-                .map(|secret| {
-                    let public = secret.public();
-                    (request_text(&public), safety_number(&public))
-                })
-                .map_err(|e| e.to_string());
+                .map_err(|e| e.to_string())
+                .and_then(|secret| {
+                    let public = ContactPublic::of_key(&secret)
+                        .ok_or_else(|| String::from("azdrive-contacts-err-damaged"))?;
+                    Ok((request_text(&public), safety_number(&public)))
+                });
             ContactsDone::Request {
                 drive_id,
                 test,
@@ -1445,8 +1452,6 @@ extern "C" fn on_help(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 #[cfg(test)]
 mod tests {
-    use azul_storage::crypto::keys::MemberSecret;
-
     use super::*;
 
     fn person(name: &str, key: &str) -> Person {
@@ -1459,8 +1464,8 @@ mod tests {
     #[test]
     fn the_three_people_are_named_and_each_key_is_a_contact_key_of_its_own() {
         let _words = crate::l10n::in_english();
-        let ada = MemberSecret::generate().unwrap().public();
-        let grace = MemberSecret::generate().unwrap().public();
+        let ada = ContactPublic::of_key(&MemberKey::generate().unwrap()).unwrap();
+        let grace = ContactPublic::of_key(&MemberKey::generate().unwrap()).unwrap();
         let people = [
             person("Ada", &contact_text(&ada)),
             person("Grace", &format!("  {}  ", contact_text(&grace))),
@@ -1468,7 +1473,7 @@ mod tests {
         ];
         assert_eq!(
             plan_shares(&people).unwrap(),
-            vec![Some(ada), Some(grace), None],
+            vec![Some(ada.clone()), Some(grace), None],
             "Linus's share is printed"
         );
         let unnamed = [person("Ada", ""), person(" ", ""), person("Linus", "")];
@@ -1479,6 +1484,15 @@ mod tests {
             person("C", ""),
         ];
         assert!(plan_shares(&bad).unwrap_err().contains("Ada"));
+        // The text of a contact key from before suite 3 (an X25519 key, 64 hex digits) is told as an
+        // old key, not as a bad one.
+        let old = [
+            person("Ada", &format!("azlin-contact:{}", "ab".repeat(32))),
+            person("B", ""),
+            person("C", ""),
+        ];
+        let words = plan_shares(&old).unwrap_err();
+        assert!(words.contains("Ada") && words.contains("older AzDrive"), "{words}");
         let twice = [
             person("Ada", &contact_text(&ada)),
             person("Grace", &contact_text(&ada)),
@@ -1491,8 +1505,8 @@ mod tests {
     fn two_shares_give_back_the_code_whose_recovery_key_signs_the_same_lockdown() {
         let code = RecoveryCode::from_bytes([0x5A; 16]);
         let shares = CodeShare::split(&code).unwrap();
-        let request = MemberSecret::generate().unwrap();
-        let reply = seal_reply(&shares[0], &request.public()).unwrap();
+        let request = MemberKey::generate().unwrap();
+        let reply = seal_reply(&shares[0], &ContactPublic::of_key(&request).unwrap()).unwrap();
         let printed = shares[2].to_text();
         let back = recovered_code(&[reply.as_str(), "", printed.as_str()], &request).unwrap();
         assert_eq!(back.as_bytes(), code.as_bytes());
