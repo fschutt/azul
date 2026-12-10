@@ -76,7 +76,7 @@ impl PublicKeys {
     ///
     /// Caller: the glue that decodes a wire entry (INT-S15-1); the tests.
     pub fn of_strong(kx: [u8; 32], kem_pub: Vec<u8>, sig_pub: Vec<u8>) -> Option<PublicKeys> {
-        let sign = <[u8; 32]>::try_from(sig_pub.get(..32)?).ok()?;
+        let sign = *sig_pub.first_chunk::<32>()?;
         Some(PublicKeys {
             sign,
             kx,

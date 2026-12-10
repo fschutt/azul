@@ -2,19 +2,19 @@
 //! stored value is the value of `StrongPublic::to_bytes`, and a column of another length is refused.
 
 use azlin_keys::strong::{StrongKeys, StrongPublic};
-use azlin_keys::member::KeyBundle;
+use azlin_keys::Secret;
 use azlin_regbase::{
     strong_columns_len, strong_columns_len_max, BoundError, StrongColumns,
 };
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::SuiteId;
 
-use crate::common::Counting;
-
-/// The public keys of a member made from a counting entropy source.
+/// The public keys of a member made from three seeds that follow `seed`.
 fn public(seed: u8) -> StrongPublic {
-    let bundle = KeyBundle::generate(&mut Counting(seed)).expect("a bundle");
-    StrongKeys::from_bundle(&bundle)
+    let sign = Secret::<32>::from_bytes([seed; 32]);
+    let kx = Secret::<32>::from_bytes([seed.wrapping_add(1); 32]);
+    let pq = Secret::<64>::from_bytes([seed.wrapping_add(2); 64]);
+    StrongKeys::from_seeds(&sign, &kx, Some(&pq))
         .expect("strong keys")
         .public()
         .expect("public keys")

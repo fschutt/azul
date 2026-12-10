@@ -31,7 +31,7 @@ use azul_crypto::SuiteId;
 use crate::error::BoundError;
 
 /// The bytes of the suite id at the start of the stored value.
-const SUITE_BYTES: usize = 2;
+const SUITE_ID_LEN: usize = 2;
 
 /// The lengths of the two bundles of `suite`: (`kem_pub`, `sig_pub`). A suite that cannot both
 /// seal and sign has none, and the row cannot name it.
@@ -59,7 +59,7 @@ fn lens(suite: SuiteId) -> Result<(usize, usize), BoundError> {
 /// Caller: the rows of azlin-registry (S9a), the tests.
 pub fn strong_columns_len(suite: SuiteId) -> Result<usize, BoundError> {
     let (kem, sig) = lens(suite)?;
-    Ok(SUITE_BYTES.saturating_add(kem).saturating_add(sig))
+    Ok(SUITE_ID_LEN.saturating_add(kem).saturating_add(sig))
 }
 
 /// The longest stored value over the suites that a row may name: every suite of the registry that
@@ -143,11 +143,11 @@ impl StrongColumns {
     ///
     /// Caller: azlin-registry (a row read from the log), the tests.
     pub fn from_bytes(bytes: &[u8]) -> Result<StrongColumns, BoundError> {
-        let Some((suite, rest)) = bytes.split_first_chunk::<SUITE_BYTES>() else {
+        let Some((suite, rest)) = bytes.split_first_chunk::<SUITE_ID_LEN>() else {
             return Err(BoundError::WrongLength {
                 what: "StrongColumns",
                 len: bytes.len(),
-                want: SUITE_BYTES,
+                want: SUITE_ID_LEN,
             });
         };
         let suite = SuiteId(u16::from_be_bytes(*suite));
@@ -156,7 +156,7 @@ impl StrongColumns {
             return Err(BoundError::WrongLength {
                 what: "StrongColumns",
                 len: bytes.len(),
-                want: SUITE_BYTES.saturating_add(kem_len).saturating_add(sig_len),
+                want: SUITE_ID_LEN.saturating_add(kem_len).saturating_add(sig_len),
             });
         }
         let (kem_pub, sig_pub) = rest.split_at(kem_len);
@@ -170,7 +170,7 @@ impl StrongColumns {
     /// Caller: azlin-registry (the column), the tests.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(
-            SUITE_BYTES
+            SUITE_ID_LEN
                 .saturating_add(self.kem_pub.len())
                 .saturating_add(self.sig_pub.len()),
         );
