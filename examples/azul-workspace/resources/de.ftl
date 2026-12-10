@@ -2756,3 +2756,87 @@ azworkspace-groups-guests-off = Ein Gast ist nur in den Gruppen, in die er aufge
 azworkspace-groups-guests-owner-only = Nur Inhaber des Arbeitsbereichs dürfen das ändern.
 azworkspace-groups-guests-set-up = Ein Gast zählt jetzt zu den Gruppen über seinem Projekt.
 azworkspace-groups-guests-set-stay = Ein Gast bleibt jetzt in den Gruppen, in die er aufgenommen wurde.
+
+## Domain kaufen (ws_buy.rs, ws_buy_page.rs, ws_buy_sheets.rs)
+azworkspace-buy-start-title = Eine Domain besorgen
+azworkspace-buy-start-lead = Tippe den Namen ein, den du willst. Azlin fragt zuerst die Registry. Ist der Name frei, kannst du ihn hier kaufen.
+azworkspace-buy-title = { $name } kaufen
+azworkspace-buy-lead = Wähle, wer { $name } verkauft. Du siehst den Preis und bestätigst, bevor etwas gekauft wird.
+azworkspace-buy-key-looking = Azlin sucht deinen Schlüssel.
+azworkspace-buy-key-kept = Azlin hat deinen Schlüssel für { $seller }.
+azworkspace-buy-check = Preis erfragen
+azworkspace-buy-key-forget = Schlüssel vergessen
+azworkspace-buy-dns-only = Der Schlüssel für { $seller } darf keine Domains registrieren. Er kann nur DNS-Einträge ändern. Erstelle einen neuen Schlüssel, der Domains registrieren darf.
+azworkspace-buy-key-help-cloudflare = Erstelle in deinem Cloudflare-Konto einen Schlüssel, der Domains registrieren darf. Dein Zahlungsmittel bei Cloudflare bezahlt den Namen.
+azworkspace-buy-key-help-epik = Füge den API-Schlüssel deines Epik-Kontos ein. Epik nimmt den Preis vom Guthaben dieses Kontos.
+azworkspace-buy-key-field = Schlüssel
+azworkspace-buy-key-placeholder = Schlüssel hier einfügen
+azworkspace-buy-key-save = Schlüssel prüfen und behalten
+azworkspace-buy-key-note = Azlin legt den Schlüssel im Schlüsselspeicher dieses Computers ab. Er wird nie in eine Datei geschrieben.
+azworkspace-buy-price = { $price } { $currency }
+azworkspace-buy-price-year = { $price } { $currency } für das erste Jahr
+azworkspace-buy-review = Kauf prüfen
+azworkspace-buy-open-seller = { $seller } öffnen
+azworkspace-buy-sending-lead = Die Bestellung ist unterwegs. Azlin schickt sie nie ein zweites Mal.
+azworkspace-buy-waiting-title = { $name } wird eingetragen
+azworkspace-buy-waiting-note = Azlin sieht nur nach. Es kauft nicht noch einmal. Das kann ein paar Minuten dauern.
+azworkspace-buy-look-now = Jetzt nachsehen
+azworkspace-buy-open-title = Der Kauf von { $name } ist nicht abgeschlossen
+azworkspace-buy-unknown-title = Ist der Kauf von { $name } durchgegangen?
+azworkspace-buy-unknown-lead = Azlin weiß noch nicht, ob { $name } bei { $seller } gekauft wurde.
+azworkspace-buy-unknown-note = Azlin kauft denselben Namen nie zweimal. Sieh in dein Konto beim Verkäufer. Drücke dann Noch einmal nachsehen.
+azworkspace-buy-look-again = Noch einmal nachsehen
+azworkspace-buy-dismiss = Es ist nicht durchgegangen
+azworkspace-buy-receipt-title = { $name } gehört dir
+azworkspace-buy-label-name = Name
+azworkspace-buy-label-paid = Bezahlt
+azworkspace-buy-label-bought = Gekauft am
+azworkspace-buy-label-expires = Läuft bis
+azworkspace-buy-label-seller = Verkäufer
+azworkspace-buy-label-price = Preis
+azworkspace-buy-label-period = Zeitraum
+azworkspace-buy-label-charged = Belastet wird
+azworkspace-buy-paid = { $price } { $currency }
+azworkspace-buy-use = { $name } im Arbeitsbereich verwenden
+azworkspace-buy-close = Schließen
+azworkspace-buy-confirm-title = Kauf bestätigen
+azworkspace-buy-charged-cloudflare = Das Zahlungsmittel deines Cloudflare-Kontos
+azworkspace-buy-charged-epik = Das Guthaben deines Epik-Kontos
+azworkspace-buy-premium-line = Das ist ein Premium-Name. Er kostet weit mehr als ein normaler Name.
+azworkspace-buy-caps = Azlin hält einen Kauf an, der mehr als { $one } { $currency } kostet, und Käufe von mehr als { $day } { $currency } an einem Tag.
+azworkspace-buy-period = { $years ->
+    [one] { $years } Jahr
+   *[other] { $years } Jahre
+}
+azworkspace-buy-not-allowed = Deine Rolle darf keine Domain kaufen.
+azworkspace-buy-open = Der Kauf von { $name } bei { $seller } ist nicht abgeschlossen. Sieh zuerst dort nach. Es wird nichts Neues gekauft.
+azworkspace-buy-sending = Eine Bestellung ist unterwegs. Warte auf ihre Antwort.
+azworkspace-buy-mismatch = Die Worte auf dem Bildschirm passen nicht zur Bestellung für { $name }. Es wurde nichts gekauft.
+azworkspace-buy-gone = { $name } steht nicht mehr zum Verkauf. Es wurde nichts gekauft.
+azworkspace-buy-gone-sheet = Dieser Kauf ist nicht mehr offen.
+azworkspace-buy-key-shape = Der Schlüssel sieht falsch aus. Er besteht aus einer Zeile ohne Leerzeichen.
+azworkspace-buy-key-forgotten = Azlin hat den Schlüssel für { $seller } vergessen.
+azworkspace-buy-keyring = Der Schlüsselspeicher dieses Computers hat den Schlüssel für { $seller } nicht behalten. Azlin hält ihn, bis du die App schließt.
+azworkspace-buy-no-key = Für { $seller } gibt es noch keinen Schlüssel. Füge zuerst einen ein.
+azworkspace-buy-no-account = Dieser Schlüssel sieht kein Cloudflare-Konto.
+azworkspace-buy-many-accounts = Dieser Schlüssel sieht mehr als ein Cloudflare-Konto. Azlin rät nicht, welches zahlt. Erstelle einen Schlüssel für ein Konto.
+azworkspace-buy-no-answer = Der Verkäufer hat für { $name } nicht geantwortet. Es wurde nichts gekauft.
+azworkspace-buy-busy-key = Azlin prüft den Schlüssel.
+azworkspace-buy-busy-look = Azlin sieht im Konto nach.
+azworkspace-buy-busy-check = Azlin fragt nach dem Preis.
+azworkspace-buy-busy-buy = Azlin schickt die Bestellung.
+azworkspace-buy-bought = { $name } bei { $seller } gekauft.
+azworkspace-buy-price-changed = { $name } kostet jetzt { $price } { $currency }. Es wurde nichts gekauft. Lies es noch einmal und bestätige.
+azworkspace-buy-dismissed = Der Kauf ist geschlossen. Es wurde nichts gekauft.
+azworkspace-buy-dismiss-none = Es wurde nichts geschlossen. Ein Kauf, an dem der Verkäufer arbeitet, bleibt offen.
+azworkspace-buy-seller-unknown = deiner Registrierungsstelle
+azworkspace-buy-expires-yellow = { $days ->
+    [one] { $name } läuft in 1 Tag ab, am { $date }. Verlängere den Namen bei { $seller }.
+   *[other] { $name } läuft in { $days } Tagen ab, am { $date }. Verlängere den Namen bei { $seller }.
+}
+azworkspace-buy-expires-red = { $days ->
+    [0] { $name } läuft heute ab, am { $date }. Verlängere den Namen jetzt bei { $seller }.
+    [one] { $name } läuft in 1 Tag ab, am { $date }. Verlängere den Namen jetzt bei { $seller }.
+   *[other] { $name } läuft in { $days } Tagen ab, am { $date }. Verlängere den Namen jetzt bei { $seller }.
+}
+azworkspace-buy-expired = { $name } ist am { $date } abgelaufen. Verlängere den Namen bei { $seller }, bevor jemand anderes ihn nimmt.

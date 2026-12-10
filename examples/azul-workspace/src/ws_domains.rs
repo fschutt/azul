@@ -56,7 +56,7 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     if ws.workspace.domains.is_empty() {
         children.push(muted(&t("azworkspace-domains-none")));
     }
-    for domain in &ws.workspace.domains {
+    for (index, domain) in ws.workspace.domains.iter().enumerate() {
         let (level, open) = level_of(lines, &domain.name);
         let tally = if open == 0 { t("azworkspace-domain-fine") } else { t_args("azworkspace-domain-look", &[("count", Arg::from(open))]) };
         let provider = domain.provider.as_deref().map_or_else(|| t("azworkspace-domain-no-provider"), |p| t_args("azworkspace-domain-at", &[("provider", Arg::from(p))]));
@@ -70,7 +70,10 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
                         pieces::block("font-weight: bold; font-size: 15px;", pieces::text(domain.name.as_str())),
                         muted(&tally),
                         muted(&provider),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(crate::ws_buy_page::expiry_row(ws, &domain.name, index))
+                    .collect(),
                 ),
             ],
         );
@@ -80,6 +83,7 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         );
     }
     children.push(add_card(ws, app));
+    children.extend(crate::ws_buy_page::domains_card(m, app));
     frame_page("workspace-page-domains", children)
 }
 

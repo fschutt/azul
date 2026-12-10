@@ -52,6 +52,8 @@ pub(crate) struct Services {
     pub(crate) sample_dns: Option<usize>,
     /// What "Get a server" touches besides the web: the journal of the orders and the clock (and the simulators of a sample run).
     pub(crate) vm: crate::ws_vm_fakes::VmServices,
+    /// What "Get a domain" touches besides the web: the journals of the purchases and the clock (and the simulators of a sample run).
+    pub(crate) buy: crate::ws_buy_fakes::BuyServices,
     /// The keyring of the system: the tokens and secrets of the user live here and nowhere else.
     /// Blocking: only a worker reads or writes it.
     pub(crate) keyring: Arc<dyn KeyringStore>,
@@ -77,6 +79,7 @@ impl Services {
             http,
             sample_dns: None,
             vm: crate::ws_vm_fakes::VmServices::real(),
+            buy: crate::ws_buy_fakes::BuyServices::real(),
             keyring: Arc::new(azlin_keyring(Asking::User)),
         }
     }
@@ -94,13 +97,15 @@ impl Services {
     /// The stand-ins: nothing leaves this computer.
     pub(crate) fn sample() -> Services {
         let world = crate::ws_vm_fakes::VmWorld::new();
+        let buy_world = crate::ws_buy_fakes::BuyWorld::new();
         Services {
             ssh: Arc::new(ws_fakes::SampleSsh::default()),
             reach: Arc::new(ws_fakes::SampleReach(true)),
-            http: Arc::new(ws_fakes::SampleHttp::with_world(world.clone())),
+            http: Arc::new(ws_fakes::SampleHttp::with_worlds(world.clone(), buy_world.clone())),
             signer: Some(Arc::new(ws_fakes::SampleSigner { works: true })),
             sample_dns: Some(0),
             vm: crate::ws_vm_fakes::VmServices::sample(world),
+            buy: crate::ws_buy_fakes::BuyServices::sample(buy_world),
             keyring: Arc::new(ws_fakes::SampleKeyring::default()),
         }
     }
@@ -179,6 +184,8 @@ pub(crate) enum Field {
     VmAddress,
     /// A text of the form of the copy to the drive.
     Drive(crate::ws_drive::DriveField),
+    /// A text of "Get a domain" (the key of the seller: in memory only).
+    Buy(crate::ws_buy::BuyField),
 }
 
 /// The drafts, one per field.
@@ -220,6 +227,8 @@ pub(crate) struct Drafts {
     pub(crate) server_role: Option<admin_model::ServerRole>,
     /// The texts of the form of the copy to the drive (the key is the public half).
     pub(crate) drive: crate::ws_drive::DriveDrafts,
+    /// The texts typed in "Get a domain" (the key prints as `***`).
+    pub(crate) buy: crate::ws_buy::BuyDrafts,
 }
 
 impl Drafts {
@@ -252,6 +261,7 @@ impl Drafts {
             Field::VmToken => &self.vm_token,
             Field::VmAddress => &self.vm_address,
             Field::Drive(field) => self.drive.get(*field),
+            Field::Buy(field) => self.buy.get(*field),
         }
     }
 
@@ -287,6 +297,8 @@ impl Drafts {
             Field::VmAddress => &mut self.vm_address,
             Field::Drive(field) => {
                 self.drive.set(*field, text);
+            Field::Buy(field) => {
+                self.buy.set(*field, text);
                 return;
             }
         };
@@ -397,6 +409,8 @@ pub(crate) enum Sheet {
     Vm(crate::ws_vm_picker::VmSheet),
     /// The form of the copy to the drive, or the question before its inputs are forgotten.
     Drive(crate::ws_drive::DriveSheet),
+    /// The confirmation of a purchase ("Get a domain").
+    Buy(crate::ws_buy::BuySheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -539,6 +553,8 @@ pub(crate) struct Ws {
     pub(crate) vm: crate::ws_vm_picker::VmUi,
     /// What the copy to the drive knows beyond the workspace file.
     pub(crate) drive_ui: crate::ws_drive::DriveUi,
+    /// What "Get a domain" holds: the seller, the key, the price, the purchase, the journals, the expiry.
+    pub(crate) buy: crate::ws_buy::BuyUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// The history of the numbers, the alerts, and the work that keeps them.
@@ -618,6 +634,7 @@ impl Ws {
             pages_ui: crate::ws_pages::PagesUi::default(),
             vm: crate::ws_vm_picker::VmUi::default(),
             drive_ui: crate::ws_drive::DriveUi::default(),
+            buy: crate::ws_buy::BuyUi::default(),
             unreadable,
             monitor,
         }
@@ -662,6 +679,7 @@ impl Ws {
         lines.extend(crate::ws_pages::lines(self));
         lines.extend(crate::ws_mail_work::lines(self));
         lines.extend(crate::ws_monitor::lines(self));
+        lines.extend(crate::ws_buy::lines(self));
         lines
     }
 

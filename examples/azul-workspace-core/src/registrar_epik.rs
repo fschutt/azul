@@ -336,6 +336,20 @@ impl<'a> EpikRegistrar<'a> {
         Ok(RegState::Succeeded(Registration { name, created_at: created, expires_at: expires }))
     }
 
+    /// One look of the polling, for a caller that has its own timer: asks the info of the domain
+    /// once, writes what it means into the journal, and answers `Some` when the polling can stop
+    /// and `None` while the name is still queued. It sends only a `GET`. It never sleeps and never
+    /// buys.
+    ///
+    /// # Errors
+    ///
+    /// The name is no domain name, the key is refused, or Epik cannot be reached. The caller counts
+    /// these and stops after three in a row, as [`EpikRegistrar::follow`] does.
+    pub fn poll_once(&self, name: &str, journal: &Journal<'_>, now: i64) -> Outcome<Option<Followed>> {
+        let state = self.status(name)?;
+        Ok(settle_state(name, &state, journal, now))
+    }
+
     /// Asks for the state of a purchase that Epik queued, every [`POLL_EVERY_SECS`] seconds for at
     /// most [`POLL_FOR_SECS`]. It sends only GET calls. Call it from a worker thread.
     pub fn follow(&self, name: &str, journal: &Journal<'_>, pace: &dyn Pace) -> Followed {

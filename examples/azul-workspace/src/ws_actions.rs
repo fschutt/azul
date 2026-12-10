@@ -111,6 +111,8 @@ pub(crate) enum Act {
     Publish(crate::ws_publish::PublishAct),
     /// A button of "Get a server".
     Vm(crate::ws_vm_picker::VmAct),
+    /// A button of "Get a domain".
+    Buy(crate::ws_buy::BuyAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
     /// A button of the Runners section.
@@ -521,7 +523,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let mut out = Vec::new();
     // the timer of the monitor is no act of the user: it leaves what was last said where it is
-    if !matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick)) {
+    if !matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick)) && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
     }
     let page_before = ws.workspace.onboarding.page;
@@ -556,6 +558,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Runners(act) => crate::ws_runners::reduce(ws, act, &mut out),
         Act::Pages(act) => crate::ws_pages::reduce(ws, act, &mut out),
         Act::Vm(act) => crate::ws_vm_picker::reduce(ws, act, &mut out),
+        Act::Buy(act) => crate::ws_buy::reduce(ws, act, &mut out),
         Act::PickServerRole(role) => ws.drafts.server_role = Some(role),
         Act::Monitor(act) => crate::ws_monitor::reduce(ws, act, &mut out),
         Act::AddDomain => {
@@ -909,6 +912,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::Drive(field) => crate::ws_drive::enter(*field),
         Field::VmToken => Some(Act::Vm(crate::ws_vm_picker::VmAct::TokenSave)),
         Field::VmAddress => Some(Act::Vm(crate::ws_vm_picker::VmAct::Paste)),
+        Field::Buy(crate::ws_buy::BuyField::Key) => Some(Act::Buy(crate::ws_buy::BuyAct::KeySave)),
         _ => None,
     };
     match act {
@@ -1006,7 +1010,7 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
-    let (due, health, waiting, versions, sync, mail, vm) = match app.downcast_ref::<Manager>() {
+    let (due, health, waiting, versions, sync, mail, vm, buy) = match app.downcast_ref::<Manager>() {
         Some(m) => (
             look_due(&m.ws, now()),
             health_due(&m.ws, now()),
@@ -1015,6 +1019,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
             crate::ws_sync::due(&m.ws, now()),
             crate::ws_mail_work::due(&m.ws, now()),
             crate::ws_vm_picker::due(&m.ws, now()),
+            crate::ws_buy::due(&m.ws, now()),
         ),
         None => return TimerCallbackReturn::terminate_unchanged(),
     };
@@ -1044,6 +1049,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = vm {
         let _updated = run(app, &mut info.callback_info, Act::Vm(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if let Some(act) = buy {
+        let _updated = run(app, &mut info.callback_info, Act::Buy(act));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {

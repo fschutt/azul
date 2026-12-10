@@ -1978,6 +1978,90 @@ azworkspace-epik-answer-unreadable = Epik sent an answer that Azlin cannot read.
 azworkspace-epik-poll-timeout = Epik is still working on { $name }. Azlin looks again when you open it.
 azworkspace-epik-verdict-no = Epik does not sell this ending.
 
+# Follow-up lane: get a domain, buy a name at Cloudflare or Epik (WS-23)
+azworkspace-buy-start-title = Get a domain
+azworkspace-buy-start-lead = Type the name you want. Azlin asks the registry first. If the name is free, you can buy it here.
+azworkspace-buy-title = Buy { $name }
+azworkspace-buy-lead = Pick who sells { $name }. You see the price and confirm before anything is bought.
+azworkspace-buy-key-looking = Azlin looks for your key.
+azworkspace-buy-key-kept = Azlin has your key for { $seller }.
+azworkspace-buy-check = Ask for the price
+azworkspace-buy-key-forget = Forget the key
+azworkspace-buy-dns-only = The key for { $seller } cannot register domains. It can only change DNS lines. Make a new key that may register domains.
+azworkspace-buy-key-help-cloudflare = Make a key in your Cloudflare account that may register domains. Your payment method at Cloudflare pays for the name.
+azworkspace-buy-key-help-epik = Paste the API key of your Epik account. Epik takes the price from the balance of that account.
+azworkspace-buy-key-field = Key
+azworkspace-buy-key-placeholder = Paste the key here
+azworkspace-buy-key-save = Check and keep the key
+azworkspace-buy-key-note = Azlin keeps the key in the key store of this computer. It is never written to a file.
+azworkspace-buy-price = { $price } { $currency }
+azworkspace-buy-price-year = { $price } { $currency } for the first year
+azworkspace-buy-review = Review the purchase
+azworkspace-buy-open-seller = Open { $seller }
+azworkspace-buy-sending-lead = The order is on its way. Azlin never sends it a second time.
+azworkspace-buy-waiting-title = { $name } is being registered
+azworkspace-buy-waiting-note = Azlin only looks. It does not buy again. This can take a few minutes.
+azworkspace-buy-look-now = Look now
+azworkspace-buy-open-title = The purchase of { $name } is not finished
+azworkspace-buy-unknown-title = Did the purchase of { $name } go through?
+azworkspace-buy-unknown-lead = Azlin does not know yet if { $name } was bought at { $seller }.
+azworkspace-buy-unknown-note = Azlin never buys the same name twice. Look at your account at the seller. Then press Look again.
+azworkspace-buy-look-again = Look again
+azworkspace-buy-dismiss = It did not go through
+azworkspace-buy-receipt-title = { $name } is yours
+azworkspace-buy-label-name = Name
+azworkspace-buy-label-paid = Paid
+azworkspace-buy-label-bought = Bought on
+azworkspace-buy-label-expires = Runs until
+azworkspace-buy-label-seller = Seller
+azworkspace-buy-label-price = Price
+azworkspace-buy-label-period = Period
+azworkspace-buy-label-charged = Charged to
+azworkspace-buy-paid = { $price } { $currency }
+azworkspace-buy-use = Use { $name } in the workspace
+azworkspace-buy-close = Close
+azworkspace-buy-confirm-title = Confirm the purchase
+azworkspace-buy-charged-cloudflare = The payment method of your Cloudflare account
+azworkspace-buy-charged-epik = The balance of your Epik account
+azworkspace-buy-premium-line = This is a premium name. It costs far more than a normal name.
+azworkspace-buy-caps = Azlin stops a purchase of more than { $one } { $currency }, and of more than { $day } { $currency } in one day.
+azworkspace-buy-period = { $years ->
+    [one] { $years } year
+   *[other] { $years } years
+}
+azworkspace-buy-not-allowed = Your role may not buy a domain.
+azworkspace-buy-open = The purchase of { $name } at { $seller } is not finished. Look at it first. Nothing new is bought.
+azworkspace-buy-sending = An order is on its way. Wait for its answer.
+azworkspace-buy-mismatch = The words on the screen do not match the order for { $name }. Nothing was bought.
+azworkspace-buy-gone = { $name } is not for sale any more. Nothing was bought.
+azworkspace-buy-gone-sheet = This purchase is not open any more.
+azworkspace-buy-key-shape = The key looks wrong. It is one line with no spaces.
+azworkspace-buy-key-forgotten = Azlin forgot the key for { $seller }.
+azworkspace-buy-keyring = The key store of this computer did not keep the key for { $seller }. Azlin holds it until you close the app.
+azworkspace-buy-no-key = There is no key for { $seller } yet. Paste one first.
+azworkspace-buy-no-account = This key sees no Cloudflare account.
+azworkspace-buy-many-accounts = This key sees more than one Cloudflare account. Azlin does not guess which one pays. Make a key for one account.
+azworkspace-buy-no-answer = The seller sent no answer for { $name }. Nothing was bought.
+azworkspace-buy-busy-key = Azlin checks the key.
+azworkspace-buy-busy-look = Azlin looks at the account.
+azworkspace-buy-busy-check = Azlin asks for the price.
+azworkspace-buy-busy-buy = Azlin sends the order.
+azworkspace-buy-bought = Bought { $name } at { $seller }.
+azworkspace-buy-price-changed = The price of { $name } is now { $price } { $currency }. Nothing was bought. Read it again and confirm.
+azworkspace-buy-dismissed = The purchase is closed. Nothing was bought.
+azworkspace-buy-dismiss-none = Nothing was closed. A purchase that the seller works on stays open.
+azworkspace-buy-seller-unknown = your registrar
+azworkspace-buy-expires-yellow = { $days ->
+    [one] { $name } runs out in 1 day, on { $date }. Renew it at { $seller }.
+   *[other] { $name } runs out in { $days } days, on { $date }. Renew it at { $seller }.
+}
+azworkspace-buy-expires-red = { $days ->
+    [0] { $name } runs out today, { $date }. Renew it at { $seller } now.
+    [one] { $name } runs out in 1 day, on { $date }. Renew it at { $seller } now.
+   *[other] { $name } runs out in { $days } days, on { $date }. Renew it at { $seller } now.
+}
+azworkspace-buy-expired = { $name } ran out on { $date }. Renew it at { $seller } before someone else takes it.
+
 # Follow-up lane: the slips of the checklist path, named under a row (WS-27)
 azworkspace-adv-hint-doubled-name = A line of this type is at { $found }. Your provider added the domain to the name for you. Enter only { $name } in the name field.
 azworkspace-adv-hint-alias-in-the-way = { $name } is an alias of { $target }. An alias shares its name with no other line. Remove the alias or use another name.

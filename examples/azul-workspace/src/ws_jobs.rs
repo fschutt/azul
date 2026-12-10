@@ -120,6 +120,8 @@ pub(crate) enum WsJob {
     Publish(Box<crate::ws_publish::Job>),
     /// Work of "Get a server": the token, the offers, the one call that makes a server, the waiting for it.
     Vm(Box<crate::ws_vm_jobs::Job>),
+    /// Work of "Get a domain": the key, the price, the call that buys a name, the looks at a purchase that waits.
+    Buy(Box<crate::ws_buy_jobs::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
     /// Look at the steps of the install on the server, change nothing.
@@ -160,6 +162,7 @@ impl WsJob {
             WsJob::Drive(_) => "drive",
             WsJob::Publish(_) => "publish",
             WsJob::Vm(_) => "vm",
+            WsJob::Buy(_) => "buy",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -228,6 +231,8 @@ pub(crate) enum WsResult {
     Publish(Box<crate::ws_publish::Answer>),
     /// What the work of "Get a server" found.
     Vm(Box<crate::ws_vm_jobs::Answer>),
+    /// What the work of "Get a domain" found.
+    Buy(Box<crate::ws_buy_jobs::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
@@ -636,6 +641,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Drive(job) => WsResult::Drive(Box::new(crate::ws_drive::run(*job, limits, emit))),
         WsJob::Publish(job) => WsResult::Publish(Box::new(crate::ws_publish::run(*job))),
         WsJob::Vm(job) => WsResult::Vm(Box::new(crate::ws_vm_jobs::run(*job, limits))),
+        WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
@@ -896,6 +902,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Drive(answer) => crate::ws_drive::apply(ws, *answer),
         WsResult::Publish(answer) => crate::ws_publish::apply(ws, *answer),
         WsResult::Vm(answer) => crate::ws_vm_picker::apply(ws, *answer),
+        WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
