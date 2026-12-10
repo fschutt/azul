@@ -153,6 +153,25 @@ fn map(error: azul_crypto::CryptoError) -> CryptoError {
 
 // ==== The safety code ====
 
+/// What the digest of the safety words of a direct call starts with.
+const DIRECT_CALL_LABEL: &[u8] = b"azmeet/v2/direct-call\n";
+
+/// The SHA-384 `Id` digest (48 bytes) of the two endpoint ids of a direct call: the label, then
+/// the ids in lower case, the lower one first, a new line after each. The same for both sides,
+/// whoever called. The safety words of version 2 are the first bytes of it (CRYPTO-43d).
+#[must_use]
+pub fn direct_call_digest(a: &str, b: &str) -> Vec<u8> {
+    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    let mut input = Vec::with_capacity(DIRECT_CALL_LABEL.len() + low.len() + high.len() + 2);
+    input.extend_from_slice(DIRECT_CALL_LABEL);
+    input.extend_from_slice(low.as_bytes());
+    input.push(b'\n');
+    input.extend_from_slice(high.as_bytes());
+    input.push(b'\n');
+    hash_role(HashRole::Id, &input).bytes.to_vec()
+}
+
 /// The digest of a safety code: the first 32 bytes of the SHA-384 `Id` hash of the label, the
 /// signature key bundle and the KEM bundle. Both bundles are in, so changing either changes it.
 fn safety_digest(sig_bundle: &[u8], kem_bundle: &[u8]) -> [u8; 32] {
@@ -353,6 +372,9 @@ pub fn seal_context(room: &str, key_id: &str, epoch: u64, sender: &str, recipien
 #[cfg(test)]
 #[path = "strong_test.rs"]
 mod strong_test;
+#[cfg(test)]
+#[path = "strong_direct_test.rs"]
+mod strong_direct_test;
 #[cfg(test)]
 #[path = "strong_message_test.rs"]
 mod strong_message_test;
