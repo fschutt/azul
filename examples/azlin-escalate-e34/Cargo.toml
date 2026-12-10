@@ -1,6 +1,7 @@
 # W1-SCAF skeleton (OWNERSHIP.md section 5, COMMON-W1R.md R2): the FINAL manifest. Lanes never edit it: a missing dependency is a drift row.
-# Test-support library. Test-side token building uses the same roles as azlin-idtoken. No primitive crate is named here:
+# Test-support library. Test-side token building uses the same helpers as azlin-idtoken. No primitive crate is named here.
 # RS256, ES256 and Ed25519 come from `azul_crypto::compat` (class D: the token formats of the identity providers fix them).
+# The ES256 helper is added there by the lane of azlin-idtoken.
 
 [package]
 name = "azlin-escalate-e34"

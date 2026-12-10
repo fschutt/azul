@@ -258,7 +258,7 @@ impl<S: LeafStore> Tree<S> {
         let mut end = high;
         let mut folded: Option<Hash> = None;
         while rest != 0 {
-            let width = rest & rest.wrapping_neg();
+            let width = rest.isolate_lowest_one();
             let start = end - width;
             let level = width.trailing_zeros();
             if start & (width - 1) != 0 {

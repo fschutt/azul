@@ -279,7 +279,8 @@ pub fn suite_of(envelope: &[u8]) -> Result<(SuiteId, KeyId), CryptoError> {
 
 /// The bytes of an envelope that `seal_to` makes under `suite` for `data_len` bytes of data: the
 /// header, one ephemeral key or ciphertext per KEM component, the nonce, the length word and the
-/// ciphertext with its tag. 1,733 bytes more than the data for suite 3, 23,365 more for suite 4.
+/// ciphertext with its tag. 1,733 bytes more than the data for suite 3, 23,429 more for suite 4 (its FrodoKEM ciphertext
+/// of 21,696 bytes includes the 64-byte salt of the standard).
 /// A caller that caps a sealed field takes the number from here, never from a constant of its
 /// own.
 ///
@@ -296,7 +297,7 @@ pub fn sealed_len(suite: SuiteId, data_len: usize) -> Result<usize, CryptoError>
 }
 
 /// The most that any sealing suite adds to its data ([`sealed_len`] with no data): the suite for
-/// roots, 23,365 bytes today. A suite that is added to the registry changes it, so a cap that
+/// roots, 23,429 bytes today. A suite that is added to the registry changes it, so a cap that
 /// follows this number follows the registry.
 #[must_use]
 pub fn sealed_overhead_max() -> usize {

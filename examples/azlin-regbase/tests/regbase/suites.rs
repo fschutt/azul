@@ -41,6 +41,7 @@ fn crypto_37_the_signed_bytes_hold_a_root_signature_set_and_the_key_bundles() {
     );
     assert!(SIGNED_BYTES_MAX.get() <= 2 * largest as u64);
     // an ordinary set of suite 3 fits the old limit of 8 KiB and a root one never did
+    assert_eq!(sigset_len(SUITE_ROOT_1024).unwrap(), 34_581);
     assert!(sigset_len_max() < 8 * 1024);
     assert!(sigset_len(SUITE_ROOT_1024).unwrap() > 8 * 1024);
 }

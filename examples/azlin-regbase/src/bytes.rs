@@ -28,7 +28,7 @@ use crate::ids::TokenHash;
 
 /// The longest sealed blob: a sealed box of a key or a small secret, a device name or a push token
 /// sealed to a key (planning/architecture.md section 5.3 `label_sealed`, `push_sealed`,
-/// `opaque_setup`). 64 KiB: an envelope of the root suite is 23,365 bytes longer than its data
+/// `opaque_setup`). 64 KiB: an envelope of the root suite is 23,429 bytes longer than its data
 /// (`azul_crypto::seal::sealed_overhead_max`) and a wrap of it carries a signature set of the root
 /// suite (34,581 bytes, `azul_crypto::sig::sigset_len`). The old limit of 512 bytes could not hold
 /// the envelope of suite 3, which is 1,733 bytes longer than its data. A test ties the limit to

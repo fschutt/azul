@@ -96,10 +96,8 @@ fn crypto_40_a_proof_for_another_purpose_account_subject_challenge_or_key_is_bad
         verify_strong_key_proof(purpose, &account(1), &subject(9), &public, &proof),
         Err(ProofError::Bad)
     );
-    let other_challenge = StrongKeyProof {
-        challenge: challenge(9),
-        ..proof.clone()
-    };
+    let other_challenge =
+        StrongKeyProof::from_parts(challenge(9), SUITE_STRONG_1024, proof.signature()).unwrap();
     assert_eq!(
         verify(purpose, &public, &other_challenge),
         Err(ProofError::Bad)
