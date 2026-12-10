@@ -16,7 +16,6 @@ use azul::{
 use azul_appkit::l10n::{t_args, Arg};
 use azul_chat_core::{
     backup::{Backup, HistoryKey},
-    log::Log,
     seal::SealKey,
     space::Index,
     store::{Loaded, Store},
@@ -200,7 +199,7 @@ fn fold_restored(s: &mut ChatApp, index: Index, rooms: Vec<(String, Loaded)>) ->
         if s.index.find(&room).is_none() {
             continue;
         }
-        let log = s.logs.entry(room.clone()).or_insert_with(Log::new);
+        let log = s.logs.entry(room.clone()).or_default();
         let mut fresh = Vec::new();
         for record in loaded.records {
             if !log.has(&record.id) {

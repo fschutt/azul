@@ -13,7 +13,7 @@
 //! - `azchat_state`: what the window holds, as JSON (`snapshot.rs`).
 
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff, widgets::SidebarState};
-use azul_chat_core::{backup::HistoryKey, log::Log, record::Record, space::{SpaceKind, SpaceState}};
+use azul_chat_core::{backup::HistoryKey, record::Record, space::{SpaceKind, SpaceState}};
 use azul_room_core::entry::Entry;
 
 use crate::{
@@ -232,7 +232,7 @@ fn deliver(s: &mut ChatApp, from: &str, text: &str) -> Result<String, String> {
     entry.name = name;
     let id = azul_room_core::crypto::new_message_id().map_err(|e| e.to_string())?;
     let record = Record { id: id.clone(), sender: from.to_string(), entry };
-    s.logs.entry(room.clone()).or_insert_with(Log::new).apply(&record);
+    s.logs.entry(room.clone()).or_default().apply(&record);
     if let Some(sp) = s.index.find_mut(&room) {
         sp.active = sp.active.max(record.entry.ts);
     }

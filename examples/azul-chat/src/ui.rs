@@ -442,7 +442,7 @@ impl ChatApp {
             None => Record { id: azul_room_core::crypto::new_message_id().ok()?, sender: self.me.clone(), entry },
         };
         let id = record.id.clone();
-        self.logs.entry(room.clone()).or_insert_with(Log::new).apply(&record);
+        self.logs.entry(room.clone()).or_default().apply(&record);
         if let Some(sp) = self.index.find_mut(&room) {
             sp.active = sp.active.max(record.entry.ts);
         }

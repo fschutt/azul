@@ -437,7 +437,8 @@ impl Links {
         self.forget(room);
     }
 
-    /// The connections of `room`.
+    /// The connections of `room` (the tests look at them).
+    #[cfg(test)]
     pub(crate) fn conns_of<'a>(&'a self, room: &'a str) -> impl Iterator<Item = &'a Conn> + 'a {
         self.conns.iter().filter(move |c| c.room == room)
     }

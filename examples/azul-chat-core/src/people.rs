@@ -45,7 +45,7 @@ pub fn matching<'a>(contacts: &'a [Contact], query: &str) -> Vec<&'a Contact> {
 pub fn complete<'a>(people: &'a [Person], partial: &str) -> Vec<&'a Person> {
     let p = partial.trim_start_matches('@').to_lowercase();
     let mut out: Vec<&Person> = people.iter().filter(|x| !x.name.is_empty() && x.name.to_lowercase().starts_with(&p)).collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out.sort_by_key(|x| x.name.to_lowercase());
     out
 }
 
@@ -61,7 +61,7 @@ pub fn open_mention(text: &str) -> Option<&str> {
 pub fn mentions_in(text: &str, people: &[Person]) -> Vec<String> {
     let lower = text.to_lowercase();
     let mut named: Vec<&Person> = people.iter().filter(|p| !p.name.is_empty()).collect();
-    named.sort_by(|a, b| b.name.chars().count().cmp(&a.name.chars().count()));
+    named.sort_by_key(|p| std::cmp::Reverse(p.name.chars().count()));
     let mut out: Vec<String> = Vec::new();
     // the stretches a longer name took: "@Anna Maria" is not also a mention of "@Anna"
     let mut used: Vec<(usize, usize)> = Vec::new();

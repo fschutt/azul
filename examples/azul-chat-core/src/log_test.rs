@@ -7,6 +7,13 @@ fn rec(id: &str, sender: &str, mut entry: Entry, ts: u64) -> Record {
     Record { id: id.to_string(), sender: sender.to_string(), entry }
 }
 
+#[test]
+fn a_default_log_keeps_as_many_messages_as_a_new_one() {
+    assert_eq!(Log::default().kept, Log::new().kept);
+    assert_eq!(Log::new().kept, MAX_KEPT);
+    assert_eq!(Log::with_kept(0).kept, 1, "a log keeps at least one message");
+}
+
 fn msg(id: &str, sender: &str, text: &str, ts: u64) -> Record {
     rec(id, sender, Entry::message(text, None, 0), ts)
 }
