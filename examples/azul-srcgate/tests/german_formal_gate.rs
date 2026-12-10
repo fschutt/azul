@@ -1,10 +1,23 @@
-//! Gate: German text that a user reads is formal - Sie, Ihr, Ihnen - and never du, dein, dir.
+//! Gate: German text that a user reads never addresses the person informally - no du, dein, dir,
+//! dich, euch, euer, and no du-imperative ("Öffne die Datei", "und klicke auf OK").
 //!
-//! The owner decided on 2026-12-10 that ALL German text of the apps and the site is formal. A
-//! copy rework had made it informal the same day; every app's `resources/de.ftl` and the German
-//! tables in Rust were converted back. This gate keeps them so. A new German text that says du,
-//! dein, dir, dich, euch, euer, a plural ihr, or that tells the reader what to do in the
-//! du-imperative ("Öffne die Datei", "und klicke auf OK") fails here.
+//! The owner decided on 2026-12-10 that all German text of the apps and the site is formal, and
+//! gave four classes:
+//!
+//! 1. action labels (buttons, menu and ribbon entries, tab names): the infinitive or a noun
+//!    ("Datei öffnen", "Zu Zeile gehen", "Speichern");
+//! 2. status lines, ending in an ellipsis: the short app voice, no pronoun ("Warte auf die
+//!    Position ...", "Suche ...");
+//! 3. technical messages (errors, warnings, notices with a next step): impersonal, a fact as a
+//!    noun or participle and the next step as the bare infinitive ("Datei nicht gefunden.",
+//!    "Adresse prüfen.");
+//! 4. explanatory prose and dialogs that really talk to the person ("Möchten Sie die Änderungen
+//!    speichern?"): Sie, Ihr, Ihnen, and a wording without a pronoun when that costs nothing.
+//!
+//! This gate checks what can be checked by words: it flags the informal forms and nothing else.
+//! It does not flag "Sie", "Ihr" or "Ihnen" (a message in class 3 should not hold them either,
+//! but a dialog in class 4 may), and it does not flag the infinitive of a label or the app voice
+//! of a status line.
 //!
 //! What it reads:
 //!
@@ -14,20 +27,23 @@
 //!   (test items are not read): the value of a `de:` field, and any string with an umlaut or a
 //!   German function word.
 //!
-//! What it knows, and what it cannot: it matches whole words. A du-imperative is found only at
-//! the start of a clause (the start of the text, after `. ! ? : ; ( ,` or a dash, or after `und`,
-//! `oder`, `dann`, `bitte` and the like), so a noun such as "Klick zum Wechseln" or "die Sperre"
-//! is none. It does not parse German: a word that is a verb form and an adjective ("Sichere
-//! Notiz"), a first-person status ("Warte auf die Position ...") or a third-person `ihr` ("ihr
-//! Text") is a hit and goes in `german_formal_allow.txt` with its reason, one line each. An
-//! entry that no hit uses fails the gate, so the list cannot go stale.
+//! What it knows, and what it cannot: it matches whole words. The pronouns du, dich, dir, dein*,
+//! euch and euer* are found anywhere. A du-imperative is found only at the start of a clause (the
+//! start of the text, after `. ! ? : ; ( ,` or a dash, or after `und`, `oder`, `dann`, `bitte` and
+//! the like), so a noun such as "Klick zum Wechseln" or "die Sperre" is none, and not in a status
+//! line (a value that ends in `...` or `…`). A plural "ihr" is not found: it cannot be told from
+//! the third person ("ihr Text") without parsing German. A word that is a verb form and a menu name
+//! ("Gehe zu" of the macOS Finder) is a hit and goes in `german_formal_allow.txt` with its reason,
+//! one line each. An entry that no hit uses fails the gate, so the list cannot go stale.
 //!
-//! The rule's own cases are here: informal text that must be found, formal text that must not.
+//! The rule's own cases are here: informal text that must be found, and formal text, labels,
+//! impersonal messages and status lines that must not.
 
 use std::fs;
 use std::path::Path;
 
-use azul_srcgate::{lex, without_tests, workspace, Tok};
+use azul_srcgate::lex::{lex, without_tests, Tok};
+use azul_srcgate::workspace;
 
 /// The message of every failure.
 const RULE: &str = "German text is formal Sie, Ihr, Ihnen; see the owner's rule of 2026-12-10";
@@ -47,10 +63,9 @@ static PRONOUNS: &[&str] = &[
     "euch", "euer", "eure", "euren", "eurem", "eurer", "eures",
 ];
 
-/// Verbs that are du-imperatives when they stand at the start of a clause. A word that is mostly
-/// a noun ("Klick", "Sperre", "Hilfe") is not here. A word that is a verb form and an adjective
-/// ("Sichere Notiz") or a noun ("Ruf" the reputation) is here, and the allow-list carries those
-/// few texts with their reason.
+/// Stems of the du-imperative, a short list: the verbs a German interface says to a person. They
+/// count when they stand at the start of a clause. A word that is mostly a noun or an adjective
+/// ("Klick", "Sperre", "Hilfe", "Ruf", "Sichere Notiz") is not here.
 static IMPERATIVES: &[&str] = &[
     "gib", "lies", "sieh", "nimm", "wähle", "klicke", "tippe", "öffne", "lade", "prüfe",
     "speichere", "lösche", "füge", "gehe", "geh", "starte", "schließe", "melde", "verbinde",
@@ -58,12 +73,10 @@ static IMPERATIVES: &[&str] = &[
     "wechsle", "aktiviere", "bestätige", "schau", "schreibe", "schreib", "trage", "bearbeite",
     "nutze", "verwende", "kopiere", "wiederhole", "erstelle", "lege", "entferne", "scanne",
     "sende", "schicke", "entsperre", "aktualisiere", "beachte", "achte", "vergiss", "erlaube",
-    "richte", "mach", "mache", "installiere", "ordne", "rahme", "zeichne", "zeige", "sage",
-    "sortiere", "bewahre", "komm", "ruf", "rufe", "vergleiche", "markiere", "verlasse", "nenne",
-    "importiere", "exportiere", "probiere", "antworte", "ändere", "stoppe", "sichere", "benenne",
-    "verschiebe", "ergänze", "kontaktiere", "beginne", "fahre", "hör", "höre", "sprich", "bleib",
-    "bleibe", "vermeide", "notiere", "deaktiviere", "schalte", "füll", "fülle", "bring",
-    "bringe",
+    "richte", "mach", "mache", "installiere", "zeichne", "zeige", "sage", "sortiere", "komm",
+    "rufe", "vergleiche", "markiere", "verlasse", "nenne", "importiere", "exportiere",
+    "probiere", "antworte", "ändere", "stoppe", "benenne", "verschiebe", "ergänze",
+    "kontaktiere", "sprich", "bleib", "bleibe", "vermeide", "notiere", "deaktiviere", "schalte",
 ];
 
 /// Words after which an imperative starts a new clause ("und klicke", "dann öffne").
@@ -96,7 +109,7 @@ struct Hit {
     line: usize,
     /// The word as written.
     word: String,
-    /// "pronoun", "ihr" or "imperative".
+    /// "pronoun" or "imperative".
     kind: &'static str,
 }
 
@@ -172,19 +185,25 @@ fn words(s: &str) -> Vec<(&str, usize, usize)> {
     out
 }
 
+/// Whether a blanked line is a status line: it ends in an ellipsis ("Warte auf die Position ...").
+/// A status line speaks in the app's own voice, so a verb stem at its start is no imperative.
+fn is_status(line: &str) -> bool {
+    let t = line.trim_end();
+    t.ends_with('…') || t.ends_with("...")
+}
+
 /// The informal forms of address in one blanked line: (word, kind).
 fn flags(line: &str) -> Vec<(String, &'static str)> {
     let mut out = Vec::new();
     let mut prev_end = 0usize;
     let mut prev_word: Option<&str> = None;
+    let status = is_status(line);
     for (w, a, b) in words(line) {
         let sep = &line[prev_end..a];
         let lower = w.to_lowercase();
         if PRONOUNS.contains(&lower.as_str()) {
             out.push((w.to_string(), "pronoun"));
-        } else if w == "ihr" {
-            out.push((w.to_string(), "ihr"));
-        } else if IMPERATIVES.contains(&lower.as_str()) {
+        } else if !status && IMPERATIVES.contains(&lower.as_str()) {
             let starts_clause = match prev_word {
                 None => !sep.contains(PLACE),
                 Some(p) => {
@@ -288,9 +307,9 @@ fn check_rust(file: &str, src: &str) -> Vec<Hit> {
     for (i, t) in toks.iter().enumerate() {
         if let Tok::Str(s) = t {
             let is_de_field = i >= 2 && toks[i - 1].is_punct(':') && toks[i - 2].is_ident("de");
-            if is_de_field || looks_german(s) {
+            if is_de_field || looks_german(s.as_str()) {
                 let key: String = s.chars().take(40).collect();
-                hits.extend(check_text(file, &key, 0, s));
+                hits.extend(check_text(file, &key, 0, s.as_str()));
             }
         }
     }
@@ -339,8 +358,7 @@ fn judge(hits: &[Hit], allow: &[Allowed]) -> Vec<String> {
                 h.line,
                 h.word,
                 match h.kind {
-                    "pronoun" => "the informal pronoun",
-                    "ihr" => "ihr (a plural you, or a third person: list it with its reason)",
+                    "pronoun" => "an informal pronoun",
                     _ => "an informal imperative at the start of a clause",
                 }
             )),
@@ -387,7 +405,9 @@ fn informal_text_is_found() {
         ("a = Das gehört dir.", "dir"),
         ("a = Wir erinnern dich daran.", "dich"),
         ("a = Das ist euer Raum.", "euer"),
-        ("a = Habt ihr alle Dateien?", "ihr"),
+        ("a = Gib deinen Namen ein.", "Gib"),
+        ("a = Gib deinen Namen ein.", "deinen"),
+        ("a = Wo ist euer Ordner?", "euer"),
         ("a = Öffne die Datei.", "Öffne"),
         ("a = Wähle ein Laufwerk und klicke auf OK.", "klicke"),
         ("a = Nichts gefunden. Versuche es noch einmal.", "Versuche"),
@@ -431,11 +451,56 @@ fn formal_text_is_clean() {
         "a = Datei speichern",
         // A verb form that is no clause start: "gehe" after a pronoun is the speaker's own.
         "a = Wenn ich gehe, schließt sich das Fenster.",
+        // Class 1: an action label is the infinitive or a noun, never an imperative.
+        "a = Datei öffnen",
+        "a = Zu Zeile gehen",
+        "a = Gehen zu",
+        "a = Zu Heute gehen",
+        "a = Speichern",
+        "a = Sortieren nach",
+        // Class 2: a status line is the app's voice and ends in an ellipsis; it has no pronoun.
+        "a = Warte auf die Position …",
+        "a = Suche ...",
+        "a = Indiziere Code ...",
+        "a = Verbinde …",
+        "a = Rufe an ...",
+        "a = Importiere { $count } Kontakte …",
+        "a =\n    { $n ->\n        [one] Sende 1 Datei ...\n       *[other] Sende { $n } Dateien ...\n    }",
+        // Class 3: an impersonal message, a fact and the bare infinitive as the next step.
+        "a = Datei nicht gefunden. Adresse prüfen.",
+        "a = Speicher voll. Platz schaffen oder den Tarif wechseln.",
+        "a = Zu viele Versuche aus diesem Netzwerk. In ein paar Minuten noch einmal versuchen.",
+        // Class 4: a dialog that talks to the person says Sie.
+        "a = Möchten Sie die Änderungen speichern?",
+        "a = Haben Sie den Ton gehört?",
+        // A plural or third-person ihr is not an informal pronoun the gate can tell apart.
+        "a = Telefone nutzen ihr eigenes GPS.",
+        "a = Auf ihr läuft AzPageProxy.",
     ];
     for ftl in clean {
         let hits = check_ftl("x.ftl", ftl);
         assert!(hits.is_empty(), "found in formal text {ftl:?}: {hits:?}");
     }
+}
+
+/// A status line passes, the same words as a sentence that talks to the person do not.
+#[test]
+fn a_status_line_is_the_app_voice_and_an_imperative_sentence_is_not() {
+    assert!(check_ftl("x.ftl", "a = Warte auf die Position …").is_empty());
+    assert!(check_ftl("x.ftl", "a = Warte auf die Position ...").is_empty());
+    assert!(check_ftl("x.ftl", "a = Warte auf die Position").iter().any(|h| h.word == "Warte"));
+    // A pronoun is found in a status line too: the status voice has none.
+    let with_pronoun = check_ftl("x.ftl", "a = Warte auf deine Bestätigung …");
+    assert_eq!(with_pronoun.len(), 1, "{with_pronoun:?}");
+    assert_eq!(with_pronoun[0].word, "deine");
+    assert_eq!(with_pronoun[0].kind, "pronoun");
+    // "Gib deinen Namen ein." is found twice: the imperative and the pronoun.
+    let hits = check_ftl("x.ftl", "a = Gib deinen Namen ein.");
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    assert!(hits.iter().any(|h| h.word == "Gib" && h.kind == "imperative"));
+    assert!(hits.iter().any(|h| h.word == "deinen" && h.kind == "pronoun"));
+    // An imperative before the ellipsis is a status only when the ellipsis ends the line.
+    assert!(!check_ftl("x.ftl", "a = Öffne die Datei … dann weiter.").is_empty());
 }
 
 /// The key and the attribute name are never read, the value of an attribute is.
@@ -481,12 +546,12 @@ fn german_rust_strings_are_read() {
 /// The allow-list takes a hit by file, key and word; a stale line and a bare line fail.
 #[test]
 fn the_allow_list_takes_what_it_names_and_nothing_else() {
-    let hits = check_ftl("x.ftl", "k = Warte auf die Position ...");
+    let hits = check_ftl("x.ftl", "k = Warte auf die Position");
     assert_eq!(hits.len(), 1, "{hits:?}");
-    let allow = parse_allow("x.ftl | k | Warte | a status in the first person").unwrap();
+    let allow = parse_allow("x.ftl | k | Warte | a status without an ellipsis, in the app voice").unwrap();
     assert!(judge(&hits, &allow).is_empty());
     // Another key of the same file is not taken.
-    let other = check_ftl("x.ftl", "k2 = Warte auf die Position ...");
+    let other = check_ftl("x.ftl", "k2 = Warte auf die Position");
     assert_eq!(judge(&other, &allow).len(), 2, "one hit left over, one line unused");
     // A line no hit uses is wrong.
     assert_eq!(judge(&[], &allow).len(), 1);
