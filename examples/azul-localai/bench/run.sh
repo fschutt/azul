@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run.sh <mode>: the measurements of the on-device AI design, on a GitHub runner (scripts/remote.sh run <ref> ubuntu-22.04 'bash examples/azul-localai/bench/run.sh <mode>').
-# Modes: tokenizer | candle-parity | candle-kev | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
+# Modes: tokenizer | candle-parity | candle-kev | kev-checks | kev-layers | apps-proof | runtime-kev | runtime-qwen-gguf | runtime-qwen-onnx | mail-kev | mail-qwen-0.6b | mail-qwen-1.7b | mail-qwen-4b | meet-<0.6b|1.7b|4b>
 # Each STEP prints "STEP <name> exit <code>"; read those, not the workflow conclusion. Results are in examples/azul-localai/bench/out.
 set -u
 B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -165,6 +165,129 @@ candle-kev)
     step "mail $v" env RAYON_NUM_THREADS=4 "$CB" kev-mail "$M/kevgguf/kev-$v.gguf" "$M/kevsrc/tokenizer.json" "$OUT/mail_synth.jsonl" "$RULES" "$OUT/kev_mail_$v.json"
     step "auc $v" python3 "$B/py/kev_cmp.py" auc "$OUT/mail_synth.jsonl" "$RULES" "$OUT/kev_mail_$v.json" "$OUT/mail_kev_q4.json" "$v"
   done
+  ;;
+kev-checks)
+  # LAI-5: is the forward pass of Kev on candle exact? The f16 file is read by the runtime; torch gets the SAME weights (every matrix of the
+  # merged model rounded to float16 and back) and the same block-causal layout. What is left between the two scores is the runtime's own
+  # arithmetic. The yardstick is a float64 run of the same weights (rotary tables in float64 too): float32 arithmetic has an error of its
+  # own, so the bars are on the error against float64: no score further than 1e-3, a mean under 1e-4, no decision that flips (the f16
+  # weights move a score by about 0.04). Hugging Face's float32 run is printed next to it. No onnxruntime, no ONNX file. `kev-checks exact-only` stops after that check.
+  cpuinfo
+  REPO="$(cd "$B/../../.." && pwd)"
+  CT="$REPO/examples/azul-localai-candle"
+  RULES="$B/data/mail_rules.json"
+  step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -30"
+  CB="$CT/target/release/parity_gen"
+  step pip_torch python3 -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
+  step pip pip_needs transformers safetensors gguf tokenizers numpy
+  K=jaredpalmer/kev-0.6b; KREV=dece6dba8d43f0f7ded45e9f5b9df12474d90843
+  for f in adapter_model.safetensors adapter_config.json head.pt tokenizer.json; do step "fetch $f" fetch $K $KREV $f "$M/kevsrc"; done
+  step fetch_base fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd model.safetensors "$M/qwen3base"
+  step fetch_base_cfg fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd config.json "$M/qwen3base"
+  step convert python3 "$B/py/kev_convert.py" "$M/kevsrc" "$M/qwen3base" "$M/kevgguf"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step ref python3 "$B/py/kev_ref.py" "$OUT/mail_synth.jsonl" "$RULES" - "$M/kevgguf/merged" 24 "$OUT/kev_ref_exact.json" "$M/kevsrc" f64
+  step kev_f16 env RAYON_NUM_THREADS=4 "$CB" kev "$M/kevgguf/kev-f16.gguf" "$OUT/kev_ref_exact.json" "$OUT/kev_cand_f16_exact.json" "$M/kevsrc/tokenizer.json"
+  step exact python3 "$B/py/kev_cmp.py" exact "$OUT/kev_ref_exact.json" "$OUT/kev_cand_f16_exact.json" f16
+  # what each file costs against the merged model in float32 (no bar): f16, Q8_0 and the shipped Q4K
+  step pack_q8 "$CB" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q8_0.gguf" q8_0
+  step pack_q4k "$CB" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q4k.gguf" q4k
+  step fp32_f16 python3 "$B/py/kev_cmp.py" fp32 "$OUT/kev_ref_exact.json" "$OUT/kev_cand_f16_exact.json" f16
+  for v in q8_0 q4k; do
+    step "kev_$v" env RAYON_NUM_THREADS=4 "$CB" kev "$M/kevgguf/kev-$v.gguf" "$OUT/kev_ref_exact.json" "$OUT/kev_cand_${v}_exact.json" "$M/kevsrc/tokenizer.json"
+    step "fp32_$v" python3 "$B/py/kev_cmp.py" fp32 "$OUT/kev_ref_exact.json" "$OUT/kev_cand_${v}_exact.json" $v
+  done
+  if [ "${2:-}" = "exact-only" ]; then echo "ALL DONE"; exit 0; fi
+  # LAI-10, the public part: the shipped file (Q4K) on real mail text of the Apache SpamAssassin public corpus (spam against ham; see the
+  # top of py/corpus_eval.py for what it can and cannot say). The mail text stays under models/, which is not in the artifacts.
+  step corpus_fetch bash -c "curl -sfL -o '$M/corpus_spam.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_spam_2.tar.bz2 && curl -sfL -o '$M/corpus_ham.tar.bz2' https://spamassassin.apache.org/old/publiccorpus/20030228_easy_ham_2.tar.bz2 && ls -l '$M'/corpus_*.tar.bz2"
+  step corpus_prep python3 -I "$B/py/corpus_eval.py" prep "$M/corpus_spam.tar.bz2" "$M/corpus_ham.tar.bz2" "$M/corpus.jsonl" 400
+  step corpus_kev env RAYON_NUM_THREADS=4 "$CB" kev-mail "$M/kevgguf/kev-q4k.gguf" "$M/kevsrc/tokenizer.json" "$M/corpus.jsonl" "$RULES" "$OUT/kev_corpus_q4k.json"
+  step corpus_eval python3 -I "$B/py/corpus_eval.py" eval "$M/corpus.jsonl" "$OUT/kev_corpus_q4k.json"
+  ;;
+kev-layers)
+  # LAI-5: where does the candle forward pass of Kev leave the exact numbers? The f16 file is run by candle (hidden states after the
+  # embedding, every layer and the final norm, `parity_gen kev-trace`) and by Hugging Face in float32 and in float64 with the same weights;
+  # py/kev_layers.py prints the distance to the float64 run per stage. The stage where candle leaves the noise of float32 is the answer.
+  cpuinfo
+  REPO="$(cd "$B/../../.." && pwd)"
+  CT="$REPO/examples/azul-localai-candle"
+  RULES="$B/data/mail_rules.json"
+  step build bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -30"
+  CB="$CT/target/release/parity_gen"
+  step test_candle bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo test --release --lib 2>&1 | tail -15"
+  step pip_torch python3 -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
+  step pip pip_needs transformers safetensors gguf tokenizers numpy
+  K=jaredpalmer/kev-0.6b; KREV=dece6dba8d43f0f7ded45e9f5b9df12474d90843
+  for f in adapter_model.safetensors adapter_config.json head.pt tokenizer.json; do step "fetch $f" fetch $K $KREV $f "$M/kevsrc"; done
+  step fetch_base fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd model.safetensors "$M/qwen3base"
+  step fetch_base_cfg fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd config.json "$M/qwen3base"
+  step convert python3 "$B/py/kev_convert.py" "$M/kevsrc" "$M/qwen3base" "$M/kevgguf"
+  step gen python3 -I "$B/py/gen_mail.py" 360 20261209 "$OUT/mail_synth.jsonl"
+  step ref python3 "$B/py/kev_ref.py" "$OUT/mail_synth.jsonl" "$RULES" - "$M/kevgguf/merged" 2 "$OUT/kev_ref_layers.json" "$M/kevsrc"
+  for i in 0 1; do
+    step "trace$i" env RAYON_NUM_THREADS=4 "$CB" kev-trace "$M/kevgguf/kev-f16.gguf" "$OUT/kev_ref_layers.json" $i "$M/kev_trace$i.bin" "$M/kevsrc/tokenizer.json"
+    step "trace_layer0_$i" env RAYON_NUM_THREADS=4 "$CB" kev-trace-layer "$M/kevgguf/kev-f16.gguf" "$OUT/kev_ref_layers.json" $i 0 "$M/kev_inner0_$i.bin" "$M/kevsrc/tokenizer.json"
+    step "layers$i" python3 "$B/py/kev_layers.py" "$M/kevgguf/merged" "$OUT/kev_ref_layers.json" $i "$M/kev_trace$i.bin" "$OUT/kev_layers$i.json" 0 "$M/kev_inner0_$i.bin"
+  done
+  step trace_layer1 env RAYON_NUM_THREADS=4 "$CB" kev-trace-layer "$M/kevgguf/kev-f16.gguf" "$OUT/kev_ref_layers.json" 0 1 "$M/kev_inner1_0.bin" "$M/kevsrc/tokenizer.json"
+  step layer1 python3 "$B/py/kev_layers.py" "$M/kevgguf/merged" "$OUT/kev_ref_layers.json" 0 "$M/kev_trace0.bin" "$OUT/kev_layers0_inner1.json" 1 "$M/kev_inner1_0.bin"
+  ;;
+apps-proof)
+  # LAI-15: the apps with the REAL models on small fixtures. The AzMail sorting pass (Kev) and the AzMeet notes (Qwen3) go through the
+  # runtime library the way an app does: the files are installed into a models folder with the store (every file is checked against the
+  # SHA-384 pin of the catalog), the runtime is found by AZLIN_LOCALAI_RUNTIME, the apps' own functions run. The Kev GGUF is converted on
+  # this runner from the public adapter and the public base model and is never uploaded. Run with scripts/remote.sh --codegen: the apps
+  # link the real libazul. Read the STEP lines and the "test result:" lines, not the workflow conclusion.
+  cpuinfo
+  REPO="$(cd "$B/../../.." && pwd)"
+  CT="$REPO/examples/azul-localai-candle"
+  S="$M/proofsrc"; STORE="$M/proofstore"
+  step unit_localai bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azul-localai 2>&1 | tail -12"
+  step unit_localai_loader bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azul-localai --features loader 2>&1 | tail -12"
+  step clippy_localai bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azul-localai --all-targets --no-deps -- -D warnings 2>&1 | tail -30"
+  step clippy_localai_loader bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azul-localai --features loader --all-targets --no-deps -- -D warnings > '$OUT/clippy_localai_loader.txt' 2>&1; echo \"clippy exit \$?\"; tail -25 '$OUT/clippy_localai_loader.txt'"
+  step check_appkit bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo check -p azul-appkit --features azul --tests 2>&1 | tail -30"
+  step build_pack bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --bin parity_gen 2>&1 | tail -20"
+  CB="$CT/target/release/parity_gen"
+  step build_runtime bash -c "set -o pipefail; cd '$CT' && CARGO_TARGET_DIR='$CT/target' cargo build --release --lib 2>&1 | tail -20; ls -l '$CT/target/release/libazul_localai_candle.so'"
+  step pip_torch python3 -m pip install --quiet --disable-pip-version-check torch --index-url https://download.pytorch.org/whl/cpu
+  step pip pip_needs transformers safetensors gguf onnxruntime tokenizers numpy
+  K=jaredpalmer/kev-0.6b; KREV=dece6dba8d43f0f7ded45e9f5b9df12474d90843
+  for f in adapter_model.safetensors adapter_config.json head.pt tokenizer.json; do step "fetch $f" fetch $K $KREV $f "$M/kevsrc"; done
+  step fetch_base fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd model.safetensors "$M/qwen3base"
+  step fetch_base_cfg fetch Qwen/Qwen3-0.6B-Base da87bfb608c14b7cf20ba1ce41287e8de496c0cd config.json "$M/qwen3base"
+  step convert python3 "$B/py/kev_convert.py" "$M/kevsrc" "$M/qwen3base" "$M/kevgguf"
+  step pack_q4k "$CB" kev-pack "$M/kevgguf/kev-f16.gguf" "$M/kevgguf/kev-q4k.gguf" q4k
+  step kev_sizes bash -c "ls -l '$M/kevgguf/kev-q4k.gguf' && sha384sum '$M/kevgguf/kev-q4k.gguf'"
+  # the writers and the tokenizer at the commits of the catalog (what the Download button fetches)
+  step fetch_tok fetch Qwen/Qwen3-0.6B c1899de289a04d12100db370d81485cdf75e47ca tokenizer.json "$M/proof/tok"
+  step fetch_w06 fetch unsloth/Qwen3-0.6B-GGUF 50968a4468ef4233ed78cd7c3de230dd1d61a56b Qwen3-0.6B-Q4_K_M.gguf "$M/proof/w06"
+  step fetch_w17 fetch unsloth/Qwen3-1.7B-GGUF d7f544eead698dbd1f15126ef60b45a1e1933222 Qwen3-1.7B-Q4_K_M.gguf "$M/proof/w17"
+  step tokenizers_same bash -c "sha256sum '$M/kevsrc/tokenizer.json' '$M/proof/tok/tokenizer.json'"
+  proof_layout() (
+    set -e
+    mkdir -p "$S/kev-0.6b-gguf" "$S/qwen3-0.6b" "$S/qwen3-1.7b"
+    ln -sf "$M/kevgguf/kev-q4k.gguf" "$S/kev-0.6b-gguf/kev-0.6b-q4k.gguf"
+    ln -sf "$M/proof/w06/Qwen3-0.6B-Q4_K_M.gguf" "$S/qwen3-0.6b/Qwen3-0.6B-Q4_K_M.gguf"
+    ln -sf "$M/proof/w17/Qwen3-1.7B-Q4_K_M.gguf" "$S/qwen3-1.7b/Qwen3-1.7B-Q4_K_M.gguf"
+    for d in kev-0.6b-gguf qwen3-0.6b qwen3-1.7b; do ln -sf "$M/proof/tok/tokenizer.json" "$S/$d/tokenizer.json"; done
+    ls -lR "$S"
+  )
+  step layout proof_layout
+  export AZLIN_PROOF_SOURCE="$S" AZLIN_LOCALAI_PROOF_MODELS="$STORE" AZLIN_LOCALAI_RUNTIME="$CT/target/release/libazul_localai_candle.so"
+  step install bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p azul-localai --features loader --release --lib proof_install -- --ignored --nocapture 2>&1 | tail -30"
+  step store_listing bash -c "ls -lR '$STORE' | head -40"
+  step libazul bash -c "set -o pipefail; cd '$REPO' && env -u CARGO_TARGET_DIR cargo build -p azul-dll --features build-dll 2>&1 | tail -15"
+  export AZ_LINK_PATH="$REPO/target/debug" LD_LIBRARY_PATH="$REPO/target/debug"
+  step mail_test bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMail --lib > '$OUT/mail.txt' 2>&1; c=\$?; tail -6 '$OUT/mail.txt'; grep -E '^test .* FAILED|panicked|^error' -A4 '$OUT/mail.txt' | head -60; exit \$c"
+  step mail_proof bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMail --lib the_kev_model_sorts -- --ignored --nocapture > '$OUT/mail_proof.txt' 2>&1; c=\$?; sed -n '/^running /,\$p' '$OUT/mail_proof.txt' | head -80; exit \$c"
+  step meet_test bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMeet --lib > '$OUT/meet.txt' 2>&1; c=\$?; tail -6 '$OUT/meet.txt'; grep -E '^test .* FAILED|panicked|^error' -A4 '$OUT/meet.txt' | head -60; exit \$c"
+  step meet_proof bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo test -p AzMeet --lib write_notes_local_test -- --ignored --nocapture --test-threads=1 > '$OUT/meet_proof.txt' 2>&1; c=\$?; sed -n '/^running /,\$p' '$OUT/meet_proof.txt' | head -150; exit \$c"
+  MINE='ai_page\.rs|ai_remote\.rs|local\.rs|local_test\.rs|fetch\.rs|copy_fetch_test\.rs|ai_local_test\.rs|write_notes|azul-mail/src/lib\.rs'
+  step clippy_appkit bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p azul-appkit --features azul --all-targets --no-deps -- -D warnings > '$OUT/clippy_appkit.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_appkit.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_appkit.txt' | head -20"
+  step clippy_mail bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p AzMail --all-targets --no-deps -- -D warnings > '$OUT/clippy_mail.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_mail.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_mail.txt' | head -20"
+  step clippy_meet bash -c "cd '$REPO' && env -u CARGO_TARGET_DIR cargo clippy -p AzMeet --all-targets --no-deps -- -D warnings > '$OUT/clippy_meet.txt' 2>&1; echo \"clippy exit \$?\"; grep -c '^warning\\|^error' '$OUT/clippy_meet.txt'; grep -E '^ +--> .*($MINE)' '$OUT/clippy_meet.txt' | head -20"
   ;;
 pins)
   cpuinfo

@@ -1546,6 +1546,10 @@ jobs:
           # layout, the mail sorter, the meeting summary, the windowed download (a stand-in server).
           cargo test -p azul-localai --no-fail-fast 2>&1 | tee azul-localai-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-localai-tests.txt
+          # The loader and the picking of the runtime and the models (feature `loader`: the code the apps link). The tests that need
+          # the built runtime and model files are ignored here; bench/run.sh apps-proof runs them.
+          cargo test -p azul-localai --features loader --no-fail-fast 2>&1 | tee azul-localai-loader-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-localai-loader-tests.txt
 
       - name: Run azul-workspace-testbeds tests
         run: |

@@ -14,12 +14,15 @@ def escape(text):
 
 class Kev:
     def __init__(self, model_dir, variant="q4", threads=4):
-        import onnxruntime as ort
+        """`variant` None: only the tokenizer is read (no onnxruntime session): the layout of a prompt, no logits."""
         from tokenizers import Tokenizer
         self.tok = Tokenizer.from_file(f"{model_dir}/tokenizer.json")
-        so = ort.SessionOptions()
-        so.intra_op_num_threads = threads
-        self.sess = ort.InferenceSession(f"{model_dir}/onnx/model_{variant}.onnx", so, providers=["CPUExecutionProvider"])
+        self.sess = None
+        if variant is not None:
+            import onnxruntime as ort
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = threads
+            self.sess = ort.InferenceSession(f"{model_dir}/onnx/model_{variant}.onnx", so, providers=["CPUExecutionProvider"])
         self.no, self.yes = self.enc("no"), self.enc("yes")
 
     def enc(self, text):

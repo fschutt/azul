@@ -20,7 +20,16 @@ The x86-64 build needs AVX2 (`.cargo/config.toml` sets `target-cpu=x86-64-v3`). 
 
 `examples/azul-localai/bench/py/kev_convert.py` merges the published adapter into Qwen3-0.6B-Base and writes a GGUF file with the pointer head. `parity_gen kev-pack` makes the 8-bit and 4-bit files. The files are made and tested in one runner job. They are not uploaded.
 
+## How the apps find it
+
+`azul_localai::local` (feature `loader`) finds the library in the variable `AZLIN_LOCALAI_RUNTIME`, then next to the executable, then in `runtime/` of the models folder. The file is `libazul_localai_candle.so` (Linux, Android), `libazul_localai_candle.dylib` (macOS) or `azul_localai_candle.dll` (Windows).
+
+AzMail loads Kev for the sorting pass and AzMeet loads the largest installed Qwen3 writer that fits in the free memory for "Write notes". A model is loaded at the first question and freed at the end of the pass. No model file is in git. The writers come from the Download button of the On-device AI page. The Kev GGUF is not published (ledger LAI-14): `bench/run.sh apps-proof` makes it on a runner and installs it with `azul_localai::fetch::CopyFetch`, which checks every file against the SHA-384 pin of the catalog.
+
 ## Checks
 
 - `bench/run.sh candle-parity`: the first tokens against llama.cpp on 20 prompts, then speed and memory.
 - `bench/run.sh candle-kev`: the logits against onnxruntime and against a plain fp32 forward, then the AUC per rule on the 360 synthetic mails.
+- `bench/run.sh kev-checks`: the forward pass of Kev against a float64 run of the same weights (the check of exactness, with bars), what the f16, Q8_0 and Q4K files cost against the float32 model, then the shipped file on real mail text of a public corpus. `kev-checks exact-only` stops after the numbers of the files.
+- `bench/run.sh kev-layers`: where the forward pass leaves the exact numbers, if it ever does: the hidden states of every layer, and the steps inside layers 0 and 1, against Hugging Face in float32 and float64 (`parity_gen kev-trace`, `kev-trace-layer`, `py/kev_layers.py`).
+- `bench/run.sh apps-proof`: the AzMail sorting pass and the AzMeet notes with the real models on small fixtures.
