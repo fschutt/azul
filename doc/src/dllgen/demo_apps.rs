@@ -457,6 +457,10 @@ pub fn builds_of(app: &App) -> Vec<Build> {
         .collect()
 }
 
+/// The words in the grey box of a platform that has no file: the app pages and the Storage Server
+/// page say it the same way (`scripts/prune_dead_release_links.py` is given it by `rust.yml`).
+pub const NOT_YET_AVAILABLE: &str = "Not yet available";
+
 /// The columns an app is built for whose build the manifest lists as failing: they have no file.
 pub fn unavailable_of(app: &App) -> Vec<Column> {
     columns_of(app)

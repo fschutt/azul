@@ -1134,3 +1134,21 @@ fn two_products_do_not_share_a_short_label() {
     let problems = broken("short = \"Beta\"", "short = \"Alpha\"");
     assert!(mentions(&problems, "which another product has"), "{problems:?}");
 }
+
+// ---- the grey box of a platform that has no file -----------------------------------------------
+
+#[test]
+fn the_box_of_a_missing_file_is_grey_inert_and_readable_in_every_theme() {
+    let grey = rule(".docs-card.docs-card-unavailable");
+    assert!(grey.contains("background: var(--fl-fld2)") && grey.contains("color: var(--fl-soft1)"), "{grey}");
+    assert!(grey.contains("box-shadow: none") && grey.contains("cursor: default"), "{grey}");
+    assert!(!grey.contains("pointer"), "{grey}");
+    assert!(
+        !FLORA.contains("docs-card-unavailable:hover"),
+        "a box that is no link has no hover state"
+    );
+    for (theme, block, _night) in tab_grounds() {
+        let ratio = contrast(paper(&block, "fl-soft1"), paper(&block, "fl-fld2"));
+        assert!(ratio >= AA_TEXT, "{theme}: the words of the grey box are {ratio:.2}:1");
+    }
+}

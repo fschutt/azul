@@ -1124,7 +1124,7 @@ fn an_app_for_phones_only_has_its_four_tiles_and_a_main_button_and_no_desktop_ti
     assert_eq!(sorted(files), RELEASE_AZCOMPANION, "the page lists what the release holds");
     let html = downloads_html("0.2.0", &phone);
     assert!(!html.contains("data-os=\"linux\"") && !html.contains("data-os=\"macos\"") && !html.contains("data-os=\"windows\""), "{html}");
-    assert!(!html.contains("docs-card-missing"), "a phone-only app is not missing a desktop build: {html}");
+    assert!(!html.contains("docs-card-unavailable"), "a phone-only app is not missing a desktop build: {html}");
     assert!(main_button_html(&phone, "").contains("app-main"), "it has a main button");
 }
 #[test]
@@ -1136,7 +1136,7 @@ fn an_app_that_ships_on_desktop_and_phones_lists_the_desktop_files_first_for_eve
     assert_eq!(companion.len(), 8);
 }
 #[test]
-fn a_build_that_fails_is_named_under_the_tiles_and_the_other_files_stay() {
+fn a_build_that_fails_is_a_grey_box_in_its_place_and_the_other_files_stay() {
     let m = manifest();
     let mail = app(&m, "AzMail");
     assert_eq!(unavailable_of(mail), [Column::Linux, Column::Windows]);
@@ -1152,9 +1152,44 @@ fn a_build_that_fails_is_named_under_the_tiles_and_the_other_files_stay() {
             "AzMail-ios-sim.app.zip",
         ]
     );
-    assert!(html.contains("<p class=\"docs-card-missing\">No file for Linux and Windows in this release.</p>"), "{html}");
-    // an app with every build has no such line
-    assert!(!downloads_html("0.2.0", app(&m, "AzCalendar")).contains("docs-card-missing"));
+    // every platform keeps its place in the one order, a box stands where a tile is missing
+    let headings: Vec<&str> = html.split("<h4>").skip(1).map(|t| t.split("</h4>").next().unwrap()).collect();
+    assert_eq!(
+        headings,
+        [
+            "Linux",
+            "macOS Apple Silicon",
+            "macOS Intel",
+            "Windows",
+            "Android arm64 APK",
+            "Android emulator APK",
+            "iOS device",
+            "iOS Simulator .app",
+        ]
+    );
+    for platform in ["Linux", "Windows"] {
+        let box_html = format!(
+            "<div class=\"docs-card docs-card-unavailable\" role=\"group\" aria-disabled=\"true\"><h4>{platform}</h4><p class=\"docs-card-file\">Not yet available</p></div>"
+        );
+        assert!(html.contains(&box_html), "{platform}: {html}");
+    }
+    assert_eq!(html.matches("docs-card docs-card-unavailable").count(), 2, "{html}");
+    // the box is no link and the script never moves it: it has no system of its own
+    assert!(!html.contains("data-os=\"linux\"") && !html.contains("data-os=\"windows\""), "{html}");
+    assert!(!html.contains("No file for"), "no sentence, no reason: {html}");
+    let first_box = html.find("docs-card-unavailable").unwrap();
+    assert!(html[..first_box].rfind("<a ").map_or(true, |a| html[a..first_box].contains("</a>")), "the box is not inside a link");
+    // an app with every build has no box
+    assert!(!downloads_html("0.2.0", app(&m, "AzCalendar")).contains("docs-card-unavailable"));
+}
+
+#[test]
+fn the_words_of_the_box_are_the_one_phrase_of_the_site() {
+    assert_eq!(crate::dllgen::demo_apps::NOT_YET_AVAILABLE, "Not yet available");
+    // the Storage Server page says it the same way: the deploy hands the phrase to the script
+    let workflow = include_str!("../../../.github/workflows/rust.yml");
+    assert!(workflow.contains("--missing-label \"Not yet available\""));
+    assert!(!workflow.contains("--missing-label \"Coming soon\""));
 }
 
 #[test]

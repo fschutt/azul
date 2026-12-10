@@ -11,7 +11,7 @@
 //! A file that is not published (yet) must not be a dead link. The page lists its files in
 //! `storage-downloads.json`, and the deploy of the site (rust.yml) asks GitHub which assets the
 //! release has and runs `scripts/prune_dead_release_links.py` on the page. A button whose file is
-//! missing becomes a disabled button that says "Coming soon".
+//! missing becomes a disabled button that says "Not yet available".
 
 use serde_derive::Deserialize;
 
@@ -243,7 +243,7 @@ fn row_html(settings: &Settings, f: &File) -> String {
 }
 
 /// The table of the docs page: every file of the release in the order of [`files`], each linked by
-/// its name beside the words that say what it is. A file that is not published shows "Coming soon"
+/// its name beside the words that say what it is. A file that is not published shows "Not yet available"
 /// in place of its link (the deploy of the site).
 pub fn table_html(settings: &Settings, downloads: &[Download], extra: &[File]) -> String {
     let mut out = String::from(

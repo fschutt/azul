@@ -21,7 +21,7 @@ use super::{
 };
 use crate::api::AppCopy;
 use crate::dllgen::{
-    demo_apps::{builds_of, unavailable_of, App, Column, Manifest},
+    demo_apps::{builds_of, columns_of, unavailable_of, App, Column, Manifest, NOT_YET_AVAILABLE},
     deploy::asset_url,
 };
 
@@ -446,27 +446,45 @@ fn os_label(column: Column) -> &'static str {
     }
 }
 
+/// The box of a platform the app is built for but whose build has no file in this release. It has
+/// the size and the shape of a download tile, in grey. It names the platform and says
+/// [`NOT_YET_AVAILABLE`]. It is no link (`aria-disabled`), and it has no `data-os`, so the script of
+/// the page never moves it.
+fn unavailable_html(column: Column) -> String {
+    format!(
+        "<div class=\"docs-card docs-card-unavailable\" role=\"group\" aria-disabled=\"true\"><h4>{}</h4><p class=\"docs-card-file\">{NOT_YET_AVAILABLE}</p></div>\n",
+        column.heading(),
+    )
+}
+
 /// The downloads of an app as the release page shows its downloads: a tile for each build with
 /// the platform and the name of the file, nothing else. The tiles are the `.docs-card` of
 /// flora.css. The tile of each build names its system in `data-os` and its short name in
 /// `data-label`, and [`OS_FIRST`] puts the tiles of the visitor's system first and points the main
-/// button at the first.
+/// button at the first. A platform whose build has no file stands in its place as a grey box
+/// ([`unavailable_html`]), so every platform keeps its place in the one order of the columns.
 fn downloads_html(version: &str, app: &App) -> String {
+    let builds = builds_of(app);
+    let missing = unavailable_of(app);
     let mut tiles = String::new();
-    for build in builds_of(app) {
-        tiles.push_str(&format!(
-            "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\" data-label=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
-            os_of(build.column),
-            esc(&asset_url(version, &build.path)),
-            os_label(build.column),
-            build.column.heading(),
-            esc(&build.file),
-        ));
+    for column in columns_of(app) {
+        if let Some(build) = builds.iter().find(|b| b.column == column) {
+            tiles.push_str(&format!(
+                "<a class=\"docs-card\" data-os=\"{}\" href=\"{}\" data-label=\"{}\"><h4>{}</h4><p class=\"docs-card-file\">{}</p></a>\n",
+                os_of(build.column),
+                esc(&asset_url(version, &build.path)),
+                os_label(build.column),
+                build.column.heading(),
+                esc(&build.file),
+            ));
+        } else if missing.contains(&column) {
+            tiles.push_str(&unavailable_html(column));
+        }
     }
     if tiles.is_empty() {
         return String::new();
     }
-    format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n{OS_FIRST}{}", missing_html(app))
+    format!("<div class=\"docs-card-grid\">\n{tiles}</div>\n{OS_FIRST}")
 }
 
 /// The main button at the top of the page of an app, with the `Web` link beside it. The button
@@ -500,19 +518,6 @@ fn downloads_section_html(version: &str, app: &App) -> String {
         String::new()
     } else {
         format!("<h2 id=\"downloads\">Downloads</h2>\n{tiles}")
-    }
-}
-
-/// The line under the tiles for a platform the app is built for but whose build fails: no file, and
-/// the page says so, so a missing tile is not mistaken for a page that lists only some of them.
-fn missing_html(app: &App) -> String {
-    let names: Vec<&str> = unavailable_of(app).into_iter().map(|c| c.heading()).collect();
-    match names.as_slice() {
-        [] => String::new(),
-        [one] => format!("<p class=\"docs-card-missing\">No file for {one} in this release.</p>\n"),
-        [init @ .., last] => {
-            format!("<p class=\"docs-card-missing\">No file for {} and {last} in this release.</p>\n", init.join(", "))
-        }
     }
 }
 

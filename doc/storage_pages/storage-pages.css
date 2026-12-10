@@ -20,7 +20,7 @@
     overflow-x: auto;
 }
 
-/* The word below the label of a button whose file is not published yet ("Coming soon"). */
+/* The word below the label of a button whose file is not published yet ("Not yet available"). */
 .btn .btn-note {
     display: block;
     font-size: 0.55em;

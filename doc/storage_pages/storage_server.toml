@@ -9,7 +9,7 @@
 # THE DOWNLOADS (the buttons below the title, and the table on the docs page). The files are not in this
 # repository. A job of the private repository builds them and puts them into the public repository `repo`, as the
 # assets of the release `tag` (its .github/workflows/storage-publish.yml). The names of the files are the ones that
-# job writes. A file that is not published yet shows as a disabled button that says "Coming soon" (the deploy of the
+# job writes. A file that is not published yet shows as a disabled button that says "Not yet available" (the deploy of the
 # site, scripts/prune_dead_release_links.py). The first file of a download is what its button downloads. The `name`
 # of a file is the words of its link, and `about` says what it is, on the docs page.
 [downloads]
