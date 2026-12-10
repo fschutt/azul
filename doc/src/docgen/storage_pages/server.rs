@@ -59,8 +59,6 @@ pub struct Picture {
 pub struct Hero {
     /// What the Storage Server is, in a few plain sentences.
     pub text: String,
-    /// The id of the picture beside the text.
-    pub picture: String,
     /// The words of the button to the docs page.
     pub docs_label: String,
 }
@@ -185,9 +183,6 @@ impl Content {
             out.push(format!(
                 "[hero]: at most {HERO_SENTENCES_MAX} sentences and {HERO_WORDS_MAX} words"
             ));
-        }
-        if self.picture(&hero.picture).is_none() {
-            out.push(format!("[hero]: there is no picture `{}`", hero.picture));
         }
         if hero.docs_label.trim().is_empty() || words(&hero.docs_label) > 2 {
             out.push("[hero]: the words of the docs button are one or two".to_string());

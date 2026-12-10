@@ -1230,11 +1230,30 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 
 .hero .hero-subtitle { color: var(--fl-band-soft); }
 
-/* The terminal or the picture beside the title of a product page (/ci, /pages): the second column on
-   a desktop, under the words on a phone. */
-.hero .hero-terminal,
-.hero .hero-diagram { min-width: 0; order: 2; }
-.hero .hero-diagram { width: 100%; max-width: 460px; justify-self: end; }
+/* What the top band of a product page held before its picture (the terminal of /ci, the diagram of /pages, the price box of /sdk)
+   is the first block under the band. The diagram keeps the ink of the band on a panel in the color of the band. */
+.pf-hero-media { padding: 56px 0 8px; }
+.pf-hero-media .container { display: flex; justify-content: center; }
+.pf-media-terminal { width: 100%; max-width: 720px; min-width: 0; }
+.pf-media-title {
+    margin: 0 0 8px;
+    font-family: var(--font-caps);
+    font-size: 15px;
+    font-weight: 700;
+    font-variant: all-small-caps;
+    letter-spacing: 0.06em;
+    color: var(--fl-ink2);
+}
+.pf-media-diagram {
+    width: 100%;
+    max-width: 520px;
+    min-width: 0;
+    padding: 28px 24px;
+    background: var(--fl-band);
+    color: var(--fl-band-ink);
+    border-radius: var(--fl-r2);
+    box-shadow: var(--fl-shadow-3);
+}
 /* The hero picture of ShareDot Pages (docgen::sharedot_hero): text and lines in the ink of the band, so both themes follow. */
 .pages-hero-svg{display:block;width:100%;height:auto}
 .pages-hero-svg text{font-family:var(--font-sans,Georgia,serif);font-size:14.5px;fill:var(--fl-band-ink,#ECEEF4)}

@@ -202,11 +202,10 @@ fn the_page_is_a_hero_and_one_section_for_each_block_with_no_heading_above_them(
     assert!(html.contains("<h1 id=\"hero-heading\">Run your own datacenter. Or rent ours.</h1>"));
     assert!(html.contains("<title>Storage Server - Azlin</title>"), "the page title keeps the name of the product");
     assert!(html.contains(&format!("<p class=\"hero-subtitle\">{}</p>", content.hero.text)));
-    let hero = content.picture(&content.hero.picture).unwrap();
-    assert!(html.contains(&format!(
-        "<img class=\"hero-image\" src=\"/storage-pages/img/{}\" alt=\"{}\" width=\"{}\" height=\"{}\">",
-        hero.file, hero.alt, hero.width, hero.height
-    )));
+    // the hero picture is the one of the screenshot job: the top band has its marker, and no picture of its own
+    let band = &html[html.find("<section class=\"hero\"").unwrap()..html.find("</section>").unwrap()];
+    assert!(band.contains("<!-- HERO_PICTURE storage -->"), "{band}");
+    assert!(!band.contains("<img"), "{band}");
     assert!(!html.contains("sp-showcase-head") && !html.contains("showcase-heading") && !html.contains("Inside AzCtl"));
     let n = content.showcase.blocks.len();
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), n);
