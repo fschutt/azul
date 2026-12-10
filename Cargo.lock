@@ -1696,9 +1696,8 @@ dependencies = [
  "azlin-chain",
  "azlin-policy",
  "azlin-seams",
+ "azul-crypto",
  "azul-directory",
- "blake3",
- "chacha20poly1305 0.10.1",
  "thiserror 2.0.20",
  "zeroize",
 ]
