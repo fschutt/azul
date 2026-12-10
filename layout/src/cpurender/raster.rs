@@ -1329,6 +1329,11 @@ pub enum MaskEntry {
     /// pixmap, so the `PopReferenceFrame` undoes exactly what its push did.
     /// Every push has one.
     Transform(ReferenceFrameGroup),
+    /// The whole walk paints a layer that is blended into the pixels below at its composite
+    /// (the layer of an opacity group under 1, or one inside such a layer): its pixels start
+    /// transparent, as those of the group of a flat walk do. The compositor seeds a walk with
+    /// it, never pushes it in the middle of one and never pops it.
+    BlendedLayer,
 }
 
 /// How the flat walk paints a reference frame's content (a CSS `transform`,
@@ -2071,6 +2076,7 @@ fn inside_blended_group(mask_stack: &[MaskEntry]) -> bool {
             *opacity < 1.0 || !matches!(blend, StyleMixBlendMode::Normal)
         }
         MaskEntry::Filter(group) => group.is_some(),
+        MaskEntry::BlendedLayer => true,
         _ => false,
     })
 }
@@ -2408,7 +2414,10 @@ fn apply_mask(pixmap: &mut AzulPixmap, entry: &MaskEntry) {
                 blend_masked_region(pixmap, &c.snapshot, &c.mask, c.x, c.y, c.w, c.h);
             }
         }
-        MaskEntry::Opacity { .. } | MaskEntry::Filter(_) | MaskEntry::Transform(_) => {}
+        MaskEntry::Opacity { .. }
+        | MaskEntry::Filter(_)
+        | MaskEntry::Transform(_)
+        | MaskEntry::BlendedLayer => {}
     }
 }
 
@@ -9694,6 +9703,13 @@ fn render_border_sides(
     let Some(rect) = logical_rect_to_az_rect(bounds, dpi_factor) else {
         return;
     };
+    // Nothing of the box shows through the clip. A clip that is no area at all is no reason to
+    // paint: `clip_box_i` below makes a box of an inverted one, a pixel wide.
+    if let Some(ref c) = clip {
+        if rect.clip(c).is_none() {
+            return;
+        }
+    }
     // A side with `border-style: none` or `hidden` paints nothing, whatever width and colour
     // the cascade left on it (`render_border` returns for them; this path ignored the styles
     // and painted such a side solid - A1-46). Its width still insets the other sides.
@@ -12888,6 +12904,73 @@ mod text_shadow_tests {
                 "the text of a group turned by {degrees} degrees is grayscale"
             );
         }
+    }
+
+    /// Text in an opacity group under 1 is grayscale in the flat walk (what a present paints) and
+    /// in the layer of the compositor (what a screenshot paints): the same picture. The layer
+    /// took LCD stripes, because the cell under the run is opaque in the layer's own pixels, and
+    /// a window that repainted a faded table by its damage differed from the oracle in the text.
+    #[test]
+    fn text_in_a_faded_group_is_the_same_in_layers_as_in_the_flat_walk() {
+        let Some(font) = load_test_font() else {
+            eprintln!("[skip] no system font available");
+            return;
+        };
+        let (rr, fm, font_hash) = renderer_resources_with(&font);
+        let (w, h) = (200u32, 60u32);
+        let page: crate::solver3::display_list::WindowLogicalRect = LogicalRect {
+            origin: LogicalPosition { x: 0.0, y: 0.0 },
+            size: LogicalSize { width: w as f32, height: h as f32 },
+        }
+        .into();
+        let cell: crate::solver3::display_list::WindowLogicalRect = LogicalRect {
+            origin: LogicalPosition { x: 4.0, y: 4.0 },
+            size: LogicalSize { width: 150.0, height: 40.0 },
+        }
+        .into();
+        let items = vec![
+            DisplayListItem::Rect {
+                bounds: page,
+                color: ColorU { r: 255, g: 255, b: 255, a: 255 },
+                border_radius: BorderRadius::default(),
+            },
+            DisplayListItem::PushOpacity {
+                bounds: cell,
+                opacity: 0.4,
+                opacity_key: None,
+                mix_blend_mode: azul_css::props::style::effects::StyleMixBlendMode::Normal,
+            },
+            DisplayListItem::Rect {
+                bounds: cell,
+                color: ColorU { r: 255, g: 136, b: 0, a: 255 },
+                border_radius: BorderRadius::default(),
+            },
+            DisplayListItem::Text {
+                glyphs: shape(&font, "Tuebingen", 12.0, 10.0, 24.0),
+                font_hash,
+                font_size_px: 12.0,
+                color: ColorU { r: 0, g: 0, b: 0, a: 255 },
+                clip_rect: cell,
+                line_box: cell,
+                source_node_index: None,
+            },
+            DisplayListItem::PopOpacity,
+        ];
+        let dl = DisplayList { items, ..Default::default() };
+        let mut flat = AzulPixmap::new(w, h).unwrap();
+        flat.fill(255, 255, 255, 255);
+        render_display_list(&dl, &mut flat, 1.0, &rr, &fm, &mut GlyphCache::new()).unwrap();
+        let state = CpuRenderState::new(ScrollOffsetMap::new());
+        let mut compositor = crate::cpurender::CompositorState::new(w, h);
+        compositor.allocate_layers_from_display_list(&dl, 1.0, &state.transforms, &state.opacities);
+        compositor
+            .render_layers(&dl, 1.0, &rr, &fm, &mut GlyphCache::new(), &state)
+            .unwrap();
+        let mut layered = AzulPixmap::new(w, h).unwrap();
+        layered.fill(255, 255, 255, 255);
+        compositor.composite_frame(&mut layered, 1.0);
+        let (most, count) = channel_difference(&flat, &layered);
+        assert!(most <= 2, "the layers differ from the flat walk by {most} in {count} channels");
     }
 
     /// A run takes its glyph cache's rasteriser and scanline and hands them back: a page of runs
@@ -16668,6 +16751,26 @@ mod autotest_generated {
             [255, 255, 255, 255],
             "the middle stays clear"
         );
+    }
+
+    /// A box whose side borders lie outside the clip that was cut to a damage rect: the clip is a
+    /// box of no width. `clip_box_i` turns the inverted box of such a clip into a pixel-wide one,
+    /// and the border showed in it, past the edge of the clip it was painted under.
+    #[test]
+    fn render_border_sides_under_a_clip_of_no_width_paint_nothing() {
+        let mut p = pixmap(40, 20);
+        let before = snap(&p);
+        render_border_sides(
+            &mut p,
+            &lrect(30.0, 2.0, 4.0, 10.0),
+            [RED, RED, RED, RED],
+            [0.0, 2.0, 0.0, 0.0],
+            [BorderStyle::Solid; 4],
+            &BorderRadius::default(),
+            Some(AzRect { x: 32.0, y: 2.0, width: 0.0, height: 10.0 }),
+            1.0,
+        );
+        assert_eq!(before, p.data(), "a clip of no width shows nothing of the border");
     }
 
     #[test]

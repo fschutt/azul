@@ -1033,6 +1033,7 @@ impl CpuBackend {
                         ),
                         new: Some(&self.previous_gpu_values.transforms),
                         switches: paint,
+                        frame: Some(azul_core::geom::LogicalSize::new(width, height)),
                     },
                 )
                 .map(|(rects, moved)| {
@@ -1096,6 +1097,7 @@ impl CpuBackend {
                 ),
                 new: Some(&self.previous_gpu_values.transforms),
                 switches: paint,
+                frame: None,
             },
         );
         let has_vview_damage = !vview_damage.is_empty();

@@ -1015,6 +1015,26 @@ impl GpuValueCache {
         self.frame_of_channels(node, css, None)
     }
 
+    /// Whether `node` has a channel of transforms of its own: a key in the CSS, the animation or
+    /// the sticky map. Display-list emission wraps such a node in a reference frame, and what
+    /// the node paints (with everything inside it) is placed by the frame's matrix, not by the
+    /// node's laid-out position alone.
+    #[must_use]
+    pub fn has_transform_channel(&self, node: NodeId) -> bool {
+        self.css_transform_keys.contains_key(&node)
+            || self.anim_transform_keys.contains_key(&node)
+            || self.sticky_transform_keys.contains_key(&node)
+    }
+
+    /// Whether any node has a channel of transforms ([`Self::has_transform_channel`]): a page
+    /// without one needs no walk to find the nodes that have.
+    #[must_use]
+    pub fn any_transform_channel(&self) -> bool {
+        !(self.css_transform_keys.is_empty()
+            && self.anim_transform_keys.is_empty()
+            && self.sticky_transform_keys.is_empty())
+    }
+
     /// The one frame of `node` ([`Self::reference_frame_of`]) with `css` as
     /// its CSS channel: the first channel's key and the product of the
     /// channels in the order CSS, animation, sticky.

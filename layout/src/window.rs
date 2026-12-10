@@ -460,6 +460,45 @@ pub enum FrameDamage {
     Full,
 }
 
+/// The area of the union of `rects`, a pixel in several of them counted once. A rect with no area
+/// or a side that is not finite covers nothing. A sweep over the columns the edges cut, each
+/// one the union of the intervals of the rects over it.
+fn union_area_of(rects: &[LogicalRect]) -> f32 {
+    let spans: Vec<(f64, f64, f64, f64)> = rects
+        .iter()
+        .filter_map(|r| {
+            let (x0, y0) = (f64::from(r.origin.x), f64::from(r.origin.y));
+            let (x1, y1) = (x0 + f64::from(r.size.width), y0 + f64::from(r.size.height));
+            (x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() && x1 > x0 && y1 > y0)
+                .then_some((x0, y0, x1, y1))
+        })
+        .collect();
+    if let [(x0, y0, x1, y1)] = spans[..] {
+        return ((x1 - x0) * (y1 - y0)) as f32;
+    }
+    let mut edges: Vec<f64> = spans.iter().flat_map(|s| [s.0, s.2]).collect();
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    let mut total = 0.0_f64;
+    let mut over: Vec<(f64, f64)> = Vec::new();
+    for column in edges.windows(2) {
+        let (a, b) = (column[0], column[1]);
+        over.clear();
+        over.extend(spans.iter().filter(|s| s.0 <= a && s.2 >= b).map(|s| (s.1, s.3)));
+        over.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let (mut covered, mut reach) = (0.0_f64, f64::NEG_INFINITY);
+        for &(y0, y1) in &over {
+            let from = y0.max(reach);
+            if y1 > from {
+                covered += y1 - from;
+            }
+            reach = reach.max(y1);
+        }
+        total += covered * (b - a);
+    }
+    total as f32
+}
+
 impl FrameDamage {
     /// The damage of a frame the GPU path drew, as the window's frame report keeps it: nothing when
     /// `WebRender` drew nothing (`drew` is false: 0 draw calls), else the logical rects it says it redrew
@@ -514,6 +553,23 @@ impl FrameDamage {
             Self::None => 0.0,
             Self::Full => window_area,
             Self::Rects(r) => r.iter().map(|r| r.size.width * r.size.height).sum(),
+        }
+    }
+
+    /// The area of the pixels the damage covers, in logical px²: a pixel that lies in several
+    /// rects counts once. `None` is 0.0 and `Full` the `window_area` passed in.
+    ///
+    /// [`Self::area`] adds the area of each rect, which is what repainting each of them costs. The
+    /// damage of a grown window is the strip at its right and the strip at its bottom, whose
+    /// corner lies in both, and the damage kept since a reset is the rects of every frame; neither
+    /// covers more of the window than the window. What an assertion on "how much of the window
+    /// was repainted" asks is this one.
+    #[must_use]
+    pub fn union_area(&self, window_area: f32) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Full => window_area,
+            Self::Rects(r) => union_area_of(r),
         }
     }
 

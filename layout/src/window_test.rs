@@ -307,3 +307,61 @@ fn a_simulated_phone_reports_the_status_bar_the_window_hid_as_not_on_screen() {
     state.flags.display_preset = azul_core::display_features::DisplayPreset::Off;
     assert_eq!(status(&state), None, "a window with no preset reports what the shell reported: no bars on a host");
 }
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> azul_core::geom::LogicalRect {
+    azul_core::geom::LogicalRect::new(
+        azul_core::geom::LogicalPosition::new(x, y),
+        azul_core::geom::LogicalSize::new(w, h),
+    )
+}
+
+/// A window that grew has the strip at its right and the strip at its bottom as damage, and the
+/// corner lies in both: the pixels covered are the new window less the old one, once.
+///
+/// Mutation: a union that adds the rects (what `area` does) reads 2534400 here, 1.22 windows.
+#[test]
+fn the_union_area_counts_the_corner_of_two_strips_once() {
+    let strips = FrameDamage::Rects(vec![rect(640.0, 0.0, 1280.0, 1080.0), rect(0.0, 480.0, 1920.0, 600.0)]);
+    let grown = 1920.0 * 1080.0 - 640.0 * 480.0;
+    assert_eq!(strips.union_area(1920.0 * 1080.0), grown);
+    assert_eq!(strips.area(1920.0 * 1080.0), 1280.0 * 1080.0 + 1920.0 * 600.0);
+}
+
+/// The kinds: nothing is nothing, the window is the window, and a rect inside another adds none.
+#[test]
+fn the_union_area_of_none_full_and_nested_rects() {
+    assert_eq!(FrameDamage::None.union_area(100.0), 0.0);
+    assert_eq!(FrameDamage::Full.union_area(100.0), 100.0);
+    assert_eq!(FrameDamage::Rects(Vec::new()).union_area(100.0), 0.0);
+    let nested = FrameDamage::Rects(vec![rect(0.0, 0.0, 10.0, 10.0), rect(2.0, 2.0, 3.0, 3.0)]);
+    assert_eq!(nested.union_area(0.0), 100.0);
+    let twice = FrameDamage::Rects(vec![rect(0.0, 0.0, 4.0, 4.0); 5]);
+    assert_eq!(twice.union_area(0.0), 16.0, "the same rect of five frames is one rect");
+}
+
+/// Rects that only touch, and rects apart, add their areas. A rect with no area, a negative side
+/// or a side that is not a number covers nothing.
+#[test]
+fn the_union_area_of_touching_apart_and_degenerate_rects() {
+    let touching = FrameDamage::Rects(vec![rect(0.0, 0.0, 5.0, 5.0), rect(5.0, 0.0, 5.0, 5.0)]);
+    assert_eq!(touching.union_area(0.0), 50.0);
+    let apart = FrameDamage::Rects(vec![rect(0.0, 0.0, 2.0, 2.0), rect(10.0, 10.0, 3.0, 3.0)]);
+    assert_eq!(apart.union_area(0.0), 13.0);
+    let degenerate = FrameDamage::Rects(vec![
+        rect(0.0, 0.0, 0.0, 9.0),
+        rect(0.0, 0.0, -4.0, 4.0),
+        rect(0.0, 0.0, f32::NAN, 4.0),
+        rect(0.0, 0.0, f32::INFINITY, 4.0),
+        rect(1.0, 1.0, 2.0, 2.0),
+    ]);
+    assert_eq!(degenerate.union_area(0.0), 4.0);
+}
+
+/// Three rects that cross in a plus and an L: the sweep is exact, not a bounding box.
+#[test]
+fn the_union_area_of_crossing_rects_is_exact() {
+    let plus = FrameDamage::Rects(vec![rect(0.0, 4.0, 12.0, 4.0), rect(4.0, 0.0, 4.0, 12.0)]);
+    assert_eq!(plus.union_area(0.0), 48.0 + 48.0 - 16.0);
+    let l = FrameDamage::Rects(vec![rect(0.0, 0.0, 10.0, 3.0), rect(0.0, 0.0, 3.0, 10.0), rect(0.0, 7.0, 10.0, 3.0)]);
+    assert_eq!(l.union_area(0.0), 30.0 + 30.0 + 30.0 - 9.0 - 9.0);
+}

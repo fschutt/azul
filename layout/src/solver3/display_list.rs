@@ -1041,7 +1041,8 @@ impl DisplayList {
                 origin: LogicalPosition { x: x0, y: y0 },
                 size: LogicalSize { width: x1 - x0, height: y1 - y0 },
             };
-            return Some(intersect_or(ink, *clip_rect.inner()));
+            // Ink the run's clip does not reach is never painted: no pixels, no damage.
+            return intersect_rects(ink, *clip_rect.inner());
         }
         item.visual_bounds()
     }
@@ -2953,11 +2954,6 @@ fn intersect_rects(a: LogicalRect, b: LogicalRect) -> Option<LogicalRect> {
     })
 }
 
-/// [`intersect_rects`], or `b` itself when the two share no area.
-fn intersect_or(a: LogicalRect, b: LogicalRect) -> LogicalRect {
-    intersect_rects(a, b).unwrap_or(b)
-}
-
 impl DisplayListItem {
     /// Compare two display list items for visual equality (same appearance when rendered).
     /// Used by damage computation to detect content changes within the same bounds.
@@ -3138,17 +3134,18 @@ impl DisplayListItem {
                     widths: w1,
                     colors: c1,
                     styles: s1,
-                    ..
+                    border_radius: r1,
                 },
                 Self::Border {
                     bounds: b2,
                     widths: w2,
                     colors: c2,
                     styles: s2,
-                    ..
+                    border_radius: r2,
                 },
             ) => {
                 b1 == b2
+                    && r1 == r2
                     && w1.top == w2.top
                     && w1.right == w2.right
                     && w1.bottom == w2.bottom
@@ -3273,7 +3270,12 @@ impl DisplayListItem {
                     ..
                 },
             ) => b1 == b2 && c1 == c2,
-            (Self::PushClip { bounds: b1, .. }, Self::PushClip { bounds: b2, .. }) => b1 == b2,
+            // The corners of a clip are what it clips: a box whose radius changed shows the
+            // content at its corners in another shape.
+            (
+                Self::PushClip { bounds: b1, border_radius: r1 },
+                Self::PushClip { bounds: b2, border_radius: r2 },
+            ) => b1 == b2 && r1 == r2,
             (
                 Self::PushScrollFrame {
                     clip_bounds: b1,
@@ -3566,7 +3568,9 @@ impl DisplayListItem {
                         height: (max_y - min_y) + em * 2.25,
                     },
                 };
-                Some(intersect_or(ink, clip))
+                // A run whose ink lies wholly outside its clip paints nothing (a huge
+                // `text-indent`, a run scrolled out of its box): no pixels, no damage.
+                intersect_rects(ink, clip)
             }
             Self::BoxShadow { bounds, shadow, .. } => {
                 let b = *bounds.inner();
@@ -4155,7 +4159,7 @@ fn bind_inside(inner: &mut FrameInner, item: &DisplayListItem, color: Option<Col
 
 /// The kinds of scope a display list opens and closes ([`FrameEntry::self_contained`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScopeKind {
+pub(crate) enum ScopeKind {
     Clip,
     ImageMask,
     ScrollFrame,
@@ -4168,7 +4172,7 @@ enum ScopeKind {
 }
 
 /// `(kind, true)` for an item that opens a scope, `(kind, false)` for one that closes one.
-const fn scope_of(item: &DisplayListItem) -> Option<(ScopeKind, bool)> {
+pub(crate) const fn scope_of(item: &DisplayListItem) -> Option<(ScopeKind, bool)> {
     Some(match item {
         DisplayListItem::PushClip { .. } => (ScopeKind::Clip, true),
         DisplayListItem::PopClip => (ScopeKind::Clip, false),
@@ -6490,6 +6494,12 @@ pub fn compute_patch_move_summary(
     // clipped by it, and that content did not change (a `VirtualView` whose
     // document stayed): in `reemit` for a new size only.
     riders: &[bool],
+    // framed[i] = node i is painted in a reference frame: it has a transform channel of its own
+    // (CSS, animated, sticky) or sits inside a node that has. The matrix of the frame places
+    // what it paints, so its laid-out delta is no move of pixels by that delta: it is no mover
+    // (it does not count for the dominant delta either) and no exception (the display-list diff
+    // damages what it changed where the frame paints it).
+    framed: &[bool],
     // Print why no summary is made to stderr (`SolverSettings::trace_patch`).
     trace: bool,
 ) -> Option<PatchMoveSummary> {
@@ -6513,7 +6523,9 @@ pub fn compute_patch_move_summary(
                 _ => false,
             }
     };
-    let moves_as_is = |i: usize| -> bool { !reemit.contains(&i) || resized_rider(i) };
+    let is_framed = |i: usize| -> bool { framed.get(i).copied().unwrap_or(false) };
+    let moves_as_is =
+        |i: usize| -> bool { (!reemit.contains(&i) || resized_rider(i)) && !is_framed(i) };
     // The size a mover is blitted at: its own, or a resized rider's shared part.
     let mover_size = |i: usize| -> Option<LogicalSize> {
         if resized_rider(i) {
@@ -6739,7 +6751,13 @@ pub fn compute_patch_move_summary(
         let is_static = dx.abs() < EPS && dy.abs() < EPS;
         let old_r = rect_of(prev_positions[i], prev_sizes[i]);
         let new_r = rect_of(new_positions[i], new_sizes[i]);
-        let needs_exception = if reemit.contains(&i) && !resized_rider(i) {
+        let needs_exception = if is_framed(i) {
+            // Painted where its frame's matrix puts it, which the laid-out rects do not say:
+            // an exception here would repaint a place that is not where it paints. The diff
+            // damages what changed (`compute_display_list_damage_impl`), and a frame whose
+            // paint reaches the blit refuses the blit there.
+            false
+        } else if reemit.contains(&i) && !resized_rider(i) {
             // NOT an exception: a re-emitted node's items genuinely differ
             // (fresh content / new size), so the translated DIFF damages
             // them itself — old∪new bounds — which also repaints over any
@@ -6769,7 +6787,53 @@ pub fn compute_patch_move_summary(
                 acc = Some(union(acc, r));
             }
             if let Some(r) = acc {
-                exceptions.push(r);
+                if is_static {
+                    // A box that stays where it is changes where a blit drags its pixels
+                    // only: a page-wide background under a box that slid was repainted whole.
+                    // Each mover blits inside the box that holds it where it was and where it
+                    // is; nothing of the static box outside those is touched.
+                    for m in &mover_rects_old {
+                        let blit = union(
+                            Some(*m),
+                            LogicalRect {
+                                origin: LogicalPosition {
+                                    x: m.origin.x + dominant.x,
+                                    y: m.origin.y + dominant.y,
+                                },
+                                size: m.size,
+                            },
+                        );
+                        let (x0, y0) = (r.origin.x.max(blit.origin.x), r.origin.y.max(blit.origin.y));
+                        let x1 = (r.origin.x + r.size.width).min(blit.origin.x + blit.size.width);
+                        let y1 = (r.origin.y + r.size.height).min(blit.origin.y + blit.size.height);
+                        if x1 > x0 && y1 > y0 {
+                            exceptions.push(LogicalRect {
+                                origin: LogicalPosition { x: x0, y: y0 },
+                                size: LogicalSize { width: x1 - x0, height: y1 - y0 },
+                            });
+                        }
+                    }
+                } else {
+                    exceptions.push(r);
+                }
+                // What of the node's old pixels lies in a mover's old rect is dragged by the
+                // blit, to that overlap moved by the delta: a translucent mover shows what is
+                // painted under it, a static box beside it (z-index 1 under a box of z-index 2
+                // that slides away) had its overlap carried to the mover's new place. The
+                // node's own repaint is at its old and new rect; the copy lies elsewhere.
+                if let Some(old) = old_r {
+                    for m in &mover_rects_old {
+                        let (x0, y0) = (old.origin.x.max(m.origin.x), old.origin.y.max(m.origin.y));
+                        let x1 = (old.origin.x + old.size.width).min(m.origin.x + m.size.width);
+                        let y1 = (old.origin.y + old.size.height).min(m.origin.y + m.size.height);
+                        if x1 > x0 && y1 > y0 {
+                            exceptions.push(LogicalRect {
+                                origin: LogicalPosition { x: x0 + dominant.x, y: y0 + dominant.y },
+                                size: LogicalSize { width: x1 - x0, height: y1 - y0 },
+                            });
+                        }
+                    }
+                }
                 if exceptions.len() > MAX_EXCEPTIONS {
                     #[cfg(feature = "std")]
                     if trace {
@@ -22563,3 +22627,7 @@ mod display_list_test;
 #[cfg(all(test, feature = "text_layout"))]
 #[path = "ellipsis_cut_test.rs"]
 mod ellipsis_cut_test;
+
+#[cfg(test)]
+#[path = "patch_move_test.rs"]
+mod patch_move_test;
