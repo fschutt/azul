@@ -758,7 +758,16 @@ impl FluentLocalizerHandle {
                 }
             };
 
-            let name = file.name().to_string();
+            let name = match file.name() {
+                Ok(n) => n.to_string(),
+                Err(e) => {
+                    files_failed += 1;
+                    errors.push(FluentLoadError::ReadEntry(AzString::from(format!(
+                        "Failed to read the name of file {i}: {e}"
+                    ))));
+                    continue;
+                }
+            };
 
             // Skip directories and non-.fluent files
             if file.is_dir() || !name.ends_with(".fluent") {

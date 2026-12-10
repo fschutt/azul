@@ -30,16 +30,16 @@ use rust_fontconfig::FcFontCache;
 
 struct Noop;
 impl TreeChangeHandler for Noop {
-    fn node_added(&mut self, _: &accesskit_consumer::Node<'_>) {}
-    fn node_updated(&mut self, _: &accesskit_consumer::Node<'_>, _: &accesskit_consumer::Node<'_>) {
+    fn node_added(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
+    fn node_updated(&mut self, _: &accesskit_consumer::NodeRef<'_>, _: &accesskit_consumer::NodeRef<'_>) {
     }
     fn focus_moved(
         &mut self,
-        _: Option<&accesskit_consumer::Node<'_>>,
-        _: Option<&accesskit_consumer::Node<'_>>,
+        _: Option<&accesskit_consumer::NodeRef<'_>>,
+        _: Option<&accesskit_consumer::NodeRef<'_>>,
     ) {
     }
-    fn node_removed(&mut self, _: &accesskit_consumer::Node<'_>) {}
+    fn node_removed(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
 }
 
 fn class(name: &str) -> azul_core::dom::IdOrClassVec {
