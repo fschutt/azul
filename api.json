@@ -84038,7 +84038,8 @@
                                 },
                                 "Outline": {
                                     "doc": [
-                                        "CSS `outline` shorthand property expanding into `outline-width`, `outline-style` and `outline-color`. It does not set `outline-offset`."
+                                        "CSS `outline` shorthand: sets `outline-width`, `outline-style` and `outline-color` (not",
+                                        "`outline-offset`). The colour is the initial `currentcolor` when none is given."
                                     ]
                                 }
                             }
@@ -93990,8 +93991,7 @@
                         "doc": [
                             "CSS `outline-style` property: the line style of the ring drawn around a box.",
                             "",
-                            "Uses `BorderStyle` values (e.g. `none`, `solid`, `dotted`). `auto` is drawn as `solid`,",
-                            "`hidden` is no outline style. The default is `none`, which draws no ring."
+                            "Uses `BorderStyle` values (e.g. `none`, `solid`, `dotted`). `auto` is drawn as `solid`."
                         ],
                         "external": "azul_css::props::style::outline::OutlineStyle",
                         "custom_impls": [
@@ -94058,8 +94058,10 @@
                         "doc": [
                             "CSS `outline-color` property: the colour of the ring drawn around a box.",
                             "",
-                            "Defaults to black here. A ring with no colour of its own (the initial value, or `currentcolor`)",
-                            "is drawn in the text colour of its box."
+                            "The initial value is `currentcolor`, which the property does not hold: a box with no",
+                            "`outline-color` (or the value `currentcolor`, which the parser keeps as `initial`) draws its",
+                            "outline in its text colour. The default of this type is only the value an `Exact` one starts",
+                            "from."
                         ],
                         "external": "azul_css::props::style::outline::OutlineColor",
                         "custom_impls": [
@@ -94123,9 +94125,9 @@
                     },
                     "OutlineOffset": {
                         "doc": [
-                            "CSS `outline-offset` property: the gap between the border edge and the ring.",
+                            "CSS `outline-offset` property: the gap between the border edge of a box and its outline.",
                             "",
-                            "Defaults to 0. A negative value draws the ring over the border, inside the box."
+                            "Defaults to `0`. A negative offset draws the outline inside the border edge."
                         ],
                         "external": "azul_css::props::style::outline::OutlineOffset",
                         "custom_impls": [

@@ -5359,6 +5359,15 @@ impl FrameValues<'_> {
     }
 }
 
+/// The diff gives up: no rect can say what changed, and the frame is repainted whole. `AZ_BLIT_DEBUG`
+/// prints why, because the full repaint is the one answer that carries no trace of its cause.
+fn diff_bailed<T>(values: FrameValues<'_>, reason: &str) -> Option<T> {
+    if values.switches.blit_debug {
+        eprintln!("[dldiff] full repaint: {reason}");
+    }
+    None
+}
+
 /// [`compute_display_list_damage`] + the translate hint. Returns
 /// `(damage, moved_union)`; `moved_union` is `None` when nothing matched
 /// the hint (caller falls back to plain damage).
@@ -5388,7 +5397,7 @@ fn windowed_structural_damage(
         .iter()
         .any(|(id, offset)| new_offsets.get(id).is_some_and(|now| now != offset));
     if a_shared_frame_moved {
-        return None;
+        return diff_bailed(values, "a scroll frame both lists have moved (the windowed fallback)");
     }
 
     let o = &old.items;
@@ -5466,7 +5475,7 @@ fn windowed_structural_damage(
         .chain(n[prefix..n.len() - suffix].iter())
         .any(|i| matches!(i, DisplayListItem::PushTextShadow { .. }));
     if shadow_in_window {
-        return None;
+        return diff_bailed(values, "a text shadow inside the changed window");
     }
 
     // PER-ITEM rects for the middle window of one list, tracking Push/Pop
@@ -5633,7 +5642,7 @@ fn windowed_structural_damage(
         &|key, built| values.new_matrix(key, built),
     );
     if unmappable {
-        return None;
+        return diff_bailed(values, "an item under a matrix with perspective in the changed window");
     }
 
     if damage.is_empty() {
@@ -5647,7 +5656,7 @@ fn windowed_structural_damage(
         // A window of only Push/Pop pairs (no bounds-carrying item) still
         // changed structure somewhere — be conservative rather than claim
         // "no damage".
-        return None;
+        return diff_bailed(values, "the changed window holds only pushes and pops");
     }
     coalesce_damage_rects(&mut damage);
     Some(damage)
@@ -5780,6 +5789,13 @@ fn compute_display_list_damage_impl(
     // macOS and red on ubuntu). The windowed fallback below damages the
     // changed middle instead.
     if old.items.len() != new.items.len() {
+        if values.switches.blit_debug {
+            eprintln!(
+                "[dldiff] item count {} -> {}: the changed window is damaged",
+                old.items.len(),
+                new.items.len()
+            );
+        }
         return windowed_structural_damage(old, new, old_offsets, new_offsets, values)
             .map(|damage| (damage, None));
     }
@@ -5807,11 +5823,18 @@ fn compute_display_list_damage_impl(
         if std::mem::discriminant(old_item) != std::mem::discriminant(new_item) {
             // Structural change with equal counts — same windowed fallback as
             // the count-mismatch case above.
+            if values.switches.blit_debug {
+                eprintln!(
+                    "[dldiff] item {idx} is {:?} and was {:?}: the changed window is damaged",
+                    std::mem::discriminant(new_item),
+                    std::mem::discriminant(old_item)
+                );
+            }
             return windowed_structural_damage(old, new, old_offsets, new_offsets, values)
                 .map(|damage| (damage, None));
         }
         if !map_through_frames(&mut damage, &mut mapped, &frames_old, &frames_new) {
-            return None;
+            return diff_bailed(values, "a reference frame with perspective");
         }
         match (old_item, new_item) {
             (
@@ -5862,7 +5885,7 @@ fn compute_display_list_damage_impl(
                         content(old, values.old, acc_old).and_then(|c| frames_old.map_hull(&c)),
                         content(new, values.new, acc_new).and_then(|c| frames_new.map_hull(&c)),
                     ) else {
-                        return None;
+                        return diff_bailed(values, "a reference frame with perspective (changed transform)");
                     };
                     damage.push(a);
                     damage.push(b);
@@ -6389,7 +6412,7 @@ fn compute_display_list_damage_impl(
         }
     }
     if !map_through_frames(&mut damage, &mut mapped, &frames_old, &frames_new) {
-        return None;
+        return diff_bailed(values, "a reference frame with perspective (the last item)");
     }
 
     // Coalesce overlapping rects
