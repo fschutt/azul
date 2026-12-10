@@ -392,10 +392,10 @@ pub struct DigestWriter {
     sink: Sink,
 }
 
-/// The state of version 1 is about ten times the size of the one of version 2, so it sits in a box.
+/// Both states sit in a box, so that a writer is small and its two variants are the same size.
 enum Sink {
     V1(Box<Blake3Derive>),
-    V2(Hasher),
+    V2(Box<Hasher>),
 }
 
 impl DigestWriter {
@@ -408,7 +408,7 @@ impl DigestWriter {
                 hasher.update(V2_PREFIX);
                 hasher.update(&(domain.len() as u64).to_le_bytes());
                 hasher.update(domain.as_bytes());
-                Sink::V2(hasher)
+                Sink::V2(Box::new(hasher))
             }
         };
         DigestWriter { sink }
