@@ -107,6 +107,14 @@ const ALLOWED: &[Allow] = &[
          a server of the user's own), with the account's own token; the host is the remote's, never an Azlin host, and nothing of \
          Azlin's is sent",
     ),
+    Allow::exactly(
+        "examples/azul-drive/src/forge_place.rs",
+        FOREIGN,
+        1,
+        "the forge doors of the repository page of a folder: the HTTPS API of the git host that the remote of the folder names \
+         (GitHub, GitLab, a server of the user's own), with the account's own token; the host is the remote's, never an Azlin \
+         host, and nothing of Azlin's is sent",
+    ),
 ];
 
 fn rules() -> Vec<Rule> {
