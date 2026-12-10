@@ -746,6 +746,15 @@ fn run(options: &Options) -> Result<bool, String> {
     let known_before = server.dmarc_ids().len();
     let (_, settings) = server.cli("cli get ReportSettings --json 2>&1 | head -c 1500\n", 60);
     v.show("the settings of the reports (ReportSettings)", &settings);
+    for (what, body) in [
+        ("the plain query", "cli query DmarcExternalReport 2>&1 | head -c 600\n"),
+        ("the query with --json", "cli query DmarcExternalReport --json 2>&1 | head -c 600\n"),
+        ("the query with --json and --fields id", "cli query DmarcExternalReport --json --fields id 2>&1 | head -c 600\n"),
+        ("the query of the script (a domain filter)", "cli query DmarcExternalReport --json --fields id --where 'domain=example.test' 2>&1 | head -c 600\n"),
+    ] {
+        let (_, said) = server.cli(body, 60);
+        v.show(what, &said);
+    }
     let reporter_ip = "198.51.100.23";
     let sent = server.send_dmarc_report(&options.domain, reporter_ip, 7);
     v.show("what the server said to the mail with the report", &sent);

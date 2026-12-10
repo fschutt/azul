@@ -731,6 +731,13 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
             } },
         }));
     }
+    // The address the DMARC line of the app names for the reports (`rua=mailto:postmaster@...`) has to
+    // take mail, or every report bounces. A group has an address and no password, and the server
+    // watches `postmaster@*` by default and reads the reports that come in there.
+    lines.push(serde_json::json!({
+        "@type": "upsert", "object": "Account", "matchOn": ["name"],
+        "value": { "grp-postmaster": { "@type": "Group", "name": POSTMASTER, "domainId": "#dom" } },
+    }));
     let mut text = String::new();
     for line in lines {
         text.push_str(&line.to_string());
@@ -738,6 +745,9 @@ pub fn config_plan(spec: &Spec, with_certificate: bool) -> String {
     }
     text
 }
+
+/// The local part of the address the reports and the notes of other servers go to.
+pub const POSTMASTER: &str = "postmaster";
 
 /// The plan that adds one mailbox to the domain with the id `domain_id`. With no `password` the
 /// server makes one ([`mailbox_script`] puts it in and prints it once); with one, it is the one
@@ -1406,6 +1416,10 @@ pub fn health_checks(report: &HealthReport) -> Vec<Check> {
 pub fn domain_id<'a>(report: &'a HealthReport, name: &str) -> Option<&'a str> {
     report.domains.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(id, _)| id.as_str())
 }
+
+#[cfg(test)]
+#[path = "stalwart_postmaster_test.rs"]
+mod stalwart_postmaster_test;
 
 /// The keys of the domain with the id `domain_id`.
 #[must_use]
