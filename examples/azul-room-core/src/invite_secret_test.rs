@@ -21,7 +21,6 @@ const FROM_BYTES: &str = "5s7fhd3kx1zq9nvvn9qz1xk3dhf7s5bb5s7fhd3kx1zq9nvvn9qz";
 #[test]
 fn a_new_secret_has_more_than_256_bits() {
     assert_eq!(SECRET_LEN, 52);
-    assert!(SECRET_LEN * 5 >= 256, "{} bits", SECRET_LEN * 5);
     assert_eq!(SECRET_LEN * 5, 260);
     assert_eq!(SECRET_LEN_V1 * 5, 130, "the old length, read only");
 }
