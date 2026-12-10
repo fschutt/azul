@@ -14,6 +14,7 @@
 //! * [`sorter`]: the mail sorter's rules, the deterministic stage, the cascade and the cache of verdicts.
 //! * [`summary`]: a meeting transcript in, notes and a summary out.
 //! * `loader` (feature `loader`): opens the runtime, a cdylib, at run time and wraps it as a classifier and a generator.
+//! * `local` (feature `loader`): finds the runtime, picks the model the device has, and gives the apps a classifier and a writer that load at the first question.
 //! * [`tokenizer`]: the byte-level BPE tokenizer of the Qwen3 models, read from a `tokenizer.json` (with [`unicode`]: letters and NFC).
 //! * [`words`]: every key the crate speaks, so an app can check that its English and German files have them all.
 //!
@@ -28,6 +29,8 @@ pub mod kev;
 pub mod limits;
 #[cfg(feature = "loader")]
 pub mod loader;
+#[cfg(feature = "loader")]
+pub mod local;
 pub mod page;
 pub mod remote;
 pub mod remote_settings;

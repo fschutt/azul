@@ -43,7 +43,7 @@ fn hole(path: &Path, bytes: u64) -> io::Result<()> {
     fs::File::create(path)?.set_len(bytes)
 }
 
-fn write_installed(store: &ModelStore, spec: &ModelSpec) -> io::Result<()> {
+pub(crate) fn write_installed(store: &ModelStore, spec: &ModelSpec) -> io::Result<()> {
     let dir = store.dir(spec);
     for f in spec.files {
         hole(&dir.join(f.name), f.bytes)?;
