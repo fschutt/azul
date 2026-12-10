@@ -346,6 +346,7 @@ pub(crate) struct Ledger {
     pub(crate) losses: Vec<String>,
     pub(crate) restores: usize,
     pub(crate) restore_refused_exhausted: u64,
+    pub(crate) restore_refused_older: u64,
     pub(crate) resend_refusals: Vec<(Hash32, String)>,
     /// For an entry that stands in the leader's chain because a device sent another one again: the
     /// hash of the entry it was sent for. An entry that was sent again twice (a second restore lost
@@ -379,6 +380,7 @@ impl Default for Ledger {
             losses: Vec::new(),
             restores: 0,
             restore_refused_exhausted: 0,
+            restore_refused_older: 0,
             resend_refusals: Vec::new(),
             resent_as: BTreeMap::new(),
             first_restore_step: None,
@@ -1746,5 +1748,25 @@ pub const GLUE_RULES: &[GlueRule] = &[
         id: "G19",
         rule: "the leader holds a restore lock: while a restore is open it starts no append, head, checkpoint, fetch or off-site copy",
         backing: "6.10 V3 (a restore is one announcement); drift row X-DELTA-W1SIM-20",
+    },
+    GlueRule {
+        id: "G20",
+        rule: "a restore takes effect for the jobs that are in flight: an append that is not acknowledged when the restore is applied is dropped, and neither acknowledged nor announced",
+        backing: "6.10 V3; the restore replaces the timeline the append belongs to",
+    },
+    GlueRule {
+        id: "G21",
+        rule: "a head and a checkpoint are signed over the tip of the chain as it stands at the signing, never over a tip read earlier",
+        backing: "5.13 (a head never goes backwards)",
+    },
+    GlueRule {
+        id: "G22",
+        rule: "a restore goes forward: the snapshot must hold the last restore record, unless the leader's own state is gone; a device cannot tell its lost entries from a branch it does not share",
+        backing: "2.17 (the restore loads the newest snapshot)",
+    },
+    GlueRule {
+        id: "G23",
+        rule: "a device sends the entries it holds beyond the survivors one at a time on each chain, in the order it wrote them, and a second restore leads back to the first loss",
+        backing: "6.10 V3 (chat never reuses a sequence number and no fork appears)",
     },
 ];

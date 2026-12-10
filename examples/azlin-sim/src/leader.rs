@@ -896,6 +896,21 @@ impl World {
             return;
         };
         let restored = replay_leader(&copy, &self.machine, self.leader.start_epoch);
+        // A restore goes forward. A snapshot that does not hold the last restore record is a snapshot
+        // of the timeline that record replaced. The restored chain would stand on a branch that the
+        // devices' chains do not share below the survivor, and a device could not tell which of its
+        // entries are lost. The operator's tool refuses such a snapshot, unless the leader's own state
+        // is gone (then no device chain can be told from the leader's).
+        if restored.epoch < self.leader.epoch && !self.ledger.degraded {
+            self.ledger.restore_refused_older += 1;
+            self.trace.push(format!(
+                "restore refused: the snapshot is of epoch {}, the leader is at epoch {}",
+                restored.epoch, self.leader.epoch
+            ));
+            self.leader.restoring = false;
+            job.skip_rest = true;
+            return;
+        }
         let base = restored
             .epoch
             .max(self.leader.epoch)
