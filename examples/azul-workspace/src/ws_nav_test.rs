@@ -45,7 +45,7 @@ fn people_runners_and_pages_have_a_row_each_before_updates() {
     let names: Vec<&str> = SECTIONS.iter().map(|def| def.section.name()).collect();
     assert_eq!(names, ["overview", "servers", "domains", "mail", "people", "runners", "pages", "updates", "settings"]);
     assert_eq!(Section::People.views(), &[View::People, View::Groups, View::Permissions]);
-    assert_eq!(Section::Runners.views(), &[View::Runners, View::Secrets, View::Agents, View::Compute]);
+    assert_eq!(Section::Runners.views(), &[View::Runners, View::Secrets, View::Agents, View::Compute, View::Stores]);
     assert_eq!(Section::Pages.views(), &[View::Pages, View::PagesVms, View::Links]);
 }
 

@@ -157,3 +157,34 @@ fn the_german_entry_of_a_key_is_the_line_and_the_lines_that_continue_it() {
     let multi = german_entry("azworkspace-groups-value-devices");
     assert!(multi.contains("[one] Ein Gerät") && !multi.contains("azworkspace-groups-value-hours"), "{multi}");
 }
+
+#[test]
+fn the_german_words_of_the_stores_and_the_kept_secrets_are_without_du() {
+    for heading in [
+        "## Geheimnis-Ablagen und gespeicherte Geheimnisse (secret_stores.rs, secrets_flow.rs)",
+        "## Der Reiter Ablagen: Seite, Blätter und Meldungen (ws_secrets.rs, ws_secrets_ui.rs, ws_secret_sheets.rs)",
+    ] {
+        let section = german_section(heading);
+        assert!(informal_words(section).is_empty(), "{heading}: {:?}", informal_words(section));
+        assert!(section.contains("azworkspace-store-") || section.contains("azworkspace-kept-"), "{heading} is not a section of the stores: the check would pass on another text");
+    }
+}
+
+/// The English entry of `key`, the line only.
+fn english_entry(key: &str) -> &'static str {
+    let start = EN.find(&format!("\n{key} = ")).unwrap_or_else(|| panic!("en.ftl has no key {key:?}")) + 1;
+    let rest = &EN[start..];
+    rest.lines().next().unwrap_or_default()
+}
+
+#[test]
+fn the_words_for_a_missing_or_refused_keyring_name_macos_windows_and_linux_in_both_languages() {
+    for key in ["azworkspace-store-err-no-keyring", "azworkspace-store-err-keyring-denied", "azworkspace-store-err-missing-key"] {
+        let german = german_entry(key);
+        for entry in [english_entry(key), german.as_str()] {
+            for system in ["macOS", "Windows", "Linux"] {
+                assert!(entry.contains(system), "{key} does not name {system}: {entry}");
+            }
+        }
+    }
+}

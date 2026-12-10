@@ -42,6 +42,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Upgrade(sheet) => Some(crate::ws_upgrade_sheets::sheet(ws, app, sheet)),
         Sheet::Move(sheet) => Some(crate::ws_move_dns_sheets::sheet(ws, app, sheet)),
         Sheet::Buy(sheet) => Some(crate::ws_buy_sheets::sheet(ws, app, sheet)),
+        Sheet::Secrets(sheet) => Some(crate::ws_secret_sheets::sheet(ws, app, sheet)),
     }
 }
 

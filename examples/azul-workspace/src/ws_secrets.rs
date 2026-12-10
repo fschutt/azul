@@ -1,0 +1,751 @@
+//! The stores of secrets and the secrets kept in them: what the window holds of them while it
+//! runs, and what its buttons do.
+//!
+//! The rules are the core crate's (`secrets_flow`, on the seam `secret_stores`). This file decides
+//! who acts, what is open and what a form holds, and it starts the work on a worker: a call of the
+//! library may wait for the keyring, the network or the person at the keyboard, so no callback
+//! makes one. A refusal of the library comes back as words and is shown inside the sheet that is
+//! open. A command that changed the lists of the runners asks for a save.
+//!
+//! No value is kept here beyond what is on the screen: a value that was asked for is held in
+//! `SecretsUi::shown` until its sheet is closed, and the typed texts are wiped when a sheet closes
+//! or its work is done. A token or a value is in a job and nowhere else.
+
+use std::{fmt, path::PathBuf, sync::Arc};
+
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    runners::RunnersCtx,
+    secret_stores::{Access, Caps, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
+    secret_stores_fake::{FakeCheck, FakeStores, NoCheck, NoStores},
+    secret_stores_library::LibraryStores,
+    secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown},
+    words::{Outcome, Words},
+};
+
+use crate::{
+    ws::{Field, Sheet, Ws},
+    ws_actions::{work, Act, Effect},
+    ws_jobs::{Next, WsJob},
+    ws_nav::{Section, View},
+};
+
+// ---- what the window reaches ----
+
+/// The stores and the question to the person: the real ones, or the stand-ins of a sample run.
+#[derive(Clone)]
+pub(crate) struct SecretServices {
+    pub(crate) stores: Arc<dyn SecretStores>,
+    pub(crate) check: Arc<dyn UserCheck>,
+}
+
+impl SecretServices {
+    /// The real world before the folder is known: the stores say that this build has none. The
+    /// window replaces it at its start ([`SecretServices::real_in`]).
+    pub(crate) fn real() -> SecretServices {
+        SecretServices { stores: Arc::new(NoStores), check: Arc::new(NoCheck) }
+    }
+
+    /// The real world: the stores of the shared library in `root` (`~/.azlin/ci`), opened by the
+    /// first call on a worker, and the keyring of the system. The question to the person has no
+    /// production implementation yet: `Show` is off and `Edit` replaces without showing.
+    pub(crate) fn real_in(root: PathBuf, keyring: Arc<dyn KeyringStore>) -> SecretServices {
+        SecretServices { stores: Arc::new(LibraryStores::lazy(root, keyring)), check: Arc::new(NoCheck) }
+    }
+
+    /// The stand-ins: two stores with a few secrets, and a person who says yes.
+    pub(crate) fn sample() -> SecretServices {
+        SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()) }
+    }
+}
+
+// ---- the texts ----
+
+/// The field that holds a text of this section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SecretField {
+    /// The name of a store being connected.
+    StoreName,
+    /// Its address.
+    StoreAddress,
+    /// Its token. In memory only.
+    StoreToken,
+    /// The name of a secret being made.
+    Name,
+    /// What the scope of that secret names (a repository, an environment).
+    Target,
+    /// Its value. In memory only.
+    Value,
+    /// The new value of an edit. In memory only.
+    NewValue,
+}
+
+/// The texts typed in this section. `Debug` prints the token and the values as `***`.
+#[derive(Clone, Default)]
+pub(crate) struct SecretDrafts {
+    pub(crate) store_name: String,
+    pub(crate) store_address: String,
+    pub(crate) store_token: String,
+    pub(crate) name: String,
+    pub(crate) target: String,
+    pub(crate) value: String,
+    pub(crate) new_value: String,
+}
+
+impl fmt::Debug for SecretDrafts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretDrafts")
+            .field("store_name", &self.store_name)
+            .field("store_address", &self.store_address)
+            .field("name", &self.name)
+            .field("target", &self.target)
+            .field("secrets", &"***")
+            .finish()
+    }
+}
+
+impl SecretDrafts {
+    /// The text of `field`.
+    #[cfg(test)]
+    pub(crate) fn get(&self, field: SecretField) -> &str {
+        match field {
+            SecretField::StoreName => &self.store_name,
+            SecretField::StoreAddress => &self.store_address,
+            SecretField::StoreToken => &self.store_token,
+            SecretField::Name => &self.name,
+            SecretField::Target => &self.target,
+            SecretField::Value => &self.value,
+            SecretField::NewValue => &self.new_value,
+        }
+    }
+
+    /// Keeps `text` as the text of `field`.
+    pub(crate) fn set(&mut self, field: SecretField, text: &str) {
+        let slot = match field {
+            SecretField::StoreName => &mut self.store_name,
+            SecretField::StoreAddress => &mut self.store_address,
+            SecretField::StoreToken => &mut self.store_token,
+            SecretField::Name => &mut self.name,
+            SecretField::Target => &mut self.target,
+            SecretField::Value => &mut self.value,
+            SecretField::NewValue => &mut self.new_value,
+        };
+        secrets_flow::wipe(slot);
+        slot.push_str(text);
+    }
+
+    /// Wipes every text: the token and the values are overwritten with zeros first.
+    pub(crate) fn wipe(&mut self) {
+        for slot in [&mut self.store_name, &mut self.store_address, &mut self.store_token, &mut self.name, &mut self.target, &mut self.value, &mut self.new_value] {
+            secrets_flow::wipe(slot);
+        }
+    }
+}
+
+/// The most a field keeps while it is typed: one more than the cap of the library, so that the
+/// form says "too long" and nothing is cut (a cut value is a wrong value).
+pub(crate) fn draft_cap(ws: &Ws, field: SecretField) -> usize {
+    let caps = ws.secret_caps();
+    let most = match field {
+        SecretField::StoreName | SecretField::Target => caps.target_chars,
+        SecretField::StoreAddress => ws.limits.store_address_chars,
+        SecretField::StoreToken => ws.limits.store_token_chars,
+        SecretField::Name => caps.name_chars,
+        SecretField::Value | SecretField::NewValue => caps.value_bytes,
+    };
+    most.saturating_add(1)
+}
+
+/// Enter in a field of a form: the button of the form is pressed.
+pub(crate) fn enter(field: SecretField) -> Option<Act> {
+    match field {
+        SecretField::StoreName | SecretField::StoreAddress | SecretField::StoreToken => Some(Act::Secrets(SecretsAct::Connect)),
+        SecretField::Name | SecretField::Target => Some(Act::Secrets(SecretsAct::Save)),
+        SecretField::Value | SecretField::NewValue => None,
+    }
+}
+
+// ---- the sheets and the buttons ----
+
+/// What lies over the page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SecretSheet {
+    /// The form that connects a store.
+    Connect,
+    /// The form of a new secret: name, scope, value.
+    New,
+    /// A value that was asked for. It is on the screen until the sheet is closed.
+    Shown,
+    /// Edit: the current value and the field for the new one.
+    Edit,
+    /// The question before a new random value is made.
+    Rotate(SecretKey),
+    /// The question before a secret is deleted, with the runners that may see it.
+    DeleteSecret(DeletePlan),
+    /// The question before a store is forgotten.
+    DeleteStore(String),
+}
+
+/// What the state op calls the sheet.
+pub(crate) fn name(sheet: &SecretSheet) -> &'static str {
+    match sheet {
+        SecretSheet::Connect => "store-connect",
+        SecretSheet::New => "kept-new",
+        SecretSheet::Shown => "kept-shown",
+        SecretSheet::Edit => "kept-edit",
+        SecretSheet::Rotate(_) => "kept-rotate",
+        SecretSheet::DeleteSecret(_) => "kept-delete",
+        SecretSheet::DeleteStore(_) => "store-delete",
+    }
+}
+
+/// What the buttons of the stores and the kept secrets do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SecretsAct {
+    /// Reads the stores and the secrets of the active one again.
+    Reload,
+    /// Opens a form or a question, with its texts empty.
+    Sheet(SecretSheet),
+    /// Opens the question before a secret is deleted.
+    AskDelete(SecretKey),
+    /// The kind of the store the form connects.
+    PickKind(StoreKind),
+    /// The scope of the secret the form makes.
+    PickScope(ScopeKind),
+    /// A runner as the target of the scope.
+    PickTarget(String),
+    /// "Connect": the token is tested, and only a token that passed is kept.
+    Connect,
+    /// "Use this store".
+    Switch(String),
+    /// "Test the token".
+    CheckStore(String),
+    /// "Forget the store" on its question.
+    DeleteStore(String),
+    /// "Save" on the form of a new secret.
+    Save,
+    /// "Make a random value" on the same form.
+    MakeRandom,
+    /// "Show": the person is asked, then the value is on the screen.
+    Show(SecretKey),
+    /// "Edit": the person is asked, then the current value and the field for the new one.
+    EditOpen(SecretKey),
+    /// "Save" of an edit: only when the secret is still at the version that was shown.
+    EditSave,
+    /// "Reload the value" after a conflict.
+    EditReload,
+    /// "Make a new value" on its question.
+    Rotate(SecretKey),
+    /// "Delete" on its question.
+    DeleteSecret,
+    /// Takes the value off the screen.
+    Hide,
+}
+
+/// What the window knows of the stores beyond what the library keeps.
+#[derive(Clone, Debug)]
+pub(crate) struct SecretsUi {
+    /// The first look was made (the tab asks for it when it is opened).
+    pub(crate) loaded: bool,
+    /// What the last look found.
+    pub(crate) view: Overview,
+    /// What the token of a store may do, as far as this run has tested it.
+    pub(crate) access: Vec<(String, Access)>,
+    /// The kind of the store the form connects.
+    pub(crate) kind: StoreKind,
+    /// The scope of the secret the form makes.
+    pub(crate) scope: ScopeKind,
+    /// The value on the screen. It prints as `***`.
+    pub(crate) shown: Option<Shown>,
+    /// The version the secret has now, when an edit found that it changed.
+    pub(crate) conflict: Option<u64>,
+    /// A delete that is on its way: what the lists of the runners were.
+    pub(crate) ticket: Option<DeleteTicket>,
+}
+
+impl Default for SecretsUi {
+    fn default() -> SecretsUi {
+        SecretsUi { loaded: false, view: Overview::default(), access: Vec::new(), kind: StoreKind::Libsql, scope: ScopeKind::Org, shown: None, conflict: None, ticket: None }
+    }
+}
+
+impl SecretsUi {
+    /// What the token of the store may do, when it was tested in this run.
+    pub(crate) fn access_of(&self, store: &str) -> Option<Access> {
+        self.access.iter().find(|(name, _)| name == store).map(|(_, access)| *access)
+    }
+
+    fn set_access(&mut self, store: &str, access: Access) {
+        match self.access.iter_mut().find(|(name, _)| name == store) {
+            Some(entry) => entry.1 = access,
+            None => self.access.push((store.to_string(), access)),
+        }
+    }
+}
+
+impl Ws {
+    /// The caps of the library, for the texts that say them.
+    pub(crate) fn secret_caps(&self) -> Caps {
+        self.services.secrets.stores.caps()
+    }
+}
+
+/// The tab asks for the first look when it is opened. A sample run never does it by itself.
+pub(crate) fn due(ws: &Ws, _now: u64) -> Option<SecretsAct> {
+    if ws.services.sample_dns.is_some() || ws.running > 0 || ws.onboarding_open {
+        return None;
+    }
+    let on_tab = ws.section == Section::Runners && ws.view() == View::Stores;
+    (on_tab && !ws.secrets_ui.loaded).then_some(SecretsAct::Reload)
+}
+
+/// A sheet of this section was closed: the value is off the screen and every text is wiped.
+pub(crate) fn closed(ws: &mut Ws) {
+    ws.secrets_ui.shown = None;
+    ws.secrets_ui.conflict = None;
+    ws.drafts.secrets.wipe();
+}
+
+// ---- the work ----
+
+/// One piece of work on a worker.
+#[derive(Clone)]
+pub(crate) struct Job {
+    stores: Arc<dyn SecretStores>,
+    check: Arc<dyn UserCheck>,
+    call: Call,
+}
+
+#[derive(Clone)]
+enum Call {
+    /// Looks at the stores.
+    Refresh,
+    Connect(ConnectInput),
+    Switch(String),
+    CheckStore(String),
+    DeleteStore(String),
+    /// Saves a typed value (the store is the active one, named here).
+    Put(String, PutInput),
+    /// Makes a random value for the secret of the form.
+    MakeRandom(String, PutInput),
+    Rotate(SecretKey),
+    /// Asks the person, then reads the value.
+    Reveal(SecretKey, CheckFor),
+    Edit { key: SecretKey, expected: u64, value: Zeroizing<String> },
+    DeleteSecret(SecretKey),
+}
+
+/// What the work found, and the stores as they stand after it (none when nothing changed).
+#[derive(Clone, Debug)]
+pub(crate) struct Answer {
+    done: Done,
+    overview: Option<Overview>,
+}
+
+#[derive(Clone, Debug)]
+enum Done {
+    Refreshed,
+    Connected { name: String, result: Outcome<Access> },
+    Switched { name: String, result: Outcome<()> },
+    Checked { name: String, result: Outcome<Access> },
+    StoreDeleted { name: String, result: Outcome<()> },
+    Saved(Outcome<Saved>),
+    Rotated(Outcome<(SecretKey, u64)>),
+    Revealed { why: CheckFor, result: Outcome<Shown> },
+    Edited { key: SecretKey, result: Outcome<Edited> },
+    /// What the library said, as it said it: the lists of the runners are put back on an error.
+    SecretDeleted(Result<u64, StoreError>),
+}
+
+/// Runs `job`. Blocking: a worker calls it.
+pub(crate) fn run(job: Job, limits: &azworkspace_core::limits::Limits) -> Answer {
+    let (stores, check) = (job.stores.as_ref(), job.check.as_ref());
+    let (done, changed) = match job.call {
+        Call::Refresh => (Done::Refreshed, true),
+        Call::Connect(input) => (Done::Connected { name: input.name.trim().to_string(), result: secrets_flow::connect(stores, &input, limits) }, true),
+        Call::Switch(name) => {
+            let result = secrets_flow::switch(stores, &name);
+            (Done::Switched { name, result }, true)
+        }
+        Call::CheckStore(name) => {
+            let result = secrets_flow::check_store(stores, &name);
+            (Done::Checked { name, result }, false)
+        }
+        Call::DeleteStore(name) => {
+            let result = secrets_flow::delete_store(stores, &name);
+            (Done::StoreDeleted { name, result }, true)
+        }
+        Call::Put(store, input) => (Done::Saved(secrets_flow::put(stores, &store, &input)), true),
+        Call::MakeRandom(store, input) => (Done::Saved(secrets_flow::rotate(stores, &store, &input)), true),
+        Call::Rotate(key) => {
+            let result = secrets_flow::rotate_key(stores, &key).map(|version| (key, version));
+            (Done::Rotated(result), true)
+        }
+        Call::Reveal(key, why) => (Done::Revealed { why, result: secrets_flow::reveal(stores, check, &key, why) }, false),
+        Call::Edit { key, expected, value } => {
+            let result = secrets_flow::edit(stores, &key, expected, &value);
+            (Done::Edited { key, result }, true)
+        }
+        Call::DeleteSecret(key) => (Done::SecretDeleted(stores.delete_secret(&key)), true),
+    };
+    Answer { done, overview: changed.then(|| secrets_flow::overview(stores)) }
+}
+
+fn start(ws: &mut Ws, busy: &str, call: Call, out: &mut Vec<Effect>) {
+    let job = Job { stores: ws.services.secrets.stores.clone(), check: ws.services.secrets.check.clone(), call };
+    work(ws, busy, WsJob::Secrets(Box::new(job)), out);
+}
+
+// ---- the buttons ----
+
+/// Whether the person who acts may change stores and secrets and see a value. When not, the
+/// words say so and nothing else happens.
+fn allowed(ws: &mut Ws) -> bool {
+    match ws.workspace.may_manage_secrets(&ws.actor()) {
+        Ok(()) => true,
+        Err(words) => {
+            ws.notice = Some(words);
+            false
+        }
+    }
+}
+
+/// The active store; when there is none to write to, the words that say why.
+fn active_store(ws: &mut Ws) -> Option<String> {
+    let active = ws.secrets_ui.view.active.clone();
+    if active.is_empty() {
+        ws.notice = Some(ws.secrets_ui.view.keyring.clone().unwrap_or_else(|| Words::new("azworkspace-kept-not-loaded")));
+        return None;
+    }
+    Some(active)
+}
+
+fn open_sheet(ws: &mut Ws, sheet: SecretSheet) {
+    ws.drafts.secrets.wipe();
+    ws.secrets_ui.shown = None;
+    ws.secrets_ui.conflict = None;
+    ws.secrets_ui.kind = StoreKind::Libsql;
+    ws.secrets_ui.scope = ScopeKind::Org;
+    ws.field = Field::None;
+    ws.notice = None;
+    ws.sheet = Sheet::Secrets(sheet);
+}
+
+/// The form of a new secret as a input.
+fn put_input(ws: &Ws) -> PutInput {
+    let drafts = &ws.drafts.secrets;
+    PutInput { name: drafts.name.clone(), kind: ws.secrets_ui.scope, target: drafts.target.clone(), value: Zeroizing::new(drafts.value.clone()) }
+}
+
+/// What the buttons of the stores and the kept secrets do.
+pub(crate) fn reduce(ws: &mut Ws, act: SecretsAct, out: &mut Vec<Effect>) {
+    match act {
+        SecretsAct::Reload => {
+            ws.notice = None;
+            start(ws, "azworkspace-busy-store-look", Call::Refresh, out);
+        }
+        SecretsAct::Sheet(sheet) => {
+            if allowed(ws) {
+                open_sheet(ws, sheet);
+            }
+        }
+        SecretsAct::AskDelete(key) => {
+            if allowed(ws) {
+                let plan = secrets_flow::plan_delete(&ws.workspace, &ws.secrets_ui.view.secrets, &key);
+                open_sheet(ws, SecretSheet::DeleteSecret(plan));
+            }
+        }
+        SecretsAct::PickKind(kind) => ws.secrets_ui.kind = kind,
+        SecretsAct::PickScope(kind) => {
+            ws.secrets_ui.scope = kind;
+            secrets_flow::wipe(&mut ws.drafts.secrets.target);
+        }
+        SecretsAct::PickTarget(text) => ws.drafts.secrets.set(SecretField::Target, &text),
+        SecretsAct::Connect => {
+            if !allowed(ws) {
+                return;
+            }
+            let drafts = &ws.drafts.secrets;
+            let input = ConnectInput { name: drafts.store_name.clone(), kind: ws.secrets_ui.kind, address: drafts.store_address.clone(), token: Zeroizing::new(drafts.store_token.clone()) };
+            ws.notice = None;
+            start(ws, "azworkspace-busy-store-connect", Call::Connect(input), out);
+        }
+        SecretsAct::Switch(name) => {
+            if allowed(ws) {
+                ws.notice = None;
+                start(ws, "azworkspace-busy-store-work", Call::Switch(name), out);
+            }
+        }
+        SecretsAct::CheckStore(name) => {
+            if allowed(ws) {
+                ws.notice = None;
+                start(ws, "azworkspace-busy-store-connect", Call::CheckStore(name), out);
+            }
+        }
+        SecretsAct::DeleteStore(name) => {
+            if allowed(ws) {
+                ws.notice = None;
+                start(ws, "azworkspace-busy-store-work", Call::DeleteStore(name), out);
+            }
+        }
+        SecretsAct::Save | SecretsAct::MakeRandom => {
+            if !allowed(ws) {
+                return;
+            }
+            let Some(store) = active_store(ws) else { return };
+            let input = put_input(ws);
+            ws.notice = None;
+            let call = if act == SecretsAct::Save { Call::Put(store, input) } else { Call::MakeRandom(store, input) };
+            start(ws, "azworkspace-busy-kept-work", call, out);
+        }
+        SecretsAct::Show(key) => reveal(ws, key, CheckFor::Show, out),
+        SecretsAct::EditOpen(key) => {
+            if ws.services.secrets.check.can_ask() {
+                reveal(ws, key, CheckFor::Edit, out);
+            } else {
+                edit_blind(ws, &key);
+            }
+        }
+        SecretsAct::EditReload => {
+            let Some((key, version)) = ws.secrets_ui.shown.as_ref().map(|s| (s.key.clone(), s.version)) else { return };
+            match ws.secrets_ui.conflict {
+                // nobody shows the old value here: the next save replaces what is there now
+                Some(current) if !ws.services.secrets.check.can_ask() => {
+                    ws.secrets_ui.shown = Some(blind(key, current));
+                    ws.secrets_ui.conflict = None;
+                    ws.notice = Some(Words::new("azworkspace-kept-edit-blind-reload").arg("version", current));
+                }
+                _ if !ws.services.secrets.check.can_ask() => ws.notice = Some(Words::new("azworkspace-kept-edit-blind-same").arg("version", version)),
+                _ => reveal(ws, key, CheckFor::Edit, out),
+            }
+        }
+        SecretsAct::EditSave => {
+            if !allowed(ws) {
+                return;
+            }
+            let Some((key, expected)) = ws.secrets_ui.shown.as_ref().map(|s| (s.key.clone(), s.version)) else { return };
+            let value = Zeroizing::new(ws.drafts.secrets.new_value.clone());
+            ws.notice = None;
+            start(ws, "azworkspace-busy-kept-work", Call::Edit { key, expected, value }, out);
+        }
+        SecretsAct::Rotate(key) => {
+            if allowed(ws) {
+                ws.notice = None;
+                start(ws, "azworkspace-busy-kept-work", Call::Rotate(key), out);
+            }
+        }
+        SecretsAct::DeleteSecret => delete_secret(ws, out),
+        SecretsAct::Hide => {
+            ws.close_sheet();
+        }
+    }
+}
+
+/// An edit that starts without the old value: the check cannot be asked here, so nothing is shown.
+/// The save is still made against the version of the list.
+fn blind(key: SecretKey, version: u64) -> Shown {
+    Shown { key, version, value: Zeroizing::new(String::new()) }
+}
+
+fn edit_blind(ws: &mut Ws, key: &SecretKey) {
+    if !allowed(ws) {
+        return;
+    }
+    let listed = ws.secrets_ui.view.secrets.iter().find(|info| info.name == key.name && info.scope == key.scope).map(|info| info.version);
+    match listed {
+        Some(version) => {
+            secrets_flow::wipe(&mut ws.drafts.secrets.new_value);
+            ws.secrets_ui.shown = Some(blind(key.clone(), version));
+            ws.secrets_ui.conflict = None;
+            ws.sheet = Sheet::Secrets(SecretSheet::Edit);
+        }
+        None => ws.notice = Some(StoreError::NotFound.words()),
+    }
+}
+
+fn reveal(ws: &mut Ws, key: SecretKey, why: CheckFor, out: &mut Vec<Effect>) {
+    if allowed(ws) {
+        ws.notice = None;
+        start(ws, "azworkspace-busy-kept-ask", Call::Reveal(key, why), out);
+    }
+}
+
+/// "Delete" on its question: the name leaves the lists of the runners, then the library deletes.
+fn delete_secret(ws: &mut Ws, out: &mut Vec<Effect>) {
+    let Sheet::Secrets(SecretSheet::DeleteSecret(plan)) = ws.sheet.clone() else { return };
+    if ws.secrets_ui.ticket.is_some() {
+        return;
+    }
+    let (actor, today) = (ws.actor(), ws.today());
+    let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
+    match secrets_flow::begin_delete(&mut ws.workspace, &c, &plan) {
+        Ok(ticket) => {
+            ws.secrets_ui.ticket = Some(ticket);
+            ws.notice = None;
+            start(ws, "azworkspace-busy-kept-work", Call::DeleteSecret(plan.key), out);
+        }
+        Err(words) => ws.notice = Some(words),
+    }
+}
+
+// ---- the answers ----
+
+/// Puts an answer into the state.
+pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    let Answer { done, overview } = answer;
+    if let Some(found) = overview {
+        ws.secrets_ui.view = found;
+    }
+    ws.secrets_ui.loaded = true;
+    match done {
+        Done::Refreshed => Next::default(),
+        Done::Connected { name, result } => {
+            match result {
+                Ok(access) => {
+                    ws.secrets_ui.set_access(&name, access);
+                    ws.close_sheet();
+                    let key = if access == Access::ReadOnly { "azworkspace-store-connected-ro" } else { "azworkspace-store-connected-rw" };
+                    ws.notice = Some(Words::new(key).arg("name", &name));
+                }
+                Err(words) => {
+                    // a token the store would not take is not kept: the field is cleared with the refusal
+                    if matches!(words.key.as_str(), "azworkspace-store-err-account-token" | "azworkspace-store-err-token-rejected") {
+                        secrets_flow::wipe(&mut ws.drafts.secrets.store_token);
+                    }
+                    ws.notice = Some(words);
+                }
+            }
+            Next::default()
+        }
+        Done::Switched { name, result } => {
+            ws.notice = Some(match result {
+                Ok(()) => Words::new("azworkspace-store-switched").arg("name", name),
+                Err(words) => words,
+            });
+            Next::default()
+        }
+        Done::Checked { name, result } => {
+            ws.notice = Some(match result {
+                Ok(access) => {
+                    ws.secrets_ui.set_access(&name, access);
+                    Words::new(if access == Access::ReadOnly { "azworkspace-store-tested-ro" } else { "azworkspace-store-tested-rw" }).arg("name", name)
+                }
+                Err(words) => words,
+            });
+            Next::default()
+        }
+        Done::StoreDeleted { name, result } => {
+            match result {
+                Ok(()) => {
+                    ws.secrets_ui.access.retain(|(store, _)| *store != name);
+                    ws.close_sheet();
+                    ws.notice = Some(Words::new("azworkspace-store-deleted").arg("name", name));
+                }
+                Err(words) => ws.notice = Some(words),
+            }
+            Next::default()
+        }
+        Done::Saved(result) => saved(ws, result),
+        Done::Rotated(result) => {
+            match result {
+                Ok((key, version)) => {
+                    ws.close_sheet();
+                    ws.notice = Some(Words::new("azworkspace-kept-rotated").arg("name", key.name).arg("version", version));
+                }
+                Err(words) => ws.notice = Some(words),
+            }
+            Next::default()
+        }
+        Done::Revealed { why, result } => {
+            match result {
+                Ok(shown) => {
+                    let same = ws.secrets_ui.shown.as_ref().is_some_and(|before| before.key == shown.key);
+                    if !same || why == CheckFor::Show {
+                        secrets_flow::wipe(&mut ws.drafts.secrets.new_value);
+                    }
+                    ws.secrets_ui.shown = Some(shown);
+                    ws.secrets_ui.conflict = None;
+                    ws.notice = None;
+                    ws.sheet = Sheet::Secrets(if why == CheckFor::Show { SecretSheet::Shown } else { SecretSheet::Edit });
+                }
+                Err(words) => ws.notice = Some(words),
+            }
+            Next::default()
+        }
+        Done::Edited { key, result } => {
+            match result {
+                Ok(Edited::Saved { version }) => {
+                    ws.close_sheet();
+                    ws.notice = Some(Words::new("azworkspace-kept-edited").arg("name", key.name).arg("version", version));
+                }
+                Ok(Edited::Conflict { current }) => {
+                    ws.secrets_ui.conflict = Some(current);
+                    ws.notice = Some(StoreError::Conflict { current }.words());
+                }
+                Err(words) => ws.notice = Some(words),
+            }
+            Next::default()
+        }
+        Done::SecretDeleted(result) => deleted(ws, result),
+    }
+}
+
+/// A secret was saved or made: its name is put into the lists of the runners, where a runner may
+/// be allowed to see it.
+fn saved(ws: &mut Ws, result: Outcome<Saved>) -> Next {
+    let saved = match result {
+        Ok(saved) => saved,
+        Err(words) => {
+            ws.notice = Some(words);
+            return Next::default();
+        }
+    };
+    ws.close_sheet();
+    let (actor, today) = (ws.actor(), ws.today());
+    let c = RunnersCtx { actor: &actor, today, limits: &ws.limits };
+    let linked = ws.workspace.link_secret_name(&c, &saved.key.name);
+    ws.notice = Some(Words::new("azworkspace-kept-saved").arg("name", &saved.key.name).arg("version", saved.version));
+    match linked {
+        Ok(added) => Next { save: added, ..Next::default() },
+        Err(words) => {
+            // the secret is kept; only its name could not go into the list of the runners
+            ws.notice = Some(words);
+            Next::default()
+        }
+    }
+}
+
+/// The library answered the delete: the lists of the runners stay as they are, or come back.
+fn deleted(ws: &mut Ws, result: Result<u64, StoreError>) -> Next {
+    let Some(ticket) = ws.secrets_ui.ticket.take() else { return Next::default() };
+    match secrets_flow::finish_delete(&mut ws.workspace, ticket, result) {
+        Ok(Deleted { key, versions, runners }) => {
+            ws.close_sheet();
+            ws.notice = Some(Words::new("azworkspace-kept-deleted").arg("name", key.name).arg("versions", versions).arg("runners", runners));
+            Next { save: true, ..Next::default() }
+        }
+        Err(words) => {
+            ws.notice = Some(words);
+            Next::default()
+        }
+    }
+}
+
+/// What the state op shows of this section.
+pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
+    state["stores"] = serde_json::json!({
+        "loaded": ws.secrets_ui.loaded,
+        "keyring": ws.secrets_ui.view.keyring.as_ref().map(|w| w.key.clone()),
+        "problem": ws.secrets_ui.view.problem.as_ref().map(|w| w.key.clone()),
+        "names": ws.secrets_ui.view.stores.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+        "active": ws.secrets_ui.view.active,
+        "kept": ws.secrets_ui.view.secrets.iter().map(|s| format!("{} {} v{}", s.name, s.scope.id(), s.version)).collect::<Vec<_>>(),
+        "shown": ws.secrets_ui.shown.is_some(),
+        "conflict": ws.secrets_ui.conflict,
+        "ticket": ws.secrets_ui.ticket.is_some(),
+    });
+}
+
+#[cfg(test)]
+#[path = "ws_secrets_test.rs"]
+mod ws_secrets_test;

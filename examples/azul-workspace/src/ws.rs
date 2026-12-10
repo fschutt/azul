@@ -16,7 +16,7 @@ use azul_storage::{
     keyring::{Asking, KeyringStore},
     transport::Transport,
 };
-use azul_storage_azul::azul_keyring::azlin_keyring;
+use azul_storage_azul::azul_keyring::{azlin_keyring, azlin_keyring_of};
 use azworkspace_core::{
     admin_model::{self, Workspace},
     advanced::AdvancedView,
@@ -59,6 +59,8 @@ pub(crate) struct Services {
     pub(crate) keyring: Arc<dyn KeyringStore>,
     /// What the move of a domain's DNS to Cloudflare touches besides the web: the name servers, the clock, the saved state.
     pub(crate) mover: crate::ws_move_fakes::MoveServices,
+    /// The stores of secrets and the question to the person before a value is shown.
+    pub(crate) secrets: crate::ws_secrets::SecretServices,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -84,6 +86,7 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::real(),
             keyring: Arc::new(azlin_keyring(Asking::User)),
             mover: crate::ws_move_fakes::MoveServices::real(),
+            secrets: crate::ws_secrets::SecretServices::real(),
         }
     }
 
@@ -111,6 +114,7 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::sample(buy_world),
             keyring: Arc::new(ws_fakes::SampleKeyring::default()),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
+            secrets: crate::ws_secrets::SecretServices::sample(),
         }
     }
 
@@ -194,6 +198,8 @@ pub(crate) enum Field {
     MoveFile,
     /// A text of "Get a domain" (the key of the seller: in memory only).
     Buy(crate::ws_buy::BuyField),
+    /// A text of the stores of secrets (the token and the values: in memory only).
+    Secrets(crate::ws_secrets::SecretField),
 }
 
 /// The drafts, one per field.
@@ -241,6 +247,8 @@ pub(crate) struct Drafts {
     pub(crate) drive: crate::ws_drive::DriveDrafts,
     /// The texts typed in "Get a domain" (the key prints as `***`).
     pub(crate) buy: crate::ws_buy::BuyDrafts,
+    /// The texts typed for the stores of secrets (the token and the values print as `***`).
+    pub(crate) secrets: crate::ws_secrets::SecretDrafts,
 }
 
 impl Drafts {
@@ -276,6 +284,7 @@ impl Drafts {
             Field::MoveKey => &self.move_key.0,
             Field::MoveFile => &self.move_file,
             Field::Buy(field) => self.buy.get(*field),
+            Field::Secrets(field) => self.secrets.get(*field),
         }
     }
 
@@ -317,6 +326,10 @@ impl Drafts {
             Field::MoveFile => &mut self.move_file,
             Field::Buy(field) => {
                 self.buy.set(*field, text);
+                return;
+            }
+            Field::Secrets(field) => {
+                self.secrets.set(*field, text);
                 return;
             }
         };
@@ -433,6 +446,8 @@ pub(crate) enum Sheet {
     Move(crate::ws_move_dns_sheets::MoveSheet),
     /// The confirmation of a purchase ("Get a domain").
     Buy(crate::ws_buy::BuySheet),
+    /// A form or a question of the stores of secrets (the Stores tab of the Runners section).
+    Secrets(crate::ws_secrets::SecretSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -581,6 +596,8 @@ pub(crate) struct Ws {
     pub(crate) mover: crate::ws_move_dns::MoveUi,
     /// What "Get a domain" holds: the seller, the key, the price, the purchase, the journals, the expiry.
     pub(crate) buy: crate::ws_buy::BuyUi,
+    /// What the Stores tab holds: the stores and secrets that were read, the value on the screen.
+    pub(crate) secrets_ui: crate::ws_secrets::SecretsUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
     /// The history of the numbers, the alerts, and the work that keeps them.
@@ -590,8 +607,10 @@ pub(crate) struct Ws {
 impl Ws {
     /// Closes the open sheet. A sheet that holds typed keys forgets them.
     pub(crate) fn close_sheet(&mut self) {
-        if let Sheet::Mail(sheet) = std::mem::take(&mut self.sheet) {
-            crate::ws_mail_work::closed(self, &sheet);
+        match std::mem::take(&mut self.sheet) {
+            Sheet::Mail(sheet) => crate::ws_mail_work::closed(self, &sheet),
+            Sheet::Secrets(_) => crate::ws_secrets::closed(self),
+            _ => {}
         }
     }
 
@@ -604,6 +623,12 @@ impl Ws {
         };
         let releases = Releases { cache: load_releases(&dir), last: None };
         let real = services.sample_dns.is_none();
+        let mut services = services;
+        // the stores of secrets live in `<azlin folder>/ci`, where AzCI looks too
+        if real {
+            let keyring = Arc::new(azlin_keyring_of(azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User));
+            services.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
+        }
         let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
         ws.releases = releases;
         // the history is kept in the folder of the workspace, but only by a run that looks at the real world
@@ -663,6 +688,7 @@ impl Ws {
             upgrade: crate::ws_upgrade::UpUi::default(),
             mover: crate::ws_move_dns::MoveUi::default(),
             buy: crate::ws_buy::BuyUi::default(),
+            secrets_ui: crate::ws_secrets::SecretsUi::default(),
             unreadable,
             monitor,
         }

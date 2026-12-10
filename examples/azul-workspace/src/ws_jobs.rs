@@ -128,6 +128,8 @@ pub(crate) enum WsJob {
     Move(Box<crate::ws_move_dns::Job>),
     /// Work of "Get a domain": the key, the price, the call that buys a name, the looks at a purchase that waits.
     Buy(Box<crate::ws_buy_jobs::Job>),
+    /// Work of the stores of secrets: the look, the connect with its token test, a value saved, read or deleted. A token or a value is in this job and nowhere else.
+    Secrets(Box<crate::ws_secrets::Job>),
     /// Work of the monitor: a look at the sources, the install of the history timer.
     Monitor(Box<crate::ws_monitor::Job>),
     /// Look at the steps of the install on the server, change nothing.
@@ -172,6 +174,7 @@ impl WsJob {
             WsJob::Upgrade(_) => "upgrade",
             WsJob::Move(_) => "move",
             WsJob::Buy(_) => "buy",
+            WsJob::Secrets(_) => "secrets",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -248,6 +251,8 @@ pub(crate) enum WsResult {
     Move(Box<crate::ws_move_dns::Answer>),
     /// What the work of "Get a domain" found.
     Buy(Box<crate::ws_buy_jobs::Answer>),
+    /// What the work of the stores of secrets found. A value that was read is in it and is printed as `***`.
+    Secrets(Box<crate::ws_secrets::Answer>),
     /// What the monitor found.
     Monitor(Box<crate::ws_monitor::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
@@ -660,6 +665,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Upgrade(job) => WsResult::Upgrade(Box::new(crate::ws_upgrade::run(*job, limits, &mut |answer| emit(WsResult::Upgrade(Box::new(answer)))))),
         WsJob::Move(job) => WsResult::Move(Box::new(crate::ws_move_dns::run(*job, limits))),
         WsJob::Buy(job) => WsResult::Buy(Box::new(crate::ws_buy_jobs::run(*job, limits))),
+        WsJob::Secrets(job) => WsResult::Secrets(Box::new(crate::ws_secrets::run(*job, limits))),
         WsJob::Monitor(job) => WsResult::Monitor(Box::new(crate::ws_monitor::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let release = stalwart_plan::Release::default();
@@ -924,6 +930,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Upgrade(answer) => crate::ws_upgrade::apply(ws, *answer),
         WsResult::Move(answer) => crate::ws_move_dns::apply(ws, *answer),
         WsResult::Buy(answer) => crate::ws_buy::apply(ws, *answer),
+        WsResult::Secrets(answer) => crate::ws_secrets::apply(ws, *answer),
         WsResult::Monitor(answer) => crate::ws_monitor::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);

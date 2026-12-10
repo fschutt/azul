@@ -50,6 +50,8 @@ pub(crate) enum View {
     Secrets,
     Agents,
     Compute,
+    /// The stores of secrets and what is kept in them: the last tab of the Runners section, so that the others keep their places.
+    Stores,
     Pages,
     PagesVms,
     Links,
@@ -116,7 +118,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-runners",
         icon: "memory",
         id: "workspace-nav-runners",
-        views: &[View::Runners, View::Secrets, View::Agents, View::Compute],
+        views: &[View::Runners, View::Secrets, View::Agents, View::Compute, View::Stores],
     },
     SectionDef {
         section: Section::Pages,
@@ -219,6 +221,7 @@ impl View {
             View::Secrets => "azworkspace-view-secrets",
             View::Agents => "azworkspace-view-agents",
             View::Compute => "azworkspace-view-compute",
+            View::Stores => "azworkspace-view-stores",
             View::Pages => "azworkspace-view-pages",
             View::PagesVms => "azworkspace-view-pages-vms",
             View::Links => "azworkspace-view-links",
@@ -256,6 +259,7 @@ impl View {
             View::Secrets => "password",
             View::Agents => "smart_toy",
             View::Compute => "bolt",
+            View::Stores => "key",
             View::Pages => "web",
             View::PagesVms => "cloud",
             View::Links => "link",

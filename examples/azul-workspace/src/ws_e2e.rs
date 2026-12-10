@@ -303,6 +303,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Upgrade(sheet) => crate::ws_upgrade_sheets::name(sheet),
         Sheet::Move(sheet) => crate::ws_move_dns_sheets::name(sheet),
         Sheet::Buy(sheet) => crate::ws_buy::name(sheet),
+        Sheet::Secrets(sheet) => crate::ws_secrets::name(sheet),
     }
 }
 
@@ -356,6 +357,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.upgrade = crate::ws_upgrade::UpUi::default();
     ws.mover = crate::ws_move_dns::MoveUi::default();
     ws.buy = crate::ws_buy::BuyUi::default();
+    ws.secrets_ui = crate::ws_secrets::SecretsUi::default();
     ws.onboarding_open = false;
     ws.unreadable = None;
 }
@@ -1001,6 +1003,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     crate::ws_e2e_upgrade::add_state(&mut state, ws);
     crate::ws_e2e_move_dns::add_state(&mut state, ws);
     crate::ws_e2e_buy::add_state(&mut state, ws);
+    crate::ws_secrets::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }
