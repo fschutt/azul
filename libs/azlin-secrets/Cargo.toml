@@ -1,0 +1,21 @@
+[package]
+name = "azlin-secrets"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    The secrets of azci and AzWorkspace: named stores (a local SQLite file, a libsql
+    database, a Vault server), scopes, encryption, rotation and the token check. Keys and
+    tokens live in the system keyring, which the app hands in. No screens, no output, no
+    libazul.
+"""
+publish = false
+
+[dependencies]
+# All encryption goes through azul-crypto.
+azul-crypto = { path = "../../examples/azul-crypto", default-features = false, features = ["os-rng"] }
+# The list of stores and the answers of the servers.
+serde_json = "1"
+# Secret values are wiped when dropped.
+zeroize = { version = "1.8", features = ["alloc"] }

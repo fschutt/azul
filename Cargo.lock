@@ -1634,6 +1634,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-secrets"
+version = "0.1.0"
+dependencies = [
+ "azul-crypto",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-session"
 version = "0.1.0"
 dependencies = [
