@@ -660,7 +660,8 @@ path = "tests/virtualview_hit_matches_render.rs"
 # brotli-decompressor are in Cargo.lock already.
 ureq = { version = "3.5", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "brotli", "socks-proxy"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"], optional = true }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.2", optional = true }
+# `ureq` is the key exchange memory and the TLS connector of the agents (src/http_tls.rs).
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5", features = ["ureq"], optional = true }
 webpki-roots = { version = "1.0", optional = true }
 
 # `socks-proxy` above: a `socks5://` proxy (corporate networks, Tor) carries the requests. On Windows

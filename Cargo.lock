@@ -1290,6 +1290,7 @@ dependencies = [
  "azlin-deliver",
  "azlin-drop",
  "azlin-metrics",
+ "azul-core",
  "azul-storage",
  "rustls-rustcrypto-azul",
  "serde",
@@ -12849,9 +12850,9 @@ checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-rustcrypto-azul"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da2c8815e5b8f6d0315e86d50ba10ea6c92f55ff21195dc46488817a078ac60e"
+checksum = "4eceea657632869ce1622a6cb84e64aec90f0130811bae6f21bb9d76f82c7438"
 dependencies = [
  "aead 0.6.1",
  "aes-gcm 0.11.1",
@@ -12875,6 +12876,8 @@ dependencies = [
  "sec1",
  "sha2 0.11.1",
  "signature 3.0.0",
+ "ureq",
+ "webpki-roots 1.0.12",
  "x25519-dalek 3.0.0",
  "zeroize",
 ]
