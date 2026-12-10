@@ -321,6 +321,22 @@ pub trait Provider {
 
     /// What the last answers said about the request limits (the source strip shows it).
     fn rate(&self) -> RateState;
+
+    /// The writes of this host ([`crate::write::Writer`]); `None` for a provider that only reads
+    /// (the copy in the repository's own refs).
+    fn writer(&mut self) -> Option<&mut dyn crate::write::Writer> {
+        None
+    }
+
+    /// The other actions ([`crate::extras::Extras`]); `None` where the provider has none.
+    fn extras(&mut self) -> Option<&mut dyn crate::extras::Extras> {
+        None
+    }
+
+    /// The SSH keys of the account ([`crate::ssh_keys::SshKeys`]); `None` where there are none.
+    fn ssh_keys(&mut self) -> Option<&mut dyn crate::ssh_keys::SshKeys> {
+        None
+    }
 }
 
 /// The README of a folder listing: `README`, `README.md`, `readme.rst`, ... Markdown first, then

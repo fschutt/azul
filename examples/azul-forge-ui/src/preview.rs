@@ -50,6 +50,7 @@ use crate::{
     migrate::{migrate_dom, MigrateStep, MigrateView},
     page::{load_page, page_dom, PageRequest, PageView},
     strip::Source,
+    write_ui::Offers,
     tabs::{self, RepoTab},
 };
 
@@ -314,6 +315,8 @@ impl Preview {
                 viewed: Vec::new(),
                 loading: true,
                 error: None,
+                offers: Offers::default(),
+                draft: String::new(),
             },
             actions: ActionsView {
                 source: live_source(loaded_ms),
@@ -514,6 +517,8 @@ fn handle(app: &mut RefAny, action: Action, info: &mut CallbackInfo) -> Update {
             Field::Host => preview.host = text.expose().to_string(),
             Field::Token => preview.token = text,
             Field::CommitSearch => preview.commit_search = text.expose().to_string(),
+            // The preview's data is a stand-in that takes no writes.
+            Field::Comment => {}
         }
         return Update::DoNothing;
     }

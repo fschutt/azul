@@ -53,6 +53,7 @@ pub mod readme;
 pub mod runlog;
 pub mod strip;
 pub mod tabs;
+pub mod write_ui;
 
 pub use l10n::{register, EN, DE};
 
