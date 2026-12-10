@@ -85,12 +85,12 @@ pub fn check_numeric_id(what: &str, id: &str) -> Result<(), ForgeError> {
     Ok(())
 }
 
-/// A branch name that goes in a path.
+/// A branch or tag name that goes in a path.
 ///
 /// # Errors
 ///
 /// [`ForgeError::Limit`].
-pub fn check_branch(name: &str) -> Result<(), ForgeError> {
+pub fn check_ref(what: &str, name: &str) -> Result<(), ForgeError> {
     if name.is_empty()
         || name.chars().count() > MAX_NAME_LEN
         || name.contains("..")
@@ -98,9 +98,18 @@ pub fn check_branch(name: &str) -> Result<(), ForgeError> {
         || name.ends_with('/')
         || name.chars().any(|c| c.is_control() || c == ' ')
     {
-        return Err(ForgeError::Limit(String::from("the branch name cannot be right")));
+        return Err(ForgeError::Limit(format!("{what} cannot be right")));
     }
     Ok(())
+}
+
+/// A branch name that goes in a path.
+///
+/// # Errors
+///
+/// [`ForgeError::Limit`].
+pub fn check_branch(name: &str) -> Result<(), ForgeError> {
+    check_ref("the branch name", name)
 }
 
 /// A request with a JSON body.
