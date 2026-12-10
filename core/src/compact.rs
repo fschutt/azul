@@ -587,6 +587,19 @@ impl CssPropertyCache {
             _ => CompactLayoutCache::with_capacity(node_count),
         };
 
+        // A style that only a pseudo-state gives (`:hover { outline: .. }`, `:focus`) is in no
+        // resting row below, yet some box may paint it: the flag of the outline says so for every
+        // declaration of the cascade, whatever its state.
+        if only.is_none() {
+            for node in 0..self.css_props.len() {
+                for declared in self.css_props.get_slice(node) {
+                    if declared.prop_type == azul_css::props::property::CssPropertyType::OutlineStyle {
+                        update_dom_declared_flags(&declared.property, &mut result.dom_declared_flags);
+                    }
+                }
+            }
+        }
+
         // Encode `inherited_from_host` once so a hosted DOM root (e.g. a VirtualView) inherits
         // slots and relative font-size/weight baselines from its host; `None` for root documents.
         let host_parent = (!self.inherited_from_host.is_empty()).then(|| {
