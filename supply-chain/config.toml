@@ -3811,11 +3811,6 @@ notes = "Streamlined NTRU Prime 761 for russh's sntrup761x25519-sha512 key excha
 version = "0.6.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.socks]]
-version = "0.3.4"
-criteria = "safe-to-deploy"
-notes = "SOCKS4 and SOCKS5 client over std::net (sfackler), what ureq's socks-proxy feature uses for a SOCKS proxy (azul-layout's http); no build script, no process, file or environment access; its five unsafe blocks (writev and readv, one ptr::copy) are in the UDP-associate path, which ureq does not call; read for those, not audited line by line."
-
 [[exemptions.softaes]]
 version = "0.1.5"
 criteria = "safe-to-deploy"
@@ -4383,11 +4378,11 @@ version = "0.0.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq]]
-version = "3.4.0"
+version = "3.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq-proto]]
-version = "0.6.1"
+version = "0.7.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.url]]

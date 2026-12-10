@@ -376,7 +376,7 @@ impl<In: Transport> Connector<In> for MemoryTlsConnector {
         let below: Box<dyn Transport> = Box::new(transport);
         let stream = StreamOwned {
             conn: connection,
-            sock: TransportAdapter::new(below),
+            sock: TransportAdapter::new(below, details.current_time.clone()),
         };
         let buffers = LazyBuffers::new(
             details.config.input_buffer_size(),

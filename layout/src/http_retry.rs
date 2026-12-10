@@ -47,6 +47,8 @@ pub(crate) fn restarting<T>(
                     now = NextTimeout {
                         after: Duration::Exact(total.checked_sub(spent).unwrap()),
                         reason: timeout.reason,
+                        per_read: timeout.per_read,
+                        per_write: timeout.per_write,
                     };
                 }
             }
