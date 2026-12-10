@@ -1,9 +1,9 @@
-# AzShow's words in German (src/l10n.rs): PowerPoint's terms, "du".
+# AzShow's words in German (src/l10n.rs): PowerPoint's terms, "Sie".
 
 ## AzShow
 
 azshow-empty-title = Keine Präsentation geöffnet
-azshow-empty-detail = Beginne mit einem Design oder öffne die Beispielpräsentation.
+azshow-empty-detail = Beginnen Sie mit einem Design oder öffnen Sie die Beispielpräsentation.
 azshow-new-presentation = Neue Präsentation
 azshow-presentation = Präsentation
 azshow-presenter-title = Referentenansicht - AzShow
@@ -42,7 +42,7 @@ azshow-monitor = Bildschirm { $n }
 azshow-monitor-primary = { $monitor } (Hauptbildschirm)
 azshow-pdf-empty = Beim PDF-Export wurde keine Ausgabe erzeugt
 azshow-exporting = { $name } wird exportiert...
-azshow-picture-needs-normal = Öffne die Normalansicht, um die Folie als Bild zu exportieren
+azshow-picture-needs-normal = Öffnen Sie die Normalansicht, um die Folie als Bild zu exportieren
 azshow-picture-failed = Das Folienbild ist fehlgeschlagen: { $why }
 azshow-pictures = Bilder
 azshow-new-presentation-made = Neue Präsentation
@@ -75,10 +75,10 @@ azshow-replaced = { $count ->
 azshow-column-n = Spalte { $n }
 azshow-chart-title = Diagrammtitel
 azshow-text = Text
-azshow-prompt-title = Klicke, um einen Titel hinzuzufügen
-azshow-prompt-subtitle = Klicke, um einen Untertitel hinzuzufügen
-azshow-prompt-text = Klicke, um Text hinzuzufügen
-azshow-prompt-heading = Klicke, um eine Überschrift hinzuzufügen
+azshow-prompt-title = Klicken Sie, um einen Titel hinzuzufügen
+azshow-prompt-subtitle = Klicken Sie, um einen Untertitel hinzuzufügen
+azshow-prompt-text = Klicken Sie, um Text hinzuzufügen
+azshow-prompt-heading = Klicken Sie, um eine Überschrift hinzuzufügen
 azshow-name-placeholder = Platzhalter für { $role }
 azshow-name-chart = Diagramm
 azshow-name-group = { $count ->
@@ -160,14 +160,14 @@ azshow-info-changed = Seit dem letzten Speichern geändert.
 azshow-info-saved = Gespeichert.
 azshow-export-pdf-about = Exportiert alle Folien als PDF nach show/exports/ (Deckkraft und Filtereffekte entfallen).
 azshow-create-pdf = PDF erstellen
-azshow-export-picture-about = Die aktuelle Folie als PNG-Bild in show/exports/ speichern (öffne zuerst die Normalansicht).
+azshow-export-picture-about = Die aktuelle Folie als PNG-Bild in show/exports/ speichern. Öffnen Sie dafür zuerst die Normalansicht.
 azshow-save-picture = Folie als Bild speichern
 azshow-no-settings = Die Einstellungen sind nicht verfügbar.
 azshow-copyright = Copyright 2026 Felix Schuett. MIT-Lizenz.
 azshow-slide-n-title = Folie { $n }: { $title }
 azshow-slides = Folien
 azshow-slide-of = Folie { $n } von { $count }
-azshow-notes-prompt = Klicke, um Notizen hinzuzufügen
+azshow-notes-prompt = Klicken Sie, um Notizen hinzuzufügen
 azshow-notes = Notizen
 azshow-outline-title = Titel
 azshow-outline-slide-title = Titel von Folie { $n }
