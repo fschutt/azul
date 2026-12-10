@@ -195,7 +195,7 @@ fn a_popup_that_is_a_window_lists_the_size_it_was_measured_at() {
     // a drop-down is at least as wide as the control it drops out of (the engine's rule for a popup on the top or the bottom edge): the
     // list asks for 520 px and the bar is wider, so the window is as wide as the bar and no wider than the window it is in
     let width = popups[0].content_size.width;
-    assert!(width >= 520.0 && width <= WINDOW.width + 0.5, "{:?}", popups[0].content_size);
+    assert!((520.0..=WINDOW.width + 0.5).contains(&width), "{:?}", popups[0].content_size);
 }
 
 /// An overlay's box is made from the measured size: both say the same height.
