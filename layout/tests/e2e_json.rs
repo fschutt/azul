@@ -68,6 +68,17 @@ fn load_dir(dir: &Path) -> Vec<E2eTest> {
     tests
 }
 
+/// `<k>/<n>` with 1 <= k <= n: the slice `k` of `n` (see `AZ_E2E_SHARD` below).
+fn parse_shard(value: &str) -> (usize, usize) {
+    let parsed = value
+        .split_once('/')
+        .and_then(|(k, n)| Some((k.trim().parse::<usize>().ok()?, n.trim().parse::<usize>().ok()?)));
+    match parsed {
+        Some((k, n)) if n >= 1 && (1..=n).contains(&k) => (k, n),
+        _ => panic!("AZ_E2E_SHARD={value:?} is not <k>/<n> with 1 <= k <= n"),
+    }
+}
+
 #[test]
 fn run_all_e2e_scenarios() {
     let root = repo_root();
@@ -112,6 +123,22 @@ fn run_all_e2e_scenarios() {
     // Sort up front so BOTH the report order and the pairing in `render_report`
     // are independent of directory-iteration order.
     tests.sort_by(|a, b| a.name.cmp(&b.name));
+
+    // `AZ_E2E_SHARD=<k>/<n>` runs one slice of the sorted list: scenario number i (from 0) belongs to slice
+    // i % n + 1, so every slice holds every kind of scenario and the slices cost about the same. CI runs the
+    // n slices in n jobs (rust.yml, test_lib_e2e); the gate job adds the summaries up and fails unless the
+    // slices together are the whole list. Unset runs everything. A shard that holds no scenario is a typo.
+    let total = tests.len();
+    let shard = std::env::var("AZ_E2E_SHARD").ok().map(|value| parse_shard(&value));
+    if let Some((k, n)) = shard {
+        let mut index = 0usize;
+        tests.retain(|_| {
+            let keep = index % n == k - 1;
+            index += 1;
+            keep
+        });
+        assert!(!tests.is_empty(), "shard {k}/{n} holds no scenario of the {total}");
+    }
 
     // Ordinary scenarios run on all cores, like the CLI runner runs them: each owns its `LayoutWindow`, its
     // `E2eSession` and, since the test clock became thread-scoped, its own clock. A scenario that measures
@@ -163,6 +190,26 @@ fn run_all_e2e_scenarios() {
 
     let (report, verdict) = render_report(&tests, &results);
     eprint!("{report}");
+
+    // `AZ_E2E_SUMMARY_FILE=<path>`: one line with the tally of this run, for the job that adds the slices up. It is
+    // written before the verdict is asserted, so a red slice leaves its numbers too.
+    if let Ok(path) = std::env::var("AZ_E2E_SUMMARY_FILE") {
+        let (k, n) = shard.unwrap_or((1, 1));
+        let line = format!(
+            "shard={k}/{n} total={total} ran={} passed={} failed={} xfailed={} xpassed={} skipped={} pending={}\n",
+            tests.len(),
+            verdict.passed,
+            verdict.failed,
+            verdict.xfail,
+            verdict.xpass,
+            verdict.skipped,
+            verdict.pending,
+        );
+        if let Some(dir) = Path::new(&path).parent() {
+            std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("cannot create {}: {e}", dir.display()));
+        }
+        std::fs::write(&path, line).unwrap_or_else(|e| panic!("cannot write {path}: {e}"));
+    }
 
     assert!(
         !verdict.gate_failed(),
