@@ -155,6 +155,32 @@ pub fn sig_public_len(suite: SuiteId) -> Result<usize, CryptoError> {
     Ok(total)
 }
 
+/// The bytes of the binary form of a signature set under `suite` ([`SigSet::to_bytes`]): the AZX
+/// header, the record count, and per component its record frame and its signature. 4,765 for
+/// suite 3 and 34,581 for suite 4. A caller that caps a signature field takes the number from
+/// here, never from a constant of its own.
+///
+/// # Errors
+///
+/// `UnknownSuite`, `Unsupported`.
+pub fn sigset_len(suite: SuiteId) -> Result<usize, CryptoError> {
+    let s = signing_suite(suite)?;
+    let mut total = HEADER_BYTES + 2;
+    for component in s.sig {
+        let info = sig_info(component.alg).ok_or(CryptoError::UnknownAlg(component.alg.0))?;
+        total += 4 + KEY_ID_BYTES + 4 + info.sig_len;
+    }
+    Ok(total)
+}
+
+/// The longest binary signature set of a suite that an ordinary record may carry: the largest
+/// [`sigset_len`] over the suites that sign and are not for roots only (4,765 today). A suite that
+/// is added to the registry changes it, so a cap that follows this number follows the registry.
+#[must_use]
+pub fn sigset_len_max() -> usize {
+    registry::suites().iter().filter(|s| !s.root_only).filter_map(|s| sigset_len(s.id).ok()).max().unwrap_or(0)
+}
+
 /// Resolves a key id to a public key (a team's member table, the forge's accepted keys).
 pub trait KeyDirectory {
     fn key(&self, id: &KeyId) -> Option<VerifyKey>;
@@ -672,3 +698,7 @@ mod sig_test;
 #[cfg(test)]
 #[path = "sig_bundle_test.rs"]
 mod sig_bundle_test;
+
+#[cfg(test)]
+#[path = "sig_len_test.rs"]
+mod sig_len_test;
