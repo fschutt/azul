@@ -14,9 +14,9 @@ use azul_crypto::hash::{blake3_256, Blake3Hasher};
 
 use crate::beneath::{BeneathError, FileId, Root};
 
-/// The BLAKE3-256 of `bytes` as 64 lowercase hex digits. Stored names and the hash of a file are
-/// written this way, so the bytes of before stay readable. The hash comes from the hash role of
-/// `azul-crypto`.
+/// The BLAKE3-256 of `bytes` as 64 lowercase hex digits. The hash of a file and the names of lock
+/// files, scratch folders and upload records are written this way. What is on disk keeps its name.
+/// The hash comes from the hash role of `azul-crypto`.
 #[must_use]
 pub(crate) fn blake3_hex(bytes: &[u8]) -> String {
     crate::meta::hex(&blake3_256(bytes))
