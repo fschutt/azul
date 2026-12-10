@@ -144,6 +144,16 @@ struct Runner {
     /// frame left behind, so `scrollbar_fade_active` was still true when the
     /// scenario asked whether the window had settled.
     pending_redraw: bool,
+    /// The step the scenario runs next is an `insert_node`: when this one inserted
+    /// a node too, its frame is not drawn, the last insert of the run draws it. A
+    /// run of N inserts is one relayout, not N, and the shells do the same, where
+    /// the inserts of a callback are one frame. Set by the pump loop before each
+    /// [`Runner::service`].
+    coalesce_frame: bool,
+    /// A relayout was left undrawn for a run of inserts and is owed: the next
+    /// [`Runner::service`] draws it, even when the step it serves asks for nothing
+    /// (an insert the op refused).
+    frame_owed: bool,
     /// The APP raised `flags.close_requested` (`close_window`, the e2e
     /// `close` op, a pushed window state) and the close protocol has not run
     /// for it yet - `CommonWindowState::close_unconfirmed`. Served at the end
@@ -247,6 +257,8 @@ impl Runner {
             unsupported_changes: Vec::new(),
             tooltip: None,
             pending_redraw: false,
+            coalesce_frame: false,
+            frame_owed: false,
             close_unconfirmed: false,
             webview_recorder: crate::managers::webview::WebViewRecorder::new(),
         }
@@ -549,6 +561,12 @@ impl Runner {
         let drained = changes
             .lock()
             .map_or_default(|mut c| std::mem::take(&mut *c));
+        // The step is one or more inserts and nothing else: its frame may be left to
+        // the run of inserts it belongs to (see `coalesce_frame` below).
+        let inserts_only = !drained.is_empty()
+            && drained
+                .iter()
+                .all(|ch| matches!(ch, CallbackChange::InsertChildNode { .. }));
 
         // Each change is applied IN ORDER, as it is drained — NOT collapsed into
         // "the last one wins". The real shell runs `apply_user_change` once per
@@ -646,6 +664,22 @@ impl Runner {
         // Idle windows are not charged a frame: nothing is asked of the manager when no easing runs.
         if self.advance_scroll_easings() {
             result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
+        }
+
+        // This step inserted a node and the next one inserts another: the tree this
+        // one leaves is the one that insert changes, and only the last insert of the
+        // run needs a frame. A step of any other kind is framed at once, and so is
+        // anything that asks for more than the relayout every insert asks for. A
+        // relayout left undrawn before is drawn by the next call, whatever it is.
+        if core::mem::take(&mut self.frame_owed) {
+            result = result.max(ProcessEventResult::ShouldIncrementalRelayout);
+        }
+        if core::mem::take(&mut self.coalesce_frame)
+            && inserts_only
+            && result == ProcessEventResult::ShouldIncrementalRelayout
+        {
+            self.frame_owed = true;
+            return;
         }
 
         self.layout_window.sync_frame_report();
@@ -2952,11 +2986,11 @@ impl Runner {
                         let _ = position; // only append-as-last-child is representable
                     }
                 }
-                // The tree changed shape: the incremental layout cache (keyed on
-                // the DOM pointer) would otherwise reuse the old tree, and the
-                // stored display list still describes the OLD tree.
+                // The tree changed shape: the incremental layout cache would
+                // otherwise reuse the old tree. The relayout this asks for lays the
+                // new tree out and builds its display list; a list built here would
+                // be one of the OLD layout tree, thrown away by that relayout.
                 lw.layout_cache.reset_incremental();
-                lw.regenerate_display_list_for_dom(*dom_id);
                 ProcessEventResult::ShouldIncrementalRelayout
             }
 
@@ -5535,6 +5569,9 @@ fn run_e2e_tests_in_one_window(
              window with AZ_E2E.",
             test.name,
         );
+        // A run of `insert_node` steps is one frame: this step's frame is the next
+        // insert's to draw, unless something else follows (`Runner::coalesce_frame`).
+        runner.coalesce_frame = session.next_step_op() == Some("insert_node");
         runner.service(&callback_changes, needs_update);
 
         if !still_pending {

@@ -461,6 +461,69 @@ fn insert_node_by_parent_selector_appends_under_that_parent() {
 }
 
 #[test]
+fn a_run_of_inserts_is_laid_out_once_and_all_of_it_is_there() {
+    // E153: every insert of `repeat` was its own frame, so N inserts were N layouts of a tree that grew by one each
+    // time (1000 inserts took 15.8 s). The inserts of a run share the frame of the last one.
+    let mut steps = mounted();
+    steps.extend([
+        serde_json::json!({ "op": "reset_frame_counters" }),
+        serde_json::json!({ "op": "insert_node", "parent_selector": "#root", "node_type": "div",
+                            "classes": ["new"], "repeat": 40 }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_node_count", "selector": "#root > .new", "expected": 40 }),
+        serde_json::json!({ "op": "assert_work_bounded", "min_layout_passes": 1, "max_layout_passes": 2 }),
+    ]);
+    assert_passes(&run("a_run_of_inserts_is_laid_out_once", false, steps));
+}
+
+#[test]
+fn a_run_of_inserts_with_a_frame_each_is_laid_out_per_insert() {
+    // `frame_each` is the scenario asking for a frame after every copy: the run is then not one.
+    let mut steps = mounted();
+    steps.extend([
+        serde_json::json!({ "op": "reset_frame_counters" }),
+        serde_json::json!({ "op": "insert_node", "parent_selector": "#root", "node_type": "div",
+                            "classes": ["new"], "repeat": 5, "frame_each": true }),
+        serde_json::json!({ "op": "assert_node_count", "selector": "#root > .new", "expected": 5 }),
+        serde_json::json!({ "op": "assert_work_bounded", "min_layout_passes": 5 }),
+    ]);
+    assert_passes(&run("a_run_of_inserts_with_a_frame_each", false, steps));
+}
+
+#[test]
+fn a_relayout_left_undrawn_for_a_run_of_inserts_is_drawn_when_the_next_insert_is_refused() {
+    // The frame of an insert that another insert follows is that insert's to draw. The one that follows is
+    // refused and asks for nothing: the frame the first is owed is drawn all the same.
+    let mut steps = mounted();
+    steps.extend([
+        serde_json::json!({ "op": "reset_frame_counters" }),
+        serde_json::json!({ "op": "insert_node", "parent_selector": "#root", "node_type": "div",
+                            "classes": ["new"] }),
+        serde_json::json!({ "op": "insert_node", "parent_selector": "#nope", "node_type": "div",
+                            "may_refuse": true }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_work_bounded", "min_layout_passes": 1 }),
+    ]);
+    assert_passes(&run("a_relayout_owed_before_a_refused_insert", false, steps));
+}
+
+#[test]
+fn the_frame_of_a_step_that_is_not_an_insert_is_not_left_to_the_insert_after_it() {
+    // Only inserts share a frame. The delete is framed on its own, so what it repaints is seen as what it
+    // repaints: two layout passes, the delete's and the insert's.
+    let mut steps = mounted();
+    steps.extend([
+        serde_json::json!({ "op": "reset_frame_counters" }),
+        serde_json::json!({ "op": "delete_node", "selector": "#b" }),
+        serde_json::json!({ "op": "insert_node", "parent_selector": "#root", "node_type": "div",
+                            "classes": ["new"] }),
+        serde_json::json!({ "op": "wait_frame" }),
+        serde_json::json!({ "op": "assert_work_bounded", "min_layout_passes": 2 }),
+    ]);
+    assert_passes(&run("the_frame_of_a_delete_before_an_insert", false, steps));
+}
+
+#[test]
 fn mouse_move_by_selector_moves_to_the_centre_of_the_box() {
     // `#a:hover` is red. The pointer is over `#a` only after it moved to the
     // middle of `#a`'s box, and off it after it moved to `#b`.

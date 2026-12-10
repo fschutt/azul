@@ -2,7 +2,7 @@
   "_source_hash": "8048b183df08db89",
   "_source": "[mut/css/structural] mount a scroll container of 10000 rows nested inside another scroll container of 40 rows and change its overflow from visible to hidden via set_node_css_override; HOSTILE VALUE: the rows count `40` is replaced by 10000; put `\"may_refuse\": true` on the step that takes the hostile value: the engine may refuse the value or clamp it, never panic. A later step whose arguments (a cursor, a range, a size) no longer fit after the swap may carry `\"may_refuse\": true` too. Do not keep the original line's assertions about that step; instead, after it, wait_frame and assert the window still works: wait_frame renders, get_node_rect on the body element (selector `body`) answers numbers (`type` number, between -1e7 and 1e7 for x, y, width and height), the window settles (assert_idle_stable after a few wait_frame steps), assert_manager_invariants holds, and an ordinary follow-up op still works: a mouse_move to (10, 10) followed by wait_frame renders a frame",
   "name": "nested_scroll_overflow_hidden_hostile_rows_virtual_inner_8048b183",
-  "description": "Mount a 10000-row scroll container nested in an outer scroll container whose row count 40 is replaced by 10000, change overflow from visible to hidden via set_node_css_override, then check the window still renders, settles, keeps manager invariants and takes a mouse move. [pending 2026-12-09, E153: repeat 10000 of insert_node takes the quadratic path: every insert restyles the whole retained cascade (250 inserts 1.1 s, 500 4.0 s, 1000 15.8 s, 2000 63 s on Linux), so 10000 take about 26 minutes and the one-process gate cannot carry it]",
+  "description": "Mount a 10000-row scroll container nested in an outer scroll container whose row count 40 is replaced by 10000, change overflow from visible to hidden via set_node_css_override, then check the window still renders, settles, keeps manager invariants and takes a mouse move.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -141,6 +141,5 @@
     {
       "op": "wait_frame"
     }
-  ],
-  "pending": "repeat 10000 of insert_node takes the quadratic path: every insert restyles the whole retained cascade (250 inserts 1.1 s, 500 4.0 s, 1000 15.8 s, 2000 63 s on Linux), so 10000 take about 26 minutes and the one-process gate cannot carry it (E153)"
+  ]
 }

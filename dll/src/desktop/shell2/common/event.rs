@@ -6919,10 +6919,11 @@ pub trait PlatformWindow {
                             let _ = position; // only append-as-last-child is representable
                         }
                     }
-                    // Reset incremental layout cache because the tree structure changed.
+                    // The tree changed shape: the incremental layout cache would
+                    // otherwise reuse the old tree. The relayout this asks for lays
+                    // the new tree out and builds its display list; a list built
+                    // here would be one of the OLD layout tree, thrown away by it.
                     lw.layout_cache.reset_incremental();
-                    // Rebuild display list for the modified DOM.
-                    lw.regenerate_display_list_for_dom(*dom_id);
                 }
                 ProcessEventResult::ShouldIncrementalRelayout
             }

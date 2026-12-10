@@ -5709,6 +5709,21 @@ impl E2eSession {
         self.pending.as_ref().and_then(|c| c.resume_not_before)
     }
 
+    /// The op of the step the suspended run executes next, `None` when no run is suspended or
+    /// the run is at the start of a test (the step before it belongs to the test before).
+    #[must_use]
+    pub fn next_step_op(&self) -> Option<&str> {
+        let cont = self.pending.as_ref()?;
+        if cont.step_idx == 0 {
+            return None;
+        }
+        cont.tests
+            .get(cont.test_idx)?
+            .steps
+            .get(cont.step_idx)
+            .map(|step| step.op.as_str())
+    }
+
     /// Drop any suspended run. Used by the headless runner so a previously
     /// panicked scenario cannot leak into the next one.
     pub fn clear(&mut self) {
