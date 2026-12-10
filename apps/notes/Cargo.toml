@@ -39,3 +39,5 @@ crate-type = ["rlib", "cdylib"]
 [[bin]]
 name = "AzNotes"
 path = "src/main.rs"
+
+# agent: azul-storage = { path = "../azul-storage" }

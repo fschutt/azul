@@ -539,3 +539,5 @@ mod tests {
 
 #[cfg(test)]
 mod ids_tests;
+
+// agent edit: see examples/azul-appkit/src/lib.rs and `cargo test -p azul-storage`
