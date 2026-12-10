@@ -5417,8 +5417,16 @@ fn reference_frame_in_the_way(
         || reaches(new, values.new, &|key, built| values.new_matrix(key, built))
 }
 
+/// BISECT-TEMP: `AZ_DL_DIFF_OFF=corners,thumb,glyph,dragged,frame,cap,match,hintframe` turns single branches off.
+fn bisect_off(what: &str) -> bool {
+    std::env::var("AZ_DL_DIFF_OFF").is_ok_and(|v| v.split(',').any(|x| x == what))
+}
+
 /// Cuts the damage to the frame it is for, before it is merged ([`FrameValues::frame`]).
 fn cut_to_the_frame(damage: &mut Vec<LogicalRect>, values: FrameValues<'_>) {
+    if bisect_off("frame") {
+        return;
+    }
     if let Some(frame) = values.frame {
         clip_damage_to_frame(damage, frame.width, frame.height);
     }
@@ -5801,7 +5809,7 @@ fn windowed_structural_damage(
 
     // What of the windows is the same in both lists, in the same context, is not damaged.
     let refine = values.switches.dl_diff_refine;
-    let matched = if refine { match_the_window(old, new, prefix, suffix, values) } else { None };
+    let matched = if refine && !bisect_off("match") { match_the_window(old, new, prefix, suffix, values) } else { None };
     let (old_handling, new_handling) = match &matched {
         Some((a, b)) => (Some(a.as_slice()), Some(b.as_slice())),
         None => (None, None),
@@ -6170,7 +6178,7 @@ fn compute_display_list_damage_impl(
         if in_the_way && values.switches.blit_debug {
             eprintln!("[dldiff] a reference frame paints where the blit moves pixels: no blit");
         }
-        !in_the_way
+        !in_the_way || bisect_off("hintframe")
     });
 
     let mut damage = Vec::new();
@@ -6191,7 +6199,17 @@ fn compute_display_list_damage_impl(
     // past a run (`text_shadow_reach`), and whether the shadow differs between the two lists.
     let mut shadows: Vec<(f32, f32, bool)> = Vec::new();
 
+    // What each item added, for `AZ_BLIT_DEBUG`: the rects it pushed, printed with the next item.
+    let mut traced = 0usize;
+    let mut traced_kind = String::new();
     for (idx, (old_item, new_item)) in old.items.iter().zip(new.items.iter()).enumerate() {
+        if values.switches.blit_debug {
+            if damage.len() > traced {
+                eprintln!("[dldiff] item {} {traced_kind}: {:?}", idx.wrapping_sub(1), &damage[traced..]);
+            }
+            traced = damage.len();
+            traced_kind = format!("{new_item:?}").split([' ', '{', '(']).next().unwrap_or("?").to_string();
+        }
         // Compare discriminant first (cheap)
         if std::mem::discriminant(old_item) != std::mem::discriminant(new_item) {
             // Structural change with equal counts — same windowed fallback as
@@ -6384,7 +6402,7 @@ fn compute_display_list_damage_impl(
                 let ob = old.visual_bounds_of(idx)?;
                 let inside = intersect_logical_rects(ob, h.region_old);
                 let touches = inside.size.width > 0.0 && inside.size.height > 0.0;
-                (touches && !items_equal_translated(old_item, new_item, h.delta)).then_some((ob, h.delta))
+                (touches && !bisect_off("dragged") && !items_equal_translated(old_item, new_item, h.delta)).then_some((ob, h.delta))
             });
             let dragged = dragged_to.is_some();
             // Items that never RASTERIZE must never produce PAINT damage.
@@ -6626,6 +6644,7 @@ fn compute_display_list_damage_impl(
                     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
                     if oc == nc
                         && obr != nbr
+                        && !bisect_off("corners")
                         && !blitted
                         && near(ob.0.origin.x, nb.0.origin.x)
                         && near(ob.0.origin.y, nb.0.origin.y)
@@ -6803,7 +6822,7 @@ fn compute_display_list_damage_impl(
             // A scrollbar that differs in its thumb alone (it grew, shrank or moved with the
             // content): the thumb where it was and where it is. The track and the buttons are
             // the same pixels, and the repaint of the thumb's rect draws the bar under it.
-            if refine && !dragged {
+            if refine && !dragged && !bisect_off("thumb") {
                 if let (
                     DisplayListItem::ScrollBarStyled { info: old_info },
                     DisplayListItem::ScrollBarStyled { info: new_info },
@@ -6848,7 +6867,7 @@ fn compute_display_list_damage_impl(
             // letter typed or deleted, a word replaced): the glyphs in between, where they were
             // and where they are, across the height of the run, and room on each side for the
             // ink that hangs past an advance and for the fringe of the neighbours.
-            if refine && !dragged && shadows.is_empty() {
+            if refine && !dragged && shadows.is_empty() && !bisect_off("glyph") {
                 if let (
                     DisplayListItem::Text {
                         glyphs: old_glyphs,
@@ -6979,6 +6998,9 @@ fn compute_display_list_damage_impl(
                 ));
             }
         }
+    }
+    if values.switches.blit_debug && damage.len() > traced {
+        eprintln!("[dldiff] last item {traced_kind}: {:?}", &damage[traced..]);
     }
     if !map_through_frames(&mut damage, &mut mapped, &frames_old, &frames_new) {
         return diff_bailed(values, "a reference frame with perspective (the last item)");
@@ -7397,6 +7419,7 @@ pub fn coalesce_damage_rects(rects: &mut Vec<LogicalRect>) {
         gather_damage_into_grid(rects);
     }
     let area = |r: &LogicalRect| (r.size.width.max(0.0) * r.size.height.max(0.0)).max(0.0);
+    let waste_cap = if bisect_off("cap") { f32::INFINITY } else { MAX_COALESCE_WASTE };
     let mut changed = true;
     while changed {
         changed = false;
@@ -7410,7 +7433,7 @@ pub fn coalesce_damage_rects(rects: &mut Vec<LogicalRect>) {
                     let both = intersect_logical_rects(rects[i], rects[j]);
                     let covered = area_i + area_j - area(&both);
                     let added = area(&union) - covered;
-                    if added <= (0.5 * area_i.min(area_j) + 64.0).min(MAX_COALESCE_WASTE) {
+                    if added <= (0.5 * area_i.min(area_j) + 64.0).min(waste_cap) {
                         rects[i] = union;
                         rects.swap_remove(j);
                         changed = true;
