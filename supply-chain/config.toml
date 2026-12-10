@@ -794,6 +794,11 @@ criteria = "safe-to-deploy"
 version = "0.7.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.crypto-bigint]]
+version = "0.7.12"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.crypto-common]]
 version = "0.1.7"
 criteria = "safe-to-deploy"
@@ -834,6 +839,11 @@ criteria = "safe-to-deploy"
 version = "0.4.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.ctutils]]
+version = "0.4.9"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.cursor-icon]]
 version = "1.2.0"
 criteria = "safe-to-deploy"
@@ -845,6 +855,11 @@ criteria = "safe-to-deploy"
 [[exemptions.curve25519-dalek]]
 version = "5.0.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.curve25519-dalek]]
+version = "5.1.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.curve25519-dalek-derive]]
 version = "0.1.1"
@@ -941,6 +956,11 @@ notes = "a proc-macro crate of russh; not read"
 [[exemptions.der]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.der]]
+version = "0.8.3"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.derivative]]
 version = "2.2.0"
@@ -1210,6 +1230,11 @@ criteria = "safe-to-deploy"
 [[exemptions.four-cc]]
 version = "0.4.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.frodo-kem]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.fs4]]
 version = "0.13.1"
@@ -2068,6 +2093,11 @@ criteria = "safe-to-deploy"
 version = "0.1.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.keccak]]
+version = "0.2.2"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.kem]]
 version = "0.3.0-pre.0"
 criteria = "safe-to-deploy"
@@ -2317,6 +2347,11 @@ criteria = "safe-to-deploy"
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.ml-dsa]]
+version = "0.1.2"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.ml-kem]]
 version = "0.2.3"
 criteria = "safe-to-deploy"
@@ -2324,6 +2359,11 @@ criteria = "safe-to-deploy"
 [[exemptions.mmapio]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
+
+[[exemptions.module-lattice]]
+version = "0.2.6"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.moxcms]]
 version = "0.8.1"
@@ -2992,6 +3032,11 @@ criteria = "safe-to-deploy"
 version = "0.8.0-rc.4"
 criteria = "safe-to-deploy"
 
+[[exemptions.pkcs1]]
+version = "0.8.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.pkcs5]]
 version = "0.7.1"
 criteria = "safe-to-deploy"
@@ -3423,6 +3468,11 @@ criteria = "safe-to-deploy"
 version = "0.10.0-rc.18"
 criteria = "safe-to-deploy"
 
+[[exemptions.rsa]]
+version = "0.10.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.rstar]]
 version = "0.8.4"
 criteria = "safe-to-deploy"
@@ -3451,20 +3501,20 @@ criteria = "safe-to-deploy"
 version = "0.0.6"
 criteria = "safe-to-run"
 
-[[exemptions.russh-util]]
-version = "0.66.0"
+[[exemptions.russh]]
+version = "0.66.1"
 criteria = "safe-to-deploy"
-notes = "runtime helpers of russh; not read. Published 2026-12-04."
+notes = "pure-Rust SSH client for the phones (azul-workspace-core, feature russh, off by default). Not read. Published 2026-12-05, so the publish-age cooldown refuses it until 2026-12-19 on a branch that adds it."
 
 [[exemptions.russh-cryptovec]]
 version = "0.66.0"
 criteria = "safe-to-deploy"
 notes = "memory that zeroes itself, of russh; not read. Published 2026-12-04."
 
-[[exemptions.russh]]
-version = "0.66.1"
+[[exemptions.russh-util]]
+version = "0.66.0"
 criteria = "safe-to-deploy"
-notes = "pure-Rust SSH client for the phones (azul-workspace-core, feature russh, off by default). Not read. Published 2026-12-05, so the publish-age cooldown refuses it until 2026-12-19 on a branch that adds it."
+notes = "runtime helpers of russh; not read. Published 2026-12-04."
 
 [[exemptions.rust-fontconfig]]
 version = "5.3.0"
@@ -3529,7 +3579,7 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-rustcrypto-azul]]
-version = "0.1.0"
+version = "0.1.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-webpki]]
@@ -3677,6 +3727,16 @@ criteria = "safe-to-deploy"
 version = "0.10.9"
 criteria = "safe-to-deploy"
 
+[[exemptions.sha3]]
+version = "0.11.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
+[[exemptions.shake]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.shuttle]]
 version = "0.8.1"
 criteria = "safe-to-deploy"
@@ -3724,6 +3784,11 @@ criteria = "safe-to-deploy"
 [[exemptions.slab]]
 version = "0.4.12"
 criteria = "safe-to-deploy"
+
+[[exemptions.slh-dsa]]
+version = "0.2.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.slotmap]]
 version = "1.1.1"
@@ -3776,9 +3841,19 @@ criteria = "safe-to-deploy"
 version = "0.8.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.spki]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
+
 [[exemptions.spmc]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
+
+[[exemptions.sponge-cursor]]
+version = "0.1.0"
+criteria = "safe-to-deploy"
+notes = "RustCrypto crate under azul-crypto (the crypto-agility lane); not read"
 
 [[exemptions.sqlx]]
 version = "0.8.6"
@@ -3808,20 +3883,20 @@ criteria = "safe-to-deploy"
 version = "0.8.6"
 criteria = "safe-to-deploy"
 
-[[exemptions.ssh-key]]
-version = "0.7.0-rc.13"
+[[exemptions.ssh-cipher]]
+version = "0.4.0-rc.0"
 criteria = "safe-to-deploy"
-notes = "SSH keys (RustCrypto) for russh: the host key and the Ed25519 key of the phone client; a release candidate published 2026-12-04; not read"
+notes = "ciphers of the ssh-key line russh uses; a release candidate published 2026-12-03; not read"
 
 [[exemptions.ssh-encoding]]
 version = "0.4.0-rc.2"
 criteria = "safe-to-deploy"
 notes = "the SSH wire encoding of the ssh-key line russh uses; a release candidate published 2026-12-04; not read"
 
-[[exemptions.ssh-cipher]]
-version = "0.4.0-rc.0"
+[[exemptions.ssh-key]]
+version = "0.7.0-rc.13"
 criteria = "safe-to-deploy"
-notes = "ciphers of the ssh-key line russh uses; a release candidate published 2026-12-03; not read"
+notes = "SSH keys (RustCrypto) for russh: the host key and the Ed25519 key of the phone client; a release candidate published 2026-12-04; not read"
 
 [[exemptions.stable_deref_trait]]
 version = "1.2.1"
