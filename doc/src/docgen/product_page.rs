@@ -775,6 +775,8 @@ pub fn shell_with_head(title: &str, accent: &str, page_id: &str, main: &str, ext
         ""
     };
     let head = format!("{landing}{extra_head}");
+    // The page of a product ends with its closing band: a marker that the finished site turns into the band (docgen/closing_band.rs).
+    let main = &format!("{main}{}", if super::hero_devices::PRODUCTS.contains(&page_id) { super::closing_band::marker(page_id) } else { String::new() });
     template
         .replace("@TITLE@", &esc(title))
         .replace("@ACCENT@", accent)
