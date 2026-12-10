@@ -169,7 +169,7 @@ fn t2_note_parse_is_strict() {
                 GOLDEN_TEXT,
                 &[sig_line(
                     LOG_KEY_NAME,
-                    &STANDARD.encode(vec![1u8; 4 + 4097]),
+                    &STANDARD.encode(vec![1u8; 4 + 8193]),
                 )],
             ),
             NoteError::TooLarge,

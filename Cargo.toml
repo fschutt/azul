@@ -153,11 +153,6 @@ exclude = [
 azul-css = { path = "css" }
 azul-core = { path = "core" }
 azul-layout = { path = "layout" }
-# rustls-rustcrypto-azul 0.1.3 (the hybrid TLS groups on ml-kem 0.3.4 and the stable kem 0.3.0) is not on
-# crates.io yet. 0.1.2 pins ml-kem 0.2.3, which pins `kem =0.3.0-pre.0`, and azul-crypto is on ml-kem 0.3.
-# TEMPORARY git pin. The publish_safety job refuses this line: publish the fork's 0.1.3, then delete the
-# line. core and layout require 0.1.2, which 0.1.3 satisfies.
-rustls-rustcrypto-azul = { git = "https://github.com/fschutt/rustls-rustcrypto-azul", rev = "47f63ead34c4f5ad88434793b78ee491c818ac16" }
 # agg-rust-azul (our fork) is never [patch]ed: publish the fork, then bump the pin in layout/Cargo.toml.
 # printpdf comes from crates.io (0.13.1, which requires azul-css/core/layout 0.0.22, all
 # published). The azul-* path patches above redirect printpdf's azul deps to this one

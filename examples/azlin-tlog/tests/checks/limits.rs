@@ -171,7 +171,7 @@ fn many_sigs(n: usize) -> Vec<NoteSig> {
 
 #[test]
 fn t35_limits() {
-    // a note: the text at most 16 KiB, at most 16 signatures, a signature of at most 4096 bytes
+    // a note: the text at most 16 KiB, at most 16 signatures, a signature of at most 8192 bytes
     assert!(Note::new(text_of(MAX_TEXT_BYTES), vec![one_sig()]).is_ok());
     assert_eq!(
         Note::new(text_of(MAX_TEXT_BYTES + 1), vec![one_sig()]),

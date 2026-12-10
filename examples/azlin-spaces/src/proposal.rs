@@ -22,8 +22,8 @@
 use azlin_chain::ChainRefusal;
 use azlin_keys::DirectoryError;
 use azlin_seams::{
-    hash32, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash32, RestoreEpoch,
-    SigAlg, SignatureVerifier, SpaceId, Stamp, VerifyAt,
+    hash32, max_sig_len, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash32,
+    RestoreEpoch, SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyAt,
 };
 
 use crate::admit::SpaceRefusal;
@@ -54,15 +54,6 @@ pub const ENTRY_HASH_DOMAIN: &str = "azlin-spaces-entry-v1";
 ///
 /// Caller: `verify_entry`.
 pub const COSIGS_MAX: usize = 16;
-
-/// The longest signature an entry may carry, in bytes: 8 KiB. Ed25519 is 64 and ML-DSA-65 is 3,309. The
-/// ML-DSA-87 signature of the strong suite is 4,627, so the bound of 4 KiB that stood here refused it.
-/// A signature set of the root suite (with SLH-DSA, 29,792) is far above this and is no entry signature.
-///
-/// Implements planning/architecture.md section 1.4 rule 4 and section 5.9 (`sig`, `pq_sig`).
-///
-/// Caller: `verify_entry`.
-pub const SIG_MAX_LEN: usize = 8192;
 
 /// The largest preimage of an entry: a space-chain entry is "a few hundred bytes each in CBOR" (section
 /// 5.9); the bound is a few dozen times that (est.).
@@ -172,10 +163,13 @@ fn check_shape(e: &SpaceEntry) -> Result<(), SpaceRefusal> {
     if ByteCount::of_len(e.preimage.len()) > PREIMAGE_MAX {
         return Err(too_big("the preimage of an entry"));
     }
-    if e.sig.len() > SIG_MAX_LEN {
+    // The cap of a signature is the length of the longest signature set of a suite, from the
+    // registry: a signature of the strongest suite (4,765 bytes) must fit.
+    let sig_cap = max_sig_len();
+    if e.sig.len() > sig_cap {
         return Err(too_big("the signature of an entry"));
     }
-    if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|cosig| cosig.sig.len() > SIG_MAX_LEN) {
+    if e.cosigs.len() > COSIGS_MAX || e.cosigs.iter().any(|cosig| cosig.sig.len() > sig_cap) {
         return Err(too_big("the cosignatures of an entry"));
     }
     Ok(())
@@ -187,6 +181,30 @@ fn key_refusal(why: DirectoryError) -> SpaceRefusal {
         DirectoryError::Unknown => SpaceRefusal::SignerUnknown,
         DirectoryError::NotYetActive | DirectoryError::Revoked => SpaceRefusal::SignerNotActive,
         DirectoryError::Unavailable => SpaceRefusal::KeyUnavailable,
+    }
+}
+
+/// The key a device signs with at `at`: its signing bundle of suite 3 when the directory has one, else
+/// its Ed25519 key. The bundle decides, so a classic signature of a device that has one is refused.
+///
+/// Implements planning/architecture.md section 5.9 (every entry is signed by a device, with the
+/// strongest suite its key has).
+///
+/// Caller: `verify_entry`.
+fn signer_key(
+    keys: &dyn DeviceDirectory,
+    device: &DeviceId,
+    at: Stamp,
+) -> Result<SignerKey, SpaceRefusal> {
+    let key = keys
+        .verify_key(device, VerifyAt::Time(at))
+        .map_err(key_refusal)?;
+    match keys
+        .strong_key(device, VerifyAt::Time(at))
+        .map_err(key_refusal)?
+    {
+        Some(bundle) => Ok(SignerKey::strong(bundle)),
+        None => Ok(SignerKey::ed25519(*key.as_bytes())),
     }
 }
 
@@ -214,12 +232,8 @@ pub fn verify_entry(
     if !e.is_intact() && !mutant!("spaces_hash_unchecked") {
         return Err(SpaceRefusal::Chain(ChainRefusal::Corrupt));
     }
-    let key = keys
-        .verify_key(&e.signer, VerifyAt::Time(at))
-        .map_err(key_refusal)?;
-    let signed = v
-        .verify(SigAlg::Ed25519, key.as_bytes(), &e.preimage, &e.sig)
-        .is_ok();
+    let key = signer_key(keys, &e.signer, at)?;
+    let signed = key.verify(v, &e.preimage, &e.sig).is_ok();
     if !signed && !mutant!("spaces_signature_unchecked") {
         return Err(SpaceRefusal::BadSignature);
     }
@@ -228,17 +242,11 @@ pub fn verify_entry(
         if cosigners.contains(&cosig.device) {
             continue;
         }
-        let Ok(cosigner_key) = keys.verify_key(&cosig.device, VerifyAt::Time(at)) else {
+        let Ok(cosigner_key) = signer_key(keys, &cosig.device, at) else {
             continue;
         };
         let holds = mutant!("spaces_cosig_unchecked")
-            || v.verify(
-                SigAlg::Ed25519,
-                cosigner_key.as_bytes(),
-                &e.preimage,
-                &cosig.sig,
-            )
-            .is_ok();
+            || cosigner_key.verify(v, &e.preimage, &cosig.sig).is_ok();
         if holds {
             cosigners.push(cosig.device);
         }

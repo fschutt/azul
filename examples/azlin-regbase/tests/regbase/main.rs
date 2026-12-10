@@ -11,4 +11,5 @@ mod common;
 mod enums;
 mod ids;
 mod proof;
+mod strong;
 mod time;

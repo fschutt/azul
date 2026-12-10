@@ -16,6 +16,7 @@ use azlin_content::pack::{
 };
 use azlin_content::{ChunkId, KChunk, PackClass, PackLen, SealedChunk};
 use azlin_keys::{EntropyError, Epoch, FailingEntropy, SeededEntropy, SpaceId};
+use azul_crypto::hash::blake3_256;
 use pack_common::{
     build, cbor_head, chunk, k_chunk, ref_seal, scaled, seal_key, small_geometry, space, RefParams,
     SplitMix64,
@@ -709,7 +710,7 @@ fn c14_limits_hold_before_allocation() {
         pad_len: 0,
         nonce: [3; 24],
     };
-    let hash = *blake3::hash(&body).as_bytes();
+    let hash = blake3_256(&body);
     let claims: [Vec<u8>; 5] = [
         vec![0x9a, 0x80, 0, 0, 0],
         vec![0x9a, 0xff, 0xff, 0xff, 0xff],

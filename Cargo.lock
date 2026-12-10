@@ -1349,8 +1349,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-seams",
- "blake3",
- "ed25519-dalek 2.2.0",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1360,12 +1358,11 @@ name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
  "azlin-preflate",
- "blake3",
+ "azul-crypto",
  "brotli",
  "crc32fast",
  "flate2",
  "lepton_jpeg",
- "sha2 0.10.9",
  "zeroize",
  "zstd 0.14.3",
 ]
@@ -1376,8 +1373,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-keys",
- "blake3",
- "chacha20poly1305 0.10.1",
+ "azul-crypto",
  "zeroize",
 ]
 
@@ -1441,7 +1437,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-policy",
  "azlin-seams",
- "blake3",
+ "azul-crypto",
  "thiserror 2.0.20",
 ]
 
@@ -1550,7 +1546,6 @@ dependencies = [
  "azlin-links",
  "azlin-seams",
  "base64 0.22.1",
- "blake3",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1572,7 +1567,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-policy",
  "azlin-seams",
- "blake3",
  "subtle",
  "thiserror 2.0.20",
 ]
@@ -1616,6 +1610,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-keys",
  "azlin-seams",
+ "azul-crypto",
  "blake3",
  "ed25519-dalek 2.2.0",
  "subtle",
@@ -1645,8 +1640,7 @@ name = "azlin-seams"
 version = "0.1.0"
 dependencies = [
  "azlin-keys",
- "blake3",
- "ed25519-dalek 2.2.0",
+ "azul-crypto",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -1693,7 +1687,6 @@ version = "0.1.0"
 dependencies = [
  "azlin-chain",
  "azlin-seams",
- "blake3",
  "thiserror 2.0.20",
 ]
 
@@ -1704,9 +1697,8 @@ dependencies = [
  "azlin-chain",
  "azlin-policy",
  "azlin-seams",
+ "azul-crypto",
  "azul-directory",
- "blake3",
- "chacha20poly1305 0.10.1",
  "thiserror 2.0.20",
  "zeroize",
 ]
@@ -12795,7 +12787,8 @@ checksum = "f87165f0995f63a9fbeea62b64d10b4d9d8e78ec6d7d51fb2125fda7bb36788f"
 [[package]]
 name = "rustls-rustcrypto-azul"
 version = "0.1.3"
-source = "git+https://github.com/fschutt/rustls-rustcrypto-azul?rev=47f63ead34c4f5ad88434793b78ee491c818ac16#47f63ead34c4f5ad88434793b78ee491c818ac16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f1cc832027c470e75f4479c52f68c5bbf97b9be2d003eb209df9ec8f33c672d"
 dependencies = [
  "aead 0.6.1",
  "aes-gcm 0.11.1",

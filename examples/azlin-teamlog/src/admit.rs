@@ -691,14 +691,26 @@ fn args(what: &'static str) -> Refusal {
     Refusal::Invalid(Invalid::Args(what))
 }
 
-/// The keys of an op must be of a size the state can hold.
-fn check_keys(keys: &PublicKeys) -> Result<(), Refusal> {
+/// The keys of an op must be of a size the state can hold. A signing bundle of suite 3 has exactly
+/// [`PublicKeys::STRONG_LEN`] bytes and starts with the Ed25519 key `sign`: the key that signs the first
+/// entry of a device is the key the state names for it.
+pub(crate) fn check_keys(keys: &PublicKeys) -> Result<(), Refusal> {
     if keys
         .pq
         .as_ref()
         .is_some_and(|pq| pq.len() > PublicKeys::PQ_MAX_LEN)
     {
         return Err(args("a post-quantum key is too long"));
+    }
+    if let Some(strong) = &keys.strong {
+        if strong.len() != PublicKeys::STRONG_LEN {
+            return Err(args("a signing bundle of suite 3 has the wrong length"));
+        }
+        if strong.get(..32) != Some(&keys.sign[..]) {
+            return Err(args(
+                "a signing bundle of suite 3 does not start with the Ed25519 key",
+            ));
+        }
     }
     Ok(())
 }

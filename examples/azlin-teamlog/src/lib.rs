@@ -113,7 +113,7 @@ pub use ops::{
 };
 pub use proposal::{
     AssertionVerdict, Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX,
-    PREIMAGE_MAX, SIG_MAX_LEN, TEAM_LOG_DOMAIN,
+    PREIMAGE_MAX, TEAM_LOG_DOMAIN,
 };
 pub use replay::replay;
 pub use roles::{MemberKind, Role};
@@ -145,5 +145,7 @@ mod tests {
     mod invite_tests;
     mod matrix_tests;
     mod replay_tests;
+    mod sealed_format_tests;
     mod sealed_tests;
+    mod strong_tests;
 }

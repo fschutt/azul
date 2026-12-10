@@ -89,16 +89,10 @@ fn c10_crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = [
-        "azlin-keys",
-        "blake3",
-        "ed25519-dalek",
-        "zeroize",
-        "thiserror",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let expected: BTreeSet<String> = ["azlin-keys", "azul-crypto", "zeroize", "thiserror"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(dependencies, expected, "the dependencies of the crate");
     for forbidden in [
         "tokio",
@@ -124,6 +118,9 @@ fn c10_crate_hygiene() {
     // azlin-keys is used with its default features off: a verifier crate pulls no getrandom.
     let keys = section_value(&manifest, "[dependencies]", "azlin-keys").expect("azlin-keys line");
     assert!(keys.contains("default-features = false"), "{keys}");
+    let crypto =
+        section_value(&manifest, "[dependencies]", "azul-crypto").expect("azul-crypto line");
+    assert!(crypto.contains("default-features = false"), "{crypto}");
 
     // The features: `os-rng` forwards to azlin-keys, `mutants` is declared by this crate alone
     // (COMMON-W1R R19) and switches nothing else on.
@@ -203,7 +200,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         declared, on_disk,
         "lib.rs declares exactly the files of src/"
     );
-    let expected: BTreeSet<String> = ["bytes", "hash", "mutants", "sim", "verify", "vocab"]
+    let expected: BTreeSet<String> = ["bytes", "hash", "mixed", "mutants", "sim", "verify", "vocab"]
         .iter()
         .map(|s| s.to_string())
         .collect();

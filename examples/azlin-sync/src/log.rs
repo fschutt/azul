@@ -31,8 +31,8 @@ use core::num::NonZeroU64;
 use std::collections::BTreeMap;
 
 use azlin_seams::{
-    hash32, mutant, signing_input, AccountId, ByteCount, DeviceId, Domain, Hash32, SigAlg,
-    SignatureVerifier, SpaceId, Stamp, VerifyError,
+    hash32, max_sig_len, mutant, signing_input, AccountId, ByteCount, DeviceId, Domain, Hash32,
+    SignatureVerifier, SignerKey, SpaceId, Stamp, VerifyError,
 };
 
 use crate::access::SpaceAccess;
@@ -57,13 +57,16 @@ pub const LOG_RECORD_V1: Domain = Domain::new("azlin-log-record-v1");
 /// Caller: `AppendLog::append` (`AppendRefusal::TooLarge`), `AppendLog::resume`.
 pub const RECORD_MAX: ByteCount = ByteCount::kib(64);
 
-/// The largest signature a record may carry (an estimate: Ed25519's is 64 bytes; room is left for a
-/// post-quantum scheme, whose signatures are a few kibibytes).
+/// The largest signature a record may carry: the cap of a chain signature, from the registry of
+/// azul-crypto (`azlin_seams::max_sig_len`, 8 KiB today). A signature of the strongest suite, which
+/// is Ed25519 and ML-DSA-87 together, is 4,765 bytes and fits.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 and section 5.13.
 ///
 /// Caller: `AppendLog::append` (`AppendRefusal::TooLarge`), `AppendLog::resume`.
-pub const SIG_MAX: ByteCount = ByteCount::kib(8);
+pub fn sig_max() -> ByteCount {
+    ByteCount::of_len(max_sig_len())
+}
 
 /// What a stored record costs besides its body and signature: the author, the sequence number and the
 /// stamp of a row (an estimate of the row `logs` keeps). A record is charged to the quota at this
@@ -390,7 +393,7 @@ impl AppendLog {
                 return Err(LogResumeRefusal::NotConsecutive { seq: row.seq });
             }
             if ByteCount::of_len(row.record.body.len()) > RECORD_MAX
-                || ByteCount::of_len(row.record.sig.len()) > SIG_MAX
+                || ByteCount::of_len(row.record.sig.len()) > sig_max()
             {
                 return Err(LogResumeRefusal::TooLarge { seq: row.seq });
             }
@@ -466,7 +469,7 @@ impl AppendLog {
         }
         let body = ByteCount::of_len(r.body.len());
         let sig = ByteCount::of_len(r.sig.len());
-        if (body > RECORD_MAX || sig > SIG_MAX) && !mutant!("sync_log_size_unchecked") {
+        if (body > RECORD_MAX || sig > sig_max()) && !mutant!("sync_log_size_unchecked") {
             return Err(AppendRefusal::TooLarge {
                 size: if body > RECORD_MAX { body } else { sig },
             });
@@ -479,7 +482,11 @@ impl AppendLog {
         };
         if !mutant!("sync_log_signature_unchecked") {
             let preimage = record_preimage(&self.id, r.author, &r.body);
-            if let Err(error) = v.verify(SigAlg::Ed25519, key.as_bytes(), &preimage, &r.sig) {
+            let signer = match who.author_strong_key(r.author) {
+                Some(bundle) => SignerKey::strong(bundle),
+                None => SignerKey::ed25519(*key.as_bytes()),
+            };
+            if let Err(error) = signer.verify(v, &preimage, &r.sig) {
                 return Err(AppendRefusal::BadSignature(error));
             }
         }

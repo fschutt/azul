@@ -108,7 +108,7 @@ fn crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "blake3", "thiserror"]
+    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "thiserror"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -133,12 +133,18 @@ fn crate_hygiene() {
             "{forbidden} is not a dependency of this crate"
         );
     }
-    for section in ["[dev-dependencies]", "[build-dependencies]", "[features]"] {
+    for section in ["[build-dependencies]", "[features]"] {
         assert!(
             section_keys(&manifest, section).is_empty(),
             "{section} is empty"
         );
     }
+    // The one dev-dependency is the oracle of tests/phrase.rs: the key-derivation role of azul-crypto.
+    let dev: BTreeSet<String> = section_keys(&manifest, "[dev-dependencies]")
+        .into_iter()
+        .collect();
+    let expected_dev: BTreeSet<String> = ["azul-crypto".to_string()].into_iter().collect();
+    assert_eq!(dev, expected_dev, "the dev-dependencies of the crate");
     assert!(!root().join("build.rs").exists());
 
     // Package facts.
