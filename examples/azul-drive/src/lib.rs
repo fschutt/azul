@@ -3704,7 +3704,7 @@ pub(crate) extern "C" fn on_job_done(
         } => archive::rescue_progress(s, &drive_id, copied, total),
         Outcome::RescueDone { drive_id, report } => {
             for note in &report.notes {
-                s.warn(azul_appkit::l10n::Text::plain(note.clone()));
+                s.warn(note.text());
             }
             archive::rescue_done(s, &drive_id, report);
         }

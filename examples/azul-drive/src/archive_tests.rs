@@ -17,8 +17,8 @@ use azul_appkit::phrase::{Arg, Phrase};
 
 use crate::archive::{
     decide, flush_due, folder_name_among, keep_due, landed_dir, months_needed, rescue_due,
-    rescue_phrase, run_rescue, stage_of, stage_phrase, target_of, target_of_on, Rescue, Stage,
-    Step, Written, KEEP_EVERY,
+    rescue_phrase, run_rescue, stage_of, stage_phrase, target_of, target_of_on, Rescue, RescueNote,
+    RescueProblem, Stage, Step, Written, KEEP_EVERY,
 };
 
 /// A disk whose free space the test's system cannot tell.
@@ -1139,12 +1139,10 @@ fn x_delta_azdrive_files_33_a_rescue_that_began_without_the_look_at_the_room_say
         &mut |_, _| {},
     );
     assert_eq!((unknown.copied, unknown.total), (1, 1), "{unknown:?}");
-    assert_eq!(unknown.notes.len(), 1, "{unknown:?}");
-    assert!(
-        unknown.notes[0].contains("without the look at its room")
-            && unknown.notes[0].contains("the system did not say"),
-        "{:?}",
-        unknown.notes
+    assert_eq!(
+        unknown.notes,
+        vec![RescueNote::RoomUnknown { room_unknown: String::from("the system did not say") }],
+        "{unknown:?}"
     );
     let known = run_rescue(
         &drive,
@@ -1212,9 +1210,7 @@ fn x_delta_sync4_14_a_state_that_cannot_be_read_now_stops_the_copy_and_is_not_se
     std::fs::remove_dir(&state).unwrap();
     std::fs::write(&state, &record).unwrap();
     assert!(
-        busy.missing
-            .iter()
-            .any(|m| m.contains("cannot be read now")),
+        matches!(busy.problem, Some(RescueProblem::RecordUnreadable(_))),
         "{busy:?}"
     );
     assert_eq!(
@@ -1258,9 +1254,7 @@ fn x_delta_sync8_7_a_landed_record_that_cannot_be_read_now_stops_the_copy_and_st
     drive.put("a.txt", b"the drive's newer a").unwrap();
     let busy = run_rescue(&drive, &folder, NO_PROBE, Some(&state), &mut |_, _| {});
     assert!(
-        busy.missing
-            .iter()
-            .any(|m| m.contains("cannot be read now")),
+        matches!(busy.problem, Some(RescueProblem::RecordUnreadable(_))),
         "{busy:?}"
     );
     assert_eq!(
@@ -1474,7 +1468,7 @@ fn x_delta_sync2_10_a_run_cut_between_two_ledger_writes_loses_one_file_not_every
         "the file that landed before the cut had its version written down: it is copied again"
     );
     assert!(
-        end.notes.iter().all(|note| !note.contains("no record")),
+        end.notes.iter().all(|note| !matches!(note, RescueNote::Unrecorded { .. })),
         "every file was recorded: {:?}",
         end.notes
     );
@@ -1534,7 +1528,7 @@ fn x_delta_sync2_10_files_with_no_record_are_kept_and_said_not_taken_for_the_cop
         again
             .notes
             .iter()
-            .any(|note| note.contains("2 files") && note.contains("no record")),
+            .any(|note| matches!(note, RescueNote::Unrecorded { unrecorded: 2 })),
         "{:?}",
         again.notes
     );

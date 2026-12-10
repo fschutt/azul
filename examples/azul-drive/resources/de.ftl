@@ -1556,6 +1556,14 @@ azdrive-archive-rescue-missing = { $missing ->
        *[other] { $missing } Dateien sind
     } noch nicht nach { $folder } kopiert ({ $names }). AzDrive versucht es beim nächsten Blick wieder.
 azdrive-archive-rescue-no-space = Auf diesem Computer ist zu wenig Platz, um das Laufwerk zu kopieren: { $needed } nötig, { $free } frei. Schaffen Sie Platz oder kopieren Sie es mit „Alles auf diesen Computer kopieren“ an einen anderen Ort.
+azdrive-archive-rescue-why-disk-space = der verfügbare Speicherplatz konnte nicht gelesen werden
+azdrive-archive-rescue-note-room-unknown = der freie Speicherplatz des Datenträgers lässt sich nicht lesen: Das Kopieren beginnt ohne die Prüfung des Platzbedarfs ({ $why })
+azdrive-archive-rescue-note-unrecorded = { $count ->
+        [one] 1 Datei lag
+       *[other] { $count } Dateien lagen
+    } im Ordner, ohne dass ein Eintrag belegt, dass diese Kopie sie geschrieben hat: Die Kopie lässt sie unverändert, und eine Änderung auf dem Laufwerk erreicht sie nicht
+azdrive-archive-rescue-problem-record = AzDrive wollte die Dateien dieses Laufwerks nach { $folder } kopieren, aber der Sicherungseintrag kann jetzt nicht gelesen werden: { $why }; das Kopieren wurde übersprungen. AzDrive versucht es beim nächsten Blick wieder.
+azdrive-archive-rescue-problem-list = AzDrive konnte die Dateien dieses Laufwerks nicht nach { $folder } kopieren: Die Liste des Laufwerks lässt sich nicht lesen ({ $why }). AzDrive versucht es beim nächsten Blick wieder.
 azdrive-archive-open-copy = Kopie öffnen
 azdrive-archive-locked = „{ $drive }“ wurde am { $locked } gesperrt, weil es seit { $paid } unbezahlt blieb: Seine Dateien wurden in eine Offline-Kopie verschoben. Um es zurückzubekommen, weisen Sie nach, dass es Ihnen gehört, und bezahlen Sie die Zeit, in der es für Sie aufbewahrt wurde ({ $months ->
         [one] 1 Monat
