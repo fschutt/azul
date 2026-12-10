@@ -430,3 +430,64 @@ fn the_whole_path_from_two_contacts_to_the_member_key() {
     let typed = StrongCode::parse(&c.to_text()).expect("typed");
     assert_eq!(&**open_with_code(&policy, &wrap, &typed, &code_ctx(), &dir, VerifyAt::Now).expect("opens"), MEMBER_KEY);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The slot as a registry stores it, and the "rotate" flag
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_strong_slot_is_read_and_flagged_for_rotation_only_below_the_floor() {
+    let policy = light_policy();
+    let device = party(1, 1);
+    let wrap = wrapped(&policy, &device, &code(5));
+    let stored = StoredCodeWrap::from_bytes(&policy, &wrap.to_bytes()).expect("reads");
+    assert!(matches!(stored, StoredCodeWrap::Strong(_)));
+    assert_eq!(stored.suite(), 3);
+    assert!(!stored.rotate(&policy));
+    // 64 KiB is far below the memory the default policy asks of a new slot.
+    assert!(stored.rotate(&Policy::strongest()));
+    // A cost outside the caps is flagged too.
+    let mut capped = policy.clone();
+    capped.limits.max_kdf_passes = 0;
+    assert!(stored.rotate(&capped));
+}
+
+#[test]
+fn an_old_slot_is_read_as_suite_1_and_always_flagged_for_rotation() {
+    let policy = light_policy();
+    let device = party(1, 1);
+    let key = SignKeypair::generate(&mut SeededEntropy::from_u64(31)).expect("a key");
+    let old_code = crate::recovery::RecoveryCode::from_secret(Secret::from_bytes([3u8; 16]));
+    let old = crate::recovery::wrap_with_code(
+        &Secret::<32>::from_bytes([9u8; 32]),
+        &old_code,
+        &code_ctx(),
+        crate::recovery::KdfProfile::Test,
+        &device.device,
+        &key,
+        &mut SeededEntropy::from_u64(32),
+    )
+    .expect("an old wrap");
+    let bytes = old.to_cbor().expect("bytes");
+    let stored = StoredCodeWrap::from_bytes(&policy, &bytes).expect("reads");
+    assert!(matches!(stored, StoredCodeWrap::Classic(_)));
+    assert_eq!(stored.suite(), 1);
+    assert!(stored.rotate(&policy));
+    assert!(stored.rotate(&Policy::strongest()));
+}
+
+#[test]
+fn a_slot_that_is_neither_wrap_is_an_error_and_never_a_panic() {
+    let policy = light_policy();
+    let device = party(1, 1);
+    let bytes = wrapped(&policy, &device, &code(5)).to_bytes();
+    assert!(StoredCodeWrap::from_bytes(&policy, b"").is_err());
+    assert!(StoredCodeWrap::from_bytes(&policy, b"not a wrap at all").is_err());
+    assert_eq!(StoredCodeWrap::from_bytes(&policy, b"not a wrap at all"), Err(StrongError::Malformed("code-wrap")));
+    for cut in (0..bytes.len()).step_by(257) {
+        assert!(StoredCodeWrap::from_bytes(&policy, &bytes[..cut]).is_err(), "cut at {cut}");
+    }
+    let mut small = policy.clone();
+    small.limits.max_envelope = 16;
+    assert!(matches!(StoredCodeWrap::from_bytes(&small, &[0u8; 17]), Err(StrongError::Crypto(_))));
+}

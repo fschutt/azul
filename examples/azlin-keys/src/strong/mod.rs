@@ -58,6 +58,7 @@ use crate::space::{check_link_pair, dedup_is_consistent, SpaceKey, CHAIN_MAX};
 
 pub mod hierarchy;
 pub mod recovery;
+pub mod texts;
 
 /// The suite of the strong lane: P-384 and ML-KEM-1024 to seal, Ed25519 and ML-DSA-87 to sign.
 ///
@@ -862,3 +863,7 @@ mod guard_test;
 #[cfg(test)]
 #[path = "recovery_test.rs"]
 mod recovery_test;
+
+#[cfg(test)]
+#[path = "texts_test.rs"]
+mod texts_test;

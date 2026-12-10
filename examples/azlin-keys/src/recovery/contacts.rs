@@ -12,6 +12,10 @@
 //! | `azlin-recover:<64 hex>` | the public half of the one-time key the recovering computer made |
 //! | `azlin-share-reply:<hex>` | a contact's share sealed to the request's key (an algorithm 5 envelope too) |
 //!
+//! These are the OLD forms, read for as long as a file holds one. The strong forms carry the marker
+//! `s3:` after each prefix (`azlin-contact:s3:<hex>` and so on) and are in `strong::texts`; the
+//! readers here refuse them, and `strong::texts::text_kind` tells the two apart.
+//!
 //! Hex is LOWER case only: an upper case digit, a digit that is none, an odd number of digits and a
 //! wrong prefix are refused (a pasted text may carry white space around it and, for the long forms,
 //! line breaks between digits; nothing else). The printed share is read as a person types it: any
@@ -54,8 +58,9 @@ pub const SHARE_PREFIX: &str = "azlin-share:";
 /// Caller: `reply_text`, `reply_from_text`.
 pub const REPLY_PREFIX: &str = "azlin-share-reply:";
 
-/// The longest text any form is read from, in bytes: a sealed share is at most `MAX_ENVELOPE`
-/// bytes of envelope, so 8 KiB of hex, and line breaks may add some.
+/// The longest text any form is read from, in bytes. An old sealed share is at most `MAX_ENVELOPE`
+/// bytes of envelope, so 8 KiB of hex. A strong share is about 6.6 KB, 13.3 K characters. Line
+/// breaks may add some.
 ///
 /// Caller: every parser of this module (everything has a limit).
 pub const MAX_TEXT_LEN: usize = 16 * 1024;
@@ -81,7 +86,7 @@ fn hex_digit_upper(nibble: u8) -> char {
 }
 
 /// `bytes` as lower case hex.
-fn hex_lower(bytes: &[u8]) -> String {
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push(hex_digit(byte >> 4));
@@ -101,7 +106,7 @@ fn nibble(digit: u8) -> Option<u8> {
 
 /// The bytes of lower case hex: nothing (`TextLength`), an odd number of digits (`TextLength`), or
 /// a character that is no lower case hex digit (`TextDigit`) are refused.
-fn hex_bytes(digits: &str) -> Result<Vec<u8>, RecoveryError> {
+pub(crate) fn hex_bytes(digits: &str) -> Result<Vec<u8>, RecoveryError> {
     let bytes = digits.as_bytes();
     if bytes.is_empty() || !bytes.len().is_multiple_of(2) {
         return Err(RecoveryError::TextLength);
@@ -119,7 +124,7 @@ fn hex_bytes(digits: &str) -> Result<Vec<u8>, RecoveryError> {
 
 /// The part of a pasted text after `prefix`, with the white space inside removed: the text is
 /// trimmed, must start with `prefix`, and may not be longer than `MAX_TEXT_LEN`.
-fn body_after(text: &str, prefix: &str) -> Result<String, RecoveryError> {
+pub(crate) fn body_after(text: &str, prefix: &str) -> Result<String, RecoveryError> {
     if text.len() > MAX_TEXT_LEN {
         return Err(RecoveryError::TextTooLong);
     }
