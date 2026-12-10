@@ -91,6 +91,46 @@ pub fn optical_size_for(font_size_px: f32) -> u16 {
     }
 }
 
+/// The optical sizes (CSS px) a screen draws a variable face with an `opsz` axis at, when
+/// [`TextSettings::quantize_optical_size`](crate::settings::TextSettings::quantize_optical_size)
+/// is on. The ladder is dense where text is set (2 to 4 px apart from 8 to 28 px) and wide where
+/// it is large (a heading changes its design slowly with its size). 17 is a step because the
+/// system font of Apple has its text design ("SF Pro Text") at the bottom of its axis (17) and
+/// the type scale of its interface guidelines starts there.
+///
+/// `font-optical-sizing: auto` of CSS Fonts 4 draws the face at the used size in whole CSS px, and
+/// every optical size is another static instance of the face: a window that sets text from 17 px
+/// to 28 px makes up to twelve of them, each about 12 ms of CPU on a desktop and several times
+/// that on a phone. With the steps it makes at most four in that range (17, 20, 24, 28).
+pub static OPTICAL_SIZE_STEPS: [u16; 13] = [8, 10, 12, 14, 17, 20, 24, 28, 36, 48, 72, 96, 144];
+
+/// `optical_size` (CSS px, as [`optical_size_for`] gives it) moved to the nearest of
+/// [`OPTICAL_SIZE_STEPS`]. Halfway between two steps it is the smaller one: 22 px is drawn at 20,
+/// 13 px at 12. A size below the first step is drawn at the first, a size above the last at the
+/// last. `0` (no optical size: `font-optical-sizing: none`, or a request that was never told a
+/// size) stays `0`.
+#[must_use]
+pub fn optical_size_step(optical_size: u16) -> u16 {
+    if optical_size == 0 {
+        return 0;
+    }
+    // The first step that is not below the size; the one before it is the step below.
+    let at = OPTICAL_SIZE_STEPS.partition_point(|&step| step < optical_size);
+    let below = at.checked_sub(1).map(|i| OPTICAL_SIZE_STEPS[i]);
+    let above = OPTICAL_SIZE_STEPS.get(at).copied();
+    match (below, above) {
+        (Some(below), Some(above)) => {
+            if optical_size - below <= above - optical_size {
+                below
+            } else {
+                above
+            }
+        }
+        (Some(only), None) | (None, Some(only)) => only,
+        (None, None) => optical_size,
+    }
+}
+
 /// Font stack that can be either a list of font selectors (resolved via fontconfig)
 /// or a direct `FontRef` (bypasses fontconfig entirely).
 ///
@@ -1414,3 +1454,7 @@ pub(super) mod audit_a8_tests {
         assert_eq!(key(&base), key(&base.clone()), "equal styles hash alike");
     }
 }
+
+#[cfg(test)]
+#[path = "styles_test.rs"]
+mod styles_test;
