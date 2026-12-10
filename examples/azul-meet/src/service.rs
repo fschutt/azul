@@ -41,6 +41,36 @@ pub(crate) struct HttpJob {
     pub(crate) session: u32,
     /// A room's chat request: the room, and what the request is (`on_chat_answer`).
     pub(crate) chat: Option<(String, chatroom::CallKind)>,
+    /// A request whose body is not made yet: the thread that sends it makes it first (a new room
+    /// key, sealed to every member).
+    pub(crate) build: Option<DeferredKey>,
+}
+
+/// A new room key that is sealed and signed on the thread that sends it (CRYPTO-43c). Sealing a
+/// key to 100 members takes a few hundred milliseconds, and the timer that makes the job runs
+/// on the thread that draws the window.
+pub(crate) struct DeferredKey {
+    job: chatroom::KeyJob,
+    signer: crypto::RequestSigner,
+    /// The service's time the request is signed with.
+    ts: u64,
+}
+
+impl DeferredKey {
+    /// The body of the request and its signed headers: the copies sealed, then the request signed
+    /// for that body. `None` when a copy cannot be sealed (the random source failed, a key is
+    /// not valid): nothing is sent, and the room gives the key up after its time.
+    pub(crate) fn finish(&self) -> Option<(Vec<u8>, Vec<(&'static str, String)>)> {
+        let call = match self.job.build() {
+            Ok(call) => call,
+            Err(error) => {
+                eprintln!("[azmeet] a room key could not be sealed: {error}");
+                return None;
+            }
+        };
+        let headers = Vec::from(self.signer.headers(call.method, &call.path, self.ts, &call.body));
+        Some((call.body, headers))
+    }
 }
 
 impl HttpJob {
@@ -53,6 +83,7 @@ impl HttpJob {
             on_result,
             session,
             chat: None,
+            build: None,
         }
     }
 
@@ -76,6 +107,7 @@ impl HttpJob {
             on_result: on_room_opened,
             session: room.session,
             chat: None,
+            build: None,
         }
     }
 
@@ -110,6 +142,7 @@ impl HttpJob {
             on_result: on_announced,
             session: room.session,
             chat: None,
+            build: None,
         }
     }
 
@@ -157,6 +190,31 @@ impl HttpJob {
             on_result: on_left,
             session: room.session,
             chat: None,
+            build: None,
+        }
+    }
+
+    /// A new room key of a room (`chatroom::KeyJob`): its copies are sealed, and the request
+    /// signed, by the thread that sends it.
+    pub(crate) fn chat_key(
+        chat: &chatroom::ChatRoom,
+        me: &crypto::Identity,
+        job: chatroom::KeyJob,
+        now_ms: u64,
+    ) -> Self {
+        HttpJob {
+            verb: Verb::Post,
+            url: format!("{}{}", chat.server, job.path),
+            body: Vec::new(),
+            headers: Vec::new(),
+            on_result: on_chat_answer,
+            session: 0,
+            chat: Some((chat.room.clone(), job.what.clone())),
+            build: Some(DeferredKey {
+                job,
+                signer: me.request_signer(),
+                ts: chat.server_now(now_ms),
+            }),
         }
     }
 
@@ -181,6 +239,7 @@ impl HttpJob {
             on_result: on_chat_answer,
             session: 0,
             chat: Some((chat.room.clone(), call.what)),
+            build: None,
         }
     }
 }
@@ -216,19 +275,24 @@ pub(crate) fn reply_chat(mut data: RefAny) -> Option<(RefAny, String, chatroom::
 /// which the UI thread delivers to `on_result` on its next pump (the 15 ms link timer).
 pub(crate) extern "C" fn http_thread(mut init: RefAny, _sender: ThreadSender, _receiver: ThreadReceiver) {
     let Some((verb, url, body, headers, on_result, reply)) =
-        init.downcast_ref::<HttpThreadInit>().map(|i| {
-            (
+        init.downcast_ref::<HttpThreadInit>().and_then(|i| {
+            // A body not made yet is made here, on this thread, before the request goes out.
+            let (body, headers) = match i.job.build.as_ref() {
+                Some(deferred) => deferred.finish()?,
+                None => (i.job.body.clone(), i.job.headers.clone()),
+            };
+            Some((
                 i.job.verb,
                 i.job.url.clone(),
-                i.job.body.clone(),
-                i.job.headers.clone(),
+                body,
+                headers,
                 i.job.on_result,
                 Reply {
                     app: i.app.clone(),
                     session: i.job.session,
                     chat: i.job.chat.clone(),
                 },
-            )
+            ))
         })
     else {
         return;
@@ -899,3 +963,7 @@ pub(crate) extern "C" fn on_waiting_peers(data: RefAny, _info: CallbackInfo, res
         _ => Update::DoNothing,
     }
 }
+
+#[cfg(test)]
+#[path = "service_key_test.rs"]
+mod service_key_test;

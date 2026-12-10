@@ -12,11 +12,14 @@
 //! dishonest one.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use azul_appkit::phrase::{Phrase, Text};
+
+use zeroize::Zeroizing;
 
 use crate::crypto::{self, Identity, Invite, RoomKey};
 #[cfg(test)]
@@ -222,6 +225,137 @@ pub enum CallKind {
     /// Letting this device in.
     Admit(String),
     Leave,
+}
+
+/// One member a new room key is sealed to: the keys of its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyRecipient {
+    pub device: String,
+    /// The KEM bundle (base64) of a member of version 2; empty for one of version 1.
+    pub kem: String,
+    /// The X25519 key (hex) of a member of version 1; empty for one of version 2.
+    pub dh: String,
+}
+
+/// A new room key whose copies are not sealed yet (CRYPTO-43c). Sealing one copy to a member
+/// of suite 3 takes a few milliseconds (P-384 and ML-KEM-1024), so a room of 100 members takes
+/// a few hundred. The room makes this job on the caller's thread: it draws the key, takes what
+/// it needs of the members, signs the key's record and notes the key as the one in flight. The
+/// job holds no reference into the room. [`KeyJob::build`] seals the copies and makes the
+/// request, on any thread.
+#[derive(Clone)]
+pub struct KeyJob {
+    room: String,
+    key: RoomKey,
+    epoch: u64,
+    sender: String,
+    recipients: Vec<KeyRecipient>,
+    invite_secret: Zeroizing<String>,
+    v2: bool,
+    /// The signature of the key's record, made when the job was.
+    sig: String,
+    /// What the request is: `POST` of the keys of the room.
+    pub path: String,
+    pub what: CallKind,
+}
+
+impl fmt::Debug for KeyJob {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "KeyJob({} {}, {} members)", self.room, self.key.id(), self.recipients.len())
+    }
+}
+
+impl KeyJob {
+    /// A new room key for `recipients` (sorted by device id, as the room lists its members), in
+    /// room `room` at `epoch`, made by the device `me`, which holds the link with `invite_secret`.
+    /// `path` is where the request goes. This draws the key and signs the record of the key. It
+    /// does not seal a copy: that is [`KeyJob::build`].
+    ///
+    /// # Errors
+    ///
+    /// The random source failed.
+    pub fn new(
+        room: &str,
+        me: &Identity,
+        invite_secret: &str,
+        epoch: u64,
+        recipients: Vec<KeyRecipient>,
+        path: String,
+    ) -> Result<KeyJob, crypto::CryptoError> {
+        let key = RoomKey::generate()?;
+        let members: Vec<String> = recipients.iter().map(|to| to.device.clone()).collect();
+        let v2 = me.is_v2();
+        let sig = if v2 {
+            me.sign_text(&strong::key_input(room, key.id(), epoch, &members))
+        } else {
+            me.sign(&crypto::key_input(room, key.id(), epoch, &members))
+        };
+        let what = CallKind::PostKey(key.id().to_string());
+        Ok(KeyJob {
+            room: room.to_string(),
+            key,
+            epoch,
+            sender: me.device().to_string(),
+            recipients,
+            invite_secret: Zeroizing::new(invite_secret.to_string()),
+            v2,
+            sig,
+            path,
+            what,
+        })
+    }
+
+    /// How many members the key is sealed to.
+    #[must_use]
+    pub fn members(&self) -> usize {
+        self.recipients.len()
+    }
+
+    /// Seals the key and the invite secret to every member, one copy each, and makes the request.
+    /// This is the slow part of a new key: call it off the thread that draws the window.
+    ///
+    /// # Errors
+    ///
+    /// The random source failed, or a member's key is not valid.
+    pub fn build(&self) -> Result<Call, crypto::CryptoError> {
+        let mut envelopes = Vec::with_capacity(self.recipients.len());
+        for to in &self.recipients {
+            let sealed = if self.v2 {
+                crypto::seal_key_v2(&self.room, &self.key, self.epoch, &self.sender, &to.device, &to.kem, &self.invite_secret)
+            } else {
+                crypto::seal_key(&self.room, &self.key, self.epoch, &self.sender, &to.device, &to.dh, &self.invite_secret)
+            }?;
+            envelopes.push(json!({ "recipient": to.device, "sealed": sealed }));
+        }
+        let members: Vec<&str> = self.recipients.iter().map(|to| to.device.as_str()).collect();
+        let body = json!({
+            "key_id": self.key.id(),
+            "epoch": self.epoch,
+            "members": members,
+            "sig": self.sig,
+            "envelopes": envelopes,
+        });
+        Ok(Call::signed("POST", self.path.clone(), &body, self.what.clone()))
+    }
+}
+
+/// What a room has to send next: a request that is ready, or a new key that still has to be
+/// sealed ([`ChatRoom::next_work`]).
+#[derive(Debug)]
+pub enum Work {
+    Call(Call),
+    Key(KeyJob),
+}
+
+impl Work {
+    /// What the request is for.
+    #[must_use]
+    pub fn what(&self) -> &CallKind {
+        match self {
+            Work::Call(call) => &call.what,
+            Work::Key(job) => &job.what,
+        }
+    }
 }
 
 /// A room key made here or taken in.
@@ -1119,8 +1253,23 @@ impl ChatRoom {
     // ---- the requests ----
 
     /// The next request to send, if any: one at a time; a sync when the last one is
-    /// `sync_every_ms` old. `now_ms` is this device's clock.
+    /// `sync_every_ms` old. `now_ms` is this device's clock. A new room key is sealed here, on
+    /// the caller's thread: an app that draws a window uses [`ChatRoom::next_work`] instead.
     pub fn next_call(&mut self, me: &Identity, now_ms: u64, sync_every_ms: u64) -> Option<Call> {
+        match self.next_work(me, now_ms, sync_every_ms, false)? {
+            Work::Call(call) => Some(call),
+            // Asked not to defer, the room seals the key itself and gives a call: this arm only
+            // keeps the match whole.
+            Work::Key(job) => job.build().ok(),
+        }
+    }
+
+    /// The next request to send, like [`ChatRoom::next_call`]. With `defer` a new room key is
+    /// returned as a [`KeyJob`] whose copies are not sealed yet (CRYPTO-43c): the caller runs
+    /// [`KeyJob::build`] on another thread and sends the request it makes. The room is in the same
+    /// state as after `next_call`: the key is the one in flight, so no other request goes out
+    /// until the answer comes or the request is given up on.
+    pub fn next_work(&mut self, me: &Identity, now_ms: u64, sync_every_ms: u64, defer: bool) -> Option<Work> {
         if let Some(at) = self.in_flight.as_ref().map(|(_, at)| *at) {
             if now_ms.saturating_sub(at) < STUCK_MS {
                 return None;
@@ -1133,30 +1282,30 @@ impl ChatRoom {
         if now_ms < self.retry_at {
             return None;
         }
-        let call = match self.state {
+        let work = match self.state {
             Membership::Closed | Membership::Left => None,
-            Membership::Leaving => Some(self.leave_call(me)),
-            Membership::Joining => self.join_call(me, now_ms),
+            Membership::Leaving => Some(Work::Call(self.leave_call(me))),
+            Membership::Joining => self.join_call(me, now_ms).map(Work::Call),
             Membership::Outside | Membership::Knocking => {
-                self.sync_if_due(me, now_ms, sync_every_ms)
+                self.sync_if_due(me, now_ms, sync_every_ms).map(Work::Call)
             }
-            Membership::Member => self.member_call(me, now_ms, sync_every_ms),
+            Membership::Member => self.member_call(me, now_ms, sync_every_ms, defer),
         }?;
-        self.in_flight = Some((call.what.clone(), now_ms));
-        Some(call)
+        self.in_flight = Some((work.what().clone(), now_ms));
+        Some(work)
     }
 
     fn path(&self, tail: &str) -> String {
         format!("/rooms/{}/{tail}", self.room)
     }
 
-    fn member_call(&mut self, me: &Identity, now_ms: u64, every: u64) -> Option<Call> {
+    fn member_call(&mut self, me: &Identity, now_ms: u64, every: u64, defer: bool) -> Option<Work> {
         if self.rejoin {
-            return self.join_call(me, now_ms);
+            return self.join_call(me, now_ms).map(Work::Call);
         }
         while let Some(device) = self.admit_queue.front().cloned() {
             if let Some(call) = self.admit_call(me, &device) {
-                return Some(call);
+                return Some(Work::Call(call));
             }
             self.admit_queue.pop_front();
         }
@@ -1173,23 +1322,23 @@ impl ChatRoom {
                 .members_read_at
                 .is_some_and(|at| now_ms.saturating_sub(at) < FRESH_MEMBERS_MS);
             if fresh && self.members.contains_key(me.device()) {
-                if let Some(call) = self.key_call(me) {
-                    return Some(call);
+                if let Some(work) = self.key_call(me, defer) {
+                    return Some(work);
                 }
             } else if self
                 .last_sync
                 .is_none_or(|at| now_ms.saturating_sub(at) >= 1000)
             {
                 // A key is sealed to the members as the Worker lists them now: read them first.
-                return Some(self.sync_call(me));
+                return Some(Work::Call(self.sync_call(me)));
             }
         }
         if !self.outbox.is_empty() {
             if let Some(call) = self.message_call(me) {
-                return Some(call);
+                return Some(Work::Call(call));
             }
         }
-        self.sync_if_due(me, now_ms, every)
+        self.sync_if_due(me, now_ms, every).map(Work::Call)
     }
 
     fn sync_if_due(&self, me: &Identity, now_ms: u64, every: u64) -> Option<Call> {
@@ -1320,7 +1469,7 @@ impl ChatRoom {
 
     /// A new room key sealed to every member as listed now (the rotation rule), with the invite
     /// secret in each copy. Only a member that holds the link makes one.
-    fn key_call(&mut self, me: &Identity) -> Option<Call> {
+    fn key_call(&mut self, me: &Identity, defer: bool) -> Option<Work> {
         let invite = self.invite.as_ref()?;
         if self.key_blocked {
             return None;
@@ -1350,45 +1499,38 @@ impl ChatRoom {
             );
             return None;
         }
-        let key = RoomKey::generate().ok()?;
         let epoch = self.max_epoch + 1;
-        let v2 = me.is_v2();
-        let mut envelopes = Vec::with_capacity(members.len());
-        for device in &members {
-            let member = &self.members[device];
-            let sealed = if v2 {
-                crypto::seal_key_v2(&self.room, &key, epoch, me.device(), device, &member.kem, invite.secret())
-            } else {
-                crypto::seal_key(&self.room, &key, epoch, me.device(), device, &member.dh, invite.secret())
-            }
-            .ok()?;
-            envelopes.push(json!({ "recipient": device, "sealed": sealed }));
-        }
-        let sig = if v2 {
-            me.sign_text(&strong::key_input(&self.room, key.id(), epoch, &members))
-        } else {
-            me.sign(&crypto::key_input(&self.room, key.id(), epoch, &members))
+        let recipients: Vec<KeyRecipient> = members
+            .iter()
+            .map(|device| {
+                let member = &self.members[device];
+                KeyRecipient {
+                    device: device.clone(),
+                    kem: member.kem.clone(),
+                    dh: member.dh.clone(),
+                }
+            })
+            .collect();
+        let job = KeyJob::new(&self.room, me, invite.secret(), epoch, recipients, self.path("keys")).ok()?;
+        let held = HeldKey {
+            key: job.key.clone(),
+            epoch,
+            sender: me.device().to_string(),
+            members: members.iter().cloned().collect(),
         };
-        let body = json!({
-            "key_id": key.id(),
-            "epoch": epoch,
-            "members": members,
-            "sig": sig,
-            "envelopes": envelopes,
-        });
-        let what = CallKind::PostKey(key.id().to_string());
-        let call = Call::signed("POST", self.path("keys"), &body, what);
+        if defer {
+            // The copies are sealed by whoever runs the job. Until the answer the room holds the
+            // key as the one in flight, as it does when it seals the copies itself.
+            self.pending_key = Some(held);
+            return Some(Work::Key(job));
+        }
+        let call = job.build().ok()?;
         let Some(call) = self.within_limit(call, self.limits.key_body_bytes) else {
             self.key_blocked = true;
             return None;
         };
-        self.pending_key = Some(HeldKey {
-            key,
-            epoch,
-            sender: me.device().to_string(),
-            members: members.iter().cloned().collect(),
-        });
-        Some(call)
+        self.pending_key = Some(held);
+        Some(Work::Call(call))
     }
 
     /// `out` sealed with `key` and signed, as the Worker and the peers get it.
@@ -2248,6 +2390,10 @@ fn refused(status: u16, code: &str) -> Text {
 #[cfg(test)]
 #[path = "chatroom_sample_test.rs"]
 mod chatroom_sample_test;
+
+#[cfg(test)]
+#[path = "chatroom_key_job_test.rs"]
+mod chatroom_key_job_test;
 
 #[cfg(test)]
 #[path = "chatroom_v2_test.rs"]
