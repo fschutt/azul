@@ -1480,6 +1480,43 @@ jobs:
           cargo test -p azul-storage-sdk --no-fail-fast 2>&1 | tee azul-storage-sdk-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-storage-sdk-tests.txt
 
+      - name: Run azul-chat-core tests
+        # It takes azul-room-core, which links against the libazul of this job (see the room-core step).
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: |
+          set -o pipefail
+          # The model of AzChat without azul types: the limits, the log of a conversation, the spaces, the sealed store and its backup.
+          cargo test -p azul-chat-core --no-fail-fast 2>&1 | tee azul-chat-core-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-chat-core-tests.txt
+
+      - name: Run AzChat tests
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: |
+          set -o pipefail
+          cargo test -p AzChat --no-fail-fast 2>&1 | tee azul-chat-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-chat-tests.txt
+
+      - name: Run azul-appkit-config tests
+        run: |
+          set -o pipefail
+          # The lean config of the apps. Three builds, each alone: the shipped one, the one with `test-hooks` (the anchors come from
+          # files and switches; the shipped branch's tests are cfg'd out of it) and the one with `trust` (the PEM roots).
+          cargo test -p azul-appkit-config --no-fail-fast 2>&1 | tee azul-appkit-config-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-appkit-config-tests.txt
+          cargo test -p azul-appkit-config --features test-hooks --no-fail-fast 2>&1 | tee azul-appkit-config-test-hooks-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-appkit-config-test-hooks-tests.txt
+          cargo test -p azul-appkit-config --features trust --no-fail-fast 2>&1 | tee azul-appkit-config-trust-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-appkit-config-trust-tests.txt
+
+      - name: Run azul-storage-azul tests
+        run: |
+          set -o pipefail
+          # Its tests are those of the in-memory keyring. That build links no libazul (the adapters are the default feature).
+          cargo test -p azul-storage-azul --no-default-features --features memory-keyring --no-fail-fast 2>&1 | tee azul-storage-azul-tests.txt
+          ./scripts/zero_test_guard.sh --strict azul-storage-azul-tests.txt
+
       - name: Run azul-workspace-core tests
         run: |
           set -o pipefail
