@@ -36,7 +36,7 @@ sys.path.insert(0, os.path.join(REPO, "scripts", "refci"))
 APPS = [
     "AzBuilder", "AzCalculator", "AzCalendar", "AzContacts", "AzDashboard", "AzDrive",
     "AzMail", "AzMaps", "AzMeet", "AzNotes", "AzPaint", "AzPhoto", "AzReview", "AzSetup",
-    "AzSheets", "AzShells", "AzShow", "AzTasks", "AzWriter",
+    "AzSheets", "AzShow", "AzTasks", "AzWriter",
     # with a <video>: kept short (house rules)
     "AzVideoCut", "AzWidgets",
 ]

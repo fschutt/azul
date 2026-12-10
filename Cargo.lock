@@ -386,14 +386,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "AzShells"
-version = "0.1.0"
-dependencies = [
- "azul-appkit",
- "azul-dll",
-]
-
-[[package]]
 name = "AzShow"
 version = "0.1.0"
 dependencies = [

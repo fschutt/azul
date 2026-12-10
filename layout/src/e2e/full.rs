@@ -27008,7 +27008,7 @@ pub fn take_debug_request_wake() -> bool {
 /// tweens (the CSS transitions), a scrolled box eases and its bar fades. The
 /// frame is not stale - the display list is current - it is in motion, and
 /// read as a still it shows "two layouts at once" (SMALL6, 2026-10-03:
-/// `AzShells`' S4 after a picker click carried 26 sliding nodes for ~300 ms).
+/// an app's S4 shell after a picker click carried 26 sliding nodes for ~300 ms).
 #[cfg(feature = "std")]
 #[must_use]
 pub fn window_still_moving(layout_window: &azul_layout::window::LayoutWindow) -> Option<String> {
