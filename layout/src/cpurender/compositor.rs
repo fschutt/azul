@@ -5433,6 +5433,262 @@ fn diff_bailed<T>(values: FrameValues<'_>, reason: &str) -> Option<T> {
     None
 }
 
+/// What one item of a changed window is, once the window of the other list was matched against it
+/// ([`match_the_window`]).
+#[derive(Debug, Clone, PartialEq)]
+enum WindowItem {
+    /// Painted the same way in the other list, in the same place and the same context: no pixel
+    /// of it changed.
+    Matched,
+    /// No partner: damaged by what it paints.
+    Own,
+    /// A flat fill whose partner in the other window has the same colour: damaged by these
+    /// pieces only, what one of the two covers and the other does not (window coordinates).
+    Pieces(Vec<LogicalRect>),
+}
+
+/// The longest changed window ([`match_the_window`]) that is matched item by item.
+const MATCHED_WINDOW_LIMIT: usize = 50_000;
+
+/// How far ahead in the other window an item looks for its partner.
+const MATCH_LOOKAHEAD: usize = 256;
+
+/// How far ahead in the other window a flat fill looks for a fill of its colour.
+const FILL_LOOKAHEAD: usize = 16;
+
+/// Match the items of the changed windows of two lists, old and new, one to one and in order.
+///
+/// The damage of a window used to be every item in it, both lists: a form that grew one field
+/// damaged all its fields, a window that shrank damaged the whole of what it still shows. A pair
+/// of items that are visually equal and are drawn in the same context (the same clips, scroll
+/// frames, stacking contexts and reference frames, whose matrices are the same in both frames)
+/// paints the same pixels in both lists. Pairs in one order in both lists compose in one order, so
+/// a pixel that no unmatched item covers is the same in both frames. What is left unmatched is
+/// damaged as before.
+///
+/// Two unmatched flat fills of one colour between the same two pairs lie in the same place in the
+/// order: only what one of them covers and the other does not changes (the page behind a window
+/// that shrank is such a pair).
+///
+/// `None` (no matching, the whole window is damaged) when a window is too long, or a list holds a
+/// filter, which reads the pixels around the items under it.
+fn match_the_window(
+    old: &DisplayList,
+    new: &DisplayList,
+    prefix: usize,
+    suffix: usize,
+    values: FrameValues<'_>,
+) -> Option<(Vec<WindowItem>, Vec<WindowItem>)> {
+    use crate::solver3::display_list::scope_of;
+    use std::hash::{Hash, Hasher};
+
+    let (o, n) = (&old.items, &new.items);
+    let (wo, wn) = (o.len() - suffix - prefix, n.len() - suffix - prefix);
+    if wo.max(wn) > MATCHED_WINDOW_LIMIT {
+        return None;
+    }
+    let reads_around = |items: &[DisplayListItem]| {
+        items.iter().any(|item| {
+            matches!(
+                item,
+                DisplayListItem::PushFilter { .. } | DisplayListItem::PushBackdropFilter { .. }
+            )
+        })
+    };
+    if reads_around(o) || reads_around(n) {
+        return None;
+    }
+    // A frame whose matrix is not the same in both frames paints what is inside it in another
+    // place in each.
+    let moved_frame = |item: &DisplayListItem| match item {
+        DisplayListItem::PushReferenceFrame { transform_key, initial_transform, .. } => {
+            values.old_matrix(transform_key.id, *initial_transform)
+                != values.new_matrix(transform_key.id, *initial_transform)
+        }
+        _ => false,
+    };
+
+    // The contexts: a tree whose nodes are the pushes (of the old list; those of the new list that
+    // are visually equal to one of them share its node), and whose path to the root is what is
+    // open around an item. `children[node]` = (index of the old push, the child's node, claimed).
+    let mut children: Vec<Vec<(usize, u32, bool)>> = vec![Vec::new()];
+    // The open pushes: (node, a frame whose matrix moved).
+    let mut open: Vec<(u32, bool)> = vec![(0, false)];
+    let mut moved_open = 0_usize;
+    for (at, item) in o[..prefix].iter().enumerate() {
+        match scope_of(item) {
+            Some((_, true)) => {
+                let node = children.len() as u32;
+                children.push(Vec::new());
+                let parent = open.last().map_or(0, |top| top.0);
+                children[parent as usize].push((at, node, true));
+                let moved = moved_frame(item);
+                moved_open += usize::from(moved);
+                open.push((node, moved));
+            }
+            Some((_, false)) => {
+                if open.len() > 1 {
+                    if let Some((_, true)) = open.pop() {
+                        moved_open -= 1;
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    // Per item of a window: its context node (None for an item that is not matched: a push or a
+    // pop, one that is not drawn from its own values, one inside a frame that moved) and a
+    // signature that two equal items share.
+    let mut walk = |items: &[DisplayListItem],
+                    window: core::ops::Range<usize>,
+                    is_old: bool,
+                    mut open: Vec<(u32, bool)>,
+                    mut moved_open: usize|
+     -> Vec<(Option<u32>, u64)> {
+        let mut out = Vec::with_capacity(window.len());
+        for at in window {
+            let item = &items[at];
+            let mut context = None;
+            match scope_of(item) {
+                Some((_, true)) => {
+                    let parent = open.last().map_or(0, |top| top.0);
+                    let moved = moved_frame(item);
+                    let shared = if is_old {
+                        None
+                    } else {
+                        children[parent as usize]
+                            .iter()
+                            .position(|&(old_at, _, claimed)| {
+                                !claimed
+                                    && o[old_at].is_visually_equal(item)
+                                    && moved_frame(&o[old_at]) == moved
+                            })
+                    };
+                    let node = if let Some(k) = shared {
+                        children[parent as usize][k].2 = true;
+                        children[parent as usize][k].1
+                    } else {
+                        let node = children.len() as u32;
+                        children.push(Vec::new());
+                        if is_old {
+                            children[parent as usize].push((at, node, false));
+                        }
+                        node
+                    };
+                    moved_open += usize::from(moved);
+                    open.push((node, moved));
+                }
+                Some((_, false)) => {
+                    if open.len() > 1 {
+                        if let Some((_, true)) = open.pop() {
+                            moved_open -= 1;
+                        }
+                    }
+                }
+                None => {
+                    let drawn_from_itself = !matches!(
+                        item,
+                        DisplayListItem::VirtualView { .. }
+                            | DisplayListItem::VirtualViewPlaceholder { .. }
+                            | DisplayListItem::WebView { .. }
+                            | DisplayListItem::HitTestArea { .. }
+                            | DisplayListItem::TextLayout { .. }
+                    );
+                    if drawn_from_itself && moved_open == 0 {
+                        context = open.last().map(|top| top.0);
+                    }
+                }
+            }
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            core::mem::discriminant(item).hash(&mut hasher);
+            if let Some(b) = item.bounds() {
+                for v in [b.origin.x, b.origin.y, b.size.width, b.size.height] {
+                    v.to_bits().hash(&mut hasher);
+                }
+            }
+            out.push((context, hasher.finish()));
+        }
+        out
+    };
+    let old_keys = walk(o, prefix..o.len() - suffix, true, open.clone(), moved_open);
+    let new_keys = walk(n, prefix..n.len() - suffix, false, open, moved_open);
+
+    // One to one and in order: each old item takes the next equal one of the new window within
+    // reach (greedy, so that what is skipped over is damaged and nothing is paired twice).
+    let mut partner: Vec<Option<usize>> = vec![None; wo];
+    let mut taken = vec![false; wn];
+    let mut cursor = 0;
+    for (i, (context, sig)) in old_keys.iter().enumerate() {
+        let Some(context) = context else { continue };
+        let end = (cursor + MATCH_LOOKAHEAD).min(wn);
+        for j in cursor..end {
+            if new_keys[j].0 == Some(*context)
+                && new_keys[j].1 == *sig
+                && o[prefix + i].is_visually_equal(&n[prefix + j])
+            {
+                partner[i] = Some(j);
+                taken[j] = true;
+                cursor = j + 1;
+                break;
+            }
+        }
+    }
+
+    // The flat fills left over between two matched pairs.
+    let mut old_items: Vec<WindowItem> = (0..wo)
+        .map(|i| if partner[i].is_some() { WindowItem::Matched } else { WindowItem::Own })
+        .collect();
+    let mut new_items: Vec<WindowItem> = (0..wn)
+        .map(|j| if taken[j] { WindowItem::Matched } else { WindowItem::Own })
+        .collect();
+    let square_fill = |item: &DisplayListItem| match item {
+        DisplayListItem::Rect { bounds, color, border_radius } if border_radius.is_zero() => {
+            Some((bounds.0, *color))
+        }
+        _ => None,
+    };
+    let (mut after_old, mut after_new) = (0, 0);
+    let boundaries = partner
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| p.map(|j| (i, j)))
+        .chain(core::iter::once((wo, wn)));
+    for (i_end, j_end) in boundaries {
+        let mut from = after_new;
+        for i in after_old..i_end {
+            let (Some(context), Some((ob, oc))) = (old_keys[i].0, square_fill(&o[prefix + i])) else {
+                continue;
+            };
+            let end = (from + FILL_LOOKAHEAD).min(j_end);
+            for j in from..end {
+                let (Some(nb_ctx), Some((nb, nc))) = (new_keys[j].0, square_fill(&n[prefix + j])) else {
+                    continue;
+                };
+                if new_items[j] != WindowItem::Own || nb_ctx != context || nc != oc {
+                    continue;
+                }
+                let mut pieces = rect_minus(ob, nb);
+                pieces.extend(rect_minus(nb, ob));
+                old_items[i] = WindowItem::Pieces(pieces);
+                new_items[j] = WindowItem::Matched;
+                from = j + 1;
+                break;
+            }
+        }
+        after_old = i_end + 1;
+        after_new = j_end + 1;
+    }
+    if values.switches.blit_debug {
+        let matched = partner.iter().filter(|p| p.is_some()).count();
+        let paired = old_items.iter().filter(|i| matches!(i, WindowItem::Pieces(_))).count();
+        eprintln!(
+            "[dldiff] window old {wo} new {wn}: {matched} matched, {paired} fills paired"
+        );
+    }
+    Some((old_items, new_items))
+}
+
 /// [`compute_display_list_damage`] + the translate hint. Returns
 /// `(damage, moved_union)`; `moved_union` is `None` when nothing matched
 /// the hint (caller falls back to plain damage).
@@ -5543,6 +5799,14 @@ fn windowed_structural_damage(
         return diff_bailed(values, "a text shadow inside the changed window");
     }
 
+    // What of the windows is the same in both lists, in the same context, is not damaged.
+    let refine = values.switches.dl_diff_refine;
+    let matched = if refine { match_the_window(old, new, prefix, suffix, values) } else { None };
+    let (old_handling, new_handling) = match &matched {
+        Some((a, b)) => (Some(a.as_slice()), Some(b.as_slice())),
+        None => (None, None),
+    };
+
     // PER-ITEM rects for the middle window of one list, tracking Push/Pop
     // inside it. This used to union the whole window into ONE rect per side —
     // sound, but as coarse as the window: an Enter in a TextArea unioned the
@@ -5552,7 +5816,6 @@ fn windowed_structural_damage(
     // or after, lies in its own item's rect, and every pixel BETWEEN window
     // items belongs to visually-equal prefix/suffix items, which by
     // definition did not change.
-    let refine = values.switches.dl_diff_refine;
     let mut damage: Vec<LogicalRect> = Vec::new();
     let mut skipped_nonpainting = false;
     // A window item under a perspective transform: no rect covers its image.
@@ -5563,6 +5826,7 @@ fn windowed_structural_damage(
     let built_only: HashMap<usize, azul_core::transform::ComputedTransform3D> = HashMap::new();
     let mut collect_window = |list: &DisplayList,
                               window: core::ops::Range<usize>,
+                              handling: Option<&[WindowItem]>,
                               offsets: &ScrollOffsetMap,
                               frames: &FrameStack,
                               live_values: Option<&HashMap<usize, azul_core::transform::ComputedTransform3D>>,
@@ -5570,6 +5834,7 @@ fn windowed_structural_damage(
         usize,
         azul_core::transform::ComputedTransform3D,
     ) -> azul_core::transform::ComputedTransform3D| {
+        let first = window.start;
         let all = &list.items;
         let index = list.frame_index();
         let mut stack = stack.clone();
@@ -5606,6 +5871,35 @@ fn windowed_structural_damage(
                         stack.pop();
                     }
                 _ => {}
+            }
+            // An item the other list has the same of, where it is: nothing of it changed. A flat
+            // fill that only changed its size is damaged by what the two sizes do not share.
+            if let Some(handling) = handling {
+                match &handling[at - first] {
+                    WindowItem::Matched => {
+                        skipped_nonpainting = true;
+                        continue;
+                    }
+                    WindowItem::Pieces(pieces) => {
+                        let (ox, oy) = *stack.last().unwrap_or(&(0.0, 0.0));
+                        for piece in pieces {
+                            let visual = LogicalRect {
+                                origin: LogicalPosition {
+                                    x: piece.origin.x - ox,
+                                    y: piece.origin.y - oy,
+                                },
+                                size: piece.size,
+                            };
+                            match frames.map(visual) {
+                                Some(painted) => damage.push(painted),
+                                None => unmappable = true,
+                            }
+                        }
+                        skipped_nonpainting = true;
+                        continue;
+                    }
+                    WindowItem::Own => {}
+                }
             }
             // Items that never RASTERIZE never produce paint damage — the
             // same rule as the paired path's refinement: hit testing and
@@ -5693,6 +5987,7 @@ fn windowed_structural_damage(
     collect_window(
         old,
         prefix..o.len() - suffix,
+        old_handling,
         old_offsets,
         &frames_old,
         values.old,
@@ -5701,6 +5996,7 @@ fn windowed_structural_damage(
     collect_window(
         new,
         prefix..n.len() - suffix,
+        new_handling,
         new_offsets,
         &frames_new,
         values.new,

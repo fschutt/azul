@@ -448,3 +448,164 @@ mod a_window_that_resized {
         assert_eq!(small.len(), 1, "{small:?}");
     }
 }
+
+// ============================== the changed window, matched item by item ==============
+
+mod a_changed_window_matched_item_by_item {
+    use azul_css::props::basic::color::ColorU;
+
+    use super::*;
+    use crate::solver3::display_list::{BorderRadius, DisplayList, DisplayListItem, WindowLogicalRect};
+
+    const RED: ColorU = ColorU { r: 255, g: 0, b: 0, a: 255 };
+    const GREEN: ColorU = ColorU { r: 0, g: 160, b: 0, a: 255 };
+    const BLUE: ColorU = ColorU { r: 0, g: 0, b: 255, a: 255 };
+    const WHITE: ColorU = ColorU { r: 255, g: 255, b: 255, a: 255 };
+    const GREY: ColorU = ColorU { r: 128, g: 128, b: 128, a: 255 };
+
+    fn fill(r: LogicalRect, color: ColorU) -> DisplayListItem {
+        DisplayListItem::Rect {
+            bounds: WindowLogicalRect(r),
+            color,
+            border_radius: BorderRadius::default(),
+        }
+    }
+
+    fn list(items: Vec<DisplayListItem>) -> DisplayList {
+        DisplayList { items, ..Default::default() }
+    }
+
+    fn damage_of(old: &DisplayList, new: &DisplayList, frame: Option<LogicalSize>) -> Vec<LogicalRect> {
+        let at_rest = ScrollOffsetMap::new();
+        let values = FrameValues { frame, ..FrameValues::default() };
+        compute_display_list_damage_live(old, new, &at_rest, &at_rest, None, values)
+            .expect("a bounded patch")
+            .0
+    }
+
+    fn touches(damage: &[LogicalRect], r: LogicalRect) -> bool {
+        damage.iter().any(|d| {
+            d.origin.x < r.origin.x + r.size.width
+                && r.origin.x < d.origin.x + d.size.width
+                && d.origin.y < r.origin.y + r.size.height
+                && r.origin.y < d.origin.y + d.size.height
+        })
+    }
+
+    /// Five rows in a column; the first and the fourth change colour and a fifth appears. The count
+    /// differs, so the whole list is the changed window, and two rows in the middle of it are the
+    /// same in both lists. They are not damaged. Before, every item of the window was.
+    #[test]
+    fn two_rows_the_same_in_both_lists_are_not_damaged() {
+        let row = |i: usize| rect(0.0, 100.0 * i as f32, 100.0, 20.0);
+        let old = list(vec![
+            fill(row(0), RED),
+            fill(row(1), GREEN),
+            fill(row(2), BLUE),
+            fill(row(3), RED),
+        ]);
+        let new = list(vec![
+            fill(row(0), GREEN),
+            fill(row(1), GREEN),
+            fill(row(2), BLUE),
+            fill(row(3), GREEN),
+            fill(row(4), RED),
+        ]);
+        let damage = damage_of(&old, &new, None);
+        assert!(!touches(&damage, row(1)), "{damage:?}");
+        assert!(!touches(&damage, row(2)), "{damage:?}");
+        for changed in [row(0), row(3), row(4)] {
+            assert!(touches(&damage, changed), "{changed:?} in {damage:?}");
+        }
+    }
+
+    /// The page behind a window that shrank is a fill of the same colour, 300 x 200 and then 60 x
+    /// 40. Inside both it paints what it painted, so what it damages is the part of the old one
+    /// the new one does not cover, which lies past the edge of the frame. A scroll bar that
+    /// appeared is damaged, and the box that did not change is not.
+    #[test]
+    fn a_page_fill_that_shrank_is_damaged_by_what_the_two_sizes_do_not_share() {
+        let bar = rect(48.0, 0.0, 12.0, 40.0);
+        let field = rect(0.0, 0.0, 40.0, 30.0);
+        let old = list(vec![fill(rect(0.0, 0.0, 300.0, 200.0), WHITE), fill(field, GREEN)]);
+        let new = list(vec![
+            fill(rect(0.0, 0.0, 60.0, 40.0), WHITE),
+            fill(field, GREEN),
+            fill(bar, GREY),
+        ]);
+        let damage = damage_of(&old, &new, Some(LogicalSize::new(60.0, 40.0)));
+        assert_eq!(damage, vec![bar], "the bar only");
+    }
+
+    /// Two fills of one colour whose sizes differ, and nothing else matched: the page that grew.
+    /// The damage is the L, as the paired path gives it.
+    #[test]
+    fn a_page_fill_that_grew_is_damaged_by_the_l() {
+        let old = list(vec![fill(rect(0.0, 0.0, 100.0, 100.0), WHITE)]);
+        let new = list(vec![fill(rect(0.0, 0.0, 200.0, 150.0), WHITE), fill(rect(10.0, 10.0, 5.0, 5.0), RED)]);
+        let damage = damage_of(&old, &new, None);
+        assert!(!touches(&damage, rect(20.0, 20.0, 50.0, 50.0)), "{damage:?}");
+        assert!(touches(&damage, rect(150.0, 20.0, 10.0, 10.0)), "{damage:?}");
+        assert!(touches(&damage, rect(10.0, 10.0, 5.0, 5.0)), "{damage:?}");
+    }
+
+    /// The same box in another clip is not the same: it is drawn where the clip lets it. Only the
+    /// clip differs, the box and its colour are equal in both lists, and the box is damaged.
+    #[test]
+    fn a_box_under_another_clip_is_not_matched() {
+        let boxed = fill(rect(10.0, 10.0, 50.0, 50.0), RED);
+        let clip = |r: LogicalRect| DisplayListItem::PushClip {
+            bounds: WindowLogicalRect(r),
+            border_radius: BorderRadius::default(),
+        };
+        let old = list(vec![clip(rect(0.0, 0.0, 100.0, 100.0)), boxed.clone(), DisplayListItem::PopClip]);
+        let new = list(vec![
+            clip(rect(0.0, 0.0, 30.0, 30.0)),
+            boxed,
+            DisplayListItem::PopClip,
+            fill(rect(200.0, 0.0, 10.0, 10.0), BLUE),
+        ]);
+        let damage = damage_of(&old, &new, None);
+        assert!(touches(&damage, rect(10.0, 10.0, 50.0, 50.0)), "{damage:?}");
+    }
+
+    /// The same box under the same clip is matched whatever else changed around it.
+    #[test]
+    fn a_box_under_the_same_clip_is_matched() {
+        let boxed = fill(rect(10.0, 10.0, 50.0, 50.0), RED);
+        let clip = DisplayListItem::PushClip {
+            bounds: WindowLogicalRect(rect(0.0, 0.0, 100.0, 100.0)),
+            border_radius: BorderRadius::default(),
+        };
+        let old = list(vec![
+            fill(rect(300.0, 0.0, 10.0, 10.0), GREEN),
+            clip.clone(),
+            boxed.clone(),
+            DisplayListItem::PopClip,
+        ]);
+        let new = list(vec![
+            fill(rect(300.0, 0.0, 10.0, 10.0), BLUE),
+            clip,
+            boxed,
+            DisplayListItem::PopClip,
+            fill(rect(500.0, 0.0, 10.0, 10.0), RED),
+        ]);
+        let damage = damage_of(&old, &new, None);
+        assert!(!touches(&damage, rect(10.0, 10.0, 50.0, 50.0)), "{damage:?}");
+        assert!(touches(&damage, rect(300.0, 0.0, 10.0, 10.0)), "{damage:?}");
+        assert!(touches(&damage, rect(500.0, 0.0, 10.0, 10.0)), "{damage:?}");
+    }
+
+    /// Two rows that are the same in both lists but swapped are not matched in the order they
+    /// stand: a pair is one to one and in order, and a swapped pair damages both. The two boxes
+    /// overlap, so a pixel in both is painted by the one drawn last, which is not the same one.
+    #[test]
+    fn two_overlapping_boxes_that_swapped_places_are_damaged() {
+        let a = fill(rect(0.0, 0.0, 60.0, 60.0), RED);
+        let b = fill(rect(30.0, 30.0, 60.0, 60.0), BLUE);
+        let old = list(vec![a.clone(), b.clone()]);
+        let new = list(vec![b, a, fill(rect(500.0, 0.0, 10.0, 10.0), GREEN)]);
+        let damage = damage_of(&old, &new, None);
+        assert!(touches(&damage, rect(40.0, 40.0, 10.0, 10.0)), "{damage:?}");
+    }
+}

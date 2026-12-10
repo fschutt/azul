@@ -9972,8 +9972,8 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       default 2; `max_diff_ratio`: fraction of pixels allowed to differ, default 0)"),
     ("assert_damage", "kind?, min_rects?, max_rects?, max_area_ratio?, which?, frame?",
      "the paint damage: `kind` is exactly `none`, `rects` or `full`; `min_rects` / \
-      `max_rects` bound the rect count; `max_area_ratio` bounds damaged area / window area. \
-      Give at least one of those four. `which`: `paint` (default, what was re-rasterised) or \
+      `max_rects` bound the rect count; `max_area_ratio` bounds damaged area / window area (a \
+      pixel in several rects counts once). Give at least one of those four. `which`: `paint` (default, what was re-rasterised) or \
       `present` (what changed on screen). `frame`: `accumulated` (default, every frame since \
       the last `reset_frame_counters`) or `last` (the latest frame only)"),
     ("assert_changed", "vs, min_damage_rects?, threshold?, which?, frame?",
@@ -9987,7 +9987,7 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
       re-rasterised rects). A full repaint passes trivially; `assert_damage_sound` does not"),
     ("assert_damage_incremental", "max_area_ratio?, which?, frame?",
      "the repaint is a patch, not a full redraw: damaged area / window area <= \
-      `max_area_ratio` (default 0.5)"),
+      `max_area_ratio` (default 0.5; a pixel in several rects counts once)"),
     ("assert_damage_sound", "vs, threshold?, slack_px?, max_overpaint_ratio?, forbid_full?, which?, pixel_identity?",
      "damage is right in both directions against the `snapshot_frame` named `vs`: it covers \
       every changed pixel (`which`: `present` by default, what reached the screen; `paint` asks \
@@ -10294,10 +10294,10 @@ fn build_frame_report_response(
         last_dl_build_patched: report.last_dl_build_patched,
         paint_damage_kind: damage_kind_str(&report.paint_damage).to_string(),
         paint_damage_rects: to_json(&report.paint_damage),
-        paint_damage_area_ratio: report.paint_damage.area(window_area) / window_area,
+        paint_damage_area_ratio: report.paint_damage.union_area(window_area) / window_area,
         present_damage_kind: damage_kind_str(&report.present_damage).to_string(),
         present_damage_rects: to_json(&report.present_damage),
-        present_damage_area_ratio: report.present_damage.area(window_area) / window_area,
+        present_damage_area_ratio: report.present_damage.union_area(window_area) / window_area,
         accumulated_paint_damage_kind: damage_kind_str(&report.accumulated_paint_damage)
             .to_string(),
         accumulated_paint_damage_rects: to_json(&report.accumulated_paint_damage),
@@ -11518,7 +11518,7 @@ fn eval_assert_damage(
     };
     let kind = damage_kind_str(&damage);
     let rects = damage.rect_count();
-    let area = damage.area(window_logical_area(callback_info));
+    let area = damage.union_area(window_logical_area(callback_info));
     let ratio = f64::from(area / window_logical_area(callback_info));
 
     if let Some(expected) = params.get("kind").and_then(|v| v.as_str()) {
@@ -11957,7 +11957,7 @@ fn eval_assert_damage_incremental(
         );
     }
     let area = window_logical_area(callback_info);
-    let ratio = f64::from(damage.area(area) / area);
+    let ratio = f64::from(damage.union_area(area) / area);
     if ratio > max_ratio {
         return AssertionResult::fail_with(
             format!("assert_damage_incremental: {which} repaint is not incremental enough"),
@@ -16156,7 +16156,7 @@ fn eval_assert_damage_sound(
             // `FrameDamage::area` already answers `window_area` for `Full`.
             let logical_area = window_logical_area(callback_info);
             let damage_area =
-                f64::from(paint.area(logical_area).max(0.0)) * f64::from(scale * scale);
+                f64::from(paint.union_area(logical_area).max(0.0)) * f64::from(scale * scale);
             let ratio = damage_area / bbox_area.max(1.0);
             tightness = format!("{ratio:.2}x the changed bbox");
             if ratio > max_overpaint {

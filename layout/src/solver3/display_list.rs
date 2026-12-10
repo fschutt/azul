@@ -4155,7 +4155,7 @@ fn bind_inside(inner: &mut FrameInner, item: &DisplayListItem, color: Option<Col
 
 /// The kinds of scope a display list opens and closes ([`FrameEntry::self_contained`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ScopeKind {
+pub(crate) enum ScopeKind {
     Clip,
     ImageMask,
     ScrollFrame,
@@ -4168,7 +4168,7 @@ enum ScopeKind {
 }
 
 /// `(kind, true)` for an item that opens a scope, `(kind, false)` for one that closes one.
-const fn scope_of(item: &DisplayListItem) -> Option<(ScopeKind, bool)> {
+pub(crate) const fn scope_of(item: &DisplayListItem) -> Option<(ScopeKind, bool)> {
     Some(match item {
         DisplayListItem::PushClip { .. } => (ScopeKind::Clip, true),
         DisplayListItem::PopClip => (ScopeKind::Clip, false),
