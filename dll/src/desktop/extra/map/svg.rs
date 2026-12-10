@@ -545,7 +545,7 @@ pub fn features_to_svg_in(
         };
         // A line's label: halfway along the longest of its parts that can
         // carry the text, if that point lies in this tile.
-        let line_label = |parts: &[&Vec<Vec<f64>>]| -> Option<TileLabelOut> {
+        let line_label = |parts: &[&Vec<geojson::Position>]| -> Option<TileLabelOut> {
             if !is_line_label_layer(&layer_lower) {
                 return None;
             }
@@ -577,7 +577,7 @@ pub fn features_to_svg_in(
         match &geom.value {
             // Point/MultiPoint features are label anchors only (never drawn as circles),
             // emitted once in the tile containing the anchor.
-            geojson::Value::Point(pos) => {
+            geojson::GeometryValue::Point { coordinates: pos } => {
                 if pos.len() >= 2 {
                     let (x, y) = project(pos[0], pos[1]);
                     if in_tile(x, y) {
@@ -587,7 +587,7 @@ pub fn features_to_svg_in(
                     }
                 }
             }
-            geojson::Value::MultiPoint(points) => {
+            geojson::GeometryValue::MultiPoint { coordinates: points } => {
                 if let Some(pos) = points.iter().find(|p| p.len() >= 2) {
                     let (x, y) = project(pos[0], pos[1]);
                     if in_tile(x, y) {
@@ -597,7 +597,7 @@ pub fn features_to_svg_in(
                     }
                 }
             }
-            geojson::Value::LineString(line) => {
+            geojson::GeometryValue::LineString { coordinates: line } => {
                 if draws_geometry {
                     emit_polyline(&mut out, line, &project, &style);
                 }
@@ -605,30 +605,30 @@ pub fn features_to_svg_in(
                     labels.push(l);
                 }
             }
-            geojson::Value::MultiLineString(lines) => {
+            geojson::GeometryValue::MultiLineString { coordinates: lines } => {
                 if draws_geometry {
                     for line in lines {
                         emit_polyline(&mut out, line, &project, &style);
                     }
                 }
-                let parts: Vec<&Vec<Vec<f64>>> = lines.iter().collect();
+                let parts: Vec<&Vec<geojson::Position>> = lines.iter().collect();
                 if let Some(l) = line_label(&parts) {
                     labels.push(l);
                 }
             }
-            geojson::Value::Polygon(rings) => {
+            geojson::GeometryValue::Polygon { coordinates: rings } => {
                 if draws_geometry {
                     emit_polygon(&mut out, rings, &project, &style);
                 }
             }
-            geojson::Value::MultiPolygon(polys) => {
+            geojson::GeometryValue::MultiPolygon { coordinates: polys } => {
                 if draws_geometry {
                     for rings in polys {
                         emit_polygon(&mut out, rings, &project, &style);
                     }
                 }
             }
-            geojson::Value::GeometryCollection(_) => {
+            geojson::GeometryValue::GeometryCollection { .. } => {
                 // Rare; defer for next tick.
             }
         }
@@ -700,7 +700,7 @@ fn emit_circle(out: &mut String, x: f64, y: f64, style: &LayerStyle) {
 
 fn emit_polyline<F: Fn(f64, f64) -> (f64, f64)>(
     out: &mut String,
-    line: &[Vec<f64>],
+    line: &[geojson::Position],
     project: &F,
     style: &LayerStyle,
 ) {
@@ -718,7 +718,7 @@ fn emit_polyline<F: Fn(f64, f64) -> (f64, f64)>(
 
 fn emit_polygon<F: Fn(f64, f64) -> (f64, f64)>(
     out: &mut String,
-    rings: &[Vec<Vec<f64>>],
+    rings: &[Vec<geojson::Position>],
     project: &F,
     style: &LayerStyle,
 ) {
@@ -754,7 +754,11 @@ fn emit_polygon<F: Fn(f64, f64) -> (f64, f64)>(
     out.push_str("\" fill-rule=\"evenodd\" />");
 }
 
-fn write_points<F: Fn(f64, f64) -> (f64, f64)>(out: &mut String, line: &[Vec<f64>], project: &F) {
+fn write_points<F: Fn(f64, f64) -> (f64, f64)>(
+    out: &mut String,
+    line: &[geojson::Position],
+    project: &F,
+) {
     for (i, p) in line.iter().enumerate() {
         if p.len() < 2 {
             continue;
@@ -785,9 +789,9 @@ mod tests {
         }
         geojson::Feature {
             bbox: None,
-            geometry: Some(geojson::Geometry::new(geojson::Value::LineString(vec![
-                vec![-122.40, 37.78],
-                vec![-122.41, 37.77],
+            geometry: Some(geojson::Geometry::new(geojson::GeometryValue::new_line_string(vec![
+                [-122.40, 37.78],
+                [-122.41, 37.77],
             ]))),
             id: None,
             properties: Some(props),
@@ -889,7 +893,7 @@ mod tests {
     fn point_features_are_skipped_not_drawn_as_dots() {
         let mut f = geojson::Feature {
             bbox: None,
-            geometry: Some(geojson::Geometry::new(geojson::Value::Point(vec![
+            geometry: Some(geojson::Geometry::new(geojson::GeometryValue::new_point([
                 -122.4194, 37.7749, // San Francisco
             ]))),
             id: None,
@@ -929,7 +933,7 @@ mod tests {
         ];
         let mut f = geojson::Feature {
             bbox: None,
-            geometry: Some(geojson::Geometry::new(geojson::Value::Polygon(vec![ring]))),
+            geometry: Some(geojson::Geometry::new(geojson::GeometryValue::new_polygon(vec![ring]))),
             id: None,
             properties: None,
             foreign_members: None,
@@ -1004,7 +1008,7 @@ mod tests {
     ) -> geojson::Feature {
         geojson::Feature {
             bbox: None,
-            geometry: Some(geojson::Geometry::new(geojson::Value::Point(vec![lon, lat]))),
+            geometry: Some(geojson::Geometry::new(geojson::GeometryValue::new_point([lon, lat]))),
             id: None,
             properties: Some(props(layer, class, name)),
             foreign_members: None,
@@ -1019,7 +1023,7 @@ mod tests {
     ) -> geojson::Feature {
         geojson::Feature {
             bbox: None,
-            geometry: Some(geojson::Geometry::new(geojson::Value::LineString(coords))),
+            geometry: Some(geojson::Geometry::new(geojson::GeometryValue::new_line_string(coords))),
             id: None,
             properties: Some(props(layer, class, name)),
             foreign_members: None,

@@ -378,11 +378,15 @@ fn convert_mvt_geometry_to_geojson(
                 tile_coord.x,
                 tile_coord.y,
             );
-            geojson::Geometry::new(geojson::Value::Point(vec![lng.into(), lat.into()]))
+            geojson::Geometry::new(geojson::GeometryValue::Point {
+                coordinates: geojson::Position::from([lng, lat]),
+            })
         }
         GeoGeometry::LineString(line) => {
             let coords = translate_linestring_for_tile(line, tile_coord);
-            geojson::Geometry::new(geojson::Value::LineString(coords))
+            geojson::Geometry::new(geojson::GeometryValue::LineString {
+                coordinates: coords,
+            })
         }
         GeoGeometry::Polygon(polygon) => {
             let exterior = translate_linestring_for_tile(polygon.exterior(), tile_coord);
@@ -393,7 +397,9 @@ fn convert_mvt_geometry_to_geojson(
                 .collect::<Vec<_>>();
             let mut rings = vec![exterior];
             rings.extend(holes);
-            geojson::Geometry::new(geojson::Value::Polygon(rings))
+            geojson::Geometry::new(geojson::GeometryValue::Polygon {
+                coordinates: rings,
+            })
         }
         // Low-zoom MVT tiles heavily use Multi* geometries (merged water/landuse, boundary networks).
         GeoGeometry::MultiPoint(points) => {
@@ -407,17 +413,21 @@ fn convert_mvt_geometry_to_geojson(
                         tile_coord.x,
                         tile_coord.y,
                     );
-                    vec![lng.into(), lat.into()]
+                    geojson::Position::from([lng, lat])
                 })
                 .collect::<Vec<_>>();
-            geojson::Geometry::new(geojson::Value::MultiPoint(coords))
+            geojson::Geometry::new(geojson::GeometryValue::MultiPoint {
+                coordinates: coords,
+            })
         }
         GeoGeometry::MultiLineString(lines) => {
             let lines = lines
                 .iter()
                 .map(|line| translate_linestring_for_tile(line, tile_coord))
                 .collect::<Vec<_>>();
-            geojson::Geometry::new(geojson::Value::MultiLineString(lines))
+            geojson::Geometry::new(geojson::GeometryValue::MultiLineString {
+                coordinates: lines,
+            })
         }
         GeoGeometry::MultiPolygon(polygons) => {
             let polys = polygons
@@ -434,7 +444,9 @@ fn convert_mvt_geometry_to_geojson(
                     rings
                 })
                 .collect::<Vec<_>>();
-            geojson::Geometry::new(geojson::Value::MultiPolygon(polys))
+            geojson::Geometry::new(geojson::GeometryValue::MultiPolygon {
+                coordinates: polys,
+            })
         }
         unsupported_geom => {
             warn!(
@@ -453,7 +465,7 @@ fn convert_mvt_geometry_to_geojson(
 fn translate_linestring_for_tile(
     l: &geo_types::LineString<f32>,
     tile_coord: &TileCoord,
-) -> Vec<Vec<f64>> {
+) -> Vec<geojson::Position> {
     l.coords()
         .map(|coord_in_tile| {
             let (lng, lat) = tile_pixel_to_lat_lng(
@@ -463,7 +475,7 @@ fn translate_linestring_for_tile(
                 tile_coord.x,
                 tile_coord.y,
             );
-            vec![lng, lat]
+            geojson::Position::from([lng, lat])
         })
         .collect()
 }
@@ -533,7 +545,7 @@ mod geometry_conversion_tests {
         let geom = Geometry::MultiPolygon(MultiPolygon(vec![Polygon::new(square_ring(), vec![])]));
         let out = convert_mvt_geometry_to_geojson(&geom, &tc()).expect("MultiPolygon must convert");
         match out.value {
-            geojson::Value::MultiPolygon(polys) => {
+            geojson::GeometryValue::MultiPolygon { coordinates: polys } => {
                 assert_eq!(polys.len(), 1, "one polygon");
                 assert_eq!(polys[0].len(), 1, "one ring (exterior, no holes)");
                 assert_eq!(polys[0][0].len(), 5, "five coords in the ring");
@@ -548,7 +560,7 @@ mod geometry_conversion_tests {
         let out =
             convert_mvt_geometry_to_geojson(&geom, &tc()).expect("MultiLineString must convert");
         match out.value {
-            geojson::Value::MultiLineString(lines) => {
+            geojson::GeometryValue::MultiLineString { coordinates: lines } => {
                 assert_eq!(lines.len(), 1);
                 assert_eq!(lines[0].len(), 5);
             }
@@ -564,7 +576,7 @@ mod geometry_conversion_tests {
         ]));
         let out = convert_mvt_geometry_to_geojson(&geom, &tc()).expect("MultiPoint must convert");
         match out.value {
-            geojson::Value::MultiPoint(pts) => assert_eq!(pts.len(), 2),
+            geojson::GeometryValue::MultiPoint { coordinates: pts } => assert_eq!(pts.len(), 2),
             other => panic!("expected MultiPoint, got {other:?}"),
         }
     }
@@ -575,19 +587,19 @@ mod geometry_conversion_tests {
         let poly = Geometry::Polygon(Polygon::new(square_ring(), vec![]));
         assert!(matches!(
             convert_mvt_geometry_to_geojson(&poly, &tc()).unwrap().value,
-            geojson::Value::Polygon(_)
+            geojson::GeometryValue::Polygon { .. }
         ));
         let line = Geometry::LineString(square_ring());
         assert!(matches!(
             convert_mvt_geometry_to_geojson(&line, &tc()).unwrap().value,
-            geojson::Value::LineString(_)
+            geojson::GeometryValue::LineString { .. }
         ));
         let point = Geometry::Point(Point::new(50.0f32, 50.0));
         assert!(matches!(
             convert_mvt_geometry_to_geojson(&point, &tc())
                 .unwrap()
                 .value,
-            geojson::Value::Point(_)
+            geojson::GeometryValue::Point { .. }
         ));
     }
 }
