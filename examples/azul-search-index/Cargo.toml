@@ -26,7 +26,7 @@ azul-search = { path = "../azul-search" }
 tantivy = { version = "0.26.2", default-features = false, features = ["mmap"] }
 # Office documents and EPUBs are zip files of XML (both already in the tree: azul-layout's
 # zip 2.4.2, azul-storage's roxmltree 0.21).
-zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.8", default-features = false, features = ["deflate"] }
 roxmltree = "0.21.1"
 # Mail (.eml): AzMail's parser, already in the tree.
 mail-parser = "0.11"

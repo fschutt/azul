@@ -27,12 +27,12 @@ azul-routing = { path = "../azul-routing", features = ["http"] }
 # the times of journeys are shown in the local time. All four are the versions other crates of
 # the tree build already, so no crate enters Cargo.lock.
 roxmltree = { version = "0.21.1", default-features = false }
-zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.8", default-features = false, features = ["deflate"] }
 csv = "1.4"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-ctor = "0.2"
+ctor = "1.0"
 
 [lib]
 name = "azul_maps"

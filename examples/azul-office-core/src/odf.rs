@@ -126,7 +126,8 @@ pub(crate) fn parse<'a>(text: &'a str, name: &str) -> Result<Document<'a>, Refus
     if nesting_over(text, MAX_XML_DEPTH) {
         return Err(Refusal::Unreadable(format!("{name}: the elements are nested more than {MAX_XML_DEPTH} deep")));
     }
-    let options = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    // No entity resolver (the default of roxmltree 0.21): an external entity is never fetched.
+    let options = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..roxmltree::ParsingOptions::default() };
     Document::parse_with_options(text, options).map_err(|e| Refusal::Unreadable(format!("{name}: {e}")))
 }
 

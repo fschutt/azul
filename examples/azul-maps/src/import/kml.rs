@@ -106,7 +106,8 @@ pub fn parse_kml(text: &str, name: &str) -> Result<Imported, String> {
 /// The file is no zip, or has no KML in it.
 pub fn parse_kmz(bytes: &[u8], name: &str) -> Result<Imported, String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a KMZ: {e}"))?;
-    let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+    // zip 9 reads a name as a Result (a name that is no UTF-8 and has no usable fallback is an error): such an entry is skipped.
+    let names: Vec<String> = archive.file_names().filter_map(Result::ok).map(std::borrow::Cow::into_owned).collect();
     let kml = names
         .iter()
         .find(|n| n.eq_ignore_ascii_case("doc.kml"))
