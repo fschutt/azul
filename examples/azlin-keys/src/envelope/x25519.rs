@@ -13,15 +13,25 @@
 
 use azul_crypto::compat::{x25519_dh, x25519_public_of};
 
+#[cfg(any(test, feature = "test-support"))]
 use super::alg_table::Alg;
+#[cfg(any(test, feature = "test-support"))]
 use super::combiner::{alg1_key, Alg1Input};
+#[cfg(any(test, feature = "test-support"))]
 use super::ctx::Ctx;
+#[cfg(any(test, feature = "test-support"))]
 use super::error::WrapError;
+#[cfg(any(test, feature = "test-support"))]
 use super::opening::seal_assembled;
+#[cfg(any(test, feature = "test-support"))]
 use super::wire::{Envelope, Header, Params, MAX_PLAINTEXT};
-use crate::ids::{DeviceId, KeyId};
+#[cfg(any(test, feature = "test-support"))]
+use crate::ids::DeviceId;
+use crate::ids::KeyId;
+#[cfg(any(test, feature = "test-support"))]
 use crate::seam::Entropy;
 use crate::secret::Secret;
+#[cfg(any(test, feature = "test-support"))]
 use crate::sign::SignKeypair;
 
 /// A recipient that has an X25519 key only: the public key an envelope of algorithm 1 is
@@ -63,8 +73,11 @@ pub(crate) fn dh(secret: &Secret<32>, public: &[u8; 32]) -> Option<Secret<32>> {
 /// recipient key of low order ([`WrapError::NonContributory`]) and a plaintext longer than
 /// `MAX_PLAINTEXT` each return an error and NO envelope.
 ///
-/// Caller: INT-S15-1 (azul-storage wraps), S15c1 (member, group and space wraps for recipients
-/// without an ML-KEM key), S15d (alg 5 over alg 1).
+/// Not built without the feature `test-support`: nothing writes algorithm 1 any more (crypto
+/// audit 2026-12-09, row CRYPTO-30). It makes the input of the tests of the readers.
+///
+/// Caller: the tests of the readers.
+#[cfg(any(test, feature = "test-support"))]
 pub fn wrap_x25519(
     r: &RecipientX25519,
     ctx: &Ctx,

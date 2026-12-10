@@ -26,7 +26,7 @@
 //! # What a wrap carries
 //!
 //! The plaintext of a member key wrap is the 128 bytes `ed25519 seed || x25519 secret || ML-KEM
-//! seed` ([`KeyBundle::to_plaintext`], DRIFT X-DELTA-W1S15C1-10), sealed by [`wrap_member_key_to_device`]
+//! seed` ([`KeyBundle::to_plaintext`], DRIFT X-DELTA-W1S15C1-10), sealed by `wrap_member_key_to_device`
 //! under the context `member/<member id>/key` to the device's public bundle: hybrid (algorithm 2)
 //! when the device has an ML-KEM key, X25519 (algorithm 1) otherwise (P-6 of envelope v2). The
 //! device opens it with [`open_member_key`], which also checks that the opened bytes are the keys
@@ -62,7 +62,9 @@ use core::fmt;
 
 use crate::envelope::{open, Ctx, Envelope, OpenError, Recipient, RecipientSecret, WrapError};
 use crate::error::EntropyError;
-use crate::ids::{DeviceId, Epoch, KeyId, MemberId};
+#[cfg(any(test, feature = "test-support"))]
+use crate::ids::DeviceId;
+use crate::ids::{Epoch, KeyId, MemberId};
 use crate::seam::Entropy;
 use crate::secret::Secret;
 use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt, VerifyKey};
@@ -341,7 +343,7 @@ impl KeyBundle {
 
     /// The 128 bytes a wrap of this key carries: `ed25519 seed || x25519 secret || ML-KEM seed`.
     ///
-    /// Caller: [`wrap_member_key_to_device`], S15d (`wrap_with_code`, `wrap_with_prf` and the
+    /// Caller: `wrap_member_key_to_device`, S15d (`wrap_with_code`, `wrap_with_prf` and the
     /// shares wrap these bytes), INT-S15-1.
     pub fn to_plaintext(&self) -> Secret<128> {
         let mut out = Secret::<128>::from_bytes([0u8; 128]);
@@ -414,7 +416,11 @@ impl fmt::Debug for KeyBundle {
 /// ML-KEM message, and last the nonce. An entropy failure, a recipient key of low order or an
 /// invalid ML-KEM key returns the error and NO envelope.
 ///
-/// Caller: INT-S15-1 (device enrollment and account setup), S17 (a remaining manager's device).
+/// Not built without the feature `test-support`: nothing writes this wrap any more, the strong
+/// lane does (`strong::hierarchy::wrap_member_key_to_device`).
+///
+/// Caller: the tests of the readers.
+#[cfg(any(test, feature = "test-support"))]
 pub fn wrap_member_key_to_device(
     m: &KeyBundle,
     d: &PublicBundle,

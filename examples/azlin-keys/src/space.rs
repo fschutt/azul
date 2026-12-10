@@ -485,7 +485,11 @@ impl WrapTarget {
 /// The envelope layer draws, in this order: the ephemeral X25519 secret, for a hybrid wrap the
 /// ML-KEM message, and last the nonce; a failed draw returns the error and NO envelope.
 ///
-/// Caller: S15c2 (`execute` of a rekey), INT-S15-1 (a grant, a join, `space_create`).
+/// Not built without the feature `test-support`: nothing writes this wrap any more, the strong
+/// lane does (`strong::hierarchy::wrap_space_key`).
+///
+/// Caller: the tests of the readers.
+#[cfg(any(test, feature = "test-support"))]
 pub fn wrap_space_key(
     k: &SpaceKey,
     space: &SpaceId,
