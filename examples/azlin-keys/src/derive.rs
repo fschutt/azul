@@ -19,7 +19,7 @@
 //! let _made_up = Context::new("made up", "azlin made up v1");
 //! ```
 
-use zeroize::Zeroizing;
+use azul_crypto::kdf::blake3_derive_key;
 
 use crate::secret::Secret;
 
@@ -157,12 +157,13 @@ contexts! {
     BINDING_KEY_ID = "azlin 2026-11 binding key id v1";
 }
 
-/// The key derived from `key` under `ctx`: BLAKE3 `derive_key`, one key for one purpose. The
-/// temporary array BLAKE3 returns is wiped; the result lives only in the returned [`Secret`].
+/// The key derived from `key` under `ctx`: BLAKE3 `derive_key` (the KDF role of azul-crypto), one
+/// key for one purpose. The temporary array it returns is wiped; the result lives only in the
+/// returned [`Secret`].
 ///
 /// Caller: S15c1 (`K_seal`, `K_chunk` of a space epoch), S15b/S15d/S15e (wrapping keys).
 pub fn derive(ctx: &Context, key: &Secret<32>) -> Secret<32> {
-    let derived = Zeroizing::new(blake3::derive_key(ctx.as_str(), key.expose()));
+    let derived = blake3_derive_key(ctx.as_str(), key.expose());
     Secret::from_bytes(*derived)
 }
 
@@ -174,5 +175,5 @@ pub fn derive(ctx: &Context, key: &Secret<32>) -> Secret<32> {
 /// Caller: `KeyId::of_bundle`, S15c1 (`SpaceKey::key_id`, `GroupKey::id`), S15e (the binding key
 /// id), S15d (`check_value`).
 pub fn derive_public(ctx: &Context, material: &[u8]) -> [u8; 32] {
-    blake3::derive_key(ctx.as_str(), material)
+    *blake3_derive_key(ctx.as_str(), material)
 }

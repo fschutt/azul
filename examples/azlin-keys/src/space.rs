@@ -82,7 +82,8 @@ use core::fmt;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 
-use zeroize::{Zeroize, Zeroizing};
+use azul_crypto::kdf::Blake3Derive;
+use zeroize::Zeroizing;
 
 use crate::derive::{derive_public, CHAIN_WRAP, K_CHUNK, K_SEAL, SPACE_KEY_ID};
 use crate::envelope::{open, Ctx, CtxKind, Envelope, Recipient, RecipientSecret};
@@ -384,17 +385,20 @@ impl SpaceKey {
     /// What opens a chain link sealed to THIS epoch: the secret side of [`SpaceKey::chain_recipient`],
     /// derived from the seal seed alone (DRIFT X-DELTA-W1S15C1-5): the BLAKE3 `derive_key` stream
     /// under the context `CHAIN_WRAP`, its first 32 bytes the X25519 secret and the next 64 the
-    /// ML-KEM seed. The hasher and the stream are wiped.
-    fn chain_secret(&self) -> RecipientSecret {
-        let mut hasher = blake3::Hasher::new_derive_key(CHAIN_WRAP.as_str());
+    /// ML-KEM seed (`azul_crypto::kdf::Blake3Derive`). The hasher and the stream are wiped.
+    pub(crate) fn chain_secret(&self) -> RecipientSecret {
+        let mut hasher = Blake3Derive::new(CHAIN_WRAP.as_str());
         hasher.update(self.seal_seed.expose());
-        let mut stream = hasher.finalize_xof();
+        let mut stream = Zeroizing::new([0u8; 96]);
+        hasher.finish_into(stream.as_mut_slice());
         let mut kx = Secret::<32>::from_bytes([0u8; 32]);
         let mut pq_seed = Secret::<64>::from_bytes([0u8; 64]);
-        stream.fill(kx.expose_mut());
-        stream.fill(pq_seed.expose_mut());
-        hasher.zeroize();
-        stream.zeroize();
+        for (slot, byte) in kx.expose_mut().iter_mut().zip(stream.iter()) {
+            *slot = *byte;
+        }
+        for (slot, byte) in pq_seed.expose_mut().iter_mut().zip(stream.iter().skip(32)) {
+            *slot = *byte;
+        }
         RecipientSecret::new(&kx, Some(&pq_seed))
     }
 
@@ -593,7 +597,7 @@ pub fn open_space_key_via_group(
 /// Whether `newer`'s dedup material can follow from `older`'s by a rotation: either the dedup
 /// seed was replaced (the newer dedup epoch is the newer epoch itself) or it was carried (the same
 /// dedup epoch and the same seed). Every pair that `SpaceKey::generate` makes satisfies it.
-fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
+pub(crate) fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
     if newer.dedup.epoch == newer.epoch {
         return true;
     }
@@ -602,7 +606,7 @@ fn dedup_is_consistent(older: &SpaceKey, newer: &SpaceKey) -> bool {
 
 /// The checks of a pair of keys that are to be linked: both are the space's, `newer` follows
 /// `older` by one epoch, and their dedup material is consistent. DRIFT X-DELTA-W1S15C1-9.
-fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceId) -> Result<(), KeyError> {
+pub(crate) fn check_link_pair(older: &SpaceKey, newer: &SpaceKey, space: &SpaceId) -> Result<(), KeyError> {
     if older.space != *space || newer.space != *space {
         return Err(KeyError::WrongSpace);
     }
