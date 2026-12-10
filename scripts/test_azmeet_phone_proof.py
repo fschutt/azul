@@ -71,6 +71,18 @@ class Devices(unittest.TestCase):
         self.assertIsNone(device.use())
         self.assertIsNone(device.keyboard_shown())
 
+    def test_the_keyboard_is_down_when_the_system_says_so_even_if_the_keyboard_app_keeps_its_own_flag(self):
+        down = "  mInputShown=false\n  mDecorViewVisible=false\n  mIsInputViewShown=true mStatusIcon=0\n"
+        up = "  mInputShown=true\n  mIsInputViewShown=true mStatusIcon=0\n"
+        self.assertIs(phone.ime_shown(down), False)
+        self.assertIs(phone.ime_shown(up), True)
+
+    def test_the_keyboard_apps_flag_counts_only_when_the_system_flag_is_missing(self):
+        self.assertIs(phone.ime_shown("  mIsInputViewShown=true mStatusIcon=0\n"), True)
+        self.assertIs(phone.ime_shown("  mIsInputViewShown=false\n"), False)
+        self.assertIsNone(phone.ime_shown("nothing about a keyboard\n"))
+        self.assertIsNone(phone.ime_shown(""))
+
     def test_an_android_phone_shares_no_clock_with_the_runner_and_a_simulator_does(self):
         self.assertFalse(phone.AndroidPhone.shares_clock)
         self.assertTrue(phone.IosPhone.shares_clock)

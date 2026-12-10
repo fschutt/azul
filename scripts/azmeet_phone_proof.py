@@ -107,6 +107,20 @@ def packets_of(observer, source):
     return ((entry or {}).get("audio") or {}).get("active_packets") or 0
 
 
+def ime_shown(text):
+    """Is the keyboard up, from the text of `dumpsys input_method`: None when the dump says nothing.
+    `mInputShown` is the state the system keeps for the window. `mIsInputViewShown` is the keyboard app's own flag:
+    it stays true after the keyboard went down (the hide request, the insets with ime=0 and the picture of run 8 all show it down),
+    so it only counts when `mInputShown` is missing."""
+    shown = re.findall(r"\bmInputShown=(true|false)", text)
+    if shown:
+        return shown[-1] == "true"
+    view = re.findall(r"\bmIsInputViewShown=(true|false)", text)
+    if view:
+        return view[-1] == "true"
+    return None
+
+
 # ---- the devices ----
 
 class DeviceWatch:
@@ -281,10 +295,7 @@ class AndroidPhone(Device):
         text = self.sh("dumpsys input_method", timeout=60)
         with open(os.path.join(self.out, "phone-ime.txt"), "a", encoding="utf-8") as f:
             f.write("---- %s ----\n%s\n" % (time.strftime("%H:%M:%S"), "\n".join(l for l in text.splitlines() if re.search(r"Shown|Visible|ShowRequested|ImeWindowVis|mCurFocusedWindow|mFocusedWindow", l))[:6000]))
-        found = re.findall(r"\b(mInputShown|mIsInputViewShown)=(true|false)", text)
-        if not found:
-            return None
-        return any(value == "true" for _key, value in found)
+        return ime_shown(text)
 
     def background_and_back(self):
         self.sh("input keyevent KEYCODE_HOME")
