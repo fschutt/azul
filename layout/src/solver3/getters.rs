@@ -6897,6 +6897,18 @@ pub struct ResolvedFontChains {
     /// first-class output: it is recorded here and logged once
     /// (see `report_unresolved_families`).
     pub unresolved_families: std::collections::BTreeSet<String>,
+    /// Where an unresolved family was asked, as the stack's own text
+    /// (`'Missing', serif`): the first stack in which NO family before it
+    /// matched, so the family is the one the author expected to see. The
+    /// warning names this stack. A family with no entry here and none in
+    /// `spare_families` is reported without one.
+    pub unresolved_stacks: std::collections::BTreeMap<String, String>,
+    /// Unresolved families that were only ever a LATER alternative of a stack
+    /// whose earlier family matched (`'EB Garamond', Georgia, 'Times New
+    /// Roman', serif` on a phone that has neither Georgia nor Times New
+    /// Roman). The text is drawn in the family that matched; the missing one
+    /// would only draw the characters it lacks. Not reported.
+    pub spare_families: std::collections::BTreeSet<String>,
     /// Chains that matched NOTHING at all and only render because
     /// `ensure_chains_nonempty` attached a last-resort font. These are
     /// rendering in a font the stylesheet never asked for.
@@ -8058,6 +8070,8 @@ pub fn resolve_font_chains_with_memory_faces(
     let mut instance_requests: Vec<(FontChainKeyOrRef, FontRequest)> = Vec::new();
     let trace_t0 = settings.trace_paginate.then(std::time::Instant::now);
     let mut unresolved: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut unresolved_stacks: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut spare_families: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     // Resolve system/file font stacks via fontconfig
     for font_stack in &collected.font_stacks {
@@ -8162,13 +8176,29 @@ pub fn resolve_font_chains_with_memory_faces(
         // rust-fontconfig expands them itself, and a generic with no faces
         // is the empty-system case `ensure_chains_nonempty` handles, not an
         // authoring mistake.
+        //
+        // Whether the author MEETS the miss is another question. A family
+        // that comes after one that matched only draws the characters the
+        // first one lacks (flora's `'EB Garamond', Georgia, 'Times New
+        // Roman', serif` has no Georgia on a phone, and the text is in EB
+        // Garamond): it is recorded, and left out of the warning.
+        let mut an_earlier_family_matched = false;
         for family in &font_families {
             let matched = chain
                 .css_fallbacks
                 .iter()
                 .any(|g| g.css_name.eq_ignore_ascii_case(family) && !g.fonts.is_empty());
-            if !matched && !is_generic_family(family) {
+            if matched {
+                an_earlier_family_matched = true;
+            } else if !is_generic_family(family) {
                 unresolved.insert(family.clone());
+                if an_earlier_family_matched {
+                    spare_families.insert(family.clone());
+                } else {
+                    unresolved_stacks
+                        .entry(family.clone())
+                        .or_insert_with(|| font_stack_text(&font_families));
+                }
             }
         }
 
@@ -8222,6 +8252,8 @@ pub fn resolve_font_chains_with_memory_faces(
     let mut out = ResolvedFontChains {
         chains,
         unresolved_families: unresolved,
+        unresolved_stacks,
+        spare_families,
         last_resort_chains: 0,
     };
     {
@@ -8574,6 +8606,12 @@ fn report_unresolved_families(resolved: &ResolvedFontChains) {
     use core::hash::{Hash, Hasher};
 
     for family in &resolved.unresolved_families {
+        let stack = resolved.unresolved_stacks.get(family);
+        // Only ever a later alternative of a stack that has its text in
+        // another family: nothing the author would meet.
+        if stack.is_none() && resolved.spare_families.contains(family) {
+            continue;
+        }
         let mut key = std::collections::hash_map::DefaultHasher::new();
         "unresolved font-family".hash(&mut key);
         family.hash(&mut key);
@@ -8584,13 +8622,32 @@ fn report_unresolved_families(resolved: &ResolvedFontChains) {
         // Once per family: the sink remembers the keys it printed, bounded
         // (`azul_core::diagnostics::emit_once`), and forgets them with its ring.
         azul_core::diagnostics::emit_once(key.finish(), || {
+            let asked_in = stack.map_or_else(String::new, |stack| {
+                alloc::format!(" (asked in `font-family: {stack}`, and no family before it there matched)")
+            });
             alloc::format!(
-                "[azul][font] UNRESOLVED font-family {family:?}: no font file and no registered \
-                 in-memory font matches this family. Text that asks for it renders in a FALLBACK \
-                 font. Register it with FontManager::register_named_font(), or install it."
+                "[azul][font] UNRESOLVED font-family {family:?}{asked_in}: no font file and no \
+                 registered in-memory font matches this family. Text that asks for it renders in \
+                 a FALLBACK font. Register it with FontManager::register_named_font(), or install \
+                 it."
             )
         });
     }
+}
+
+/// A font stack as a `font-family` value reads: the names that hold a space in single quotes.
+fn font_stack_text(families: &[String]) -> String {
+    families
+        .iter()
+        .map(|family| {
+            if family.contains(' ') {
+                alloc::format!("'{family}'")
+            } else {
+                family.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Legacy wrapper: collect + resolve without registration. Kept for
