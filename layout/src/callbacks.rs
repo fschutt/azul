@@ -6045,8 +6045,8 @@ impl CallbackInfo {
 
     /// Captures a CPU-rendered PNG screenshot of `dom_id` without window decorations.
     ///
-    /// The picture of the window holds the transient windows that are open, where a shell gave their
-    /// pixels: on a desktop a sheet and a popover are windows of their own, and they stand over the page
+    /// The picture holds the open transient windows when the shell gave their pixels. On a desktop a
+    /// sheet and a popover are windows of their own. They stand over the page
     /// ([`Self::render_screenshot`]).
     ///
     /// # Arguments
@@ -6065,8 +6065,7 @@ impl CallbackInfo {
     }
 
     /// [`Self::take_screenshot`] of the window's own surface: the page, without the transient windows
-    /// that stand over it. What the frame the window painted ([`Self::render_window_pixmap`]) is
-    /// compared with.
+    /// over it. The frame the window presented holds the page only. It is compared with this.
     #[cfg(feature = "cpurender")]
     pub(crate) fn take_window_screenshot(&self, dom_id: DomId) -> Result<Vec<u8>, AzString> {
         self.render_window_pixmap(dom_id)?
@@ -6078,11 +6077,11 @@ impl CallbackInfo {
     /// part that needs the window. The debug server renders here (UI thread)
     /// and leaves the encode to the thread that answers the request.
     ///
-    /// It is the window as the screen shows it: the page of the window, then the surfaces of its open
-    /// transient windows over it at the place they stand, the last opened on top. On a desktop a sheet,
-    /// a popover and a menu are windows of their own that the frame of the page does not hold; a shell
-    /// that cannot capture the screen (the headless backend) gives their pixels
-    /// ([`crate::transient_surface`]). A window with one surface shows its popups inside its own frame.
+    /// It is the window as the screen shows it. First the page. Then the surfaces of the open transient
+    /// windows, each where it stands, the one opened last on top. On a desktop a sheet and a popover
+    /// are windows of their own, and the frame of the page does not hold them. A shell that cannot
+    /// capture the screen gives their pixels ([`crate::transient_surface`]). The headless backend does.
+    /// A window with one surface shows its popups inside its own frame.
     ///
     /// # Errors
     ///
@@ -6111,11 +6110,10 @@ impl CallbackInfo {
         Ok(pixmap)
     }
 
-    /// The pixels of the window's own surface: the page of `dom_id` as the window painted it, without
-    /// the transient windows that stand over it on a desktop ([`Self::render_screenshot`] has those).
+    /// The pixels of the window's own surface: the page of `dom_id`, without the transient windows
+    /// that stand over it on a desktop ([`Self::render_screenshot`] has those).
     ///
-    /// The full repaint that the damage of a frame is held to: the frame the window presents holds the
-    /// page only.
+    /// This is the full repaint that the damage of a frame is held to.
     ///
     /// # Errors
     ///
