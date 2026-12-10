@@ -879,6 +879,74 @@ steps = [
 ]
 
 # ---------------------------------------------------------------------------------------------------
+# AzChat starts with its sample team (`--sample`, the fixed time of 15 January 2027): the people, the conversations and their messages
+# are made up. The scenes are the first look and the thread of the scenario files in examples/azul-chat/e2e, on a phone and on a desktop,
+# and the pages People and Storage and backup on a desktop. The backup page shows a team drive that is set up (`azchat_backup`): the
+# scene sends nothing and writes no file.
+# ---------------------------------------------------------------------------------------------------
+[[app]]
+package = "AzChat"
+slug = "chat"
+name = "AzChat"
+platforms = ["desktop", "mobile"]
+
+[[app.scene]]
+platform = "mobile"
+name = "Conversation"
+key = "conversation"
+alt = "The channel general on a phone: the messages with reactions, a thread line and a file, the narrow rail of conversations and the composer at the foot."
+env = { AZCHAT_FORM = "phone" }
+
+[[app.scene]]
+platform = "mobile"
+name = "Thread"
+key = "thread"
+alt = "A thread on a phone in a pane at the foot: the question, the first answer and the field to answer in."
+env = { AZCHAT_FORM = "phone" }
+steps = [
+  { op = "click", selector = "#__azchat_thread-link-2" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Conversation"
+key = "conversation"
+alt = "The channel general with the conversations at the side in three sections, the messages with reactions, a thread line and a file, and the composer at the foot."
+
+[[app.scene]]
+platform = "desktop"
+name = "Thread"
+key = "thread"
+alt = "A thread beside the list: the question at the top, its three answers under it and the field to answer in."
+steps = [
+  { op = "click", selector = "#__azchat_thread-link-2" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "People"
+key = "people"
+alt = "The people of a channel with their initials, the invite link with the button Copy link and the button Leave conversation."
+steps = [
+  { op = "click", text = "People" },
+  { op = "wait_settled" },
+]
+
+[[app.scene]]
+platform = "desktop"
+name = "Storage"
+key = "storage"
+alt = "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy the key, Back up now and Restore from the drive."
+steps = [
+  { op = "azchat_load_sample" },
+  { op = "click", text = "On this device only" },
+  { op = "azchat_backup", stage = "ready", waiting = 2 },
+  { op = "wait_settled" },
+]
+
+# ---------------------------------------------------------------------------------------------------
 # AzCalendar's Print page and its form for a new event are windows of their own on a desktop. The picture of the main window
 # holds them over the page.
 # ---------------------------------------------------------------------------------------------------

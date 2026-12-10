@@ -10932,6 +10932,73 @@
                     "- Status: planned. Channel names that show to people who join by a link.",
                     "- Status: planned. The people of your team, from the directory."
                 ],
+                "sections": [
+                    {
+                        "title": "Channels, direct messages and groups",
+                        "text": [
+                            "Conversations are listed in three sections: Requests, Channels and Direct messages. Each shows how many messages you have not read.",
+                            "On a phone the list is a rail that opens as a drawer."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "conversation",
+                                "device": "mobile",
+                                "alt": "The channel general on a phone: the messages with reactions, a thread line and a file, the narrow rail of conversations and the composer at the foot."
+                            },
+                            {
+                                "scene": "conversation",
+                                "device": "desktop",
+                                "alt": "The channel general with the conversations at the side in three sections, the messages with reactions, a thread line and a file, and the composer at the foot."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Threads and reactions",
+                        "text": [
+                            "Answer a message in a thread, and the answers stay together under it. React with one of eight reactions, and take it back with a second click."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "thread",
+                                "device": "mobile",
+                                "alt": "A thread on a phone in a pane at the foot: the question, the first answer and the field to answer in."
+                            },
+                            {
+                                "scene": "thread",
+                                "device": "desktop",
+                                "alt": "A thread beside the list: the question at the top, its three answers under it and the field to answer in."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "People and invite links",
+                        "text": [
+                            "People lists everyone in a conversation, with the invite link and a button to copy it.",
+                            "The link holds the key of the conversation. Share it only with the people you want in."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "people",
+                                "device": "desktop",
+                                "alt": "The people of a channel with their initials, the invite link with the button Copy link and the button Leave conversation."
+                            }
+                        ]
+                    },
+                    {
+                        "title": "Where your chats are kept",
+                        "text": [
+                            "Your chats are sealed on your device. With a team drive folder, AzChat also keeps a sealed backup there, and only your key opens it.",
+                            "The chat works the same without a drive."
+                        ],
+                        "shots": [
+                            {
+                                "scene": "storage",
+                                "device": "desktop",
+                                "alt": "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy the key, Back up now and Restore from the drive."
+                            }
+                        ]
+                    }
+                ],
                 "docs": [
                     "## Starting a conversation",
                     "",
