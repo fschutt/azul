@@ -9,11 +9,11 @@
 //! whether a device may sign is a function of its state AND of the leader's stamp:
 //! [`DeviceState::is_active_at`].
 
-use azlin_seams::{ChainSeq, DeviceId, MemberId, Stamp};
+use azlin_seams::{ChainSeq, DeviceId, MemberId, SignerKey, Stamp};
 
 /// The public keys of a member or a device: Ed25519 to sign, X25519 for key exchange and, where the
-/// account uses the hybrid envelope, the ML-KEM-768 encapsulation key (planning/architecture.md
-/// section 5.3 `sign_pub`, `kx_pub`, `pq_pub`).
+/// account uses the hybrid envelope, the ML-KEM encapsulation key (planning/architecture.md section 5.3
+/// `sign_pub`, `kx_pub`, `pq_pub`). A key of suite 3 adds the whole signing bundle in `strong`.
 ///
 /// Implements planning/architecture.md section 5.3 (`reg_member` and `reg_device` key columns).
 ///
@@ -25,13 +25,20 @@ pub struct PublicKeys {
     pub sign: [u8; 32],
     /// The X25519 public key (`kx_pub`).
     pub kx: [u8; 32],
-    /// The ML-KEM-768 encapsulation key, when the account uses the hybrid envelope (`pq_pub`).
+    /// The KEM public key, when the account uses the hybrid envelope (`pq_pub`): the ML-KEM-768 key of
+    /// 1,184 bytes, or the `kem_pub` bundle of suite 3 of 1,665 bytes.
     pub pq: Option<Vec<u8>>,
+    /// The signing bundle of suite 3 (`VerifyKeys::to_bytes`, [`PublicKeys::STRONG_LEN`] bytes): the
+    /// Ed25519 key `sign`, then the ML-DSA-87 key. A key that has it signs its entries with a signature
+    /// set of suite 3 and with nothing else: a classic signature of such a key is refused, so a
+    /// signature cannot be downgraded.
+    pub strong: Option<Vec<u8>>,
 }
 
 impl PublicKeys {
-    /// The longest `pq_pub` an entry may carry: an ML-KEM-768 encapsulation key is 1,184 bytes, and the
-    /// bound leaves room for the next parameter set (est.).
+    /// The longest `pq_pub` an entry may carry: an ML-KEM-768 encapsulation key is 1,184 bytes, the
+    /// `kem_pub` bundle of suite 3 is 1,665 bytes, and the bound leaves room for the next parameter set
+    /// (est.).
     ///
     /// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up
     /// front) and section 5.3 (`pq_pub`).
@@ -39,13 +46,57 @@ impl PublicKeys {
     /// Caller: `admit.rs` (`check_keys`: a longer key is `Invalid(Args)`), `invite.rs` (`check_join`).
     pub const PQ_MAX_LEN: usize = 2048;
 
+    /// The exact length of the signing bundle of suite 3: the Ed25519 key of 32 bytes and the ML-DSA-87
+    /// key of 2,592 bytes (`azul_crypto::sig::sig_public_len` says the same; a test holds them equal).
+    ///
+    /// Implements planning/architecture.md section 1.4 rule 4 and section 5.3 (`sign_pub`).
+    ///
+    /// Caller: `admit.rs` (`check_keys`: another length is `Invalid(Args)`), `invite.rs` (`check_join`).
+    pub const STRONG_LEN: usize = 2624;
     /// Keys with an Ed25519 and an X25519 key and no post-quantum key.
     ///
     /// Implements planning/architecture.md section 5.3 (`reg_device` key columns).
     ///
     /// Caller: the glue that decodes a wire entry; the tests.
     pub const fn classic(sign: [u8; 32], kx: [u8; 32]) -> PublicKeys {
-        PublicKeys { sign, kx, pq: None }
+        PublicKeys {
+            sign,
+            kx,
+            pq: None,
+            strong: None,
+        }
+    }
+
+    /// The keys of a member or a device of suite 3 from the two bundles of a `StrongPublic` (the
+    /// `kem_pub` and `sig_pub` columns): the KEM bundle is `pq`, the signing bundle is `strong`, and
+    /// `sign` is the Ed25519 key that starts it. `None` when the signing bundle is shorter than that
+    /// key. The lengths of the bundles are checked by `admit` (`check_keys`) when an op registers them.
+    ///
+    /// Implements planning/architecture.md section 5.3 (`kem_pub`, `sig_pub`).
+    ///
+    /// Caller: the glue that decodes a wire entry (INT-S15-1); the tests.
+    pub fn of_strong(kx: [u8; 32], kem_pub: Vec<u8>, sig_pub: Vec<u8>) -> Option<PublicKeys> {
+        let sign = *sig_pub.first_chunk::<32>()?;
+        Some(PublicKeys {
+            sign,
+            kx,
+            pq: Some(kem_pub),
+            strong: Some(sig_pub),
+        })
+    }
+
+    /// The key that checks the signatures of these keys: the signing bundle when there is one, else the
+    /// Ed25519 key. The bundle decides, so a classic signature of a key that has a bundle is refused.
+    ///
+    /// Implements planning/architecture.md section 5.9 (every entry is signed by a device, with the
+    /// strongest suite its key has).
+    ///
+    /// Caller: `verify.rs` (`verify_signatures`).
+    pub fn signer_key(&self) -> SignerKey {
+        match &self.strong {
+            Some(bundle) => SignerKey::strong(bundle.clone()),
+            None => SignerKey::ed25519(self.sign),
+        }
     }
 }
 
