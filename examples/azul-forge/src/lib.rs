@@ -59,6 +59,11 @@
 //!   (comment, close, merge, review, labels, re-run), checked before anything is sent and sent once.
 //! - [`extras`] and [`ssh_keys`]: the inbox, search, files a run left behind, branch protection,
 //!   releases, the GitHub App installations, and the SSH keys of the account.
+//! - [`signing`]: a signature set beside a pack (a sidecar file, so the pack's id never changes), the
+//!   keys and the accept list under `refs/azlin/policy`, and the standing of each pack (unsigned,
+//!   verified, classical only, unverified with a reason). The algorithms are `azul-crypto`'s.
+//! - [`sealed`]: a pack kept as a hybrid post-quantum envelope for chosen readers, so a repository
+//!   wider than an issue's readers does not show the title or the text.
 //! - [`remap`], [`local`], [`local_history`] and [`origin`]: where a review comment went after the
 //!   code moved, the check-out of a pull request and the history of a local clone through the user's
 //!   `git`, and the address of the remote a folder was cloned from.
@@ -115,8 +120,10 @@ pub mod provider;
 pub mod records;
 pub mod remap;
 pub mod remote_url;
+pub mod sealed;
 pub mod secret;
 pub mod signin;
+pub mod signing;
 pub mod sources;
 pub mod ssh_keys;
 #[cfg(any(test, feature = "testing"))]

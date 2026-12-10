@@ -25,11 +25,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::algs::HashId;
+use azul_crypto::ids::KeyId;
+
+use crate::algs::{HashId, SHA384};
 use crate::fold::PackSet;
-use crate::limits::Notes;
+use crate::limits::{Notes, MAX_SIGNATURE_BYTES};
 use crate::ops::{
-    id_text, open, pack_file_name, parse_id_text, parse_pack_file_name, shard_of, EntityKind,
+    hex, id_text, open, pack_file_name, parse_id_text, parse_pack_file_name, shard_of, EntityKind,
     OpsError, PackHasher, Sealed,
 };
 
@@ -42,6 +44,23 @@ pub const MAX_LOAD_PACKS: usize = 2_000_000;
 pub const MAX_ATTEMPTS: usize = 8;
 /// How often one sync fetches, merges and pushes again.
 pub const MAX_SYNC_ROUNDS: usize = 5;
+/// The most signature sidecars one load reads.
+pub const MAX_LOAD_SIDECARS: usize = 4_000_000;
+/// The most bytes one signature sidecar holds (a set of several signatures; one signature is at
+/// most [`MAX_SIGNATURE_BYTES`]).
+pub const MAX_SIDECAR_BYTES: usize = 4 * MAX_SIGNATURE_BYTES;
+/// How many digits of the digest of a sidecar's bytes its file name carries.
+pub const SIDECAR_TAG_LEN: usize = 16;
+/// A sidecar file ends with this.
+pub const SIDECAR_SUFFIX: &str = ".sig";
+/// The most bytes one sealed pack file holds (a pack is at most 4 MiB; the envelope adds a little).
+pub const MAX_SEALED_BYTES: usize = 5 * 1024 * 1024;
+/// The most sealed pack files one load reads.
+pub const MAX_LOAD_SEALED: usize = 2_000_000;
+/// A sealed pack file ends with this.
+pub const SEALED_SUFFIX: &str = ".sealed";
+/// The digits of a recipient's key id in the name of a sealed pack file.
+pub const SEALED_KEY_LEN: usize = 32;
 
 /// A file of a tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +235,15 @@ impl ShardKind {
         }
     }
 
+    /// The kind of entity a shard of this kind holds.
+    #[must_use]
+    pub fn entity_kind(self) -> EntityKind {
+        match self {
+            ShardKind::Issues => EntityKind::Issue,
+            ShardKind::Pulls => EntityKind::Pull,
+        }
+    }
+
     /// The ref of one shard: `refs/azlin/meta/issues/a3`.
     #[must_use]
     pub fn ref_name(self, shard: u8) -> String {
@@ -231,12 +259,18 @@ const OWN_REFS: &str = "refs/azlin/";
 pub const IDENTITIES_REF: &str = "refs/azlin/identities";
 /// The refs of the drain state of each source start with this (also merged by union).
 pub const SOURCES_PREFIX: &str = "refs/azlin/sources/";
+/// The ref of the keys and the rules that say whose signatures count (also merged by union).
+pub const POLICY_REF: &str = "refs/azlin/policy";
 
 /// Whether `name` is a ref whose tree is a set of immutable files that two sides merge by union:
-/// a shard, the identities, the state of a source. (The numbers chain is not: it fast-forwards.)
+/// a shard, the identities, the policy, the state of a source. (The numbers chain is not: it
+/// fast-forwards.)
 #[must_use]
 pub fn is_union_ref(name: &str) -> bool {
-    name.starts_with(PREFIX) || name == IDENTITIES_REF || name.starts_with(SOURCES_PREFIX)
+    name.starts_with(PREFIX)
+        || name == IDENTITIES_REF
+        || name == POLICY_REF
+        || name.starts_with(SOURCES_PREFIX)
 }
 
 /// The path of a pack in a shard's tree: `<entity id>/<pack id>.cbor`.
@@ -250,6 +284,148 @@ pub fn pack_path(entity: &HashId, pack: &HashId) -> String {
 pub fn parse_pack_path(path: &str) -> Option<(HashId, HashId)> {
     let (folder, file) = path.split_once('/')?;
     Some((parse_id_text(folder)?, parse_pack_file_name(file)?))
+}
+
+/// The path of a signature sidecar in a shard's tree: `<entity id>/<pack id>.<tag>.sig`. The tag
+/// is the start of the digest of the file's bytes, so two different sets for one pack are two
+/// files and the same set twice is one.
+#[must_use]
+pub fn sidecar_path(entity: &HashId, pack: &HashId, tag: &str) -> String {
+    format!("{}/{}.{tag}{SIDECAR_SUFFIX}", id_text(entity), id_text(pack))
+}
+
+/// The entity id, the pack id and the tag of a path made by [`sidecar_path`]; `None` for any
+/// other path.
+#[must_use]
+pub fn parse_sidecar_path(path: &str) -> Option<(HashId, HashId, String)> {
+    let (folder, file) = path.split_once('/')?;
+    let stem = file.strip_suffix(SIDECAR_SUFFIX)?;
+    let (pack, tag) = stem.rsplit_once('.')?;
+    let tag_ok = tag.len() == SIDECAR_TAG_LEN
+        && tag.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !tag_ok {
+        return None;
+    }
+    Some((parse_id_text(folder)?, parse_id_text(pack)?, tag.to_string()))
+}
+
+/// The tag a sidecar with these bytes carries in its name, or `None` when this build cannot
+/// compute SHA-384.
+fn sidecar_tag(bytes: &[u8], hasher: &dyn PackHasher) -> Option<String> {
+    let digest = hasher.digest(SHA384, bytes)?;
+    Some(hex(&digest).chars().take(SIDECAR_TAG_LEN).collect())
+}
+
+/// A signature file beside a pack: the binary form of one signature set (`azul_crypto::sig`)
+/// made over the pack's id. It never changes; a stronger set later is another file. The store
+/// keeps it and does not judge it ([`crate::signing`] does).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sidecar {
+    pub kind: EntityKind,
+    /// The entity the pack belongs to (the folder).
+    pub entity: HashId,
+    /// The pack that was signed.
+    pub pack: HashId,
+    /// The start of the digest of `bytes`, as written in the file name.
+    pub tag: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Sidecar {
+    /// A sidecar for `pack`, named by its bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Limit`] when the bytes are over [`MAX_SIDECAR_BYTES`] or this build cannot
+    /// compute SHA-384.
+    pub fn new(
+        kind: EntityKind,
+        entity: HashId,
+        pack: HashId,
+        bytes: Vec<u8>,
+        hasher: &dyn PackHasher,
+    ) -> Result<Sidecar, StoreError> {
+        if bytes.len() > MAX_SIDECAR_BYTES {
+            return Err(StoreError::Limit(format!(
+                "a signature file of {} bytes (the most is {MAX_SIDECAR_BYTES})",
+                bytes.len()
+            )));
+        }
+        let tag = sidecar_tag(&bytes, hasher)
+            .ok_or_else(|| StoreError::Limit(String::from("no SHA-384 in this build")))?;
+        Ok(Sidecar {
+            kind,
+            entity,
+            pack,
+            tag,
+            bytes,
+        })
+    }
+
+    /// Where the file is in its shard's tree.
+    #[must_use]
+    pub fn path(&self) -> String {
+        sidecar_path(&self.entity, &self.pack, &self.tag)
+    }
+
+    /// The ref of the shard the file belongs to.
+    #[must_use]
+    pub fn shard_ref(&self) -> String {
+        ShardKind::of(self.kind).ref_name(shard_of(&self.entity))
+    }
+}
+
+/// The path of a sealed pack in a shard's tree: `<entity id>/<pack id>.<recipient key id>.sealed`.
+/// The pack's own file (`.cbor`) is not there: the repository holds the envelope only.
+#[must_use]
+pub fn sealed_path(entity: &HashId, pack: &HashId, recipient: &KeyId) -> String {
+    format!(
+        "{}/{}.{}{SEALED_SUFFIX}",
+        id_text(entity),
+        id_text(pack),
+        recipient.to_hex()
+    )
+}
+
+/// The entity id, the pack id and the recipient of a path made by [`sealed_path`]; `None` for any
+/// other path.
+#[must_use]
+pub fn parse_sealed_path(path: &str) -> Option<(HashId, HashId, KeyId)> {
+    let (folder, file) = path.split_once('/')?;
+    let stem = file.strip_suffix(SEALED_SUFFIX)?;
+    let (pack, key) = stem.rsplit_once('.')?;
+    if key.len() != SEALED_KEY_LEN || !key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    Some((parse_id_text(folder)?, parse_id_text(pack)?, KeyId::from_hex(key)?))
+}
+
+/// A pack that is kept as an envelope for one recipient ([`crate::sealed`]). The store keeps it
+/// and does not open it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedFile {
+    pub kind: EntityKind,
+    /// The entity the pack belongs to (the folder).
+    pub entity: HashId,
+    /// The id of the pack inside the envelope (the hash of its plaintext).
+    pub pack: HashId,
+    /// The key the envelope was sealed to.
+    pub recipient: KeyId,
+    pub bytes: Vec<u8>,
+}
+
+impl SealedFile {
+    /// Where the file is in its shard's tree.
+    #[must_use]
+    pub fn path(&self) -> String {
+        sealed_path(&self.entity, &self.pack, &self.recipient)
+    }
+
+    /// The ref of the shard the file belongs to.
+    #[must_use]
+    pub fn shard_ref(&self) -> String {
+        ShardKind::of(self.kind).ref_name(shard_of(&self.entity))
+    }
 }
 
 /// The entity a sealed pack belongs to: the one it names, or itself when it creates it.
@@ -289,6 +465,10 @@ pub struct Loaded {
     /// Packs read whose hash this build cannot compute: read and kept, not checked.
     pub unverified: usize,
     pub skipped: Vec<Skipped>,
+    /// The signature files beside the packs, as found (not judged).
+    pub sidecars: Vec<Sidecar>,
+    /// The packs kept as envelopes, as found (not opened).
+    pub sealed: Vec<SealedFile>,
     pub notes: Notes,
 }
 
@@ -331,15 +511,64 @@ impl<R: ShardRepo> ShardStore<R> {
     ///
     /// [`StoreError::Busy`] when a shard keeps moving, or what the repository says.
     pub fn append(&mut self, packs: &[Sealed]) -> Result<AppendReport, StoreError> {
-        let mut groups: BTreeMap<String, Vec<(String, &Sealed)>> = BTreeMap::new();
+        let mut groups: BTreeMap<String, Vec<(String, &[u8])>> = BTreeMap::new();
         for sealed in packs {
             let entity = entity_of(sealed);
             let name = ShardKind::of(sealed.pack.kind).ref_name(shard_of(&entity));
             groups
                 .entry(name)
                 .or_default()
-                .push((pack_path(&entity, &sealed.id), sealed));
+                .push((pack_path(&entity, &sealed.id), sealed.bytes.as_slice()));
         }
+        self.write_groups(groups, "packs")
+    }
+
+    /// Writes signature files into the shards of the packs they sign. A file a shard has already
+    /// is not written again. A signature never touches its pack: the pack's id stays the same.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShardStore::append`].
+    pub fn append_sidecars(&mut self, sidecars: &[Sidecar]) -> Result<AppendReport, StoreError> {
+        let mut groups: BTreeMap<String, Vec<(String, &[u8])>> = BTreeMap::new();
+        for sidecar in sidecars {
+            groups
+                .entry(sidecar.shard_ref())
+                .or_default()
+                .push((sidecar.path(), sidecar.bytes.as_slice()));
+        }
+        self.write_groups(groups, "signatures")
+    }
+
+    /// Writes sealed packs into the shards of their entities. A pack is sealed once for each
+    /// recipient; a file the shard has already is not written again.
+    ///
+    /// # Errors
+    ///
+    /// As [`ShardStore::append`].
+    pub fn append_sealed(&mut self, files: &[SealedFile]) -> Result<AppendReport, StoreError> {
+        let mut groups: BTreeMap<String, Vec<(String, &[u8])>> = BTreeMap::new();
+        for file in files {
+            if file.bytes.len() > MAX_SEALED_BYTES {
+                return Err(StoreError::Limit(format!(
+                    "a sealed pack of {} bytes (the most is {MAX_SEALED_BYTES})",
+                    file.bytes.len()
+                )));
+            }
+            groups
+                .entry(file.shard_ref())
+                .or_default()
+                .push((file.path(), file.bytes.as_slice()));
+        }
+        self.write_groups(groups, "sealed packs")
+    }
+
+    /// Writes files into shard refs, one commit per shard; the shared part of the two appends.
+    fn write_groups(
+        &mut self,
+        groups: BTreeMap<String, Vec<(String, &[u8])>>,
+        what: &str,
+    ) -> Result<AppendReport, StoreError> {
         let mut report = AppendReport::default();
         for (name, files) in groups {
             let mut done = false;
@@ -351,9 +580,9 @@ impl<R: ShardRepo> ShardStore<R> {
                     .map(|f| f.path)
                     .collect();
                 let mut add: Vec<(String, Vec<u8>)> = Vec::new();
-                for (path, sealed) in &files {
+                for (path, bytes) in &files {
                     if !have.contains(path) && !add.iter().any(|(p, _)| p == path) {
-                        add.push((path.clone(), sealed.bytes.clone()));
+                        add.push((path.clone(), bytes.to_vec()));
                     }
                 }
                 if add.is_empty() {
@@ -361,7 +590,7 @@ impl<R: ShardRepo> ShardStore<R> {
                     done = true;
                     break;
                 }
-                let message = format!("azlin: {} packs", add.len());
+                let message = format!("azlin: {} {what}", add.len());
                 match self
                     .repo
                     .commit_add(&name, tip.as_ref(), &[], &add, &message)
@@ -394,7 +623,7 @@ impl<R: ShardRepo> ShardStore<R> {
         let mut out = Loaded::default();
         for kind in kinds {
             for shard in 0..=u8::MAX {
-                self.load_shard(hasher, &kind.ref_name(shard), None, &mut out)?;
+                self.load_shard(hasher, *kind, &kind.ref_name(shard), None, &mut out)?;
             }
         }
         Ok(out)
@@ -415,6 +644,7 @@ impl<R: ShardRepo> ShardStore<R> {
         let folder = format!("{}/", id_text(entity));
         self.load_shard(
             hasher,
+            kind,
             &kind.ref_name(shard_of(entity)),
             Some(&folder),
             &mut out,
@@ -425,6 +655,7 @@ impl<R: ShardRepo> ShardStore<R> {
     fn load_shard(
         &self,
         hasher: &dyn PackHasher,
+        kind: ShardKind,
         name: &str,
         only: Option<&str>,
         out: &mut Loaded,
@@ -434,16 +665,24 @@ impl<R: ShardRepo> ShardStore<R> {
         };
         out.shards += 1;
         let mut wanted: Vec<(FileEntry, HashId, HashId)> = Vec::new();
+        let mut signed: Vec<(FileEntry, HashId, HashId, String)> = Vec::new();
+        let mut kept: Vec<(FileEntry, HashId, HashId, KeyId)> = Vec::new();
         for file in self.repo.list(&tip)? {
             if only.is_some_and(|prefix| !file.path.starts_with(prefix)) {
                 continue;
             }
             match parse_pack_path(&file.path) {
                 Some((entity, pack)) => wanted.push((file, entity, pack)),
-                None => out.skipped.push(Skipped {
-                    path: file.path,
-                    code: "store-not-a-pack",
-                }),
+                None => match parse_sidecar_path(&file.path) {
+                    Some((entity, pack, tag)) => signed.push((file, entity, pack, tag)),
+                    None => match parse_sealed_path(&file.path) {
+                        Some((entity, pack, recipient)) => kept.push((file, entity, pack, recipient)),
+                        None => out.skipped.push(Skipped {
+                            path: file.path,
+                            code: "store-not-a-pack",
+                        }),
+                    },
+                },
             }
         }
         let room = MAX_LOAD_PACKS.saturating_sub(out.set.len());
@@ -483,6 +722,91 @@ impl<R: ShardRepo> ShardStore<R> {
                     code: e.code(),
                 }),
             }
+        }
+        self.load_sidecars(hasher, kind, signed, out)?;
+        self.load_sealed(kind, kept, out)
+    }
+
+    /// Reads the sealed pack files of one shard. A file over [`MAX_SEALED_BYTES`] is skipped with
+    /// a reason; the load goes on.
+    fn load_sealed(
+        &self,
+        kind: ShardKind,
+        mut kept: Vec<(FileEntry, HashId, HashId, KeyId)>,
+        out: &mut Loaded,
+    ) -> Result<(), StoreError> {
+        let room = MAX_LOAD_SEALED.saturating_sub(out.sealed.len());
+        if kept.len() > room {
+            out.notes.add(
+                "sealed packs",
+                MAX_LOAD_SEALED as u64,
+                (out.sealed.len() + kept.len()) as u64,
+            );
+            kept.truncate(room);
+        }
+        let blobs: Vec<String> = kept.iter().map(|(f, _, _, _)| f.blob.clone()).collect();
+        let bytes = self.repo.read_blobs(&blobs)?;
+        for ((file, entity, pack, recipient), bytes) in kept.into_iter().zip(bytes) {
+            if bytes.len() > MAX_SEALED_BYTES {
+                out.skipped.push(Skipped {
+                    path: file.path,
+                    code: "store-sealed-too-large",
+                });
+                continue;
+            }
+            out.sealed.push(SealedFile {
+                kind: kind.entity_kind(),
+                entity,
+                pack,
+                recipient,
+                bytes,
+            });
+        }
+        Ok(())
+    }
+
+    /// Reads the signature files of one shard. A file over [`MAX_SIDECAR_BYTES`] or whose name
+    /// does not match its bytes is skipped with a reason; the load goes on.
+    fn load_sidecars(
+        &self,
+        hasher: &dyn PackHasher,
+        kind: ShardKind,
+        mut signed: Vec<(FileEntry, HashId, HashId, String)>,
+        out: &mut Loaded,
+    ) -> Result<(), StoreError> {
+        let room = MAX_LOAD_SIDECARS.saturating_sub(out.sidecars.len());
+        if signed.len() > room {
+            out.notes.add(
+                "signatures",
+                MAX_LOAD_SIDECARS as u64,
+                (out.sidecars.len() + signed.len()) as u64,
+            );
+            signed.truncate(room);
+        }
+        let blobs: Vec<String> = signed.iter().map(|(f, _, _, _)| f.blob.clone()).collect();
+        let bytes = self.repo.read_blobs(&blobs)?;
+        for ((file, entity, pack, tag), bytes) in signed.into_iter().zip(bytes) {
+            if bytes.len() > MAX_SIDECAR_BYTES {
+                out.skipped.push(Skipped {
+                    path: file.path,
+                    code: "store-sidecar-too-large",
+                });
+                continue;
+            }
+            if sidecar_tag(&bytes, hasher).is_some_and(|real| real != tag) {
+                out.skipped.push(Skipped {
+                    path: file.path,
+                    code: "store-sidecar-name",
+                });
+                continue;
+            }
+            out.sidecars.push(Sidecar {
+                kind: kind.entity_kind(),
+                entity,
+                pack,
+                tag,
+                bytes,
+            });
         }
         Ok(())
     }
