@@ -5,14 +5,15 @@
 //!
 //! The arithmetic, for suite 3 (CRYPTO.md section 12):
 //!
-//! - A sealed copy of a room key is an envelope of about 1,800 bytes: 2,400 characters of base64.
+//! - A sealed copy of a room key is an envelope of 1,817 bytes: 2,424 characters of base64. It
+//!   holds the key and an invite secret of 52 characters (one of 26 makes it 26 bytes shorter).
 //!   The limit of a sealed field is 4,096 characters, which holds it with room.
 //! - A member record carries a KEM bundle (1,665 bytes, 2,220 characters), a signature key bundle
 //!   (2,624 bytes, 3,500 characters) and a composite signature (about 4,750 bytes of set, 6,400
 //!   characters). With the other fields it is about 16.5 KB at the most (the sealed name counted
 //!   at its limit), so the body of a request may be 32 KiB.
-//! - A key upload holds one sealed copy for each member: about 2,570 bytes for each, so 100
-//!   members are about 257 KB. The body of a key upload may be 1 MiB, which holds about 400.
+//! - A key upload holds one sealed copy for each member: about 2,600 bytes for each, so 100
+//!   members are about 260 KB. The body of a key upload may be 1 MiB, which holds about 400.
 //! - A message is at most 8,192 characters of sealed body and a signature of 6,400, about 15.1
 //!   KB, so the body of a message request may be 32 KiB.
 
