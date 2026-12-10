@@ -181,6 +181,9 @@ fn print_summary(full: &CodegenIR, subset: &Subset, spec: &SubsetData) {
         println!("  {line}");
     }
     println!("modules      {}", spec.modules.join(", "));
+    if !spec.types.is_empty() {
+        println!("types        {}", spec.types.join(", "));
+    }
     println!("base types   {}", spec.base_types.join(", "));
     println!("abi hash     {}", hex_literal(subset.abi_hash));
     println!(

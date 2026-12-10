@@ -283,6 +283,10 @@ pub struct SubsetData {
     pub library: String,
     /// The api.json modules the subset holds. A container of an element type of these modules (`StorageObjectInfoVec`) comes with it.
     pub modules: Vec<String>,
+    /// Types the subset owns although api.json files them under another module. The error type of a module is the case: `SyncError`
+    /// is a class of the sync service and sits in the module `error`. The containers of such a type (`ResultStringSyncError`) come with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
     /// Types of other modules the subset may mention, and everything they reach through their fields (`String`, `RefAny`, ...).
     /// A subset that reaches any other foreign type fails its check.
     #[serde(default)]

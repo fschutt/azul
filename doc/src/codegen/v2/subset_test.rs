@@ -182,6 +182,21 @@ fn without_main_only_the_resume_callback_is_a_leak_and_the_path_to_it_is_named()
 }
 
 #[test]
+fn the_error_type_of_the_module_is_a_leak_until_the_list_names_it_in_types() {
+    let (ir, mut spec) = world();
+    assert_eq!(spec.types, ["SyncError"], "api.json lists the error type of the module storage, which is filed under `error`");
+    let own = subset_ir(&ir, "sync", &spec).unwrap_or_else(|e| panic!("{e}"));
+    assert!(own.own_types.contains("SyncError"), "a type in the list of types is the subset's own");
+    assert!(own.foreign_types.contains("ResultStringSyncError"), "the containers of an own type come with it");
+
+    spec.types.clear();
+    let leaks = leaks_of(subset_ir(&ir, "sync", &spec));
+    let leak = leaks.iter().find(|l| l.offender == "SyncError").unwrap_or_else(|| panic!("SyncError is not among the leaks: {leaks:?}"));
+    assert_eq!(leak.kind, LeakKind::ForeignType);
+    assert_eq!(leak.module, "error");
+}
+
+#[test]
 fn a_base_type_of_the_gui_is_a_leak_even_when_the_list_names_it() {
     let (ir, mut spec) = world();
     spec.base_types.push("Dom".to_string());
@@ -203,6 +218,7 @@ fn a_list_that_names_what_does_not_exist_is_refused_with_the_name() {
     assert_eq!(with(&|s| s.modules.clear()), SubsetError::NoModules);
     assert_eq!(with(&|s| s.modules.push("nonesuch".into())), SubsetError::UnknownModule("nonesuch".into()));
     assert_eq!(with(&|s| s.modules = vec!["dom".into()]), SubsetError::GuiModule("dom".into()));
+    assert_eq!(with(&|s| s.types.push("NoSuchType".into())), SubsetError::UnknownType("NoSuchType".into()));
     assert_eq!(with(&|s| s.base_types.push("NoSuchType".into())), SubsetError::UnknownBaseType("NoSuchType".into()));
     assert_eq!(with(&|s| s.main_only.push("SyncFolder".into())), SubsetError::BadMainOnly("SyncFolder".into()));
     assert_eq!(with(&|s| s.main_only.push("SyncFolder.no_such_method".into())), SubsetError::UnknownMainOnly("SyncFolder.no_such_method".into()));
@@ -266,6 +282,12 @@ fn a_module_in_two_subsets_and_a_library_used_twice_are_found() {
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(problems.iter().any(|p| p.contains("module `storage`") && p.contains("`sync` and `more`")), "{problems:?}");
     assert!(problems.iter().any(|p| p.contains("library `azlin_sync`")), "{problems:?}");
+    let a = SubsetData { library: "lib_a".into(), modules: vec!["uuid".into()], types: vec!["SyncError".into()], ..SubsetData::default() };
+    let b = SubsetData { library: "lib_b".into(), modules: vec!["zip".into()], types: vec!["SyncError".into()], ..SubsetData::default() };
+    let both: IndexMap<String, SubsetData> = IndexMap::from([("a".to_string(), a), ("b".to_string(), b)]);
+    let problems = check_set(&both);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("type `SyncError`") && problems[0].contains("`a` and `b`"), "{problems:?}");
     let bad_name: IndexMap<String, SubsetData> = IndexMap::from([("Sync_1".to_string(), SubsetData::default())]);
     assert_eq!(check_set(&bad_name).len(), 1);
 }

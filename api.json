@@ -10982,6 +10982,9 @@
                 "modules": [
                     "storage"
                 ],
+                "types": [
+                    "SyncError"
+                ],
                 "base_types": [
                     "String",
                     "RefAny",

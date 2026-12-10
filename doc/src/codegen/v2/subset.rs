@@ -1,6 +1,6 @@
 //! Subsets of the generated API: a list of api.json modules that is built into a library of its own.
 //!
-//! A subset is a name, a C library stem and a list of modules (`api.json#subsets`, see [`crate::api::SubsetData`]). [`subset_ir`] cuts the
+//! A subset is a name, a C library stem, a list of modules and a few single types (`api.json#subsets`, see [`crate::api::SubsetData`]). [`subset_ir`] cuts the
 //! codegen IR down to what the modules need: their types, the types these reach, and the functions that stay inside that set. Every
 //! generator then runs unchanged on the result, and the C symbols keep the prefix `Az`, so one binding works with the main library and
 //! with the subset library alike.
@@ -9,7 +9,7 @@
 //!
 //! The module graph of api.json has no cut: nearly every module reaches `callbacks`, `dom` and `css`. The type graph has one. A type
 //! belongs to the subset when its module is listed (after the relocation of containers that [`ModulePlan`] does: `StorageObjectInfoVec`
-//! follows `StorageObjectInfo`). The closure then follows
+//! follows `StorageObjectInfo`), or it is named in `types` (`SyncError` is filed under `error`). The closure then follows
 //!
 //! - the fields, variant payloads, alias targets and callback arguments of every type in it, and
 //! - the arguments and the return type of every function of the subset's own classes.
@@ -107,6 +107,8 @@ pub enum SubsetError {
     UnknownModule(String),
     /// A module of the GUI.
     GuiModule(String),
+    /// A type in `types` that the IR does not define.
+    UnknownType(String),
     /// A base type that the IR does not define.
     UnknownBaseType(String),
     /// A `main_only` entry that is not written `Class.method`.
@@ -125,6 +127,7 @@ impl fmt::Display for SubsetError {
             Self::NoModules => write!(f, "the list of modules is empty"),
             Self::UnknownModule(m) => write!(f, "module `{m}` has no type in api.json"),
             Self::GuiModule(m) => write!(f, "module `{m}` is a GUI module and cannot be in a subset"),
+            Self::UnknownType(t) => write!(f, "type `{t}` in the list of types is not a type of api.json"),
             Self::UnknownBaseType(t) => write!(f, "base type `{t}` is not a type of api.json"),
             Self::BadMainOnly(e) => write!(f, "main_only entry `{e}` is not written `Class.method`"),
             Self::UnknownMainOnly(e) => write!(f, "main_only entry `{e}` is not a function of a class of the subset's modules"),
@@ -284,7 +287,7 @@ impl<'a> Walk<'a> {
     }
 
     fn own(&self, name: &str) -> bool {
-        self.info.get(name).is_some_and(|i| self.spec.modules.iter().any(|m| *m == i.module))
+        self.info.get(name).is_some_and(|i| self.spec.modules.iter().any(|m| *m == i.module)) || self.spec.types.iter().any(|t| t == name)
     }
 
     fn type_refs(&mut self, name: &str) -> Vec<String> {
@@ -438,6 +441,9 @@ fn cut(ir: &CodegenIR, name: &str, spec: &SubsetData, guard: bool) -> Result<Sub
         }
     }
     let mut walk = Walk::new(ir, spec, guard);
+    if let Some(unknown) = spec.types.iter().find(|t| !walk.known(t)) {
+        return Err(SubsetError::UnknownType(unknown.clone()));
+    }
     walk.compute_base()?;
 
     // main_only: `Class.method` of a class of the modules
@@ -582,11 +588,12 @@ fn cut(ir: &CodegenIR, name: &str, spec: &SubsetData, guard: bool) -> Result<Sub
     })
 }
 
-/// What is wrong across the subsets of one api.json, in sentences: a module in two subsets, a library stem used twice or the main
-/// library's, a subset named like the main library. Empty when the lists fit together. [`subset_ir`] checks one subset on its own.
+/// What is wrong across the subsets of one api.json, in sentences: a module or a type in two subsets, a library stem used twice or the
+/// main library's, a subset named like the main library. Empty when the lists fit together. [`subset_ir`] checks one subset on its own.
 pub fn check_set(subsets: &indexmap::IndexMap<String, SubsetData>) -> Vec<String> {
     let mut problems = Vec::new();
     let mut module_owner: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut type_owner: BTreeMap<&str, &str> = BTreeMap::new();
     let mut library_owner: BTreeMap<&str, &str> = BTreeMap::new();
     for (name, spec) in subsets {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
@@ -595,6 +602,11 @@ pub fn check_set(subsets: &indexmap::IndexMap<String, SubsetData>) -> Vec<String
         for m in &spec.modules {
             if let Some(other) = module_owner.insert(m.as_str(), name.as_str()) {
                 problems.push(format!("module `{m}` is in the subsets `{other}` and `{name}`: a module belongs to one subset"));
+            }
+        }
+        for t in &spec.types {
+            if let Some(other) = type_owner.insert(t.as_str(), name.as_str()) {
+                problems.push(format!("type `{t}` is in the subsets `{other}` and `{name}`: a type belongs to one subset"));
             }
         }
         if let Some(other) = library_owner.insert(spec.library.as_str(), name.as_str()) {
