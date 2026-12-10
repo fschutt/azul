@@ -2717,3 +2717,12 @@ azworkspace-drive-folder-note = Optional. Die signierten Einstellungen deiner Ru
 azworkspace-drive-save = Speichern
 azworkspace-drive-remove-lead = Bucket, Region, Schlüssel und Ordner werden hier vergessen. Was der Server schon hat, bleibt dort.
 azworkspace-drive-remove-go = Entfernen
+
+# ---- deleting an empty group ----
+azworkspace-groups-delete = Löschen
+azworkspace-groups-sheet-delete = Gruppe löschen
+azworkspace-groups-delete-title = { $name } löschen?
+azworkspace-groups-delete-lead = Die Gruppe ist leer. Willst du sie behalten und nur neue Mitglieder verhindern, archiviere sie stattdessen.
+azworkspace-groups-delete-warning = Eine gelöschte Gruppe lässt sich nicht zurückholen.
+azworkspace-groups-delete-go = Gruppe löschen
+azworkspace-groups-deleted = { $name } wurde gelöscht.

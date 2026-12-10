@@ -273,12 +273,11 @@ fn workspace_cells() -> Vec<(Action, Vec<bool>)> {
 }
 
 /// The cells of the table of the groups: one row per action; a member of the group, an admin of
-/// it, an owner of it, an admin of the workspace. A group is archived and never deleted, so the
-/// row of the deleting is not shown.
+/// it, an owner of it, an admin of the workspace. An empty group can be deleted, so the row of the
+/// deleting is shown.
 fn group_cells() -> Vec<(Words, Vec<bool>)> {
     permission_rows()
         .into_iter()
-        .filter(|row| row.label != GroupAction::DeleteGroup.label())
         .map(|row| {
             let cells = vec![
                 GroupRole::Member >= row.group_role,

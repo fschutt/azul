@@ -245,6 +245,17 @@ fn buttons(ws: &Ws, app: &RefAny, group: &Group) -> Vec<Dom> {
         may(GroupAction::ArchiveGroup),
         "azworkspace-groups-not-allowed",
     ));
+    // only an empty group is deleted: the model refuses the others, and the button says why it is off
+    let empty = ws.workspace.groups.children(id).is_empty() && !ws.workspace.groups.memberships.iter().any(|m| m.group == id);
+    let delete_ok = may(GroupAction::DeleteGroup);
+    row.push(gbutton(
+        app,
+        "azworkspace-groups-delete",
+        &format!("workspace-group-delete-{id}"),
+        act(PeopleAct::Sheet(GroupSheet::Delete { group: id.to_string() })),
+        delete_ok && empty,
+        if delete_ok { "azworkspace-groups-not-empty" } else { "azworkspace-groups-not-allowed" },
+    ));
     vec![controls(row)]
 }
 

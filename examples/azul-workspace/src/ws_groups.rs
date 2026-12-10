@@ -38,6 +38,8 @@ pub(crate) enum GroupSheet {
     Rules { group: String, edit: bool },
     /// What it takes to remove a person, before it is done.
     Offboard { address: String },
+    /// The question before an empty group is deleted for good.
+    Delete { group: String },
 }
 
 /// One value of one rule, as a button of the rules sheet offers it.
@@ -89,6 +91,8 @@ pub(crate) enum PeopleAct {
     ClearRules,
     SaveRules(String),
     Offboard(String),
+    /// Deletes an empty group (after the question).
+    DeleteGroup(String),
 }
 
 /// What the people sections have open and what their forms hold.
@@ -455,6 +459,22 @@ pub(crate) fn reduce(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                 back_to(ws, Some(&group));
             }
         }
+        PeopleAct::DeleteGroup(id) => {
+            let name = ws.workspace.groups.get(&id).map_or_else(|| id.clone(), group_name);
+            let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
+            match ws.workspace.delete_group(&c, &id) {
+                Ok(()) => {
+                    ws.notice = Some(Words::new("azworkspace-groups-deleted").arg("name", name));
+                    if ws.groups_ui.group.as_deref() == Some(id.as_str()) {
+                        ws.groups_ui.group = None;
+                    }
+                    ws.groups_ui.folded.retain(|folded| *folded != id);
+                    ws.sheet = Sheet::None;
+                    out.push(Effect::Save);
+                }
+                Err(words) => ws.notice = Some(words),
+            }
+        }
         PeopleAct::Offboard(address) => {
             let name = person_name(ws, &address);
             let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
@@ -516,3 +536,7 @@ fn save_group(ws: &mut Ws, actor: &str, today: u32, out: &mut Vec<Effect>) {
 #[cfg(test)]
 #[path = "ws_groups_test.rs"]
 mod ws_groups_test;
+
+#[cfg(test)]
+#[path = "ws_groups_delete_test.rs"]
+mod ws_groups_delete_test;

@@ -199,11 +199,11 @@ The Groups tab of the People section on a desktop window (1280 x 800, flora): th
 
 The Permissions tab of the People section on a desktop window (1280 x 800, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the eight things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
 
 ## workspace_desktop_people_sheets
 
-What lies over the People section on a desktop window (1280 x 800, flora), as dialogs: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived and never deleted.
+What lies over the People section on a desktop window (1280 x 800, flora), as dialogs: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived; an empty group can also be deleted (its own file).
 
 1. One group in a sheet: its buttons, its members and its rules
 2. One person in a sheet: the role, the groups, what the role allows, and Remove this person
@@ -506,11 +506,11 @@ The Groups tab of the People section on the phone's layout (Pixel 8, 412 x 915, 
 
 The Permissions tab of the People section on the phone's layout (Pixel 8, 412 x 915, flora), read only: what each role of the workspace may do, what each role in a group may do, and the notes that go with them.
 
-1. Permissions: the five things a role of the workspace may do, the eight things in a group, and the four notes
+1. Permissions: the five things a role of the workspace may do, the nine things in a group, and the four notes
 
 ## workspace_phone_people_sheets
 
-What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived and never deleted.
+What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived; an empty group can also be deleted (its own file).
 
 1. One group in a sheet: its buttons, its members and its rules
 2. One person in a sheet: the role, the groups, what the role allows, and Remove this person
@@ -747,4 +747,18 @@ The sheets of the copy to the drive on the phone's layout (Pixel 8, 412 x 915, f
 2. A text that is no key was pasted: the form says so in words and keeps nothing
 3. The form over the inputs that are kept: the key is not shown again, an empty field keeps it
 4. Remove the inputs: one question that says the server keeps what it has, and a red button
+
+## workspace_desktop_group_delete
+
+Deleting an empty group on a desktop window (1280 x 800, flora). The old project with nobody in it shows a Delete button after Rename, Move and Restore; a group with people or groups in it shows the button dim, with the reason. The button opens one question that says the group cannot be brought back and names archiving as the way to keep it, with a red button to delete.
+
+1. The old project with nobody in it: its buttons, with Delete among them
+2. Delete Old pilot: the group is empty, the warning that it cannot be brought back, Cancel and a red button
+
+## workspace_phone_group_delete
+
+Deleting an empty group on the phone's layout (Pixel 8, 412 x 915, flora). The old project with nobody in it shows a Delete button after Rename, Move and Restore; a group with people or groups in it shows the button dim, with the reason. The button opens one question that says the group cannot be brought back and names archiving as the way to keep it, with a red button to delete.
+
+1. The old project with nobody in it: its buttons, with Delete among them
+2. Delete Old pilot: the group is empty, the warning that it cannot be brought back, Cancel and a red button
 

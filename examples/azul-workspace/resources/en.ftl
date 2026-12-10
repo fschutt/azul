@@ -2717,3 +2717,12 @@ azworkspace-drive-folder-note = Optional. The signed settings of your runners ar
 azworkspace-drive-save = Save
 azworkspace-drive-remove-lead = The bucket, the region, the key and the folder are forgotten here. The server keeps what it has.
 azworkspace-drive-remove-go = Remove
+
+# ---- deleting an empty group ----
+azworkspace-groups-delete = Delete
+azworkspace-groups-sheet-delete = Delete a group
+azworkspace-groups-delete-title = Delete { $name }?
+azworkspace-groups-delete-lead = The group is empty. To keep it and stop new members, archive it instead.
+azworkspace-groups-delete-warning = A deleted group cannot be brought back.
+azworkspace-groups-delete-go = Delete the group
+azworkspace-groups-deleted = { $name } was deleted.

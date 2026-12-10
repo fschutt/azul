@@ -1,0 +1,171 @@
+[
+  {
+    "name": "azworkspace_desktop_group_delete",
+    "description": "Deleting an empty group on a desktop window (1280 x 800, flora). The old project with nobody in it shows a Delete button after Rename, Move and Restore; a group with people or groups in it shows the button dim, with the reason. The button opens one question that says the group cannot be brought back and names archiving as the way to keep it, with a red button to delete.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "groups-pilot"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-groups"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-group-delete-grp-6"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-group-archive-grp-6"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Old pilot"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.view",
+        "equals": "groups"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.group_open",
+        "equals": "grp-6"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The old project with nobody in it: its buttons, with Delete among them"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-group-delete"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-group-delete-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-group-delete-warning"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Delete Old pilot?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The group is empty. To keep it and stop new members, archive it instead."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "A deleted group cannot be brought back."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "group-delete"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Delete Old pilot: the group is empty, the warning that it cannot be brought back, Cancel and a red button"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -1,6 +1,6 @@
 //! The sheets of the People section: one group or one person (a phone's page for it), the forms
 //! that put a person into a group, make or rename a group, move a group, set its rules, and the
-//! list of what removing a person takes with it. A group is archived, never deleted.
+//! list of what removing a person takes with it, and the question before an empty group is deleted.
 //!
 //! One content for both forms: a phone draws it as a bottom sheet, a desktop as a dialog. Each
 //! form stops at the model's answer: a refusal is shown inside the sheet, in the words the model
@@ -40,6 +40,7 @@ pub(crate) fn name(sheet: &GroupSheet) -> &'static str {
         GroupSheet::Rules { edit: false, .. } => "group-rules",
         GroupSheet::Rules { edit: true, .. } => "group-rules-edit",
         GroupSheet::Offboard { .. } => "offboard",
+        GroupSheet::Delete { .. } => "group-delete",
     }
 }
 
@@ -56,6 +57,7 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str,
         GroupSheet::Move { group } => ("azworkspace-groups-sheet-move", move_to(ws, app, group)),
         GroupSheet::Rules { group, edit } => ("azworkspace-groups-sheet-rules", rules(ws, app, group, *edit)),
         GroupSheet::Offboard { address } => ("azworkspace-groups-sheet-offboard", offboard(ws, app, address)),
+        GroupSheet::Delete { group } => ("azworkspace-groups-sheet-delete", delete(ws, app, group)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -414,6 +416,18 @@ fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
     );
     let back = button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", Act::CloseSheet);
     rows.push(controls(vec![back, danger(app, "azworkspace-groups-offboard-go", "workspace-offboard-go", act(PeopleAct::Offboard(address.to_string())))]));
+    rows
+}
+
+/// The question before an empty group is deleted for good: what it is, that it cannot be undone,
+/// and archiving as the way to keep it. A phone's "Cancel" goes back to the group.
+fn delete(ws: &Ws, app: &RefAny, id: &str) -> Vec<Dom> {
+    let name = ws.workspace.groups.get(id).map_or_else(|| id.to_string(), group_name);
+    let mut rows = vec![heading(&t_args("azworkspace-groups-delete-title", &[("name", Arg::from(name.as_str()))])), plain(&t("azworkspace-groups-delete-lead"))];
+    rows.extend(said(ws));
+    rows.push(pieces::block("font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18); color: #a02020;", pieces::text(t("azworkspace-groups-delete-warning"))).with_id("workspace-group-delete-warning"));
+    let back = button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", act(PeopleAct::Back(Some(id.to_string()))));
+    rows.push(controls(vec![back, danger(app, "azworkspace-groups-delete-go", "workspace-group-delete-go", act(PeopleAct::DeleteGroup(id.to_string())))]));
     rows
 }
 

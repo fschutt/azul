@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 16] = [
+const SCENES: [&str; 18] = [
     "people",
     "people-role-ask",
     "people-empty",
@@ -35,6 +35,8 @@ const SCENES: [&str; 16] = [
     "sheet-group-rules",
     "sheet-group-rules-edit",
     "sheet-offboard",
+    "groups-pilot",
+    "sheet-group-delete",
 ];
 
 /// Whether `name` is one of them.
@@ -116,6 +118,12 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let docs = group(ws, "Docs team");
             show_group(ws, docs);
         }
+        "groups-pilot" => {
+            // an old project with nobody in it: the one group of the sample that can be deleted
+            start(ws, 1);
+            let pilot = group(ws, "Old pilot");
+            show_group(ws, pilot);
+        }
         "permissions" => start(ws, 2),
         "group-detail" => {
             start(ws, 1);
@@ -170,6 +178,12 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let dora = address(ws, "dora");
             ws.groups_ui.person = Some(dora.clone());
             open(ws, GroupSheet::Offboard { address: dora });
+        }
+        "sheet-group-delete" => {
+            start(ws, 1);
+            let pilot = group(ws, "Old pilot");
+            ws.groups_ui.group = Some(pilot.clone());
+            open(ws, GroupSheet::Delete { group: pilot });
         }
         other => return Err(format!("no scene named {other} in the People section")),
     }

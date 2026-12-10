@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_people_sheets",
-    "description": "What lies over the People section on a desktop window (1280 x 800, flora), as dialogs: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived and never deleted.",
+    "description": "What lies over the People section on a desktop window (1280 x 800, flora), as dialogs: one group, one person, the form that puts a person into a group, the one that makes a group, the one that moves a group, the rules of a group to read and to change, and the list of what removing a person takes with it before anything is done. A group is archived; an empty group can also be deleted (its own file).",
     "only_on": [
       "linux",
       "windows",
