@@ -13,8 +13,7 @@ publish = false
 [dependencies]
 azlin-keys = { path = "../azlin-keys", default-features = false }
 azlin-cbor = { path = "../azlin-cbor" }
-blake3 = "1.8"
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+azul-crypto = { path = "../azul-crypto", default-features = false }
 zeroize = { version = "1.8", features = ["alloc"] }
 
 [dev-dependencies]

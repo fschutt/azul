@@ -28,7 +28,7 @@
 
 use core::fmt;
 
-use blake3::Hasher;
+use azul_crypto::kdf::Blake3Derive;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::chunk::KChunk;
@@ -50,20 +50,20 @@ pub struct GearTable([u64; GEAR_ENTRIES]);
 impl GearTable {
     /// The public table, the same for every space: the XOF of the context `GEAR_PUBLIC`.
     pub fn public_v1() -> GearTable {
-        GearTable::from_hasher(&Hasher::new_derive_key(GEAR_PUBLIC.as_str()))
+        GearTable::from_hasher(&Blake3Derive::new(GEAR_PUBLIC.as_str()))
     }
 
     /// The table of one space: the XOF of the context `GEAR_KEYED` over its `K_chunk`.
     pub fn keyed(k: &KChunk) -> GearTable {
-        let mut hasher = Hasher::new_derive_key(GEAR_KEYED.as_str());
+        let mut hasher = Blake3Derive::new(GEAR_KEYED.as_str());
         hasher.update(k.expose());
         GearTable::from_hasher(&hasher)
     }
 
     /// Reads the 2,048 bytes of the hasher's XOF as 256 little-endian `u64`.
-    fn from_hasher(hasher: &Hasher) -> GearTable {
+    fn from_hasher(hasher: &Blake3Derive) -> GearTable {
         let mut bytes = Zeroizing::new([0u8; GEAR_BYTES]);
-        hasher.finalize_xof().fill(bytes.as_mut_slice());
+        hasher.finish_into(bytes.as_mut_slice());
         let mut table = [0u64; GEAR_ENTRIES];
         let (words, _) = bytes.as_slice().as_chunks::<8>();
         for (entry, word) in table.iter_mut().zip(words) {
