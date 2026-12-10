@@ -77,6 +77,28 @@ pub fn ed25519_verify_strict(public: &[u8; 32], message: &[u8], signature: &[u8;
     key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature)).is_ok()
 }
 
+/// What an Ed25519 public key is. The strict verifier refuses a signature under a key that is not
+/// [`Ed25519Public::Usable`]; the code that names the reason of a refusal asks this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ed25519Public {
+    /// A point of the curve with a large order: a signature can verify under it.
+    Usable,
+    /// A point of small order (the identity is one): no signature is accepted under it.
+    SmallOrder,
+    /// 32 bytes that are no point of the curve.
+    NotAPoint,
+}
+
+/// Tells which of the three a 32-byte Ed25519 public key is. No signature is looked at.
+#[must_use]
+pub fn ed25519_public_check(public: &[u8; 32]) -> Ed25519Public {
+    match ed25519_dalek::VerifyingKey::from_bytes(public) {
+        Ok(key) if key.is_weak() => Ed25519Public::SmallOrder,
+        Ok(_) => Ed25519Public::Usable,
+        Err(_) => Ed25519Public::NotAPoint,
+    }
+}
+
 /// SHA-256 of `data`, for the protocols that mandate it: a body hash the meeting service
 /// recomputes in JavaScript, the AzMeet key ids of version 1. A hash of our own ends takes a
 /// role of [`crate::hash`].
@@ -405,6 +427,10 @@ mod compat_ed25519_hkdf_test;
 #[cfg(test)]
 #[path = "compat_ovh_test.rs"]
 mod compat_ovh_test;
+
+#[cfg(test)]
+#[path = "compat_ed25519_public_test.rs"]
+mod compat_ed25519_public_test;
 
 #[cfg(test)]
 #[path = "compat_azlin_keys_test.rs"]
