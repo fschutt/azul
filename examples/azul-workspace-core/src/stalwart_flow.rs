@@ -78,6 +78,16 @@ pub struct Flow<'a> {
     pub limits: &'a Limits,
 }
 
+/// How far the four steps of the mail to the drive got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageRun {
+    /// Every step that was not done is done now.
+    Done,
+    /// The lines of the domain are not all there yet: `Names` and the steps after it were not run
+    /// and stay as they were.
+    WaitingForNames,
+}
+
 impl Flow<'_> {
     /// Runs the eleven steps. `names` is the app's own step: it writes the DNS lines of the domain
     /// through the way the user chose and reads them back from the zone's name servers; it says
@@ -94,6 +104,24 @@ impl Flow<'_> {
         let triple = triple_for(&host.report.arch)?;
         storage.check(triple, limits)?;
         let installed = install(ssh, target, spec, host, state, limits, on_event)?;
+        self.run_storage(state, &mut || names().map(Some), on_event)?;
+        Ok(installed)
+    }
+
+    /// Runs the four steps of the mail to the drive that are not done, for a server whose mail is
+    /// installed. `names` reads the zone: `Some(state)` when the lines of the domain are there (or
+    /// were written), `None` when they are not all there yet. Then `Names` goes back to `Pending`,
+    /// nothing after it runs, and the answer says so: the user adds the lines, and the steps are
+    /// run again.
+    ///
+    /// # Errors
+    ///
+    /// A file of the storage steps is not valid (before anything runs), or the words of the failing
+    /// step (its step is `Failed` in `state` and the later ones stay as they were).
+    pub fn run_storage(&self, state: &mut Install, names: &mut dyn FnMut() -> Outcome<Option<StepState>>, on_event: &mut dyn FnMut(StepId, &Event)) -> Outcome<StorageRun> {
+        let Flow { ssh, target, host, storage, limits, .. } = *self;
+        let triple = triple_for(&host.report.arch)?;
+        storage.check(triple, limits)?;
         for step in STORAGE_STEPS {
             if matches!(state.status(step), StepStatus::Done(_)) {
                 continue;
@@ -101,15 +129,19 @@ impl Flow<'_> {
             state.set(step, StepStatus::Running);
             on_event(step, &Event::Started);
             let result = match step {
-                StepId::Deliver => apply_deliver(ssh, target, storage.binaries, triple, storage.list_dir, limits),
+                StepId::Deliver => apply_deliver(ssh, target, storage.binaries, triple, storage.list_dir, limits).map(Some),
                 StepId::Names => names(),
-                StepId::Drive => drive_script(storage.link, storage.drop, storage.credentials, storage.now, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)),
-                _ => rules_script(storage.rules, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)),
+                StepId::Drive => drive_script(storage.link, storage.drop, storage.credentials, storage.now, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)).map(Some),
+                _ => rules_script(storage.rules, Mode::Apply, limits).and_then(|script| apply_script_step(ssh, target, &script, limits)).map(Some),
             };
             match result {
-                Ok(done) => {
+                Ok(Some(done)) => {
                     state.set(step, StepStatus::Done(done));
                     on_event(step, &Event::Done(done));
+                }
+                Ok(None) => {
+                    state.set(step, StepStatus::Pending);
+                    return Ok(StorageRun::WaitingForNames);
                 }
                 Err(words) => {
                     state.set(step, StepStatus::Failed(words.clone()));
@@ -118,6 +150,6 @@ impl Flow<'_> {
                 }
             }
         }
-        Ok(installed)
+        Ok(StorageRun::Done)
     }
 }

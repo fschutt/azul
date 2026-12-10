@@ -117,6 +117,36 @@ impl Install {
         self.accepted.iter().find(|(s, _)| *s == step).map_or(&[], |(_, codes)| codes.as_slice())
     }
 
+    /// The four steps of the mail to the drive are part of this install (the user gave the drive's
+    /// inputs).
+    #[must_use]
+    pub fn has_storage(&self) -> bool {
+        crate::stalwart_flow::STORAGE_STEPS.iter().any(|step| self.steps.iter().any(|(s, _)| s == step))
+    }
+
+    /// Puts the four steps of the mail to the drive into the install, each `Pending` when it was not
+    /// there (`true`), or takes them out (`false`; what is on the server stays there).
+    pub fn set_storage(&mut self, on: bool) {
+        for step in crate::stalwart_flow::STORAGE_STEPS {
+            if on {
+                if !self.steps.iter().any(|(s, _)| *s == step) {
+                    self.steps.push((step, StepStatus::Pending));
+                }
+            } else {
+                self.steps.retain(|(s, _)| *s != step);
+            }
+        }
+    }
+
+    /// The first of the four steps of the mail to the drive that is part of the install and not done.
+    #[must_use]
+    pub fn next_storage_step(&self) -> Option<StepId> {
+        crate::stalwart_flow::STORAGE_STEPS
+            .iter()
+            .copied()
+            .find(|&step| self.steps.iter().any(|(s, _)| *s == step) && !matches!(self.status(step), StepStatus::Done(_)))
+    }
+
     /// The first step that is not done, in order: where a resumed install goes on.
     #[must_use]
     pub fn next_to_run(&self) -> Option<StepId> {
@@ -484,6 +514,9 @@ pub struct Workspace {
     #[serde(default)]
     pub pages: Pages,
     pub onboarding: Onboarding,
+    /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
+    #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
+    pub drive: crate::drive_setup::DriveSetup,
     /// The next number for an id.
     pub counter: u64,
     /// What the monitor keeps: settings, the user's dashboards, the alert state. Left out of the file while it holds nothing.
@@ -499,7 +532,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), onboarding: Onboarding::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default() }
     }
 }
 

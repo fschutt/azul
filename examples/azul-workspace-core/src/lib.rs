@@ -84,6 +84,7 @@ pub mod dns_writer;
 pub mod domain_connect;
 pub mod domain_facts;
 pub mod drift;
+pub mod drive_setup;
 pub mod group_policy;
 pub mod groups;
 pub mod groups_directory;
@@ -201,6 +202,8 @@ mod stalwart_check_tests;
 mod signer_client_tests;
 #[cfg(test)]
 mod stalwart_flow_tests;
+#[cfg(test)]
+mod stalwart_flow_storage_tests;
 #[cfg(test)]
 mod stalwart_plan_tests;
 #[cfg(test)]
