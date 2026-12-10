@@ -133,15 +133,3 @@ href = "/pages/proxy"
 [[page.feature]]
 name = "Publish a folder, roll back anytime"
 text = "Drop a site or .sdt app into AzDrive, or deploy from WASM CI. Visitors never see partial uploads, and you can restore any earlier version."
-
-[[page.feature]]
-name = "Encrypted links or your own domain"
-text = "Send an encrypted link that opens in the browser. For your own domain, AzWorkspace connects PageProxy over HTTPS with DNS lines you copy."
-
-[[page.feature]]
-name = "Previews, passwords, and team access"
-text = "Create expiring preview links for branches, add a password, or limit pages to workspace members. Pause or revoke any link anytime."
-
-[[page.feature]]
-name = "Interactive apps with private API keys"
-text = "Run forms, wikis, and tables in a browser sandbox with network off, synced through your space. API keys stay on a device you own."

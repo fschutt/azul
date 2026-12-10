@@ -350,9 +350,14 @@ fn the_sign_up_takes_sharedot_pages() {
 #[test]
 fn sharedot_pages_has_its_picture_in_the_hero_and_its_features_are_plain_sections() {
     let page = data_of("pages");
-    assert!(page.features.len() >= 4);
+    // The owner took three blocks away (2026-12-10: "less is more for now"): one block is left, and nothing stands in their place.
+    let names: Vec<&str> = page.features.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["Publish a folder, roll back anytime"]);
     assert!(page.features.iter().all(|f| !is_pair(f)), "no feature has a right column");
     let html = written("pages");
+    for gone in ["Encrypted links or your own domain", "Previews, passwords, and team access", "Interactive apps with private API keys"] {
+        assert!(!html.contains(gone), "`{gone}` is off the page");
+    }
     assert_eq!(html.matches("<section class=\"feature-section\"").count(), page.features.len());
     assert!(!html.contains("pf-section") && !html.contains("pf-list"), "no boxed card grid: {html}");
 }
