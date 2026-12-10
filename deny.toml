@@ -19,23 +19,28 @@ ignore = [
     # each one with a fresh random value and limits how often one client may sign; it is
     # not part of libazul. Revisit when rsa ships a fix. ──
     { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack recovers a TLS *server's* RSA private key via decryption/signing timing. azul is a TLS client doing certificate signature *verification* (public-key) only and never performs RSA private-key ops, so the vulnerable path is unreachable. No fixed rsa release exists." },
-    # ── zip extraction to the filesystem. Every zip reader in the tree reads
+    # ── zip extraction to the filesystem. Every zip reader of our own code reads
     # entries into memory by index or name (azul-layout's zip.rs, AzMaps' KMZ
     # import, ironcalc's xlsx import in AzSheets, azul-doc's bundler); nothing
     # calls ZipArchive::extract or ZipStreamReader::extract, the only paths that
     # create files, symlinks or permission bits from an archive. Fixed in zip
-    # >= 9.0.0, which azul-doc and ironcalc are on: a major-version move for
-    # azul-layout (2.4), and ext-php-rs 0.15 (azul-dll's php-extension) pins 8. ──
+    # >= 9.0.0. Everything of ours is on zip 9.8 since 2026-12-10. What is left is
+    # zip 8.6.0, a Windows-only build dependency of ext-php-rs 0.15 (azul-dll's
+    # php-extension): its build script unpacks the PHP SDK it downloads. ext-php-rs
+    # 0.16.3 and later take zip 9; the bump waits for a PHP toolchain on the runner. ──
     { id = "RUSTSEC-2026-0367", reason = "zip keeps SUID/SGID bits when extracting to disk. azul never extracts an archive to the filesystem (in-memory reads by index/name only), so no file is created with archive permissions. Fix: zip >= 9.0.0." },
     { id = "RUSTSEC-2026-0368", reason = "zip's ZipArchive::extract creates symlinks whose targets leave the destination. No caller of ZipArchive::extract exists in the tree; archives are read into memory. Fix: zip >= 9.0.0." },
     { id = "RUSTSEC-2026-0369", reason = "zip's extract() applies Unix permissions through extracted symlinks. No caller of extract() exists in the tree; archives are read into memory. Fix: zip >= 9.0.0." },
-    # ── Three more advisories on the same zip 2.4 and the same unreachable paths. The three users of
-    # zip 2.4 (azul-layout's optional `zip` feature, AzMaps, azul-search-index) all use
-    # default-features = false with deflate only, so `aes-crypto` is not enabled; none of them calls
-    # extract(), ZipStreamReader or a *_decrypt reader (checked in their sources, 2026-12-05). ──
-    { id = "RUSTSEC-2026-0429", reason = "zip 2.4's ZipArchive::extract() sizes a symlink-target buffer from the declared entry size and can abort the process. No caller of extract() exists in the tree; archives are read into memory by index/name. Fix: zip >= 9.0.0." },
-    { id = "RUSTSEC-2026-0545", reason = "zip 2.4 hands out WinZip-AES entries without checking their authentication code when the data ends early. Reachable only through a password reader (ZipArchive::by_name_decrypt) with the `aes-crypto` feature: no user of zip 2.4 enables that feature or calls a *_decrypt reader. Fix: zip >= 9.0.0." },
-    { id = "RUSTSEC-2026-0548", reason = "zip 2.4's ZipStreamReader extracts under local-header names that can differ from the central directory. Nothing in the tree uses ZipStreamReader; archives are read into memory by index/name. Fix: zip >= 9.0.5." },
+    # ── More advisories on the same zip 8.6.0 and the same unreachable paths. The only user is the
+    # build script of ext-php-rs on Windows: it reads the PHP SDK archive it downloaded and extracts
+    # it; the code of ours that reads archives (azul-layout's optional `zip` feature, AzMaps,
+    # azul-search-index) is on zip 9.8 and uses deflate only, without extract(), ZipStreamReader or a
+    # *_decrypt reader (checked in their sources, 2026-12-05). ──
+    { id = "RUSTSEC-2026-0429", reason = "zip 8.6.0's ZipArchive::extract() sizes a symlink-target buffer from the declared entry size and can abort the process. No caller of extract() exists in the tree; archives are read into memory by index/name. Fix: zip >= 9.0.0." },
+    { id = "RUSTSEC-2026-0545", reason = "zip 8.6.0 hands out WinZip-AES entries without checking their authentication code when the data ends early. Reachable only through a password reader (ZipArchive::by_name_decrypt) with the `aes-crypto` feature: no user of zip enables that feature or calls a *_decrypt reader. Fix: zip >= 9.0.0." },
+    { id = "RUSTSEC-2026-0548", reason = "zip 8.6.0's ZipStreamReader extracts under local-header names that can differ from the central directory. Nothing in the tree uses ZipStreamReader; archives are read into memory by index/name. Fix: zip >= 9.0.5." },
+    { id = "RUSTSEC-2026-0546", reason = "zip 8.6.0's ZipArchive::extract can write outside the destination through absolute or chained symlinks. The only user of zip 8 is ext-php-rs 0.15's Windows build script, which extracts the PHP SDK it downloads at build time; no code of ours calls extract(). Fix: zip >= 9.0.0, with ext-php-rs 0.16.3 or later." },
+    { id = "RUSTSEC-2026-0547", reason = "zip 8.6.0's legacy Shrink, Reduce and Implode decoders preallocate the declared uncompressed size. The only user of zip 8 is ext-php-rs 0.15's Windows build script, which reads the PHP SDK archive it downloads; the archives our own code reads are on zip 9.8 and use deflate only. Fix: zip >= 9.0.0, with ext-php-rs 0.16.3 or later." },
     # ── curve25519-dalek: the AVX-512 backend returns wrong results for scalar multiplication on an attacker-chosen point
     # (patched in 5.1.0, which Cargo.lock has for the 5.x line: iroh-base, ed25519-dalek 3, x25519-dalek 3). The 4.1.3 line
     # (ed25519-dalek 2.2, x25519-dalek 2.0) has no fix. That backend is an explicit opt-in: on 4.x only a NIGHTLY build

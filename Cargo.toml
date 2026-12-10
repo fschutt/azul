@@ -419,8 +419,7 @@ symphonia-codec-alac = { opt-level = "s" }
 symphonia-codec-adpcm = { opt-level = "s" }
 
 # Peer to peer (iroh), TLS, HTTP and DNS.
-"netlink-packet-route@0.33.0" = { opt-level = "s" }
-"netlink-packet-route@0.31.0" = { opt-level = "s" }
+netlink-packet-route = { opt-level = "s" }
 noq-proto = { opt-level = "s" }
 iroh = { opt-level = "s" }
 rustls = { opt-level = "s" }
@@ -437,8 +436,7 @@ hyper-util = { opt-level = "s" }
 reqwest = { opt-level = "s" }
 http = { opt-level = "s" }
 tracing = { opt-level = "s" }
-"netlink-packet-core@0.9.0" = { opt-level = "s" }
-"netlink-packet-core@0.8.2" = { opt-level = "s" }
+netlink-packet-core = { opt-level = "s" }
 micromail = { opt-level = "s" }
 hyper = { opt-level = "s" }
 netwatch = { opt-level = "s" }
@@ -447,8 +445,7 @@ netlink-proto = { opt-level = "s" }
 data-encoding = { opt-level = "s" }
 acto = { opt-level = "s" }
 simple-dns = { opt-level = "s" }
-"netdev@0.46.2" = { opt-level = "s" }
-"netdev@0.45.0" = { opt-level = "s" }
+netdev = { opt-level = "s" }
 iroh-mdns-address-lookup = { opt-level = "s" }
 tracing-subscriber = { opt-level = "s" }
 ureq-proto = { opt-level = "s" }

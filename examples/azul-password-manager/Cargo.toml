@@ -40,7 +40,7 @@ azul-password-core = { path = "../azul-password-core" }
 azul-crypto = { path = "../azul-crypto" }
 # The free memory of the device, asked before the key derivation of a vault runs (the same crate and
 # features as azul-appkit and azul-monitor).
-sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # ---- crypto (KEYS9 decision, scripts/KEYS9_2026_10_03.md "Crypto") ----
 # In Cargo.lock: wiping keys, the master password and decrypted bytes.
 zeroize = { version = "1.8", features = ["alloc"] }
