@@ -12,6 +12,8 @@
 # `=== STEP phone call proof (android|ios): exit N` and the lines `checks, N failed` of the log.
 #
 # PHONE_CALL_ARGS    more options for the script (e.g. `--phone-sends-video --window 20`)
+# PHONE_PACK=1       also write what a person needs to run the same proof against a phone in the hand: the desktop AzMeet with its library and the relay
+#                    (demo-out/phone-call/azmeet-phone-proof-<os>-<arch>.tar.gz), and on Android the QA app of the arm64 phone (demo-out/apps/AzMeet-e2e-android-arm64.apk)
 # AZ_EMU_CORES       cores of the emulator (default 2 here: the peers need the others)
 set +e
 platform="${1:?android or ios}"
@@ -46,6 +48,11 @@ tests_code=$?
 echo "=== STEP phone proof script tests: exit $tests_code"
 tail -4 "$out/phone-proof-tests.txt"
 
+# 3b. AzMeet's own tests of the connection settings (the page the phone's first run goes through)
+cargo test --release -p AzMeet --lib -- connection > "$out/azmeet-connection-tests.txt" 2>&1
+echo "=== STEP AzMeet connection tests: exit $?"
+grep -E "^test result|FAILED|panicked|^error" "$out/azmeet-connection-tests.txt" | head -8
+
 # 4. the phone: the QA app is built and the phone booted by e2e_job.sh, which runs the session `call` on it
 export AZ_E2E_LIB=mobile-e2e-iroh
 export AZ_QA_SESSION=call
@@ -54,4 +61,24 @@ export AZ_QA_CALL_ARGS="${PHONE_CALL_ARGS:-}"
 export AZ_EMU_CORES="${AZ_EMU_CORES:-2}"
 bash scripts/ci/e2e_job.sh "$platform" AzMeet -
 echo "=== STEP e2e_job (session call, $platform): exit $?"
+
+# 5. for a phone in the hand: the desktop side as one archive, and the arm64 QA app
+if [ -n "${PHONE_PACK:-}" ]; then
+  pack=$(mktemp -d)
+  cp "$bin" "$pack/AzMeet"
+  cp "$link"/libazul.* "$pack/"
+  cp "$HOME/.cache/azul/iroh-relay/bin/iroh-relay" "$pack/" 2>/dev/null
+  if [ "$(uname -s)" = Darwin ]; then
+    old=$(otool -L "$pack/AzMeet" | awk '/libazul/ {print $1}')
+    install_name_tool -change "$old" @executable_path/libazul.dylib "$pack/AzMeet"
+    codesign --force --sign - "$pack/AzMeet"
+  fi
+  tar -czf "$out/azmeet-phone-proof-$(uname -s)-$(uname -m).tar.gz" -C "$pack" $(cd "$pack" && ls)
+  ls -la "$out"/azmeet-phone-proof-*.tar.gz
+  if [ "$platform" = android ]; then
+    AZ_QA_ANDROID_TARGET=aarch64-linux-android AZ_QA_SESSION=none bash scripts/ci/e2e_job.sh android AzMeet -
+    echo "=== STEP arm64 QA app: exit $?"
+    ls -la demo-out/apps/ | grep -i azmeet
+  fi
+fi
 exit 0

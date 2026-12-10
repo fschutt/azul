@@ -18,7 +18,9 @@ mkdir -p demo-out/libs demo-out/apps demo-out/results
 python3 scripts/demo_apps.py plan --e2e | tee demo-out/plan.txt
 case "$platform" in
   android)
-    target=x86_64-linux-android; col=android-x86_64
+    # AZ_QA_ANDROID_TARGET=aarch64-linux-android builds the QA app of a real phone (arm64) instead of the emulator's; with AZ_QA_SESSION=none nothing is run on it
+    target="${AZ_QA_ANDROID_TARGET:-x86_64-linux-android}"
+    case "$target" in aarch64-linux-android) col=android-arm64 ;; *) col=android-x86_64 ;; esac
     if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
       sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL 2>/dev/null || true
       python3 -m pip install --quiet --user tomli || true
@@ -38,6 +40,7 @@ case "$platform" in
     ls -la demo-out/apps
     apk="$(ls demo-out/apps/$app-e2e-$col.apk 2>/dev/null | head -n 1)"
     [ -n "$apk" ] || { echo "no e2e APK of $app"; exit 3; }
+    [ "$session" = none ] && { echo "SESSION none: $apk built, nothing run"; exit 0; }
     AZ_QA_SCENARIOS="$files" timeout 3000 bash scripts/ci/android_qa.sh demo-out/qa-e2e "$apk" swiftshader_indirect "$app e2e" "$session" ;;
   ios)
     target=aarch64-apple-ios-sim

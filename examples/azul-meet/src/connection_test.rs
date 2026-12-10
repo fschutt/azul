@@ -93,3 +93,13 @@ fn an_endpoint_with_a_connection_is_in_use_and_one_without_is_not() {
     s.chat_pending.push((1, "peer".to_string()));
     assert!(endpoint_in_use(&s));
 }
+
+#[test]
+fn a_service_that_answers_takes_the_no_service_notice_away_and_no_other() {
+    let mut notice = crate::data_tree::no_server_notice();
+    forget_no_server_notice(&mut notice);
+    assert!(notice.is_empty(), "the line that said no service is set is gone once one answers");
+    let mut other = Text::key("azmeet-timed-out");
+    forget_no_server_notice(&mut other);
+    assert_eq!(other, Text::key("azmeet-timed-out"), "another notice stays");
+}

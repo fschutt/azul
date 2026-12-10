@@ -304,8 +304,9 @@ class IosPhone(Device):
         if self.args.app:
             rc, _o, err = self.simctl("install", self.udid, self.args.app, timeout=240)
             check("the QA app installs in the Simulator", rc == 0, err.strip()[:120])
-        for service in ("camera", "microphone"):
-            self.simctl("privacy", self.udid, "grant", service, self.bundle)
+        # simctl can grant the microphone; the Simulator has no camera, and `simctl privacy` has no service for one
+        rc, _o, err = self.simctl("privacy", self.udid, "grant", "microphone", self.bundle)
+        log("simctl privacy grant microphone: exit %s %s" % (rc, err.strip()[:100]))
 
     def launch(self):
         self.launched += 1
@@ -454,20 +455,51 @@ class Phone(proof.Peer):
         m.until("the meetings service field", lambda: self.present("server"), deadline, procs)
 
     def choose_custom_relay(self, deadline, procs):
-        """The relay's drop-down: Custom. A desktop opens a menu window, a phone may open it inside the window."""
+        """The relay's drop-down: Custom. A desktop opens the menu as a window of its own (`#menu-item-2`);
+        a phone has one surface and shows it as a box over the page, its rows `.__azul-menu-item`
+        (`list_popups`), in the window's own document or in a DOM of its own."""
         self.app.click(selector=".__azul-native-dropdown")
+        self.app.frame(3)
+        self.note_menu("relay-menu")
         found = {}
 
+        def clicked(**params):
+            answer = self.app.op("click", **params)
+            return isinstance(answer, dict) and answer.get("status") != "error"
+
         def item():
+            for dom in self.app.dom_ids():
+                if clicked(selector=".__azul-menu-item:nth-child(3)", **({"dom_id": dom} if dom else {})):
+                    found["dom"] = dom
+                    return True
             for window in [None] + self.app.window_ids()[1:]:
-                answer = self.app.op("click", selector="#menu-item-2", **({"window_id": window} if window else {}))
-                if isinstance(answer, dict) and answer.get("status") != "error":
+                if clicked(selector="#menu-item-2", **({"window_id": window} if window else {})):
                     found["window"] = window
                     return True
             return False
 
-        m.until("the relay menu's Custom", item, deadline, procs, interval=1.0)
+        try:
+            m.until("the relay menu's Custom", item, deadline, procs, interval=1.0)
+        except Failure:
+            self.note_menu("relay-menu-missing")
+            raise
+        log("the relay menu's Custom was %s" % found)
         self.app.frame(3)
+
+    def note_menu(self, what):
+        """What the page holds after the drop-down was pressed - the popups, the DOMs, the rows' texts - in `phone-<what>.json`, for a run that cannot find the menu."""
+        report = {}
+        for op in ("list_popups", "list_doms", "list_windows"):
+            try:
+                report[op] = self.app.op(op)
+            except (OSError, ValueError, TimeoutError) as e:
+                report[op] = "failed: %s" % e
+        try:
+            report["texts"] = self.app.texts(every_dom=True)
+        except (Failure, OSError, ValueError, TimeoutError) as e:
+            report["texts"] = "failed: %s" % e
+        with open(os.path.join(self.out, "phone-%s.json" % what), "w") as f:
+            json.dump(report, f, indent=1, default=str)
 
     def join_with_link(self, link, deadline, procs):
         """The start screen's field and Join button, as a person pastes a link."""
