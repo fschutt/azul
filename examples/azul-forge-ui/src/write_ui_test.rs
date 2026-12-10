@@ -6,7 +6,7 @@ use std::sync::Arc;
 use azul_forge::{
     github::GithubProvider,
     http::Session,
-    model::ItemKind,
+    model::{ItemKind, Run},
     provider::RepoPath,
     testkit::{api_reply, ScriptedApi},
     transport::{ApiMethod, ApiReply, ApiRequest, ApiRoot, ApiTransport, TransportKind},
@@ -175,4 +175,98 @@ fn ready_and_approve_use_the_pull_request_calls() {
     assert_eq!(first.path, "repos/acme/payments-api/pulls/7/reviews");
     let body = body_text(first);
     assert!(body.contains(r#""event":"APPROVE""#), "{body}");
+}
+
+fn run(id: &str, state: CheckState) -> Run {
+    Run { id: id.to_string(), name: String::from("CI"), state, ..Run::default() }
+}
+
+fn run_request(op: RunOp) -> RunWrite {
+    RunWrite {
+        actions: ActionsRequest {
+            repo: RepoPath::new("acme", "payments-api"),
+            branch: None,
+            run: Some(String::from("77")),
+            job: None,
+            source: live(),
+            now_ms: 1_800_000_000_000,
+        },
+        run_id: String::from("77"),
+        op,
+    }
+}
+
+#[test]
+fn the_run_controls_follow_the_hosts_flags_and_gitlab_has_no_rerun_of_all() {
+    let github = Offers::of(ForgeKind::Github, &live(), true);
+    assert!(github.rerun_all && github.rerun_failed && github.cancel && github.any_run());
+    let gitlab = Offers::of(ForgeKind::Gitlab, &live(), true);
+    assert!(!gitlab.rerun_all && gitlab.rerun_failed && gitlab.cancel, "GitLab retries what failed");
+    assert!(!Offers::default().any_run());
+    let public = Source::Public { host: String::from("github.com"), quota: None };
+    assert!(!Offers::of(ForgeKind::Github, &public, true).any_run(), "no sign-in, no buttons");
+}
+
+#[test]
+fn a_run_is_started_again_and_the_runs_are_read_again() {
+    let (mut p, api) = provider();
+    push(&api, 201, "");
+    push(&api, 200, r#"{"workflow_runs": []}"#);
+    let view = run_then_load(&mut p, &run_request(RunOp::RerunAll));
+    let calls = sent(&api);
+    assert_eq!(calls[0], (ApiMethod::Post, String::from("repos/acme/payments-api/actions/runs/77/rerun")));
+    assert!(calls[1].1.starts_with("repos/acme/payments-api/actions/runs?"), "{calls:?}");
+    assert!(view.error.is_none());
+    let (mut p, api) = provider();
+    push(&api, 201, "");
+    push(&api, 200, r#"{"workflow_runs": []}"#);
+    let _ = run_then_load(&mut p, &run_request(RunOp::RerunFailed));
+    assert_eq!(sent(&api)[0].1, "repos/acme/payments-api/actions/runs/77/rerun-failed-jobs");
+    let (mut p, api) = provider();
+    push(&api, 202, "");
+    push(&api, 200, r#"{"workflow_runs": []}"#);
+    let _ = run_then_load(&mut p, &run_request(RunOp::Cancel));
+    assert_eq!(sent(&api)[0].1, "repos/acme/payments-api/actions/runs/77/cancel");
+}
+
+#[test]
+fn a_refused_rerun_says_why_on_the_runs() {
+    let (mut p, api) = provider();
+    push(&api, 403, r#"{"message":"Resource not accessible by integration"}"#);
+    push(&api, 200, r#"{"workflow_runs": []}"#);
+    let view = run_then_load(&mut p, &run_request(RunOp::RerunAll));
+    assert!(view.error.is_some());
+}
+
+#[test]
+fn the_buttons_of_a_run_depend_on_its_state() {
+    let _words = crate::l10n::in_english();
+    let github = Offers::of(ForgeKind::Github, &live(), true);
+    let view = |state| {
+        let mut v = ActionsView {
+            source: live(),
+            runs: vec![run("77", state)],
+            next_page: None,
+            run: Some(String::from("77")),
+            jobs: Vec::new(),
+            job: None,
+            log: crate::actions::LogState::None,
+            toggled: Vec::new(),
+            loading: false,
+            error: None,
+            offers: github.clone(),
+        };
+        v.run = Some(String::from("77"));
+        v
+    };
+    let app = RefAny::new(0_u8);
+    let bound = Bound::new(&app, |_, _, _| Update::DoNothing);
+    assert!(run_dom(&view(CheckState::Success), &bound).is_some(), "a finished run can start again");
+    assert!(run_dom(&view(CheckState::InProgress), &bound).is_some(), "a run going on can be stopped");
+    let mut none = view(CheckState::Success);
+    none.offers = Offers::default();
+    assert!(run_dom(&none, &bound).is_none(), "no flag, no buttons");
+    let mut cannot_cancel = view(CheckState::InProgress);
+    cannot_cancel.offers.cancel = false;
+    assert!(run_dom(&cannot_cancel, &bound).is_none());
 }
