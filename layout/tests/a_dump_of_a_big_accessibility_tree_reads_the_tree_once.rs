@@ -7,7 +7,7 @@
 //! question and give the same answer, and that the dump of every node of a big tree is quick.
 #![cfg(feature = "a11y")]
 
-use accesskit::{Affine, Node, NodeId as A11yNodeId, Rect, Role, Tree, TreeUpdate};
+use accesskit::{Affine, Node, NodeId as A11yNodeId, Rect, Role, TreeInfo, TreeUpdate};
 use azul_layout::managers::a11y::{window_bounds_of, WindowBounds};
 
 const ROOT: u64 = 1;
@@ -48,7 +48,7 @@ fn document(paragraphs: u64) -> TreeUpdate {
             nodes.push((id(first + 1 + line), text));
         }
     }
-    TreeUpdate { nodes, tree: Some(Tree::new(id(ROOT))), tree_id: accesskit::TreeId::ROOT, focus: id(ROOT) }
+    TreeUpdate { nodes, tree: Some(TreeInfo::new(id(ROOT))), tree_id: accesskit::TreeId::ROOT, focus: id(ROOT) }
 }
 
 #[test]
