@@ -35,34 +35,25 @@ serde_json = "1"
 # What the apps and the Azlin services say to each other: the client hello every request
 # carries, the error codes, the ids (no new crates: serde only).
 azlin-contract = { path = "../azlin-contract" }
-# The sync's content addresses: every blob is named by its BLAKE3 (no new crate: azul's tree has
-# 1.8.7 already).
-blake3 = "1.8"
-# The claim seal of a paid checkout, the Ed25519 keys and the hashes are roles of azul-crypto.
+# Every primitive is a role of azul-crypto: the hashes of the sync and the period tokens, the claim
+# seal, the Ed25519 of the device and recovery keys. This crate names no primitive crate except the
+# RSA of the blind signatures (below).
 azul-crypto = { path = "../azul-crypto" }
 # The sync's name policy compares names in NFC, as macOS stores them decomposed and other systems
 # composed (no new crate: 0.1.25 is in Cargo.lock through url's idna).
 unicode-normalization = "0.1"
-# The claim of a paid drive (claim.rs): the sign-up the token server seals to a checkout's X25519
-# key - X25519, HKDF-SHA256, ChaCha20-Poly1305 - opened with the key the app keeps, made from the
-# OS random source, kept as base64. No new crates: AzMeet's sealed room keys use the same
-# versions and features (Cargo.lock has them), AzMail base64 0.22.
-x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
-hkdf = "0.12"
-sha2 = "0.10"
-chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc"] }
+# The claim of a paid drive (claim.rs): a suite 3 key from a 32-byte seed, kept as base64 in the
+# keyring. The token server seals the sign-up to its public half. The seal and the old reader are
+# roles of azul-crypto. AzMail base64 0.22.
 getrandom = "0.2"
 base64 = "0.22"
 zeroize = { version = "1.8", features = ["alloc"] }
-# A paid checkout's period tokens (period.rs): RFC 9474 blind RSA (SHA-384, PSS, randomized) -
-# the issuer's SPKI PEM key, the PSS check of a finished token, the blinding arithmetic. No new
-# crates: AzMail's rsa 0.9 (+pem) and the num-bigint-dig it is built on (Cargo.lock has both).
+# A paid checkout's period tokens (period.rs): RFC 9474 blind RSA (SHA-384, PSS, randomized). The
+# protocol fixes RSA, and no post-quantum blind signature is standardised (CRYPTO-62). The issuer's
+# SPKI PEM key and the blinding arithmetic use AzMail's rsa 0.9 (+pem) and the num-bigint-dig it
+# is built on (Cargo.lock has both). The hashes go through azul-crypto.
 rsa = { version = "0.9", features = ["pem"] }
 num-bigint-dig = { version = "0.8", default-features = false }
-# A drive's recovery key at the token server (recovery.rs): Ed25519 from the recovery code, what
-# signs a lockdown without a drive token. No new crate: AzMeet's and AzCalendar's version and
-# features (Cargo.lock has 2.2.0).
-ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
 
 # The sync's base database (feature `state-db`).
 turso = { package = "turso-azul", version = "0.7.4", default-features = false, optional = true }
@@ -89,6 +80,11 @@ azul-srcgate = { path = "../azul-srcgate" }
 # The errors' Fluent resources parse (user_errors tests). No new crate: azul-layout's Fluent
 # parser, 0.12.0 in Cargo.lock.
 fluent-syntax = { version = "0.12", default-features = false }
+# Two oracles of the tests. The tests check what the roles of azul-crypto sign and hash against the
+# crates themselves: an Ed25519 verifier for the device and recovery keys, and the SHA-384 type of
+# the RSA PSS check of a period token. Shipped code names neither crate.
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize", "fast"] }
+sha2 = "0.10"
 
 [features]
 default = []
