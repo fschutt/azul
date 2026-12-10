@@ -433,7 +433,9 @@ pub struct Moved {
 /// Implements planning/architecture.md section 5.13 (a head never goes backwards) and section 6.10
 /// V3 (a restore epoch the metadata group signs).
 ///
-/// Caller: `Reanchored::kept`, the device's restore handler (it keeps the chain's local state).
+/// Caller: `Reanchored::kept`, the device's restore handler. The pin stays. The copy of the chain stays
+/// when it holds entries of the restored timeline. A copy that still ends on the lost timeline is cut
+/// back to `listed`, because the entries of the restored timeline follow that position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Kept {
     /// The chain.

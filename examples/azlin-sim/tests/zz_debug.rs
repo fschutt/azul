@@ -194,7 +194,7 @@ fn zz_survey_fast() {
     use azlin_sim::{run_seeds, MemSeeds, RunOptions};
     let mut opts = RunOptions::fast();
     opts.max_failures = 1000;
-    opts.shrink = false;
+    opts.shrink = true;
     let mut store = MemSeeds::new();
     let report = run_seeds(&opts, &mut store);
     println!("SURVEY fast seeds {} steps {}", report.seeds, report.steps);
@@ -207,6 +207,13 @@ fn zz_survey_fast() {
                 f.failure.at_step,
                 f.failure.message.chars().take(160).collect::<String>()
             );
+            if f.steps.len() <= 40 {
+                for step in &f.steps {
+                    println!("SURVEY   step {}", step.to_line());
+                }
+            } else {
+                println!("SURVEY   {} steps", f.steps.len());
+            }
         }
     }
     println!("SURVEY fast done");

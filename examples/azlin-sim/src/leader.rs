@@ -611,7 +611,19 @@ impl World {
                 return;
             }
         };
-        for (index, tip) in job.tips.clone().into_iter().enumerate() {
+        // The tips are read again at the signing, in the same step: a head signed over a tip that an
+        // append has moved on since the job began would be a head behind one already served.
+        let tips: Vec<Head> = job
+            .tips
+            .iter()
+            .filter_map(|tip| {
+                self.leader
+                    .chains
+                    .get(&tip.chain)
+                    .and_then(|lc| lc.chain.head())
+            })
+            .collect();
+        for (index, tip) in tips.into_iter().enumerate() {
             let signed = self.sign_tip(tip, job.epoch, stamp);
             job.heads.push(signed);
             if self.leader.variant == LeaderVariant::DoubleSign && index == 0 {
@@ -1134,6 +1146,14 @@ impl World {
         }
         let before = self.leader.epoch;
         let replayed = replay_leader(&prefix.records, &self.machine, self.leader.start_epoch);
+        if replayed.epoch < before && self.ledger.lies_told > 0 {
+            // A restore the leader applied, and the disk said it had made durable, is not on the disk.
+            self.ledger.degraded = true;
+            self.ledger.losses.push(format!(
+                "step {}: the leader's disk holds restore epoch {}, the leader had applied {}",
+                self.step_no, replayed.epoch, before
+            ));
+        }
         // A restore that was durable when the leader crashed, before it was applied, takes effect now.
         let fresh: Vec<RestoreRecord> = replayed
             .records
