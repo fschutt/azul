@@ -1,6 +1,8 @@
-//! The random source as a seam. The program passes [`OsEntropy`]; a test passes [`Seeded`], which
-//! gives the same bytes for the same seed, so a sealed file can be compared byte for byte.
+//! The random source as a seam. The program passes [`OsEntropy`] (feature `os-rng`); a test passes
+//! [`Seeded`], which gives the same bytes for the same seed, so a sealed file can be compared byte
+//! for byte.
 
+#[cfg(feature = "os-rng")]
 use azul_crypto::rng::{OsRng, Rng};
 
 use crate::suite::sha256;
@@ -18,9 +20,11 @@ pub trait Entropy {
 }
 
 /// The operating system's random source.
+#[cfg(feature = "os-rng")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsEntropy;
 
+#[cfg(feature = "os-rng")]
 impl Entropy for OsEntropy {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
         OsRng.fill(out).map_err(|_| EntropyError)
