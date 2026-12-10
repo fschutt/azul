@@ -26,12 +26,13 @@ use std::{
 };
 
 use azmail_core::pop3::{Capabilities, Pop3, Pop3Error, MAX_MESSAGE};
+use azmail_core::tls::TlsMemory;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     account::{Account, AuthKind, Protocol, Secret, Security},
     folders::ServerMailbox,
-    imap_client::{connect_tcp, tls_stream, Transport},
+    imap_client::{connect_tcp, tls_stream_remembering, Transport},
     store::MailStore,
     sync::{MailSource, MessageMeta, Selected, SyncError},
 };
@@ -147,6 +148,24 @@ impl Pop3Source<Transport> {
         store: MailStore,
         now: i64,
     ) -> Result<Pop3Source<Transport>, SyncError> {
+        Pop3Source::connect_remembering(account, secret, roots, extra_ca, store, now, &TlsMemory::new())
+    }
+
+    /// [`Pop3Source::connect`] whose TLS starts with the key exchange group `memory` holds for the
+    /// server (one [`TlsMemory`] for the life of the app).
+    ///
+    /// # Errors
+    ///
+    /// As [`Pop3Source::connect`].
+    pub fn connect_remembering(
+        account: &Account,
+        secret: &Secret,
+        roots: Option<&[String]>,
+        extra_ca: Option<&Path>,
+        store: MailStore,
+        now: i64,
+        memory: &TlsMemory,
+    ) -> Result<Pop3Source<Transport>, SyncError> {
         let Protocol::Pop3 { delete_after_download } = account.protocol else {
             return Err(SyncError::Protocol(String::from("this is not a POP3 account")));
         };
@@ -160,7 +179,9 @@ impl Pop3Source<Transport> {
         let at = || format!("{host}:{}", account.imap.port);
         let mut pop = match account.security {
             Security::Tls => {
-                Pop3::new(Transport::Tls(Box::new(tls_stream(host, tcp, roots, extra_ca)?)))
+                Pop3::new(Transport::Tls(Box::new(tls_stream_remembering(
+                    host, tcp, roots, extra_ca, memory,
+                )?)))
             }
             Security::Plain => Pop3::new(Transport::Plain(tcp)),
             Security::StartTls => Pop3::new(Transport::Plain(tcp)),
@@ -181,7 +202,9 @@ impl Pop3Source<Transport> {
             let Transport::Plain(tcp) = pop.into_inner().map_err(failed("STLS"))? else {
                 return Err(SyncError::Protocol(String::from("STLS on an encrypted connection")));
             };
-            pop = Pop3::new(Transport::Tls(Box::new(tls_stream(host, tcp, roots, extra_ca)?)));
+            pop = Pop3::new(Transport::Tls(Box::new(tls_stream_remembering(
+                host, tcp, roots, extra_ca, memory,
+            )?)));
             // The server's offers may differ over the encrypted connection (RFC 2595): asked again. The
             // handshake happens now.
             caps = pop
