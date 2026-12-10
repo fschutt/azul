@@ -41,7 +41,7 @@ fn the_red_initial_has_a_font_file_for_every_letter_and_loads_only_the_one_a_pag
 
 #[test]
 fn a_docs_page_loads_the_line_breaker_and_the_deploy_ships_it() {
-    let head = get_docs_head_tags(false, None);
+    let head = get_docs_head_tags(false, None, "guide");
     assert!(head.contains("/ui/docs-justify.js"), "{head}");
     let root = templates();
     assert!(root.join("docs-justify.js").exists());
