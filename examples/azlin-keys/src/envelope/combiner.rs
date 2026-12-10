@@ -22,11 +22,12 @@
 //! The contexts are entries of the registry in `derive.rs` (`ENVELOPE_ALG1_KEY`,
 //! `ENVELOPE_ALG2_KEY`), which differ from every string of the old azul-storage keys.
 //!
-//! The BLAKE3 hasher that sees the shared secrets, and the hash that is the key, are wiped as
-//! soon as the key sits in its `Secret` (DRIFT X-DELTA-W1S15A-7: DEP-2 set blake3's `zeroize`
-//! feature for azlin-keys; `kdf` is the one place the secrets are hashed).
+//! The BLAKE3 hasher that sees the shared secrets, and the hash that is the key, are wiped when
+//! they drop (`azul_crypto::kdf::Blake3Derive`; `kdf` is the one place the secrets are hashed).
+//! This crate names no hash crate.
 
-use zeroize::Zeroize;
+use azul_crypto::hash::{hash, HashAlg};
+use azul_crypto::kdf::Blake3Derive;
 
 use crate::derive::{Context, ENVELOPE_ALG1_KEY, ENVELOPE_ALG2_KEY};
 use crate::secret::Secret;
@@ -58,14 +59,14 @@ pub fn combine(
     ss_x25519: &Secret<32>,
     transcript: &Transcript<'_>,
 ) -> Secret<32> {
-    let pq_hash = blake3::hash(transcript.pq);
+    let pq_hash = hash(HashAlg::Blake3, transcript.pq);
     let parts: [&[u8]; 6] = [
         ss_mlkem.expose(),
         ss_x25519.expose(),
         transcript.kem_ct,
         transcript.epk,
         transcript.rcpt_kx,
-        pq_hash.as_bytes(),
+        &pq_hash.bytes,
     ];
     kdf(&ENVELOPE_ALG2_KEY, &parts)
 }
@@ -92,16 +93,13 @@ pub fn alg1_key(input: &Alg1Input<'_>) -> Secret<32> {
     kdf(&ENVELOPE_ALG1_KEY, &parts)
 }
 
-/// BLAKE3 `derive_key` over the concatenation of `parts` under `context`. The hasher (it has seen
-/// the shared secrets) and the hash are wiped; the key lives on only in the `Secret` returned.
+/// BLAKE3 `derive_key` over the concatenation of `parts` under `context`, through the KDF role of
+/// azul-crypto. The hasher (it has seen the shared secrets) and the hash are wiped when they drop;
+/// the key lives on only in the `Secret` returned.
 fn kdf(context: &Context, parts: &[&[u8]]) -> Secret<32> {
-    let mut hasher = blake3::Hasher::new_derive_key(context.as_str());
+    let mut hasher = Blake3Derive::new(context.as_str());
     for part in parts {
         hasher.update(part);
     }
-    let mut hash = hasher.finalize();
-    let key = Secret::from_bytes(*hash.as_bytes());
-    hasher.zeroize();
-    hash.zeroize();
-    key
+    Secret::from_bytes(*hasher.finish())
 }
