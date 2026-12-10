@@ -50,6 +50,24 @@ pub enum BoundError {
         /// The limit.
         max: usize,
     },
+    /// A byte string that is not exactly the length its suite gives.
+    #[error("{what}: {len} bytes, the suite gives {want}")]
+    WrongLength {
+        /// Which type refused.
+        what: &'static str,
+        /// The length offered.
+        len: usize,
+        /// The length the suite gives.
+        want: usize,
+    },
+    /// A suite that is unknown or cannot both seal and sign.
+    #[error("{what}: suite {suite} is not a suite of the registry that seals and signs")]
+    UnknownSuite {
+        /// Which type refused.
+        what: &'static str,
+        /// The suite id offered.
+        suite: u16,
+    },
     /// A byte string that must not be empty.
     #[error("{what}: must not be empty")]
     Empty {

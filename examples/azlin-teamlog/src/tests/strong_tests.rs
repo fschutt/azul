@@ -3,7 +3,7 @@
 //! the limit of a signature holds a set. The signatures here are real (`MixedVerifier`, ML-DSA-87 and
 //! Ed25519); every other test of the crate uses the fake scheme.
 
-use azlin_seams::{sign_set, AccountKind, MixedVerifier};
+use azlin_seams::{max_sig_len, sign_set, AccountKind, MixedVerifier};
 use azul_crypto::policy::Policy;
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::rng::testing::SeqRng;
@@ -15,7 +15,7 @@ use crate::admit::{admit, check_keys, Invalid, Refusal};
 use crate::apply::{apply, Admitted};
 use crate::devices::PublicKeys;
 use crate::ops::Op;
-use crate::proposal::{RawEntry, Signer, SIG_MAX_LEN};
+use crate::proposal::{RawEntry, Signer};
 use crate::verify::verify_signatures;
 
 /// The policy of the tests: the strongest suite, at a fixed time.
@@ -83,7 +83,7 @@ fn a_device_with_a_signing_bundle_signs_with_a_signature_set_of_suite_3() {
     let entry = kit.entry_by(1, &[], invite_op(2, &[]));
     let strong = signed_by(&entry, &signing, 6);
     assert!(
-        strong.sig.len() > 4_700 && strong.sig.len() <= SIG_MAX_LEN,
+        strong.sig.len() > 4_700 && strong.sig.len() <= max_sig_len(),
         "a set of {} bytes is held by the limit",
         strong.sig.len()
     );
@@ -154,4 +154,17 @@ fn the_signing_bundle_has_one_exact_form() {
     });
     // No bundle is a classic key: it needs none.
     assert_eq!(check_keys(&PublicKeys::classic([1; 32], [2; 32])), Ok(()));
+}
+
+#[test]
+fn the_two_bundles_of_a_strong_public_are_the_keys_of_a_member() {
+    let (_, keys) = strong_keys(1);
+    let bundle = keys.strong.clone().expect("a bundle");
+    let kem = vec![0x42; 1665];
+    let member = PublicKeys::of_strong([5; 32], kem.clone(), bundle.clone()).expect("keys");
+    assert_eq!(member.sign[..], bundle[..32]);
+    assert_eq!(member.pq.as_deref(), Some(&kem[..]));
+    assert_eq!(member.strong.as_deref(), Some(&bundle[..]));
+    assert_eq!(check_keys(&member), Ok(()), "1,665 bytes fit the pq column");
+    assert!(PublicKeys::of_strong([5; 32], kem, bundle[..31].to_vec()).is_none());
 }

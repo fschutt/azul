@@ -67,6 +67,24 @@ impl PublicKeys {
         }
     }
 
+    /// The keys of a member or a device of suite 3 from the two bundles of a `StrongPublic` (the
+    /// `kem_pub` and `sig_pub` columns): the KEM bundle is `pq`, the signing bundle is `strong`, and
+    /// `sign` is the Ed25519 key that starts it. `None` when the signing bundle is shorter than that
+    /// key. The lengths of the bundles are checked by `admit` (`check_keys`) when an op registers them.
+    ///
+    /// Implements planning/architecture.md section 5.3 (`kem_pub`, `sig_pub`).
+    ///
+    /// Caller: the glue that decodes a wire entry (INT-S15-1); the tests.
+    pub fn of_strong(kx: [u8; 32], kem_pub: Vec<u8>, sig_pub: Vec<u8>) -> Option<PublicKeys> {
+        let sign = <[u8; 32]>::try_from(sig_pub.get(..32)?).ok()?;
+        Some(PublicKeys {
+            sign,
+            kx,
+            pq: Some(kem_pub),
+            strong: Some(sig_pub),
+        })
+    }
+
     /// The key that checks the signatures of these keys: the signing bundle when there is one, else the
     /// Ed25519 key. The bundle decides, so a classic signature of a key that has a bundle is refused.
     ///
