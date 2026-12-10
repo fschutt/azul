@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use crate::error::ForgeError;
 use crate::github::{comment_from, item_from, parse_err};
 use crate::http::{json, Session};
-use crate::model::{Comment, Item, ItemKind, MergeMethod, ReviewState, Side};
+use crate::model::{Comment, Item, ItemKind, MergeMethod, ReviewState, Side, Thread};
 use crate::provider::{Provider, RepoPath};
 use crate::transport::{ApiMethod, ApiRequest};
 use crate::urlenc::encode_path;
@@ -64,6 +64,61 @@ fn graphql(session: &mut Session, query: &str, variables: &Value) -> Result<Valu
         });
     }
     Ok(value)
+}
+
+/// The review threads of a pull request with the two things REST does not say.
+const THREADS_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved isOutdated comments(first: 1) { nodes { databaseId } } } } } } }";
+
+/// Pages of threads that are followed (100 threads each).
+const MAX_THREAD_PAGES: usize = 10;
+
+/// The review threads of a pull request as GraphQL nodes (`id`, `isResolved`, `isOutdated`, the
+/// first comment's `databaseId`).
+///
+/// # Errors
+///
+/// The door's or host's error; a GraphQL `errors` array.
+pub(crate) fn review_threads(session: &mut Session, repo: &RepoPath, number: u64) -> Result<Vec<Value>, ForgeError> {
+    let mut nodes = Vec::new();
+    let mut after = Value::Null;
+    for _ in 0..MAX_THREAD_PAGES {
+        let variables = json!({ "owner": repo.owner, "name": repo.name, "number": number, "after": after });
+        let value = graphql(session, THREADS_QUERY, &variables)?;
+        let threads = value
+            .pointer("/data/repository/pullRequest/reviewThreads")
+            .ok_or_else(|| parse_err("review threads"))?;
+        if let Some(list) = threads.get("nodes").and_then(Value::as_array) {
+            nodes.extend(list.iter().cloned());
+        }
+        let more = threads.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) == Some(true);
+        match threads.pointer("/pageInfo/endCursor").and_then(Value::as_str) {
+            Some(cursor) if more => after = json!(cursor),
+            _ => break,
+        }
+    }
+    Ok(nodes)
+}
+
+/// Sets `resolved` and `outdated` of the threads GraphQL knows, matched by the id of their first
+/// comment. A thread GraphQL does not list keeps what REST said.
+pub(crate) fn overlay_threads(threads: &mut [Thread], nodes: &[Value]) {
+    for node in nodes {
+        let Some(first) = node
+            .pointer("/comments/nodes/0/databaseId")
+            .and_then(Value::as_u64)
+            .map(|n| n.to_string())
+        else {
+            continue;
+        };
+        if let Some(thread) = threads.iter_mut().find(|t| t.id == first) {
+            if let Some(resolved) = node.get("isResolved").and_then(Value::as_bool) {
+                thread.resolved = Some(resolved);
+            }
+            if let Some(outdated) = node.get("isOutdated").and_then(Value::as_bool) {
+                thread.outdated = Some(outdated);
+            }
+        }
+    }
 }
 
 impl GithubProvider {
@@ -361,24 +416,40 @@ impl Writer for GithubProvider {
 
     fn set_thread_resolved(
         &mut self,
-        _repo: &RepoPath,
-        _number: u64,
+        repo: &RepoPath,
+        number: u64,
         thread_id: &str,
         resolved: bool,
     ) -> Result<(), ForgeError> {
+        let bad = || ForgeError::Limit(String::from("the thread id cannot be right"));
         if thread_id.is_empty()
             || thread_id.len() > MAX_NAME_LEN
             || !thread_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
-            return Err(ForgeError::Limit(String::from("the thread id cannot be right")));
+            return Err(bad());
         }
+        let (session, _) = self.parts_mut();
+        // The neutral thread id is the id of its first comment (digits); GraphQL names the thread
+        // by its own id (`PRRT_...`), found through that comment.
+        let node_id = if thread_id.bytes().all(|b| b.is_ascii_digit()) {
+            let nodes = review_threads(session, repo, number)?;
+            nodes
+                .iter()
+                .find(|n| {
+                    n.pointer("/comments/nodes/0/databaseId").and_then(Value::as_u64).map(|d| d.to_string()).as_deref()
+                        == Some(thread_id)
+                })
+                .and_then(|n| n.get("id").and_then(Value::as_str).map(str::to_string))
+                .ok_or(ForgeError::NotFound)?
+        } else {
+            thread_id.to_string()
+        };
         let query = if resolved {
             "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
         } else {
             "mutation($id: ID!) { unresolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }"
         };
-        let (session, _) = self.parts_mut();
-        graphql(session, query, &json!({ "id": thread_id })).map(|_| ())
+        graphql(session, query, &json!({ "id": node_id })).map(|_| ())
     }
 }
 

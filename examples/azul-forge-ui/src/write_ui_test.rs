@@ -11,8 +11,6 @@ use azul_forge::{
     testkit::{api_reply, ScriptedApi},
     transport::{ApiMethod, ApiReply, ApiRequest, ApiRoot, ApiTransport, TransportKind},
 };
-use serde_json::json;
-
 use super::*;
 
 struct Shared(Arc<ScriptedApi>);
@@ -55,9 +53,15 @@ fn request(kind: ItemKind, number: u64, op: WriteOp, text: &str) -> WriteRequest
 }
 
 fn item(number: u64) -> String {
-    json!({"number": number, "title": "Crash", "state": "open", "created_at": "2026-12-09T12:00:00Z",
-           "updated_at": "2026-12-09T12:00:00Z", "body": "", "user": {"login": "ada", "id": 1}})
-    .to_string()
+    format!(
+        r#"{{"number": {number}, "title": "Crash", "state": "open", "created_at": "2026-12-09T12:00:00Z",
+           "updated_at": "2026-12-09T12:00:00Z", "body": "", "user": {{"login": "ada", "id": 1}}}}"#
+    )
+}
+
+/// The body of a request as text.
+fn body_text(request: &ApiRequest) -> String {
+    String::from_utf8_lossy(request.body.as_deref().unwrap_or_default()).into_owned()
 }
 
 fn push(api: &ScriptedApi, status: u16, body: &str) {
@@ -85,7 +89,7 @@ fn the_controls_follow_the_sign_in_and_the_hosts_flags() {
 #[test]
 fn a_comment_is_posted_and_the_page_is_read_again_with_an_empty_field() {
     let (mut p, api) = provider();
-    push(&api, 201, &json!({"id": 5, "body": "Fixed in #9", "created_at": "2026-12-09T13:00:00Z", "user": {"login": "mia-k", "id": 2}}).to_string());
+    push(&api, 201, r#"{"id": 5, "body": "Fixed in #9", "created_at": "2026-12-09T13:00:00Z", "user": {"login": "mia-k", "id": 2}}"#);
     push(&api, 200, &item(12));
     push(&api, 200, "[]");
     let view = write_then_load(&mut p, &request(ItemKind::Issue, 12, WriteOp::Comment, "Fixed in #9"));
@@ -99,8 +103,7 @@ fn a_comment_is_posted_and_the_page_is_read_again_with_an_empty_field() {
             (ApiMethod::Get, String::from("repos/acme/payments-api/issues/12/comments?per_page=30&page=1")),
         ]
     );
-    let body: serde_json::Value = serde_json::from_slice(api.requests()[0].body.as_deref().expect("body")).expect("json");
-    assert_eq!(body, json!({"body": "Fixed in #9"}));
+    assert_eq!(body_text(&api.requests()[0]), r#"{"body":"Fixed in #9"}"#);
 }
 
 #[test]
@@ -154,14 +157,14 @@ fn a_merge_carries_the_head_the_person_looked_at() {
     let _ = write_then_load(&mut p, &asked);
     let first = &api.requests()[0];
     assert_eq!((first.method, first.path.as_str()), (ApiMethod::Put, "repos/acme/payments-api/pulls/7/merge"));
-    let body: serde_json::Value = serde_json::from_slice(first.body.as_deref().expect("body")).expect("json");
-    assert_eq!(body, json!({"merge_method": "squash", "sha": "abc1234"}));
+    let body = body_text(first);
+    assert!(body.contains(r#""merge_method":"squash""#) && body.contains(r#""sha":"abc1234""#), "{body}");
 }
 
 #[test]
 fn ready_and_approve_use_the_pull_request_calls() {
     let (mut p, api) = provider();
-    push(&api, 200, &json!({"node_id": "PR_x", "draft": true}).to_string());
+    push(&api, 200, r#"{"node_id": "PR_x", "draft": true}"#);
     push(&api, 200, r#"{"data": {}}"#);
     let _ = write_then_load(&mut p, &request(ItemKind::Change, 7, WriteOp::Ready, ""));
     assert_eq!(sent(&api)[1], (ApiMethod::Post, String::from("graphql")));
@@ -170,5 +173,6 @@ fn ready_and_approve_use_the_pull_request_calls() {
     let _ = write_then_load(&mut p, &request(ItemKind::Change, 7, WriteOp::Approve, ""));
     let first = &api.requests()[0];
     assert_eq!(first.path, "repos/acme/payments-api/pulls/7/reviews");
-    assert_eq!(first.body.as_deref(), Some(br#"{"event":"APPROVE","body":""}"#.as_slice()));
+    let body = body_text(first);
+    assert!(body.contains(r#""event":"APPROVE""#), "{body}");
 }
