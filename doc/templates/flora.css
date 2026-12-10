@@ -303,6 +303,14 @@
     --fl-text:  20px;
     --fl-lede:  22px;
 
+    /* One heading scale for every page: the title in the top band (.hero h1 of the front page and the product pages,
+       .ui-hero h1 of /ui), the title of a block with a picture or code (.feature-title, also the GUI builder of /ui)
+       and the line under the title of the band. A phone takes smaller values in the two media queries after this block;
+       no page states a size of its own for these. */
+    --fl-h1:    40.3px;
+    --fl-h2:    27.3px;
+    --fl-sub:   var(--fl-lede);
+
     /* ======================================================================
        MOTION
        One easing curve and three durations, so a widget port can reproduce
@@ -345,6 +353,13 @@
     /* the red of the initial of a long text, in Display P3 where the screen has it */
     --fl-dropcap:   #A8121F;
     --font-mono:    'Red Hat Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@media (max-width: 768px) {
+    :root { --fl-h1: 36.4px; --fl-h2: 22.1px; --fl-sub: 17px; }
+}
+@media (max-width: 480px) {
+    :root { --fl-h2: 18.2px; }
 }
 
 /* --------------------------------------------------------------------------
@@ -1259,6 +1274,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 }
 
 .hero h1,
+.ui-hero h1,
 .hero .hero-subtitle {
     color: var(--fl-band-ink);
     position: relative;
@@ -1304,9 +1320,10 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     max-width: 580px;
 }
 
-.hero h1 {
+.hero h1,
+.ui-hero h1 {
     font-family: var(--font-display);
-    font-size: 40.3px;
+    font-size: var(--fl-h1);
     font-weight: 500;
     line-height: 1.06;
     letter-spacing: 0.01em;
@@ -1314,7 +1331,7 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
 }
 
 .hero-subtitle {
-    font-size: var(--fl-lede);
+    font-size: var(--fl-sub);
     line-height: 1.6;
     margin-bottom: 32px;
     font-weight: 400;
@@ -2556,14 +2573,6 @@ footer {
         order: 2;
     }
     
-    .hero h1 {
-        font-size: 27.3px;
-    }
-    
-    .hero-subtitle {
-        font-size: 17px;
-    }
-    
     .content-grid {
         grid-template-columns: 1fr;
         gap: 32px;
@@ -2794,10 +2803,6 @@ footer {
 @media (max-width: 768px) {
     .hero .container {
         grid-template-columns: 1fr;
-    }
-    
-    .hero h1 {
-        font-size: 36.4px;
     }
     
     .features-grid.grid-2-1 {

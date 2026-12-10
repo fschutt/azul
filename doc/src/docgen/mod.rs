@@ -1713,3 +1713,8 @@ mod site_style_test;
 #[cfg(test)]
 #[path = "calmet_italic_test.rs"]
 mod calmet_italic_test;
+
+/// One heading scale on /ui, the product pages and the front page.
+#[cfg(test)]
+#[path = "heading_scale_test.rs"]
+mod heading_scale_test;
