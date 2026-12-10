@@ -817,7 +817,10 @@ jobs:
     needs: [content_state_lint, documentation_paths, clippy, check_crates, codegen_linux]
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    # Measured on a runner (2026-12-10, run 48441251976): `cargo test -r -p azul-doc --bins` took 1118 s in all, the release build 397 s and
+    # the 1527 tests 722 s. The job adds the downloads, the codegen tree and `azul-doc check`, and a cold build cache adds minutes. 30 left
+    # too little room (it was 23 minutes when the suite had 1472 tests).
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
