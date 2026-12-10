@@ -11,13 +11,14 @@
 //!   family for another device, the drive's info, the lockdown, a restore.
 //! - [`bundle`]: what the token server answers for a drive - its drives-file entry, its S3
 //!   credentials (temporary, 12 h, or long-lived), its drive token, its nodes.
-//! - [`claim`]: the claim of a paid drive - the X25519 key a checkout names, the sign-up the
-//!   token server seals to it and the app opens however late it asks.
+//! - [`claim`]: the claim of a paid drive - the suite 3 key a checkout names (an X25519 key for a
+//!   checkout of before), the sign-up the token server seals to it and the app opens however
+//!   late it asks.
 //! - [`pending`]: the checkouts this device has no drive of yet - one keyring entry that
 //!   outlives the app - polled into their drives (after "Stop waiting", at the next start).
 //! - [`cash`]: cash by post - the activation code a slip carries to the operator, the claim
-//!   code (AZK1; AZK2 names the new drive's key too) that picks a cash checkout's drive up on
-//!   another computer.
+//!   code (AZQ1; AZQ2 names the new drive's key too; AZK1 and AZK2 of before still read) that
+//!   picks a cash checkout's drive up on another computer.
 //! - [`period`]: a paid checkout's months as blind-signed period tokens (RFC 9474) - blinded
 //!   here, issued against the sealed sign-up's issue key one month at a time, finalized, kept
 //!   per drive until each buys the drive a month.

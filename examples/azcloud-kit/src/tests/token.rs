@@ -211,8 +211,10 @@ fn a_checkout_names_its_claim_key_and_its_status_opens_the_sealed_signup_every_t
     assert_eq!(body["tier"], "100GB");
     assert_eq!(body["months"], 12);
     assert_eq!(body["method"], "sepa");
-    // The public half of the claim key, never its secret.
-    assert_eq!(body["claim_key"], claim.public_base64().as_str());
+    // The public half of the claim key, never its secret. A suite 3 key goes as `claim_kem`, and
+    // no X25519 key goes with it.
+    assert_eq!(body["claim_kem"], claim.public_base64().as_str());
+    assert!(body.get("claim_key").is_none(), "{body}");
     let sent = String::from_utf8_lossy(&call.body).into_owned();
     assert!(!sent.contains(claim.to_base64().as_str()), "{sent}");
 
@@ -688,7 +690,8 @@ fn a_checkout_through_a_provider_names_it_and_answers_its_surface() {
     assert_eq!(body["surface"], "fields");
     assert_eq!(body["vat_country"], "DE");
     assert_eq!(body["withdrawal_consent"], true);
-    assert_eq!(body["claim_key"], claim.public_base64().as_str());
+    assert_eq!(body["claim_kem"], claim.public_base64().as_str());
+    assert!(body.get("claim_key").is_none(), "{body}");
     let sent = String::from_utf8_lossy(&call.body).into_owned();
     assert!(!sent.contains(claim.to_base64().as_str()), "{sent}");
 }

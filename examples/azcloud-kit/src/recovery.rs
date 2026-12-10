@@ -12,10 +12,8 @@
 
 use std::fmt;
 
+use azul_crypto::compat::{ed25519_from_seed, hkdf_sha256, Ed25519Pair};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use ed25519_dalek::{Signer, SigningKey};
-use hkdf::Hkdf;
-use sha2::Sha256;
 use zeroize::Zeroizing;
 
 /// The HKDF salt of the derivation.
@@ -25,8 +23,13 @@ const SALT: &[u8] = b"azlin-recovery-lockdown-v1";
 pub const FINDABLE_INFO: &str = "azlin-recovery-findable-v1";
 
 /// A drive's recovery key. `Debug` shows none of it.
+///
+/// The contract with the token server fixes an Ed25519 key, its raw signature and HKDF-SHA-256
+/// from the code. So the key is the Ed25519 pair of `azul_crypto::compat`, the module that names
+/// such keys. A suite 3 signature set needs a token server that keeps a signature bundle for the
+/// drive.
 pub struct RecoveryKey {
-    signing: SigningKey,
+    pair: Ed25519Pair,
 }
 
 impl fmt::Debug for RecoveryKey {
@@ -42,11 +45,10 @@ impl RecoveryKey {
     #[must_use]
     pub fn derive(code: &[u8], drive_id: &str) -> RecoveryKey {
         let mut seed = Zeroizing::new([0_u8; 32]);
-        Hkdf::<Sha256>::new(Some(SALT), code)
-            .expand(drive_id.as_bytes(), &mut seed[..])
+        hkdf_sha256(SALT, code, drive_id.as_bytes(), &mut seed[..])
             .expect("32 bytes are a valid HKDF-SHA256 length");
         RecoveryKey {
-            signing: SigningKey::from_bytes(&seed),
+            pair: ed25519_from_seed(&seed),
         }
     }
 
@@ -62,13 +64,13 @@ impl RecoveryKey {
     /// The public key as the token server takes it: 32 bytes, standard base64.
     #[must_use]
     pub fn public_base64(&self) -> String {
-        STANDARD.encode(self.signing.verifying_key().to_bytes())
+        STANDARD.encode(self.pair.public())
     }
 
     /// The Ed25519 signature of `message`, standard base64 (what
     /// [`crate::TokenServer::recovery_lockdown`]'s signer answers).
     #[must_use]
     pub fn sign_base64(&self, message: &[u8]) -> String {
-        STANDARD.encode(self.signing.sign(message).to_bytes())
+        STANDARD.encode(self.pair.sign(message))
     }
 }

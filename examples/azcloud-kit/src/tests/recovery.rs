@@ -8,6 +8,7 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
 use super::{header, json, Fake, Shared, TOKEN};
 use crate::{
+    device_key::DeviceKey,
     recovery::RecoveryKey,
     token::{recovery_lockdown_message, DriveStatus, TokenServer, RECOVERY_MEMBER},
 };
@@ -40,6 +41,36 @@ fn a_recovery_key_is_the_same_for_the_same_code_and_drive_and_another_for_anothe
         .verify(message.as_bytes(), &signature)
         .unwrap();
     assert!(format!("{one:?}").contains("hidden"), "Debug shows no key");
+}
+
+/// Known answers that no code of the kit made: HKDF-SHA256 (RFC 5869) and Ed25519 (RFC 8032
+/// section 6) written out in Python's standard library, as scripts/azlin_ed25519.py does. The key
+/// bytes did not change when the keys moved to the compat module of azul-crypto.
+#[test]
+fn a_recovery_key_and_a_device_key_give_the_known_answers_of_hkdf_and_ed25519() {
+    let code = b"correct horse battery staple";
+    let key = RecoveryKey::derive(code, "d_vector");
+    assert_eq!(key.public_base64(), "UUAACcO3qISOVkgYoBP/YIJ4wDhJlP5GKEoQ3rOwIzY=");
+    assert_eq!(
+        key.sign_base64(b"lockdown d_vector"),
+        "argAC8xgWkk4dwFjlnnho0c4l2ncPJmctvGbRu5crHX6Vy684odJz/qh2sG2hV/T+tbdlOpOUwfcQJqpxJPCBg=="
+    );
+    assert_eq!(
+        RecoveryKey::derive_findable(code).public_base64(),
+        "T1rYAHh5Nop5kDiFiXU9X5sKNsIfxjc46I3RhrkL+9g="
+    );
+    // RFC 8032 section 6, test 1: the device key of that seed signs the empty message.
+    let seed: [u8; 32] = [
+        0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c,
+        0xc4, 0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae,
+        0x7f, 0x60,
+    ];
+    let device = DeviceKey::from_seed(&seed);
+    assert_eq!(device.public_base64(), "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=");
+    assert_eq!(
+        device.sign_base64(b""),
+        "5VZDAMNgrHKQhuLMgG6CioSHfx645dl02HPgZSJJAVVfuIIVkKM7rMYeOXAc+bRr0lv18FlbviRlUUFDjnoQCw=="
+    );
 }
 
 #[test]

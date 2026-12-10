@@ -69,6 +69,10 @@ recovery code sealed to a contact (`open_azlin_contact_box_v1`). Each has a seal
 (`legacy_seal_azlin_drop_v1`, `legacy_seal_azlin_contact_box_v1`). No shipped code calls the drop
 sealer. The drive calls the box sealer until its contact flow moves to a suite 3 key.
 
+`compat` also holds the reader of the claim seal of a paid checkout, version 1 (`open_azlin_claim_v1`):
+X25519, HKDF-SHA-256 and ChaCha20-Poly1305 with a 12-byte nonce, which the token server of today
+writes. A new claim is a suite 3 envelope. Its sealer for tests is `legacy_seal_azlin_claim_v1`.
+
 `aead::stream_nonce` is the nonce of segment `index` of a segmented object: a prefix of 19 bytes,
 the index in 4 bytes (big endian) and one byte that is 1 for the last segment. `hash::blake3_256`
 and `hash::Blake3Hasher` are for the stored formats that carry a BLAKE3 hash of today (AZL1's

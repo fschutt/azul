@@ -11,6 +11,7 @@
 //! pause) the user was shown. A pass that plans another set asks again; a pass that reaches its
 //! end consumes the consents it was given, whether it needed them or not.
 
+use azul_crypto::hash::Blake3Hasher;
 use serde::{Deserialize, Serialize};
 
 /// What was asked.
@@ -50,7 +51,7 @@ pub fn keys_hash(kind: ConsentKind, keys: &[&str]) -> String {
     let mut sorted: Vec<&str> = keys.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = Blake3Hasher::new();
     hasher.update(b"azcloud consent\n");
     hasher.update(kind.word().as_bytes());
     for key in sorted {
@@ -58,7 +59,7 @@ pub fn keys_hash(kind: ConsentKind, keys: &[&str]) -> String {
         hasher.update(&(key.len() as u64).to_le_bytes());
         hasher.update(key.as_bytes());
     }
-    hasher.finalize().to_hex().to_string()
+    crate::period::hex(&hasher.snapshot())
 }
 
 impl Consent {
