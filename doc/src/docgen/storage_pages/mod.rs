@@ -45,11 +45,11 @@ static SDK_PLANS: &[(&str, &str)] = &[
     ("20 TB", "109.99"),
 ];
 
-/// The two sizes above the ladder, with an indicative price. They are shown greyed out, with an
-/// asterisk: 80 % of the bytes are on tape, so they are on request only (the tape is rented from a
-/// third party, who has to be asked first). The prices are the rented-disks-plus-tape row of
-/// `iso/docs/PRICES.md` section 4 with a margin, rounded up (checked 2026-12-09).
-static SDK_BIG_PLANS: &[(&str, &str)] = &[("100 TB", "439.99"), ("200 TB", "869.99")];
+/// The two sizes above the ladder. They are shown greyed out, with an asterisk, and say "on request"
+/// where the others show a price: 80 % of the bytes are on tape, the tape is rented from a third
+/// party, and no price is public before that party has been asked (owner, 2026-12-10). No number
+/// stands for these two sizes anywhere on the site.
+static SDK_BIG_PLANS: &[(&str, &str)] = &[("100 TB", "on request"), ("200 TB", "on request")];
 
 /// The note under the plans that the asterisk of the big sizes points to.
 const SDK_BIG_PLANS_NOTE: &str = "* uses 80% tape storage, on request only";
@@ -137,7 +137,7 @@ pub fn sdk_page_with(
 }
 
 /// The right-column hero box on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
-/// two big sizes greyed out with an indicative price and an asterisk, and the link to the open Azlin Storage Server that the
+/// two big sizes greyed out with an asterisk and "on request" in place of a price, and the link to the open Azlin Storage Server that the
 /// SDK just uses.
 pub fn sdk_pricing_box_html() -> String {
     let mut cells = String::new();
