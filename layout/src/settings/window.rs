@@ -77,15 +77,17 @@ pub const MAX_TEXT_INPUT_VAR: &str = "AZ_MAX_TEXT_INPUT";
 /// it; the diagnostic of a cut names it.
 pub const MAX_CLIPBOARD_TEXT_VAR: &str = "AZ_MAX_CLIPBOARD_TEXT";
 
+/// How much text one paste, one commit of a text field or one read of the system clipboard carries
+/// by default: 16 MiB. The clipboard manager (`managers::clipboard`) re-exports it; it is defined
+/// here because the settings build in every feature set and the manager needs `text_layout`.
+pub const DEFAULT_MAX_CLIPBOARD_TEXT: usize = 16 * 1024 * 1024;
+
 /// Parses a limit of text in bytes (`AZ_MAX_TEXT_INPUT`, `AZ_MAX_CLIPBOARD_TEXT`): a number with an
 /// optional `k`, `m` or `g` (KiB, MiB, GiB) after it; `0` or `unlimited` takes all the text; unset,
-/// empty or no number is the default, 16 MiB
-/// ([`crate::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT`]). A number smaller than 1 KiB is
-/// 1 KiB: a limit that cuts a sentence is a mistake, not a limit.
+/// empty or no number is the default, 16 MiB ([`DEFAULT_MAX_CLIPBOARD_TEXT`]). A number smaller
+/// than 1 KiB is 1 KiB: a limit that cuts a sentence is a mistake, not a limit.
 #[must_use]
 pub fn text_limit_from_value(value: Option<&str>) -> usize {
-    use crate::managers::clipboard::DEFAULT_MAX_CLIPBOARD_TEXT;
-
     const MIN: usize = 1024;
     let Some(text) = value.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else {
         return DEFAULT_MAX_CLIPBOARD_TEXT;

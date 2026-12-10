@@ -33,7 +33,9 @@ use crate::managers::selection::{ClipboardContent, OptionClipboardContent};
 ///
 /// The shells' transports refuse a flavour over 64 MiB before they read it; this is what the engine
 /// takes of what was read (`AZ_MAX_CLIPBOARD_TEXT` or the app's settings change it, `0` takes it all).
-pub const DEFAULT_MAX_CLIPBOARD_TEXT: usize = 16 * 1024 * 1024;
+/// The number lives with the settings (which build without the `text_layout` feature that this
+/// module needs); it is re-exported here under its old path.
+pub use crate::settings::window::DEFAULT_MAX_CLIPBOARD_TEXT;
 
 /// What [`cap_clipboard_text`] cut off a clipboard's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
