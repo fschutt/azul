@@ -573,6 +573,51 @@ fn check_run(chain: ChainId, entries: &[OpaqueEntry]) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether what a device stored without asking the chain (the bag of the planted double
+/// `DeviceAdmitsUnchecked`) is sound where soundness is about the entries and not about the order they
+/// arrived in: every entry is of this chain and intact, the positions that are held follow each
+/// other, and every entry names a predecessor that is held at the position before it. The same entry
+/// twice is no unsoundness (a fetch that is answered again stores it again). Two different entries at
+/// one position are a fork: `inv_chain_no_fork_is_ever_accepted` judges that, not this check.
+fn check_stored(chain: ChainId, entries: &[OpaqueEntry]) -> Result<(), String> {
+    let mut by_seq: BTreeMap<ChainSeq, Vec<&OpaqueEntry>> = BTreeMap::new();
+    for e in entries {
+        if e.chain != chain {
+            return Err(format!(
+                "an entry of {} sits in the copy of {chain}",
+                e.chain
+            ));
+        }
+        if !e.is_intact() {
+            return Err(format!(
+                "a copy at position {} of {chain} is not what its hash says",
+                e.seq
+            ));
+        }
+        by_seq.entry(e.seq).or_default().push(e);
+    }
+    let mut previous: Option<(ChainSeq, &Vec<&OpaqueEntry>)> = None;
+    for (seq, group) in &by_seq {
+        if *seq == ChainSeq::MIN && group.iter().any(|e| !e.prev.is_zero()) {
+            return Err(format!("the genesis of {chain} names a predecessor"));
+        }
+        if let Some((before, held)) = previous {
+            if before.next() != Some(*seq) {
+                return Err(format!(
+                    "positions {before} and {seq} of {chain} do not follow each other"
+                ));
+            }
+            if group.iter().any(|e| !held.iter().any(|p| p.hash == e.prev)) {
+                return Err(format!(
+                    "position {seq} of {chain} is not chained to the one before it"
+                ));
+            }
+        }
+        previous = Some((*seq, group));
+    }
+    Ok(())
+}
+
 /// Whether the stamps and the epochs of a run never decrease (the crate's own stamp and epoch rules
 /// are other invariants' business; the crate's `verify_from_genesis` is only asked of a run that
 /// keeps them).
@@ -655,7 +700,7 @@ fn c_copies(w: &World, deep: bool) -> Option<String> {
             }
         }
         for (id, raw) in &dev.raw {
-            if let Err(message) = check_run(*id, raw) {
+            if let Err(message) = check_stored(*id, raw) {
                 return Some(format!("device {}: {message}", dev.idx));
             }
         }
@@ -921,9 +966,19 @@ fn c_late_record(w: &World) -> Option<String> {
             if !progressed {
                 continue;
             }
-            if e.pins_after.get(&head.chain) != e.pins_before.get(&head.chain)
-                || e.copies_after.get(&head.chain) != e.copies_before.get(&head.chain)
-            {
+            // The pin keeps its position. The copy keeps it too, except that a copy which holds
+            // nothing of the restored timeline (its newest entry is of an older epoch) is cut back
+            // to the survivor: what lies beyond the survivor there is the lost timeline.
+            let copy_changed = e.copies_after.get(&head.chain) != e.copies_before.get(&head.chain);
+            let lost_tail_only = e
+                .copy_epochs_before
+                .get(&head.chain)
+                .copied()
+                .flatten()
+                .is_some_and(|epoch| epoch < e.record.epoch);
+            let cut_to_survivor = e.copies_after.get(&head.chain).copied().flatten() == Some(*head);
+            let copy_took_back = copy_changed && !(lost_tail_only && cut_to_survivor);
+            if e.pins_after.get(&head.chain) != e.pins_before.get(&head.chain) || copy_took_back {
                 return Some(format!(
                     "device {}: a record of epoch {} reached it after it pinned a signed head of the restored timeline on {}, and took the chain back",
                     e.dev, e.record.epoch, head.chain
@@ -1342,9 +1397,15 @@ fn c_held(w: &World) -> Option<String> {
         {
             continue;
         }
+        // The leader has it when the entry itself is in its chain (a later restore from a copy that
+        // held it brought it back), or when the device's payload stands there again as a new entry
+        // of the new epoch (what sending again makes).
         let present = w.leader.chains.get(&h.chain).is_some_and(|lc| {
             lc.chain.entries().iter().any(|e| {
-                e.signer == dev.key && e.epoch >= h.epoch && e.payload == h.payload.to_be_bytes()
+                e.hash == h.original
+                    || (e.signer == dev.key
+                        && e.epoch >= h.epoch
+                        && e.payload == h.payload.to_be_bytes())
             })
         });
         if !present {

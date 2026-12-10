@@ -186,6 +186,8 @@ pub(crate) struct RestoreEvent {
     pub(crate) pins_after: BTreeMap<ChainId, PinView>,
     pub(crate) copies_before: BTreeMap<ChainId, Option<Head>>,
     pub(crate) copies_after: BTreeMap<ChainId, Option<Head>>,
+    /// The restore epoch of the newest entry each chain copy held before the record.
+    pub(crate) copy_epochs_before: BTreeMap<ChainId, Option<RestoreEpoch>>,
     pub(crate) floor_before: RestoreEpoch,
     pub(crate) floor_after: RestoreEpoch,
 }
@@ -1233,7 +1235,14 @@ impl World {
         job.sig = sig;
         job.announce = announce && self.cfg.leader != LeaderVariant::SilentRollback;
         self.sched.note_fault(OpKind::Restore);
-        self.spawn_and_run_first(job)
+        // The operator's act takes the lock now, not when the job's first phase runs (other jobs of
+        // the leader may stand before it): a second restore cannot begin beside this one.
+        self.leader.restoring = true;
+        let spawned = self.spawn_and_run_first(job);
+        if !spawned {
+            self.leader.restoring = false;
+        }
+        spawned
     }
 
     fn do_resend_step(&mut self, dev: u8) -> bool {

@@ -269,6 +269,22 @@ fn pin_views(dev: &Device) -> BTreeMap<ChainId, PinView> {
         .collect()
 }
 
+/// The restore epoch of the newest entry each chain copy holds (what the entries say, not the chain
+/// object's floor).
+fn copy_epochs(dev: &Device) -> BTreeMap<ChainId, Option<RestoreEpoch>> {
+    dev.chain_ids
+        .iter()
+        .map(|id| {
+            let newest = dev
+                .copies
+                .get(id)
+                .and_then(|c| c.entries().last())
+                .map(|e| e.epoch);
+            (*id, newest)
+        })
+        .collect()
+}
+
 fn copy_heads(dev: &Device) -> BTreeMap<ChainId, Option<Head>> {
     dev.chain_ids
         .iter()
@@ -487,6 +503,7 @@ fn apply_restore(
     }
     let pins_before = pin_views(dev);
     let copies_before = copy_heads(dev);
+    let copy_epochs_before = copy_epochs(dev);
     let floor_before = dev.pin.restore_epoch();
     let verifier = SimRestoreVerifier::new(env.keys);
     let result = if env.defect == Defect::GroupAloneTrust {
@@ -592,7 +609,26 @@ fn apply_restore(
                 );
             }
             for k in &reanchored.kept {
-                if env.defect == Defect::LateRecordRebuildsAll {
+                // The pin of a kept chain stays, because the device follows the restored timeline
+                // there. Its copy may still be the lost timeline: the device pinned a head of the
+                // new epoch before the record reached it, and entries of the old epoch lie beyond
+                // the survivor (or the entry at the survivor is not the listed one). Those entries
+                // are cut away, so that the entries of the restored timeline follow the survivor.
+                // A copy that holds entries of the new epoch beyond the survivor is progress and
+                // stays as it is.
+                let lost_tail = dev.copies.get(&k.chain).is_some_and(|copy| {
+                    let beyond = k
+                        .listed
+                        .seq
+                        .next()
+                        .and_then(|next| copy.get(next))
+                        .is_some_and(|e| e.epoch < record.epoch);
+                    let other_survivor = copy
+                        .get(k.listed.seq)
+                        .is_some_and(|e| e.hash != k.listed.hash);
+                    beyond || other_survivor
+                });
+                if env.defect == Defect::LateRecordRebuildsAll || lost_tail {
                     dev.copies.insert(
                         k.chain,
                         Chain::resume(
@@ -601,6 +637,13 @@ fn apply_restore(
                             resume_epoch,
                             Chain::<OpaqueEntry>::DEFAULT_MAX_ENTRIES,
                         ),
+                    );
+                    dev.replicas.insert(
+                        k.chain,
+                        OpaqueReplica {
+                            applied: 0,
+                            fold: Hash32::ZERO,
+                        },
                     );
                 }
             }
@@ -629,6 +672,7 @@ fn apply_restore(
                 pins_before: pins_before.clone(),
                 pins_after: pin_views(dev),
                 copies_before: copies_before.clone(),
+                copy_epochs_before: copy_epochs_before.clone(),
                 copies_after: copy_heads(dev),
                 floor_before,
                 floor_after: dev.pin.restore_epoch(),
@@ -645,6 +689,7 @@ fn apply_restore(
             pins_before: pins_before.clone(),
             pins_after: pin_views(dev),
             copies_before,
+            copy_epochs_before,
             copies_after: copy_heads(dev),
             floor_before,
             floor_after: dev.pin.restore_epoch(),
@@ -1198,6 +1243,7 @@ impl World {
                     pins_before: pins.clone(),
                     pins_after: pins,
                     copies_before: copies.clone(),
+                    copy_epochs_before: copy_epochs(dev),
                     copies_after: copies,
                     floor_before: floor,
                     floor_after: floor,

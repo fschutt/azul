@@ -518,6 +518,11 @@ impl World {
         if job.aborted {
             return;
         }
+        // A restore took effect since the append began: the entry belongs to the timeline that was
+        // replaced. It is neither acknowledged nor announced, and no head is signed over it.
+        if job.gen != self.leader.gen && job.sealed.is_some() {
+            return self.l_abort(job);
+        }
         self.l_send_ack(job);
         let (None, Some(sealed)) = (&job.answer, job.sealed.clone()) else {
             return;
@@ -684,6 +689,9 @@ impl World {
                 }
             }
             2 => {
+                if job.gen != self.leader.gen {
+                    job.skip_rest = true;
+                }
                 if !job.skip_rest {
                     if let (Some(cp), Some(id)) = (job.checkpoint.clone(), chain) {
                         if self
@@ -698,6 +706,9 @@ impl World {
                 }
             }
             3 => {
+                if job.gen != self.leader.gen {
+                    job.skip_rest = true;
+                }
                 if !job.skip_rest {
                     let lies = self.rates().lost_fsync.hit(&mut self.rng);
                     match self.leader.wal.fsync(lies) {
@@ -756,11 +767,17 @@ impl World {
     pub(crate) fn l_fetch_phase(&mut self, job: &mut Job) -> Next {
         match job.phase {
             0 => {
+                job.gen = self.leader.gen;
                 if self.leader.faulted || self.leader.restoring {
                     job.skip_rest = true;
                 }
             }
             1 => {
+                // A restore began since the fetch did: the answer would be signed in an epoch that
+                // is being replaced.
+                if job.gen != self.leader.gen {
+                    job.skip_rest = true;
+                }
                 if !job.skip_rest {
                     self.l_fetch_read(job);
                 }
@@ -863,8 +880,10 @@ impl World {
             return;
         };
         // The record is stamped by the leader that is restored: its clock, never below the
-        // survivors' stamps, never past the voters.
-        let mut stamper = Stamper::resume(restored.last_stamp);
+        // survivors' stamps, never below a stamp this leader gave before (a head of the old epoch
+        // signed after the record would look like a head of the restored timeline), never past the
+        // voters.
+        let mut stamper = Stamper::resume(restored.last_stamp.max(self.leader.stamper.last()));
         let d = self.devices.len();
         let voters = [
             self.clocks.read(0),
@@ -929,6 +948,13 @@ impl World {
         }
         job.staged = staged;
         job.records = made;
+        // The restore is applied under the group's lock: the leader's jobs that are in flight (an
+        // append that has not been acknowledged, a head that has not been signed) belong to the
+        // timeline that is being replaced and stop here. Their devices ask again.
+        self.leader.gen = self.leader.gen.saturating_add(1);
+        self.leader.reserved.clear();
+        self.leader.cp_pending.clear();
+        job.gen = self.leader.gen;
     }
 
     /// The account a restore record is about: the account of the first chain it lists.
