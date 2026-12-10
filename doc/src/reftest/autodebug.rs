@@ -259,7 +259,7 @@ pub(crate) mod cdp {
             });
 
             self.ws
-                .send(Message::Text(msg.to_string()))
+                .send(Message::Text(msg.to_string().into()))
                 .map_err(|e| format!("WS send '{}': {}", method, e))?;
 
             // Read messages until we get our response
