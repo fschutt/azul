@@ -23,18 +23,20 @@ fn a_page_has_the_product_navigation_once() {
 }
 
 #[test]
-fn the_footer_is_the_line_it_was_and_repeats_no_navigation() {
+fn the_footer_is_the_line_it_was_and_the_server_tools_and_repeats_no_other_navigation() {
     let footer = azlin_footer();
     for repeated in [
         "class=\"nav-links\"",
         "fl-tab",
         "docs-footer-nav",
-        "<ul",
         "UI Framework",
         "Workspace",
     ] {
         assert!(!footer.contains(repeated), "the footer carries {repeated}");
     }
+    // the one list is the list of the server tools: three links, nothing else
+    assert_eq!(footer.matches("<ul").count(), 1);
+    assert_eq!(footer.matches("<li><a href=\"").count(), 3);
     assert!(footer.contains("A.M.D.G."));
 }
 

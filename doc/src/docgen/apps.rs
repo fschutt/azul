@@ -120,9 +120,11 @@ fn app_shell(map: &SiteMap, app: &App, title: &str, main: &str) -> String {
 }
 
 /// The site map with the apps added to the Workspace: a group for each group of the demo list,
-/// with the apps by name.
+/// with the apps by name, and the group of the server tools.
 pub fn site_map() -> SiteMap {
-    with_apps(SiteMap::embedded(), &Manifest::embedded())
+    let mut map = with_apps(SiteMap::embedded(), &Manifest::embedded());
+    map.server_tools = super::tool_pages::server_tools();
+    map
 }
 
 /// `map` with the apps of `manifest` added: the groups of apps in the Workspace. The suite menu is

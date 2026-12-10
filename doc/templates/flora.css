@@ -1339,6 +1339,16 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     text-underline-offset: 0.18em;
 }
 .hero a:not(.btn):hover { color: #F2ECD6; }
+/* The line under the buttons of a page that has a server tool: "Server tool: AzCI". The link is the
+   quiet underlined link of the band. */
+.hero .hero-tool {
+    position: relative;
+    margin: 14px 0 0;
+    font-family: var(--font-ui);
+    font-size: 15px;
+    line-height: 1.4;
+    color: var(--fl-band-soft);
+}
 
 .cta-buttons {
     display: flex;
@@ -3111,6 +3121,30 @@ body.nav-open { overflow: hidden; }
 .docs-footer a,
 .docs-footer a:visited { color: var(--color-accent); text-decoration: underline; }
 .docs-footer a:hover { text-decoration-color: var(--color-accent); }
+/* The server tools: a small title and the three links in one row, above the line of the project. The row
+   wraps on a narrow screen. */
+.docs-footer-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 18px;
+    margin: 0 0 14px;
+}
+.docs-footer-label {
+    font-family: var(--font-caps);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+}
+.docs-footer-tools ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
 
 
 /* ---- THE COPY BUTTON --------------------------------------------------
