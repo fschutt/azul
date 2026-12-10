@@ -2,7 +2,7 @@
 //! stored value is the value of `StrongPublic::to_bytes`, and a column of another length is refused.
 
 use azlin_keys::strong::{StrongKeys, StrongPublic};
-use azlin_keys::KeyBundle;
+use azlin_keys::member::KeyBundle;
 use azlin_regbase::{
     strong_columns_len, strong_columns_len_max, BoundError, StrongColumns,
 };

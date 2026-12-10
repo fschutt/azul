@@ -141,9 +141,11 @@ fn retention_days(retention: Span) -> Result<u64, CanonicalError> {
 fn bound_refusal(e: BoundError) -> WireError {
     match e {
         BoundError::TooMany { .. } => WireError::TooMany,
-        BoundError::TooLong { .. } | BoundError::Empty { .. } | BoundError::BadChar { .. } => {
-            WireError::Malformed
-        }
+        BoundError::TooLong { .. }
+        | BoundError::Empty { .. }
+        | BoundError::BadChar { .. }
+        | BoundError::WrongLength { .. }
+        | BoundError::UnknownSuite { .. } => WireError::Malformed,
     }
 }
 
