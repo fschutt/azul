@@ -1,0 +1,30 @@
+# The closing band at the bottom of the front page of a product, above the footer: one short line that says the headline again in
+# other words. Under it stand the buttons of the top band, the same ones, three at most. The band has no picture.
+#
+# `cta_title` is one line of at most 8 words. The lines are provisional: the copy pass may rework them. A product without a line here
+# has no band. This file is apart from the texts of the pages (product_pages.toml, storage_pages/storage_server.toml) and from the
+# headlines (page_headlines.toml), so a new version of those texts does not take the lines with it.
+
+[[cta]]
+product = "workspace"
+cta_title = "Your workspace is waiting."
+
+[[cta]]
+product = "ui"
+cta_title = "Your first window is waiting."
+
+[[cta]]
+product = "storage"
+cta_title = "Your own datacenter is waiting."
+
+[[cta]]
+product = "sdk"
+cta_title = "Your users' backups are waiting."
+
+[[cta]]
+product = "ci"
+cta_title = "Your devices are waiting."
+
+[[cta]]
+product = "pages"
+cta_title = "Your pages are waiting."

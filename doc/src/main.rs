@@ -2454,6 +2454,15 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             println!("  [OK] the pages show the app screenshots of the site");
+            // The same for the hero pictures: a page names only a picture that is in the site, and a picture needs a page.
+            let heroes = docgen::hero_devices::verify_tree(&root_dir);
+            if !heroes.is_empty() {
+                anyhow::bail!(
+                    "the hero pictures and the pages disagree:\n  {}",
+                    heroes.join("\n  ")
+                );
+            }
+            println!("  [OK] the pages show the hero pictures of the site");
 
             // No page may send its reader to production: links and images are
             // root-relative, and the full address stays in the places that need it.

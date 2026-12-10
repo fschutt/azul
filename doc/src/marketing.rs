@@ -314,6 +314,8 @@ pub fn write_site(
     // has none and the pages leave the pictures out. CI sets the switch of the tool's
     // settings (`require_site_screens`), and then a missing or unfit folder fails the build.
     docgen::site_screens::publish(project_root, root_dir, settings.require_site_screens)?;
+    // The hero pictures of the products ride in the same artifact (doc/target/site-screens/heroes). They are copied to /heroes/.
+    docgen::hero_devices::publish(project_root, root_dir, settings.require_site_screens)?;
     // Properly sized fallback placeholders for scenes that have no screenshot yet.
     for (path, svg) in docgen::apps::placeholder_files() {
         let dest = root_dir.join(path);
