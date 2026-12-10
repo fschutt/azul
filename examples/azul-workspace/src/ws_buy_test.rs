@@ -1,4 +1,3 @@
-use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     admin_model::Workspace,
     limits::Limits,
@@ -50,8 +49,7 @@ fn the_key_that_is_typed_is_never_printed_not_even_in_the_debug_text_of_the_stat
     let text = format!("{drafts:?}");
     assert!(!text.contains("secret") && !text.contains("0123456789"), "{text}");
     assert!(text.contains("***"), "{text}");
-    let mut ui = BuyUi::default();
-    ui.session = Some((Seller::Epik, Secret::new("epik-key-9876543210-secret")));
+    let ui = BuyUi { session: Some((Seller::Epik, Secret::new("epik-key-9876543210-secret"))), ..BuyUi::default() };
     let text = format!("{ui:?}");
     assert!(!text.contains("9876543210") && !text.contains("epik-key"), "{text}");
 }
