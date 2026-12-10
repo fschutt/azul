@@ -196,7 +196,7 @@ jobs:
           python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_preflight_contracts.py
           && python3 scripts/test_check_documented_downloads.py
           && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
-          && python3 scripts/test_docs_lock.py
+          && python3 scripts/test_docs_lock.py && python3 scripts/test_arch_guard.py
 
       # A new job cannot be forgotten: it is in the needs of release_gate, behind the gate, or on the allow-list, or this step is red.
       # Every job that publishes needs the gate. The test runs the same rules on small workflows.
@@ -4689,6 +4689,18 @@ jobs:
             echo "LD_LIBRARY_PATH=$PWD/target/release" >> "$GITHUB_ENV"
           fi
 
+      # Every toolchain this job runs, and the library it loads, must be of the machine's own architecture. A tool of the other one
+      # runs under Rosetta, several times slower, or cannot load the library (the Racket of run 47345165272 did both: 24 minutes, then
+      # a failure). A mismatch is an annotation for now, not a red job.
+      - name: Architecture of the toolchains (arch_guard)
+        if: env.SCRIPTING == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          bash scripts/ci/arch_guard.sh --quiet --on-path racket zig nim odin v julia node ruby go dotnet java kotlinc scala-cli scala crystal ocaml ghc cabal swift ldc2 dmd
+          bash scripts/ci/arch_guard.sh --quiet "$AZ_LIB"
+
       - name: Language binding board (AZ_E2E, gates shipped tier)
         shell: bash
         env:
@@ -5100,6 +5112,18 @@ jobs:
             echo "AZ_LIB=$PWD/target/release/libazul.so" >> "$GITHUB_ENV"
             echo "LD_LIBRARY_PATH=$PWD/target/release" >> "$GITHUB_ENV"
           fi
+
+      # Every toolchain this job runs, and the library it loads, must be of the machine's own architecture. A tool of the other one
+      # runs under Rosetta, several times slower, or cannot load the library (the Racket of run 47345165272 did both: 24 minutes, then
+      # a failure). A mismatch is an annotation for now, not a red job.
+      - name: Architecture of the toolchains (arch_guard)
+        if: env.SCRIPTING == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          bash scripts/ci/arch_guard.sh --quiet --on-path racket zig nim odin v julia node ruby go dotnet java kotlinc scala-cli scala crystal ocaml ghc cabal swift ldc2 dmd
+          bash scripts/ci/arch_guard.sh --quiet "$AZ_LIB"
 
       - name: Language binding board (AZ_E2E, gates shipped tier)
         shell: bash
