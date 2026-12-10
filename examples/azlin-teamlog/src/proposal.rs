@@ -17,7 +17,7 @@
 //! be admitted.
 
 use azlin_seams::{
-    AccountId, ByteCount, ChainSeq, DeviceId, Domain, Hash32, KeyId, RestoreEpoch, Stamp,
+    AccountId, ByteCount, ChainSeq, DeviceId, Domain, Hash48, KeyId, RestoreEpoch, Stamp,
 };
 
 use crate::hash::entry_hash;
@@ -137,9 +137,9 @@ pub struct RawEntry {
     /// The position the entry claims.
     pub seq: ChainSeq,
     /// The hash of the entry before it; zero for a genesis.
-    pub prev: Hash32,
+    pub prev: Hash48,
     /// The hash of the entry: `entry_hash` of the preimage.
-    pub hash: Hash32,
+    pub hash: Hash48,
     /// The time the signer's device claims (informational).
     pub at: Stamp,
     /// The restore epoch the entry was written in.

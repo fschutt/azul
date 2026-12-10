@@ -14,7 +14,7 @@ use azlin_chain::{
 use azlin_keys::sign::sign_preimage;
 use azlin_keys::{Domain, Secret, SignKeypair};
 use azlin_seams::{
-    hash32, signing_input, Ed25519Verifier, FakeScheme, KeyId, RestoreEpoch, SigAlg,
+    hash32, hash48, signing_input, Ed25519Verifier, FakeScheme, KeyId, RestoreEpoch, SigAlg,
     SignatureVerifier, Stamp, VerifyError,
 };
 
@@ -94,8 +94,8 @@ pub fn restore_bytes(rec: &RestoreRecord) -> Vec<u8> {
 /// Implements planning/architecture.md section 2.17 (a restore record).
 ///
 /// Caller: `invariants` (the set of records the operator signed), `leader`.
-pub fn record_id(rec: &RestoreRecord) -> azlin_seams::Hash32 {
-    hash32("azlin-sim-record-id-v1", &[&restore_bytes(rec)])
+pub fn record_id(rec: &RestoreRecord) -> azlin_seams::Hash48 {
+    hash48("azlin-sim-record-id-v1", &[&restore_bytes(rec)])
 }
 
 /// One signing key: the keypair of a real scheme, or the key id of the fake one.

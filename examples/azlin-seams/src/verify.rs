@@ -13,21 +13,34 @@
 //!   no small-order `R` or key) with the failure told apart: a key that is no usable curve point
 //!   is [`VerifyError::BadKey`], a signature of the wrong length is [`VerifyError::Malformed`],
 //!   and a signature that does not verify is [`VerifyError::BadSignature`]. Whether it verifies
-//!   is decided by `azlin-keys` alone.
-//! - A signature algorithm this crate cannot check is `Unsupported(alg)`, never a pass: ML-DSA
-//!   (`MlDsa65`, no vetted crate in either lock) and ECDSA P-256 (`EcdsaP256`, WebAuthn is S17d)
-//!   fail closed. A chain that requires one of them fails closed too (DRIFT 3 of the brief).
+//!   is decided by `azlin-keys` alone. It reads the signatures of suite 1 and nothing else.
+//! - [`StrongVerifier`] reads those too, and the signature sets of suite 3 ([`SigAlg::Suite3`]):
+//!   Ed25519 and ML-DSA-87, both must verify, through the `sig` role of azul-crypto. The public
+//!   key is the bundle of 2,624 bytes (`VerifyKeys::to_bytes`) and the signature is the set of
+//!   `SigSet::to_bytes` (4,765 bytes with the AZX header). The set signs the framed preimage
+//!   under the fixed domain [`SUITE3_DOMAIN`]; [`sign_suite3`] makes one.
+//! - A signature algorithm this crate cannot check is `Unsupported(alg)`, never a pass: ECDSA
+//!   P-256 (`EcdsaP256`, WebAuthn is S17d) fails closed. A chain that requires it fails closed
+//!   too (DRIFT 3 of the brief).
 //! - [`FakeScheme`] is a keyed-hash "signature" for tests: it verifies only what
 //!   `FakeScheme::sign` made for the same key and preimage. It is NOT a signature scheme and
 //!   anybody can forge it: it never appears in a production composition.
 
 use azlin_keys::sign::verify_preimage;
 use azlin_keys::{KeyId, Signature, VerifyKey};
+use azul_crypto::compat::ed25519_public_usable;
+use azul_crypto::ct::ct_eq;
+use azul_crypto::kdf::Blake3Derive;
+use azul_crypto::policy::Policy;
+use azul_crypto::registry::SUITE_STRONG_1024;
+use azul_crypto::sig::{self as sig_sets, SigSet, SigningKeys, Verdict, VerifyKeys};
+use azul_crypto::{CryptoError, Rng};
 
 /// The signature algorithms the engine's formats name.
 ///
 /// Implements planning/architecture.md section 5.9 (`sig` Ed25519, `pq_sig` ML-DSA, `webauthn`
-/// passkey assertions, which are ECDSA P-256 in practice).
+/// passkey assertions, which are ECDSA P-256 in practice) and the audit's CRYPTO-32 (a signature
+/// set of suite 3 beside the classic signature).
 ///
 /// Caller: every `SignatureVerifier` call (S17c entries, S16a records, S17d assertions, azlin-chain
 /// restore records).
@@ -35,8 +48,9 @@ use azlin_keys::{KeyId, Signature, VerifyKey};
 pub enum SigAlg {
     /// Ed25519 (RFC 8032), checked with `verify_strict`.
     Ed25519,
-    /// ML-DSA-65: no vetted crate is in either lockfile, so it is `Unsupported` here.
-    MlDsa65,
+    /// A signature set of suite 3 (Ed25519 and ML-DSA-87, both must verify): the signature of every
+    /// entry written today. Only [`StrongVerifier`] checks it.
+    Suite3,
     /// ECDSA over P-256: the passkey assertions of S17d, so it is `Unsupported` here.
     EcdsaP256,
 }
@@ -96,12 +110,13 @@ pub struct Ed25519Verifier;
 
 impl Ed25519Verifier {
     /// Why a signature that `verify_preimage` refused was refused: an unusable key is `BadKey`
-    /// (decided by the curve library's own parsing and its small-order test, only to NAME the
-    /// refusal), anything else is `BadSignature`.
+    /// (decided by the `compat` role of azul-crypto, only to NAME the refusal), anything else is
+    /// `BadSignature`.
     fn refusal(key: &[u8; 32]) -> VerifyError {
-        match ed25519_dalek::VerifyingKey::from_bytes(key) {
-            Ok(parsed) if !parsed.is_weak() => VerifyError::BadSignature,
-            _ => VerifyError::BadKey,
+        if ed25519_public_usable(key) {
+            VerifyError::BadSignature
+        } else {
+            VerifyError::BadKey
         }
     }
 }
@@ -130,6 +145,95 @@ impl SignatureVerifier for Ed25519Verifier {
     }
 }
 
+/// The domain under which a signature set of suite 3 signs a framed preimage. The preimage the
+/// seam takes is already `domain || 0x00 || bytes` of the structure; this fixed domain is the one of
+/// the set around it, so a set made for another purpose never verifies here.
+///
+/// Implements planning/architecture.md section 2.5 (a domain string per structure).
+///
+/// Caller: [`sign_suite3`] and [`StrongVerifier`], and every test that makes a set by hand.
+pub const SUITE3_DOMAIN: &str = "azlin-seams signature set v1";
+
+/// Signs the framed `preimage` with every component of the suite-3 `keys`: the signature of
+/// [`SigAlg::Suite3`], as `SigSet::to_bytes` writes it. The policy decides whether suite 3 may be
+/// written; the default policy writes it.
+///
+/// Implements the audit's CRYPTO-32 (a signature set in every entry) over planning/architecture.md
+/// section 5.9.
+///
+/// Caller: the tests and the production compositions that sign an entry of the team log, a space
+/// chain, a sync head or a restore record (INT-S15-1).
+///
+/// # Errors
+///
+/// The error of `azul_crypto::sig::sign`: a suite the policy refuses, a message over the cap, or a
+/// random source that fails.
+pub fn sign_suite3(
+    policy: &Policy,
+    keys: &SigningKeys,
+    preimage: &[u8],
+    rng: &mut dyn Rng,
+) -> Result<Vec<u8>, CryptoError> {
+    sig_sets::sign(policy, keys, SUITE3_DOMAIN, preimage, rng).map(|set| set.to_bytes())
+}
+
+/// The verifier of production: the signatures of suite 1 (Ed25519, read) and the signature sets of
+/// suite 3 (Ed25519 and ML-DSA-87, the signature of every entry written today). The algorithm names
+/// the check; a set that names another suite than 3, or a key bundle of another length than
+/// the suite's, is refused.
+///
+/// Implements the audit's CRYPTO-32 and planning/architecture.md section 5.9 (every entry is signed
+/// by a device whose role allows it).
+///
+/// Caller: the production compositions of S17c, S16a and azlin-chain's verifiers (through the glue
+/// units CHAIN-GLUE and TEAMLOG-APPLY).
+#[derive(Clone, Debug)]
+pub struct StrongVerifier {
+    policy: Policy,
+}
+
+impl StrongVerifier {
+    /// A verifier under `policy` (the input caps and the suites it accepts).
+    pub fn new(policy: Policy) -> StrongVerifier {
+        StrongVerifier { policy }
+    }
+}
+
+impl Default for StrongVerifier {
+    /// The strongest policy of azul-crypto: suites 3, 4 and 5.
+    fn default() -> StrongVerifier {
+        StrongVerifier::new(Policy::strongest())
+    }
+}
+
+impl SignatureVerifier for StrongVerifier {
+    fn verify(
+        &self,
+        alg: SigAlg,
+        public_key: &[u8],
+        preimage: &[u8],
+        sig: &[u8],
+    ) -> Result<(), VerifyError> {
+        match alg {
+            SigAlg::Ed25519 => Ed25519Verifier.verify(alg, public_key, preimage, sig),
+            SigAlg::Suite3 => {
+                let set =
+                    SigSet::from_bytes(sig, &self.policy.limits).map_err(|_| VerifyError::Malformed)?;
+                if set.suite != SUITE_STRONG_1024 {
+                    return Err(VerifyError::Malformed);
+                }
+                let keys = VerifyKeys::from_bytes(set.suite, public_key)
+                    .map_err(|_| VerifyError::BadKey)?;
+                match sig_sets::verify(&self.policy, &keys, SUITE3_DOMAIN, preimage, &set) {
+                    Verdict::Verified(_) => Ok(()),
+                    Verdict::Unverified(_) => Err(VerifyError::BadSignature),
+                }
+            }
+            SigAlg::EcdsaP256 => Err(VerifyError::Unsupported(alg)),
+        }
+    }
+}
+
 /// The context of the fake scheme's keyed hash: a string no production hash uses.
 const FAKE_CONTEXT: &str = "azlin-seams fake scheme v1 (tests only, forgeable by anyone)";
 
@@ -137,15 +241,15 @@ const FAKE_CONTEXT: &str = "azlin-seams fake scheme v1 (tests only, forgeable by
 const FAKE_SIG_LEN: usize = 32;
 
 /// A keyed hash of `(key, preimage)`, length-framed.
-fn fake_tag(key: &[u8], preimage: &[u8]) -> blake3::Hash {
-    let mut hasher = blake3::Hasher::new_derive_key(FAKE_CONTEXT);
+fn fake_tag(key: &[u8], preimage: &[u8]) -> [u8; FAKE_SIG_LEN] {
+    let mut hasher = Blake3Derive::new(FAKE_CONTEXT);
     if !mutant!("seams_fake_scheme_ignores_key") {
         hasher.update(&(key.len() as u64).to_le_bytes());
         hasher.update(key);
     }
     hasher.update(&(preimage.len() as u64).to_le_bytes());
     hasher.update(preimage);
-    hasher.finalize()
+    *hasher.finish()
 }
 
 /// A test double of the signature scheme: `FakeScheme::sign(key_id, preimage)` makes a 32-byte tag
@@ -177,7 +281,7 @@ impl FakeScheme {
 
     /// The fake signature of `preimage` by the key `key_id`.
     pub fn sign(key_id: &KeyId, preimage: &[u8]) -> Vec<u8> {
-        fake_tag(key_id.as_bytes(), preimage).as_bytes().to_vec()
+        fake_tag(key_id.as_bytes(), preimage).to_vec()
     }
 }
 
@@ -196,8 +300,7 @@ impl SignatureVerifier for FakeScheme {
             return Err(VerifyError::BadKey);
         }
         let tag = <[u8; FAKE_SIG_LEN]>::try_from(sig).map_err(|_| VerifyError::Malformed)?;
-        // `blake3::Hash` compares in constant time.
-        if fake_tag(public_key, preimage) == blake3::Hash::from(tag) {
+        if ct_eq(&fake_tag(public_key, preimage), &tag) {
             Ok(())
         } else {
             Err(VerifyError::BadSignature)

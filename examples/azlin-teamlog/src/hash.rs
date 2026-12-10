@@ -3,7 +3,7 @@
 //! records a checkpoint (the log's head and a hash of the registry state it produced)"; build unit S17,
 //! lane W1-S17c1).
 //!
-//! [`TeamState::state_hash`] is BLAKE3 (`azlin_seams::hash32` under [`STATE_HASH_DOMAIN`]) of a
+//! [`TeamState::state_hash`] is SHA-384 (`azlin_seams::hash48` under [`STATE_HASH_DOMAIN`]) of a
 //! canonical encoding of EVERY field of the state, written below in the order of the fields. It is
 //! independent of the order members, devices and groups were inserted in, because every collection of
 //! the state is ordered and the encoding walks it in that order. The encoding is self-delimiting (a
@@ -19,14 +19,14 @@
 use azlin_policy::{
     LinkPolicy, LinkPolicyPatch, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch,
 };
-use azlin_seams::{hash32, Hash32};
+use azlin_seams::{hash48, Hash48};
 
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
 use crate::members::{AppSpec, Invite, Member};
 use crate::state::{Delegation, EntitlementFacts, PendingOpen, TeamState};
 
-/// The domain of the state hash: a `derive_key` context no other hash of the engine uses.
+/// The domain of the state hash: a domain string no other hash of the engine uses.
 ///
 /// Implements planning/architecture.md section 2.5 (each structure has its own domain string) and
 /// section 5.9 (a hash of the registry state). The string is a hash domain, not a signature domain:
@@ -44,7 +44,7 @@ pub const STATE_HASH_DOMAIN: &str = "azlin-teamlog-state-v1";
 /// Caller: `entry_hash`.
 pub const ENTRY_HASH_DOMAIN: &str = "azlin-teamlog-entry-v1";
 
-/// The hash of an entry: BLAKE3 of its `preimage` under [`ENTRY_HASH_DOMAIN`]. The preimage is the
+/// The hash of an entry: SHA-384 of its `preimage` under [`ENTRY_HASH_DOMAIN`]. The preimage is the
 /// byte string every signature of the entry covers (`domain || 0x00 || canonical bytes`, built by the
 /// glue), so a signature over the preimage is a signature over this hash.
 ///
@@ -53,8 +53,8 @@ pub const ENTRY_HASH_DOMAIN: &str = "azlin-teamlog-entry-v1";
 ///
 /// Caller: `verify::verify_signatures` (the copy is intact when its hash is the hash of its
 /// preimage), the glue and the tests that build entries.
-pub fn entry_hash(preimage: &[u8]) -> Hash32 {
-    hash32(ENTRY_HASH_DOMAIN, &[preimage])
+pub fn entry_hash(preimage: &[u8]) -> Hash48 {
+    hash48(ENTRY_HASH_DOMAIN, &[preimage])
 }
 
 /// A writer of the canonical encoding.
@@ -554,8 +554,8 @@ impl TeamState {
     ///
     /// Caller: the registry glue (the checkpoint writer), `replay` tests
     /// (`replay_from_checkpoint_state_equals_from_genesis`), lane S47a (the final state hash).
-    pub fn state_hash(&self) -> Hash32 {
+    pub fn state_hash(&self) -> Hash48 {
         let bytes = self.canonical_bytes();
-        hash32(STATE_HASH_DOMAIN, &[&bytes])
+        hash48(STATE_HASH_DOMAIN, &[&bytes])
     }
 }

@@ -11,7 +11,7 @@ mod common;
 
 use azlin_chain::{Alarm, ChainId, ChainRefusal, RefusalClass};
 use azlin_keys::{CommitKind, DirectoryError};
-use azlin_seams::{AccountKind, FakeScheme, Hash32, RestoreEpoch};
+use azlin_seams::{AccountKind, FakeScheme, Hash48, RestoreEpoch};
 use azlin_spaces::{
     admit, apply, epoch_authorized, verify_entry, Admitted, HistoryMode, SpaceDelta, SpaceKind,
     SpaceNotice, SpaceProposal, SpaceRefusal, SpaceRole, WrapNeed, COSIGS_MAX, PREIMAGE_MAX,
@@ -224,7 +224,7 @@ fn second_create_refused() {
     let other_genesis = signed_entry(
         space(1),
         seq(0),
-        Hash32::ZERO,
+        Hash48::ZERO,
         device(1),
         create_op(SpaceKind::Team, HistoryMode::Forward, 1, 2),
         &[],

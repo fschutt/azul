@@ -16,7 +16,7 @@
 use azlin_chain::{
     require_signed, ChainRefusal, Head, RefusalClass, RestoreRecord, RestoreSigner, SignedHead,
 };
-use azlin_seams::{hash32, ChainSeq, Hash32, RestoreEpoch, UnixTime};
+use azlin_seams::{hash48, ChainSeq, Hash48, RestoreEpoch, UnixTime};
 
 use crate::machine::OpaqueEntry;
 use crate::sched::{Job, JobKind};
@@ -222,8 +222,8 @@ fn alarms_of(w: &World, di: usize) -> u64 {
     w.devices.get(di).map_or(0, |d| d.alarm_count)
 }
 
-fn digest_of(w: &World, di: usize) -> Hash32 {
-    w.devices.get(di).map_or(Hash32::ZERO, |d| d.state_digest())
+fn digest_of(w: &World, di: usize) -> Hash48 {
+    w.devices.get(di).map_or(Hash48::ZERO, |d| d.state_digest())
 }
 
 fn run_phases(w: &mut World, job: &mut Job, count: u8) {
@@ -536,7 +536,7 @@ fn build_and_run(
             let lost = Head {
                 chain,
                 seq: pin.seq.next()?,
-                hash: hash32(
+                hash: hash48(
                     "azlin-sim-lost-head-v1",
                     &[pin.hash.as_bytes(), &w.step_no.to_be_bytes()],
                 ),
@@ -590,7 +590,7 @@ fn build_and_run(
             let pin = pin_head?;
             let epoch = floor.max(pin_signed.as_ref().map_or(RestoreEpoch::ZERO, |s| s.epoch));
             let forked = Head {
-                hash: hash32(
+                hash: hash48(
                     "azlin-sim-fork-head-v1",
                     &[pin.hash.as_bytes(), &w.step_no.to_be_bytes()],
                 ),
@@ -693,7 +693,7 @@ fn build_and_run(
             let head = copy_head?;
             let mut hostile = held.last()?.clone();
             hostile.seq = head.seq.next()?;
-            hostile.prev = hash32("azlin-sim-prev-swap-v1", &[head.hash.as_bytes()]);
+            hostile.prev = hash48("azlin-sim-prev-swap-v1", &[head.hash.as_bytes()]);
             let hostile = hostile.rehashed();
             let (observed, changed) =
                 offer_hostile(w, di, chain, hostile, pin_head.map(|pin| pin.seq));
@@ -777,7 +777,7 @@ fn build_and_run(
             let pin = pin_head?;
             let standing = floor.max(pin_signed.as_ref().map_or(RestoreEpoch::ZERO, |s| s.epoch));
             let forked = Head {
-                hash: hash32(
+                hash: hash48(
                     "azlin-sim-peer-fork-v1",
                     &[pin.hash.as_bytes(), &w.step_no.to_be_bytes()],
                 ),

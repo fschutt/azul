@@ -13,5 +13,7 @@ publish = false
 [dependencies]
 azlin-seams = { path = "../azlin-seams" }
 azlin-policy = { path = "../azlin-policy" }
-blake3 = "1.8"
+# The phrase test re-derives the phrase with the `Blake3Derive` role of azul-crypto, independent of azlin-seams. It is a
+# normal dependency because the hygiene rule of this crate allows no dev-dependencies.
+azul-crypto = { path = "../azul-crypto", default-features = false }
 thiserror = "2"

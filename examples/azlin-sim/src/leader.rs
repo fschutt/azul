@@ -16,7 +16,7 @@ use azlin_chain::{
     checkpoint_due, Admitted, Chain, ChainId, ChainRefusal, Checkpoint, Head, RefusalClass,
     RestoreRecord, RestoreSigner, SignedHead,
 };
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 use crate::config::{LeaderVariant, MAX_KEPT_RECORDS, MAX_OFFSITE_COPIES};
 use crate::disk::{DiskError, SimDisk, Synced};
@@ -172,7 +172,7 @@ pub(crate) struct Leader {
     pub(crate) epoch: RestoreEpoch,
     pub(crate) start_epoch: RestoreEpoch,
     pub(crate) chains: BTreeMap<ChainId, LChain>,
-    pub(crate) reserved: BTreeMap<ChainId, (ChainSeq, Hash32)>,
+    pub(crate) reserved: BTreeMap<ChainId, (ChainSeq, Hash48)>,
     pub(crate) stamper: Stamper,
     pub(crate) records: VecDeque<RestoreRecord>,
     pub(crate) offsite: VecDeque<Vec<LRec>>,
@@ -324,7 +324,7 @@ impl World {
             None => tip,
         };
         let (expected, prev) = match tip {
-            None => (ChainSeq::MIN, Hash32::ZERO),
+            None => (ChainSeq::MIN, Hash48::ZERO),
             Some(head) => match head.seq.next() {
                 Some(next) => (next, head.hash),
                 None => return self.l_refuse(job, Refusal::Chain(ChainRefusal::Full)),
@@ -609,7 +609,7 @@ impl World {
             job.heads.push(signed);
             if self.leader.variant == LeaderVariant::DoubleSign && index == 0 {
                 let other = Head {
-                    hash: azlin_seams::hash32("azlin-sim-double-sign-v1", &[tip.hash.as_bytes()]),
+                    hash: azlin_seams::hash48("azlin-sim-double-sign-v1", &[tip.hash.as_bytes()]),
                     ..tip
                 };
                 let second = self.sign_tip(other, job.epoch, stamp);

@@ -88,15 +88,14 @@
 use core::fmt;
 
 use azlin_keys::{Secret, SpaceId};
-use blake3::Hasher;
-use chacha20poly1305::aead::{AeadInPlace, KeyInit};
-use chacha20poly1305::{Key, Tag, XChaCha20Poly1305, XNonce};
+use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
+use azul_crypto::kdf::Blake3Keyed;
 use zeroize::Zeroizing;
 
 use crate::codec::{Codec, CompressPolicy, Compressor};
 use crate::error::{ChunkError, CodecError};
 use crate::ids::{ChunkId, ChunkRef, Full, PackId, SealedChunk};
-use crate::limits::{BLOB_CODEC_LEN, BLOB_NONCE_LEN, BLOB_OVERHEAD, MAX_BLOB, MAX_CHUNK};
+use crate::limits::{BLOB_NONCE_LEN, BLOB_OVERHEAD, MAX_BLOB, MAX_CHUNK};
 use crate::units::{ChunkLen, PackOffset};
 
 /// The format tag at the start of the associated data of every chunk.
@@ -200,10 +199,10 @@ pub enum OpenAs<'a> {
 ///
 /// Caller: INT-S14-1 (the dedup lookup before sealing), `seal_chunk`.
 pub fn identity(k: &KChunk, plaintext: &[u8]) -> (Full, ChunkId) {
-    let mut hasher = Hasher::new_keyed(k.expose());
+    let mut hasher = Blake3Keyed::new(k.expose());
     hasher.update(plaintext);
     let mut hash = Secret::from_bytes([0u8; 32]);
-    hasher.finalize_xof().fill(hash.expose_mut());
+    hasher.finish_into(hash.expose_mut());
     let full = Full::from_secret(hash);
     let id = full.chunk_id();
     (full, id)
@@ -305,36 +304,31 @@ pub fn seal_stored(
 
     // nonce = keyed-BLAKE3(chunk_key, codec || stored bytes)[0..24]: the first 24 bytes of the hash
     // are the first 24 bytes of its XOF.
-    let mut hasher = Hasher::new_keyed(key.expose());
+    let mut hasher = Blake3Keyed::new(key.expose());
     hasher.update(&[codec_byte]);
     hasher.update(stored);
     let mut nonce = [0u8; BLOB_NONCE_LEN];
-    hasher.finalize_xof().fill(&mut nonce);
+    hasher.finish_into(&mut nonce);
 
-    // blob = codec || nonce || stored (encrypted in place) || tag. The vector has its final capacity
-    // from the start, so it never reallocates with the plaintext in it; it is wiped if anything fails.
-    let mut blob = Zeroizing::new(Vec::with_capacity(
-        BLOB_OVERHEAD.saturating_add(stored.len()),
-    ));
+    // The `aead` role of azul-crypto seals the stored bytes under the chunk key and the synthetic
+    // nonce: `ciphertext || tag`. It refuses only a buffer past the cipher's own limit (2^38
+    // bytes): a length this format never has.
+    let sealed = aead_seal_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        key.expose(),
+        &nonce,
+        &aad(space, id, codec_byte),
+        stored,
+    )
+    .map_err(|_| ChunkError::TooLong)?;
+
+    // blob = codec || nonce || ciphertext || tag. The vector has its final capacity from the start.
+    // It holds ciphertext only: the stored bytes are in no copy of it.
+    let mut blob = Vec::with_capacity(BLOB_OVERHEAD.saturating_add(stored.len()));
     blob.push(codec_byte);
     blob.extend_from_slice(&nonce);
-    blob.extend_from_slice(stored);
-    // `from_slice` panics on a slice of the wrong length: the key is 32 bytes and the nonce 24 by
-    // their array types, so it cannot see one.
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.expose()));
-    let body = blob
-        .get_mut(BLOB_CODEC_LEN + BLOB_NONCE_LEN..)
-        .ok_or(ChunkError::Truncated)?;
-    // The cipher refuses only a buffer past its own limit (2^38 bytes): a length this format never has.
-    let tag = cipher
-        .encrypt_in_place_detached(
-            XNonce::from_slice(&nonce),
-            &aad(space, id, codec_byte),
-            body,
-        )
-        .map_err(|_| ChunkError::TooLong)?;
-    blob.extend_from_slice(&tag);
-    SealedChunk::from_vec(core::mem::take(&mut *blob))
+    blob.extend_from_slice(&sealed);
+    SealedChunk::from_vec(blob)
 }
 
 /// Seals one chunk: the identity of the plaintext, the codec (the compressor's when it saves enough,
@@ -436,17 +430,19 @@ pub fn open_chunk(
 
     // 2. Authenticate. The codec byte is used here only as the byte the associated data names.
     let key = full.chunk_key();
-    // The key, nonce and tag are 32, 24 and 16 bytes by their array types (see `seal_stored`).
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(key.expose()));
-    let mut stored = Zeroizing::new(parts.ciphertext.to_vec());
-    cipher
-        .decrypt_in_place_detached(
-            XNonce::from_slice(parts.nonce),
-            &aad(space, id, parts.codec),
-            stored.as_mut_slice(),
-            Tag::from_slice(parts.tag),
-        )
-        .map_err(|_| ChunkError::Auth)?;
+    // The `aead` role takes `ciphertext || tag` as one piece and returns the plaintext in a buffer
+    // that is wiped when it drops.
+    let mut sealed = Vec::with_capacity(parts.ciphertext.len().saturating_add(parts.tag.len()));
+    sealed.extend_from_slice(parts.ciphertext);
+    sealed.extend_from_slice(parts.tag);
+    let stored = aead_open_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        key.expose(),
+        parts.nonce,
+        &aad(space, id, parts.codec),
+        &sealed,
+    )
+    .map_err(|_| ChunkError::Auth)?;
 
     // 3. The blob is authentic: its codec byte means something now.
     let codec = Codec::from_byte(parts.codec).map_err(|_| ChunkError::BadCodec(parts.codec))?;

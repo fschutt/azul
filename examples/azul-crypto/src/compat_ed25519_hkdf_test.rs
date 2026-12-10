@@ -87,3 +87,23 @@ fn sha256_matches_fips_180_for_abc_and_the_empty_message() {
     assert_eq!(encode_hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     assert_eq!(encode_hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 }
+
+#[test]
+fn a_public_key_is_usable_when_it_is_a_point_of_the_curve_and_not_of_small_order() {
+    assert!(ed25519_public_usable(&ed25519_from_seed(&[9u8; 32]).public()));
+    // The identity point and the zero key are of small order.
+    let mut identity = [0u8; 32];
+    identity[0] = 1;
+    assert!(!ed25519_public_usable(&identity));
+    assert!(!ed25519_public_usable(&[0u8; 32]));
+    // Some small `y` has no `x`: such 32 bytes are no point of the curve.
+    let no_point = (2u8..=255)
+        .map(|y| {
+            let mut bytes = [0u8; 32];
+            bytes[0] = y;
+            bytes
+        })
+        .find(|bytes| !ed25519_public_usable(bytes))
+        .expect("some small y is no point of the curve");
+    assert!(!ed25519_public_usable(&no_point));
+}

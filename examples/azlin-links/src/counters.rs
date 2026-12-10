@@ -33,7 +33,7 @@
 //! Implements planning/architecture.md section 5.12 (the counters, "Scanners and previews"), section
 //! 5.15 (M7: link counters and caps only) and section 12 (E5).
 
-use azlin_seams::{hash32, ByteCount, Hash32, Span, Stamp};
+use azlin_seams::{hash48, ByteCount, Hash48, Span, Stamp};
 
 use crate::audience::Audience;
 use crate::notify::{link_used, LinkUsed};
@@ -386,7 +386,7 @@ impl LinkRecord {
     /// `state_hash` is unchanged" by a resolve).
     ///
     /// Seam: S9 (the snapshot digest of the metadata group), S47d (the escalation tests).
-    pub fn state_hash(&self) -> Hash32 {
+    pub fn state_hash(&self) -> Hash48 {
         let row = self.row();
         let mut frame = Frame::new();
         frame.raw(row.id.as_bytes());
@@ -430,6 +430,6 @@ impl LinkRecord {
         frame.maybe_stamp(row.revoked_at);
         frame.stamp(row.created_at);
         frame.stamp(row.keyed_at);
-        hash32(STATE_DOMAIN, &[frame.0.as_slice()])
+        hash48(STATE_DOMAIN, &[frame.0.as_slice()])
     }
 }

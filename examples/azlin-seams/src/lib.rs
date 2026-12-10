@@ -10,9 +10,10 @@
 //! | item | what | module |
 //! |---|---|---|
 //! | `Stamp` | the metadata group's leader stamp: an alias of `UnixTime` (section 2.4) | this file |
-//! | `Hash32`, `hash32` | a 32-byte BLAKE3 value, hashed under a domain string; strict hex | [`hash`] |
+//! | `Hash48`, `hash48` | a 48-byte SHA-384 value of public data, hashed under a domain string; strict hex | [`hash`] |
+//! | `Hash32`, `hash32` | a 32-byte BLAKE3 value for keyed and key-derivation uses, hashed under a domain string; strict hex | [`hash`] |
 //! | `ByteCount` | the one size type: checked arithmetic, `kib`/`mib`/`gib` | [`bytes`] |
-//! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `FakeScheme` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
+//! | `SignatureVerifier`, `SigAlg`, `VerifyError`, `Ed25519Verifier`, `StrongVerifier`, `FakeScheme` | the verifier seam over ALREADY FRAMED preimages | [`verify`] |
 //! | `AccountKind`, `AccountRole`, `MemberKind`, `PolicyEpoch`, `RestoreEpoch` | the shared enums and counters of the registry, policy, team log, spaces and restores | [`vocab`] |
 //! | `mutant!` | the mutation guard: false unless the feature `mutants` is on AND `AZLIN_MUTANT` names the id | [`mutants`] |
 //! | `sim::Rng`, `sim::minimize` | the seeded generator and the shrinker of every simulation test | [`sim`] |
@@ -31,11 +32,11 @@
 //! No unsafe code, no clock, file, network or thread: a pure library whose I/O is a parameter.
 //!
 //! ```
-//! use azlin_seams::{hash32, ByteCount, Stamp, UnixTime};
+//! use azlin_seams::{hash48, ByteCount, Stamp, UnixTime};
 //!
-//! let digest = hash32("example-domain-v1", &[b"a", b"bc"]);
-//! assert_eq!(digest.to_string().len(), 64);
-//! assert_ne!(digest, hash32("example-domain-v1", &[b"ab", b"c"])); // the parts are length-framed
+//! let digest = hash48("example-domain-v1", &[b"a", b"bc"]);
+//! assert_eq!(digest.to_string().len(), 96);
+//! assert_ne!(digest, hash48("example-domain-v1", &[b"ab", b"c"])); // the parts are length-framed
 //! assert_eq!(ByteCount::kib(4).get(), 4096);
 //! let stamp: Stamp = UnixTime::from_secs(5);
 //! assert_eq!(stamp.as_secs(), 5);
@@ -80,8 +81,11 @@ pub use azlin_keys::{
 };
 
 pub use bytes::ByteCount;
-pub use hash::{hash32, Hash32};
-pub use verify::{Ed25519Verifier, FakeScheme, SigAlg, SignatureVerifier, VerifyError};
+pub use hash::{hash32, hash48, Hash32, Hash48, Hash48Builder};
+pub use verify::{
+    sign_suite3, Ed25519Verifier, FakeScheme, SigAlg, SignatureVerifier, StrongVerifier, VerifyError,
+    SUITE3_DOMAIN,
+};
 pub use vocab::{AccountKind, AccountRole, MemberKind, PolicyEpoch, RestoreEpoch, UnknownWord};
 
 /// The metadata group's leader stamp: the time the leader writes into an entry (planning/architecture.md

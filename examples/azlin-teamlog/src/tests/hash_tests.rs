@@ -107,11 +107,11 @@ fn state_hash_is_a_hash_of_the_canonical_bytes_under_its_own_domain() {
     let bytes = state.canonical_bytes();
     assert_eq!(
         state.state_hash(),
-        azlin_seams::hash32(STATE_HASH_DOMAIN, &[&bytes])
+        azlin_seams::hash48(STATE_HASH_DOMAIN, &[&bytes])
     );
     assert_ne!(
         state.state_hash(),
-        azlin_seams::hash32(ENTRY_HASH_DOMAIN, &[&bytes]),
+        azlin_seams::hash48(ENTRY_HASH_DOMAIN, &[&bytes]),
         "two domains, two functions"
     );
     assert_eq!(STATE_HASH_DOMAIN, "azlin-teamlog-state-v1");
@@ -124,7 +124,7 @@ fn state_hash_is_a_hash_of_the_canonical_bytes_under_its_own_domain() {
 fn entry_hash_is_the_hash_of_the_preimage_under_its_domain() {
     assert_eq!(
         entry_hash(b"preimage"),
-        azlin_seams::hash32(ENTRY_HASH_DOMAIN, &[b"preimage".as_slice()])
+        azlin_seams::hash48(ENTRY_HASH_DOMAIN, &[b"preimage".as_slice()])
     );
     assert_ne!(entry_hash(b"preimage"), entry_hash(b"preimagf"));
     assert_ne!(entry_hash(b""), entry_hash(b"\0"));
@@ -174,7 +174,7 @@ fn genesis_state_pins_genesis_hash() {
     let meta = EntryMeta {
         account: account(),
         seq: ChainSeq::MIN,
-        prev: azlin_seams::Hash32::ZERO,
+        prev: azlin_seams::Hash48::ZERO,
         hash: hash(7),
         epoch: RestoreEpoch::new(2),
     };

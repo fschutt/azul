@@ -72,8 +72,7 @@ fn c22_crate_hygiene() {
     let expected: BTreeSet<String> = [
         "azlin-keys",
         "azlin-cbor",
-        "blake3",
-        "chacha20poly1305",
+        "azul-crypto",
         "zeroize",
     ]
     .iter()

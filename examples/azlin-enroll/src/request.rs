@@ -35,7 +35,7 @@ use azlin_policy::{
     quorum_met, required_people, AdminQuorum, DeviceApproval, Field, Policy, QuorumClass,
     QuorumShort, Signatory,
 };
-use azlin_seams::{hash32, DeviceId, Hash32, MemberId, MemberKind, Span, Stamp};
+use azlin_seams::{hash48, DeviceId, Hash48, MemberId, MemberKind, Span, Stamp};
 
 use crate::cancel::Canceller;
 use crate::escrow_open::Contribution;
@@ -62,8 +62,8 @@ pub const MAX_LIST: usize = 255;
 /// Caller: `open`.
 pub const MAX_SIGNERS: usize = 16;
 
-/// The BLAKE3 `derive_key` context of a request id (a hash context of this crate; the style of
-/// the keys family).
+/// The domain of a request id: the string it is hashed under with SHA-384 (a hash domain of this
+/// crate; the style of the keys family).
 ///
 /// Implements planning/architecture.md section 5.9 (a request is named by a hash of the facts of
 /// its opening, so every voter of the group computes the same id).
@@ -82,11 +82,11 @@ pub const REQUEST_CONTEXT: &str = "azlin 2026-11 enrollment request id v1";
 /// Caller: `open`, `ReleaseGrant`, `OpenLimits`. Seam: S9c/ENROLL-WIRE (the key of the request in
 /// the registry).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RequestId(Hash32);
+pub struct RequestId(Hash48);
 
 impl RequestId {
     /// The hash that is the id.
-    pub const fn as_hash(&self) -> &Hash32 {
+    pub const fn as_hash(&self) -> &Hash48 {
         &self.0
     }
 }
@@ -582,7 +582,7 @@ fn request_id(
 ) -> RequestId {
     let secs = opened_at.as_secs().to_le_bytes();
     let seq = seq.to_le_bytes();
-    RequestId(hash32(
+    RequestId(hash48(
         REQUEST_CONTEXT,
         &[
             person.as_bytes().as_slice(),

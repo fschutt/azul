@@ -34,7 +34,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use azlin_seams::{AccountId, ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 use crate::ops::Op;
 use crate::proposal::{Signer, TEAM_LOG_DOMAIN};
@@ -53,7 +53,7 @@ pub struct DecodedEntry {
     /// The position the entry claims.
     pub seq: ChainSeq,
     /// The hash of the entry before it; zero for a genesis.
-    pub prev: Hash32,
+    pub prev: Hash48,
     /// The time the signer's device claims (informational: the leader's stamp decides).
     pub at: Stamp,
     /// The restore epoch the entry was written in.

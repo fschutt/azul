@@ -15,7 +15,7 @@ use azlin_chain::{
     ChainId, ChainRefusal, Checkpoint, Head, PeerVerdict, PinVerdict, RestoreRecord,
     RestoreRefusal, SignedHead,
 };
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 use crate::config::{MAX_JOBS_PER_NODE, MAX_OPEN_JOBS};
 use crate::coverage::OpKind;
@@ -328,7 +328,7 @@ pub(crate) struct Job {
     /// The stamp of the entry at a checkpoint's head.
     pub stamp: Option<Stamp>,
     /// The state hash a checkpoint carries.
-    pub state_hash: Option<Hash32>,
+    pub state_hash: Option<Hash48>,
     /// The checkpoint a leader job made.
     pub checkpoint: Option<Checkpoint>,
     /// The index of the record a device job wrote to its log.
@@ -348,7 +348,7 @@ pub(crate) struct Job {
     /// The comparisons of a meeting.
     pub peer_cmps: Vec<PeerCmp>,
     /// The original hash of the entry a re-proposal sends again.
-    pub original: Option<Hash32>,
+    pub original: Option<Hash48>,
     /// The typed refusals a device found when it checked entries.
     pub chain_refusals: Vec<ChainRefusal>,
     /// Whether an entry conflicted with the head the device pinned.

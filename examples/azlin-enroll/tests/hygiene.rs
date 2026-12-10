@@ -108,7 +108,7 @@ fn crate_hygiene() {
     let dependencies: BTreeSet<String> = section_keys(&manifest, "[dependencies]")
         .into_iter()
         .collect();
-    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "blake3", "thiserror"]
+    let expected: BTreeSet<String> = ["azlin-seams", "azlin-policy", "azul-crypto", "thiserror"]
         .iter()
         .map(|s| s.to_string())
         .collect();

@@ -3,7 +3,7 @@
 //! inviter's device confirms it ... before the `member_join` entry takes effect"; lane W1-S17c2). Every
 //! entry goes through `verify_signatures` and `admit` (`SignedKit`).
 
-use azlin_seams::{hash32, AccountKind, Hash32};
+use azlin_seams::{hash48, AccountKind, Hash48};
 
 use super::kit::{device, hash, key, member};
 use super::signed::{dkeys, invite_op, join_op, universe, SignedKit};
@@ -47,13 +47,15 @@ fn member_join_needs_the_invite_preimage() {
             "secret {wrong}"
         );
     }
-    // The hash is not the secret: the hash itself, as a "secret", does not open it.
+    // The hash is not the secret: the hash itself (its first 32 bytes), as a "secret", does not open it.
+    let mut cut = [0u8; 32];
+    cut.copy_from_slice(&invite_hash(&InviteSecret([2; 32])).as_bytes()[..32]);
     let hash_as_secret = Op::MemberJoin {
         member: member(2),
         device: device(2),
         member_keys: dkeys(152),
         device_keys: dkeys(2),
-        secret: InviteSecret(*invite_hash(&InviteSecret([2; 32])).as_bytes()),
+        secret: InviteSecret(cut),
     };
     let entry = kit.entry(
         Signer::Device(device(2)),
@@ -234,11 +236,11 @@ fn the_invite_hash_is_a_domain_separated_hash_of_the_secret() {
     assert_ne!(invite_hash(&secret), invite_hash(&InviteSecret([8; 32])));
     assert_eq!(
         invite_hash(&secret),
-        hash32(INVITE_HASH_DOMAIN, &[&[7u8; 32]])
+        hash48(INVITE_HASH_DOMAIN, &[&[7u8; 32]])
     );
     // No other hash of the crate is this one, and it is not the secret.
     assert_ne!(invite_hash(&secret), entry_hash(&[7u8; 32]));
-    assert_ne!(invite_hash(&secret), Hash32::from_bytes([7; 32]));
+    assert_ne!(invite_hash(&secret), Hash48::from_bytes([7; 48]));
     assert_ne!(invite_hash(&secret), hash(7));
     assert_eq!(INVITE_HASH_DOMAIN, "azlin-teamlog-invite-v1");
 }

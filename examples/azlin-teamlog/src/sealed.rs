@@ -14,9 +14,8 @@
 //! every field unreadable; nothing in this crate caches a plaintext (an opened field is a `Zeroizing`
 //! buffer).
 
-use azlin_seams::{ByteCount, Entropy, EntropyError, Hash32, Secret};
-use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use azlin_seams::{ByteCount, Entropy, EntropyError, Hash48, Secret};
+use azul_crypto::aead::{aead_open_with_nonce, aead_seal_with_nonce, AeadAlg};
 use zeroize::Zeroizing;
 
 use crate::ops::SEALED_MAX;
@@ -87,19 +86,13 @@ pub enum SealError {
 }
 
 /// The associated data of a field: the context, the entry's hash and the field's name.
-fn associated_data(entry_hash: &Hash32, field: &str) -> Vec<u8> {
-    let mut ad = Vec::with_capacity(AD_CONTEXT.len() + 1 + Hash32::LEN + field.len());
+fn associated_data(entry_hash: &Hash48, field: &str) -> Vec<u8> {
+    let mut ad = Vec::with_capacity(AD_CONTEXT.len() + 1 + Hash48::LEN + field.len());
     ad.extend_from_slice(AD_CONTEXT);
     ad.push(0);
     ad.extend_from_slice(entry_hash.as_bytes());
     ad.extend_from_slice(field.as_bytes());
     ad
-}
-
-/// The cipher of a key. The key is always 32 bytes, so building it cannot fail; a failure would be a
-/// malformed field in the caller's eyes.
-fn cipher(key: &SealKey) -> Result<XChaCha20Poly1305, SealError> {
-    XChaCha20Poly1305::new_from_slice(key.0.expose()).map_err(|_| SealError::Malformed)
 }
 
 /// Seals `plain` as the field `field` of the entry with hash `entry_hash`: a fresh nonce from `e`, then
@@ -117,7 +110,7 @@ fn cipher(key: &SealKey) -> Result<XChaCha20Poly1305, SealError> {
 /// glue), the tests.
 pub fn seal_field(
     k: &SealKey,
-    entry_hash: &Hash32,
+    entry_hash: &Hash48,
     field: &str,
     plain: &[u8],
     e: &mut dyn Entropy,
@@ -132,15 +125,14 @@ pub fn seal_field(
     }
     let mut nonce = [0u8; NONCE_LEN];
     e.fill(&mut nonce).map_err(SealError::Entropy)?;
-    let ciphertext = cipher(k)?
-        .encrypt(
-            XNonce::from_slice(&nonce),
-            Payload {
-                msg: plain,
-                aad: &associated_data(entry_hash, field),
-            },
-        )
-        .map_err(|_| SealError::Open)?;
+    let ciphertext = aead_seal_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        k.0.expose(),
+        &nonce,
+        &associated_data(entry_hash, field),
+        plain,
+    )
+    .map_err(|_| SealError::Open)?;
     let mut sealed = Vec::with_capacity(total);
     sealed.push(VERSION);
     sealed.extend_from_slice(&nonce);
@@ -156,7 +148,7 @@ pub fn seal_field(
 /// Caller: the devices of members (AzWorkspace shows the names), the tests.
 pub fn open_field(
     k: &SealKey,
-    entry_hash: &Hash32,
+    entry_hash: &Hash48,
     field: &str,
     sealed: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, SealError> {
@@ -165,14 +157,12 @@ pub fn open_field(
         return Err(SealError::Malformed);
     }
     let (nonce, ciphertext) = rest.split_at(NONCE_LEN);
-    let plain = cipher(k)?
-        .decrypt(
-            XNonce::from_slice(nonce),
-            Payload {
-                msg: ciphertext,
-                aad: &associated_data(entry_hash, field),
-            },
-        )
-        .map_err(|_| SealError::Open)?;
-    Ok(Zeroizing::new(plain))
+    aead_open_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        k.0.expose(),
+        nonce,
+        &associated_data(entry_hash, field),
+        ciphertext,
+    )
+    .map_err(|_| SealError::Open)
 }

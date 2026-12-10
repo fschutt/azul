@@ -3,7 +3,7 @@
 //! inviter's device confirms the joiner's phrase before the `member_join` takes effect).
 //!
 //! The expected phrase of the known-answer test is derived in the test by an INDEPENDENT
-//! implementation of the documented layout (`blake3::Hasher` directly, bit by bit), not by the
+//! implementation of the documented layout (the `Blake3Derive` role directly, bit by bit), not by the
 //! function under test.
 
 mod common;
@@ -14,7 +14,8 @@ use azlin_enroll::{
     Transcript, Wordlist, WordlistGap, PHRASE_CONTEXT, PHRASE_WORDS, WORDLIST_LEN, WORD_BITS,
 };
 use azlin_seams::sim::Rng;
-use azlin_seams::{hash32, MemberId, Secret, VerifyKey};
+use azlin_seams::{hash48, MemberId, Secret, VerifyKey};
+use azul_crypto::kdf::Blake3Derive;
 use common::{add_evidence, at, device, member, Scene};
 
 /// Everything that goes into a phrase, as plain data that can be copied and flipped.
@@ -131,14 +132,14 @@ fn independent_phrase(inputs: &Inputs) -> [u16; 6] {
         }
     }
     parts.push(inputs.qr_secret.to_vec());
-    let mut hasher = blake3::Hasher::new_derive_key(PHRASE_CONTEXT);
+    let mut hasher = Blake3Derive::new(PHRASE_CONTEXT);
     for part in &parts {
         hasher.update(&(part.len() as u64).to_le_bytes());
         hasher.update(part);
     }
-    let digest = hasher.finalize();
+    let digest = hasher.finish();
     let mut bits = Vec::new();
-    for byte in digest.as_bytes().iter().take(9) {
+    for byte in digest.iter().take(9) {
         for shift in (0..8).rev() {
             bits.push((byte >> shift) & 1);
         }
@@ -318,7 +319,7 @@ fn invite_join_needs_the_inviters_confirmation_of_the_phrase() {
     let inputs = Inputs::fixed();
     let expected = phrase_of(&inputs.transcript());
     let inviter: MemberId = member(5);
-    let invite = hash32(
+    let invite = hash48(
         "azlin test invite",
         &[b"the secret of the invite".as_slice()],
     );
@@ -346,7 +347,7 @@ fn invite_join_needs_the_inviters_confirmation_of_the_phrase() {
     );
     // Two joins are two confirmations: another invite or another joiner is what the confirmation
     // says, not what the first one said.
-    let other_invite = hash32("azlin test invite", &[b"another invite".as_slice()]);
+    let other_invite = hash48("azlin test invite", &[b"another invite".as_slice()]);
     let second = confirm_join(
         &expected,
         &expected,

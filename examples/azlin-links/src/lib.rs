@@ -66,7 +66,7 @@
 //!     NewLink, ObjectRef, PublicLinkId, Slug,
 //! };
 //! use azlin_policy::LinkPolicy;
-//! use azlin_seams::{Hash32, MemberId, SpaceId, Stamp};
+//! use azlin_seams::{Hash48, MemberId, SpaceId, Stamp};
 //!
 //! let now = Stamp::from_secs(1_800_000_000);
 //! let options = LinkOptions::new(Audience::SignedIn, LinkKind::File);
@@ -80,7 +80,7 @@
 //! };
 //! let validated = validate(&options, &facts).unwrap();
 //! let bounded = apply_policy(validated, &LinkPolicy::allow_all(), now).unwrap();
-//! let object = ObjectRef::from_hash(Hash32::from_bytes([3; 32]));
+//! let object = ObjectRef::from_hash(Hash48::from_bytes([3; 48]));
 //! let new = NewLink {
 //!     space: SpaceId::from_bytes([1; 16]),
 //!     created_by: MemberId::from_bytes([2; 16]),

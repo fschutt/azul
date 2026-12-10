@@ -20,7 +20,7 @@ use azlin_chain::{
     StrictTrust,
 };
 use azlin_seams::sim::Rng;
-use azlin_seams::{hash32, ChainSeq, Hash32, KeyId, RestoreEpoch};
+use azlin_seams::{hash48, ChainSeq, Hash48, KeyId, RestoreEpoch};
 
 use crate::config::Defect;
 use crate::disk::{DiskError, SimDisk};
@@ -48,7 +48,7 @@ pub(crate) enum DRec {
     /// A restore record followed.
     Restore(RestoreRecord),
     /// An entry (by its original hash) that was sent again.
-    Resent(Hash32),
+    Resent(Hash48),
 }
 
 /// What happened to one entry a device applied.
@@ -67,7 +67,7 @@ pub(crate) enum EntryVerdict {
 pub(crate) struct OwnItem {
     pub(crate) chain: ChainId,
     pub(crate) payload: u16,
-    pub(crate) original: Hash32,
+    pub(crate) original: Hash48,
 }
 
 /// A device.
@@ -92,13 +92,13 @@ pub(crate) struct Device {
     pub(crate) applied: usize,
     pub(crate) durable: usize,
     pub(crate) resend: Vec<OwnItem>,
-    pub(crate) resent: BTreeSet<Hash32>,
+    pub(crate) resent: BTreeSet<Hash48>,
     pub(crate) alarms: VecDeque<Alarm>,
     pub(crate) alarm_count: u64,
     pub(crate) fetch_at: BTreeMap<ChainId, u64>,
     pub(crate) fetch_tries: BTreeMap<(ChainId, ChainSeq), u8>,
     pub(crate) disk_flawed: bool,
-    pub(crate) crash_allowed: Option<BTreeSet<Hash32>>,
+    pub(crate) crash_allowed: Option<BTreeSet<Hash48>>,
     pub(crate) chain_ids: Vec<ChainId>,
 }
 
@@ -165,7 +165,7 @@ impl Device {
                     *id,
                     OpaqueReplica {
                         applied: 0,
-                        fold: Hash32::ZERO,
+                        fold: Hash48::ZERO,
                     },
                 )
             })
@@ -180,7 +180,7 @@ impl Device {
 
     /// A hash of everything a log record can change: the pin, the copies, the floor, the entries to
     /// send again.
-    pub(crate) fn state_digest(&self) -> Hash32 {
+    pub(crate) fn state_digest(&self) -> Hash48 {
         let mut parts: Vec<u8> = Vec::new();
         parts.extend_from_slice(&self.pin.restore_epoch().get().to_be_bytes());
         for id in &self.chain_ids {
@@ -219,7 +219,7 @@ impl Device {
         for hash in &self.resent {
             parts.extend_from_slice(hash.as_bytes());
         }
-        hash32("azlin-sim-device-digest-v1", &[&parts])
+        hash48("azlin-sim-device-digest-v1", &[&parts])
     }
 }
 
@@ -375,7 +375,7 @@ fn apply_entry(
         Ok(Placement::Next) => {
             let replica = dev.replicas.entry(chain).or_insert_with(|| OpaqueReplica {
                 applied: 0,
-                fold: Hash32::ZERO,
+                fold: Hash48::ZERO,
             });
             let mut next = replica.clone();
             if let Err(refusal) = env.machine.admit_apply(env.keys, &mut next, e) {
@@ -561,7 +561,7 @@ fn apply_restore(
                     moved.chain,
                     OpaqueReplica {
                         applied: 0,
-                        fold: Hash32::ZERO,
+                        fold: Hash48::ZERO,
                     },
                 );
             }
@@ -814,7 +814,7 @@ impl World {
     }
 
     /// The proposal that sent an entry again is over: the entry is logged as sent again.
-    fn dev_mark_resent(&mut self, di: usize, original: Hash32) {
+    fn dev_mark_resent(&mut self, di: usize, original: Hash48) {
         if self.dev_log(di, DRec::Resent(original)).is_some() {
             self.dev_sync(di);
             self.dev_apply_pending(di, true);
@@ -1378,7 +1378,7 @@ impl World {
         di: usize,
         records: &[DRec],
         scratch: &mut Option<&mut Ledger>,
-        digests: &mut Vec<Hash32>,
+        digests: &mut Vec<Hash48>,
         base: RestoreEpoch,
     ) -> Option<(Device, Vec<HeldBeyond>)> {
         let source = self.devices.get(di)?;
@@ -1431,7 +1431,7 @@ impl World {
         } else {
             synced.min(records.len())
         };
-        let allowed: BTreeSet<Hash32> = digests.iter().skip(lo).copied().collect();
+        let allowed: BTreeSet<Hash48> = digests.iter().skip(lo).copied().collect();
         if let Some(dev) = self.devices.get_mut(di) {
             let report = dev.wal.crash(rng, tear);
             if report.lost_by_lie > 0 {
@@ -1494,7 +1494,7 @@ impl World {
         let Some((fresh, held)) = replayed else {
             return false;
         };
-        let recovered = digests.last().copied().unwrap_or(Hash32::ZERO);
+        let recovered = digests.last().copied().unwrap_or(Hash48::ZERO);
         let allowed = self
             .devices
             .get_mut(di)

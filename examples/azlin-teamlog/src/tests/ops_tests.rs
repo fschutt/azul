@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
-use azlin_seams::{ByteCount, Hash32, MemberKind};
+use azlin_seams::{ByteCount, Hash48, MemberKind};
 
 use super::kit::{at, device, group, key, keys, member};
 use crate::ops::{
@@ -136,7 +136,7 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
             member: member(2),
             kind: MemberKind::Person,
             role: Role::Member,
-            invite_hash: Hash32::ZERO,
+            invite_hash: Hash48::ZERO,
             groups: BTreeSet::new(),
             app: None,
         },

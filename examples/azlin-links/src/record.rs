@@ -31,7 +31,7 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{
-    hash32, ByteCount, Entropy, EntropyError, Hash32, KeyId, MemberId, SpaceId, Stamp,
+    hash32, ByteCount, Entropy, EntropyError, Hash48, KeyId, MemberId, SpaceId, Stamp,
 };
 
 use crate::audience::Audience;
@@ -144,16 +144,16 @@ held_id16! {
 /// Caller: `LinkRecord::manifest_object`, `Grant`, `repoint`; Seam: S14 (the content crate names its
 /// objects), S9 (the node serves what the grants name).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ObjectRef(Hash32);
+pub struct ObjectRef(Hash48);
 
 impl ObjectRef {
     /// The reference to the object with this hash.
-    pub const fn from_hash(hash: Hash32) -> ObjectRef {
+    pub const fn from_hash(hash: Hash48) -> ObjectRef {
         ObjectRef(hash)
     }
 
     /// The hash that names the object.
-    pub const fn as_hash(&self) -> &Hash32 {
+    pub const fn as_hash(&self) -> &Hash48 {
         &self.0
     }
 }

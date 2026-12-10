@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use azlin_policy::AdminQuorum;
 use azlin_seams::{
-    signing_input, AccountId, AccountKind, ChainSeq, FakeScheme, Hash32, KeyId, MemberKind,
+    signing_input, AccountId, AccountKind, ChainSeq, FakeScheme, Hash48, KeyId, MemberKind,
     RestoreEpoch, Stamp,
 };
 
@@ -85,7 +85,7 @@ pub(crate) fn join_op(n: u8, secret: u8) -> Op {
 pub(crate) struct Shape {
     pub(crate) account: Option<AccountId>,
     pub(crate) seq: Option<ChainSeq>,
-    pub(crate) prev: Option<Hash32>,
+    pub(crate) prev: Option<Hash48>,
     pub(crate) at: Option<Stamp>,
     pub(crate) epoch: Option<RestoreEpoch>,
 }
@@ -180,7 +180,7 @@ impl SignedKit {
     ) -> RawEntry {
         let (seq, prev) = match self.state.head() {
             Some(head) => (head.seq.next().expect("a short log"), head.hash),
-            None => (ChainSeq::MIN, Hash32::ZERO),
+            None => (ChainSeq::MIN, Hash48::ZERO),
         };
         let signed = DecodedEntry {
             account: shape.account.unwrap_or_else(account),

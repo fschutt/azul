@@ -87,8 +87,10 @@ functions `mlkem768_public_of_seed`, `mlkem768_check_public`, `mlkem768_encapsul
 draws the 32-byte message, as the format fixes it) and `mlkem768_decapsulate`.
 
 `kdf::Blake3Derive` is the incremental form of `blake3_derive_key` (the key of several parts, or
-more than 32 bytes of output). `kdf::Blake3Stream` is a keyed stream of bytes, the same whichever
-way the reads are cut. Both wipe their state on drop.
+more than 32 bytes of output). `kdf::Blake3Keyed` is the incremental form of `blake3_keyed` (a
+keyed hash of an input that comes in pieces, with as many bytes of output as the caller asks for).
+`kdf::Blake3Stream` is a keyed stream of bytes, the same whichever way the reads are cut. All three
+wipe their state on drop.
 
 `pwhash::KdfMemory` is the working memory of one Argon2id run, taken fallibly (a device that cannot
 give it gets an error and not an abort) and wiped by the caller. `pwhash::password_hash_in` uses

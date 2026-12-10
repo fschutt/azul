@@ -13,7 +13,7 @@ use azlin_chain::{
     StrictTrust, VerifiedRestore,
 };
 use azlin_seams::{
-    signing_input, AccountId, ChainSeq, DeviceId, Domain, FakeScheme, Hash32, KeyId, RestoreEpoch,
+    signing_input, AccountId, ChainSeq, DeviceId, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
     SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError, VerifyKey,
 };
 use azlin_sync::{
@@ -64,8 +64,8 @@ pub fn log_id(space_n: u8, name_n: u8) -> LogId {
     }
 }
 
-pub fn hash_of_fill(fill: u8) -> Hash32 {
-    Hash32::from_bytes([fill; 32])
+pub fn hash_of_fill(fill: u8) -> Hash48 {
+    Hash48::from_bytes([fill; 48])
 }
 
 /// The fake key of a device: its signing key in the tests.

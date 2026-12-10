@@ -11,7 +11,7 @@
 //! notice that tells the account's devices to compact. The bytes also count against the account's
 //! plan quota (the registry adds [`AccountLogQuota::used`] to its usage).
 
-use azlin_seams::{hash32, mutant, AccountId, ByteCount, Hash32};
+use azlin_seams::{hash48, mutant, AccountId, ByteCount, Hash48};
 
 /// The default cap on the uncompacted append-log bytes of one account: 1 GiB (the limits table of
 /// planning/architecture.md section 2.5; an estimate).
@@ -151,11 +151,11 @@ impl AccountLogQuota {
 
     /// A hash of the quota's state (account, cap, used): equal on replicas that applied the same
     /// entries.
-    pub fn state_hash(&self) -> Hash32 {
+    pub fn state_hash(&self) -> Hash48 {
         let used = self.used.get().to_be_bytes();
         let cap = self.cap.get().to_be_bytes();
         let account: &[u8] = self.account.as_bytes();
-        hash32(
+        hash48(
             QUOTA_STATE_DOMAIN,
             &[account, used.as_slice(), cap.as_slice()],
         )

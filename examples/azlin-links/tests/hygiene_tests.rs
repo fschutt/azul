@@ -122,7 +122,6 @@ fn crate_hygiene() {
     let expected: BTreeSet<String> = [
         "azlin-seams",
         "azlin-policy",
-        "blake3",
         "subtle",
         "thiserror",
     ]

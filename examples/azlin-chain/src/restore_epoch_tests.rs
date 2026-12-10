@@ -12,7 +12,7 @@
 //! restore re-anchors).
 
 use azlin_seams::{
-    hash32, signing_input, AccountId, ChainSeq, Domain, FakeScheme, KeyId, RestoreEpoch, SigAlg,
+    hash48, signing_input, AccountId, ChainSeq, Domain, FakeScheme, KeyId, RestoreEpoch, SigAlg,
     SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
 };
 
@@ -61,7 +61,7 @@ fn head_at(chain: ChainId, n: u64, variant: u8) -> Head {
     Head {
         chain,
         seq: seq(n),
-        hash: hash32(
+        hash: hash48(
             "azlin-chain-test-head-hash",
             &[&n.to_be_bytes(), &[variant], &chain.id],
         ),

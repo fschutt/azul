@@ -22,7 +22,7 @@
 use azlin_chain::ChainRefusal;
 use azlin_keys::DirectoryError;
 use azlin_seams::{
-    hash32, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash32, RestoreEpoch,
+    hash48, mutant, ByteCount, ChainSeq, DeviceDirectory, DeviceId, Domain, Hash48, RestoreEpoch,
     SigAlg, SignatureVerifier, SpaceId, Stamp, VerifyAt,
 };
 
@@ -79,8 +79,8 @@ pub const PREIMAGE_MAX: ByteCount = ByteCount::kib(16);
 /// fetched again from another voter").
 ///
 /// Caller: `verify_entry`, `SpaceEntry::is_intact`, the glue that builds an entry (CHAIN-GLUE).
-pub fn entry_hash(preimage: &[u8]) -> Hash32 {
-    hash32(ENTRY_HASH_DOMAIN, &[preimage])
+pub fn entry_hash(preimage: &[u8]) -> Hash48 {
+    hash48(ENTRY_HASH_DOMAIN, &[preimage])
 }
 
 /// A cosignature: a further device's signature over the same preimage (the admin quorum of an override).
@@ -110,9 +110,9 @@ pub struct SpaceEntry {
     /// The position the entry claims.
     pub seq: ChainSeq,
     /// The hash of the entry before it; zero for the `space_create`.
-    pub prev: Hash32,
+    pub prev: Hash48,
     /// The hash of the entry: `entry_hash` of the preimage.
-    pub hash: Hash32,
+    pub hash: Hash48,
     /// The restore epoch the entry was written in.
     pub epoch: RestoreEpoch,
     /// The device that signed.

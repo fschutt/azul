@@ -127,6 +127,40 @@ impl Drop for Blake3Derive {
     }
 }
 
+/// The BLAKE3 keyed hash as an incremental hasher: the key names the owner of the hash, and the
+/// input is fed in pieces (a chunk's id is `keyed(K_chunk, plaintext)`, a synthetic nonce is
+/// `keyed(chunk_key, codec || stored bytes)`). `finish_into` reads as many bytes of the extendable
+/// output as the caller asks for; the first 32 are the keyed hash. The state is wiped when the
+/// value drops.
+pub struct Blake3Keyed(blake3::Hasher);
+
+impl Blake3Keyed {
+    /// A hasher under the 32-byte `key`.
+    #[must_use]
+    pub fn new(key: &[u8; 32]) -> Blake3Keyed {
+        Blake3Keyed(blake3::Hasher::new_keyed(key))
+    }
+
+    /// Feeds `data`.
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    /// Fills `out` from the extendable output. The first 32 bytes are the keyed hash of
+    /// everything fed so far.
+    pub fn finish_into(&self, out: &mut [u8]) {
+        let mut reader = self.0.finalize_xof();
+        reader.fill(out);
+        reader.zeroize();
+    }
+}
+
+impl Drop for Blake3Keyed {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 /// The extendable output of the BLAKE3 keyed hash of a label, read in pieces: the same bytes
 /// however the reads are cut. For a seeded stream of bytes that tests replay, never for a key.
 pub struct Blake3Stream(blake3::OutputReader);

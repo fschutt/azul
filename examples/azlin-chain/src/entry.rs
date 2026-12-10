@@ -18,7 +18,7 @@
 
 use core::fmt;
 
-use azlin_seams::{AccountId, ChainSeq, Hash32, KeyId, RestoreEpoch, SpaceId, Stamp, VerifyError};
+use azlin_seams::{AccountId, ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Stamp, VerifyError};
 
 /// The two kinds of chain: the account's team log and a space's membership chain.
 ///
@@ -124,11 +124,11 @@ pub trait ChainEntry {
     /// The position the entry claims.
     fn seq(&self) -> ChainSeq;
 
-    /// The hash of the entry before this one; `Hash32::ZERO` for a genesis entry.
-    fn prev(&self) -> Hash32;
+    /// The hash of the entry before this one; `Hash48::ZERO` for a genesis entry.
+    fn prev(&self) -> Hash48;
 
     /// The hash of this entry, as the entry says it.
-    fn hash(&self) -> Hash32;
+    fn hash(&self) -> Hash48;
 
     /// The leader's stamp of the entry (planning/architecture.md section 2.4).
     fn at(&self) -> Stamp;
@@ -153,7 +153,7 @@ pub struct Head {
     /// The position of the newest entry.
     pub seq: ChainSeq,
     /// The hash of the newest entry.
-    pub hash: Hash32,
+    pub hash: Hash48,
 }
 
 /// A head the metadata group signed: what `team_log_get` returns. Its AGE is not judged here
@@ -222,9 +222,9 @@ pub enum Alarm {
         /// The position.
         seq: ChainSeq,
         /// The hash this device holds there.
-        have: Hash32,
+        have: Hash48,
         /// The different hash it was offered.
-        got: Hash32,
+        got: Hash48,
     },
     /// A record or a head that would move a chain back behind what this device has seen, offered
     /// without the authority that may do so.

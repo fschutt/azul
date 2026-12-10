@@ -11,7 +11,7 @@ use azlin_chain::{
     RefusalClass, Tip,
 };
 use azlin_seams::sim::Rng;
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 mod common;
 use common::{at, build_chain, epoch, hash_of_fill, plain_chain, seq, space, team_log, TestEntry};
@@ -28,10 +28,10 @@ fn admitted(n: usize) -> (Chain<TestEntry>, Vec<TestEntry>) {
 }
 
 /// A hash that is zero but for its last byte: no genesis `prev`.
-fn almost_zero() -> Hash32 {
-    let mut bytes = [0u8; 32];
-    bytes[31] = 1;
-    Hash32::from_bytes(bytes)
+fn almost_zero() -> Hash48 {
+    let mut bytes = [0u8; 48];
+    bytes[47] = 1;
+    Hash48::from_bytes(bytes)
 }
 
 /// The observable state of a chain: head, last stamp, the entries.
@@ -61,10 +61,10 @@ fn genesis_must_be_seq_zero_with_zero_prev() {
     let bad = [
         TestEntry::new(id, seq(0), hash_of_fill(7), at(100), b"x"),
         TestEntry::new(id, seq(0), almost_zero(), at(100), b"x"),
-        TestEntry::new(id, seq(1), Hash32::ZERO, at(100), b"x"),
+        TestEntry::new(id, seq(1), Hash48::ZERO, at(100), b"x"),
         TestEntry::new(id, seq(1), hash_of_fill(7), at(100), b"x"),
-        TestEntry::new(id, seq(5), Hash32::ZERO, at(100), b"x"),
-        TestEntry::new(id, ChainSeq::new(u64::MAX), Hash32::ZERO, at(100), b"x"),
+        TestEntry::new(id, seq(5), Hash48::ZERO, at(100), b"x"),
+        TestEntry::new(id, ChainSeq::new(u64::MAX), Hash48::ZERO, at(100), b"x"),
     ];
     for entry in &bad {
         let mut empty: Chain<TestEntry> = Chain::new(id);
@@ -192,12 +192,12 @@ fn wrong_prev_names_expected_and_got() {
         })
     );
     // A zero `prev` after a genesis is wrong too.
-    let zero = TestEntry::new(head.chain, seq(3), Hash32::ZERO, at(500), b"zero prev");
+    let zero = TestEntry::new(head.chain, seq(3), Hash48::ZERO, at(500), b"zero prev");
     assert_eq!(
         chain.admit(zero),
         Err(ChainRefusal::WrongPrev {
             expected: head.hash,
-            got: Hash32::ZERO
+            got: Hash48::ZERO
         })
     );
     // The control: the right predecessor is admitted.
@@ -287,7 +287,7 @@ fn gap_and_replay_refused_with_expected_seq() {
         RestoreEpoch::ZERO,
     );
     assert_eq!(tip.next_seq(), None);
-    let entry = TestEntry::new(head.chain, seq(0), Hash32::ZERO, at(2), b"x");
+    let entry = TestEntry::new(head.chain, seq(0), Hash48::ZERO, at(2), b"x");
     assert_eq!(tip.advance(&entry), Err(ChainRefusal::Full));
 }
 
@@ -599,7 +599,7 @@ fn verify_from_genesis_checks_a_whole_run() {
 /// accepted entries as `(hash, stamp, restore epoch)` and answers by the rules of section 5.9 and
 /// 6.10 V3.
 fn model_expect(
-    model: &[(Hash32, Stamp, RestoreEpoch)],
+    model: &[(Hash48, Stamp, RestoreEpoch)],
     id: azlin_chain::ChainId,
     e: &TestEntry,
 ) -> Result<bool, ChainRefusal> {
@@ -610,7 +610,7 @@ fn model_expect(
         return Err(ChainRefusal::Corrupt);
     }
     let Some((head_hash, head_at, head_epoch)) = model.last() else {
-        return if e.seq == seq(0) && e.prev == Hash32::ZERO {
+        return if e.seq == seq(0) && e.prev == Hash48::ZERO {
             Ok(true)
         } else {
             Err(ChainRefusal::NotGenesis)
@@ -668,7 +668,7 @@ fn chain_agrees_with_an_independent_model_on_seeded_offer_streams() {
         let mut rng = Rng::new(0xC4A1_0000 + seed);
         let valid = build_chain(id, 12, &mut rng);
         let mut chain: Chain<TestEntry> = Chain::new(id);
-        let mut model: Vec<(Hash32, Stamp, RestoreEpoch)> = Vec::new();
+        let mut model: Vec<(Hash48, Stamp, RestoreEpoch)> = Vec::new();
         let mut next_valid = 0usize;
         for _ in 0..60 {
             // One offer: mostly the next valid entry, sometimes a mess.
@@ -887,7 +887,7 @@ fn history_is_not_refused_for_its_epoch_only_new_entries_are() {
     tip.raise_floor(epoch(5));
     tip.raise_floor(epoch(2));
     assert_eq!(tip.epoch(), epoch(5));
-    let low = TestEntry::new_in(id, seq(0), Hash32::ZERO, at(1), epoch(4), b"old genesis");
+    let low = TestEntry::new_in(id, seq(0), Hash48::ZERO, at(1), epoch(4), b"old genesis");
     assert_eq!(
         tip.check(&low),
         Err(ChainRefusal::BelowRestoreEpoch {
@@ -895,7 +895,7 @@ fn history_is_not_refused_for_its_epoch_only_new_entries_are() {
             floor: epoch(5)
         })
     );
-    let right = TestEntry::new_in(id, seq(0), Hash32::ZERO, at(1), epoch(5), b"genesis");
+    let right = TestEntry::new_in(id, seq(0), Hash48::ZERO, at(1), epoch(5), b"genesis");
     assert_eq!(tip.check(&right), Ok(Placement::Next));
     assert!(tip.advance(&right).expect("genesis").is_new());
     assert_eq!(tip.epoch(), epoch(5));

@@ -51,6 +51,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use azul_crypto::hash::blake3_256;
+
 /// What entering the analysis of a file came to.
 pub(crate) enum Entered {
     /// The marker is written: the analysis may run, and the marker goes with `Drop`.
@@ -127,11 +129,16 @@ fn held_markers() -> MutexGuard<'static, BTreeMap<PathBuf, u32>> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The 64 lowercase hex digits of the BLAKE3 hash of `input`: the stem of a marker's file name.
+fn input_name(input: &[u8]) -> String {
+    blake3_256(input).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The marker's file name for the analysis of `input`.
 pub(crate) fn marker_name(input: &[u8]) -> String {
     format!(
         "{}.{}",
-        blake3::hash(input).to_hex(),
+        input_name(input),
         Kind::Analysing.suffix()
     )
 }
@@ -140,7 +147,7 @@ pub(crate) fn marker_name(input: &[u8]) -> String {
 pub(crate) fn decoding_marker_name(input: &[u8]) -> String {
     format!(
         "{}.{}",
-        blake3::hash(input).to_hex(),
+        input_name(input),
         Kind::Decoding.suffix()
     )
 }

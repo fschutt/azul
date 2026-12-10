@@ -8,15 +8,16 @@ use azlin_compress::{
     segment::{Choice, Codec},
     Budget, Kind, Options,
 };
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::sha384;
 
-/// Every dictionary ever shipped: id, kind, file, SHA-256 (`shasum -a 256 dicts/*.zdict`). A
-/// line here is never changed or removed (segments written with it must stay decodable).
+/// Every dictionary ever shipped: id, kind, file, SHA-384 (`shasum -a 384 dicts/*.zdict`). A
+/// line here is never changed or removed (segments written with it must stay decodable). The pins
+/// were SHA-256 until the hash policy of the crypto audit (a pin is a public text: 192 bits).
 const SHIPPED: &[(u16, Kind, &str, &str)] = &[
-    (1, Kind::Json, "json-1.zdict", "20c0245f0dcaf270d89fb5afe9081ab79fdbea03ba1c48f5768141088b221270"),
-    (2, Kind::Markup, "markup-1.zdict", "f0accf832f447a8e0f1e31346ccac214a28f499fb17fe400508735fdf8adbec7"),
-    (3, Kind::Text, "text-1.zdict", "44cb28964b8df4822a16b07272d1c2c561518f5b4a1ff917ace9661a331b6ad9"),
-    (4, Kind::Code, "code-1.zdict", "e0490360a9956bdc2186690e10756fcc2c372256e0d5ff0e267cfb4a005d21ec"),
+    (1, Kind::Json, "json-1.zdict", "7fa38309acad774352b10da88f574f4b93874f2a375bed1a516b9b252aa99c5a130e79842d56746dc77c0cb0b1c03175"),
+    (2, Kind::Markup, "markup-1.zdict", "adcfae651f991e12302531f0806ecec1f05d731534d168d72e65abe158a819cbb5f732830c549a13d0b1dd2d46b6e2f4"),
+    (3, Kind::Text, "text-1.zdict", "895aa8d1ec74ef555f8007c3b22a54526d4e53da72a2733de7bbd71bc4ebe9e9adc689b342f68ab95585caac31cef9c4"),
+    (4, Kind::Code, "code-1.zdict", "d196b138d2d76eb083b38dc379da6a24264b4b5d1ddd49c2e8f51eac82e659315d444b9e268894a66839e1f1a3a43121"),
 ];
 
 fn hex(bytes: &[u8]) -> String {
@@ -25,10 +26,10 @@ fn hex(bytes: &[u8]) -> String {
 
 #[test]
 fn every_dictionary_ever_shipped_is_there_unchanged() {
-    for (id, kind, name, sha256) in SHIPPED {
+    for (id, kind, name, sha384_hex) in SHIPPED {
         let d = dict::by_id(*id).unwrap_or_else(|| panic!("dictionary {id} is missing"));
         assert_eq!((d.kind, d.name), (*kind, *name), "dictionary {id}");
-        assert_eq!(hex(&Sha256::digest(d.bytes)), *sha256, "dictionary {id} changed");
+        assert_eq!(hex(&sha384(d.bytes)), *sha384_hex, "dictionary {id} changed");
     }
     // Ids are unique; nothing ships that is not pinned above.
     let mut ids: Vec<u16> = dict::all().iter().map(|d| d.id).collect();

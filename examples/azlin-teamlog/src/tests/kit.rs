@@ -6,7 +6,7 @@
 
 use azlin_policy::PolicyPatch;
 use azlin_seams::{
-    hash32, AccountId, AccountKind, ChainSeq, DeviceId, GroupId, Hash32, KeyId, MemberId,
+    hash48, AccountId, AccountKind, ChainSeq, DeviceId, GroupId, Hash48, KeyId, MemberId,
     MemberKind, RestoreEpoch, Stamp, UnixTime,
 };
 
@@ -57,8 +57,8 @@ pub(crate) fn keys(n: u8) -> PublicKeys {
 }
 
 /// A hash made from one byte.
-pub(crate) fn hash(n: u8) -> Hash32 {
-    Hash32::from_bytes([n; 32])
+pub(crate) fn hash(n: u8) -> Hash48 {
+    Hash48::from_bytes([n; 48])
 }
 
 /// The actor of a device of a member.
@@ -73,7 +73,7 @@ pub(crate) fn by(member_n: u8, device_n: u8) -> Actor {
 pub(crate) struct Kit {
     pub(crate) state: TeamState,
     seq: u64,
-    prev: Hash32,
+    prev: Hash48,
     now: u64,
 }
 
@@ -88,7 +88,7 @@ impl Kit {
         let mut kit = Kit {
             state: TeamState::empty(account(), kind),
             seq: 0,
-            prev: Hash32::ZERO,
+            prev: Hash48::ZERO,
             now: 1_000,
         };
         let effects = kit.step_with(
@@ -140,7 +140,7 @@ impl Kit {
         op: Op,
         sealed: Option<Vec<u8>>,
     ) -> Effects {
-        let entry_hash = hash32(
+        let entry_hash = hash48(
             "azlin-teamlog-test-entry",
             &[&self.seq.to_be_bytes(), format!("{op:?}").as_bytes()],
         );
@@ -167,7 +167,7 @@ impl Kit {
             account: account(),
             seq: ChainSeq::new(self.seq),
             prev: self.prev,
-            hash: hash32(
+            hash: hash48(
                 "azlin-teamlog-test-entry",
                 &[&self.seq.to_be_bytes(), b"by hand"],
             ),

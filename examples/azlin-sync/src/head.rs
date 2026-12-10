@@ -10,7 +10,7 @@
 
 use core::fmt;
 
-use azlin_seams::{hash32, ByteCount, DeviceId, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{hash48, ByteCount, DeviceId, Hash48, RestoreEpoch, Stamp};
 
 use crate::version::Version;
 
@@ -84,11 +84,11 @@ impl HeadValue {
         ByteCount::of_len(self.0.len())
     }
 
-    /// The hash of the value (`hash32` under the hash domain `azlin-sync-head-value-v1`): what a
+    /// The hash of the value (`hash48` under the hash domain `azlin-sync-head-value-v1`): what a
     /// device remembers of the value it saw at a version, to tell a server that serves two values at
     /// one version (`Standing::Equivocation`).
-    pub fn hash(&self) -> Hash32 {
-        hash32(HEAD_VALUE_DOMAIN, &[self.0.as_slice()])
+    pub fn hash(&self) -> Hash48 {
+        hash48(HEAD_VALUE_DOMAIN, &[self.0.as_slice()])
     }
 }
 

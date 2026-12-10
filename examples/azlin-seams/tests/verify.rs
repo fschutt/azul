@@ -9,11 +9,16 @@
 //! section 5.9 (every entry is signed).
 
 use azlin_keys::sign::{sign, sign_preimage, ENVELOPE_V2, LOG_RECORD_V1, POINTER_V2};
+use azul_crypto::compat::ed25519_public_usable;
 use azlin_seams::sim::Rng;
+use azlin_keys::strong::sign_of;
 use azlin_seams::{
-    signing_input, Ed25519Verifier, FakeScheme, KeyId, Secret, SigAlg, SignKeypair,
-    SignatureVerifier, VerifyError, VerifyKey,
+    sign_suite3, signing_input, Ed25519Verifier, FakeScheme, KeyId, Secret, SigAlg, SignKeypair,
+    SignatureVerifier, StrongVerifier, VerifyError, VerifyKey,
 };
+use azul_crypto::policy::Policy;
+use azul_crypto::rng::testing::SeqRng;
+use azul_crypto::sig::{SigSet, SigningKeys};
 
 mod common;
 use common::{from_hex, from_hex_array, to_hex};
@@ -228,7 +233,7 @@ fn ed25519_verifier_rejects_malleable_s_wrong_key_msg_and_truncated_sig() {
             bytes[0] = y;
             bytes
         })
-        .find(|bytes| ed25519_dalek::VerifyingKey::from_bytes(bytes).is_err())
+        .find(|bytes| !ed25519_public_usable(bytes))
         .expect("some small y is no point of the curve");
     assert_eq!(
         verifier.verify(SigAlg::Ed25519, &no_point, &preimage, &signature),
@@ -478,7 +483,7 @@ fn unsupported_alg_is_an_error_not_a_pass() {
 
     let real = Ed25519Verifier;
     let fake = FakeScheme;
-    for alg in [SigAlg::MlDsa65, SigAlg::EcdsaP256] {
+    for alg in [SigAlg::Suite3, SigAlg::EcdsaP256] {
         assert_eq!(
             real.verify(alg, &public, &preimage, &real_sig),
             Err(VerifyError::Unsupported(alg)),
@@ -501,8 +506,8 @@ fn unsupported_alg_is_an_error_not_a_pass() {
     }
     // The error carries the algorithm and says so.
     assert_eq!(
-        VerifyError::Unsupported(SigAlg::MlDsa65).to_string(),
-        "the signature algorithm MlDsa65 is not supported here"
+        VerifyError::Unsupported(SigAlg::Suite3).to_string(),
+        "the signature algorithm Suite3 is not supported here"
     );
     // The control: the same pairs pass with the right label.
     assert_eq!(
@@ -518,8 +523,118 @@ fn unsupported_alg_is_an_error_not_a_pass() {
     assert_eq!(
         verifiers
             .iter()
-            .filter(|v| v.verify(SigAlg::MlDsa65, b"k", b"m", b"s").is_err())
+            .filter(|v| v.verify(SigAlg::Suite3, b"k", b"m", b"s").is_err())
             .count(),
         2
+    );
+}
+
+/// The suite-3 signing keys of the Ed25519 key with this fill byte, and their public bundle.
+fn suite3_keys(fill: u8) -> (SigningKeys, Vec<u8>) {
+    let keys = sign_of(&keypair(fill)).expect("suite-3 keys of an Ed25519 seed");
+    let bundle = keys.verify_keys().to_bytes();
+    (keys, bundle)
+}
+
+/// A suite-3 signature of `preimage` made with the fixed random stream of the tests.
+fn suite3_sign(keys: &SigningKeys, preimage: &[u8]) -> Vec<u8> {
+    let mut rng = SeqRng::counting(5, 1 << 16);
+    sign_suite3(&Policy::strongest(), keys, preimage, &mut rng).expect("signs")
+}
+
+#[test]
+fn the_strong_verifier_accepts_a_signature_set_of_suite_3_and_nothing_else() {
+    let (keys, bundle) = suite3_keys(11);
+    assert_eq!(bundle.len(), 2624, "Ed25519 32 + ML-DSA-87 2592");
+    let preimage = signing_input(&POINTER_V2, b"an entry");
+    let set = suite3_sign(&keys, &preimage);
+    assert!(set.len() > 4700 && set.len() < 4900, "{} bytes", set.len());
+    let verifier = StrongVerifier::default();
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle, &preimage, &set),
+        Ok(())
+    );
+    // Another preimage, another key, a cut or a flipped byte of the set: refused.
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle, b"another preimage", &set),
+        Err(VerifyError::BadSignature)
+    );
+    let (_, other_bundle) = suite3_keys(12);
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &other_bundle, &preimage, &set),
+        Err(VerifyError::BadSignature)
+    );
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle[..2000], &preimage, &set),
+        Err(VerifyError::BadKey),
+        "a bundle of the wrong length"
+    );
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle, &preimage, &set[..set.len() - 1]),
+        Err(VerifyError::Malformed)
+    );
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle, &preimage, b""),
+        Err(VerifyError::Malformed)
+    );
+    let mut flipped = set.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 1;
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle, &preimage, &flipped),
+        Err(VerifyError::BadSignature)
+    );
+    // Both components must hold: a set with the Ed25519 record of ANOTHER key is no pass.
+    let (other_keys, _) = suite3_keys(12);
+    let other_set = SigSet::from_bytes(
+        &suite3_sign(&other_keys, &preimage),
+        &Policy::strongest().limits,
+    )
+    .expect("a set");
+    let mut mixed = SigSet::from_bytes(&set, &Policy::strongest().limits).expect("a set");
+    mixed.records[0] = other_set.records[0].clone();
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle, &preimage, &mixed.to_bytes()),
+        Err(VerifyError::BadSignature)
+    );
+    // A bare 64-byte signature is no set.
+    let key = keypair(11);
+    let bare = sign_preimage(&preimage, &key).as_bytes().to_vec();
+    assert_eq!(
+        verifier.verify(SigAlg::Suite3, &bundle, &preimage, &bare),
+        Err(VerifyError::Malformed)
+    );
+}
+
+#[test]
+fn the_strong_verifier_still_reads_suite_1_and_the_classic_verifier_reads_no_set() {
+    let key = keypair(13);
+    let public = key.verify_key().as_bytes().to_vec();
+    let preimage = signing_input(&POINTER_V2, b"an old entry");
+    let bare = sign_preimage(&preimage, &key).as_bytes().to_vec();
+    let strong = StrongVerifier::default();
+    assert_eq!(
+        strong.verify(SigAlg::Ed25519, &public, &preimage, &bare),
+        Ok(()),
+        "an old signature is read"
+    );
+    assert_eq!(
+        strong.verify(SigAlg::Ed25519, &public, b"other", &bare),
+        Err(VerifyError::BadSignature)
+    );
+    assert_eq!(
+        strong.verify(SigAlg::EcdsaP256, &public, &preimage, &bare),
+        Err(VerifyError::Unsupported(SigAlg::EcdsaP256))
+    );
+    // A signature set is never read as Ed25519, and the classic verifier does not read sets.
+    let (keys, bundle) = suite3_keys(13);
+    let set = suite3_sign(&keys, &preimage);
+    assert_eq!(
+        Ed25519Verifier.verify(SigAlg::Suite3, &bundle, &preimage, &set),
+        Err(VerifyError::Unsupported(SigAlg::Suite3))
+    );
+    assert_eq!(
+        strong.verify(SigAlg::Ed25519, &bundle, &preimage, &set),
+        Err(VerifyError::BadKey)
     );
 }

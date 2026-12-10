@@ -16,10 +16,10 @@
 use std::collections::BTreeMap;
 
 use azlin_chain::{Chain, ChainEntry, ChainId, Head};
-use azul_crypto::kdf::Blake3Derive;
 use azlin_keys::CommitKind;
 use azlin_seams::{
-    AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash32, MemberId, RestoreEpoch, SpaceId, Stamp,
+    AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash48, Hash48Builder, MemberId, RestoreEpoch,
+    SpaceId, Stamp,
 };
 
 use crate::epochs::EpochRecord;
@@ -142,8 +142,8 @@ impl Authority {
 pub struct EntryRecord {
     pub(crate) space: SpaceId,
     pub(crate) seq: ChainSeq,
-    pub(crate) prev: Hash32,
-    pub(crate) hash: Hash32,
+    pub(crate) prev: Hash48,
+    pub(crate) hash: Hash48,
     pub(crate) at: Stamp,
     pub(crate) epoch: RestoreEpoch,
     pub(crate) signer: DeviceId,
@@ -159,7 +159,7 @@ impl EntryRecord {
     }
 
     /// The hash of the entry.
-    pub fn hash(&self) -> Hash32 {
+    pub fn hash(&self) -> Hash48 {
         self.hash
     }
 
@@ -193,11 +193,11 @@ impl ChainEntry for EntryRecord {
         self.seq
     }
 
-    fn prev(&self) -> Hash32 {
+    fn prev(&self) -> Hash48 {
         self.prev
     }
 
-    fn hash(&self) -> Hash32 {
+    fn hash(&self) -> Hash48 {
         self.hash
     }
 
@@ -403,7 +403,7 @@ impl SpaceState {
         })
     }
 
-    /// A canonical BLAKE3 hash of the whole state (every field, every collection in its order). Two
+    /// A canonical SHA-384 hash of the whole state (every field, every collection in its order). Two
     /// replicas that applied the same entries have the same hash; a device that replays the chain gets
     /// the hash the node holds.
     ///
@@ -411,7 +411,7 @@ impl SpaceState {
     /// holds; "because the chain authenticates itself, any copy can restore it").
     ///
     /// Caller: the tests `replay_equals_incremental_state_hash`; the node's integrity check (SPACES-APPLY).
-    pub fn state_hash(&self) -> Hash32 {
+    pub fn state_hash(&self) -> Hash48 {
         let mut d = Digest::new();
         d.bytes(self.id.as_bytes());
         d.bytes(self.account.as_bytes());
@@ -517,21 +517,19 @@ impl SpaceState {
     }
 }
 
-/// The writer of the state hash: BLAKE3 in `derive_key` mode under [`STATE_HASH_DOMAIN`] (the KDF
-/// role of azul-crypto), every field
-/// preceded by its length, so no two different states give the same input.
-struct Digest(Blake3Derive);
+/// The writer of the state hash: SHA-384 (the `Id` role of azul-crypto, through `Hash48Builder`)
+/// under [`STATE_HASH_DOMAIN`], every field preceded by its length, so no two different states
+/// give the same input.
+struct Digest(Hash48Builder);
 
 impl Digest {
     fn new() -> Digest {
-        Digest(Blake3Derive::new(STATE_HASH_DOMAIN))
+        Digest(Hash48Builder::new(STATE_HASH_DOMAIN))
     }
 
     /// A length-framed byte string.
     fn bytes(&mut self, bytes: &[u8]) {
-        self.0
-            .update(&ByteCount::of_len(bytes.len()).get().to_le_bytes());
-        self.0.update(bytes);
+        self.0.part(bytes);
     }
 
     fn byte(&mut self, byte: u8) {
@@ -601,7 +599,7 @@ impl Digest {
         }
     }
 
-    fn finish(self) -> Hash32 {
-        Hash32::from_bytes(*self.0.finish())
+    fn finish(self) -> Hash48 {
+        self.0.finish()
     }
 }

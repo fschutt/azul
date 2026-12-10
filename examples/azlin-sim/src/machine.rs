@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_chain::{ChainEntry, ChainId, Head, RefusalClass};
 use azlin_seams::sim::Rng;
-use azlin_seams::{hash32, ChainSeq, Hash32, KeyId, RestoreEpoch, Stamp};
+use azlin_seams::{hash48, ChainSeq, Hash48, KeyId, RestoreEpoch, Stamp};
 
 use crate::draw::below;
 use crate::keys::{Keyring, ENTRY_DOMAIN};
@@ -74,7 +74,7 @@ pub struct Proposal {
     /// The position the device proposes (its tip's plus one).
     pub seq: ChainSeq,
     /// The hash of the entry the device built on (zero for a genesis).
-    pub prev: Hash32,
+    pub prev: Hash48,
     /// The payload.
     pub payload: Vec<u8>,
     /// The signing device's key.
@@ -82,15 +82,15 @@ pub struct Proposal {
     /// The device's signature over the chain, the signer and the payload.
     pub sig: Vec<u8>,
     /// The identity of the proposal: a hash of every field above.
-    pub id: Hash32,
+    pub id: Hash48,
 }
 
 impl Proposal {
     /// The id the fields say.
-    pub fn compute_id(&self) -> Hash32 {
+    pub fn compute_id(&self) -> Hash48 {
         let kind = [self.chain.kind as u8];
         let seq = self.seq.get().to_be_bytes();
-        hash32(
+        hash48(
             PROPOSAL_ID_DOMAIN,
             &[
                 &kind,
@@ -144,7 +144,7 @@ pub struct OpaqueEntry {
     /// The position.
     pub seq: ChainSeq,
     /// The hash of the entry before it.
-    pub prev: Hash32,
+    pub prev: Hash48,
     /// The leader's stamp.
     pub at: Stamp,
     /// The restore epoch the entry was written in.
@@ -156,19 +156,19 @@ pub struct OpaqueEntry {
     /// The device's signature.
     pub sig: Vec<u8>,
     /// The id of the proposal the entry was made from.
-    pub proposal: Hash32,
+    pub proposal: Hash48,
     /// The hash the entry claims.
-    pub hash: Hash32,
+    pub hash: Hash48,
 }
 
 impl OpaqueEntry {
     /// The hash the fields say.
-    pub fn compute_hash(&self) -> Hash32 {
+    pub fn compute_hash(&self) -> Hash48 {
         let kind = [self.chain.kind as u8];
         let seq = self.seq.get().to_be_bytes();
         let at = self.at.as_secs().to_be_bytes();
         let epoch = self.epoch.get().to_be_bytes();
-        hash32(
+        hash48(
             ENTRY_HASH_DOMAIN,
             &[
                 &kind,
@@ -224,11 +224,11 @@ impl ChainEntry for OpaqueEntry {
         self.seq
     }
 
-    fn prev(&self) -> Hash32 {
+    fn prev(&self) -> Hash48 {
         self.prev
     }
 
-    fn hash(&self) -> Hash32 {
+    fn hash(&self) -> Hash48 {
         self.hash
     }
 
@@ -257,7 +257,7 @@ pub struct OpaqueReplica {
     /// How many entries were applied.
     pub applied: u64,
     /// A fold of the hashes of the entries applied, in order.
-    pub fold: Hash32,
+    pub fold: Hash48,
 }
 
 /// The seam of what a chain carries: see the module.
@@ -306,7 +306,7 @@ pub trait Machine {
     fn rebuild(&self, entries: &[Self::Entry]) -> Self::Replica;
 
     /// The hash of a replica's state.
-    fn state_hash(&self, r: &Self::Replica) -> Hash32;
+    fn state_hash(&self, r: &Self::Replica) -> Hash48;
 }
 
 /// The stage 1 machine: opaque payloads, authority is "the signer is an enrolled device of the
@@ -351,7 +351,7 @@ impl OpaqueMachine {
         dev: usize,
         chain: ChainId,
         seq: ChainSeq,
-        prev: Hash32,
+        prev: Hash48,
         payload: Vec<u8>,
     ) -> Option<Proposal> {
         let signer = keys.device_key(dev)?;
@@ -367,7 +367,7 @@ impl OpaqueMachine {
             payload,
             signer,
             sig,
-            id: Hash32::ZERO,
+            id: Hash48::ZERO,
         };
         proposal.id = proposal.compute_id();
         Some(proposal)
@@ -382,7 +382,7 @@ impl Machine for OpaqueMachine {
     fn empty_replica(&self) -> OpaqueReplica {
         OpaqueReplica {
             applied: 0,
-            fold: Hash32::ZERO,
+            fold: Hash48::ZERO,
         }
     }
 
@@ -395,7 +395,7 @@ impl Machine for OpaqueMachine {
         intent: u16,
     ) -> Option<Proposal> {
         let (seq, prev) = match tip {
-            None => (ChainSeq::MIN, Hash32::ZERO),
+            None => (ChainSeq::MIN, Hash48::ZERO),
             Some(head) => (head.seq.next()?, head.hash),
         };
         let payload = intent.to_be_bytes().to_vec();
@@ -413,7 +413,7 @@ impl Machine for OpaqueMachine {
             signer: p.signer,
             sig: p.sig.clone(),
             proposal: p.id,
-            hash: Hash32::ZERO,
+            hash: Hash48::ZERO,
         }
         .rehashed()
     }
@@ -443,13 +443,13 @@ impl Machine for OpaqueMachine {
         )
         .map_err(|_| MachineRefusal::BadSignature)?;
         r.applied = r.applied.saturating_add(1);
-        r.fold = hash32(FOLD_DOMAIN, &[r.fold.as_bytes(), e.hash.as_bytes()]);
+        r.fold = hash48(FOLD_DOMAIN, &[r.fold.as_bytes(), e.hash.as_bytes()]);
         Ok(())
     }
 
     fn apply_trusted(&self, r: &mut OpaqueReplica, e: &OpaqueEntry) {
         r.applied = r.applied.saturating_add(1);
-        r.fold = hash32(FOLD_DOMAIN, &[r.fold.as_bytes(), e.hash.as_bytes()]);
+        r.fold = hash48(FOLD_DOMAIN, &[r.fold.as_bytes(), e.hash.as_bytes()]);
     }
 
     fn rebuild(&self, entries: &[OpaqueEntry]) -> OpaqueReplica {
@@ -460,7 +460,7 @@ impl Machine for OpaqueMachine {
         replica
     }
 
-    fn state_hash(&self, r: &OpaqueReplica) -> Hash32 {
-        hash32(FOLD_DOMAIN, &[&r.applied.to_be_bytes(), r.fold.as_bytes()])
+    fn state_hash(&self, r: &OpaqueReplica) -> Hash48 {
+        hash48(FOLD_DOMAIN, &[&r.applied.to_be_bytes(), r.fold.as_bytes()])
     }
 }

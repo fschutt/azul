@@ -91,8 +91,7 @@ fn c10_crate_hygiene() {
         .collect();
     let expected: BTreeSet<String> = [
         "azlin-keys",
-        "blake3",
-        "ed25519-dalek",
+        "azul-crypto",
         "zeroize",
         "thiserror",
     ]

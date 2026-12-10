@@ -9,7 +9,7 @@ mod common;
 
 use azlin_chain::{verify_record, StrictTrust, VerifiedRestore};
 use azlin_seams::sim::Rng;
-use azlin_seams::{Hash32, SpaceId};
+use azlin_seams::{Hash48, SpaceId};
 use azlin_sync::{
     baseline, judge, validate_subscription, HeadRegister, Level, Seen, Served, SpaceAccess,
     Standing, WatchRefusal, MAX_SPACES,
@@ -34,7 +34,7 @@ fn served(v: u64, e: u64, fill: u8) -> Served {
     }
 }
 
-fn h(fill: u8) -> Option<Hash32> {
+fn h(fill: u8) -> Option<Hash48> {
     Some(hash_of_fill(fill))
 }
 
@@ -384,7 +384,7 @@ fn a_restore_of_the_register_is_healed_by_the_device_and_the_lost_timeline_is_re
 
     // The device looks at the space for the first time.
     let mut memory = Seen::fresh(None, space(S));
-    let mut hash: Option<Hash32> = None;
+    let mut hash: Option<Hash48> = None;
     let head3 = Served::of(register.get().expect("head"));
     let standing = judge(&memory, &head3, hash, None, space(S));
     assert_eq!(standing, Standing::Behind);
@@ -473,7 +473,7 @@ fn the_seen_version_never_decreases_over_10000_seeded_sequences() {
     for seed in 0..10_000u64 {
         let mut rng = Rng::new(seed);
         let mut memory = Seen::fresh(None, space(1));
-        let mut hash: Option<Hash32> = None;
+        let mut hash: Option<Hash48> = None;
         for step in 0..30 {
             let served = Served {
                 version: version(1 + rng.below(12).expect("range")),

@@ -130,7 +130,7 @@ fn src_of_tests() -> String {
 #[test]
 fn class_table_maps_every_refusal_to_one_class() {
     use azlin_chain::ChainRefusal;
-    use azlin_seams::{ChainSeq, Hash32};
+    use azlin_seams::{ChainSeq, Hash48};
     use azlin_teamlog::{DeviceState, MemberState, OpName, Role};
     let cases: Vec<(Refusal, Class)> = vec![
         (Refusal::Chain(ChainRefusal::WrongChain), Class::Chain),
@@ -144,8 +144,8 @@ fn class_table_maps_every_refusal_to_one_class() {
         ),
         (
             Refusal::Chain(ChainRefusal::WrongPrev {
-                expected: Hash32::ZERO,
-                got: Hash32::ZERO,
+                expected: Hash48::ZERO,
+                got: Hash48::ZERO,
             }),
             Class::Chain,
         ),

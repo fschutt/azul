@@ -36,7 +36,7 @@
 //! let _c = azlin_enroll::JoinConfirmation::default();
 //! ```
 
-use azlin_seams::{hash32, Hash32, MemberId, Secret, VerifyKey};
+use azlin_seams::{hash32, Hash48, MemberId, Secret, VerifyKey};
 
 /// The BLAKE3 `derive_key` context of the phrase (a hash context of this crate, not a signature
 /// domain; the style of the keys family: `azlin 2026-11 <purpose> v<N>`).
@@ -247,7 +247,7 @@ pub fn confirm_phrase(expected: &Phrase, shown_to_approver: &Phrase) -> Result<(
 #[derive(Debug)]
 pub struct JoinConfirmation {
     inviter: MemberId,
-    invite: Hash32,
+    invite: Hash48,
     joiner: VerifyKey,
 }
 
@@ -259,7 +259,7 @@ impl JoinConfirmation {
 
     /// The invite that was confirmed: the hash of its secret, as the `member_invite` entry carries
     /// it.
-    pub fn invite(&self) -> Hash32 {
+    pub fn invite(&self) -> Hash48 {
         self.invite
     }
 
@@ -299,7 +299,7 @@ pub fn confirm_join(
     shown_to_inviter: &Phrase,
     inviter: MemberId,
     confirmed_by: MemberId,
-    invite: Hash32,
+    invite: Hash48,
     joiner: VerifyKey,
 ) -> Result<JoinConfirmation, JoinRefusal> {
     if confirmed_by != inviter {

@@ -17,7 +17,7 @@
 //!   is the answer of [`crate::verify_from_genesis`] over the whole chain whenever the entries up to
 //!   the checkpoint are sound (and the head's epoch is the epoch of its entry).
 
-use azlin_seams::{mutant, Hash32, RestoreEpoch, Span, Stamp};
+use azlin_seams::{mutant, Hash48, RestoreEpoch, Span, Stamp};
 
 use crate::entry::{ChainEntry, Head, HeadVerifier, SignedHead};
 use crate::link::{run, ChainRefusal, Tip};
@@ -72,12 +72,12 @@ pub fn checkpoint_due(entries_since: u64, last: Stamp, now: Stamp) -> bool {
 pub struct Checkpoint {
     head: SignedHead,
     at: Stamp,
-    state: Hash32,
+    state: Hash48,
 }
 
 impl Checkpoint {
     /// A checkpoint of `head`, whose entry has the stamp `at`, with the state hash `state`.
-    pub fn new(head: SignedHead, at: Stamp, state: Hash32) -> Checkpoint {
+    pub fn new(head: SignedHead, at: Stamp, state: Hash48) -> Checkpoint {
         Checkpoint { head, at, state }
     }
 
@@ -103,7 +103,7 @@ impl Checkpoint {
     }
 
     /// The hash of the state the entries up to the head produced.
-    pub fn state_hash(&self) -> Hash32 {
+    pub fn state_hash(&self) -> Hash48 {
         self.state
     }
 }

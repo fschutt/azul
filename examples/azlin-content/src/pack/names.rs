@@ -11,6 +11,7 @@
 //! 32 hex digits of the storage key arise; whether a client may choose a random key instead is open.
 
 use azlin_keys::SpaceId;
+use azul_crypto::hash::blake3_256;
 
 use crate::ids::{PackId, PackName};
 
@@ -20,7 +21,7 @@ use crate::ids::{PackId, PackName};
 /// Caller: `PackBuilder::finish` (INT-S14-1), S14e1 (`rebuild_from_trailers` recomputes the name of a
 /// pack it read), INT-S14-3 (a downloaded pack is checked against the name the index records).
 pub fn pack_name(bytes: &[u8]) -> PackName {
-    PackName::from_bytes(*blake3::hash(bytes).as_bytes())
+    PackName::from_bytes(blake3_256(bytes))
 }
 
 /// The id of a pack: the first 16 bytes of its name (DRIFT X-DELTA-W1S14C-5, brief P-3).

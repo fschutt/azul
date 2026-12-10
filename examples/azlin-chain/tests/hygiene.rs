@@ -92,8 +92,6 @@ fn c10_crate_hygiene() {
     let expected: BTreeSet<String> = [
         "azlin-keys",
         "azlin-seams",
-        "blake3",
-        "ed25519-dalek",
         "zeroize",
         "thiserror",
     ]

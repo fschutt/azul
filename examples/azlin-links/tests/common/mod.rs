@@ -17,7 +17,7 @@ use azlin_links::{
 use azlin_links::{LogId, PolicyViolation};
 use azlin_policy::LinkPolicy;
 use azlin_seams::sim::Rng;
-use azlin_seams::{Entropy, EntropyError, GroupId, Hash32, KeyId, MemberId, SpaceId, Span, Stamp};
+use azlin_seams::{Entropy, EntropyError, GroupId, Hash48, KeyId, MemberId, SpaceId, Span, Stamp};
 
 /// The leader's stamp of every test: 2027-01-15.
 pub const NOW: Stamp = Stamp::from_secs(1_800_000_000);
@@ -183,7 +183,7 @@ pub fn key(n: u8) -> KeyId {
 
 /// The object named by the hash of 32 bytes of `n`.
 pub fn object(n: u8) -> ObjectRef {
-    ObjectRef::from_hash(Hash32::from_bytes([n; 32]))
+    ObjectRef::from_hash(Hash48::from_bytes([n; 48]))
 }
 
 /// A sealed value of `len` bytes of `n`.

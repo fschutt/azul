@@ -56,7 +56,7 @@
 use core::cmp::Ordering;
 
 use azlin_chain::{ChainId, VerifiedRestore};
-use azlin_seams::{mutant, Hash32, RestoreEpoch, SpaceId};
+use azlin_seams::{mutant, Hash48, RestoreEpoch, SpaceId};
 
 use crate::head::HeadRecord;
 use crate::version::Version;
@@ -91,7 +91,7 @@ pub struct Served {
     /// The restore epoch of the head served.
     pub restore_epoch: RestoreEpoch,
     /// The hash of the value served.
-    pub value_hash: Hash32,
+    pub value_hash: Hash48,
 }
 
 impl Served {
@@ -211,7 +211,7 @@ impl Seen {
 pub fn judge(
     seen: &Seen,
     served: &Served,
-    seen_value_hash: Option<Hash32>,
+    seen_value_hash: Option<Hash48>,
     notice: Option<&VerifiedRestore>,
     space: SpaceId,
 ) -> Standing {

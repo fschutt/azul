@@ -18,7 +18,7 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
-use azlin_seams::{ByteCount, DeviceId, GroupId, Hash32, KeyId, MemberId, MemberKind, Stamp};
+use azlin_seams::{ByteCount, DeviceId, GroupId, Hash48, KeyId, MemberId, MemberKind, Stamp};
 
 use crate::devices::PublicKeys;
 use crate::members::AppSpec;
@@ -505,7 +505,7 @@ pub enum Op {
         /// The role: member or guest.
         role: Role,
         /// The hash of the invite secret (`invite::invite_hash`).
-        invite_hash: Hash32,
+        invite_hash: Hash48,
         /// The groups the member starts in.
         groups: BTreeSet<GroupId>,
         /// The app columns: `Some` exactly for a member of kind `App`.

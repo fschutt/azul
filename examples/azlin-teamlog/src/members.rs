@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use azlin_seams::{ChainSeq, GroupId, Hash32, MemberId, MemberKind, Stamp};
+use azlin_seams::{ChainSeq, GroupId, Hash48, MemberId, MemberKind, Stamp};
 
 use crate::devices::PublicKeys;
 use crate::ops::AppName;
@@ -71,7 +71,7 @@ impl MemberState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {
     /// The hash of the invite secret (`invite::invite_hash`).
-    pub hash: Hash32,
+    pub hash: Hash48,
     /// The member whose device confirms the join; `None` for an invitation made by a delegate key.
     pub inviter: Option<MemberId>,
 }

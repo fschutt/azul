@@ -27,8 +27,7 @@
 //! the key and the trailer's nonce (so two packs of one space never repeat padding), and are checked by
 //! `rebuild_entries`, which has the key.
 
-use chacha20poly1305::aead::{AeadInPlace, KeyInit};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use azul_crypto::aead::{aead_seal_with_nonce, AeadAlg};
 
 use super::{PackError, PackGeometry, Padding, SealKey, REPO_PAD};
 use crate::ids::PackClass;
@@ -93,12 +92,19 @@ pub(super) fn keystream(key: &SealKey, nonce: &[u8; 24], out: &mut [u8]) -> Resu
         return Ok(());
     }
     let padding_key = PACK_PADDING.derive(&key.key);
-    // The key is 32 bytes and the nonce 24 by their array types: `from_slice` cannot see a wrong length.
-    let cipher = XChaCha20Poly1305::new(Key::from_slice(padding_key.expose()));
-    // The tag is the Poly1305 of the keystream: of no use, dropped. The cipher refuses only a buffer
-    // past its own limit (2^38 bytes): a length no pack has.
-    let _tag = cipher
-        .encrypt_in_place_detached(XNonce::from_slice(nonce), b"", out)
-        .map_err(|_| PackError::TooLong)?;
+    // The keystream is what the `aead` role makes of zero bytes: the ciphertext of a block of zeros is
+    // the keystream. The tag after it is the Poly1305 of the keystream: of no use, dropped. The
+    // cipher refuses only a buffer past its own limit (2^38 bytes): a length no pack has.
+    let zeros = vec![0u8; out.len()];
+    let sealed = aead_seal_with_nonce(
+        AeadAlg::XChaCha20Poly1305,
+        padding_key.expose(),
+        nonce,
+        b"",
+        &zeros,
+    )
+    .map_err(|_| PackError::TooLong)?;
+    let stream = sealed.get(..out.len()).ok_or(PackError::TooLong)?;
+    out.copy_from_slice(stream);
     Ok(())
 }

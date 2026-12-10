@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use azul_crypto::hash::blake3_256;
+
 use azlin_compress::{
     container::read_header, decode, decode_member, Options, TransformId, MEMBER_CONTAINER,
 };
@@ -79,7 +81,7 @@ fn every_format_1_container_still_decodes_to_its_original() {
     for v in V1 {
         let original = read(&format!("{}.orig", v.name));
         let bytes = read(&format!("{}.azc1", v.name));
-        assert_eq!(hex(blake3::hash(&original).as_bytes()), v.original_blake3, "{}: the original changed", v.name);
+        assert_eq!(hex(&blake3_256(&original)), v.original_blake3, "{}: the original changed", v.name);
         let header = read_header(&mut &bytes[..]).unwrap();
         assert_eq!(header.transform, v.transform, "{}", v.name);
         let mut codecs = segment_codecs(&bytes);
@@ -103,7 +105,7 @@ fn every_format_1_member_record_still_decodes_to_its_original() {
     for v in V1_MEMBERS {
         let original = read(&format!("{}.orig", v.name));
         let record = read(&format!("{}.member", v.name));
-        assert_eq!(hex(blake3::hash(&original).as_bytes()), v.original_blake3, "{}: the original changed", v.name);
+        assert_eq!(hex(&blake3_256(&original)), v.original_blake3, "{}: the original changed", v.name);
         assert_eq!(&record[..1], v.codecs, "{}", v.name);
         let decoded = decode_member(record[0], &record[1..], original.len(), &Options::default())
             .unwrap_or_else(|e| panic!("{}: {e}", v.name));

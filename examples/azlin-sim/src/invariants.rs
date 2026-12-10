@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_chain::{
     verify_from_checkpoint, verify_from_genesis, ChainEntry, ChainId, PeerVerdict,
 };
-use azlin_seams::{ChainSeq, Hash32, RestoreEpoch, Stamp};
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch, Stamp};
 
 use crate::config::{
     Stage, MAX_ALARMS, MAX_DISK_RECORDS, MAX_INFLIGHT, MAX_JOBS_PER_NODE, MAX_OFFSITE_COPIES,
@@ -366,7 +366,7 @@ pub(crate) struct Checker {
     pub(crate) counts: BTreeMap<InvariantId, u64>,
     last_stamp: BTreeMap<ChainId, Stamp>,
     served: BTreeMap<ChainId, (RestoreEpoch, ChainSeq)>,
-    heads: BTreeMap<(ChainId, ChainSeq, RestoreEpoch), Hash32>,
+    heads: BTreeMap<(ChainId, ChainSeq, RestoreEpoch), Hash48>,
 }
 
 impl Checker {
@@ -689,7 +689,7 @@ fn c_no_fork(w: &World) -> Option<String> {
             }
         }
         for (id, raw) in &dev.raw {
-            let mut seen: BTreeMap<ChainSeq, Hash32> = BTreeMap::new();
+            let mut seen: BTreeMap<ChainSeq, Hash48> = BTreeMap::new();
             for e in raw {
                 if let Some(other) = seen.insert(e.seq, e.hash) {
                     if other != e.hash {

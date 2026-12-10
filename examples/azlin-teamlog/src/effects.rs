@@ -11,7 +11,7 @@
 
 use azlin_policy::{Policy, PolicyPatch};
 use azlin_seams::{
-    AccountKind, ChainSeq, DeviceId, GroupId, Hash32, KeyId, MemberId, PolicyEpoch, Stamp,
+    AccountKind, ChainSeq, DeviceId, GroupId, Hash48, KeyId, MemberId, PolicyEpoch, Stamp,
 };
 
 use crate::devices::Device;
@@ -162,7 +162,7 @@ pub enum RegistryDelta {
         /// The kind of the account.
         kind: AccountKind,
         /// The hash of the genesis entry.
-        genesis_hash: Hash32,
+        genesis_hash: Hash48,
     },
     /// `reg_account.policy` and `policy_epoch`: the account's policy after the change.
     AccountPolicy {

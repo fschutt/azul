@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::{
-    AccountKind, ByteCount, ChainSeq, Hash32, MemberKind, PolicyEpoch, RestoreEpoch, Span,
+    AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, PolicyEpoch, RestoreEpoch, Span,
 };
 
 use super::kit::{at, by, device, group, hash, key, keys, member, Kit};
@@ -1591,7 +1591,7 @@ fn genesis_is_the_first_entry_and_only_the_first_entry() {
     let meta = crate::apply::EntryMeta {
         account: super::kit::account(),
         seq: ChainSeq::MIN,
-        prev: Hash32::ZERO,
+        prev: Hash48::ZERO,
         hash: hash(1),
         epoch: RestoreEpoch::ZERO,
     };

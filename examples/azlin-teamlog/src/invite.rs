@@ -12,7 +12,7 @@
 //! it. The invitation is used up by the join (the member is Active, no longer Invited), so the same
 //! secret opens nothing twice, and a secret opens only the member whose invitation carries its hash.
 
-use azlin_seams::{hash32, DeviceId, Hash32, MemberId, Stamp};
+use azlin_seams::{hash48, DeviceId, Hash48, MemberId, Stamp};
 
 use crate::admit::{Invalid, Refusal};
 use crate::devices::PublicKeys;
@@ -36,8 +36,8 @@ pub const INVITE_HASH_DOMAIN: &str = "azlin-teamlog-invite-v1";
 /// secret").
 ///
 /// Caller: `check_join`, the joiner's and the inviter's devices (they make the hash of a fresh secret).
-pub fn invite_hash(secret: &InviteSecret) -> Hash32 {
-    hash32(INVITE_HASH_DOMAIN, &[&secret.0])
+pub fn invite_hash(secret: &InviteSecret) -> Hash48 {
+    hash48(INVITE_HASH_DOMAIN, &[&secret.0])
 }
 
 /// The arguments of a `member_join`, borrowed from the op.

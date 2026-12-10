@@ -77,6 +77,14 @@ pub fn ed25519_verify_strict(public: &[u8; 32], message: &[u8], signature: &[u8;
     key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature)).is_ok()
 }
 
+/// Whether `public` can be an Ed25519 key at all: 32 bytes that are a point of the curve and not
+/// a point of small order. A verifier that refused a signature asks it to tell a bad key from a
+/// bad signature, so that the refusal can name the right one.
+#[must_use]
+pub fn ed25519_public_usable(public: &[u8; 32]) -> bool {
+    ed25519_dalek::VerifyingKey::from_bytes(public).is_ok_and(|key| !key.is_weak())
+}
+
 /// SHA-256 of `data`, for the protocols that mandate it: a body hash the meeting service
 /// recomputes in JavaScript, the AzMeet key ids of version 1. A hash of our own ends takes a
 /// role of [`crate::hash`].
