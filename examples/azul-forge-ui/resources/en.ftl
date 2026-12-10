@@ -544,6 +544,7 @@ azforge-write-close = Close
 azforge-write-reopen = Reopen
 azforge-write-ready = Ready for review
 azforge-write-approve = Approve
+azforge-write-request-changes = Request changes
 azforge-write-merge = Merge
 azforge-write-squash = Squash and merge
 azforge-run-rerun = Re-run all jobs

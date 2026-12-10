@@ -662,7 +662,8 @@ impl Place {
                     _ => return Step::default(),
                 };
                 // No control is shown without these, so a stray action does nothing.
-                if !self.page.offers.any() || (*op == WriteOp::Comment && self.comment.trim().is_empty()) {
+                let needs_text = matches!(op, WriteOp::Comment | WriteOp::RequestChanges);
+                if !self.page.offers.any() || (needs_text && self.comment.trim().is_empty()) {
                     return Step::default();
                 }
                 let head = self

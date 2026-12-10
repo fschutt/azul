@@ -40,6 +40,8 @@ pub enum WriteOp {
     /// A draft becomes ready for review.
     Ready,
     Approve,
+    /// A review that asks for changes; the typed text is its reason.
+    RequestChanges,
     Merge(MergeMethod),
 }
 
@@ -50,6 +52,8 @@ pub struct Offers {
     pub close_reopen: bool,
     pub ready: bool,
     pub approve: bool,
+    /// A review that asks for changes. GitHub only: GitLab has no such verdict.
+    pub request_changes: bool,
     pub merge: bool,
     pub squash: bool,
     /// Every job of a finished run again (GitHub).
@@ -74,6 +78,7 @@ impl Offers {
             close_reopen: caps.offers(Capability::IssuesWrite),
             ready: caps.offers(Capability::ChangesDraft),
             approve: caps.offers(Capability::Approve),
+            request_changes: caps.offers(Capability::RequestChanges) && forge == ForgeKind::Github,
             merge: caps.offers(Capability::MergeMethods),
             squash: caps.offers(Capability::MergeMethods),
             // GitLab can only retry what failed; it has no "all jobs again".
@@ -86,7 +91,13 @@ impl Offers {
     /// Whether any control of an item's page shows.
     #[must_use]
     pub fn any(&self) -> bool {
-        self.comment || self.close_reopen || self.ready || self.approve || self.merge || self.squash
+        self.comment
+            || self.close_reopen
+            || self.ready
+            || self.approve
+            || self.request_changes
+            || self.merge
+            || self.squash
     }
 
     /// Whether any control of a run shows.
@@ -213,6 +224,16 @@ pub fn perform(provider: &mut dyn Provider, request: &WriteRequest) -> Result<()
             number,
             &NewReview { verdict: ReviewState::Approved, body: String::new(), commit_sha: None, comments: Vec::new() },
         ),
+        WriteOp::RequestChanges => writer.submit_review(
+            repo,
+            number,
+            &NewReview {
+                verdict: ReviewState::ChangesRequested,
+                body: request.text.clone(),
+                commit_sha: None,
+                comments: Vec::new(),
+            },
+        ),
         WriteOp::Merge(method) => writer
             .merge(
                 repo,
@@ -232,7 +253,12 @@ pub fn write_then_load(provider: &mut dyn Provider, request: &WriteRequest) -> P
     match outcome {
         Ok(()) => view.draft = String::new(),
         Err(error) => {
-            view.draft = if request.op == WriteOp::Comment { request.text.clone() } else { String::new() };
+            // The text a person wrote stays where it was typed.
+            view.draft = if matches!(request.op, WriteOp::Comment | WriteOp::RequestChanges) {
+                request.text.clone()
+            } else {
+                String::new()
+            };
             view.error = Some(error);
         }
     }
@@ -284,6 +310,14 @@ pub fn write_dom(view: &PageView, bound: &Bound) -> Option<Dom> {
                 }
                 if !change.draft && offers.approve {
                     buttons.push(button("azforge-write-approve", ButtonType::Default, Action::Write(WriteOp::Approve), bound));
+                }
+                if !change.draft && offers.request_changes {
+                    buttons.push(button(
+                        "azforge-write-request-changes",
+                        ButtonType::Default,
+                        Action::Write(WriteOp::RequestChanges),
+                        bound,
+                    ));
                 }
                 if !change.draft && offers.merge {
                     buttons.push(button(
