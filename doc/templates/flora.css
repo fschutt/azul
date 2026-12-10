@@ -4261,11 +4261,21 @@ a.docs-card:hover {
     margin: 0;
 }
 
-/* The line under the grid of downloads for a platform whose build fails: no tile, and the page says why. */
-.docs-card-missing {
-    margin: 14px 0 0;
-    font-size: 15px;
-    color: var(--color-text-light);
+/* The box of a platform that has no file: it stands in the place of its tile, with the size and the
+   shape of a tile, in grey, and says "Not yet available". It is no link: no hover, no pointer. The
+   words keep the contrast of the secondary text in both themes (--fl-soft1 on --fl-fld2). */
+.docs-card.docs-card-unavailable {
+    background: var(--fl-fld2);
+    border-style: dashed;
+    box-shadow: none;
+    color: var(--fl-soft1);
+    cursor: default;
+}
+.docs-card-unavailable h4,
+.docs-card-unavailable p { color: var(--fl-soft1); }
+.docs-card-unavailable .docs-card-file {
+    font-family: var(--font-ui);
+    font-size: 14px;
 }
 
 .docs-card .docs-card-file {

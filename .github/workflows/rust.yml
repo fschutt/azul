@@ -6851,7 +6851,7 @@ jobs:
       # The Storage Server page (/storage) has two download buttons, the ISO and AzCtl, and its docs page (/storage/docs)
       # lists every file of the release in a table. A job of a private repository builds the files and publishes them as the
       # assets of one release of a public repository (doc/storage_pages/storage_server.toml names them; the pages list them
-      # in storage-downloads.json). What is not published yet is a disabled button on the page and the words "Coming soon"
+      # in storage-downloads.json). What is not published yet is a disabled button on the page and the words "Not yet available"
       # in the table, never a dead link. A release that does not exist yet is the same as an empty one.
       - name: Mark the Storage Server downloads that are not published yet
         env:
@@ -6865,7 +6865,7 @@ jobs:
           if gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' > /tmp/storage-asset-names.txt 2> /tmp/storage-gh.err; then
             echo "$(wc -l < /tmp/storage-asset-names.txt) assets in $repo $tag"
           elif grep -qi 'not found' /tmp/storage-gh.err; then
-            echo "no release $tag in $repo yet: every download says Coming soon"
+            echo "no release $tag in $repo yet: every download says Not yet available"
             : > /tmp/storage-asset-names.txt
           else
             cat /tmp/storage-gh.err
@@ -6873,7 +6873,7 @@ jobs:
             exit 1
           fi
           python3 scripts/prune_dead_release_links.py \
-            --missing-label "Coming soon" \
+            --missing-label "Not yet available" \
             --version "$tag" \
             --repo "$repo" \
             --release-dir website \
