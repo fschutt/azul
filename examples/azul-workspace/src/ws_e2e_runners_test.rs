@@ -105,3 +105,30 @@ fn the_scenes_fix_the_day_so_that_the_date_of_the_pictures_stays() {
     scene(&mut ws, "compute").expect("a scene");
     assert_eq!(ws.today(), azworkspace_core::groups::day_of(1_800_000_000));
 }
+
+#[test]
+fn the_publish_scenes_show_each_state_of_the_card() {
+    for (name, folder, state_word, may) in [
+        ("runners-publish-folder", false, "never", true),
+        ("runners-publish", true, "never", true),
+        ("runners-published", true, "current", true),
+        ("runners-publish-changed", true, "changed", true),
+        ("runners-publish-failed", true, "never", true),
+        ("runners-publish-limited", true, "never", false),
+    ] {
+        let mut ws = window();
+        scene(&mut ws, name).expect("a scene");
+        let state = state(&ws);
+        assert_eq!(state["publish"]["state"], state_word, "{name}");
+        assert_eq!(state["publish"]["may"], may, "{name}");
+        assert_eq!(!state["publish"]["folder"].as_str().unwrap_or_default().is_empty(), folder, "{name}");
+        assert_eq!(state["view"], "runners", "{name}");
+    }
+    let mut ws = window();
+    scene(&mut ws, "runners-publish-failed").expect("a scene");
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-runners-publish-folder-missing"));
+    let mut ws = window();
+    scene(&mut ws, "runners-published").expect("a scene");
+    let folder = ws.publish_folder().expect("a folder");
+    assert!(folder.join(azworkspace_core::runner_publish::SIGNED_FILE).is_file() && folder.join(azworkspace_core::runner_publish::KEY_FILE).is_file());
+}

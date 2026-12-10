@@ -2726,3 +2726,24 @@ azworkspace-groups-delete-lead = The group is empty. To keep it and stop new mem
 azworkspace-groups-delete-warning = A deleted group cannot be brought back.
 azworkspace-groups-delete-go = Delete the group
 azworkspace-groups-deleted = { $name } was deleted.
+
+# ---- publishing the settings of the runners (ws_publish.rs, ws_publish_ui.rs, runner_publish) ----
+azworkspace-publish-title = Settings for your runners
+azworkspace-publish-lead = Your runners read what each one may do and see from one signed file in the folder of your drive. The file holds names, never secrets.
+azworkspace-publish-folder = Folder: { $folder }
+azworkspace-publish-no-folder = Your drive has no folder yet. Give one with the inputs of the copy to the drive.
+azworkspace-publish-give-folder = Give the folder
+azworkspace-publish-go = Publish the settings
+azworkspace-publish-again = Publish again
+azworkspace-publish-state-never = Nothing is published yet.
+azworkspace-publish-state-current = Published as version { $rev }. The runners read this version.
+azworkspace-publish-state-changed = Changed since version { $rev }. Publish again so that the runners see it.
+azworkspace-publish-key-note = The file is signed with a key that stays in the key store of this computer. The public key is written next to it.
+azworkspace-publish-needs-folder = Give the folder of your drive first.
+azworkspace-publish-done = { $count ->
+    [one] Published version { $rev } for one runner.
+   *[other] Published version { $rev } for { $count } runners.
+}
+azworkspace-busy-publish = Signing and writing the settings
+azworkspace-runners-publish-failed = The settings could not be written to { $folder }. Reason: { $why }.
+azworkspace-runners-publish-folder-missing = The folder { $folder } is not there.

@@ -14,13 +14,14 @@ use azworkspace_core::{
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::Act,
-    ws_e2e::{press, reset},
+    ws_e2e::{press, reset, scratch},
+    ws_publish::PublishAct,
     ws_nav::Section,
     ws_runners::{RunnerSheet, RunnersAct},
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 15] = [
+const SCENES: [&str; 21] = [
     "runners",
     "runners-empty",
     "runners-limited",
@@ -36,6 +37,12 @@ const SCENES: [&str; 15] = [
     "sheet-compute-on",
     "sheet-compute-understood",
     "sheet-add-runner",
+    "runners-publish-folder",
+    "runners-publish",
+    "runners-published",
+    "runners-publish-changed",
+    "runners-publish-failed",
+    "runners-publish-limited",
 ];
 
 /// Whether `name` is one of them.
@@ -63,6 +70,13 @@ fn secret(ws: &Ws, name: &str) -> String {
 
 fn agent(ws: &Ws, name: &str) -> String {
     ws.workspace.runners.agents.iter().find(|a| a.name == name).map(|a| a.id.clone()).unwrap_or_default()
+}
+
+/// The drive has a folder of the scene's own, made now (a scene writes nothing anywhere else).
+fn give_folder(ws: &mut Ws, name: &str) {
+    let folder = scratch().join(name);
+    let _made = std::fs::create_dir_all(&folder);
+    ws.workspace.drive.folder = folder.to_string_lossy().into_owned();
 }
 
 /// Opens a sheet as its button does.
@@ -140,6 +154,37 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             press(ws, Act::Runners(RunnersAct::AddRunner));
             ws.drafts.server_name = "Build runner 4".to_string();
             ws.drafts.server_host = "198.51.100.24".to_string();
+        }
+        "runners-publish-folder" => start(ws, 0),
+        "runners-publish" => {
+            start(ws, 0);
+            give_folder(ws, name);
+        }
+        "runners-published" => {
+            start(ws, 0);
+            give_folder(ws, name);
+            press(ws, Act::Publish(PublishAct::Run));
+        }
+        "runners-publish-changed" => {
+            // published, and then a switch of a runner was changed (the first runner takes heavy runs from the team: it is
+            // turned off): the file in the folder is the old one
+            start(ws, 0);
+            give_folder(ws, name);
+            press(ws, Act::Publish(PublishAct::Run));
+            let id = runner(ws, "Build runner 1");
+            press(ws, Act::Runners(RunnersAct::Offload { runner: id, on: false }));
+        }
+        "runners-publish-failed" => {
+            // the folder of the drive was moved away: the settings are not written and the words say where
+            start(ws, 0);
+            ws.workspace.drive.folder = scratch().join("publish-moved-away").to_string_lossy().into_owned();
+            press(ws, Act::Publish(PublishAct::Run));
+        }
+        "runners-publish-limited" => {
+            // a member of the workspace: the button is there and off, and one line says why
+            start(ws, 0);
+            give_folder(ws, name);
+            ws.groups_ui.actor = ws.workspace.people.iter().find(|p| p.local_part == "clara").map(azworkspace_core::admin_model::Person::address);
         }
         other => return Err(format!("no scene named {other} in the Runners section")),
     }

@@ -762,3 +762,25 @@ Deleting an empty group on the phone's layout (Pixel 8, 412 x 915, flora). The o
 1. The old project with nobody in it: its buttons, with Delete among them
 2. Delete Old pilot: the group is empty, the warning that it cannot be brought back, Cancel and a red button
 
+## workspace_desktop_runner_publish
+
+Publishing the settings of the runners on a desktop window (1280 x 800, flora). A card on the Runners tab writes one signed file into the folder of the drive: the runners read what each may do and see from it. The folder is the one of the copy to the drive. Without a folder the card asks for it and has a button that opens the inputs. With a folder the button signs and writes, and the card says which version is published and whether the workspace changed since. A folder that is gone gives a reason in words. A member of the workspace sees the button dim, with the reason. The signing key stays in the key store of the computer.
+
+1. No folder yet: the card asks for it and offers the button that opens the inputs
+2. A folder is given: the card names it and the button is ready
+3. Published: the card says which version the runners read, and the button is Publish again
+4. A switch of a runner was changed after the publish: the card says the folder has an older version
+5. The folder is gone: nothing is written, nothing is signed, and the words say which folder
+6. A member of the workspace: the button is there and dim, and one line says why
+
+## workspace_phone_runner_publish
+
+Publishing the settings of the runners on the phone's layout (Pixel 8, 412 x 915, flora). A card on the Runners tab writes one signed file into the folder of the drive: the runners read what each may do and see from it. The folder is the one of the copy to the drive. Without a folder the card asks for it and has a button that opens the inputs. With a folder the button signs and writes, and the card says which version is published and whether the workspace changed since. A folder that is gone gives a reason in words. A member of the workspace sees the button dim, with the reason. The signing key stays in the key store of the computer.
+
+1. No folder yet: the card asks for it and offers the button that opens the inputs
+2. A folder is given: the card names it and the button is ready
+3. Published: the card says which version the runners read, and the button is Publish again
+4. A switch of a runner was changed after the publish: the card says the folder has an older version
+5. The folder is gone: nothing is written, nothing is signed, and the words say which folder
+6. A member of the workspace: the button is there and dim, and one line says why
+

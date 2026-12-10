@@ -2726,3 +2726,24 @@ azworkspace-groups-delete-lead = Die Gruppe ist leer. Willst du sie behalten und
 azworkspace-groups-delete-warning = Eine gelöschte Gruppe lässt sich nicht zurückholen.
 azworkspace-groups-delete-go = Gruppe löschen
 azworkspace-groups-deleted = { $name } wurde gelöscht.
+
+# ---- Einstellungen der Runner veröffentlichen (ws_publish.rs, ws_publish_ui.rs, runner_publish) ----
+azworkspace-publish-title = Einstellungen für deine Runner
+azworkspace-publish-lead = Deine Runner lesen aus einer signierten Datei im Ordner deines Laufwerks, was jeder darf und sieht. Die Datei enthält Namen, nie Geheimnisse.
+azworkspace-publish-folder = Ordner: { $folder }
+azworkspace-publish-no-folder = Dein Laufwerk hat noch keinen Ordner. Gib einen bei den Angaben zur Kopie ins Laufwerk an.
+azworkspace-publish-give-folder = Ordner angeben
+azworkspace-publish-go = Einstellungen veröffentlichen
+azworkspace-publish-again = Erneut veröffentlichen
+azworkspace-publish-state-never = Noch nichts veröffentlicht.
+azworkspace-publish-state-current = Veröffentlicht als Version { $rev }. Die Runner lesen diese Version.
+azworkspace-publish-state-changed = Seit Version { $rev } geändert. Veröffentliche erneut, damit die Runner es sehen.
+azworkspace-publish-key-note = Die Datei wird mit einem Schlüssel signiert, der im Schlüsselspeicher dieses Computers bleibt. Der öffentliche Schlüssel wird daneben geschrieben.
+azworkspace-publish-needs-folder = Gib zuerst den Ordner deines Laufwerks an.
+azworkspace-publish-done = { $count ->
+    [one] Version { $rev } für einen Runner veröffentlicht.
+   *[other] Version { $rev } für { $count } Runner veröffentlicht.
+}
+azworkspace-busy-publish = Die Einstellungen werden signiert und geschrieben
+azworkspace-runners-publish-failed = Die Einstellungen konnten nicht nach { $folder } geschrieben werden. Grund: { $why }.
+azworkspace-runners-publish-folder-missing = Der Ordner { $folder } ist nicht da.

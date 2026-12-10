@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 168] = [
+pub(crate) static SCENES: [&str; 174] = [
     "overview",
     "servers",
     "server-detail",
@@ -151,6 +151,12 @@ pub(crate) static SCENES: [&str; 168] = [
     "sheet-compute-on",
     "sheet-compute-understood",
     "sheet-add-runner",
+    "runners-publish-folder",
+    "runners-publish",
+    "runners-published",
+    "runners-publish-changed",
+    "runners-publish-failed",
+    "runners-publish-limited",
     "pages",
     "pages-empty",
     "pages-limited",
@@ -918,6 +924,7 @@ pub(crate) fn state_json(ws: &Ws) -> String {
     // the keys of "Get a server" are put in beside the others: one literal this long would pass the macro recursion limit
     crate::ws_e2e_vm::add_state(&mut state, ws);
     crate::ws_drive::add_state(&mut state, ws);
+    crate::ws_publish::add_state(&mut state, ws);
     crate::ws_monitor_scenes::add_state(&mut state, ws);
     state.to_string()
 }

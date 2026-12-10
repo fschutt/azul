@@ -75,6 +75,8 @@ mod ws_pages_ui;
 mod ws_people;
 mod ws_picker;
 mod ws_port25;
+mod ws_publish;
+mod ws_publish_ui;
 mod ws_runner_sheets;
 mod ws_runners;
 mod ws_runners_ui;

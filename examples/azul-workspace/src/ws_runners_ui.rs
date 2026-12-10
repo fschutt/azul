@@ -108,7 +108,7 @@ fn add_button(ws: &Ws, app: &RefAny) -> Dom {
 
 fn runners(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
-    let mut children = vec![controls(vec![add_button(ws, app)]), muted(&t("azworkspace-runners-intro"))];
+    let mut children = vec![controls(vec![add_button(ws, app)]), muted(&t("azworkspace-runners-intro")), crate::ws_publish_ui::card_of(ws, app)];
     let rows = ws.workspace.runner_rows();
     if rows.is_empty() {
         children.push(muted(&t("azworkspace-runners-empty")).with_id("workspace-runners-empty"));
