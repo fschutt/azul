@@ -205,6 +205,7 @@ mod args;
 mod audio;
 mod audio_probe;
 mod chat_link;
+mod code_blocks;
 mod direct;
 mod direct_call;
 mod identity;

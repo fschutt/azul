@@ -114,7 +114,7 @@ Phase `dial` (a direct call: no meetings service at any point, ARCHITECTURE.md "
        endpoint's full ticket), Back to the start screen, where the call comes in;
     3. in Ben's window: the gear, Settings > Meetings, "Direct call...", Ada's address in the
        Call field, Call;
-    4. Ada's window shows the incoming call with Ben's name and four safety words
+    4. Ada's window shows the incoming call with Ben's name and sixteen safety words
        (AZMEET_DIRECT_INCOMING <words> <name>); Ben's shows the same words while it rings
        (AZMEET_DIRECT_RINGING <words>); the words are the same on both sides;
     5. Ada presses Accept: both are in the call (AZMEET_DIRECT_CALL <words> <name>), each shows
@@ -201,6 +201,8 @@ SEALED = (
 # What the room view says of where the device stands (lib.rs `room_page`).
 MEMBER_STATUS = "End-to-end encrypted: only the members read it."
 KNOCK_STATUS = "Waiting for a member to let you in. Compare your safety code with theirs."
+# The safety words of a direct call between two AzMeet of this version: 16 words, 128 bits (azul-meet/src/direct.rs).
+WORDS_SHOWN = 16
 MEMBER_LINE = re.compile(
     r"^(?P<room>\S+) (?P<what>joined|left|knocking) (?P<name>.+) "
     r"(?P<code>\d{5} \d{5} \d{5} \d{5}|[0-9a-hjkmnp-tv-z]{4}(?: [0-9a-hjkmnp-tv-z]{4}){12})$"
@@ -1000,6 +1002,12 @@ def identity_of(app, deadline, procs):
     return device, source.strip(), code.strip()
 
 
+def code_shown(app, code):
+    """Whether `app` shows the safety code `code`: its window holds each group of it as a text of its own."""
+    texts = app.texts()
+    return all(group in texts for group in code.split())
+
+
 def member_events(app, room):
     """`app`'s `AZMEET_MEMBER` lines for `room`: (joined|left|knocking, name, safety code)."""
     found = []
@@ -1144,7 +1152,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     until("Ada's AZMEET_OPEN", lambda: room in ada.printed("AZMEET_OPEN"), deadline, procs)
     room_view(ada)
     until("Ada's room view showing her safety code",
-          lambda: who["ada"]["code"] in ada.texts() and MEMBER_STATUS in ada.texts(), deadline, procs)
+          lambda: code_shown(ada, who["ada"]["code"]) and MEMBER_STATUS in ada.texts(), deadline, procs)
     log("Ada made chat room %s (code %s); she is a member, her view shows her safety code" % (room, code))
 
     # 2. Ben opens the link.
@@ -1394,15 +1402,16 @@ def dial_phase(args, binary, logs, out, capped, procs):
                      lambda: (ada.printed("AZMEET_DIRECT_INCOMING") or [None])[-1], deadline, procs)
     ringing = until("Ben ringing (AZMEET_DIRECT_RINGING)",
                     lambda: (ben.printed("AZMEET_DIRECT_RINGING") or [None])[-1], deadline, procs)
-    ada_words = " ".join(incoming.split()[:4])
-    ben_words = " ".join(ringing.split()[:4])
-    log("Ada sees %r from %r; Ben sees %r" % (ada_words, incoming.split(" ", 4)[-1], ben_words))
-    if ada_words != ben_words or len(ada_words.split()) != 4:
+    ada_words = " ".join(incoming.split()[:WORDS_SHOWN])
+    ben_words = " ".join(ringing.split()[:WORDS_SHOWN])
+    log("Ada sees %r from %r; Ben sees %r" % (ada_words, incoming.split(" ", WORDS_SHOWN)[-1], ben_words))
+    if ada_words != ben_words or len(ada_words.split()) != WORDS_SHOWN:
         raise Failure("the safety words differ: Ada %r, Ben %r" % (ada_words, ben_words))
     if not incoming.endswith(" Ben"):
         raise Failure("Ada's prompt does not name Ben: %r" % incoming)
-    until("the words in Ada's window", lambda: any(ada_words in t for t in ada.texts()), deadline, procs)
-    until("the words in Ben's window", lambda: any(ben_words in t for t in ben.texts()), deadline, procs)
+    # The window parts the words between groups of four only: the words of a group are joined by no-break spaces.
+    until("the words in Ada's window", lambda: any(ada_words in t.replace("\u00a0", " ") for t in ada.texts()), deadline, procs)
+    until("the words in Ben's window", lambda: any(ben_words in t.replace("\u00a0", " ") for t in ben.texts()), deadline, procs)
     ada.screenshot(os.path.join(out, "azmeet-dial-ada-prompt.png"))
     ben.screenshot(os.path.join(out, "azmeet-dial-ben-ringing.png"))
 
@@ -1412,7 +1421,7 @@ def dial_phase(args, binary, logs, out, capped, procs):
     for app, other in ((ada, "Ben"), (ben, "Ada")):
         got = until("%s in the direct call (AZMEET_DIRECT_CALL)" % app.tag,
                     lambda app=app: (app.printed("AZMEET_DIRECT_CALL") or [None])[-1], deadline, procs)
-        if not got.endswith(" " + other) or " ".join(got.split()[:4]) != ada_words:
+        if not got.endswith(" " + other) or " ".join(got.split()[:WORDS_SHOWN]) != ada_words:
             raise Failure("%s's call line %r does not name %s with the words %r" % (app.tag, got, other, ada_words))
     see_each_other(ada, ben, args, deadline, procs)
     for app in apps:
