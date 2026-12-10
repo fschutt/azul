@@ -406,46 +406,41 @@ fn decaps_inner(alg: AlgId, secret: &[u8], ct: &[u8]) -> Result<Zeroizing<Vec<u8
 
 // ---- ML-KEM ---------------------------------------------------------------------------------
 
-/// The ML-KEM calls of one parameter set, on the `ml-kem` 0.2 line. The line is the one `azlin-keys`
-/// builds on: a workspace holds one `kem` crate, and 0.2.3 pins `kem =0.3.0-pre.0`. Moving both to
-/// 0.3 changes only this macro. A seed is the 64 bytes `d || z` of FIPS 203. Encapsulation takes
-/// its 32 message bytes from the caller's source, so a fixed stream gives a fixed ciphertext.
+/// The ML-KEM calls of one parameter set, on the `ml-kem` 0.3 line (the stable `kem` 0.3.0). A seed
+/// is the 64 bytes `d || z` of FIPS 203. Encapsulation takes its 32 message bytes from the caller's
+/// source, so a fixed stream gives a fixed ciphertext.
 macro_rules! mlkem_module {
     ($name:ident, $kem:ty) => {
         mod $name {
-            use ml_kem::kem::Decapsulate;
-            use ml_kem::{EncapsulateDeterministic, EncodedSizeUser, KemCore, B32};
+            use ml_kem::{Decapsulate, DecapsulationKey, EncapsulationKey, Key, KeyExport, Seed, B32};
             use zeroize::Zeroize;
 
             use crate::error::CryptoError;
 
-            type Ek = <$kem as KemCore>::EncapsulationKey;
+            type Ek = EncapsulationKey<$kem>;
 
-            fn halves(seed: &[u8]) -> Result<(B32, B32), CryptoError> {
-                let bad = || CryptoError::BadKey("mlkem-seed-length");
-                let (d, rest) = seed.split_first_chunk::<32>().ok_or_else(bad)?;
-                let (z, rest) = rest.split_first_chunk::<32>().ok_or_else(bad)?;
-                if !rest.is_empty() {
-                    return Err(bad());
-                }
-                Ok((B32::from(*d), B32::from(*z)))
+            /// The key of a seed of 64 bytes.
+            fn key_of_seed(seed: &[u8]) -> Result<DecapsulationKey<$kem>, CryptoError> {
+                let bytes = <&Seed>::try_from(seed).map_err(|_| CryptoError::BadKey("mlkem-seed-length"))?;
+                let mut copy = *bytes;
+                let key = DecapsulationKey::<$kem>::from_seed(copy);
+                copy.as_mut_slice().zeroize();
+                Ok(key)
             }
 
             /// The public key of a seed.
             pub(super) fn public_of_seed(seed: &[u8]) -> Result<Vec<u8>, CryptoError> {
-                let (mut d, mut z) = halves(seed)?;
-                let (_dk, ek) = <$kem as KemCore>::generate_deterministic(&d, &z);
-                d.as_mut_slice().zeroize();
-                z.as_mut_slice().zeroize();
-                Ok(ek.as_bytes().as_slice().to_vec())
+                let dk = key_of_seed(seed)?;
+                Ok(dk.encapsulation_key().to_bytes().as_slice().to_vec())
             }
 
             /// The key of these bytes when they are exactly its canonical encoding (FIPS 203
-            /// section 7.2: the type check and the modulus check).
+            /// section 7.2: the type check and the modulus check). The crate checks both; the
+            /// comparison stays as a second line that does not depend on a later release.
             fn parse_public(public: &[u8]) -> Result<Ek, CryptoError> {
-                let encoded = <&ml_kem::Encoded<Ek>>::try_from(public).map_err(|_| CryptoError::BadKey("mlkem-public-length"))?;
-                let key = Ek::from_bytes(encoded);
-                if key.as_bytes().as_slice() == public {
+                let encoded = <&Key<Ek>>::try_from(public).map_err(|_| CryptoError::BadKey("mlkem-public-length"))?;
+                let key = Ek::new(encoded).map_err(|_| CryptoError::BadKey("mlkem-public"))?;
+                if key.to_bytes().as_slice() == public {
                     Ok(key)
                 } else {
                     Err(CryptoError::BadKey("mlkem-public"))
@@ -460,9 +455,8 @@ macro_rules! mlkem_module {
             pub(super) fn encaps(public: &[u8], m: &[u8; 32]) -> Result<(Vec<u8>, Vec<u8>), CryptoError> {
                 let key = parse_public(public)?;
                 let mut message = B32::from(*m);
-                let outcome = key.encapsulate_deterministic(&message);
+                let (ct, mut shared) = key.encapsulate_deterministic(&message);
                 message.as_mut_slice().zeroize();
-                let (ct, mut shared) = outcome.map_err(|_| CryptoError::BadKey("mlkem-encaps"))?;
                 let out = (ct.as_slice().to_vec(), shared.as_slice().to_vec());
                 shared.as_mut_slice().zeroize();
                 Ok(out)
@@ -471,12 +465,8 @@ macro_rules! mlkem_module {
             /// The shared secret of `ct` under the key of `seed`. ML-KEM rejects implicitly: a
             /// damaged ciphertext of the right length gives a pseudorandom secret.
             pub(super) fn decaps(seed: &[u8], ct: &[u8]) -> Result<Vec<u8>, CryptoError> {
-                let (mut d, mut z) = halves(seed)?;
-                let (dk, _ek) = <$kem as KemCore>::generate_deterministic(&d, &z);
-                d.as_mut_slice().zeroize();
-                z.as_mut_slice().zeroize();
-                let ct = <&ml_kem::Ciphertext<$kem>>::try_from(ct).map_err(|_| CryptoError::Malformed("mlkem-ciphertext-length"))?;
-                let mut shared = dk.decapsulate(ct).map_err(|_| CryptoError::Malformed("mlkem-decaps"))?;
+                let dk = key_of_seed(seed)?;
+                let mut shared = dk.decapsulate_slice(ct).map_err(|_| CryptoError::Malformed("mlkem-ciphertext-length"))?;
                 let out = shared.as_slice().to_vec();
                 shared.as_mut_slice().zeroize();
                 Ok(out)

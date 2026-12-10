@@ -956,8 +956,8 @@ azlin-reports = "azul's own crate (workspace member): content reports, the count
 azlin-sim = "azul's own crate (workspace member): test-support: the seeded simulation harness that composes the engine's crates."
 
 # === ML-KEM for azlin-keys' optional feature pq (A1, approved 2026-11-14; the owner enables it after a review) ===
-ml-kem = "ML-KEM-768 (pure Rust, RustCrypto; not independently audited): azlin-keys feature pq (envelope algorithm 2), off by default until the owner has reviewed it."
-kem = "Key-encapsulation traits (0.3.0-pre.0, a pre-release) under ml-kem."
+ml-kem = "ML-KEM-768 and ML-KEM-1024 (pure Rust, RustCrypto; not independently audited): the KEM of azul-crypto suites 2 to 5, the hybrid TLS groups of rustls-rustcrypto-azul, and the mlkem768x25519 key exchange of russh."
+kem = "Key-encapsulation traits (0.3.0, stable) under ml-kem."
 sha3 = "SHA-3 and SHAKE under ml-kem's sampling and hashing."
 keccak = "The Keccak permutation under sha3."
 
@@ -976,7 +976,7 @@ sha1 = "SHA-1 (RustCrypto) in azul-crypto for the one protocol that fixes it, th
 frodo-kem = "FrodoKEM-1344-SHAKE (RustCrypto/KEMs): the third KEM of azul-crypto's hybrid suite 4."
 ml-dsa = "ML-DSA, FIPS 204 (RustCrypto, pure Rust): azul-crypto's post-quantum signature."
 slh-dsa = "SLH-DSA, FIPS 205 (RustCrypto, pure Rust): azul-crypto's hash-based post-quantum signature."
-module-lattice = "Module-lattice arithmetic that ml-dsa is built on."
+module-lattice = "Module-lattice arithmetic that ml-dsa and ml-kem are built on."
 shake = "SHAKE extendable-output functions under ml-dsa and slh-dsa."
 sponge-cursor = "Cursor over the output of a sponge, under shake."
 toml = "TOML reader and writer (0.9): azul-storage's policy file of a drive, .azlin/policy.toml."
