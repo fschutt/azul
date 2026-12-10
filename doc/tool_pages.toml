@@ -3,7 +3,7 @@
 # A tool page has the layout of an app page (`/apps/<slug>`): the title, two sentences, a download box for each
 # system, then Install, Use and Where it fits. The pages are not in the sitemap and carry `noindex`. A button of the
 # page of the product leads to them (doc/product_pages.toml, `[[page.button]]`), and the label of that button is
-# `Download <name>`, never a system. The tools with `menu = true` are also in the menus and the footer (see [menu]).
+# `Download <name>`, never a system. The tools with `menu = true` are also in the menus (see [menu]).
 #
 # `path` is the address. `product` is the product of the site map whose tab the page lights and whose color it
 # takes. `lights` names another page of the site map to light, when the tool belongs to a page of the suite.
@@ -18,8 +18,8 @@
 # has no such text yet: its commands are the ones the page of its product shows. The pages say nothing about
 # dates and nothing about what is planned.
 
-# THE MENUS. A tool with `menu = true` is linked in the group `title` of every flyover, of the drawer and of the
-# footer. A product has at most one such tool.
+# THE MENUS. A tool with `menu = true` is linked in the group `title` of every flyover and of the drawer. A product
+# has at most one such tool.
 [menu]
 title = "Server tools"
 

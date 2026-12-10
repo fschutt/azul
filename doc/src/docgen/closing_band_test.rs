@@ -160,12 +160,11 @@ fn the_links_of_the_server_tools_stand_under_the_buttons_as_plain_links() {
 }
 
 #[test]
-fn the_links_of_the_band_are_the_links_of_the_footer_and_the_three_server_tools() {
+fn the_links_of_the_band_are_the_three_server_tools() {
     let tools = tools().expect("the data has server tools");
     let group = crate::docgen::tool_pages::server_tools();
     assert_eq!(tools.title, group.title);
     assert_eq!(tools.list_html, crate::docgen::tool_pages::links_html(&group));
-    assert!(crate::docgen::tool_pages::footer_html().contains(&tools.list_html), "the footer has the same list");
     let hrefs: Vec<&str> = group.links.iter().map(|l| l.href.as_str()).collect();
     assert_eq!(hrefs, ["/storage/ctl", "/ci/ctl", "/pages/proxy"]);
     let names: Vec<&str> = group.links.iter().map(|l| l.name.as_str()).collect();

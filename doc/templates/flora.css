@@ -1214,14 +1214,15 @@ html:not(.has-nav-js) .nav-item:hover > .fl-fly { transition-delay: 0.08s; }
     color: var(--fl-band-ink);
 }
 
-/* The figure, tiled. ONE rule for BOTH bands - the marketing hero (`/`, /ws,
-   /os) and the docs landing (`.ui-hero`) are the same piece of paper, and
+/* The figure, tiled. ONE rule for BOTH bands and for the footer, which wears the pattern of the band of its page - the marketing hero
+   (`/`, /ws, /os) and the docs landing (`.ui-hero`) are the same piece of paper, and
    while they each carried their own copy this one drifted: 22px tiles turned
    45 degrees against 62px upright ones. The tile carries the motif upright
    and already contains the half-drop, so the layer is a plain axis-aligned
    repeat over the band - no rotation, nothing oversized to hide a corner. */
 .hero::before,
-.ui-hero::before {
+.ui-hero::before,
+.docs-footer::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -3116,44 +3117,29 @@ body.nav-open { overflow: hidden; }
    only the docs pages load azul-docs.css. A shared component's styles
    belong in the stylesheet every page already has. ---- */
 .docs-footer {
-    border-top: 1px solid var(--fl-bd);
-    background-color: var(--fl-desk);
-    background-image: var(--fl-grain);
+    position: relative;
+    overflow: hidden;
+    border-top: 1px solid rgba(0, 0, 0, 0.5);
+    background: var(--fl-band);
     padding: 44px 0;
     font-family: var(--font-serif);
     font-size: 16px;
-    color: var(--fl-soft1);
+    color: var(--fl-band-soft);
 }
+/* The pattern is the one of the top band (`.hero::before`, above): the footer and the top band are one family. The words stay above it. */
+.docs-footer .container { position: relative; z-index: 1; }
 .docs-footer p { margin: 0; }
 /* Underlined, everywhere. The one link down here is an abbreviation the
-   reader is meant to follow; brass alone did not read as a link. */
+   reader is meant to follow; brass alone did not read as a link. The light
+   link of the band. */
 .docs-footer a,
-.docs-footer a:visited { color: var(--color-accent); text-decoration: underline; }
-.docs-footer a:hover { text-decoration-color: var(--color-accent); }
-/* The server tools: a small title and the three links in one row, above the line of the project. The row
-   wraps on a narrow screen. */
-.docs-footer-tools {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 18px;
-    margin: 0 0 14px;
+.docs-footer a:visited {
+    color: #DCCFA4;
+    text-decoration: underline;
+    text-decoration-color: rgba(220, 207, 164, 0.5);
+    text-underline-offset: 0.18em;
 }
-.docs-footer-label {
-    font-family: var(--font-caps);
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-}
-.docs-footer-tools ul {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 18px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-}
+.docs-footer a:hover { color: #F2ECD6; }
 
 
 /* ---- THE COPY BUTTON --------------------------------------------------
@@ -4409,7 +4395,8 @@ html[data-tile="app-videocut"] { --fl-tile: url("/ui/patterns/app-videocut.svg")
 html[data-tile="app-widgets"] { --fl-tile: url("/ui/patterns/app-widgets.svg"); }
 html[data-tile="app-workspace"] { --fl-tile: url("/ui/patterns/app-workspace.svg"); }
 
-html[data-tile] .hero::before {
+html[data-tile] .hero::before,
+html[data-tile] .docs-footer::before {
     background-color: transparent;
     -webkit-mask-image: none;
             mask-image: none;
@@ -4420,11 +4407,13 @@ html[data-tile] .hero::before {
 }
 /* The band of Pages is black and stays black. Its Rauten are the same black, a very little lighter: grey, not gold, and so
    faint that the eye finds them at the second look (owner, 2026-12-10). */
-html[data-tile="rauten"] .hero::before {
+html[data-tile="rauten"] .hero::before,
+html[data-tile="rauten"] .docs-footer::before {
     filter: grayscale(1);
     opacity: 0.22;
 }
-.ui-hero::before {
+.ui-hero::before,
+html:has(.ui-hero) .docs-footer::before {
     background-color: transparent;
     -webkit-mask-image: none;
             mask-image: none;

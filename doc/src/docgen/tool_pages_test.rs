@@ -491,27 +491,29 @@ fn the_group_does_not_add_a_tab_and_the_tabs_keep_the_short_labels() {
 }
 
 #[test]
-fn the_footer_links_the_three_tools_once_and_the_pages_carry_it() {
+fn the_footer_has_no_block_of_tools_and_wears_the_pattern_of_the_top_band_from_the_same_rules() {
     let footer = crate::docgen::azlin_footer();
-    assert_eq!(footer.matches("<nav class=\"docs-footer-tools\" aria-label=\"Server tools\">").count(), 1);
-    assert!(footer.contains("<span class=\"docs-footer-label\" aria-hidden=\"true\">Server tools</span>"));
-    for (href, name) in SERVER_TOOL_PATHS.iter().zip(SERVER_TOOL_NAMES) {
-        assert_eq!(footer.matches(&format!("<li><a href=\"{href}\">{name}</a></li>")).count(), 1, "{href}");
-    }
-    assert!(!footer.contains("/apps/drive/server"), "azdrive is not one of the three");
+    assert!(!footer.contains("docs-footer-tools") && !footer.contains("Server tools"));
+    assert!(!footer.contains("<ul") && !footer.contains("<nav"));
     assert!(footer.contains("A.M.D.G."), "the line of the project stays");
-    assert!(footer.find("docs-footer-tools").unwrap() < footer.find("A.M.D.G.").unwrap());
-    // a footer is a footer on every kind of page: a product page, an app page, a tool page
-    assert!(written("/ci/ctl").contains("<nav class=\"docs-footer-tools\""));
+    // a footer is a footer on every kind of page: a product page and a tool page
+    assert!(!written("/ci/ctl").contains("docs-footer-tools"));
     for (name, html) in product_page::pages(&SiteMap::embedded()) {
-        assert!(html.contains("<nav class=\"docs-footer-tools\""), "{name}");
+        assert!(html.contains("<footer role=\"contentinfo\" class=\"docs-footer\">"), "{name}");
+        assert!(!html.contains("docs-footer-tools"), "{name}");
     }
-    // the same list any band of links can use (the bottom band of the front page)
-    let list = links_html(&server_tools());
-    assert_eq!(list.matches("<li>").count(), 3);
-    assert!(footer.contains(&list));
+    // the pattern is the pattern of the top band: the footer joins the rules of the band, it has no copy of its own
     let css = include_str!("../../templates/flora.css");
-    assert!(css.contains(".docs-footer-tools {") && css.contains(".docs-footer-label {"));
+    assert!(css.contains(".hero::before,\n.ui-hero::before,\n.docs-footer::before {"), "the figure layer");
+    assert!(css.contains("html[data-tile] .hero::before,\nhtml[data-tile] .docs-footer::before {"), "the tile layer");
+    assert!(css.contains("html[data-tile=\"rauten\"] .hero::before,\nhtml[data-tile=\"rauten\"] .docs-footer::before {"));
+    assert!(css.contains(".ui-hero::before,\nhtml:has(.ui-hero) .docs-footer::before {"));
+    assert_eq!(css.matches(".docs-footer::before").count(), 4, "the footer is named in the four rules of the band, in no rule of its own");
+    assert!(!css.contains(".docs-footer-tools"), "the old block has no rule left");
+    // the same ground colour as the band
+    let footer_rule = &css[css.find("\n.docs-footer {").unwrap()..];
+    let footer_rule = &footer_rule[..footer_rule.find('}').unwrap()];
+    assert!(footer_rule.contains("background: var(--fl-band);"), "{footer_rule}");
 }
 
 #[test]

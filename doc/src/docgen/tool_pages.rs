@@ -4,8 +4,8 @@
 //! `Download` button, a box for each system, then Install, Use and Where it fits. The data is
 //! `doc/tool_pages.toml`. The pages are not in the sitemap and they carry `noindex`. The page of the
 //! product has a button that leads here (`[[page.button]]` in `doc/product_pages.toml`, labelled
-//! `Download <name>`). The tools with `menu = true` are also the group "Server tools" of the flyovers,
-//! the drawer and the footer.
+//! `Download <name>`). The tools with `menu = true` are also the group "Server tools" of the flyovers
+//! and the drawer.
 //!
 //! The boxes show the real files. The address of a file comes from one function,
 //! [`downloads::release_asset_url`], so the day the downloads go through another host, one place changes.
@@ -109,8 +109,8 @@ pub struct Tool {
     pub usage: String,
     /// Markdown: where the tool fits, with a link to the page of its product.
     pub fits: String,
-    /// True for a server tool the menus link: the group "Server tools" of the flyovers, the drawer and
-    /// the footer. One tool for each product.
+    /// True for a server tool the menus link: the group "Server tools" of the flyovers and the drawer.
+    /// One tool for each product.
     #[serde(default)]
     pub menu: bool,
 }
@@ -119,7 +119,7 @@ pub struct Tool {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MenuWords {
-    /// The title of the group, in the flyovers, the drawer and the footer.
+    /// The title of the group, in the flyovers and the drawer.
     pub title: String,
 }
 
@@ -153,7 +153,7 @@ pub fn server_tools() -> ServerTools {
     }
 }
 
-/// The links of the group as a list inside `<ul>` tags, for the footer and for any band of links.
+/// The links of the group as a list inside `<ul>` tags, for any band of links.
 pub fn links_html(tools: &ServerTools) -> String {
     let items: String = tools
         .links
@@ -161,20 +161,6 @@ pub fn links_html(tools: &ServerTools) -> String {
         .map(|l| format!("<li><a href=\"{}\">{}</a></li>\n", esc(&l.href), esc(&l.name)))
         .collect();
     format!("<ul>\n{items}</ul>")
-}
-
-/// The footer line of the server tools: the title and a link for each tool. Empty when no tool has a
-/// menu entry.
-pub fn footer_html() -> String {
-    let tools = server_tools();
-    if tools.links.is_empty() {
-        return String::new();
-    }
-    format!(
-        "<nav class=\"docs-footer-tools\" aria-label=\"{title}\">\n<span class=\"docs-footer-label\" aria-hidden=\"true\">{title}</span>\n{links}\n</nav>\n",
-        title = esc(&tools.title),
-        links = links_html(&tools),
-    )
 }
 
 /// The tools of the data file (in live mode, the file of the checkout). A test keeps it valid.
