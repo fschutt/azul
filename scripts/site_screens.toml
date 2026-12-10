@@ -1801,15 +1801,48 @@ steps = [
 ]
 
 # ---------------------------------------------------------------------------------------------------
+# The forge views: the Actions page of a repository (the runs, the jobs of a run, the log of a job) that AzCode shows in its Repository
+# page. AzDrive has no page of runs. The preview window of the views shows them on a made-up GitHub, with no network and no account, and
+# with a fixed time, so a picture taken today equals one taken later. It is no app of the site: no page of /apps shows it
+# (`platforms = []`), and its scenes are the source of the picture of /ci under "Runs, jobs and logs in AzCode".
+[[app]]
+package = "azul-forge-ui"
+bin = "forge-preview"
+features = ["preview"]
+slug = "forge"
+name = "Forge views"
+platforms = []
+sample = false
+
+[[app.hero_scene]]
+platform = "desktop"
+name = "Actions"
+key = "actions"
+args = ["--screen", "actions"]
+steps = [
+  { op = "wait", ms = 500 },
+]
+
+[[app.hero_scene]]
+platform = "mobile"
+name = "Actions"
+key = "actions"
+args = ["--screen", "actions"]
+steps = [
+  { op = "wait", ms = 500 },
+]
+
+# ---------------------------------------------------------------------------------------------------
 # The hero pictures: one for each product of the site. Each is composed from a desktop picture and a phone picture of a real app, and
 # stands in the top band of the page of the product. `scripts/site_screens.py heroes` makes them from the pictures of the run, and they
 # land in site-screens/heroes/. The canvas is the size in pixels of the file. The page shows it at half that size, so it stays sharp on a
 # dense display. `desktop` and `phone` are a scene (`<slug>:<key>`) or, as `desktop_file` and `phone_file`, a file of the repository.
-# `alt` is one sentence that says what the picture shows.
+# `alt` is one sentence that says what the picture shows. A product has one hero without a `name`. A picture besides it, for a block
+# further down the page, has a `name` that starts with the product and a dash: its file is `<name>.webp`.
 [heroes]
 width = 1200
 height = 760
-# the bytes of one picture, and of the six together
+# the bytes of one picture, and of all of them together
 max_bytes = 70000
 total_bytes = 600000
 
@@ -1848,3 +1881,11 @@ product = "pages"
 desktop = "workspace:pages"
 phone = "workspace:pages"
 alt = "AzWorkspace on a desktop and on a phone: the pages of a company, each with how it is served and its live version."
+
+# The picture of the block "Runs, jobs and logs in AzCode" of /ci: the runs of a repository, the jobs of the latest run and the log of a job.
+[[hero]]
+product = "ci"
+name = "ci-runs"
+desktop = "forge:actions"
+phone = "forge:actions"
+alt = "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job."
