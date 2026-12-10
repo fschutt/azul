@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash32, Hash32, IdError};
+use azul_crypto::hash::blake3_256;
+use azul_crypto::kdf::blake3_derive_key;
 
 mod common;
 use common::to_hex;
@@ -25,16 +27,16 @@ fn framed(parts: &[&[u8]]) -> Vec<u8> {
 fn hash32_is_domain_separated_and_displays_lowercase_hex() {
     let parts: [&[u8]; 2] = [b"hello", b"world"];
 
-    // The layout, re-derived with the one-shot `blake3::derive_key`: the domain is the context, the
-    // input is the length-framed parts.
-    let expected = blake3::derive_key("azlin-test-v1", &framed(&parts));
+    // The layout, re-derived with the one-shot `blake3_derive_key` of azul-crypto: the domain is
+    // the context, the input is the length-framed parts.
+    let expected = *blake3_derive_key("azlin-test-v1", &framed(&parts));
     assert_eq!(
         hash32("azlin-test-v1", &parts),
         Hash32::from_bytes(expected)
     );
     assert_eq!(
         hash32("azlin-test-v1", &[]),
-        Hash32::from_bytes(blake3::derive_key("azlin-test-v1", b""))
+        Hash32::from_bytes(*blake3_derive_key("azlin-test-v1", b""))
     );
 
     // Deterministic, and a domain is a different function.
@@ -63,7 +65,7 @@ fn hash32_is_domain_separated_and_displays_lowercase_hex() {
     // And it is not the plain BLAKE3 of the framed parts.
     assert_ne!(
         hash32("azlin-test-v1", &parts).as_bytes(),
-        blake3::hash(&framed(&parts)).as_bytes()
+        &blake3_256(&framed(&parts))
     );
 
     // The length frame: the same bytes cut into other parts are another input.

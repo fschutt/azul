@@ -9,7 +9,7 @@
 
 use azul_srcgate::Allow;
 
-pub static ALLOWED: [Allow; 165] = [
+pub static ALLOWED: [Allow; 160] = [
     Allow::file("examples/azul-crypto/", "CRYPTO-G1: the crate that wraps the primitives"),
     Allow::exactly("doc/Cargo.toml", "dep:sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("doc/src/reftest/autodoc.rs", "sha2", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
@@ -85,11 +85,6 @@ pub static ALLOWED: [Allow; 165] = [
     Allow::exactly("examples/azlin-regbase/Cargo.toml", "dep:blake3", 1, "CRYPTO-40: registry vocabulary and key columns; move to the hash and sign roles"),
     Allow::exactly("examples/azlin-regbase/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-40: registry vocabulary and key columns; move to the hash and sign roles"),
     Allow::exactly("examples/azlin-regbase/src/ids.rs", "blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-seams/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-seams/Cargo.toml", "dep:ed25519_dalek", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-seams/src/hash.rs", "blake3", 2, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-seams/src/verify.rs", "blake3", 3, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
-    Allow::exactly("examples/azlin-seams/src/verify.rs", "ed25519_dalek", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-sync/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-teamlog/Cargo.toml", "dep:blake3", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
     Allow::exactly("examples/azlin-teamlog/Cargo.toml", "dep:chacha20poly1305", 1, "CRYPTO-37: hash and key-derivation uses; move to hash(role, data) and kdf, SHA-384 for public ids"),
