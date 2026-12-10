@@ -25,7 +25,7 @@ use azul_forge::{
     connect::{Connector, DoorMaker, Outcome, Reach},
     error::ForgeError,
     mapping::{choose_for_repo, Choice},
-    model::ItemKind,
+    model::{ForgeKind, ItemKind},
     provider::{ItemFilter, Provider, RepoPath, StateFilter},
     remote_url::RemoteRef,
 };
@@ -407,6 +407,11 @@ pub struct Place {
     pub compose: Option<Composer>,
     /// What the connection of the last answer allows: whether the list's button opens a form.
     pub offers: Offers,
+    /// The folder of this repository is on this computer, so a pull request can be checked out.
+    /// The app says so with [`Place::set_local`].
+    pub local: bool,
+    /// The kind of host that answered last; `None` before the first answer.
+    pub forge: Option<ForgeKind>,
     pub items: ItemsView,
     pub page: PageView,
     pub actions: ActionsView,
@@ -487,6 +492,8 @@ impl Place {
             name: String::new(),
             compose: None,
             offers: Offers::default(),
+            local: false,
+            forge: None,
             items: ItemsView {
                 source: source.clone(),
                 kind: ItemKind::Issue,
@@ -625,6 +632,13 @@ impl Place {
         }))
     }
 
+    /// Says whether the folder of this repository is on this computer. Then the page of a pull
+    /// request has a Check out button, and a click on it is an `outward` step for the app.
+    pub fn set_local(&mut self, local: bool) {
+        self.local = local;
+        self.page.offers.checkout = local;
+    }
+
     /// Asks again for what the screen shows. The old content stays until the answer comes.
     pub fn reload(&mut self, env: &ForgeEnv, now_ms: i64) -> Step {
         match self.screen {
@@ -690,6 +704,17 @@ impl Place {
             Action::ToggleGroup(group) => {
                 self.actions.toggle(*group);
                 return Step::draw();
+            }
+            Action::Checkout(number) => {
+                // The app does it, in the folder: the place only says which pull request.
+                let asked = matches!(self.screen, Screen::Pull(open) if open == *number);
+                if !self.local || !asked {
+                    return Step::default();
+                }
+                return Step {
+                    outward: Some(Action::Checkout(*number)),
+                    ..Step::default()
+                };
             }
             Action::NewItem => {
                 let kind = match self.screen {
@@ -980,6 +1005,7 @@ impl Place {
                 }
                 if let Some(reach) = self.link.as_mut() {
                     self.offers = Offers::of(reach.forge, &self.source, reach.provider.writer().is_some());
+                    self.forge = Some(reach.forge);
                 }
                 self.apply(loaded);
             }
@@ -1027,11 +1053,13 @@ impl Place {
                 // The fields are built again empty; what was typed goes back into them.
                 view.draft = self.comment.clone();
                 view.name = self.name.clone();
+                view.offers.checkout = self.local;
                 self.page = view;
             }
-            Loaded::Wrote(view) => {
+            Loaded::Wrote(mut view) => {
                 self.comment = view.draft.clone();
                 self.name = view.name.clone();
+                view.offers.checkout = self.local;
                 self.page = view;
             }
             Loaded::Actions(mut view) | Loaded::Ran(mut view) => {
@@ -1052,6 +1080,7 @@ impl Place {
                     ItemKind::Change => Screen::Pull(created.number),
                 };
                 self.page = created.page;
+                self.page.offers.checkout = self.local;
             }
             Loaded::Refused(error) => {
                 if let Some(form) = self.compose.as_mut() {

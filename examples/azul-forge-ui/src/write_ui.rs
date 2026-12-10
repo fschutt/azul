@@ -97,6 +97,9 @@ pub struct Offers {
     pub rerun_failed: bool,
     /// Stop a run that has not ended.
     pub cancel: bool,
+    /// The pull request can be checked out into the folder of the repository on this computer. It
+    /// needs no sign-in and no host flag: the place sets it from what the app says about its folder.
+    pub checkout: bool,
 }
 
 impl Offers {
@@ -125,6 +128,7 @@ impl Offers {
             create_change: caps.offers(Capability::ChangesCreate),
             rerun_failed: caps.offers(Capability::RunsRerun),
             cancel: caps.offers(Capability::RunsCancel),
+            checkout: false,
         }
     }
 
@@ -138,6 +142,7 @@ impl Offers {
             || self.request_changes
             || self.merge
             || self.squash
+            || self.checkout
     }
 
     /// Whether any control of a run shows.
@@ -432,6 +437,9 @@ pub fn write_dom(view: &PageView, bound: &Bound) -> Option<Dom> {
             buttons.push(button("azforge-write-reopen", ButtonType::Default, Action::Write(WriteOp::Reopen), bound));
         }
         _ => {}
+    }
+    if offers.checkout && item.change.is_some() {
+        buttons.push(button("azforge-write-checkout", ButtonType::Default, Action::Checkout(item.number), bound));
     }
     if !buttons.is_empty() {
         rows.push(pieces::flex_row("align-items: center; flex-wrap: wrap;", buttons));

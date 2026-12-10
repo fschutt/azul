@@ -390,3 +390,10 @@ fn which_operations_take_the_typed_name() {
         assert!(!op.is_named(), "{op:?}");
     }
 }
+
+#[test]
+fn the_checkout_needs_no_sign_in_and_no_host_flag() {
+    let only = Offers { checkout: true, ..Offers::default() };
+    assert!(only.any());
+    assert!(!Offers::of(ForgeKind::Github, &live(), true).checkout, "the place sets it from its folder");
+}

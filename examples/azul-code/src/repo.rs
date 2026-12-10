@@ -462,6 +462,9 @@ fn outward(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, action: For
         ForgeAction::OpenRelease(tag) => open_web(st, &origin::web_url(&host, &path, Web::Release(&tag))),
         ForgeAction::OpenReleases => open_web(st, &origin::web_url(&host, &path, Web::Releases)),
         ForgeAction::NewItem => open_web(st, &origin::web_url(&host, &path, Web::NewIssue)),
+        // The editor does not say its folder is a place to check out into (see `Place::set_local`), so
+        // the button is not there and this does not arrive.
+        ForgeAction::Checkout(_) => false,
         // A key press in a field of the accounts pages goes to them straight (see `act`).
         ForgeAction::Typed(..) => false,
         // The account steps: sign in, add, sign out, the Git page, the migration.
