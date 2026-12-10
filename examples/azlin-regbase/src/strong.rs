@@ -70,12 +70,13 @@ pub fn strong_columns_len(suite: SuiteId) -> Result<usize, BoundError> {
 ///
 /// Caller: the columns of azlin-registry (the limit of the `kem_pub` and `sig_pub` blobs), the tests.
 pub fn strong_columns_len_max() -> usize {
-    suites()
-        .iter()
-        .filter(|suite| !suite.root_only)
-        .filter_map(|suite| strong_columns_len(suite.id).ok())
-        .max()
-        .unwrap_or(0)
+    let mut longest = 0;
+    for suite in suites().iter().filter(|suite| !suite.root_only) {
+        if let Ok(len) = strong_columns_len(suite.id) {
+            longest = longest.max(len);
+        }
+    }
+    longest
 }
 
 /// The `kem_pub` and `sig_pub` columns of a member or a device, with the suite they are of. Public
