@@ -111,11 +111,9 @@ fn c10_crate_hygiene() {
     assert!(!root().join("build.rs").exists());
 
     // The optional ones are the features' business.
-    for optional in ["getrandom"] {
-        let value =
-            section_value(&manifest, "[dependencies]", optional).expect("a dependency line");
-        assert!(value.contains("optional = true"), "{optional} is optional");
-    }
+    let optional = "getrandom";
+    let value = section_value(&manifest, "[dependencies]", optional).expect("a dependency line");
+    assert!(value.contains("optional = true"), "{optional} is optional");
 
     // The features of the brief; `pq` is NOT a default feature (ARCH29 9.13 decision 3, DRIFT
     // X-DELTA-W1SCAF-4: ml-kem stays behind a feature the owner turns on after reviewing it).
