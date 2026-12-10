@@ -853,7 +853,7 @@ fn pas_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => format!("azul_string_from({})", pas_str(s)),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { variant, .. } => format!("az{variant}"),
+        Arg::Enum { ty, variant } => format!("TAz{ty}_{variant}"),
     }
 }
 

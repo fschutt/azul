@@ -39,7 +39,7 @@ fn java_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => dq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("{ty}.{variant}"),
+        Arg::Enum { ty, variant } => format!("{ty}.{variant}.value"),
     }
 }
 
@@ -126,7 +126,7 @@ fn kt_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => format!("\"{}\"", esc(s).replace('$', "\\$")),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("{ty}.{variant}"),
+        Arg::Enum { ty, variant } => format!("{ty}.{variant}.value"),
     }
 }
 
@@ -223,7 +223,7 @@ fn scala_arg(a: &Arg) -> String {
     match a {
         Arg::Str(s) => dq(s),
         Arg::Int(n) => n.to_string(),
-        Arg::Enum { ty, variant } => format!("{ty}.{variant}"),
+        Arg::Enum { ty, variant } => format!("{ty}.{variant}.value"),
     }
 }
 

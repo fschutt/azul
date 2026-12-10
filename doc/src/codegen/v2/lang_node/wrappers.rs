@@ -1837,7 +1837,7 @@ fn emit_node_option_result_body(b: &mut CodeBuilder, info: &NodeOptResultInfo, i
         b.line(&format!("if ({} !== 0) {{", tag_path));
         b.indent();
         b.line(&format!(
-            "const _errMsg = '{} unwrap on Err: ' + JSON.stringify(_ret.Err.payload);",
+            "const _errMsg = '{} unwrap on Err: ' + JSON.stringify(_ret.Err.payload, (_k, _v) => typeof _v === 'bigint' ? _v.toString() : _v);",
             info.outer_name
         ));
         if !outer_delete.is_empty() {

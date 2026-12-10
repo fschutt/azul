@@ -65,7 +65,7 @@ fn py_steps(c: &mut Code, steps: &[Stmt]) {
     }
 }
 
-/// Python: a failed call raises `ValueError`.
+/// Python: a failed call raises `SyncErrorException`, named after its error type.
 pub fn python(_api: &Api, case: &Case) -> String {
     let mut c = Code::new("    ");
     c.line("from azul import *");
@@ -74,7 +74,7 @@ pub fn python(_api: &Api, case: &Case) -> String {
     c.indent();
     py_steps(&mut c, &case.steps);
     c.dedent();
-    c.line("except ValueError as err:");
+    c.line("except SyncErrorException as err:");
     c.indent();
     c.line("print(\"sync error:\", err)");
     c.finish()

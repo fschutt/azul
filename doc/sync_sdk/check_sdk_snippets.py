@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location(
@@ -646,6 +647,10 @@ def main():
         except subprocess.TimeoutExpired as e:
             log(f"[sdk-snippets] {lang}: FAILED, timeout after {e.timeout}s")
             board.append((lang, "FAILED", f"timeout after {e.timeout}s"))
+            failed.append(lang)
+        except Exception:  # a fault of the checker itself must not hide the other languages
+            log(f"[sdk-snippets] {lang}: FAILED, the checker broke:\n{traceback.format_exc()}")
+            board.append((lang, "FAILED", "the checker broke"))
             failed.append(lang)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
