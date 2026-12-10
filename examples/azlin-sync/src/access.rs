@@ -40,8 +40,7 @@ pub trait SpaceAccess {
     /// one. A device that has one signs its records with a signature set of suite 3 and with nothing
     /// else, so the registry holds a record to the strongest suite of its author's key. `None` for a
     /// device with an Ed25519 key only, and for glue that does not know bundles.
-    fn author_strong_key(&self, device: DeviceId) -> Option<Vec<u8>> {
-        let _ = device;
+    fn author_strong_key(&self, _device: DeviceId) -> Option<Vec<u8>> {
         None
     }
 }

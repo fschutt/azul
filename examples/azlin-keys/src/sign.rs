@@ -330,10 +330,9 @@ pub trait DeviceDirectory {
     /// bundles. The errors are those of `verify_key`.
     fn strong_key(
         &self,
-        device: &DeviceId,
-        at: VerifyAt,
+        _device: &DeviceId,
+        _at: VerifyAt,
     ) -> Result<Option<Vec<u8>>, DirectoryError> {
-        let _ = (device, at);
         Ok(None)
     }
 }
