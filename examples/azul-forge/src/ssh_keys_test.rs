@@ -36,7 +36,7 @@ fn gitlab() -> (GitlabProvider, Arc<ScriptedApi>) {
 #[test]
 fn a_public_key_of_a_known_kind_is_let_through_trimmed() {
     assert_eq!(check_public_key(&format!("  {ED25519}\n")).expect("key"), ED25519);
-    assert!(check_public_key("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC+/x= me@host").is_ok());
+    assert!(check_public_key("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC+/x0= me@host").is_ok());
 }
 
 #[test]
@@ -58,6 +58,8 @@ fn several_lines_unknown_types_and_odd_bodies_are_refused() {
     assert!(check_public_key("ssh-dss AAAA").is_err());
     assert!(check_public_key("ssh-ed25519").is_err());
     assert!(check_public_key("ssh-ed25519 not base64!!").is_err());
+    assert!(check_public_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq=x").is_err(), "padding only at the end");
+    assert!(check_public_key("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqq").is_err(), "not a multiple of four");
     assert!(check_public_key("").is_err());
     assert!(check_public_key(&format!("ssh-rsa {}", "A".repeat(MAX_PUBLIC_KEY))).is_err());
 }

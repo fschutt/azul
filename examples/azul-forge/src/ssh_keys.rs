@@ -60,7 +60,10 @@ pub fn check_public_key(raw: &str) -> Result<String, ForgeError> {
     if !KEY_TYPES.contains(&kind) {
         return Err(ForgeError::Limit(String::from("this is not a kind of public key a forge accepts")));
     }
-    if body.is_empty() || !body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
+    let padding = body.bytes().rev().take_while(|b| *b == b'=').count();
+    let payload = &body[..body.len() - padding.min(body.len())];
+    let base64 = payload.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'));
+    if body.len() < 16 || body.len() & 3 != 0 || padding > 2 || !base64 {
         return Err(ForgeError::Limit(String::from("the key text is not a public key")));
     }
     Ok(key.to_string())

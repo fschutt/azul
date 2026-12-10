@@ -815,11 +815,6 @@ impl GitlabProvider {
         (&mut self.session, &mut self.notes)
     }
 
-    /// The name the account is known by.
-    pub(crate) fn host(&self) -> &str {
-        &self.host
-    }
-
     /// `projects/<owner%2Fname>`: the project path is one segment, the slashes encoded.
     pub(crate) fn base(repo: &RepoPath) -> String {
         format!(
