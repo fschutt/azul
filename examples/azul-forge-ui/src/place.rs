@@ -43,6 +43,7 @@ use crate::{
     page::{load_page, PageRequest, PageView},
     strip::Source,
     tabs::RepoTab,
+    write_ui::{write_then_load, Offers, WriteOp, WriteRequest},
 };
 
 /// What the app owns so that a job can open a repository: the account index, the grants, the doors.
@@ -103,6 +104,8 @@ enum Request {
     MoreItems(ItemsRequest),
     Page(PageRequest),
     Actions(ActionsRequest),
+    /// A change to an item, then the page again.
+    Write(WriteRequest),
 }
 
 /// What a job found.
@@ -116,6 +119,8 @@ enum Loaded {
     MoreItems(ItemsView),
     Page(PageView),
     Actions(ActionsView),
+    /// The page after a write: its error says what the host refused.
+    Wrote(PageView),
 }
 
 /// Work for a thread: connect, ask, give the connection back. Made by [`Place::act`].
@@ -190,6 +195,15 @@ fn fetch(provider: &mut dyn Provider, request: &Request) -> Loaded {
         Request::MoreItems(r) => Loaded::MoreItems(load_items(provider, r)),
         Request::Page(r) => Loaded::Page(load_page(provider, r)),
         Request::Actions(r) => Loaded::Actions(load_actions(provider, r)),
+        Request::Write(r) => Loaded::Wrote(write_then_load(provider, r)),
+    }
+}
+
+/// Says which controls a page offers: what the host's flags allow, for the sign-in the page was
+/// read with.
+fn stamp_offers(loaded: &mut Loaded, reach: &mut Reach) {
+    if let Loaded::Page(view) | Loaded::Wrote(view) = loaded {
+        view.offers = Offers::of(reach.forge, &view.source, reach.provider.writer().is_some());
     }
 }
 
@@ -201,6 +215,7 @@ fn with_source(request: &mut Request, source: &Source) {
         Request::Items(r) | Request::MoreItems(r) => &mut r.source,
         Request::Page(r) => &mut r.source,
         Request::Actions(r) => &mut r.source,
+        Request::Write(r) => &mut r.page.source,
     };
     *slot = source.clone();
 }
@@ -271,7 +286,8 @@ impl RepoJob {
         };
         let source = source_of(&reach, self.now_ms);
         with_source(&mut self.request, &source);
-        let loaded = fetch(reach.provider.as_mut(), &self.request);
+        let mut loaded = fetch(reach.provider.as_mut(), &self.request);
+        stamp_offers(&mut loaded, &mut reach);
         // A repository that answered is remembered with its account. The index being unwritable
         // must not take the page away, so a failure here is let go.
         if self.chosen.is_none() && reach.account.is_some() {
@@ -355,6 +371,8 @@ pub struct Place {
     /// The commit of the Commit screen, and what was typed in the commits search field.
     pub commit_sha: String,
     pub commit_search: String,
+    /// The comment being written on the page of an item.
+    pub comment: String,
     pub items: ItemsView,
     pub page: PageView,
     pub actions: ActionsView,
@@ -431,6 +449,7 @@ impl Place {
             },
             commit_sha: String::new(),
             commit_search: String::new(),
+            comment: String::new(),
             items: ItemsView {
                 source: source.clone(),
                 kind: ItemKind::Issue,
@@ -455,6 +474,8 @@ impl Place {
                 viewed: Vec::new(),
                 loading: true,
                 error: None,
+                offers: Offers::default(),
+                draft: String::new(),
             },
             actions: ActionsView {
                 source: source.clone(),
@@ -594,6 +615,10 @@ impl Place {
                 self.commit_search = text.expose().to_string();
                 return Step::default();
             }
+            if *field == Field::Comment {
+                self.comment = text.expose().to_string();
+                return Step::default();
+            }
             return Step {
                 outward: Some(action),
                 ..Step::default()
@@ -616,6 +641,45 @@ impl Place {
             Action::ToggleGroup(group) => {
                 self.actions.toggle(*group);
                 return Step::draw();
+            }
+            Action::Write(op) => {
+                let (kind, number) = match self.screen {
+                    Screen::Issue(n) => (ItemKind::Issue, n),
+                    Screen::Pull(n) => (ItemKind::Change, n),
+                    _ => return Step::default(),
+                };
+                // No control is shown without these, so a stray action does nothing.
+                if !self.page.offers.any() || (*op == WriteOp::Comment && self.comment.trim().is_empty()) {
+                    return Step::default();
+                }
+                let head = self
+                    .page
+                    .item
+                    .as_ref()
+                    .and_then(|i| i.change.as_ref())
+                    .map(|c| c.head.sha.clone())
+                    .filter(|sha| !sha.is_empty());
+                let request = Request::Write(WriteRequest {
+                    page: PageRequest {
+                        repo: self.repo.clone(),
+                        kind,
+                        number,
+                        tab: self.pr_tab,
+                        file: self.file.clone(),
+                        viewed: self.viewed.clone(),
+                        source: self.source.clone(),
+                        now_ms,
+                    },
+                    op: *op,
+                    text: self.comment.clone(),
+                    head,
+                });
+                self.page.loading = true;
+                return Step {
+                    redraw: true,
+                    job: Some(self.job_for(request, env, now_ms)),
+                    ..Step::default()
+                };
             }
             Action::CopySha(sha) => {
                 return Step {
@@ -804,7 +868,15 @@ impl Place {
             Loaded::Commit(view) => self.commit = view,
             Loaded::Items(view) => self.items = view,
             Loaded::MoreItems(more) => self.items.append(more),
-            Loaded::Page(view) => self.page = view,
+            Loaded::Page(mut view) => {
+                // The field is built again empty; what was typed goes back into it.
+                view.draft = self.comment.clone();
+                self.page = view;
+            }
+            Loaded::Wrote(view) => {
+                self.comment = view.draft.clone();
+                self.page = view;
+            }
             Loaded::Actions(mut view) => {
                 // The folds the person flipped stay while the same job is shown.
                 view.toggled = std::mem::take(&mut self.actions.toggled);

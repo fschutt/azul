@@ -554,3 +554,11 @@ fn a_write_is_sent_once_even_when_the_host_fails() {
     assert!(p.comment(&repo(), ItemKind::Issue, 1, "hello").is_err());
     assert_eq!(api.requests().len(), 1);
 }
+
+#[test]
+fn the_provider_hands_out_its_writes_its_extras_and_its_keys() {
+    let (mut p, _) = provider();
+    assert!(Provider::writer(&mut p).is_some());
+    assert!(Provider::extras(&mut p).is_some());
+    assert!(Provider::ssh_keys(&mut p).is_some());
+}

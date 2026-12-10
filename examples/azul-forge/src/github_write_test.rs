@@ -465,3 +465,11 @@ fn a_forbidden_write_says_which_scope_it_needed() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn the_provider_hands_out_its_writes_its_extras_and_its_keys() {
+    let (mut p, _) = provider();
+    assert!(Provider::writer(&mut p).is_some());
+    assert!(Provider::extras(&mut p).is_some());
+    assert!(Provider::ssh_keys(&mut p).is_some());
+}

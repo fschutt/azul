@@ -368,3 +368,68 @@ fn the_screens_know_their_tabs() {
     assert_eq!(Screen::Issue(3).tab(), RepoTab::Issues);
     assert_eq!(Screen::Actions.tab(), RepoTab::Actions);
 }
+
+fn signed_in_issue_page(env: &ForgeEnv) -> Place {
+    add(env, "mia-k", Some("tok-live"));
+    let mut place = opened_place(env);
+    let step = place.act(Action::Tab(RepoTab::Issues), env, NOW);
+    assert!(settle(&mut place, step));
+    let number = place.items.items[0].number;
+    let step = place.act(Action::OpenItem(number), env, NOW);
+    assert!(settle(&mut place, step));
+    place
+}
+
+#[test]
+fn typing_a_comment_keeps_the_text_and_builds_nothing() {
+    let doors = Doors::new();
+    let env = env("typing", &doors);
+    let mut place = opened_place(&env);
+    let step = place.act(Action::Typed(Field::Comment, Secret::new("Looks good")), &env, NOW);
+    assert!(!step.redraw && step.job.is_none() && step.outward.is_none());
+    assert_eq!(place.comment, "Looks good");
+}
+
+#[test]
+fn a_page_read_with_no_sign_in_offers_nothing_and_a_stray_write_does_nothing() {
+    let doors = Doors::new();
+    let env = env("public-writes", &doors);
+    let mut place = opened_place(&env);
+    let step = place.act(Action::Tab(RepoTab::Issues), &env, NOW);
+    assert!(settle(&mut place, step));
+    let number = place.items.items[0].number;
+    let step = place.act(Action::OpenItem(number), &env, NOW);
+    assert!(settle(&mut place, step));
+    assert!(!place.page.offers.any(), "{:?}", place.page.offers);
+    place.comment = String::from("text");
+    let step = place.act(Action::Write(WriteOp::Comment), &env, NOW);
+    assert!(step.job.is_none() && !step.redraw);
+}
+
+#[test]
+fn a_signed_in_page_offers_the_controls_and_an_empty_comment_sends_nothing() {
+    let doors = Doors::new();
+    let env = env("signed-offers", &doors);
+    let mut place = signed_in_issue_page(&env);
+    assert!(place.page.offers.comment && place.page.offers.close_reopen, "{:?}", place.page.offers);
+    let step = place.act(Action::Write(WriteOp::Comment), &env, NOW);
+    assert!(step.job.is_none(), "nothing typed, nothing sent");
+}
+
+#[test]
+fn a_refused_write_keeps_the_typed_text_in_the_place_and_in_the_page() {
+    let doors = Doors::new();
+    let env = env("refused", &doors);
+    let mut place = signed_in_issue_page(&env);
+    let _ = place.act(Action::Typed(Field::Comment, Secret::new("My answer")), &env, NOW);
+    let step = place.act(Action::Write(WriteOp::Comment), &env, NOW);
+    assert!(step.redraw && step.job.is_some());
+    assert!(place.page.loading);
+    assert!(settle(&mut place, step));
+    // The stand-in forge takes no writes: the host says not found, the page says so, the text stays.
+    assert!(place.page.error.is_some(), "{:?}", place.page.error);
+    assert_eq!(place.comment, "My answer");
+    assert_eq!(place.page.draft, "My answer");
+    assert!(place.page.item.is_some());
+    assert!(!place.page.loading);
+}
