@@ -1,5 +1,5 @@
 //! Who may use the bridge: the one user name (the account's address) and the per-install
-//! password the bridge made at `init` - random, 125 bits, printed once and kept in the secret
+//! password the bridge made at `init` - random, 256 bits, printed once and kept in the secret
 //! store ([`crate::secrets`]). Every server checks it here: the password in constant time,
 //! wrong attempts counted per connection and across the bridge ([`FailureGate`]).
 
@@ -16,36 +16,47 @@ use base64::Engine;
 /// read out and typed without confusing `1` and `l`.
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
-/// A new password: 16 bytes of the OS's randomness as 25 characters (125 bits) in five groups,
-/// `k7m2p-9qxat-...`.
+/// The bytes of randomness in a new password: 256 bits.
+pub const PASSWORD_BYTES: usize = 32;
+/// The characters of a new password: 52 characters of 5 bits cover the 256 bits.
+const PASSWORD_CHARS: usize = 52;
+/// The characters of one group of a new password.
+const GROUP_CHARS: usize = 4;
+
+/// A new password: 32 bytes of the OS's randomness as 52 characters (256 bits) in 13 groups of
+/// four, `k7m2-9qxa-...`. A password of 25 characters, made before 2026-12-10, still signs in.
 ///
 /// # Errors
 ///
 /// When the OS gives no randomness.
 pub fn new_password() -> Result<String, String> {
-    let mut bytes = [0u8; 16];
+    let mut bytes = [0u8; PASSWORD_BYTES];
     getrandom::getrandom(&mut bytes).map_err(|e| format!("no randomness from the OS: {e}"))?;
     Ok(password_from(&bytes))
 }
 
-/// The password of 16 random bytes (deterministic: the tests' half of [`new_password`]).
+/// The password of 32 random bytes (deterministic: the tests' half of [`new_password`]).
 #[must_use]
-pub fn password_from(bytes: &[u8; 16]) -> String {
-    let mut chars = Vec::with_capacity(25);
+pub fn password_from(bytes: &[u8; PASSWORD_BYTES]) -> String {
+    let mut chars = Vec::with_capacity(PASSWORD_CHARS);
     let mut acc: u32 = 0;
     let mut bits = 0u32;
     for byte in bytes {
         acc = (acc << 8) | u32::from(*byte);
         bits += 8;
-        while bits >= 5 && chars.len() < 25 {
+        while bits >= 5 && chars.len() < PASSWORD_CHARS {
             bits -= 5;
             chars.push(ALPHABET[((acc >> bits) & 31) as usize]);
         }
         acc &= (1 << bits) - 1;
     }
-    let mut out = String::with_capacity(29);
+    if bits > 0 && chars.len() < PASSWORD_CHARS {
+        // The last bit of the 256, in the high bit of the last character.
+        chars.push(ALPHABET[((acc << (5 - bits)) & 31) as usize]);
+    }
+    let mut out = String::with_capacity(PASSWORD_CHARS + PASSWORD_CHARS / GROUP_CHARS);
     for (i, c) in chars.iter().enumerate() {
-        if i > 0 && i % 5 == 0 {
+        if i > 0 && i % GROUP_CHARS == 0 {
             out.push('-');
         }
         out.push(char::from(*c));
@@ -239,22 +250,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_password_is_25_characters_of_crockford_base32_in_five_groups() {
-        let password = password_from(&[0u8; 16]);
-        assert_eq!(password, "00000-00000-00000-00000-00000");
-        let password = password_from(&[0xff; 16]);
-        assert_eq!(password, "zzzzz-zzzzz-zzzzz-zzzzz-zzzzz");
-        let password = password_from(&[
-            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba,
-            0xdc, 0xfe,
-        ]);
-        assert_eq!(password.len(), 29);
-        assert!(password
-            .bytes()
-            .all(|b| b == b'-' || ALPHABET.contains(&b)));
+    fn a_password_is_52_characters_of_crockford_base32_in_13_groups() {
+        let password = password_from(&[0u8; PASSWORD_BYTES]);
+        assert_eq!(password, "0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000-0000");
+        // 256 one bits: 51 full characters and a last one that holds the one bit left (10000).
+        let password = password_from(&[0xff; PASSWORD_BYTES]);
+        assert_eq!(password, "zzzz-zzzz-zzzz-zzzz-zzzz-zzzz-zzzz-zzzz-zzzz-zzzz-zzzz-zzzz-zzzg");
+        let mut bytes = [0u8; PASSWORD_BYTES];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(37).wrapping_add(11);
+        }
+        let password = password_from(&bytes);
+        assert_eq!(password.len(), 52 + 12);
+        assert!(password.bytes().all(|b| b == b'-' || ALPHABET.contains(&b)));
         let random = new_password().unwrap();
-        assert_eq!(random.len(), 29);
+        assert_eq!(random.len(), 52 + 12);
         assert_ne!(random, new_password().unwrap());
+    }
+
+    #[test]
+    fn every_bit_of_the_256_reaches_the_password() {
+        let base = password_from(&[0u8; PASSWORD_BYTES]);
+        for bit in 0..PASSWORD_BYTES * 8 {
+            let mut bytes = [0u8; PASSWORD_BYTES];
+            bytes[bit / 8] = 0x80 >> (bit % 8);
+            assert_ne!(password_from(&bytes), base, "bit {bit} changes nothing");
+        }
+    }
+
+    #[test]
+    fn a_password_of_before_still_signs_in() {
+        let creds = Credentials::new("ada@example.org", "k7m2p-9qxat-4ds8w-hb3zn-e6r1v");
+        assert!(creds.check(b"ada@example.org", b"k7m2p-9qxat-4ds8w-hb3zn-e6r1v"));
+        assert!(creds.check(b"ada@example.org", b"k7m2p9qxat4ds8whb3zne6r1v"));
+        assert!(!creds.check(b"ada@example.org", b"k7m2p-9qxat-4ds8w-hb3zn-e6r1w"));
     }
 
     #[test]

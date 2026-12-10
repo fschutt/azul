@@ -1117,7 +1117,7 @@ mod tests {
         run(&options).unwrap();
         let secrets = FileKeyring(StateDir::open(&state).unwrap().secrets());
         let first = secrets.get(PASSWORD_ENTRY).unwrap().unwrap();
-        assert_eq!(first.len(), 29);
+        assert_eq!(first.len(), 64, "52 characters of 256 bits in 13 groups of four");
         run(&options).unwrap();
         assert_eq!(secrets.get(PASSWORD_ENTRY).unwrap().unwrap(), first, "init keeps it");
         let config = BridgeConfig::load(&state).unwrap().unwrap();
