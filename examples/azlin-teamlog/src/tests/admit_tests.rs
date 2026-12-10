@@ -6,6 +6,8 @@
 use azlin_chain::{ChainRefusal, RefusalClass};
 use azlin_policy::{AdminQuorum, PolicyPatch};
 use azlin_seams::{AccountKind, ByteCount, ChainSeq, Span};
+use azul_crypto::registry::SUITE_STRONG_1024;
+use azul_crypto::sig::sigset_len;
 
 use super::kit::{account, at, device, group, hash, key, member};
 use super::signed::{dkeys, invite_op, join_op, sign_with, universe, Shape, SignedKit};
@@ -219,7 +221,8 @@ fn every_part_of_an_entry_has_a_limit() {
         Err(Refusal::Invalid(Invalid::Limit(_)))
     ));
     let mut long_sig = kit.entry_by(1, &[], notes());
-    long_sig.sig = vec![0; 4097];
+    // One byte over the cap of a signature, which the registry gives (8,192 today, not 4,096).
+    long_sig.sig = vec![0; azlin_seams::max_sig_len() + 1];
     assert!(matches!(
         kit.verdict(&long_sig),
         Err(Refusal::Invalid(Invalid::Limit(_)))
@@ -246,6 +249,37 @@ fn every_part_of_an_entry_has_a_limit() {
     let mut at_limit = kit.entry_by(1, &[], notes());
     at_limit.sealed = Some(vec![0; 4096]);
     assert_eq!(kit.verdict(&at_limit), Ok(()));
+}
+
+#[test]
+fn a_signature_of_the_strongest_suite_is_within_the_limit() {
+    let kit = team();
+    // A signature set of suite 3 (Ed25519 and ML-DSA-87) is 4,765 bytes. The cap that stood here,
+    // 4,096, refused every entry signed with it. The cap now comes from the registry. The zeros are
+    // no signature, so the refusal is a bad signature and never a limit.
+    let longest = sigset_len(SUITE_STRONG_1024).expect("suite 3 signs");
+    assert!(longest > 4096, "{longest}");
+    let mut long_sig = kit.entry_by(1, &[], notes());
+    long_sig.sig = vec![0; longest];
+    assert!(!matches!(
+        kit.verdict(&long_sig),
+        Err(Refusal::Invalid(Invalid::Limit(_)))
+    ));
+    let mut long_cosig = kit.entry_by(1, &[], notes());
+    long_cosig.cosigs = vec![(device(1), vec![0; longest])];
+    assert!(!matches!(
+        kit.verdict(&long_cosig),
+        Err(Refusal::Invalid(Invalid::Limit(_)))
+    ));
+    // The cap is the registry's longest set rounded up to 4 KiB: 8,192.
+    let cap = azlin_seams::max_sig_len();
+    assert_eq!(cap, 8192);
+    let mut over = kit.entry_by(1, &[], notes());
+    over.cosigs = vec![(device(1), vec![0; cap + 1])];
+    assert!(matches!(
+        kit.verdict(&over),
+        Err(Refusal::Invalid(Invalid::Limit(_)))
+    ));
 }
 
 #[test]
