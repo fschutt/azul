@@ -6004,8 +6004,13 @@ const PIXEL_MODEL_MAX_CANDIDATES: usize = 1024;
 /// `None` when something the model does not read is open or in the list: a rounded clip, a mask,
 /// an opacity or a filter, a frame that is more than a translation, a view of another list.
 ///
+/// A scope that the window opens and does not close holds items after the window. They are the
+/// same items in both lists and are painted where the scope puts them, so they are read up to the
+/// item that closes the last of those scopes.
+///
 /// An item before the window is the same item in both lists and has the number `at << 2 | 2` in
-/// both. `pair_of[i]` is the number of the partner of the window's item `i` (an item the other
+/// both. An item after it has the number `SUFFIX_ITEM | distance from the end << 2` in both.
+/// `pair_of[i]` is the number of the partner of the window's item `i` (an item the other
 /// list has the same of, where it is); an item without one gets a number of its own, `own_tag`
 /// apart from the other list's.
 fn pixel_ops(
@@ -6022,15 +6027,23 @@ fn pixel_ops(
     struct Scope {
         scroll: (f32, f32),
         clip: Option<LogicalRect>,
+        /// Opened by an item of the window.
+        in_window: bool,
     }
+    /// The flag that no other number of an item has.
+    const SUFFIX_ITEM: u64 = 1 << 62;
     let shifted = |r: LogicalRect, by: (f32, f32)| LogicalRect {
         origin: LogicalPosition { x: r.origin.x - by.0, y: r.origin.y - by.1 },
         size: r.size,
     };
     let cut = |r: LogicalRect, clip: Option<LogicalRect>| clip.map_or(r, |c| intersect_logical_rects(r, c));
-    let mut open = vec![Scope { scroll: (0.0, 0.0), clip: None }];
+    let mut open = vec![Scope { scroll: (0.0, 0.0), clip: None, in_window: false }];
     let mut ops = Vec::new();
-    for (at, item) in list.items.iter().enumerate().take(window.end) {
+    for (at, item) in list.items.iter().enumerate() {
+        if at >= window.end && !open.iter().any(|scope| scope.in_window) {
+            break;
+        }
+        let in_window = window.contains(&at);
         let top = *open.last()?;
         match item {
             DisplayListItem::PushClip { bounds, border_radius } => {
@@ -6038,13 +6051,17 @@ fn pixel_ops(
                     return None;
                 }
                 let clip = cut(shifted(*bounds.inner(), top.scroll), top.clip);
-                open.push(Scope { clip: Some(clip), ..top });
+                open.push(Scope { clip: Some(clip), in_window, ..top });
                 continue;
             }
             DisplayListItem::PushScrollFrame { clip_bounds, scroll_id, .. } => {
                 let clip = cut(shifted(*clip_bounds.inner(), top.scroll), top.clip);
                 let by = offsets.get(scroll_id).copied().unwrap_or((0.0, 0.0));
-                open.push(Scope { scroll: (top.scroll.0 + by.0, top.scroll.1 + by.1), clip: Some(clip) });
+                open.push(Scope {
+                    scroll: (top.scroll.0 + by.0, top.scroll.1 + by.1),
+                    clip: Some(clip),
+                    in_window,
+                });
                 continue;
             }
             DisplayListItem::PushReferenceFrame { transform_key, initial_transform, .. } => {
@@ -6054,11 +6071,15 @@ fn pixel_ops(
                 }
                 // The frame draws what is inside it moved by (tx, ty): the content is shown as
                 // if the page had scrolled by the negative of it.
-                open.push(Scope { scroll: (top.scroll.0 - m.m[3][0], top.scroll.1 - m.m[3][1]), ..top });
+                open.push(Scope {
+                    scroll: (top.scroll.0 - m.m[3][0], top.scroll.1 - m.m[3][1]),
+                    in_window,
+                    ..top
+                });
                 continue;
             }
             DisplayListItem::PushStackingContext { .. } => {
-                open.push(top);
+                open.push(Scope { in_window, ..top });
                 continue;
             }
             DisplayListItem::PopClip
@@ -6080,8 +6101,7 @@ fn pixel_ops(
             // A view that is the same in both lists shows what its own list says, which is
             // damaged by [`compute_virtual_view_damage`]; one that is not is of another list.
             DisplayListItem::VirtualView { .. }
-                if at >= window.start
-                    && pair_of.get(at - window.start).copied().flatten().is_none() =>
+                if in_window && pair_of.get(at - window.start).copied().flatten().is_none() =>
             {
                 return None;
             }
@@ -6130,6 +6150,8 @@ fn pixel_ops(
                 };
                 let id = if at < window.start {
                     ((at as u64) << 2) | 2
+                } else if at >= window.end {
+                    SUFFIX_ITEM | (((list.items.len() - at) as u64) << 2)
                 } else {
                     pair_of
                         .get(at - window.start)

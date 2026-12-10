@@ -1842,7 +1842,10 @@ fn a2_cpu_29_a_run_that_changed_under_an_unchanged_shadow_is_damaged_with_its_ha
         "the damage holds the old run's shadow, to x 142 and y 62: {damage:?}"
     );
 
-    // Without a shadow the run is damaged by its fringe, as before.
+    // Without a shadow the run is damaged by the band of the glyph that went: its pen 120 less
+    // the room of half the size and 2 px (8), to the end of the ink (132) and a pixel of fringe.
+    // (Before: the whole run, (87, 31) 46 x 29.) Under a shadow the whole run is damaged, since
+    // the halo of the shadow reaches past the band.
     let bare = |pens: &[f32]| list(vec![page(), run(pens, 50.0)]);
     let damage = compute_display_list_damage(
         &bare(&[100.0, 110.0, 120.0]),
@@ -1852,8 +1855,8 @@ fn a2_cpu_29_a_run_that_changed_under_an_unchanged_shadow_is_damaged_with_its_ha
     )
     .expect("the lists pair item by item");
     assert!(
-        same_rects(&damage, &[lr(87.0, 31.0, 46.0, 29.0)]),
-        "no shadow: the bounds and one pixel of fringe: {damage:?}"
+        same_rects(&damage, &[lr(112.0, 31.0, 21.0, 29.0)]),
+        "no shadow: the band of the glyph that went, with its room and one pixel of fringe: {damage:?}"
     );
 
     // The structural diff: the run breaks in two, the shadow's push is in the equal prefix.
