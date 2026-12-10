@@ -24,6 +24,7 @@ checked; a bad input is an error with a machine code, never a panic.
 | keys | `kem::kem_keygen`, `kem::kem_keygen_from_seed`, `sig::sig_keygen` |
 | TLS groups of a peer | `tls::tls_groups` (hybrid groups only; a classical group only through an active rule of that peer), `tls::is_post_quantum` |
 | compare | `ct::ct_eq` |
+| split a secret into shares | `shamir::split`, `shamir::combine` |
 
 Every stored or sent blob starts with the 24-byte AZX header: magic `AZX`, kind, layout
 version, suite id (u16, big endian), key id (16 bytes), flags (must be zero). The JSON form
@@ -97,6 +98,12 @@ way the reads are cut. Both wipe their state on drop.
 `pwhash::KdfMemory` is the working memory of one Argon2id run, taken fallibly (a device that cannot
 give it gets an error and not an abort) and wiped by the caller. `pwhash::password_hash_in` uses
 it. The bytes are those of `password_hash`.
+
+`shamir::split` and `shamir::combine` share a secret of up to 4,096 bytes over GF(256), 2 to 255
+shares. A share is the index byte and the `y` bytes. The coefficients are one draw from the `Rng`.
+The bytes are those of `azul-storage` and `azlin-keys`, and the tests pin the same vectors. The two
+older copies move onto this module later. `combine` does not know the threshold: the caller checks
+the result against something it knows.
 
 Suite 5 is byte-compatible with what `azlin-drop` 0.1 wrote first. Its labels and its layout are
 the specification of the mail-to-drive lane. A second implementation of that specification

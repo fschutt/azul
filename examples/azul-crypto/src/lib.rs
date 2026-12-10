@@ -14,6 +14,7 @@
 //! | keys | [`kem::kem_keygen`], [`sig::sig_keygen`] |
 //! | TLS groups of a peer | [`tls::tls_groups`] |
 //! | compare | [`ct::ct_eq`] |
+//! | split a secret | [`shamir::split`], [`shamir::combine`] |
 //!
 //! Every stored or sent blob starts with the 24-byte [`header::Header`] (magic `AZX`, kind, format
 //! version, suite id, key id). A suite ([`registry::Suite`]) is a numbered bundle of algorithm
@@ -48,6 +49,7 @@ pub mod rng;
 mod rs256;
 pub mod seal;
 pub mod secret;
+pub mod shamir;
 pub mod sig;
 pub mod tls;
 pub mod vectors;
