@@ -61,6 +61,18 @@ come from `kem::kem_public_len` and `kem::kem_secret_len`, never from a number a
 `compat` holds the one reader of the Azlin member wrap, file version 1 (X25519 and XChaCha20-Poly1305).
 The format is fixed by files that exist. It is read, and it is never written again by a program.
 
+`compat` holds the readers of two more X25519 formats of azul-storage, by name. The AZD1 drop is
+what a customer's Email Worker seals (`open_azlin_drop_v1`, `azlin_drop_v1_key_id`). The Worker is
+the one writer until WebCrypto has a post-quantum KEM. The AZC1 contact box is a share of a
+recovery code sealed to a contact (`open_azlin_contact_box_v1`). Each has a sealer
+(`legacy_seal_azlin_drop_v1`, `legacy_seal_azlin_contact_box_v1`). No shipped code calls the drop
+sealer. The drive calls the box sealer until its contact flow moves to a suite 3 key.
+
+`aead::stream_nonce` is the nonce of segment `index` of a segmented object: a prefix of 19 bytes,
+the index in 4 bytes (big endian) and one byte that is 1 for the last segment. `hash::blake3_256`
+and `hash::Blake3Hasher` are for the stored formats that carry a BLAKE3 hash of today (AZL1's
+plaintext hash). A new format uses `hash::Hasher`.
+
 `compat` also holds a few small pieces for the AzMeet version 1 reader and for the meeting
 service. `Ed25519Pair::sign` and `ed25519_verify_strict` make and check a bare Ed25519 signature,
 which the meeting service checks as access control (Cloudflare WebCrypto has no ML-DSA).
@@ -128,6 +140,13 @@ Licences: Apache-2.0 OR MIT for the RustCrypto crates; BSD-3-Clause for the dale
 * The Azlin member wrap, file version 1: two files made by the program that wrote the format, kept
   as constants in `src/compat_member_wrap_test.rs`. They are test keys, thrown away. The reader
   `compat::open_azlin_member_wrap_v1` has to open them for as long as a bucket holds such a file.
+* The AZD1 drop: the vector of the Email Worker (`azlin-mail-worker/test/azd1-vector.json`, the one
+  `scripts/azlin_drop.py` checks too), as constants in `src/compat_azlin_boxes_test.rs`. The
+  reader opens the Worker's bytes and the test sealer makes them again. The AZC1 contact box has no
+  outside vector: its test makes the key by hand from the roles of this crate.
+* The segment nonce of `aead::stream_nonce` is checked against the STREAM construction of the
+  `aead` crate (`src/aead_stream_test.rs`, a dev-dependency). BLAKE3 of the empty input:
+  `src/hash_blake3_test.rs`.
 * Ed25519: RFC 8032 section 7.1, test 1 (the signature of the empty message), in
   `src/compat_ed25519_hkdf_test.rs`. HKDF-SHA-256: RFC 5869, test case 1. X25519: RFC 7748
   section 6.1. The same file checks that the strict verifier refuses a key of small order and a
