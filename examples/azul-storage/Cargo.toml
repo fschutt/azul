@@ -98,9 +98,6 @@ tokio = { version = "1.52", default-features = false, optional = true, features 
 # Every crate here is in Cargo.lock already (AzPasswordManager, AzMeet, azcloud-kit, zip), but for
 # azlin-compress's lepton_jpeg (examples/azlin-compress).
 # Every cipher call goes through `azul-crypto`, the recovery wrap and the key chain too.
-# BLAKE3: the key chain and the hashes of the transfer code (src/checked.rs and its kin, which move to
-# `azul-crypto` with CRYPTO-37). Not optional: azul's tree has 1.8.7 already.
-blake3 = "1.8"
 # The compression before encryption: file kinds, the whole-file transforms (Lepton for JPEG,
 # rebuilt deflate streams for PDF, Office, ZIP, PNG, gzip), zstd / brotli / dictionaries per
 # segment, pack member records. zstd and brotli come through it.

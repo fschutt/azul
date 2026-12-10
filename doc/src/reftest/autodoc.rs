@@ -17,8 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azul_crypto::hash::{hash, HashAlg};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     reftest::autoreview::AutoreviewConfig,
@@ -738,12 +738,15 @@ impl Frontmatter {
 /// to detect translation drift: each translation records the canonical
 /// hash at translation time; the release pipeline recomputes the hash
 /// from the live English file and refuses to ship if it has changed.
+///
+/// The algorithm stays SHA-256. The format of `source_hash` is fixed:
+/// `doc/README.md` names 64 hex digits of SHA-256, and a page that was
+/// translated by hand carries such a value. The hash is computed by the
+/// hash role of `azul-crypto`.
 pub fn hash_body(body: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(body.as_bytes());
-    let result = hasher.finalize();
+    let digest = hash(HashAlg::Sha256, body.as_bytes());
     let mut hex = String::with_capacity(64);
-    for b in result {
+    for b in digest.bytes {
         use std::fmt::Write;
         let _ = write!(hex, "{:02x}", b);
     }
@@ -2106,3 +2109,7 @@ pub fn render_all_screenshots(
     }
     Ok((rendered, failed))
 }
+
+#[cfg(test)]
+#[path = "autodoc_hash_test.rs"]
+mod autodoc_hash_test;

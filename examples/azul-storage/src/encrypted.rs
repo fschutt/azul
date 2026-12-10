@@ -58,12 +58,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azul_crypto::{ct::ct_eq, hash::blake3_256};
+
 use crate::{
     crypto::{
         azl1::{self, Azl1Reader, FileHint, ObjectSource, ObjectSummary, OpenObject, WriteOptions},
         device,
         keys::load_key_chain,
-        CryptoError, DriveKey, FileKey, KeyId, ObjectId, ShareKey, WrappedKey,
+        to_hex, CryptoError, DriveKey, FileKey, KeyId, ObjectId, ShareKey, WrappedKey,
     },
     ctl::Quiet,
     key::{check_key, check_prefix},
@@ -2415,7 +2417,7 @@ impl<D: Drive> EncryptedDrive<D> {
         // the header's word.
         let open = OpenObject::open_expecting(&source, &object.id, &file_key, object.stored_size)
             .map_err(|e| read_error(e, path))?;
-        let same_hash = blake3::Hash::from_bytes(open.blake3()) == object.blake3;
+        let same_hash = ct_eq(&open.blake3(), &object.blake3);
         if open.object_len() != object.stored_size || !same_hash {
             return Err(DriveError::Corrupt {
                 key: path.to_string(),
@@ -3332,7 +3334,7 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
         }
         let plain = azl1::decrypt_expecting(&bytes, &object.id, &file_key, Some(entry.size))
             .map_err(|e| e.for_key(key))?;
-        if blake3::hash(&plain) != object.blake3 {
+        if !ct_eq(&blake3_256(&plain), &object.blake3) {
             return Err(DriveError::Corrupt {
                 key: key.to_string(),
                 reason: String::from("the object is not the one the index names"),
@@ -3613,7 +3615,7 @@ impl<D: Drive> Drive for EncryptedDrive<D> {
         if let Some(object) = &entry.object {
             pairs.push((
                 crate::CONTENT_HASH_METADATA.to_string(),
-                blake3::Hash::from(object.blake3).to_hex().to_string(),
+                to_hex(&object.blake3),
             ));
             pairs.push((
                 String::from("Stored size"),

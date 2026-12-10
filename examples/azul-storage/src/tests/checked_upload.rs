@@ -61,7 +61,7 @@ pub(super) fn scanned(path: &Path, named: &[u8]) -> FileCheck {
     FileCheck {
         size: meta.len(),
         modified_ns,
-        blake3: blake3::hash(named).to_hex().to_string(),
+        blake3: crate::meta::hex(&azul_crypto::hash::blake3_256(named)),
         dev: 0,
         ino: 0,
     }

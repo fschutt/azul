@@ -47,7 +47,7 @@ use crate::{
     checked::{self, FileCheck, HashCheck},
     crypto::{
         azl1::{self, FileHint, ObjectSummary, TransformId},
-        random_bytes, to_hex, ObjectId, WrappedKey,
+        hex_array, random_bytes, to_hex, ObjectId, WrappedKey,
     },
     ctl::{Ctl, Quiet},
     durable::{self, Blob, Mode, Publish},
@@ -130,7 +130,7 @@ impl Record {
             plaintext_size: summary.plaintext_size,
             object_len: summary.object_len,
             segment_count: summary.segment_count,
-            blake3: blake3::Hash::from(summary.blake3).to_hex().to_string(),
+            blake3: to_hex(&summary.blake3),
             compressed: summary.compressed,
             transform: summary.transform.map(TransformId::bytes),
             wrapped_key: summary.wrapped_key.to_hex(),
@@ -160,7 +160,7 @@ impl Record {
             plaintext_size: self.plaintext_size,
             object_len: self.object_len,
             segment_count: self.segment_count,
-            blake3: *blake3::Hash::from_hex(&self.blake3).ok()?.as_bytes(),
+            blake3: hex_array::<32>(&self.blake3)?,
             compressed: self.compressed,
             transform,
             wrapped_key: WrappedKey::from_hex(&self.wrapped_key)?,
@@ -186,8 +186,8 @@ fn held_still(before: &Stat, now: &Stat) -> bool {
 /// each make a copy of their own, and a record is never beside the other process's copy.
 fn record_path(dir: &Path, drive_key: &str, key: &str, source: &Path) -> PathBuf {
     let named = format!("{drive_key}\n{key}\n{}", source.display());
-    let hash = blake3::hash(named.as_bytes()).to_hex();
-    dir.join(format!("{}.json", &hash.as_str()[..32]))
+    let hash = checked::blake3_hex(named.as_bytes());
+    dir.join(format!("{}.json", &hash[..32]))
 }
 
 /// The copy a record describes: its name holds the object's id, which only this encryption has.

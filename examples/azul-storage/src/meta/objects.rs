@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
 };
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::sha256_parts;
 
 use super::{from_hex, hex, MetaError};
 
@@ -26,12 +26,8 @@ impl ObjectId {
     /// The id git gives `body` as an object of `kind`.
     #[must_use]
     pub fn of(kind: Kind, body: &[u8]) -> ObjectId {
-        let mut hasher = Sha256::new();
-        hasher.update(format!("{} {}\0", kind.name(), body.len()).as_bytes());
-        hasher.update(body);
-        let mut id = [0u8; 32];
-        id.copy_from_slice(&hasher.finalize());
-        ObjectId(id)
+        let header = format!("{} {}\0", kind.name(), body.len());
+        ObjectId(sha256_parts(&[header.as_bytes(), body]))
     }
 
     /// 64 lowercase hex digits, as git shows it.

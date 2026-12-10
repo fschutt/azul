@@ -57,7 +57,7 @@ use crate::{
     },
     Drive, DriveError, ListRequest, DEFAULT_PAGE_SIZE,
 };
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::sha256_parts;
 
 /// Reads poll the bucket at most this often by default (seconds).
 pub const DEFAULT_POLL_SECS: u64 = 5;
@@ -1384,7 +1384,7 @@ impl MetaIndexProvider {
     /// drive `drive` under the cache root `root`; `None` without a root.
     #[must_use]
     pub fn drive_cache_dir_in(root: Option<&Path>, drive: &str) -> Option<PathBuf> {
-        root.map(|root| root.join(hex(&Sha256::digest(drive.as_bytes())[..16])))
+        root.map(|root| root.join(hex(&sha256_parts(&[drive.as_bytes()])[..16])))
     }
 
     /// This device's id in the drives' logs and leases: kept in `<cache

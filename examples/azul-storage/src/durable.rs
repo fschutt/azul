@@ -36,6 +36,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use azul_crypto::hash::Blake3Hasher;
+
 use crate::{
     beneath::{self, BeneathError, Dir, Fingerprint, Kind, Stat, Tri},
     ctl::{Ctl, Quiet, Stopped},
@@ -476,7 +478,7 @@ pub(crate) fn stage_probed<'a>(
         if o.mode == Mode::Private {
             keep_new_file_private(dir, &name)?;
         }
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = Blake3Hasher::new();
         let mut buf = vec![0u8; CHUNK];
         let mut total = 0u64;
         loop {
@@ -504,7 +506,7 @@ pub(crate) fn stage_probed<'a>(
             file.sync_all()?;
         }
         let stat = beneath::stat_of(&file)?;
-        Ok((total, *hasher.finalize().as_bytes(), stat))
+        Ok((total, hasher.snapshot(), stat))
     })();
     drop(file);
     match written {

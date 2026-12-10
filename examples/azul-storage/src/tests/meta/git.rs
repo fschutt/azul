@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, io::Cursor};
 
-use sha2::{Digest, Sha256};
+use azul_crypto::compat::sha256;
 
 use crate::meta::{
     git::{adler32, git_pack, key_from_hex, reachable, serve, serve_bucket, zlib_stored},
@@ -62,7 +62,7 @@ fn read_pack(pack: &[u8]) -> Vec<(u8, Vec<u8>)> {
         assert_eq!(body.len(), size);
         out.push((kind, body));
     }
-    assert_eq!(&pack[at..], Sha256::digest(&pack[..at]).as_slice(), "the trailer");
+    assert_eq!(&pack[at..], sha256(&pack[..at]).as_slice(), "the trailer");
     out
 }
 

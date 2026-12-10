@@ -890,7 +890,7 @@ fn x_delta_struct3_8_the_call_of_every_method_is_the_list_and_nothing_else() {
             .check
             .as_ref()
             .map(|check| (check.size, check.blake3.as_str())),
-        Some((1, blake3::hash(b"x").to_hex().as_str())),
+        Some((1, crate::meta::hex(&azul_crypto::hash::blake3_256(b"x")).as_str())),
         "the check of the one-byte file"
     );
 }

@@ -87,6 +87,7 @@
 
 use std::{collections::BTreeSet, sync::Arc};
 
+use azul_crypto::{ct::ct_eq, kdf::Blake3Keyed};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -95,7 +96,7 @@ use crate::{
         drops::DropPublic,
         keys::{load_key_chain, store_key_chain, KeyChain, RecoveryCode, RecoveryKdf, KEYS_PREFIX},
         keystate::{self, BucketFacts, Done, Op, Permit, Read, Verdict, Way},
-        CryptoError, DriveKey, KeyId,
+        hex_array, to_hex, CryptoError, DriveKey, KeyId,
     },
     encrypted::{EncryptedDrive, Expect, IndexChange, IndexEntry, IndexProvider, NameIndex, Rewrite},
     keyring::KeyringStore,
@@ -178,9 +179,9 @@ impl Journal {
     }
 
     /// The MAC of the journal's fields for the drive `drive` under `new`.
-    fn mac_of(&self, drive: &str, new: &DriveKey) -> blake3::Hash {
+    fn mac_of(&self, drive: &str, new: &DriveKey) -> [u8; 32] {
         let key = new.derive(JOURNAL_MAC_CONTEXT);
-        let mut hasher = blake3::Hasher::new_keyed(&key);
+        let mut hasher = Blake3Keyed::new(&key);
         for part in [
             self.format.as_str(),
             self.kind.as_str(),
@@ -192,12 +193,12 @@ impl Journal {
             hasher.update(&(part.len() as u64).to_le_bytes());
             hasher.update(part.as_bytes());
         }
-        hasher.finalize()
+        *hasher.finish()
     }
 
     /// Sets the MAC after a change of the fields (the phase).
     fn seal(&mut self, drive: &str, new: &DriveKey) {
-        self.mac = self.mac_of(drive, new).to_hex().to_string();
+        self.mac = to_hex(&self.mac_of(drive, new));
     }
 
     /// Whether this device wrote the journal: its MAC verifies under `new`, the key it names.
@@ -207,8 +208,8 @@ impl Journal {
         if new.id().to_hex() != self.new {
             return false;
         }
-        // `blake3::Hash` compares in constant time.
-        blake3::Hash::from_hex(&self.mac).is_ok_and(|mac| mac == self.mac_of(drive, new))
+        // The compare takes the same time whatever the bytes.
+        hex_array::<32>(&self.mac).is_some_and(|mac| ct_eq(&mac, &self.mac_of(drive, new)))
     }
 }
 
@@ -1401,3 +1402,7 @@ pub fn reencrypt_pass<D: Drive>(
     }
     Ok(true)
 }
+
+#[cfg(test)]
+#[path = "rotation_mac_test.rs"]
+mod rotation_mac_test;

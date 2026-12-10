@@ -41,6 +41,7 @@ use std::{
     io::{self, Read},
 };
 
+use azul_crypto::{ct::ct_eq, hash::Blake3Hasher};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -152,7 +153,7 @@ impl Read for Ranges<'_> {
 /// A reader that hashes what passes through it.
 struct Hashing<R> {
     inner: R,
-    hasher: blake3::Hasher,
+    hasher: Blake3Hasher,
 }
 
 impl<R: Read> Read for Hashing<R> {
@@ -174,7 +175,7 @@ enum Outcome {
 }
 
 /// The BLAKE3 of the plaintext object `object`, streamed.
-fn hash_of(bucket: &dyn Drive, object: &ObjectInfo) -> Result<blake3::Hash, DriveError> {
+fn hash_of(bucket: &dyn Drive, object: &ObjectInfo) -> Result<[u8; 32], DriveError> {
     let mut reader = Hashing {
         inner: Ranges {
             drive: bucket,
@@ -184,10 +185,10 @@ fn hash_of(bucket: &dyn Drive, object: &ObjectInfo) -> Result<blake3::Hash, Driv
             chunk: Vec::new(),
             at: 0,
         },
-        hasher: blake3::Hasher::new(),
+        hasher: Blake3Hasher::new(),
     };
     io::copy(&mut reader, &mut io::sink())?;
-    Ok(reader.hasher.finalize())
+    Ok(reader.hasher.snapshot())
 }
 
 /// Whether the plaintext object is still the version the listing showed.
@@ -300,7 +301,7 @@ fn move_one<D: Drive>(
             let same = entry
                 .object
                 .as_ref()
-                .is_some_and(|stored| hash == stored.blake3);
+                .is_some_and(|stored| ct_eq(&hash, &stored.blake3));
             if !same {
                 return Ok(Outcome::Skipped(String::from(
                     "the encrypted drive has other contents under this name: both are kept",
@@ -321,7 +322,7 @@ fn move_one<D: Drive>(
                     chunk: Vec::new(),
                     at: 0,
                 },
-                hasher: blake3::Hasher::new(),
+                hasher: Blake3Hasher::new(),
             };
             let written = match encrypted.write_from(key, &mut reader, Expect::Absent) {
                 Ok(written) => written,
@@ -329,9 +330,9 @@ fn move_one<D: Drive>(
                 Err(DriveError::Conflict { .. }) => return Ok(Outcome::Again),
                 Err(e) => return Err(e),
             };
-            let read = reader.hasher.finalize();
+            let read = reader.hasher.snapshot();
             let stored = encrypted.entry(key)?.object;
-            let checked = stored.as_ref().is_some_and(|stored| read == stored.blake3);
+            let checked = stored.as_ref().is_some_and(|stored| ct_eq(&read, &stored.blake3));
             // The delete names the version the listing showed (and has the window the doc of
             // `delete_unchanged` names).
             if !checked || !unchanged(bucket, object)? || !delete_unchanged(bucket, object)? {

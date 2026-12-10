@@ -60,6 +60,7 @@ use std::{
 };
 
 use azlin_compress::Options;
+use azul_crypto::{ct::ct_eq, hash::blake3_256};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -441,7 +442,7 @@ impl Member {
             version: ObjectId::generate().map_err(|e| e.for_key(path))?,
             record,
             size: bytes.len() as u64,
-            blake3: *blake3::hash(bytes).as_bytes(),
+            blake3: blake3_256(bytes),
             compressed: member.codec != 0,
         })
     }
@@ -530,7 +531,7 @@ pub(crate) fn decode_record(
     let plain = azlin_compress::decode_member(codec_byte, data, expected, &options)
         .map_err(|e| CryptoError::from(e).for_key(path))?
         .to_vec();
-    if plain.len() != expected || blake3::hash(&plain).as_bytes() != expected_hash {
+    if plain.len() != expected || !ct_eq(&blake3_256(&plain), expected_hash) {
         return Err(corrupt("the file is not the one the index names"));
     }
     Ok(plain)

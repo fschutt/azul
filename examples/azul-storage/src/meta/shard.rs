@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::sha256_parts;
 
 use super::{
     objects::{Mode, ObjectId, Objects, Tree, TreeEntry},
@@ -32,7 +32,7 @@ pub const SHARD_BELOW: usize = 1024;
 /// The shard an entry called `name` lives in.
 #[must_use]
 pub fn shard_of(name: &str) -> String {
-    let hash = Sha256::digest(name.as_bytes());
+    let hash = sha256_parts(&[name.as_bytes()]);
     format!("{SHARD_PREFIX}{:02x}", hash[0])
 }
 

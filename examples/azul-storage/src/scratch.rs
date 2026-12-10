@@ -317,8 +317,8 @@ impl Scratch {
     /// [`Scratch::tagged`] with its own `root` (a test's folder).
     #[must_use]
     pub fn tagged_under(root: &Path, purpose: &str, tag: &str) -> Scratch {
-        let hash = blake3::hash(tag.as_bytes()).to_hex();
-        Scratch::under(root, &format!("{purpose}-{}", &hash.as_str()[..16]))
+        let hash = crate::checked::blake3_hex(tag.as_bytes());
+        Scratch::under(root, &format!("{purpose}-{}", &hash[..16]))
     }
 
     /// [`Scratch::new`] with its own `root` (a test's folder).
@@ -439,8 +439,8 @@ impl Scratch {
     /// for it here.
     #[must_use]
     pub fn kept(&self, tag: &str) -> PathBuf {
-        let hash = blake3::hash(tag.as_bytes()).to_hex();
-        self.dir.join(format!("{KEPT}{}", &hash.as_str()[..16]))
+        let hash = crate::checked::blake3_hex(tag.as_bytes());
+        self.dir.join(format!("{KEPT}{}", &hash[..16]))
     }
 
     /// Notes that the file `name` of the kept folder `folder` is exactly what the program wrote:

@@ -23,7 +23,7 @@ use std::{
     fmt,
 };
 
-use sha2::{Digest, Sha256};
+use azul_crypto::hash::{HashAlg, Hasher};
 
 use super::{
     bucket::Bucket,
@@ -1991,12 +1991,12 @@ impl ReclaimReport {
 /// SHA-256 (hex) of the ids `ids` in the order given: the BTreeMap's, so the same candidates say the
 /// same digest on every device.
 fn digest_of<'a>(ids: impl Iterator<Item = &'a ObjectId>) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = Hasher::new(HashAlg::Sha256);
     for id in ids {
         hasher.update(id.bucket_key().as_bytes());
-        hasher.update([0]);
+        hasher.update(&[0]);
     }
-    hex(&hasher.finalize())
+    hex(&hasher.finalize().bytes)
 }
 
 /// One run of the reclaimer over `repo`'s drive. The copy is read fresh and whole first. Without a
