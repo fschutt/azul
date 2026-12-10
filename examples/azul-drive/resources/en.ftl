@@ -1559,6 +1559,14 @@ azdrive-archive-rescue-missing = { $missing ->
        *[other] { $missing } files are
     } not copied to { $folder } yet ({ $names }). AzDrive tries again at its next look.
 azdrive-archive-rescue-no-space = This computer has too little free space to copy the drive: { $needed } needed, { $free } free. Free some space, or copy it elsewhere with "Copy everything to this computer".
+azdrive-archive-rescue-why-disk-space = could not read available disk space
+azdrive-archive-rescue-note-room-unknown = the free space of the disk cannot be read: the copy begins without the look at its room ({ $why })
+azdrive-archive-rescue-note-unrecorded = { $count ->
+        [one] 1 file was
+       *[other] { $count } files were
+    } in the folder with no record that this copy wrote them: they are kept as they are, and a change on the drive does not reach them
+azdrive-archive-rescue-problem-record = AzDrive tried to copy this drive's files to { $folder }, but the backup record cannot be read now: { $why }; copy skipped. AzDrive tries again at its next look.
+azdrive-archive-rescue-problem-list = AzDrive could not copy this drive's files to { $folder }: the drive's list cannot be read ({ $why }). AzDrive tries again at its next look.
 azdrive-archive-open-copy = Open the copy
 azdrive-archive-locked = "{ $drive }" was locked on { $locked } because it stayed unpaid since { $paid }: its files were moved to one offline copy. To get it back, prove that it is yours and pay for the time it was kept for you ({ $months ->
         [one] 1 month
@@ -1600,14 +1608,14 @@ azdrive-usage-nearly-full = "{ $name }": The drive is nearly full ({ $about ->
        *[no] { $used } of { $quota } used, counted after compression
     }): free up space{ $bigger ->
         [none] .
-       *[other] or move it to { $bigger } (Renew, then choose it).
+       *[other] { " " }or move it to { $bigger } (Renew, then choose it).
     }
 azdrive-usage-full = "{ $name }": The drive is full ({ $about ->
         [yes] about { $used } of { $quota } used, counted after compression, estimated on this computer
        *[no] { $used } of { $quota } used, counted after compression
     }): new files are refused until space is freed{ $bigger ->
         [none] .
-       *[other] or the drive moves to { $bigger } (Renew, then choose it).
+       *[other] { " " }or the drive moves to { $bigger } (Renew, then choose it).
     }
 
 ## Cash by post
@@ -2304,11 +2312,11 @@ azdrive-pay-notice-left-for-browser = { $host } opens in your browser: finish th
 azdrive-pay-notice-browser-opened = Finish the payment in your browser ({ $host }). The drive appears here as soon as the payment is confirmed - also after a restart.
 azdrive-pay-notice-try-another = The payment was not confirmed three times. Try another payment method.
 azdrive-pay-notice-fields-incomplete = Fill in the payment details first.
-azdrive-pay-notice-load-failed = The payment page of { $host } did not load; trying another way.
+azdrive-pay-notice-load-failed = Could not load the payment page for { $host }; trying another method.
 azdrive-pay-notice-provider-unavailable = { $provider } is not reachable. Try another payment method.
 azdrive-pay-notice-cancelled = Payment canceled; you were not charged.
 azdrive-pay-notice-settles-in-days = We'll add the drive when your bank confirms. You can close AzDrive.
-azdrive-pay-notice-stopped-waiting = Stopped waiting. A payment made now still brings the drive: it is asked for in the background, and again at the next start.
+azdrive-pay-notice-stopped-waiting = Stopped waiting. If payment still goes through, the drive will be added automatically.
 azdrive-pay-notice-declined = The payment did not go through: { $why }
 azdrive-pay-notice-no-browser = This payment cannot be opened in the browser.
 azdrive-pay-notice-surface-refused = The payment could not be moved to the browser: { $why }

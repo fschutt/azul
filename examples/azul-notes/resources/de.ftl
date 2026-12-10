@@ -1,4 +1,4 @@
-# AzNotes' words in German (src/l10n.rs): OneNote's and Apple Notes' terms, "du".
+# AzNotes' words in German (src/l10n.rs): OneNote's and Apple Notes' terms, formal, never "du".
 
 ## AzNotes
 
@@ -67,7 +67,7 @@ aznotes-settings = Einstellungen
 aznotes-link-address = Linkadresse
 aznotes-loading-notes = Notizen werden geladen
 aznotes-no-note-open = Keine Seite geöffnet
-aznotes-choose-note-list-start = Wähle eine Notiz in der Liste, oder beginne eine neue.
+aznotes-choose-note-list-start = Eine Notiz in der Liste wählen oder eine neue beginnen.
 aznotes-back-notes = Zurück zu den Notizen
 aznotes-notebooks = Notizbücher
 aznotes-tags = Tags
@@ -80,7 +80,7 @@ aznotes-loading-versions = Versionen werden geladen...
 aznotes-no-versions-yet-aznotes = Noch keine Versionen vorhanden. AzNotes legt beim Bearbeiten regelmäßig Sicherungen an.
 aznotes-changes-from-version-now = Änderungen von dieser Version bis jetzt
 aznotes-no-changes = Keine Änderungen.
-aznotes-type-1-at-start = Tippe # , ## , ### , - , 1. , [ ] , > oder ``` am Anfang einer Zeile, um daraus eine Überschrift, einen Listeneintrag, einen Checklisteneintrag, ein Zitat oder einen Codeblock zu machen.
+aznotes-type-1-at-start = # , ## , ### , - , 1. , [ ] , > oder ``` am Anfang einer Zeile tippen, um daraus eine Überschrift, einen Listeneintrag, einen Checklisteneintrag, ein Zitat oder einen Codeblock zu machen.
 aznotes-status-notes = { $count ->
     [one] 1 Notiz
    *[other] { $count } Notizen
@@ -95,7 +95,7 @@ aznotes-nothing-matches-what = Keine Notiz in { $scope } enthält „{ $query }�
 aznotes-trash-empty = Der Papierkorb ist leer
 aznotes-trash-empty-what = Gelöschte Notizen warten hier.
 aznotes-no-notes = Noch keine Notizen
-aznotes-no-notes-what = Notizen sind Markdown-Dateien in deinem AzNotes-Ordner.
+aznotes-no-notes-what = Notizen sind Markdown-Dateien im AzNotes-Ordner.
 aznotes-no-notes-in = Keine Notizen in { $scope }
 aznotes-tool-heading-1 = Überschrift 1
 aznotes-tool-heading-2 = Überschrift 2
@@ -144,8 +144,8 @@ aznotes-about-counts = { $summary } { $notes } Notizen in { $notebooks } Ordnern
 aznotes-history-of = Verlauf: { $title }
 aznotes-no-text = Kein Text
 aznotes-loading-version = Die Version wird geladen...
-aznotes-choose-version = Wähle links eine Version.
-aznotes-changed-on-disk = „{ $title }“ wurde auf dem Datenträger geändert; deine Änderungen bleiben und werden darüber gespeichert.
+aznotes-choose-version = Links eine Version wählen.
+aznotes-changed-on-disk = „{ $title }“ wurde auf dem Datenträger geändert; die eigenen Änderungen bleiben und werden darüber gespeichert.
 aznotes-delete-failed = Die Notiz konnte nicht gelöscht werden: { $why }
 aznotes-write-failed = { $what } konnte nicht geschrieben werden: { $why }
 aznotes-note-text = Notiztext
@@ -153,8 +153,8 @@ aznotes-note-text = Notiztext
 ## Der Rahmen mit Notizbüchern (die Seitenleiste, das Menüband, der Ort, die Seite)
 
 aznotes-new-page = Neue Seite
-aznotes-choose-page = Wähle eine Seite in der Seitenleiste, oder beginne eine neue.
-aznotes-page-placeholder = Schreib los...
+aznotes-choose-page = Eine Seite in der Seitenleiste wählen oder eine neue beginnen.
+aznotes-page-placeholder = Schreiben beginnen...
 aznotes-search-pages = Seiten durchsuchen
 aznotes-tab-file = Datei
 aznotes-tab-home = Start
@@ -184,7 +184,7 @@ aznotes-info-size = Länge
 aznotes-info-pinned = Angeheftet
 aznotes-info-trash = Im Papierkorb
 aznotes-yes = Ja
-aznotes-no-tags = Keine Tags. Schreibe #tag in den Text, um einen anzulegen.
+aznotes-no-tags = Keine Tags. #tag in den Text schreiben, um einen anzulegen.
 aznotes-no-links = Keine Links auf dieser Seite.
 aznotes-more-links = { $count } weitere Links
 aznotes-pages-search = Ergebnisse für „{ $query }“
@@ -230,8 +230,8 @@ aznotes-trash-notebook-what = { $count ->
    *[other] Das Notizbuch „{ $name }“ und seine { $count } Seiten kommen in den Papierkorb. Die Seiten lassen sich von dort wiederherstellen.
  }
 aznotes-notebook-inside-itself = Ein Notizbuch kann nicht in sich selbst verschoben werden.
-aznotes-notebook-exists = Ein Notizbuch mit diesem Namen gibt es schon. Wähle einen anderen Namen.
-aznotes-notebook-saving = Seiten werden gespeichert. Versuche es gleich noch einmal.
+aznotes-notebook-exists = Ein Notizbuch mit diesem Namen gibt es schon. Einen anderen Namen wählen.
+aznotes-notebook-saving = Seiten werden gespeichert. Gleich noch einmal versuchen.
 aznotes-notebook-renamed = Das Notizbuch heißt jetzt { $name }.
 aznotes-notebook-trashed = { $count ->
     [one] Eine Seite wurde in den Papierkorb verschoben.
@@ -247,11 +247,11 @@ aznotes-cmd-theme = Thema
 aznotes-cmd-mode = Modus
 aznotes-cmd-no-notebook = Kein Notizbuch hat diesen Namen.
 aznotes-cmd-no-page = Keine Seite mit diesem Titel.
-aznotes-cmd-no-section = Sage all, pinned, trash, ein Notizbuch oder einen #Tag.
+aznotes-cmd-no-section = all, pinned, trash, ein Notizbuch oder einen #Tag nennen.
 aznotes-cmd-heading-level = Die Ebene ist 1, 2 oder 3.
-aznotes-cmd-sort-key = Sortiere nach modified, created oder title.
+aznotes-cmd-sort-key = Nach modified, created oder title sortieren.
 aznotes-cmd-theme-name = Das Thema ist flat oder flora.
 aznotes-cmd-mode-name = Der Modus ist light, dark oder system.
 aznotes-cmd-unknown = Unbekannter Befehl.
-aznotes-cmd-needs-notebook = Zeige zuerst ein Notizbuch.
+aznotes-cmd-needs-notebook = Zuerst ein Notizbuch anzeigen.
 aznotes-cmd-needs-trashed = Die Seite liegt nicht im Papierkorb.

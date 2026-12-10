@@ -1,8 +1,8 @@
-# AzTerm's words in German (src/l10n.rs): the Terminal's terms, "du".
+# AzTerm's words in German (src/l10n.rs): the Terminal's terms, formal, never "du".
 
 ## AzTerm
 
-azterm-about-summary = Ein Terminal: deine Shell in Tabs, xterm-Tasten, 256 und echte Farben, ein Verlauf beliebiger Länge. Die Terminal-Engine ist alacritty_terminal.
+azterm-about-summary = Ein Terminal: die Shell in Tabs, xterm-Tasten, 256 und echte Farben, ein Verlauf beliebiger Länge. Die Terminal-Engine ist alacritty_terminal.
 azterm-shortcut-tabs = Tabs
 azterm-shortcut-terminal = Terminal
 azterm-new-tab = Neuer Tab
@@ -40,7 +40,7 @@ azterm-menu-settings = Einstellungen…
 azterm-about = Info zu AzTerm
 azterm-version = Version { $version }
 azterm-close-tab-title = Diesen Tab schließen?
-azterm-close-tab-text = „{ $program }“ läuft noch in diesem Tab. Wenn du den Tab schließt, wird es beendet.
+azterm-close-tab-text = „{ $program }“ läuft noch in diesem Tab. Beim Schließen des Tabs wird es beendet.
 azterm-close-window-title = Dieses Fenster schließen?
-azterm-close-window-text = In seinen Tabs laufen noch Programme: { $programs }. Wenn du das Fenster schließt, werden sie beendet.
+azterm-close-window-text = In seinen Tabs laufen noch Programme: { $programs }. Beim Schließen des Fensters werden sie beendet.
 azterm-close-anyway = Schließen

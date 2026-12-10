@@ -1,4 +1,4 @@
-# AzMaps' words in German (src/l10n.rs): Apple Maps' and Google Maps' terms, "du".
+# AzMaps' words in German (src/l10n.rs): Apple Maps' and Google Maps' terms, formal, never "du".
 
 ## AzMaps
 
@@ -22,7 +22,7 @@ azmaps-recents = Zuletzt verwendet
 azmaps-clear-recents = Zuletzt verwendete löschen
 azmaps-dropped-pin = Markierte Stelle
 azmaps-remove = Entfernen
-azmaps-you-are-here = Du bist hier
+azmaps-you-are-here = Mein Standort
 azmaps-heading = Richtung { $direction } { $degrees }°
 azmaps-direction-n = N
 azmaps-direction-ne = NO
@@ -85,7 +85,7 @@ azmaps-show-search = Suche zeigen
 azmaps-expand-panel = Seitenleiste einblenden
 azmaps-collapse-panel = Seitenleiste einklappen
 azmaps-back = Zurück
-azmaps-home-hint = Such einen Ort oder tippe auf die Karte, um eine Markierung zu setzen.
+azmaps-home-hint = Einen Ort suchen oder auf die Karte tippen, um eine Markierung zu setzen.
 azmaps-place = Ort
 azmaps-sheet = Ort und Route
 azmaps-sheet-grip = Ziehen, um mehr oder weniger zu zeigen
@@ -98,7 +98,7 @@ azmaps-search-too-long = Die Suche nimmt höchstens { $max } Zeichen.
 azmaps-pins-capped = Die Karte behält die neuesten { $max } Pins.
 azmaps-open-no-copy = AzMaps konnte diese Datei nicht lesen.
 azmaps-open-not-a-place = AzMaps kann diesen Link nicht als Ort anzeigen.
-azmaps-open-empty = Gib zuerst einen Suchbegriff ein.
+azmaps-open-empty = Zuerst einen Suchbegriff eingeben.
 azmaps-share-failed = Das Teilen hat nicht funktioniert: { $why }
 azmaps-layers = Kartenstil
 azmaps-layers-menu = Kartenstile
@@ -129,7 +129,7 @@ azmaps-leg-car = Auto { $distance }
 
 ## Navigation
 
-azmaps-voice-arrived = Du hast dein Ziel erreicht.
+azmaps-voice-arrived = Ziel erreicht.
 azmaps-voice-in-m = In { $n } Metern: { $instruction }
 azmaps-voice-in-km = In { $n } Kilometern: { $instruction }
 azmaps-voice-rerouting = Die Route wird neu berechnet.
@@ -167,9 +167,9 @@ azmaps-offline = offline
 azmaps-nav-start = Starten
 azmaps-nav-end = Beenden
 azmaps-nav-banner = Nächstes Manöver
-azmaps-nav-arrived = Du hast dein Ziel erreicht.
+azmaps-nav-arrived = Ziel erreicht.
 azmaps-nav-waiting = Warte auf die Position …
-azmaps-nav-destination = Dein Ziel
+azmaps-nav-destination = Ziel
 azmaps-nav-rerouting = Neue Route wird gesucht …
 azmaps-nav-follow = Der Route folgen
 azmaps-nav-summary = { $arrival } · { $left } · { $distance }
@@ -202,8 +202,8 @@ azmaps-routing-keep-suggested = Wie der Kachelsatz es vorschlägt
 azmaps-routing-keep-days = { $days } Tage
 azmaps-routing-keep-about = Geladene Straßenkacheln bleiben lokal gespeichert und werden nach dieser Zeit aktualisiert. Ohne Netz funktionieren Routen weiter über vorhandene Kacheln. Gilt ab dem nächsten Start.
 azmaps-offline-title = Offline-Gebiete
-azmaps-offline-about = Behält die Straßen des Gebiets auf der Karte auf diesem Computer, damit Routen dort ohne Netz gehen. Rahme das Gebiet zuerst auf der Karte ein. Die Karte selbst behält die Kartenkacheln, die sie gezeigt hat.
-azmaps-offline-needs-tiles = Offline-Gebiete behalten geladene Routing-Kacheln: Starte AzMaps mit Routing-Kacheln (--routing), um eines zu behalten.
+azmaps-offline-about = Behält die Straßen des Gebiets auf der Karte auf diesem Computer, damit Routen dort ohne Netz gehen. Das Gebiet zuerst auf der Karte einrahmen. Die Karte selbst behält die Kartenkacheln, die sie gezeigt hat.
+azmaps-offline-needs-tiles = Offline-Gebiete behalten geladene Routing-Kacheln: AzMaps mit Routing-Kacheln (--routing) starten, um eines zu behalten.
 azmaps-offline-name = Name des Gebiets
 azmaps-offline-download = Gebiet auf der Karte behalten
 azmaps-offline-stop = Anhalten
@@ -214,7 +214,7 @@ azmaps-offline-kept = { $name } behalten: { $tiles } Straßenkacheln, { $size }
 azmaps-offline-kept-failed = { $name } behalten: { $tiles } Straßenkacheln, { $size }. { $failed } konnten nicht geladen werden und werden bei der nächsten Route erneut versucht.
 azmaps-offline-failed = Das Gebiet konnte nicht behalten werden: { $why }
 azmaps-offline-empty = Die Routing-Kacheln haben im Gebiet auf der Karte keine Straßen.
-azmaps-offline-no-name = Gib dem Gebiet zuerst einen Namen.
+azmaps-offline-no-name = Dem Gebiet zuerst einen Namen geben.
 azmaps-offline-stopped = Download abgebrochen; unvollständige Daten entfernt.
 azmaps-offline-row = { $name } · { $tiles } Straßenkacheln · { $size }
 
@@ -233,7 +233,7 @@ azmaps-credits = Kartenquellen: alle anzeigen
 azmaps-import-file = Datei importieren …
 azmaps-import-folder = Ordner importieren …
 azmaps-import-formats = GPX (auch OsmAnd-Favoriten), KML oder KMZ (Google My Maps, Organic Maps, MAPS.ME), GeoJSON, CSV mit Breite und Länge, oder der entpackte Google-Takeout-Ordner (Gespeicherte Orte, markierte Orte, die gespeicherten Listen).
-azmaps-import-apple = Apple Karten kann Orte nicht direkt exportieren: Teile einen Ort aus Apple Karten und füge den Link hier ein.
+azmaps-import-apple = Apple Karten kann Orte nicht direkt exportieren: Einen Ort aus Apple Karten teilen und den Link hier einfügen.
 azmaps-import-link = Geteilten Link von Apple Karten oder Google Maps einfügen
 azmaps-import-link-add = Hinzufügen
 azmaps-import-busy = Importiere …
