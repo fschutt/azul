@@ -2083,6 +2083,12 @@ pub mod parser {
         if input.trim().eq_ignore_ascii_case("none") {
             return Ok(StyleBackgroundContent::Color(ColorU::TRANSPARENT));
         }
+        // `currentcolor` is the token that the painter replaces by the text colour of the box.
+        if input.trim().eq_ignore_ascii_case("currentcolor") {
+            return Ok(StyleBackgroundContent::Color(
+                crate::props::basic::color::CURRENT_COLOR_TOKEN,
+            ));
+        }
         match parse_parentheses(
             input,
             &[

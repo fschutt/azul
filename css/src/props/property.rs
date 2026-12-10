@@ -4269,6 +4269,18 @@ impl CssParsingErrorOwned {
     }
 }
 
+/// Whether `key` is the colour of one side of a border (`border-top-color` and its three siblings).
+#[cfg(feature = "parser")]
+const fn is_border_side_color(key: CssPropertyType) -> bool {
+    matches!(
+        key,
+        CssPropertyType::BorderTopColor
+            | CssPropertyType::BorderRightColor
+            | CssPropertyType::BorderBottomColor
+            | CssPropertyType::BorderLeftColor
+    )
+}
+
 /// Returns whether bare `auto` belongs to `key`'s grammar as [`CssProperty::auto`].
 ///
 /// Excludes properties whose typed parser handles `auto` directly (and properties without `auto`
@@ -4431,6 +4443,13 @@ pub fn parse_css_property(
         "auto" if !has_typed_auto && grammar_accepts_bare_auto(key) => CssProperty::auto(key),
         "none" if !has_typed_none => CssProperty::none(key),
         "initial" => CssProperty::initial(key),
+        // The initial value of a border colour IS `currentcolor`: the side is drawn in the text colour
+        // as it is when painted. The typed colour has no value for it.
+        keyword
+            if keyword.eq_ignore_ascii_case("currentcolor") && is_border_side_color(key) =>
+        {
+            CssProperty::initial(key)
+        }
         "inherit" => CssProperty::inherit(key),
         // The other CSS-wide keywords every property takes; the cascade resolves them.
         "unset" => css_property_from_type!(key, Unset),
@@ -5591,21 +5610,24 @@ pub fn parse_combined_css_property(
         }
         BorderColor => {
             let colors = parse_style_border_color(value)?;
+            // A side that is `currentcolor` is reset to the initial value of the property: no colour of
+            // its own, so it is drawn in the text colour as it is when painted.
             Ok(vec![
-                CssProperty::BorderTopColor(StyleBorderTopColor { inner: colors.top }.into()),
-                CssProperty::BorderRightColor(
-                    StyleBorderRightColor {
-                        inner: colors.right,
-                    }
-                    .into(),
-                ),
-                CssProperty::BorderBottomColor(
-                    StyleBorderBottomColor {
-                        inner: colors.bottom,
-                    }
-                    .into(),
-                ),
-                CssProperty::BorderLeftColor(StyleBorderLeftColor { inner: colors.left }.into()),
+                CssProperty::BorderTopColor(colors.top.map_or(CssPropertyValue::Initial, |inner| {
+                    StyleBorderTopColor { inner }.into()
+                })),
+                CssProperty::BorderRightColor(colors.right.map_or(
+                    CssPropertyValue::Initial,
+                    |inner| StyleBorderRightColor { inner }.into(),
+                )),
+                CssProperty::BorderBottomColor(colors.bottom.map_or(
+                    CssPropertyValue::Initial,
+                    |inner| StyleBorderBottomColor { inner }.into(),
+                )),
+                CssProperty::BorderLeftColor(colors.left.map_or(
+                    CssPropertyValue::Initial,
+                    |inner| StyleBorderLeftColor { inner }.into(),
+                )),
             ])
         }
         BorderStyle => {
@@ -5663,9 +5685,13 @@ pub fn parse_combined_css_property(
         BackgroundColor => {
             // Separate property so later `background-image` declarations keep this color; `system:`
             // keywords remain unresolved references until getter resolution against the active theme.
-            Ok(vec![CssProperty::BackgroundColor(CssPropertyValue::Exact(
-                background_color_layer(parse_color_or_system(value)?),
-            ))])
+            // `currentcolor` is the token that the painter replaces by the text colour of the box.
+            let layer = if value.trim().eq_ignore_ascii_case("currentcolor") {
+                StyleBackgroundContent::Color(crate::props::basic::color::CURRENT_COLOR_TOKEN)
+            } else {
+                background_color_layer(parse_color_or_system(value)?)
+            };
+            Ok(vec![CssProperty::BackgroundColor(CssPropertyValue::Exact(layer))])
         }
         BackgroundImage => {
             // One image per layer, as `background-clip` and the other

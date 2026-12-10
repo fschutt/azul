@@ -3280,9 +3280,13 @@ fn put_background_colour(
     colour_wins: bool,
 ) -> bool {
     use azul_css::props::style::StyleBackgroundContent as B;
+    // The token of `currentcolor` has no alpha: it is not transparent, it is the text colour.
+    let transparent = |colour: &ColorU| {
+        colour.a == 0 && !azul_css::props::basic::color::is_current_color_token(*colour)
+    };
     let several = layers.len() > 1;
     match layers.first_mut() {
-        Some(bottom @ B::Color(ColorU { a: 0, .. })) if several => {
+        Some(bottom) if several && matches!(&*bottom, B::Color(c) if transparent(c)) => {
             *bottom = colour;
             false
         }
@@ -3292,7 +3296,7 @@ fn put_background_colour(
             }
             false
         }
-        _ if matches!(colour, B::Color(c) if c.a == 0) => false,
+        _ if matches!(&colour, B::Color(c) if transparent(c)) => false,
         _ => {
             layers.insert(0, colour);
             true
@@ -3467,14 +3471,29 @@ fn background_as_declared(
     node_id: NodeId,
     node_state: &StyledNodeState,
 ) -> (Vec<azul_css::props::style::StyleBackgroundContent>, bool) {
-    match body_background_propagated_to(styled_dom, node_id, node_state) {
-        Some(body) => own_background(
-            styled_dom,
+    let (owner, owner_state) = match body_background_propagated_to(styled_dom, node_id, node_state)
+    {
+        Some(body) => (
             body,
-            &styled_dom.styled_nodes.as_container()[body].styled_node_state,
+            styled_dom.styled_nodes.as_container()[body].styled_node_state,
         ),
-        None => own_background(styled_dom, node_id, node_state),
+        None => (node_id, *node_state),
+    };
+    let (mut layers, flag) = own_background(styled_dom, owner, &owner_state);
+    // `background-color: currentcolor` is the token of the stylesheet; the colour is the text colour
+    // of the box the background belongs to (the body, for a background it hands to the root), as it
+    // is when painted.
+    let mut text_color = None;
+    for layer in &mut layers {
+        if let azul_css::props::style::StyleBackgroundContent::Color(color) = layer {
+            if azul_css::props::basic::color::is_current_color_token(*color) {
+                *color = *text_color.get_or_insert_with(|| {
+                    get_used_text_color(styled_dom, owner, &owner_state)
+                });
+            }
+        }
     }
+    (layers, flag)
 }
 
 /// How many nodes [`inherited_color_override`] looked at on this thread.
@@ -14449,6 +14468,10 @@ mod audit_a3_solver_tests {
 #[cfg(test)]
 #[path = "getters_test.rs"]
 mod getters_test;
+
+#[cfg(test)]
+#[path = "currentcolor_test.rs"]
+mod currentcolor_test;
 
 #[cfg(test)]
 #[path = "text_scale_test.rs"]
