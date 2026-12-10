@@ -61,6 +61,10 @@ serde = { version = "1", features = ["derive"], optional = true }
 getrandom = { version = "0.2", features = ["js"] }
 getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 
+[dev-dependencies]
+# The STREAM construction of the `aead` crate, to show that `aead::stream_nonce` gives its bytes.
+chacha20poly1305 = { version = "0.10.1", default-features = false, features = ["alloc", "stream"] }
+
 [lib]
 name = "azul_crypto"
 path = "src/lib.rs"

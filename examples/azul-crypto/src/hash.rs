@@ -232,6 +232,44 @@ impl Hasher {
     }
 }
 
+/// BLAKE3-256 of `data`, as an array. For the stored formats that hold a BLAKE3 hash today: a
+/// plaintext hash in a sealed header, a name made from a key text. A new public id uses
+/// [`HashRole`] instead.
+#[must_use]
+pub fn blake3_256(data: &[u8]) -> [u8; 32] {
+    *blake3::hash(data).as_bytes()
+}
+
+/// A BLAKE3-256 hash computed in pieces. The hash so far can be read at any point, and the hasher
+/// goes on. For the stored formats of today, like [`blake3_256`]. A new format uses [`Hasher`].
+#[derive(Clone)]
+pub struct Blake3Hasher(blake3::Hasher);
+
+impl Default for Blake3Hasher {
+    fn default() -> Self {
+        Blake3Hasher::new()
+    }
+}
+
+impl Blake3Hasher {
+    /// An empty hasher.
+    #[must_use]
+    pub fn new() -> Blake3Hasher {
+        Blake3Hasher(blake3::Hasher::new())
+    }
+
+    /// Adds `data`.
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    /// The hash of everything added so far.
+    #[must_use]
+    pub fn snapshot(&self) -> [u8; 32] {
+        *self.0.finalize().as_bytes()
+    }
+}
+
 /// The digest of `data` for `role`.
 #[must_use]
 pub fn hash_role(role: HashRole, data: &[u8]) -> Digest {
@@ -257,3 +295,7 @@ pub fn sha512(data: &[u8]) -> [u8; 64] {
 #[cfg(test)]
 #[path = "hash_test.rs"]
 mod hash_test;
+
+#[cfg(test)]
+#[path = "hash_blake3_test.rs"]
+mod hash_blake3_test;

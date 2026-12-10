@@ -139,6 +139,26 @@ pub fn aead_seal(alg: AeadAlg, key: &[u8], ad: &[u8], plaintext: &[u8], limits: 
     Ok(nonce)
 }
 
+/// Bytes of the prefix of a segment nonce. It is the 24-byte nonce of XChaCha20-Poly1305 without
+/// the 4-byte counter and the 1-byte flag.
+pub const STREAM_PREFIX_BYTES: usize = 19;
+
+/// The nonce of segment `index` of a segmented object: the 19-byte `prefix`, the segment number
+/// (4 bytes, big endian) and one byte that is 1 for the last segment and 0 for every other.
+///
+/// This is the STREAM construction (BE32) of the AEAD papers. The last-segment byte makes a
+/// cut-off object fail: a reader that finds no segment with the flag knows bytes are missing.
+/// Seal each segment with [`aead_seal_with_nonce`] under this nonce; the caller never uses one
+/// `(prefix, index)` pair twice under a key.
+#[must_use]
+pub fn stream_nonce(prefix: &[u8; STREAM_PREFIX_BYTES], index: u32, last: bool) -> [u8; 24] {
+    let mut nonce = [0u8; 24];
+    nonce[..STREAM_PREFIX_BYTES].copy_from_slice(prefix);
+    nonce[STREAM_PREFIX_BYTES..STREAM_PREFIX_BYTES + 4].copy_from_slice(&index.to_be_bytes());
+    nonce[23] = u8::from(last);
+    nonce
+}
+
 /// Decrypts a blob made by [`aead_seal`].
 ///
 /// # Errors
@@ -155,3 +175,7 @@ pub fn aead_open(alg: AeadAlg, key: &[u8], ad: &[u8], blob: &[u8], limits: &Limi
 #[cfg(test)]
 #[path = "aead_test.rs"]
 mod aead_test;
+
+#[cfg(test)]
+#[path = "aead_stream_test.rs"]
+mod aead_stream_test;
