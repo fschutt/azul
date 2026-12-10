@@ -1004,6 +1004,8 @@ pub fn android_main(app: AndroidApp) {
                     Ok(_) => {
                         frame_dirty = true;
                         regenerated = true;
+                        // What the rebuild asked of the keyboard (a field that went with it) goes out now, not with the next touch.
+                        PlatformWindow::drain_soft_keyboard_request(&mut window);
                     }
                     Err(e) => {
                         log_error!(

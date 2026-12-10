@@ -18390,6 +18390,22 @@ impl LayoutWindow {
         is_node_contenteditable_inherited(&layout_result.styled_dom, node_id)
     }
 
+    /// Whether the node that holds the primary focus takes text: it, or an ancestor, is `contenteditable`. No focus is not
+    /// editable.
+    #[must_use]
+    pub fn focus_is_editable(&self) -> bool {
+        self.focus_manager
+            .get_focused_node()
+            .copied()
+            .and_then(|focus| {
+                focus
+                    .node
+                    .into_crate_internal()
+                    .map(|node| self.is_node_contenteditable_inherited_internal(focus.dom, node))
+            })
+            .unwrap_or(false)
+    }
+
     /// Whether `node_id` is `ancestor` itself or lives anywhere below it.
     ///
     /// Walks parents rather than descending, so the cost is the node's depth
@@ -18661,8 +18677,10 @@ impl LayoutWindow {
             self.focus_manager.clear_pending_contenteditable_focus();
 
             if timer_was_active {
-                // Need to stop the timer
+                // Need to stop the timer. The keyboard that was up for the field goes down with it, whoever moved
+                // the focus (a touch, a callback that set or cleared it, a rebuild): the shells drain the request.
                 self.text_edit_manager.blink.set_blink_timer_active(false);
+                self.text_edit_manager.request_soft_keyboard(false);
                 CursorBlinkTimerAction::Stop
             } else {
                 CursorBlinkTimerAction::NoChange

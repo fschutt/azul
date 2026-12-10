@@ -4042,6 +4042,7 @@ pub trait PlatformWindow {
                     lw.forget_animation_stall();
                 }
                 self.arm_animation_drivers_if_needed();
+                self.end_editing_when_the_focus_left_the_field();
                 // A layout callback may have started a request; its result must not wait for input.
                 self.sync_capability_pump_timer();
                 _span.note(format_args!(
@@ -4080,6 +4081,7 @@ pub trait PlatformWindow {
             lw.forget_animation_stall();
         }
         self.arm_animation_drivers_if_needed();
+        self.end_editing_when_the_focus_left_the_field();
         self.sync_capability_pump_timer();
         // Warn when lifecycle refreshes fail to converge within MAX_LIFECYCLE_REGEN_PASSES.
         crate::log_warn!(
@@ -4090,6 +4092,59 @@ pub trait PlatformWindow {
         );
         startup.layout_end(layout_no, passes, "hit the lifecycle cap");
         Ok(result)
+    }
+
+    /// A rebuild can leave the focus on a node that takes no text: the field it was on is gone, or the page that replaced it
+    /// carried the focus over to a node that is not a field. The caret's timer and the on-screen keyboard were raised for the
+    /// field and the focus-driven path takes them down only when the focus MOVES, so they stayed over the new page (AzMeet's
+    /// start page: the Join field was typed into, the call page replaced it, the keyboard stayed over the call's controls).
+    /// A node of the new page that asks for the focus raises the keyboard again after this (last writer wins).
+    fn end_editing_when_the_focus_left_the_field(&mut self) {
+        let action = match self.get_layout_window_mut() {
+            Some(lw) if lw.text_edit_manager.blink.is_blink_timer_active() => {
+                let editable = lw.focus_is_editable();
+                let focus = lw.focus_manager.get_focused_node().copied();
+                // One line per rebuild that finds a caret timer running: which of the two said the keyboard stays up.
+                log_debug!(
+                    super::debug_server::LogCategory::Input,
+                    "[keyboard] after a rebuild the caret timer runs, the focus is {:?}, it takes text: {}",
+                    focus,
+                    editable,
+                );
+                if editable {
+                    None
+                } else {
+                    let state = lw.current_window_state.clone();
+                    Some(lw.handle_focus_change_for_cursor_blink(focus, &state))
+                }
+            }
+            _ => None,
+        };
+        if matches!(action, Some(azul_layout::CursorBlinkTimerAction::Stop)) {
+            log_debug!(
+                super::debug_server::LogCategory::Input,
+                "[keyboard] the focus left the field in a rebuild: the keyboard is asked to go down",
+            );
+            self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
+            request_soft_keyboard_shared(self.get_layout_window_mut(), false);
+        }
+    }
+
+    /// Hands the soft-keyboard request that is waiting (a focus change, a layout pass or a callback asked) to the platform.
+    /// `process_window_events` does it at the end of every event pass; a shell calls it after a layout pass that no
+    /// event pass follows (the request of a rebuild would wait for the next touch otherwise).
+    fn drain_soft_keyboard_request(&mut self) {
+        let request = self
+            .get_layout_window_mut()
+            .and_then(|lw| lw.text_edit_manager.take_soft_keyboard_request());
+        if let Some(visible) = request {
+            log_debug!(
+                super::debug_server::LogCategory::Input,
+                "[keyboard] request to the platform: {}",
+                if visible { "up" } else { "down" },
+            );
+            set_soft_keyboard_visible(visible);
+        }
     }
 
     /// How many accessibility passes the window's layout window ran so far
@@ -5448,6 +5503,12 @@ pub trait PlatformWindow {
                             }
                             azul_layout::CursorBlinkTimerAction::Stop => {
                                 self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
+                                // The focus went to a node that takes no text: the keyboard that was up for the field goes down.
+                                log_debug!(
+                                    super::debug_server::LogCategory::Input,
+                                    "[keyboard] a focus set by the app left the field: the keyboard is asked to go down",
+                                );
+                                request_soft_keyboard_shared(self.get_layout_window_mut(), false);
                             }
                             azul_layout::CursorBlinkTimerAction::NoChange => {}
                         }
@@ -5477,6 +5538,12 @@ pub trait PlatformWindow {
                             | azul_layout::CursorBlinkTimerAction::Restart(_) => {}
                             azul_layout::CursorBlinkTimerAction::Stop => {
                                 self.stop_timer(azul_core::task::CURSOR_BLINK_TIMER_ID.id);
+                                // The app cleared the focus: the keyboard that was up for the field goes down.
+                                log_debug!(
+                                    super::debug_server::LogCategory::Input,
+                                    "[keyboard] the app cleared the focus: the keyboard is asked to go down",
+                                );
+                                request_soft_keyboard_shared(self.get_layout_window_mut(), false);
                             }
                             azul_layout::CursorBlinkTimerAction::NoChange => {}
                         }
@@ -9970,12 +10037,7 @@ pub trait PlatformWindow {
 
         // Drain the combined soft-keyboard queue at depth 0 (last writer wins between focus and app requests).
         if depth == 0 {
-            let request = self
-                .get_layout_window_mut()
-                .and_then(|lw| lw.text_edit_manager.take_soft_keyboard_request());
-            if let Some(visible) = request {
-                set_soft_keyboard_visible(visible);
-            }
+            self.drain_soft_keyboard_request();
         }
 
         // Drain dirty media-session metadata at depth 0 so `take_if_dirty` coalesces across the pass.

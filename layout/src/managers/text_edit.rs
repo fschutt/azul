@@ -1060,6 +1060,12 @@ impl TextEditManager {
         if had_cursor || had_blink || had_preedit || had_document_selection {
             self.mark_dirty();
         }
+        // An editing session that ends takes the keyboard that was up for it down: a press on a node that takes no text ends the
+        // session before the focus moves, and the focus move then finds no caret to stop (AzMeet on a phone: the Settings page
+        // closed with the keyboard over the start page). A node that wants the keyboard asks for it again after this.
+        if had_cursor || had_blink {
+            self.request_soft_keyboard(false);
+        }
     }
 
     // === IME preedit ===
@@ -2381,6 +2387,19 @@ mod autotest_generated {
             !m.display_list_dirty,
             "clearing an already-clear manager must not request a repaint"
         );
+    }
+
+    #[test]
+    fn the_end_of_an_editing_session_takes_the_keyboard_with_it() {
+        let mut m = TextEditManager::new();
+        m.clear_editing();
+        assert_eq!(m.take_soft_keyboard_request(), None, "no session, nothing to take down");
+
+        m.initialize_editing(cursor(0, 5), blk(DOM0, NodeId::new(3)), 77);
+        m.blink.set_blink_timer_active(true);
+        let _ = m.take_soft_keyboard_request();
+        m.clear_editing();
+        assert_eq!(m.take_soft_keyboard_request(), Some(false), "the keyboard that was up for the session goes down");
     }
 
     #[test]
