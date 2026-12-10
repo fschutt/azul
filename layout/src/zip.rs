@@ -276,7 +276,11 @@ impl ZipFile {
                 .by_index(i)
                 .map_err(|e| ZipReadError::IoError(e.to_string()))?;
 
-            let path = file.name().to_string();
+            // zip 9 refuses a name it cannot decode instead of replacing the bad bytes: the archive is malformed.
+            let path = file
+                .name()
+                .map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?
+                .to_string();
 
             // Security check
             if !config.allow_path_traversal && path.contains("..") {
@@ -368,7 +372,11 @@ impl ZipFile {
                 .by_index(i)
                 .map_err(|e| ZipReadError::IoError(e.to_string()))?;
 
-            let path = file.name().to_string();
+            // zip 9 refuses a name it cannot decode instead of replacing the bad bytes: the archive is malformed.
+            let path = file
+                .name()
+                .map_err(|e| ZipReadError::InvalidFormat(e.to_string()))?
+                .to_string();
 
             // Security check
             if !config.allow_path_traversal && path.contains("..") {
@@ -431,7 +439,10 @@ impl ZipFile {
 
         // Set archive comment
         if !config.comment.is_empty() {
-            writer.set_comment(config.comment.clone());
+            // zip 9 answers a comment the archive format cannot hold (over 65535 bytes) with an error.
+            writer
+                .set_comment(config.comment.clone())
+                .map_err(|e| ZipWriteError::IoError(e.to_string()))?;
         }
 
         let compression = match config.compression_method {
