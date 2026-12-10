@@ -2,7 +2,7 @@
   "_source_hash": "fe930305345547d2",
   "_source": "[compose/3] in one timeline, long-press a node and open a context menu for it with open_menu_for_node, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "compose_longpress_menu_smooth_scroll_incremental_damage_fe930305",
-  "description": "Long-press a node, open a context menu for it with open_menu_for_node, start a smooth scroll_into_view towards an off-screen node, let the scroll animation finish, and assert every repaint along the way was an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Long-press a node, open a context menu for it with open_menu_for_node, start a smooth scroll_into_view towards an off-screen node, let the scroll animation finish, and assert every repaint along the way was an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -105,6 +105,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

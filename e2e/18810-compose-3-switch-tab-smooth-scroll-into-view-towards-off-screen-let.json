@@ -2,7 +2,7 @@
   "_source_hash": "e6733974dbac1836",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then start a smooth scroll_into_view towards an off-screen node, then let the scroll animation run to a stop, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "tab_switch_then_smooth_scroll_stays_incremental_tabbed_list_e6733974",
-  "description": "Switch a tab so a whole subtree is swapped, start a smooth scroll_into_view to an off-screen node, let the animation run to a stop, and assert every repaint was an incremental patch, never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Switch a tab so a whole subtree is swapped, start a smooth scroll_into_view to an off-screen node, let the animation run to a stop, and assert every repaint was an incremental patch, never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -158,6 +158,5 @@
     {
       "op": "assert_state_machines_idle"
     }
-  ],
-  "expect": "fail"
+  ]
 }

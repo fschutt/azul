@@ -2,7 +2,7 @@
   "_source_hash": "5dc5b36312931e31",
   "_source": "[callback/patch] call CallbackInfo::delete_backward from a click callback and assert the repaint it causes is an incremental Rects patch, never a full redraw, and matches the full-repaint oracle pixel for pixel",
   "name": "delete_backward_patch_matches_oracle_text_editor_5dc5b363",
-  "description": "Call CallbackInfo::delete_backward on an editable node from a click callback and assert the repaint is an incremental Rects patch, never full, and pixel-identical to the full-repaint oracle. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Call CallbackInfo::delete_backward on an editable node from a click callback and assert the repaint is an incremental Rects patch, never full, and pixel-identical to the full-repaint oracle.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -116,6 +116,5 @@
       "forbid_full": true,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

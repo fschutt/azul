@@ -2,7 +2,7 @@
   "_source_hash": "36198aa7dce75774",
   "_source": "[css/layout] mount two z-index stacked translucent boxes and change its justify-content from flex-start to space-between via set_node_css_override, assert the change is repainted, the damage covers every pixel that actually differs, and no under-paint leaves a stale region on screen",
   "name": "justify_content_repaint_sound_zindex_translucent_flex_row_36198aa7",
-  "description": "Mount two z-index stacked translucent boxes in a flex row, change justify-content from flex-start to space-between via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and no stale region is left on screen. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount two z-index stacked translucent boxes in a flex row, change justify-content from flex-start to space-between via set_node_css_override, and assert the change is repainted, the damage covers every differing pixel and no stale region is left on screen.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -65,6 +65,5 @@
       "forbid_full": false,
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

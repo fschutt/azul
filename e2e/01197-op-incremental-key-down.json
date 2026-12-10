@@ -2,7 +2,7 @@
   "_source_hash": "b5bc3003bf93f164",
   "_source": "[op/incremental] drive the key_down debug op against a mounted DOM, assert any repaint it causes is a Rects patch and never FrameDamage::Full unless the op is structural by declaration",
   "name": "key_down_repaint_is_rects_patch_not_full_contenteditable_b5bc3003",
-  "description": "Drive key_down against a mounted DOM with a focused editor and assert that any repaint it causes is a Rects patch, never a Full repaint, since a key press is not a structural op. [known failure, E96: over-invalidation: the reported rects are far larger than the region that changed]",
+  "description": "Drive key_down against a mounted DOM with a focused editor and assert that any repaint it causes is a Rects patch, never a Full repaint, since a key press is not a structural op.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -81,6 +81,5 @@
       "vs": "before",
       "forbid_full": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

@@ -2,7 +2,7 @@
   "_source_hash": "be1c7a65a80ede4f",
   "_source": "[compose/3] in one timeline, switch a tab so a whole subtree is replaced, then pinch-zoom the content, then re-run the interaction against the subtree that replaced the old one, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "tab_switch_pinch_rerun_incremental_patches_tabs_panel_be1c7a65",
-  "description": "Switch a tab so a whole subtree is replaced, pinch-zoom the content, then repeat both against the replacing subtree, and assert every repaint is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Switch a tab so a whole subtree is replaced, pinch-zoom the content, then repeat both against the replacing subtree, and assert every repaint is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -251,6 +251,5 @@
       "op": "assert_damage_incremental",
       "max_area_ratio": 0.5
     }
-  ],
-  "expect": "fail"
+  ]
 }

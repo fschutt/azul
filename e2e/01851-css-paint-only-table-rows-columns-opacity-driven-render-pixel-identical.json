@@ -2,7 +2,7 @@
   "_source_hash": "ea9cc022dc73d560",
   "_source": "[css/paint-only] mount a table with 20 rows and 5 columns and change its opacity from 1.0 to 0.4 via set_node_css_override, assert the damage-driven render is pixel-identical to the full repaint of the same frame",
   "name": "opacity_override_pixel_identity_table_20x5_ea9cc022",
-  "description": "Mount a table with 20 rows and 5 columns, change its opacity from 1.0 to 0.4 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame. [known failure, E93: stale pixels: the paint damage of a geometry change does not cover the NEW rect of what moved (repro image_border_width_repaint_sound_flex_row_02009ed5)]",
+  "description": "Mount a table with 20 rows and 5 columns, change its opacity from 1.0 to 0.4 via set_node_css_override, and assert the damage-driven render is pixel-identical to the full repaint of the same frame.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -77,6 +77,5 @@
       "vs": "before",
       "pixel_identity": true
     }
-  ],
-  "expect": "fail"
+  ]
 }

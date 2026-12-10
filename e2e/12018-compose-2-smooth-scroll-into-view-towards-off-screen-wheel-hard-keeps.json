@@ -2,7 +2,7 @@
   "_source_hash": "a5de51a91fa9ce3e",
   "_source": "[compose/2] in one timeline, start a smooth scroll_into_view towards an off-screen node, then wheel-scroll the container hard enough that momentum keeps it moving, and assert every repaint along the way is an incremental patch and never a full redraw",
   "name": "smooth_scroll_into_view_then_wheel_patches_only_list_flex_column_a5de51a9",
-  "description": "Start a smooth scroll_into_view towards an off-screen row, then wheel-scroll the container so momentum keeps it moving, and assert every repaint along the way is an incremental patch and never a full redraw. [known failure, E96: over-invalidation: a resize / structural change reports (about) the whole window; a shrink repaints it all]",
+  "description": "Start a smooth scroll_into_view towards an off-screen row, then wheel-scroll the container so momentum keeps it moving, and assert every repaint along the way is an incremental patch and never a full redraw.",
   "setup": {
     "window_width": 400,
     "window_height": 300,
@@ -155,6 +155,5 @@
         "damage_patch"
       ]
     }
-  ],
-  "expect": "fail"
+  ]
 }
