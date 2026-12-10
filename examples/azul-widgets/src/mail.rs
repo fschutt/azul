@@ -44,7 +44,7 @@ const INBOX: &[(u64, &str, &str, &str, &str, bool, bool)] = &[
         false,
         true,
     ),
-    (13, "Bob Fischer", "Mittagessen?", "Hast du morgen Zeit", "Mo", false, false),
+    (13, "Bob Fischer", "Mittagessen?", "Haben Sie morgen Zeit", "Mo", false, false),
     (
         14,
         "Newsletter",

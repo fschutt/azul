@@ -1,4 +1,4 @@
-# AzPdf's words in German (src/l10n.rs): the terms of PDF viewers, "du".
+# AzPdf's words in German (src/l10n.rs): the terms of PDF viewers, formal, never "du".
 
 ## The window
 
@@ -6,7 +6,7 @@ azpdf-about-summary = PDF-Betrachter mit Seitenminiaturen, Gliederungsnavigation
 azpdf-opening-empty = Wird geöffnet…
 azpdf-could-not-open = Das PDF konnte nicht geöffnet werden
 azpdf-no-document = Kein Dokument geöffnet
-azpdf-no-document-detail = Öffne ein PDF, zieh eines auf dieses Fenster oder wähle ein zuletzt geöffnetes Dokument.
+azpdf-no-document-detail = Ein PDF öffnen, eines auf dieses Fenster ziehen oder ein zuletzt geöffnetes Dokument wählen.
 azpdf-open-pdf-action = PDF öffnen…
 azpdf-recent = Zuletzt geöffnet
 azpdf-recent-page = S. { $page } von { $count }
@@ -31,16 +31,16 @@ azpdf-settings = Einstellungen
 azpdf-export-filled = Ausgefülltes PDF exportieren
 azpdf-save-signed = Unterschriebenes PDF speichern
 azpdf-sign = Unterschreiben
-azpdf-sign-title = Deine Unterschrift
+azpdf-sign-title = Unterschrift
 azpdf-sign-pad = Unterschriftenfeld
-azpdf-sign-hint = Zeichne deine Unterschrift mit der Maus, einem Stift oder dem Finger.
-azpdf-sign-saved-shown = Deine gespeicherte Unterschrift. Für eine neue zeichne in das Feld.
+azpdf-sign-hint = Die Unterschrift mit der Maus, einem Stift oder dem Finger zeichnen.
+azpdf-sign-saved-shown = Die gespeicherte Unterschrift. Für eine neue in das Feld zeichnen.
 azpdf-sign-here = Hier unterschreiben
 azpdf-sign-clear = Löschen
 azpdf-sign-cancel = Abbrechen
 azpdf-sign-use = Unterschrift verwenden
-azpdf-sign-nothing-drawn = Zeichne zuerst deine Unterschrift.
-azpdf-sign-click-page = Klicke auf eine Seite, um die Unterschrift dort zu platzieren.
+azpdf-sign-nothing-drawn = Zuerst die Unterschrift zeichnen.
+azpdf-sign-click-page = Auf eine Seite klicken, um die Unterschrift dort zu platzieren.
 azpdf-sign-placed = Unterschrift auf Seite { $page } gesetzt.
 azpdf-sign-placed-name = Unterschrift
 azpdf-sign-remove = Unterschrift entfernen

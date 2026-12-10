@@ -1,0 +1,8 @@
+# The allow-list of tests/german_formal_gate.rs: German texts that the gate's word matching reads
+# as informal and that are not. One line each: file | key | word | reason. The word is written as in
+# the text. A line that no hit uses fails the gate: delete it when the text changes.
+#
+# The gate does not flag a status line (it ends in an ellipsis), a plural or third-person "ihr", an
+# infinitive or a noun. What is left here is a verb form that is also a name.
+
+examples/azul-drive/resources/de.ftl | azdrive-bridge-running | Gehe | the macOS Finder menu is named "Gehe zu"
