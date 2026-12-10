@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import urllib.error
 import sys
 import tempfile
 import unittest
@@ -45,8 +47,10 @@ def fake_published(pkgs, cache, delay=0.0):
 class Cooldown:
     """Runs `lockfile_guard.py --check cooldown` over a temporary lock and approval file."""
 
-    def __init__(self, test: unittest.TestCase, lock: str, approved: str | None, extra: list[str] | None = None):
+    def __init__(self, test: unittest.TestCase, lock: str, approved: str | None, extra: list[str] | None = None,
+                 answers: bool = True):
         self.test, self.lock, self.approved, self.extra = test, lock, approved, extra or []
+        self.answers = answers
         self.asked: list[tuple[str, str]] = []
 
     def run(self, checks: tuple[str, ...] = ("cooldown",), index=None) -> tuple[int, str]:
@@ -66,7 +70,7 @@ class Cooldown:
 
             def ask(pkgs, cache, delay=0.0):
                 self.asked += [(p["name"], p["version"]) for p in pkgs]
-                return fake_published(pkgs, cache)
+                return fake_published(pkgs, cache) if self.answers else {}
 
             patches = [mock.patch.object(sys, "argv", argv), mock.patch.object(lg, "fetch_published", ask)]
             if index is not None:
@@ -134,6 +138,78 @@ class CooldownApprovals(unittest.TestCase):
         self.assertEqual(c.asked, [("rand", "0.10.5")])
 
 
+class CooldownFailsClosed(unittest.TestCase):
+    def test_a_version_without_a_publish_date_is_a_violation(self):
+        c = Cooldown(self, lock_text(("rand", "0.10.5", SUM)), None, answers=False)
+        rc, out = c.run()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("1 version(s) without a publish date", out)
+
+    def test_an_approved_version_needs_no_date(self):
+        c = Cooldown(self, lock_text(("ml-kem", "0.3.7", SUM)), entry(), answers=False)
+        rc, out = c.run()
+        self.assertEqual(rc, 0, out)
+
+
+def http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://crates.io", code, "x", {}, None)
+
+
+def answer(date: str) -> bytes:
+    return json.dumps({"version": {"created_at": date}}).encode()
+
+
+class PublishLookup(unittest.TestCase):
+    PKG = [{"name": "rand", "version": "0.10.5"}]
+
+    def run_lookup(self, replies, pkgs=None, **kw):
+        """fetch_published with `_get` answering from `replies` (an exception is raised, bytes are returned)."""
+        calls = []
+
+        def get(url, timeout=20):
+            calls.append(url)
+            reply = replies[min(len(calls) - 1, len(replies) - 1)]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        cache = lg.Cache(None)
+        with mock.patch.object(lg, "_get", get), mock.patch.object(lg.time, "sleep", lambda s: None):
+            got = lg.fetch_published(pkgs or self.PKG, cache, **kw)
+        return got, calls, cache
+
+    def test_a_rate_limit_is_tried_again(self):
+        got, calls, cache = self.run_lookup([http_error(429), http_error(429), answer("2026-12-01T00:00:00Z")])
+        self.assertEqual(got, {("rand", "0.10.5"): "2026-12-01T00:00:00Z"})
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(cache.get("pub:rand:0.10.5"), "2026-12-01T00:00:00Z")
+
+    def test_a_lookup_that_never_answers_is_missing_and_not_cached(self):
+        got, calls, cache = self.run_lookup([http_error(429)])
+        self.assertEqual(got, {})
+        self.assertEqual(len(calls), 4)
+        self.assertIsNone(cache.get("pub:rand:0.10.5"))
+
+    def test_an_old_failure_in_the_cache_is_asked_again(self):
+        cache = lg.Cache(None)
+        cache.put("pub:rand:0.10.5", "")
+        with mock.patch.object(lg, "_get", lambda url, timeout=20: answer("2026-11-01T00:00:00Z")), \
+                mock.patch.object(lg.time, "sleep", lambda s: None):
+            got = lg.fetch_published(self.PKG, cache)
+        self.assertEqual(got, {("rand", "0.10.5"): "2026-11-01T00:00:00Z"})
+
+    def test_a_version_that_is_not_on_crates_io_gets_no_date(self):
+        got, calls, _ = self.run_lookup([http_error(404)])
+        self.assertEqual(got, {})
+        self.assertEqual(len(calls), 1)
+
+    def test_a_dead_api_ends_the_run_early(self):
+        pkgs = [{"name": f"crate{i}", "version": "1.0.0"} for i in range(20)]
+        got, calls, _ = self.run_lookup([http_error(429)], pkgs=pkgs, attempts=1, give_up_after=3)
+        self.assertEqual(got, {})
+        self.assertEqual(len(calls), 3)
+
+
 class ApprovalFile(unittest.TestCase):
     def read(self, text: str) -> list[dict]:
         with tempfile.TemporaryDirectory() as d:
@@ -194,6 +270,19 @@ class HoldBackKeepsApprovedVersions(unittest.TestCase):
                 mock.patch.object(lg, "fetch_published", fake_published):
             young = hby.young_versions(14, "origin/master", set(), cache)
         self.assertEqual([(n, v) for n, v, _ in young], [("rand", "0.10.5")])
+
+    def test_the_lane_stops_when_an_age_is_unknown(self):
+        packages = [{"name": "rand", "version": "0.10.5", "source": lg.CRATES_IO, "checksum": OTHER_SUM}]
+        with mock.patch.object(lg, "parse_lock", lambda path: packages), \
+                mock.patch.object(lg, "changed_versions", lambda base, lock: None), \
+                mock.patch.object(lg, "load_approved", lambda path: []), \
+                mock.patch.object(lg, "fetch_published", lambda pkgs, cache, delay=0.0: {}):
+            with self.assertRaises(SystemExit) as raised:
+                hby.young_versions(14, "origin/master", set(), mock.Mock())
+        self.assertIn("rand 0.10.5", str(raised.exception))
+        with mock.patch.object(lg, "fetch_published", lambda pkgs, cache, delay=0.0: {}):
+            with self.assertRaises(SystemExit):
+                hby.pick_target("rand", ["0.10.4"], set(), 14, mock.Mock())
 
     def test_the_lane_never_goes_below_a_version_of_the_base_lock(self):
         old = (datetime.now(timezone.utc) - timedelta(days=40)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
