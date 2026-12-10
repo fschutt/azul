@@ -60,6 +60,9 @@ use crate::{
     with_state, DriveState, Popup,
 };
 
+/// What an empty box for a recovery code shows: the groups of a code of 256 bits.
+pub(crate) const CODE_PLACEHOLDER: &str = "XXXX-XXXX-XXXX-XXXX-XXXX-...";
+
 // ==== The emergency kit ====
 
 /// The kit's title (the keys of its words: the kit is printed in the window's language).
@@ -514,7 +517,7 @@ pub(crate) enum DrillAnswer {
     Matches(RecoveryCode),
     /// A recovery code, but not the drive's.
     NotTheCode,
-    /// No recovery code at all (26 letters and digits in five groups).
+    /// No recovery code at all (52 letters and digits in 13 groups, or 26 in five groups).
     NotACode,
     /// This computer knows no recovery key of the drive (a setup from before the drills): the
     /// bucket's recovery wrap is asked.
@@ -626,7 +629,7 @@ pub(crate) fn drill_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (Str
         .with_child(crate::ui_dialogs::label("azdrive-drill-code"))
         .with_child(
             TextInput::create()
-                .with_placeholder(AzString::from("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"))
+                .with_placeholder(AzString::from(CODE_PLACEHOLDER))
                 .with_on_text_input(
                     app.clone(),
                     crate::encryption::on_typed as TextInputOnTextInputCallbackType,
@@ -683,6 +686,17 @@ pub(crate) fn record_drill_passed(
     }
 }
 
+/// Whether the code typed in the drill that shows is of 128 bits (the older kind, 26 characters);
+/// `None` when no drill shows or its text is no code.
+fn typed_code_is_classic(s: &DriveState) -> Option<bool> {
+    match s.popup.as_ref()? {
+        Popup::Encryption(Dialog::Drill { typed, .. }) => {
+            RecoveryCode::parse(typed).map(|code| code.is_classic())
+        }
+        _ => None,
+    }
+}
+
 /// The drill passed: the next one, and a word of it.
 pub(crate) fn drill_passed(
     info: &mut CallbackInfo,
@@ -691,8 +705,12 @@ pub(crate) fn drill_passed(
     drive_id: &str,
     recovery_key: Option<String>,
 ) {
+    let classic = typed_code_is_classic(s);
     let state = state_mut(&mut s.settings.recovery.drives, drive_id);
     record_drill_passed(state, now(), recovery_key);
+    if let Some(classic) = classic {
+        state.code_typed(classic);
+    }
     let next = state.next_drill().map(|at| {
         let day = azul_storage::time::iso8601(at);
         day.get(..10).unwrap_or(&day).to_string()

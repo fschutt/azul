@@ -282,7 +282,7 @@ extern "C" fn on_typed(
 
 fn code_input(app: &RefAny, id: AzString) -> Dom {
     TextInput::create()
-        .with_placeholder(AzString::from("XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX"))
+        .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
         .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
         .dom()
         .with_id(id)

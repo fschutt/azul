@@ -35,6 +35,37 @@ pub(crate) fn block(text: &str, css: &str) -> Dom {
         .with_child(Dom::create_span_with_text(AzString::from(text)))
 }
 
+/// The longest row of a secret in characters, when the secret is cut into rows.
+pub(crate) const ROW_CHARS: usize = 24;
+/// The longest secret that stays one row: a code of 128 bits (30 characters) and its printed share.
+pub(crate) const ONE_ROW_MAX: usize = 44;
+
+/// `text` cut into rows at its hyphens, for a secret that is too long for one line: a recovery code
+/// of 256 bits is 52 symbols, 13 groups of four. A row holds as many groups as fit in
+/// [`ROW_CHARS`] characters, and a row that goes on ends with its hyphen. A text of up to
+/// [`ONE_ROW_MAX`] characters is one row. The rows put together are the text.
+pub(crate) fn rows_of(text: &str) -> Vec<String> {
+    if text.chars().count() <= ONE_ROW_MAX {
+        return vec![text.to_string()];
+    }
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    for group in text.split('-') {
+        let wanted = group.chars().count() + usize::from(!row.is_empty());
+        if !row.is_empty() && row.chars().count() + wanted > ROW_CHARS {
+            row.push('-');
+            rows.push(std::mem::take(&mut row));
+        } else if !row.is_empty() {
+            row.push('-');
+        }
+        row.push_str(group);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
 /// A page of paper with a secret on it: the recovery code's kit, a trusted contact's share, cash
 /// by post's buyer's copy (the claim code) or its slip (the activation code).
 pub(crate) struct Paper {
@@ -73,11 +104,14 @@ pub(crate) fn paper_dom(paper: &Paper, symbol: &QrCode) -> Dom {
         body.add_child(block(text, "margin-top: 10px;"));
     }
     body.add_child(block(&t_label(paper.label), "margin-top: 24px; font-weight: bold;"));
-    body.add_child(block(
-        &paper.secret,
+    let mut secret = Dom::create_div().with_css(
         "margin-top: 6px; padding: 12px; border: 1px solid #000000; font-family: monospace; \
-         font-size: 22px; letter-spacing: 1px;",
-    ));
+         font-size: 22px; letter-spacing: 1px; display: flex; flex-direction: column;",
+    );
+    for row in rows_of(&paper.secret) {
+        secret.add_child(block(&row, "margin: 0px;"));
+    }
+    body.add_child(secret);
     body.add_child(
         Dom::create_div()
             .with_css("display: flex; flex-direction: row; align-items: center; margin-top: 24px;")
@@ -271,5 +305,46 @@ mod tests {
         );
         forget_print_copies();
         assert!(!path.exists(), "the copies go when the sheet closes");
+    }
+
+    /// The text of a recovery code of 256 bits: 13 groups of four.
+    fn strong_text() -> String {
+        ["ABCD", "EFGH", "JKMN", "PQRS", "TVWX", "YZ01", "2345", "6789", "ABCD", "EFGH", "JKMN", "PQRS", "TVW0"]
+            .join("-")
+    }
+
+    #[test]
+    fn a_code_of_128_bits_and_its_printed_share_stay_one_row() {
+        let classic = "ABCDE-FGHJK-MNPQR-STVWX-YZ0123";
+        assert_eq!(rows_of(classic), vec![classic.to_string()]);
+        let share = format!("S1-0123ABCD-{classic}");
+        assert!(share.chars().count() <= ONE_ROW_MAX);
+        assert_eq!(rows_of(&share), vec![share.clone()]);
+        assert_eq!(rows_of(""), vec![String::new()]);
+    }
+
+    #[test]
+    fn a_code_of_256_bits_is_three_rows_that_make_the_text() {
+        let text = strong_text();
+        assert_eq!(text.len(), 64);
+        let rows = rows_of(&text);
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        for row in &rows {
+            assert!(row.chars().count() <= ROW_CHARS + 1, "{row} (a row that goes on ends with its hyphen)");
+        }
+        assert!(rows[0].ends_with('-') && rows[1].ends_with('-') && !rows[2].ends_with('-'));
+        assert_eq!(rows.concat(), text, "the rows put together are the text");
+    }
+
+    #[test]
+    fn the_printed_share_of_a_code_of_256_bits_is_cut_at_its_hyphens_too() {
+        let text = format!("S2-89ABCDEF-{}", strong_text());
+        let rows = rows_of(&text);
+        assert!(rows.len() >= 3, "{rows:?}");
+        assert_eq!(rows.concat(), text);
+        for row in &rows {
+            assert!(!row.starts_with('-'), "{row}");
+            assert!(row.chars().count() <= ROW_CHARS + 1, "{row}");
+        }
     }
 }
