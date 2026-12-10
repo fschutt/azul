@@ -137,8 +137,7 @@ pub fn sdk_page_with(
 }
 
 /// The right-column hero box on `/sdk`: the monthly prices of the plans of `storage.azlin.io`, the
-/// two big sizes greyed out with an asterisk and "on request" in place of a price, and the link to the open Azlin Storage Server that the
-/// SDK just uses.
+/// two big sizes greyed out with an asterisk and "on request" in place of a price.
 pub fn sdk_pricing_box_html() -> String {
     let mut cells = String::new();
     for &(size, monthly) in SDK_PLANS {
@@ -171,7 +170,6 @@ pub fn sdk_pricing_box_html() -> String {
          <div class=\"sdk-price-grid\">\n{cells}</div>\n\
          <p class=\"sdk-price-note\">{note}</p>\
          </div>\n\
-         <p class=\"sdk-price-foot\">The Sync SDK just uses the <a href=\"/storage\">Azlin Storage Server</a>, ours or your own. Everything is encrypted on your device.</p>\n\
          </aside>\n",
         note = esc(SDK_BIG_PLANS_NOTE),
     )

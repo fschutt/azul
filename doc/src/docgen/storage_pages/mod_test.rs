@@ -310,10 +310,7 @@ fn the_sdk_hero_shows_the_plans_of_storage_azlin_io_two_big_sizes_and_the_link_a
     for word in ["disk", "ssd", "hdd", "egress"] {
         assert!(!lower.contains(word), "the box says nothing about `{word}`: {price_box}");
     }
-    assert!(
-        price_box.contains("The Sync SDK just uses the <a href=\"/storage\">Azlin Storage Server</a>"),
-        "says it just uses the Azlin Storage Server and links it: {price_box}"
-    );
+    assert!(!price_box.contains("just uses"), "the box has no line about what the Sync SDK uses: {price_box}");
     for rule in [".sdk-price-box {", ".sdk-price-grid {", ".sdk-price-off {", ".hero .sdk-price-box {"] {
         assert!(CSS.contains(rule), "storage-pages.css is missing `{rule}`");
     }
