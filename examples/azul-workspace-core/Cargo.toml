@@ -38,7 +38,7 @@ zeroize = "1"
 # a computer uses its own OpenSSH. russh needs one crypto backend; `ring` is already in the tree (rustls)
 # and builds on the phones, `aws-lc-rs` needs cmake. The key exchanges are mlkem768x25519-sha256
 # (`kex-mlkem`, on ml-kem 0.3 like the rest of the workspace) and sntrup761x25519-sha512.
-russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-mlkem", "kex-sntrup"], optional = true }
+russh = { version = "0.66.1", default-features = false, features = ["ring", "kex-mlkem", "kex-sntrup"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"], optional = true }
 
 [features]

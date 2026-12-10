@@ -54,7 +54,7 @@ fluent-syntax = { version = "0.12", default-features = false, optional = true }
 # The free memory the On-device AI page compares a model with (ai_page.rs, feature `azul`; computers only, a phone gets a fixed
 # budget). In Cargo.lock (AzMonitor); the `system` feature only.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-sysinfo = { version = "0.38", default-features = false, features = ["system"], optional = true }
+sysinfo = { version = "0.40", default-features = false, features = ["system"], optional = true }
 
 [features]
 # `app` is the app skeleton: the file jobs, the CSV reader, the localization checks and the words of
