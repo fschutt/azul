@@ -1115,7 +1115,13 @@ impl Transport for Network<'_> {
         recipients: &[String],
         message: &[u8],
     ) -> Result<Vec<RecipientOutcome>, SubmitFailure> {
-        crate::submit::submit(target, from, recipients, message)
+        crate::submit::submit_remembering(
+            target,
+            &self.settings.tls_memory,
+            from,
+            recipients,
+            message,
+        )
     }
 }
 
