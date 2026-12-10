@@ -1,4 +1,4 @@
-# AzClock's words in German (src/l10n.rs): the clock apps' terms, "Sie".
+# AzClock's words in German (src/l10n.rs): the clock apps' terms, formal, never "du".
 
 ## AzClock
 
@@ -55,7 +55,7 @@ azclock-snoozed-for = Schlummert { $span }
 azclock-ring-ended = Wecker wurde automatisch gestoppt (Einstellungen: Klingeln für).
 azclock-not-saved = Nicht gespeichert: { $why }
 azclock-os-cannot-ring = Das System kann keine Wecker klingeln lassen, während AzClock geschlossen ist: { $why }
-azclock-kept-running = AzClock läuft (minimiert) weiter, damit Ihre Wecker und Timer klingeln. Mod+Q beendet.
+azclock-kept-running = AzClock läuft (minimiert) weiter, damit die Wecker und Timer klingeln. Mod+Q beendet.
 azclock-alarm-set = Wecker klingelt in { $span }
 azclock-add-city = Stadt hinzufügen
 azclock-new-alarm = Neuer Wecker
@@ -67,7 +67,7 @@ azclock-no-alarm-on = Kein Wecker ist an
 azclock-here = Hier
 azclock-city-here = { $city } (hier)
 azclock-show-here = Hier zeigen
-azclock-no-cities = Noch keine Städte. Fügen Sie eine mit der Plus-Taste hinzu.
+azclock-no-cities = Noch keine Städte. Mit der Plus-Taste eine hinzufügen.
 azclock-day = Tag
 azclock-night = Nacht
 azclock-up = Nach oben
@@ -75,7 +75,7 @@ azclock-remove = Entfernen
 azclock-remove-named = { $name } entfernen
 azclock-move-up = Nach oben verschieben
 azclock-move-down = Nach unten verschieben
-azclock-no-alarms = Noch keine Wecker. Erstellen Sie einen mit der Plus-Taste.
+azclock-no-alarms = Noch keine Wecker. Mit der Plus-Taste einen erstellen.
 azclock-in-span = in { $span }
 azclock-snoozed = schlummert
 azclock-alarm-at = Wecker { $time }
@@ -85,7 +85,7 @@ azclock-start = Starten
 azclock-plus-minute = +1 Min.
 azclock-of-length = von { $length }
 azclock-time-left = Verbleibende Zeit
-azclock-no-timer = Noch kein Timer. Starten Sie einen mit einer Vorgabe.
+azclock-no-timer = Noch kein Timer. Einen mit einer Vorgabe starten.
 azclock-presets = Vorgaben
 azclock-timer-done = fertig
 azclock-timer-left = noch { $left }
@@ -103,7 +103,7 @@ azclock-sound = Ton
 azclock-snooze-shorter = Kürzer schlummern
 azclock-snooze-longer = Länger schlummern
 azclock-edit-alarm = Wecker bearbeiten
-azclock-city-search-hint = Geben Sie eine Stadt oder eine Region ein („tokyo“, „america“).
+azclock-city-search-hint = Eine Stadt oder eine Region eingeben („tokyo“, „america“).
 azclock-no-city = Keine Stadt gefunden.
 azclock-search-cities = Städte suchen
 azclock-close = Schließen
