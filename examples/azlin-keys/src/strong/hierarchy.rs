@@ -5,8 +5,8 @@
 //! Each function is the sibling of one of `member`, `group` and `space`, with the same checks and
 //! the same contexts (`member/<id>/key`, `group/<id>/epoch/<n>`, `space/<id>/epoch/<n>`). They
 //! write a [`StrongEnvelope`] of suite 3 and sign it with the strong keys of the wrapping device.
-//! The recipient is a [`KemPublic`] of suite 3: the `kem` of a [`StrongPublic`] for a member or a
-//! device, [`group_kem`] for a group.
+//! The recipient is a [`KemPublic`] of suite 3: the `kem` of a
+//! [`StrongPublic`](super::StrongPublic) for a member or a device, [`group_kem`] for a group.
 //!
 //! The group key and the space key keep their plaintext (`to_plaintext`, `from_plaintext`): what
 //! changes is the envelope around it.
