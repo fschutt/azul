@@ -100,15 +100,15 @@ fn a_page_without_a_top_band_or_without_a_button_has_no_band() {
     assert!(buttons_of("<main>Nothing.</main>").is_empty());
     let no_buttons = "<section class=\"hero\"><div class=\"container\"><h1>T</h1><a href=\"/web\">Web</a></div></section>";
     assert!(buttons_of(no_buttons).is_empty());
-    assert_eq!(band_for("ci", no_buttons), "");
-    assert_eq!(band_html("Your devices are waiting.", &[]), "");
+    assert_eq!(band_for("ci", no_buttons, Some(&tools())), "");
+    assert_eq!(band_html("Your devices are waiting.", &[], Some(&tools())), "");
     // a product with no line has no band either
-    assert_eq!(band_for("nothing", &page("ci")), "");
+    assert_eq!(band_for("nothing", &page("ci"), Some(&tools())), "");
 }
 
 #[test]
 fn the_band_is_a_title_and_the_buttons_and_nothing_else() {
-    let html = band_for("ci", &page("ci"));
+    let html = band_for("ci", &page("ci"), Some(&tools()));
     assert!(html.starts_with("<section class=\"cta-band\""), "{html}");
     assert_eq!(html.matches("<h2").count(), 1, "{html}");
     assert!(html.contains("<h2 id=\"cta-band-heading\">Your devices are waiting.</h2>"), "{html}");
@@ -122,8 +122,9 @@ fn the_band_is_a_title_and_the_buttons_and_nothing_else() {
 fn the_buttons_of_the_band_are_the_buttons_of_the_top_band_with_the_same_labels_and_targets() {
     let page = page("sdk");
     let top = buttons_of(&page);
-    let band = band_for("sdk", &page);
-    let in_band = &band[band.find("<p class=\"cta-band-actions\">").unwrap()..];
+    let band = band_for("sdk", &page, Some(&tools()));
+    let start = band.find("<p class=\"cta-band-actions\">").unwrap();
+    let in_band = &band[start..start + band[start..].find("</p>").unwrap()];
     assert_eq!(top.len(), 2);
     assert_eq!(in_band.matches("<a ").count(), top.len());
     let mut at = 0;
@@ -135,14 +136,53 @@ fn the_buttons_of_the_band_are_the_buttons_of_the_top_band_with_the_same_labels_
 
 #[test]
 fn the_text_of_the_line_is_escaped() {
-    let html = band_html("Q & A <b>\"now\"</b>", &["<a class=\"btn\" href=\"/\">Go</a>".to_string()]);
+    let html = band_html("Q & A <b>\"now\"</b>", &["<a class=\"btn\" href=\"/\">Go</a>".to_string()], None);
     assert!(html.contains("Q &amp; A &lt;b&gt;&quot;now&quot;&lt;/b&gt;"), "{html}");
+}
+
+#[test]
+fn the_links_of_the_server_tools_stand_under_the_buttons_as_plain_links() {
+    let html = band_for("ci", &page("ci"), Some(&tools()));
+    let actions = html.find("class=\"cta-band-actions\"").unwrap();
+    let nav = html.find("<nav class=\"cta-band-tools\" aria-label=\"Server tools\">").expect("the links");
+    assert!(actions < nav, "under the buttons: {html}");
+    let nav_part = &html[nav..html.find("</nav>").unwrap()];
+    assert_eq!(nav_part.matches("<a ").count(), 3, "{nav_part}");
+    for (name, href) in [("AzCtl", "/storage/ctl"), ("AzCI", "/ci/ctl"), ("AzPageProxy", "/pages/proxy")] {
+        assert!(nav_part.contains(&format!("<a href=\"{href}\">{name}</a>")), "{name}: {nav_part}");
+    }
+    assert!(!nav_part.contains("class=\"btn"), "plain links, no buttons: {nav_part}");
+    // the buttons of the band are still the buttons of the top band, and the links are no button
+    assert_eq!(html.matches("class=\"btn ").count(), 2, "{html}");
+    for forbidden in ["<img", "<svg", "<picture", "<figure"] {
+        assert!(!html.contains(forbidden), "{forbidden}: {html}");
+    }
+}
+
+#[test]
+fn a_band_without_tools_or_with_an_empty_list_has_no_links_and_the_title_is_escaped() {
+    let empty = Tools { title: "Server tools".into(), list_html: "  ".into() };
+    for none in [None, Some(&empty)] {
+        let html = band_for("ci", &page("ci"), none);
+        assert!(html.contains("cta-band-actions") && !html.contains("cta-band-tools"), "{html}");
+    }
+    let odd = Tools { title: "Tools & <more>".into(), list_html: "<ul><li><a href=\"/x\">X</a></li></ul>".into() };
+    let html = band_for("ci", &page("ci"), Some(&odd));
+    assert!(html.contains("aria-label=\"Tools &amp; &lt;more&gt;\""), "{html}");
 }
 
 #[test]
 fn the_marker_names_the_product() {
     assert_eq!(marker("ci"), "<!-- CLOSING_BAND ci -->");
     assert!(marker("ci").starts_with(MARKER_START));
+}
+
+/// The links of the server tools, as `tool_pages::links_html` makes them.
+fn tools() -> Tools {
+    Tools {
+        title: "Server tools".to_string(),
+        list_html: "<ul>\n<li><a href=\"/storage/ctl\">AzCtl</a></li>\n<li><a href=\"/ci/ctl\">AzCI</a></li>\n<li><a href=\"/pages/proxy\">AzPageProxy</a></li>\n</ul>".to_string(),
+    }
 }
 
 fn heroes() -> Vec<Hero> {
@@ -162,7 +202,7 @@ fn heroes() -> Vec<Hero> {
 
 #[test]
 fn the_filled_page_ends_with_the_band_before_the_footer_and_has_no_marker_left() {
-    let filled = hero_devices::fill_page(&page("ci"), &heroes()).expect("the page has markers");
+    let filled = hero_devices::fill_page(&page("ci"), &heroes(), Some(&tools())).expect("the page has markers");
     assert!(!filled.contains(hero_devices::MARKER_START), "{filled}");
     assert!(!filled.contains(MARKER_START), "{filled}");
     let band = filled.find("<section class=\"cta-band\"").expect("the band");
@@ -179,7 +219,7 @@ fn the_filled_page_ends_with_the_band_before_the_footer_and_has_no_marker_left()
 
 #[test]
 fn the_picture_stands_in_the_top_band_and_the_band_has_none() {
-    let filled = hero_devices::fill_page(&page("ci"), &heroes()).unwrap();
+    let filled = hero_devices::fill_page(&page("ci"), &heroes(), Some(&tools())).unwrap();
     let top_end = filled.find("</section>").unwrap();
     let picture = filled.find("<figure class=\"hero-devices\">").expect("the picture");
     assert!(picture < top_end, "the picture is in the top band");
@@ -192,17 +232,17 @@ fn the_picture_stands_in_the_top_band_and_the_band_has_none() {
 fn a_page_without_a_picture_of_its_product_or_without_a_button_loses_only_the_marker() {
     let mut list = heroes();
     list.retain(|h| h.product != "ci");
-    let filled = hero_devices::fill_page(&page("ci"), &list).unwrap();
+    let filled = hero_devices::fill_page(&page("ci"), &list, Some(&tools())).unwrap();
     assert!(!filled.contains("<figure"), "{filled}");
     assert!(filled.contains("cta-band"), "the band does not depend on the picture");
     let bare = "<section class=\"hero\"><div class=\"container\"><h1>T</h1></div></section><main></main><!-- CLOSING_BAND ci --><footer></footer>";
-    let filled = hero_devices::fill_page(bare, &heroes()).unwrap();
+    let filled = hero_devices::fill_page(bare, &heroes(), Some(&tools())).unwrap();
     assert!(!filled.contains("cta-band") && !filled.contains("CLOSING_BAND"), "{filled}");
 }
 
 #[test]
 fn a_page_without_a_marker_is_not_touched() {
-    assert_eq!(hero_devices::fill_page("<html><body>Hello</body></html>", &heroes()), None);
+    assert_eq!(hero_devices::fill_page("<html><body>Hello</body></html>", &heroes(), Some(&tools())), None);
 }
 
 #[test]
@@ -212,7 +252,7 @@ fn a_site_is_filled_page_by_page_and_the_lint_finds_a_marker_that_is_left() {
     fs::write(site.path().join("ci/index.html"), page("ci")).unwrap();
     fs::write(site.path().join("index.html"), "<html>plain</html>").unwrap();
     assert!(!hero_devices::markers_left(site.path()).is_empty(), "the markers are in the page before it is filled");
-    assert_eq!(hero_devices::fill_tree(site.path(), &heroes()).unwrap(), 1);
+    assert_eq!(hero_devices::fill_tree(site.path(), &heroes(), Some(&tools())).unwrap(), 1);
     assert_eq!(hero_devices::markers_left(site.path()), Vec::<String>::new());
     assert_eq!(fs::read_to_string(site.path().join("index.html")).unwrap(), "<html>plain</html>");
     // a marker typed in another way is the case the lint is for
@@ -239,6 +279,20 @@ fn block_at(text: &str) -> &str {
         }
     }
     panic!("the block is not closed");
+}
+
+#[test]
+fn the_css_sets_the_links_of_the_tools_as_a_plain_row_that_wraps_on_a_phone() {
+    let css = include_str!("../../templates/flora.css");
+    let band = css.find(".cta-band {").expect("flora.css has no rule for the band");
+    let at = css[band..].find(".cta-band-tools {").map(|i| band + i).expect("flora.css has no rule for the links of the tools");
+    let rule = block_at(&css[at..]);
+    assert!(rule.contains("flex-wrap: wrap") && rule.contains("justify-content: center"), "a centred row that wraps: {rule}");
+    let list = block_at(&css[css[band..].find(".cta-band-tools ul {").map(|i| band + i).expect("a rule for the list")..]);
+    assert!(list.contains("list-style: none") && list.contains("flex-wrap: wrap"), "no bullets, wraps: {list}");
+    assert!(css[band..].contains(".cta-band-tools a:visited"), "the links keep their colour once visited");
+    let button = css[band..].find(".cta-band-tools .btn");
+    assert!(button.is_none(), "the links are no buttons");
 }
 
 #[test]
